@@ -1,0 +1,81 @@
+# Fiamora
+
+White-label tokenised-securities platform (UK). This repo is **phase 0a: the
+demo MVP** — a single Next.js modular monolith that is the smallest honest
+version of a four-service target architecture. The target architecture, its
+regulatory mapping and the phasing live in the founder's Cowork artifacts
+(`newcouk-target-architecture`, `pcp-architecture-map`); ADRs in `docs/adr/`
+carry everything the code needs to know.
+
+## What this is (and isn't)
+
+- One deployable: `apps/web` (Next.js App Router, TypeScript, Tailwind v4).
+- Four modules inside it — `platform`, `ledger`, `compliance`, `chain` — each
+  the seed of a future service. Boundaries are real: see
+  `apps/web/src/modules/README.md` and ADR-0002.
+- Phase 0a is **non-custodial**: test-mode payments, Polymesh **testnet**, no
+  client money, no production keys. Anything that would hold real value is
+  phase 2 and out of scope here.
+- North star: the demo script in `docs/demo-script.md`. Every slice should
+  advance a numbered step of it.
+
+## Iron rules (never violate; reviewer enforces)
+
+1. **Money** is `bigint` minor units + ISO 4217 currency code. No floats, no
+   string arithmetic, no `parseFloat`. One rounding policy, in `ledger`.
+2. **Tenancy**: every tenant-scoped table has `tenant_id` + RLS; all queries
+   on them go through `withTenant` (`apps/web/src/db/index.ts`). Never trust a
+   tenant id from user input — derive it from the session.
+3. **Append-only**: `events` and `verdicts` tables are INSERT-only.
+   Corrections are new reversing entries, never UPDATE/DELETE.
+4. **Every investor-facing gate** calls `compliance.evaluate(...)` and
+   persists the verdict. No inline eligibility if-statements in `platform`.
+5. **Module boundaries**: import other modules only via their `index.ts`; no
+   cross-module table access. `ledger` and `compliance` stay framework-free
+   (they will be rewritten in Rust — ADR-0003).
+6. **Secrets**: only in `.env` (gitignored); `.env.example` documents keys
+   with empty values. gitleaks runs pre-commit and in CI. Testnet demo keys
+   are still secrets.
+7. **Migrations only** via `pnpm db:generate` / `pnpm db:migrate`
+   (drizzle-kit). Never hand-edit the database or the generated SQL history.
+
+## Commands
+
+```bash
+pnpm install          # first run
+pnpm db:up            # local Postgres 16 via docker compose
+pnpm db:migrate       # apply migrations
+pnpm dev              # http://localhost:3000
+pnpm test             # vitest
+pnpm typecheck        # tsc --noEmit
+pnpm lint
+```
+
+## Workflow (how we build)
+
+1. **Spec first**: `/spec <slice>` drafts `docs/specs/SPEC-NNNN-*.md`; the
+   founder edits/approves it. No non-trivial work without a spec.
+2. **Plan mode** for anything touching money, tenancy, auth, or migrations.
+3. Implement with tests. Money-path tests must cover failure cases and
+   idempotent replays, not just happy paths.
+4. `/review` (or the `fiamora-reviewer` agent) before every PR. The founder
+   reviews and merges — Claude never merges.
+5. Decisions get ADRs (`/adr`). Deferred is a status, not a deletion —
+   see ADR-0009 for the deferred register and extraction triggers.
+6. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
+
+## Extraction triggers (from ADR-0002/0009 — check before "just adding" infra)
+
+- Client money or real custody keys arrive → `ledger`/`chain` extraction to
+  Rust services begins. Do not bolt real-money handling onto the TS modules.
+- A second consumer needs a module's interface → introduce protobuf contracts
+  then (not before).
+- A background workload outlives request/response → Postgres job table first;
+  SQS only when volume demands it.
+
+## Style
+
+- TypeScript strict; zod at every boundary (API input, env, webhooks).
+- Server components by default; client components only where interaction
+  demands. No state libraries until a real need appears.
+- Keep `platform` thin: it orchestrates; `ledger`/`compliance`/`chain` decide.

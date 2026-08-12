@@ -1,0 +1,14 @@
+# Local development database. `pnpm db:up`
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: fiamora
+      POSTGRES_PASSWORD: fiamora_dev # local only — never a real credential
+      POSTGRES_DB: fiamora
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata:

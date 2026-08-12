@@ -1,0 +1,10 @@
+# Pre-commit hooks. Install once with: pnpm dlx lefthook install
+pre-commit:
+  parallel: true
+  commands:
+    secrets:
+      run: gitleaks protect --staged --no-banner
+    typecheck:
+      run: pnpm typecheck
+    lint:
+      run: pnpm lint
