@@ -28,3 +28,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
+      # Last because it is the slowest, so cheaper checks fail first. Catches
+      # what typecheck cannot: prerender failures, server/client boundary
+      # violations, invalid route or metadata exports.
+      - run: pnpm build
