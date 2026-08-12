@@ -1,7 +1,7 @@
 # SPEC-0001 — Tracer slice: issuer sign-in → branded marketplace
 
 **Status**: ready to plan · **Demo beats advanced**: 1, 2
-**Related**: ADR-0002 (modular monolith), ADR-0004 (RLS tenancy), ADR-0005 (money/events/verdicts), ADR-0008 (Cognito OIDC). **Iron rules**: #2 tenancy, #3 append-only, #5 module boundaries, #6 verified identity.
+**Related**: ADR-0002 (modular monolith), ADR-0004 (RLS tenancy), ADR-0005 (money/events/verdicts), ADR-0008 (Cognito OIDC), ADR-0010 (DB role separation). **Iron rules**: #2 tenancy, #3 append-only, #5 module boundaries, #6 verified identity.
 
 ## Problem
 
@@ -13,7 +13,7 @@ Nothing is wired end to end yet. This slice is the walking skeleton: it proves *
 - **Tenant auto-provision** on first sign-in (idempotent), with the user as `owner` membership.
 - **Marketplace create + read**: name, slug, branding (logo URL + primary colour). Nothing more.
 - **Public marketplace page** at `/m/[slug]` rendering the branding for anonymous visitors.
-- **Tenancy hardened** (the P0): `withTenant` parameter-bound + UUID-validated; RLS enabled and **FORCED** on every tenant-scoped table; append-only grants applied to `events` and `verdicts`.
+- **Tenancy hardened** (the P0): `withTenant` parameter-bound + UUID-validated; RLS enabled and **FORCED** on every tenant-scoped table; **least-privilege runtime role** (ADR-0010); append-only grants on `events` and `verdicts`.
 - **Audit seed**: `TenantCreated` and `MarketplaceCreated` written to the append-only `events` table via `ledger.recordEvent` — this also proves the platform→ledger module boundary and the append-only grant.
 
 ## Non-goals (explicitly out — do not build)
@@ -23,21 +23,22 @@ Offerings, orders, KYC, payments, chain/token, investor accounts, distributions.
 ## Auth approach (from ADR-0008)
 
 - **Provider**: Amazon Cognito user pool, **eu-west-2**. Magic link via Cognito custom-auth Lambda triggers, based on the AWS `amazon-cognito-passwordless-auth` sample.
-- **Boundary**: the app depends on **standard OIDC**, not Cognito specifics. The Next.js server layer is the BFF for now: it verifies the Cognito OIDC tokens, issues an app session (httpOnly, Secure, SameSite cookie; short-lived), and injects identity + tenant context **server-side only**. Nothing downstream knows it's Cognito — that preserves the ADR-0008 fallback and the long-term swap.
+- **Seam first (see step 4)**: the app depends on an internal **OIDC-verify/session seam (interface)**, never on Cognito specifics. The Next.js server layer is the BFF for now: it verifies OIDC tokens through the seam, issues an app session (httpOnly, Secure, SameSite cookie; short-lived), and injects identity + tenant context **server-side only**.
 - **Tenant context comes from the session/membership, never from request input** (iron rule #2/#6).
-- **Fallback trigger (ADR-0008)**: if the magic-link custom-auth work exceeds ~2 days, switch this slice to **Auth0 EU** (standard OIDC, near-drop-in passwordless) and migrate later. Flag it in the plan rather than silently grinding.
-- **Open decision for the plan**: local-dev auth. Prefer a **real Cognito dev user pool** (managed, cheap, truthful) with the OIDC-verify step abstracted so tests can stub it. Confirm in the plan; don't couple `pnpm test` to a live AWS call.
+- **Fallback trigger (ADR-0008)**: if the magic-link custom-auth work exceeds ~2 days, switch this slice to **Auth0 EU** (standard OIDC, near-drop-in passwordless) and migrate later. Because callers depend only on the seam, this is a provider swap, not a rewrite. Treat it as a real stop-and-ask checkpoint (step 4), not a footnote.
 
 ## Security requirements (P0 — this slice sets the tenancy foundation)
 
 1. **`withTenant` binds, never interpolates.** Replace the string-built `set_config` with a bound parameter (`sql\`select set_config('app.tenant_id', ${tenantId}, true)\``) and **validate `tenantId` is a UUID at the boundary** before any DB call. The `true` third arg keeps it transaction-local.
-2. **RLS enabled + `FORCE ROW LEVEL SECURITY`** on every tenant-scoped table, with policies of the form `current_setting('app.tenant_id', true)::uuid = tenant_id`. FORCE so even the table owner is subject to it.
+2. **RLS enabled + `FORCE ROW LEVEL SECURITY`** on every tenant-scoped table, with policies of the form `current_setting('app.tenant_id', true)::uuid = tenant_id`.
 3. **No tenant context ⇒ no rows.** With `app.tenant_id` unset, tenant-scoped selects return zero rows (never a silent global read).
-4. **Isolation holds at the DB layer even if app code errs** — that's precisely what the RLS test proves (below), by talking to Postgres directly, not through the app.
+4. **Isolation holds at the DB layer even if app code errs** — proven by the RLS test talking to Postgres directly, not through the app.
+5. **Runtime connects as a least-privilege, RLS-subject role (ADR-0010).** The app *and the integration tests* connect as **`fiamora_app`** (`NOSUPERUSER`, `NOBYPASSRLS`, not the table owner); migrations run as the admin/owner role. This is not optional polish: **superusers bypass RLS and owners bypass it without FORCE, so connecting as the default `fiamora`/CI superuser makes RLS a silent no-op and A4–A6 meaningless.** Append-only tables are enforced by granting `fiamora_app` `SELECT, INSERT` only on `events`/`verdicts`.
 
 ## Data / migrations
 
-- **First migration** creates `tenants`, `users`, `memberships`, `marketplaces`; enables + forces RLS and adds the tenant policies; applies **append-only grants** to `events` and `verdicts` (`REVOKE UPDATE, DELETE`), even though `verdicts` is unused this slice — the grant is the point.
+- **First migration** creates `tenants`, `users`, `memberships`, `marketplaces`; enables + forces RLS and adds the tenant policies.
+- **Role separation (ADR-0010)**: migrations run as the owner/admin role; create the `fiamora_app` runtime role; grant it least-privilege DML — including `SELECT, INSERT` **only** on `events`/`verdicts` (that grant *is* the append-only enforcement).
 - Global-unique constraint on `marketplaces.slug` (revisit when custom domains land).
 - Slug is subdomain-safe: `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`.
 
@@ -56,8 +57,9 @@ Offerings, orders, KYC, payments, chain/token, investor accounts, distributions.
 
 **Tenancy & isolation (P0)**
 - **A4** `withTenant` binds `tenant_id` as a parameter (no interpolation) and throws on a non-UUID `tenantId` **before** any DB round-trip (unit test asserts the throw).
-- **A5** With `app.tenant_id` set to tenant B, a direct SQL select of tenant A's marketplace returns **zero rows** — test executes against real Postgres, not the app layer.
+- **A5** With `app.tenant_id` set to tenant B, a direct SQL select of tenant A's marketplace returns **zero rows** — test executes against real Postgres **as `fiamora_app`**, not the app layer, not a superuser.
 - **A6** With no `app.tenant_id` set, a tenant-scoped select returns zero rows (no accidental global read).
+- **A15** The application's runtime connection uses `fiamora_app` (`NOSUPERUSER`, `NOBYPASSRLS`, non-owner); a test confirms this role **cannot** bypass RLS and **cannot** `UPDATE`/`DELETE` `events` (ADR-0010).
 
 **Marketplace**
 - **A7** An authenticated issuer creates a marketplace (name, slug, logo URL, primary colour) persisted scoped to their tenant; it appears in `listMyMarketplaces` for that tenant only.
@@ -66,37 +68,37 @@ Offerings, orders, KYC, payments, chain/token, investor accounts, distributions.
 - **A10** An invalid slug (uppercase, spaces, symbols) is rejected with a typed validation error.
 
 **Audit**
-- **A11** Creating a tenant and a marketplace each append one event (`TenantCreated`, `MarketplaceCreated`) via `ledger.recordEvent`; a direct `UPDATE`/`DELETE` on `events` fails (append-only grant test).
+- **A11** Creating a tenant and a marketplace each append one event (`TenantCreated`, `MarketplaceCreated`) via `ledger.recordEvent`; a direct `UPDATE`/`DELETE` on `events` as `fiamora_app` fails (append-only grant test).
 
 **Quality gates**
-- **A12** `pnpm typecheck && pnpm lint && pnpm test` green in CI; new tests explicitly cover A4 (non-UUID), A5/A6 (isolation), A9 (dupe slug), A10 (bad slug), A2 (idempotency) — the failure paths, not just happy paths.
+- **A12** `pnpm typecheck && pnpm lint && pnpm test` green in CI — **CI now runs a Postgres service** with an admin URL (migrate) and an app URL (run/test as `fiamora_app`), and `--passWithNoTests` is removed once the first real test lands. New tests explicitly cover A4 (non-UUID), A5/A6 (isolation), A9 (dupe slug), A10 (bad slug), A2 (idempotency) — the failure paths, not just happy paths.
 - **A13** Module boundaries hold: platform imports ledger only via `index.ts`; no cross-module table access; `fiamora-reviewer` passes.
-- **A14** No secrets committed; all Cognito config via env; `.env.example` updated with the new keys (empty values).
+- **A14** No secrets committed; all Cognito config via env; `.env.example` updated with the new keys (including the two DATABASE_URLs) at empty values.
 
 ## Testing plan
 
 - **Unit**: `withTenant` param-binding + UUID rejection; slug validation; typed-error mapping.
-- **Integration (real Postgres via docker compose)**: RLS cross-tenant isolation (A5/A6) — the headline test; append-only grant enforcement (A11); idempotent provisioning (A2). RLS cannot be exercised against a mock, so these run against a real DB.
-- **Flow**: sign-in → create marketplace → view `/m/[slug]`, with the OIDC-verify step stubbed. Keep it light; the DB tests carry the security weight.
+- **Integration (real Postgres via docker compose, connecting as `fiamora_app`)**: RLS cross-tenant isolation (A5/A6) — the headline test; role-cannot-bypass + append-only grant (A15/A11); idempotent provisioning (A2). RLS cannot be exercised against a mock or as a superuser, so these run against a real DB as the restricted role.
+- **Flow**: sign-in → create marketplace → view `/m/[slug]`, with the OIDC seam stubbed (the local stub is the first seam implementation — step 4). Keep it light; the DB tests carry the security weight.
 
 ## Definition of Done
 
-All ACs met and CI green; ADR-0008 committed; `withTenant` P0 closed; the RLS test proves isolation at the DB layer; demo beats 1–2 runnable locally; `.env.example` current; PR passes `fiamora-reviewer` and Martin's review before squash-merge. Update this spec if scope changed during the work.
+All ACs met and CI green (with the Postgres service and role split); ADR-0008 and ADR-0010 committed; `withTenant` P0 closed; the RLS test proves isolation at the DB layer as `fiamora_app`; demo beats 1–2 runnable locally; `.env.example` current; PR passes `fiamora-reviewer` and Martin's review before squash-merge. Update this spec if scope changed during the work.
 
 ## Suggested step breakdown (for Plan mode — one checkpoint per commit)
 
-1. **Migration**: tables + RLS (enable + FORCE + policies) + append-only grants. Prove RLS with a raw-SQL test *first*.
+1. **Migration + DB roles + CI database.** Create tables; enable + FORCE RLS + policies; create the `fiamora_app` least-privilege role (ADR-0010) with append-only grants on `events`/`verdicts`; add a Postgres service to CI with admin (migrate) and app (run/test) `DATABASE_URL`s; drop `--passWithNoTests` when the first real test lands. Prove RLS with a raw-SQL test connecting **as `fiamora_app`** first — before anything is built on it.
 2. **Harden `withTenant`** (bind + UUID validate) + unit tests — before anything builds on it.
 3. **`ledger.recordEvent`** + append-only grant test.
-4. **Cognito wiring**: dev user pool + magic-link custom auth; OIDC verify + app session in the server/BFF layer. (Watch the fallback trigger.)
+4. **Auth — seam first, then Cognito.** Define the OIDC-verify/session **seam (interface)** first, then implement behind it: a **local stub** as the first implementation (this resolves the dev-auth question — tests stub the seam, no AWS), then **Cognito** (dev user pool + magic-link custom auth). **Time-box the magic-link work; if it exceeds the ADR-0008 tripwire (~2 days), halt and surface the switch-to-Auth0-EU decision to Martin** rather than pushing on. Callers depend only on the seam, never Cognito specifics.
 5. **Tenant auto-provision** on first sign-in (idempotent) + owner membership + `TenantCreated` event.
 6. **Marketplace create** (validation, typed errors, slug uniqueness) + `MarketplaceCreated` event.
 7. **Public `/m/[slug]`** page rendering branding + 404.
-8. **Isolation + idempotency + failure-case tests** (A2, A5, A6, A9, A10, A11).
+8. **Isolation + idempotency + failure-case tests** (A2, A5, A6, A9, A10, A11, A15).
 9. **Review pass** (`/review` + `fiamora-reviewer`), open PR, CI green, merge.
 
 ## Open questions to resolve in the plan (surface, don't silently decide)
 
-- Local-dev auth: real Cognito dev pool vs local OIDC mock (recommendation above — confirm).
+- **Local-dev auth — RESOLVED**: local stub as the first implementation of the OIDC seam (step 4); `pnpm test` never calls AWS.
 - Session mechanism specifics: cookie attributes, lifetime, refresh handling.
 - Confirm the Next.js server layer as the BFF boundary for this phase (route handlers / server actions inject tenant context server-side).
