@@ -39,6 +39,8 @@ Offerings, orders, KYC, payments, chain/token, investor accounts, distributions.
 
 - **First migration** creates `tenants`, `users`, `memberships`, `marketplaces`; enables + forces RLS and adds the tenant policies.
 - **Role separation (ADR-0010)**: migrations run as the owner/admin role; create the `fiamora_app` runtime role; grant it least-privilege DML — including `SELECT, INSERT` **only** on `events`/`verdicts` (that grant *is* the append-only enforcement).
+- **Two connection strings, distinct names (ADR-0010)**: runtime + tests read `APP_DATABASE_URL` (as `fiamora_app`); migrations and `drizzle.config.ts` read `MIGRATION_DATABASE_URL` (owner/admin). No bare `DATABASE_URL` either path can fall back to; `db/index.ts` throws if `APP_DATABASE_URL` is unset and constructs the only runtime `Pool` (no ad-hoc `new Pool()` elsewhere).
+- **Fail-closed at boot**: the runtime asserts its role is not a superuser and lacks `BYPASSRLS`, and refuses to start otherwise (A16) — a silent RLS bypass becomes a refuse-to-start.
 - Global-unique constraint on `marketplaces.slug` (revisit when custom domains land).
 - Slug is subdomain-safe: `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`.
 
@@ -60,6 +62,7 @@ Offerings, orders, KYC, payments, chain/token, investor accounts, distributions.
 - **A5** With `app.tenant_id` set to tenant B, a direct SQL select of tenant A's marketplace returns **zero rows** — test executes against real Postgres **as `fiamora_app`**, not the app layer, not a superuser.
 - **A6** With no `app.tenant_id` set, a tenant-scoped select returns zero rows (no accidental global read).
 - **A15** The application's runtime connection uses `fiamora_app` (`NOSUPERUSER`, `NOBYPASSRLS`, non-owner); a test confirms this role **cannot** bypass RLS and **cannot** `UPDATE`/`DELETE` `events` (ADR-0010).
+- **A16** The runtime **refuses to start** if its database role is a superuser or has `BYPASSRLS` (checked at boot against `pg_roles`); runtime and migration connections use **distinct env vars** (`APP_DATABASE_URL`, `MIGRATION_DATABASE_URL`) with no shared `DATABASE_URL` fallback (ADR-0010 — fail-closed, so a mis-wired role stops the app rather than silently bypassing RLS).
 
 **Marketplace**
 - **A7** An authenticated issuer creates a marketplace (name, slug, logo URL, primary colour) persisted scoped to their tenant; it appears in `listMyMarketplaces` for that tenant only.
@@ -73,7 +76,7 @@ Offerings, orders, KYC, payments, chain/token, investor accounts, distributions.
 **Quality gates**
 - **A12** `pnpm typecheck && pnpm lint && pnpm test` green in CI — **CI now runs a Postgres service** with an admin URL (migrate) and an app URL (run/test as `fiamora_app`), and `--passWithNoTests` is removed once the first real test lands. New tests explicitly cover A4 (non-UUID), A5/A6 (isolation), A9 (dupe slug), A10 (bad slug), A2 (idempotency) — the failure paths, not just happy paths.
 - **A13** Module boundaries hold: platform imports ledger only via `index.ts`; no cross-module table access; `fiamora-reviewer` passes.
-- **A14** No secrets committed; all Cognito config via env; `.env.example` updated with the new keys (including the two DATABASE_URLs) at empty values.
+- **A14** No secrets committed; all Cognito config via env; `.env.example` updated at empty values with the new keys — including the two distinct database URLs, `APP_DATABASE_URL` (runtime + tests, as `fiamora_app`) and `MIGRATION_DATABASE_URL` (migrations, as owner/admin), with no bare `DATABASE_URL` fallback.
 
 ## Testing plan
 
@@ -87,7 +90,7 @@ All ACs met and CI green (with the Postgres service and role split); ADR-0008 an
 
 ## Suggested step breakdown (for Plan mode — one checkpoint per commit)
 
-1. **Migration + DB roles + CI database.** Create tables; enable + FORCE RLS + policies; create the `fiamora_app` least-privilege role (ADR-0010) with append-only grants on `events`/`verdicts`; add a Postgres service to CI with admin (migrate) and app (run/test) `DATABASE_URL`s; drop `--passWithNoTests` when the first real test lands. Prove RLS with a raw-SQL test connecting **as `fiamora_app`** first — before anything is built on it.
+1. **Migration + DB roles + CI database.** Create tables; enable + FORCE RLS + policies; create the `fiamora_app` least-privilege role (ADR-0010) with append-only grants on `events`/`verdicts`; add a Postgres service to CI with `MIGRATION_DATABASE_URL` (migrate, owner/admin) and `APP_DATABASE_URL` (run/test, `fiamora_app`); add the boot-time role assertion (A16); drop `--passWithNoTests` when the first real test lands. Prove RLS with a raw-SQL test connecting **as `fiamora_app`** first — before anything is built on it.
 2. **Harden `withTenant`** (bind + UUID validate) + unit tests — before anything builds on it.
 3. **`ledger.recordEvent`** + append-only grant test.
 4. **Auth — seam first, then Cognito.** Define the OIDC-verify/session **seam (interface)** first, then implement behind it: a **local stub** as the first implementation (this resolves the dev-auth question — tests stub the seam, no AWS), then **Cognito** (dev user pool + magic-link custom auth). **Time-box the magic-link work; if it exceeds the ADR-0008 tripwire (~2 days), halt and surface the switch-to-Auth0-EU decision to Martin** rather than pushing on. Callers depend only on the seam, never Cognito specifics.
