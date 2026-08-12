@@ -3,7 +3,7 @@ pre-commit:
   parallel: true
   commands:
     secrets:
-      run: gitleaks protect --staged --no-banner
+      run: gitleaks git --staged --no-banner
     typecheck:
       run: pnpm typecheck
     lint:
