@@ -24,6 +24,11 @@ jobs:
     env:
       MIGRATION_DATABASE_URL: postgres://fiamora:fiamora_ci@localhost:5432/fiamora
       APP_DATABASE_URL: postgres://fiamora_app:fiamora_app_ci@localhost:5432/fiamora
+      # Throwaway CI values. The stub provider is refused under NODE_ENV=production
+      # by construction, so CI exercising it carries no production risk.
+      AUTH_PROVIDER: stub
+      AUTH_SECRET: ci-only-session-secret-at-least-32-chars
+      AUTH_URL: http://localhost:3000
     steps:
       - uses: actions/checkout@v7
         with:
