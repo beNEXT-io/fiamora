@@ -44,6 +44,48 @@ Offerings, orders, KYC, payments, chain/token, investor accounts, distributions.
 - Global-unique constraint on `marketplaces.slug` (revisit when custom domains land).
 - Slug is subdomain-safe: `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`.
 
+## Tenant bootstrap: provisioning the first tenant under RLS (step 5)
+
+The shipped `tenants` policy is `FOR ALL` with a `WITH CHECK`, so **INSERT is
+policy-checked like everything else**. Provisioning a tenant on first sign-in is
+therefore a chicken-and-egg: the row that establishes the tenant is written when
+`app.tenant_id` is still unset, and `WITH CHECK (id = nullif(current_setting('app.tenant_id', true), '')::uuid)`
+evaluates to NULL and refuses it. Verified against the substrate:
+
+```
+insert into tenants (name, slug) values ('Naive Co','naive-co');
+ERROR:  new row violates row-level security policy for table "tenants"
+```
+
+**The pattern, which stays entirely within `fiamora_app`:**
+
+1. The **application generates the tenant UUID** (`crypto.randomUUID()`), rather
+   than letting the database default it — the id must be known *before* the insert,
+   because it is what tenant context gets set to.
+2. Open a transaction and `set_config('app.tenant_id', <generated id>, true)` —
+   transaction-local, which is exactly what `withTenant` already does. So
+   `provisionTenantForUser` is `withTenant(newTenantId, tx => …)`; no new primitive.
+3. Insert `tenants` with that explicit id, then `memberships` with it as
+   `tenant_id`. Both satisfy `WITH CHECK` because context now matches.
+4. The `users` row is written outside tenant scope (`users` has no RLS —
+   deliberate, since sign-in resolves a user by email before any tenant exists).
+
+Confirmed working end to end as `fiamora_app`, with isolation still holding after
+commit.
+
+**The wrong fix — do not take it.** If this surfaces as a check violation during
+implementation, the tempting shortcut is to run provisioning on the admin/migration
+connection. That silently undoes ADR-0010: the admin role is the table owner and a
+superuser, so *every* policy stops applying for the whole of that code path, not
+just the insert. It would also defeat A16, which only inspects the runtime role.
+`MIGRATION_DATABASE_URL` must never be read by application code. If provisioning
+appears to need it, the bootstrap pattern above is the answer, not the connection.
+
+**A17** Tenant provisioning runs wholly as `fiamora_app`: a test asserts a tenant
+and its owner membership are created through the runtime connection with no
+tenant context beforehand, and that application code never opens a connection
+from `MIGRATION_DATABASE_URL`.
+
 ## Module touchpoints
 
 - **platform**: gains `getOrCreateUserFromOidc`, `provisionTenantForUser` (idempotent), `createMarketplace`, `getMarketplaceBySlug`, `listMyMarketplaces` on its `index.ts`.
@@ -54,7 +96,7 @@ Offerings, orders, KYC, payments, chain/token, investor accounts, distributions.
 
 **Auth & provisioning**
 - **A1** A new issuer completes magic-link sign-in and lands authenticated; exactly one `users` row is created. Signing in again creates no duplicate (idempotent).
-- **A2** First sign-in provisions exactly one `tenant` + one `owner` `membership`; repeat sign-in creates neither a second tenant nor membership (proven by test).
+- **A2** First sign-in provisions exactly one `tenant` + one `owner` `membership`; repeat sign-in creates neither a second tenant nor membership (proven by test). Uses the tenant bootstrap pattern above — app-generated UUID, context set in-transaction, entirely as `fiamora_app` (A17).
 - **A3** The app session carries the user; tenant context is derived from the session/membership, and a forged tenant id in a request header/body/param is ignored.
 
 **Tenancy & isolation (P0)**
@@ -94,7 +136,7 @@ All ACs met and CI green (with the Postgres service and role split); ADR-0008 an
 2. **Harden `withTenant`** (bind + UUID validate) + unit tests — before anything builds on it.
 3. **`ledger.recordEvent`** + append-only grant test.
 4. **Auth — seam first, then Cognito.** Define the OIDC-verify/session **seam (interface)** first, then implement behind it: a **local stub** as the first implementation (this resolves the dev-auth question — tests stub the seam, no AWS), then **Cognito** (dev user pool + magic-link custom auth). **Time-box the magic-link work; if it exceeds the ADR-0008 tripwire (~2 days), halt and surface the switch-to-Auth0-EU decision to Martin** rather than pushing on. Callers depend only on the seam, never Cognito specifics.
-5. **Tenant auto-provision** on first sign-in (idempotent) + owner membership + `TenantCreated` event.
+5. **Tenant auto-provision** on first sign-in (idempotent) + owner membership + `TenantCreated` event. **Follow the bootstrap pattern below — the first tenant INSERT has no tenant context yet and will be refused.**
 6. **Marketplace create** (validation, typed errors, slug uniqueness) + `MarketplaceCreated` event.
 7. **Public `/m/[slug]`** page rendering branding + 404.
 8. **Isolation + idempotency + failure-case tests** (A2, A5, A6, A9, A10, A11, A15).
