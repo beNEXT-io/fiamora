@@ -37,6 +37,15 @@ const ABSOLUTE_TTL_SECONDS = 12 * 60 * 60;
 export const SESSION_COOKIE = "__Host-fiamora_session";
 
 export interface Session {
+  /**
+   * The application's own user id, not the IdP subject. This is what
+   * `platform` keys on, and it survives a provider swap (ADR-0008).
+   *
+   * The tenant is deliberately NOT here: it is derived from membership on each
+   * use (A3), so a membership change cannot be outlived by a stale cookie and
+   * there is exactly one source of truth.
+   */
+  userId: string;
   subject: string;
   email: string;
   issuer: string;
@@ -65,7 +74,7 @@ function key(): Uint8Array {
 
 /** Seals a verified identity into a cookie value. */
 export async function createSession(
-  identity: VerifiedIdentity,
+  identity: VerifiedIdentity & { userId: string },
   options: { now?: number } = {},
 ): Promise<{ value: string; maxAge: number }> {
   const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
@@ -74,6 +83,7 @@ export async function createSession(
   return {
     value: await seal(
       {
+        userId: identity.userId,
         subject: identity.subject,
         email: identity.email,
         issuer: identity.issuer,
@@ -101,13 +111,14 @@ export async function readSession(
   try {
     const { payload } = await jwtDecrypt(value, key(), { currentDate: new Date(nowSeconds * 1000) });
     const session = {
+      userId: String(payload.userId ?? ""),
       subject: String(payload.sub ?? ""),
       email: String(payload.email ?? ""),
       issuer: String(payload.iss ?? ""),
       absoluteExpiry: Number(payload.absoluteExpiry ?? 0),
     };
 
-    if (!session.subject || !session.email) return null;
+    if (!session.userId || !session.subject || !session.email) return null;
     // The absolute ceiling is enforced on read as well as on renewal: a token
     // minted before the ceiling was introduced, or one whose exp was extended
     // by some future bug, still stops here.
@@ -142,6 +153,7 @@ async function seal(session: Session, nowSeconds: number): Promise<string> {
   const expiry = Math.min(nowSeconds + SESSION_TTL_SECONDS, session.absoluteExpiry);
 
   return new EncryptJWT({
+    userId: session.userId,
     email: session.email,
     absoluteExpiry: session.absoluteExpiry,
   })

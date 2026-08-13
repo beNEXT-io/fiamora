@@ -41,10 +41,27 @@ export const tenants = pgTable("tenants", {
   createdAt: createdAt(),
 });
 
+/**
+ * Global identity table — deliberately NOT tenant-scoped and NOT under RLS
+ * (see the 0001 migration): sign-in must resolve a user by email before any
+ * tenant context exists, so a tenant policy here would break authentication.
+ */
 export const users = pgTable("users", {
   id: id(),
   email: text("email").notNull().unique(),
   displayName: text("display_name"),
+  /**
+   * The IdP's subject and issuer, RECORDED but not keyed on.
+   *
+   * Matching returning users happens on email, because subjects are
+   * provider-specific: if the ADR-0008 tripwire fires and Cognito is swapped
+   * for Auth0, every subject changes and subject-keyed users would all become
+   * new accounts — the migration ADR-0008 exists to keep cheap. Storing them
+   * keeps the audit trail of which IdP identity a user signed in with, and
+   * leaves re-keying open once the provider is settled.
+   */
+  oidcSubject: text("oidc_subject"),
+  oidcIssuer: text("oidc_issuer"),
   createdAt: createdAt(),
 });
 

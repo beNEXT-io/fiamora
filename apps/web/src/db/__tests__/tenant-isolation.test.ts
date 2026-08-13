@@ -20,14 +20,32 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
     await seedTwoTenants(owner);
   });
 
+
+  /**
+   * A connection with NO session context.
+   *
+   * Earlier revisions of this file called `app.connect()` directly, and the
+   * tests only passed because of the order they ran in: `set_config(..., false)`
+   * is SESSION-scoped, so a tenant set by one test rode the pooled connection
+   * into the next one and silently satisfied its policy. `RESET ALL` makes each
+   * test start from genuinely-unset context rather than from whatever ran last.
+   */
+  async function freshClient() {
+    const client = await app.connect();
+    await client.query("reset all");
+    return client;
+  }
+
   afterAll(async () => {
+    await owner.query(`delete from memberships where user_id in (select id from users where email like 'iso-%')`);
+    await owner.query(`delete from users where email like 'iso-%'`);
     await cleanup(owner);
     await app.end();
     await owner.end();
   });
 
   it("A6: returns zero rows when tenant context was never set", async () => {
-    const client = await app.connect();
+    const client = await freshClient();
     try {
       const { rows } = await client.query(`select id from marketplaces`);
       expect(rows).toHaveLength(0);
@@ -41,7 +59,7 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
     // the policy this raises "invalid input syntax for type uuid" instead of
     // returning no rows — fail-closed either way, but a 500 rather than a clean
     // empty result. Regression test for that.
-    const client = await app.connect();
+    const client = await freshClient();
     try {
       await client.query(`select set_config('app.tenant_id', '', false)`);
       const { rows } = await client.query(`select id from marketplaces`);
@@ -52,7 +70,7 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
   });
 
   it("A5: sees only its own tenant's rows, never the other tenant's", async () => {
-    const client = await app.connect();
+    const client = await freshClient();
     try {
       await client.query(`select set_config('app.tenant_id', $1, false)`, [TENANT_B]);
 
@@ -69,7 +87,7 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
   });
 
   it("A5: cannot reach another tenant's rows even by explicit tenant_id", async () => {
-    const client = await app.connect();
+    const client = await freshClient();
     try {
       await client.query(`select set_config('app.tenant_id', $1, false)`, [TENANT_B]);
       const { rows } = await client.query(`select id from marketplaces where tenant_id = $1`, [
@@ -82,7 +100,7 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
   });
 
   it("A5: the tenants table is scoped on its own id, not left globally readable", async () => {
-    const client = await app.connect();
+    const client = await freshClient();
     try {
       await client.query(`select set_config('app.tenant_id', $1, false)`, [TENANT_B]);
       const { rows } = await client.query(`select id from tenants`);
@@ -92,8 +110,73 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
     }
   });
 
+  describe("app.user_id self-read (migration 0004) does not widen isolation", () => {
+    // The memberships policy was widened so a user can find their own tenant
+    // before tenant context exists. That is a deliberate hole in a security
+    // boundary, so these assert its exact shape rather than assuming it.
+    const USER_A = "a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0";
+    const USER_B = "b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0";
+
+    beforeAll(async () => {
+      await owner.query(`delete from memberships where user_id = any($1::uuid[])`, [
+        [USER_A, USER_B],
+      ]);
+      await owner.query(`delete from users where id = any($1::uuid[])`, [[USER_A, USER_B]]);
+      await owner.query(
+        `insert into users (id, email) values ($1,'iso-a@example.com'), ($2,'iso-b@example.com')`,
+        [USER_A, USER_B],
+      );
+      await owner.query(
+        `insert into memberships (tenant_id, user_id, role) values ($1,$3,'owner'), ($2,$4,'owner')`,
+        [TENANT_A, TENANT_B, USER_A, USER_B],
+      );
+    });
+
+    it("shows a user only their OWN membership rows, not other tenants'", async () => {
+      const client = await freshClient();
+      try {
+        await client.query(`select set_config('app.user_id', $1, false)`, [USER_A]);
+        const { rows } = await client.query(`select user_id, tenant_id from memberships`);
+
+        expect(rows).toHaveLength(1);
+        expect(rows[0].user_id).toBe(USER_A);
+        expect(rows[0].tenant_id).toBe(TENANT_A);
+      } finally {
+        client.release();
+      }
+    });
+
+    it("cannot mint a membership from app.user_id alone", async () => {
+      // WITH CHECK stays tenant-scoped on purpose. If app.user_id authorised
+      // inserts, a session could grant itself membership of any tenant it named
+      // — turning an identity lookup into privilege escalation.
+      const client = await freshClient();
+      try {
+        await client.query(`select set_config('app.user_id', $1, false)`, [USER_A]);
+        await expect(
+          client.query(
+            `insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`,
+            [TENANT_B, USER_A],
+          ),
+        ).rejects.toThrow(/row-level security/i);
+      } finally {
+        client.release();
+      }
+    });
+
+    it("still shows nothing when neither context is set", async () => {
+      const client = await freshClient();
+      try {
+        const { rows } = await client.query(`select user_id from memberships`);
+        expect(rows).toHaveLength(0);
+      } finally {
+        client.release();
+      }
+    });
+  });
+
   it("WITH CHECK: cannot insert a row belonging to another tenant", async () => {
-    const client = await app.connect();
+    const client = await freshClient();
     try {
       await client.query(`select set_config('app.tenant_id', $1, false)`, [TENANT_B]);
       await expect(
