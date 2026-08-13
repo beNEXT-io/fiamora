@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 /**
@@ -6,6 +7,13 @@ import { defineConfig } from "vitest/config";
  * (ADR-0010).
  */
 export default defineConfig({
+  resolve: {
+    // Mirrors the `@/*` path in tsconfig.json. Next resolves it from there;
+    // vitest does not read tsconfig paths, so it needs stating once here.
+    alias: {
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+    },
+  },
   test: {
     environment: "node",
     // Loads .env locally; CI passes both database URLs as workflow env.

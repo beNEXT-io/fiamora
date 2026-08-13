@@ -21,6 +21,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -188,9 +189,31 @@ export const events = pgTable(
     type: text("type").notNull(), // e.g. "OrderCreated"
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
     actorUserId: uuid("actor_user_id"),
+    /**
+     * Caller-supplied idempotency key, unique per tenant when present.
+     *
+     * `recordEvent` runs in its own transaction (modules/README rule 3 — no
+     * shared handles, so extraction stays mechanical), which means a caller can
+     * commit its own work and then fail before the event lands. The retry is
+     * what makes that survivable, and this key is what stops the retry writing
+     * a second copy. Append-only means a duplicate could never be deleted,
+     * only compensated.
+     */
+    reference: text("reference"),
     createdAt: createdAt(),
   },
-  (t) => [index("events_tenant_stream_idx").on(t.tenantId, t.stream)],
+  (t) => [
+    index("events_tenant_stream_idx").on(t.tenantId, t.stream),
+    /**
+     * Deliberately NOT a partial index. Postgres treats NULLs as distinct in a
+     * unique index, so events without a reference never collide and append
+     * freely — identical behaviour to `where reference is not null`, without
+     * the cost: `ON CONFLICT` can only infer a partial index if the statement
+     * repeats its exact predicate, and getting that subtly wrong fails at
+     * runtime rather than at compile time.
+     */
+    uniqueIndex("events_tenant_reference_key").on(t.tenantId, t.reference),
+  ],
 );
 
 /* ------------------------------------------------------------------ */
