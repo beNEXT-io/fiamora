@@ -3,12 +3,23 @@ services:
   postgres:
     image: postgres:16
     environment:
-      POSTGRES_USER: fiamora
+      POSTGRES_USER: fiamora # owner/admin role — migrations only (ADR-0010)
       POSTGRES_PASSWORD: fiamora_dev # local only — never a real credential
       POSTGRES_DB: fiamora
+      # Password for the least-privilege runtime role, applied by the init
+      # script below. Local only, same class as POSTGRES_PASSWORD above.
+      APP_DB_PASSWORD: fiamora_app_dev
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Creates fiamora_app on first boot of an empty volume. The migration
+      # creates the role too, but without a password (see the script).
+      - ./infra/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fiamora -d fiamora"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
 volumes:
   pgdata:
