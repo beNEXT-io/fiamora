@@ -3,10 +3,12 @@
 Eight beats, one continuous story. Every slice advances a numbered step;
 the MVP is done when the whole script runs live without hand-waving.
 
-- [x] **1. Issuer signs in** — magic link / passkey via the managed IdP.
-      Lands on an empty tenant.
-      *(SPEC-0001, PRs #11–#13. Runs on the local stub provider today; the
-      Cognito implementation behind the same seam is still to come.)*
+- [x] **1. Issuer signs in** — emailed one-time code (passkey to follow) via
+      the managed IdP. Lands on an empty tenant.
+      *(SPEC-0001, PRs #11–#13, #19. A code rather than a magic link: Cognito
+      supports email OTP natively, while magic links need three custom-auth
+      Lambdas — the work ADR-0008's tripwire exists to avoid. Runs on the local
+      stub today; the Cognito provider goes behind the same seam next.)*
 - [x] **2. Creates a branded marketplace** — name, slug, logo, colours.
       Opens the investor portal on its own URL and it *looks like theirs*.
       *(SPEC-0001, PRs #16–#17. `pnpm smoke` drives beats 1 and 2 end to end in

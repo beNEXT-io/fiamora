@@ -18,7 +18,11 @@ const authEnvSchema = z.object({
    */
   AUTH_SECRET: z.string().min(32, "AUTH_SECRET must be at least 32 characters"),
 
-  /** Absolute origin, used to build sign-in links. */
+  /**
+   * Absolute origin of the app. Decides whether session and pending cookies
+   * are issued `Secure` and `__Host-` prefixed — it no longer builds sign-in
+   * links, because there are none: sign-in is a code typed into our own form.
+   */
   AUTH_URL: z.string().url().default("http://localhost:3000"),
 });
 

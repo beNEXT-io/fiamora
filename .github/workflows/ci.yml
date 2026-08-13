@@ -68,7 +68,7 @@ jobs:
       - run: pnpm build
       # Boots the app and drives one real sign-in over HTTP. Everything above
       # this line was green while `pnpm dev` was broken for several PRs, while
-      # the stub issued links no route could redeem, and while the session
+      # the stub issued credentials no route could redeem, and while the session
       # cookie was unstorable in Safari — none of which a check that never
       # starts a server can see. See apps/web/scripts/smoke.mjs.
       - run: pnpm smoke

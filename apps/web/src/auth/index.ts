@@ -1,7 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { authEnv } from "./env";
+import { pendingCookie, readPendingSignIn, sealPendingSignIn } from "./pending";
 import { createStubProvider } from "./providers/stub";
-import type { IdentityProvider } from "./seam";
+import { InvalidSignInCodeError, type IdentityProvider, type VerifiedIdentity } from "./seam";
 import { readSession, renewSession, sessionCookie, type Session } from "./session";
 
 /**
@@ -11,9 +13,10 @@ import { readSession, renewSession, sessionCookie, type Session } from "./sessio
  * than left to discipline.
  */
 export type { IdentityProvider, VerifiedIdentity } from "./seam";
-export { InvalidSignInTokenError } from "./seam";
+export { InvalidSignInCodeError } from "./seam";
 export type { Session } from "./session";
 export { sessionCookie } from "./session";
+export { pendingCookie } from "./pending";
 export type { SessionCookieConfig } from "./session";
 export { createSession } from "./session";
 
@@ -32,7 +35,7 @@ export function identityProvider(): IdentityProvider {
   const env = authEnv();
   switch (env.AUTH_PROVIDER) {
     case "stub":
-      provider = createStubProvider({ baseUrl: env.AUTH_URL });
+      provider = createStubProvider();
       return provider;
     case "cognito":
       // Lands in the Cognito PR, behind this same seam. Until then, failing
@@ -82,4 +85,80 @@ export async function destroySession(): Promise<void> {
   const store = await cookies();
   const cookie = sessionCookie();
   store.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
+}
+
+/**
+ * Starts sign-in and stores the attempt. Only callable where cookies are
+ * writable — server actions and route handlers.
+ *
+ * A provider failure is deliberately INDISTINGUISHABLE from success. With a
+ * real provider, "no such user" is one of the ways `startSignIn` fails, and if
+ * that meant no pending cookie, the next page would render the email box
+ * instead of the code box — turning the shape of the form into an
+ * account-existence oracle, which is exactly the leak the seam's contract
+ * forbids. So a failure still seals an attempt, with a continuation no provider
+ * will ever accept.
+ */
+export async function startSignIn(email: string): Promise<void> {
+  let continuation: string;
+  try {
+    ({ continuation } = await identityProvider().startSignIn({ email }));
+  } catch (cause) {
+    console.error("[auth] startSignIn failed", summarise(cause));
+    continuation = randomBytes(32).toString("base64url");
+  }
+
+  const store = await cookies();
+  const cookie = pendingCookie();
+  store.set(cookie.name, await sealPendingSignIn({ email, continuation }), cookie.options);
+}
+
+/**
+ * The address of the sign-in attempt in progress, or null.
+ *
+ * Deliberately does NOT return the continuation. Callers are server components
+ * rendering a form, and a continuation that reaches a page is one hidden input
+ * or one debug dump away from being in the RSC payload — a live authentication
+ * attempt in the browser, which pending.ts and the seam both forbid.
+ */
+export async function getPendingSignIn(): Promise<{ email: string } | null> {
+  const store = await cookies();
+  const pending = await readPendingSignIn(store.get(pendingCookie().name)?.value);
+  return pending ? { email: pending.email } : null;
+}
+
+/**
+ * What is safe to log about a provider failure.
+ *
+ * Never the error object: an SDK error can carry the request it failed on,
+ * including the continuation, and this goes to a log aggregator.
+ */
+function summarise(cause: unknown): string {
+  if (cause instanceof Error) return `${cause.name}`;
+  return typeof cause;
+}
+
+/**
+ * Completes sign-in and returns the verified identity, clearing the pending
+ * cookie either way.
+ *
+ * Cleared on failure as well as success, so a wrong code costs a fresh attempt
+ * rather than leaving a live continuation in the browser for someone to keep
+ * guessing against. Throws `InvalidSignInCodeError` — including when there is
+ * no attempt at all, because "you have no attempt in progress" and "your code
+ * is wrong" are the same answer to anyone guessing.
+ */
+export async function completeSignIn(code: string): Promise<VerifiedIdentity> {
+  const store = await cookies();
+  const cookie = pendingCookie();
+  const pending = await readPendingSignIn(store.get(cookie.name)?.value);
+
+  store.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
+  if (!pending) throw new InvalidSignInCodeError();
+
+  return identityProvider().completeSignIn({
+    email: pending.email,
+    code,
+    continuation: pending.continuation,
+  });
 }

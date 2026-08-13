@@ -9,7 +9,7 @@ Nothing is wired end to end yet. This slice is the walking skeleton: it proves *
 
 ## In scope
 
-- **Issuer sign-in** via Cognito **email magic link** (ADR-0008), consumed as a standard OIDC IdP behind the server/BFF boundary.
+- **Issuer sign-in** via Cognito **passwordless email one-time code** (ADR-0008, amended during step 4b), consumed behind the server/BFF boundary.
 - **Tenant auto-provision** on first sign-in (idempotent), with the user as `owner` membership.
 - **Marketplace create + read**: name, slug, branding (logo URL + primary colour). Nothing more.
 - **Public marketplace page** at `/m/[slug]` rendering the branding for anonymous visitors.
@@ -18,14 +18,14 @@ Nothing is wired end to end yet. This slice is the walking skeleton: it proves *
 
 ## Non-goals (explicitly out — do not build)
 
-Offerings, orders, KYC, payments, chain/token, investor accounts, distributions. **Passkeys** (fast-follow after magic link — ADR-0008). Custom domains / BYOD. Teams or roles beyond the single `owner`. Theming beyond logo + primary colour. i18n, notifications/email templates beyond the magic-link itself, dashboards, admin-UI polish. No projections/read-models over events yet — append only.
+Offerings, orders, KYC, payments, chain/token, investor accounts, distributions. **Passkeys** (fast-follow — ADR-0008; native in Cognito, so cheap once the pool exists). Custom domains / BYOD. Teams or roles beyond the single `owner`. Theming beyond logo + primary colour. i18n, notifications/email templates beyond the sign-in code itself, dashboards, admin-UI polish. No projections/read-models over events yet — append only.
 
 ## Auth approach (from ADR-0008)
 
 - **Provider**: Amazon Cognito user pool, **eu-west-2**. Magic link via Cognito custom-auth Lambda triggers, based on the AWS `amazon-cognito-passwordless-auth` sample.
 - **Seam first (see step 4)**: the app depends on an internal **OIDC-verify/session seam (interface)**, never on Cognito specifics. The Next.js server layer is the BFF for now: it verifies OIDC tokens through the seam, issues an app session (httpOnly, Secure, SameSite cookie; short-lived), and injects identity + tenant context **server-side only**.
 - **Tenant context comes from the session/membership, never from request input** (iron rule #2/#6).
-- **Fallback trigger (ADR-0008)**: if the magic-link custom-auth work exceeds ~2 days, switch this slice to **Auth0 EU** (standard OIDC, near-drop-in passwordless) and migrate later. Because callers depend only on the seam, this is a provider swap, not a rewrite. Treat it as a real stop-and-ask checkpoint (step 4), not a footnote.
+- **Fallback trigger (ADR-0008)**: if the passwordless work exceeds ~2 days, switch this slice to **Auth0 EU** (standard OIDC, near-drop-in passwordless) and migrate later. Because callers depend only on the seam, this is a provider swap, not a rewrite. Treat it as a real stop-and-ask checkpoint (step 4), not a footnote. **Choosing native email OTP over magic links is what keeps this unspent** — the Lambda work was the thing the tripwire was measuring.
 
 ## Security requirements (P0 — this slice sets the tenancy foundation)
 
@@ -133,7 +133,9 @@ deliberately weakened policy before being trusted.
 ## Acceptance criteria (all testable; failure cases are mandatory, not optional)
 
 **Auth & provisioning**
-- **A1** A new issuer completes magic-link sign-in and lands authenticated; exactly one `users` row is created. Signing in again creates no duplicate (idempotent).
+- **A1** A new issuer completes passwordless sign-in and lands authenticated; exactly one `users` row is created. Signing in again creates no duplicate (idempotent).
+  - **Amended during step 4b.** This said "magic-link sign-in". Cognito supports **email one-time codes natively**; magic links are not native and need three custom-auth Lambdas plus KMS and SES — the work ADR-0008's ~2-day tripwire exists to avoid. The residency decision that actually drove ADR-0008 is unaffected, and passkeys remain native for the fast-follow. What is given up is cross-browser sign-in: a code must be typed into the browser that asked for it.
+  - The seam changed shape with it: `startSignIn` returns an **opaque continuation** that `completeSignIn` must be given back, because the provider's first call returns a session its second call requires. A stateless `redeem(token)` could not express that. The continuation never reaches the browser in readable form — it is held in an encrypted, short-lived cookie.
 - **A2** First sign-in provisions exactly one `tenant` + one `owner` `membership`; repeat sign-in creates neither a second tenant nor membership (proven by test). Uses the tenant bootstrap pattern above — app-generated UUID, context set in-transaction, entirely as `fiamora_app` (A17).
 - **A3** The app session carries the user; tenant context is derived from the session/membership, and a forged tenant id in a request header/body/param is ignored.
 
@@ -205,8 +207,10 @@ production keys.
 **Known gaps, deliberately not in this slice** (each needs its own change, and
 none blocks the demo):
 
-- No rate limiting on `POST /api/auth/request-link` — anyone can trigger
-  unbounded sign-in emails for any address.
+- No rate limiting on the sign-in server actions in `app/sign-in/page.tsx`.
+  Burning the attempt on a wrong guess caps a guesser at one try per code, but
+  nothing caps *attempts*: automated start-and-guess cycles are bounded only by
+  10^6, and each one mails the victim. This is the next PR.
 - No Content-Security-Policy anywhere. `/m/[slug]` is the first page to load a
   tenant-supplied remote image, so that host sees every visitor's IP and
   user-agent.

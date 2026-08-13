@@ -12,5 +12,11 @@ Deliberately deferred from the target architecture, with their triggers:
 - D7 DSS vs partner — trigger: licensing decision ~Q1 2027.
 - Ops console with SSO/roles — trigger: first non-founder operator.
 - SQS/outbox, OpenTofu multi-env, OTel vendor — triggers per ADR-0002/0007.
+- Magic-link sign-in — trigger: a real need to sign in on a different device or
+  browser from the one that asked. Deferred during SPEC-0001 step 4b in favour
+  of Cognito's **native** email one-time code, which needs no Lambda triggers;
+  magic links need three, plus KMS and SES (ADR-0008 amendment). The seam
+  already models "start, then complete with an opaque continuation", so reviving
+  this is a provider change, not an interface change.
 
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.
