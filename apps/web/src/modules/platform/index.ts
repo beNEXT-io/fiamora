@@ -5,10 +5,10 @@
  * to `ledger`, and chain operations to `chain`. See src/modules/README.md.
  */
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, withTenant, withUser } from "@/db";
-import { memberships, tenants, users } from "@/db/schema";
+import { marketplaces, memberships, tenants, users } from "@/db/schema";
 import { recordEvent } from "@/modules/ledger";
 
 export type TenantId = string & { readonly __brand: "TenantId" };
@@ -18,6 +18,21 @@ export class InvalidRequestError extends Error {
   readonly name = "InvalidRequestError";
   constructor(detail: string) {
     super(`Invalid request: ${detail}`);
+  }
+}
+
+/**
+ * Thrown when a slug is already held by ANOTHER tenant (A9).
+ *
+ * Deliberately carries the slug and nothing else — no Postgres message, no
+ * constraint name, no hint as to who holds it. Callers map it to a clean 4xx.
+ */
+export class SlugTakenError extends Error {
+  readonly name = "SlugTakenError";
+  readonly slug: string;
+  constructor(slug: string) {
+    super(`That address is already in use: ${slug}`);
+    this.slug = slug;
   }
 }
 
@@ -220,6 +235,250 @@ export async function recordTenantCreated(input: {
     actorUserId: input.userId,
     reference: `tenant.created:${input.tenantId}`,
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Marketplaces                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Subdomain-safe: lowercase alphanumerics and interior hyphens, 1–63 chars.
+ * This slug is a public URL segment today (`/m/<slug>`) and a candidate
+ * subdomain later, so it is validated against the stricter of the two.
+ */
+const SLUG_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Branding rules, defined once and applied on BOTH write and read.
+ *
+ * Re-validating on read is not belt-and-braces: `branding` is free-form jsonb,
+ * so a row can be written by anything with INSERT on the table — a fixture, a
+ * migration, a future import job — without passing through `createMarketplace`.
+ * These values are rendered into an <img src> and a style attribute on a page
+ * that is public, so the render path must not trust what it reads.
+ */
+const logoUrlSchema = z
+  .string()
+  .url()
+  .max(2048)
+  // Allowlisted, not blocklisted: `javascript:` and `data:` are URLs too. http
+  // is excluded as well — it is mixed content on an https page and blocked.
+  .refine((value) => value.startsWith("https://"), "must be an https:// URL");
+
+/** Anything looser than an exact hex literal is CSS injection. */
+const primaryColorSchema = z
+  .string()
+  .regex(/^#[0-9a-f]{6}$/i, "must be a hex colour such as #1a2b3c");
+
+const createMarketplaceSchema = z.object({
+  tenantId: z.string().uuid(),
+  actorUserId: z.string().uuid(),
+  name: z.string().trim().min(1).max(200),
+  slug: z
+    .string()
+    .regex(
+      SLUG_PATTERN,
+      "must be 1–63 lowercase letters, digits or hyphens, and may not start or end with a hyphen",
+    ),
+  logoUrl: logoUrlSchema,
+  primaryColor: primaryColorSchema,
+});
+
+export interface CreateMarketplaceResult {
+  marketplaceId: string;
+  /** False when this tenant already had that slug — see the idempotency note. */
+  created: boolean;
+}
+
+export interface MarketplaceSummary {
+  id: string;
+  name: string;
+  slug: string;
+  logoUrl: string | null;
+  primaryColor: string | null;
+}
+
+/**
+ * Reads stored branding, nulling anything that does not satisfy the same rules
+ * a write would have to. Fields are validated independently so one bad value
+ * does not discard a good one, and a missing field is simply absent rather
+ * than an error — rows predating this feature carry `{}`.
+ */
+function readBranding(value: unknown): { logoUrl: string | null; primaryColor: string | null } {
+  const source: Record<string, unknown> =
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+
+  const logoUrl = logoUrlSchema.safeParse(source.logoUrl);
+  const primaryColor = primaryColorSchema.safeParse(source.primaryColor);
+
+  return {
+    logoUrl: logoUrl.success ? logoUrl.data : null,
+    primaryColor: primaryColor.success ? primaryColor.data : null,
+  };
+}
+
+/**
+ * Creates a marketplace for a tenant (A7), rejecting a slug another tenant
+ * already holds (A9) and an ill-formed slug (A10).
+ *
+ * WHY THERE IS NO PRE-FLIGHT "IS THIS SLUG FREE?" SELECT
+ *
+ * `marketplaces.slug` is globally unique, but the table is RLS-scoped by
+ * tenant. Selecting a slug held by another tenant returns ZERO ROWS — so a
+ * pre-check does not merely race, it returns the wrong answer and the insert
+ * fails anyway. The unique index is enforced beneath RLS, so the constraint
+ * violation is the only truthful signal. (Verified against Postgres 16 as
+ * `fiamora_app`: invisible row, and 23505 on insert.)
+ *
+ * WHY A SAME-TENANT DUPLICATE IS IDEMPOTENT RATHER THAN AN ERROR
+ *
+ * The event is appended in `recordEvent`'s own transaction (modules/README
+ * rule 3), so a crash between the two commits leaves a marketplace with no
+ * creation record — permanently, in an append-only table, exactly the audit gap
+ * ADR-0005 exists to close. Returning the caller's existing row instead of
+ * throwing means a retry reaches the unconditional `recordEvent` below and
+ * repairs it.
+ *
+ * Note the limit, which is NOT the same as `recordTenantCreated`: that one is
+ * re-attempted on every sign-in, so it heals on its own. This one heals only if
+ * the same slug is submitted again, which is why the failure banner tells the
+ * user to retry with the same address rather than a different one. A
+ * reconciliation pass belongs here eventually; it is not worth a job table in
+ * phase 0a (CLAUDE.md extraction triggers).
+ *
+ * A duplicate is still refused at the UI: `created: false` is what the caller
+ * turns into "you already have one of those". The distinction that matters here
+ * is between *your own* slug (repairable) and *someone else's* (refused).
+ */
+export async function createMarketplace(request: unknown): Promise<CreateMarketplaceResult> {
+  const input = parse(createMarketplaceSchema, request);
+
+  // The actor must belong to the tenant being written to. The page already
+  // derives both from the session, so this is redundant today — but this
+  // signature becomes an RPC at extraction time (ADR-0002), and an unverified
+  // actor id in `events.actor_user_id` is a forged audit attribution.
+  await assertMembership(input.actorUserId, input.tenantId);
+
+  let row = await findOwnMarketplaceBySlug(input.tenantId, input.slug);
+  let created = false;
+
+  if (!row) {
+    const marketplaceId = randomUUID();
+    try {
+      await withTenant(input.tenantId, (tx) =>
+        tx.insert(marketplaces).values({
+          id: marketplaceId,
+          tenantId: input.tenantId,
+          name: input.name,
+          slug: input.slug,
+          branding: { logoUrl: input.logoUrl, primaryColor: input.primaryColor },
+        }),
+      );
+      row = { id: marketplaceId, name: input.name, slug: input.slug };
+      created = true;
+    } catch (error) {
+      if (!isUniqueViolation(error, "marketplaces_slug_unique")) throw error;
+
+      // Two possibilities, and the aborted transaction above cannot tell them
+      // apart: another tenant holds the slug, or this tenant raced itself
+      // between the lookup and the insert. Only a fresh look distinguishes
+      // them, and calling the loser of a self-race "taken by someone else"
+      // would be a lie.
+      row = await findOwnMarketplaceBySlug(input.tenantId, input.slug);
+      if (!row) throw new SlugTakenError(input.slug);
+    }
+  }
+
+  // Unconditional, with a deterministic reference: a normal call de-duplicates,
+  // and a call that follows a crashed one repairs the missing event.
+  await recordEvent({
+    tenantId: input.tenantId,
+    stream: `marketplace:${row.id}`,
+    type: "MarketplaceCreated",
+    // Built from the PERSISTED row, not the request. On the idempotent path the
+    // request may carry a different name, and an audit record that disagrees
+    // with the row it describes is worse than one that is missing.
+    payload: { marketplaceId: row.id, name: row.name, slug: row.slug },
+    actorUserId: input.actorUserId,
+    reference: `marketplace.created:${row.id}`,
+  });
+
+  return { marketplaceId: row.id, created };
+}
+
+/** The tenant's own row for a slug, or null. Another tenant's row is invisible here. */
+async function findOwnMarketplaceBySlug(
+  tenantId: string,
+  slug: string,
+): Promise<{ id: string; name: string; slug: string } | null> {
+  const rows = await withTenant(tenantId, (tx) =>
+    tx
+      .select({ id: marketplaces.id, name: marketplaces.name, slug: marketplaces.slug })
+      .from(marketplaces)
+      .where(eq(marketplaces.slug, slug))
+      .limit(1),
+  );
+  return rows[0] ?? null;
+}
+
+/** Throws unless `userId` holds a membership in `tenantId`. */
+async function assertMembership(userId: string, tenantId: string): Promise<void> {
+  const rows = await withUser(userId, (tx) =>
+    tx
+      .select({ id: memberships.id })
+      .from(memberships)
+      .where(and(eq(memberships.userId, userId), eq(memberships.tenantId, tenantId)))
+      .limit(1),
+  );
+  if (!rows[0]) {
+    throw new InvalidRequestError("actorUserId is not a member of tenantId");
+  }
+}
+
+/**
+ * The tenant's own marketplaces (A7). Scoped by `withTenant`, so another
+ * tenant's rows are not merely filtered out — they are never returned by the
+ * database in the first place.
+ */
+export async function listMarketplaces(tenantId: string): Promise<MarketplaceSummary[]> {
+  const input = parse(z.string().uuid(), tenantId);
+
+  const rows = await withTenant(input, (tx) =>
+    tx
+      .select({
+        id: marketplaces.id,
+        name: marketplaces.name,
+        slug: marketplaces.slug,
+        branding: marketplaces.branding,
+      })
+      .from(marketplaces)
+      .orderBy(desc(marketplaces.createdAt)),
+  );
+
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    ...readBranding(row.branding),
+  }));
+}
+
+/**
+ * True when `error` — or anything it wraps — is a unique violation on the named
+ * constraint.
+ *
+ * The cause chain is walked because drizzle may wrap the driver error, and the
+ * constraint name is checked because "some unique index was violated" is not
+ * specific enough to turn into a message about a slug.
+ */
+function isUniqueViolation(error: unknown, constraint: string): boolean {
+  for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
+    const candidate = cause as { code?: unknown; constraint?: unknown };
+    if (candidate.code === "23505" && candidate.constraint === constraint) return true;
+  }
+  return false;
 }
 
 function slugify(value: string): string {

@@ -107,10 +107,13 @@ from `MIGRATION_DATABASE_URL`.
 - **A16** The runtime **refuses to start** if its database role is a superuser or has `BYPASSRLS` (checked at boot against `pg_roles`); runtime and migration connections use **distinct env vars** (`APP_DATABASE_URL`, `MIGRATION_DATABASE_URL`) with no shared `DATABASE_URL` fallback (ADR-0010 — fail-closed, so a mis-wired role stops the app rather than silently bypassing RLS).
 
 **Marketplace**
-- **A7** An authenticated issuer creates a marketplace (name, slug, logo URL, primary colour) persisted scoped to their tenant; it appears in `listMyMarketplaces` for that tenant only.
+- **A7** An authenticated issuer creates a marketplace (name, slug, logo URL, primary colour) persisted scoped to their tenant; it appears in `listMarketplaces` for that tenant only.
 - **A8** `/m/[slug]` renders the marketplace's logo + primary colour for an anonymous visitor; an unknown slug returns a clean 404 page, not an error.
-- **A9** A duplicate slug is rejected with a **typed domain error surfaced as a 4xx** — no 500, no leaked Postgres constraint text.
-- **A10** An invalid slug (uppercase, spaces, symbols) is rejected with a typed validation error.
+- **A9** A duplicate slug is rejected with a **typed domain error** (`SlugTakenError`) — no 500, no leaked Postgres constraint text on any surface.
+  - **Amended during step 6.** The create surface is a server action, not a JSON route (see the step 6 note below), so the user-facing outcome is a **303 back to the form with a clean banner** rather than a literal 4xx status. The requirement the "4xx" stood for — a typed domain error, no crash, nothing from Postgres — is unchanged and is what the tests assert.
+  - A slug held by **another tenant** is refused with `SlugTakenError`. A slug the **caller's own tenant** already holds returns the existing marketplace with `created: false`, which the UI surfaces as its own "you already have one of those" banner. That asymmetry is deliberate: the event is appended in `recordEvent`'s own transaction, so the idempotent path is what lets a retry after a crash repair a missing `MarketplaceCreated`.
+  - The duplicate is detected by catching the unique violation, **not** by a pre-flight lookup. Under RLS a slug held by another tenant reads back as zero rows, so a pre-check reports it free and the insert fails anyway.
+- **A10** An invalid slug (uppercase, spaces, symbols, leading/trailing hyphen, over 63 chars) is rejected with a typed validation error, as are a non-https logo URL and a primary colour that is not an exact six-digit hex literal (both are rendered into a public page).
 
 **Audit**
 - **A11** Creating a tenant and a marketplace each append one event (`TenantCreated`, `MarketplaceCreated`) via `ledger.recordEvent`; a direct `UPDATE`/`DELETE` on `events` as `fiamora_app` fails (append-only grant test).
@@ -137,8 +140,8 @@ All ACs met and CI green (with the Postgres service and role split); ADR-0008 an
 3. **`ledger.recordEvent`** + append-only grant test.
 4. **Auth — seam first, then Cognito.** Define the OIDC-verify/session **seam (interface)** first, then implement behind it: a **local stub** as the first implementation (this resolves the dev-auth question — tests stub the seam, no AWS), then **Cognito** (dev user pool + magic-link custom auth). **Time-box the magic-link work; if it exceeds the ADR-0008 tripwire (~2 days), halt and surface the switch-to-Auth0-EU decision to Martin** rather than pushing on. Callers depend only on the seam, never Cognito specifics.
 5. **Tenant auto-provision** on first sign-in (idempotent) + owner membership + `TenantCreated` event. **Follow the bootstrap pattern below — the first tenant INSERT has no tenant context yet and will be refused.**
-6. **Marketplace create** (validation, typed errors, slug uniqueness) + `MarketplaceCreated` event.
-7. **Public `/m/[slug]`** page rendering branding + 404.
+6. **Marketplace create** (validation, typed errors, slug uniqueness) + `MarketplaceCreated` event. **Server action, not a JSON route** — the form works without client JavaScript and phase 0a has no API consumer to justify one. `pnpm smoke` drives the no-JS form path, because nothing else reaches a server action.
+7. **Public `/m/[slug]`** page rendering branding + 404. **An anonymous visitor has no session, so no membership, so no tenant context — and `marketplaces` is RLS'd on `tenant_id`.** Resolve it the way step 5's bootstrap and migration 0004's self-read were resolved, with a narrow transaction-local GUC, and keep the widening to `FOR SELECT`; do not weaken A6.
 8. **Isolation + idempotency + failure-case tests** (A2, A5, A6, A9, A10, A11, A15).
 9. **Review pass** (`/review` + `fiamora-reviewer`), open PR, CI green, merge.
 
