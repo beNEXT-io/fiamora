@@ -26,6 +26,13 @@ carry everything the code needs to know.
 2. **Tenancy**: every tenant-scoped table has `tenant_id` + RLS; all queries
    on them go through `withTenant` (`apps/web/src/db/index.ts`). Never trust a
    tenant id from user input — derive it from the session.
+   - A new table means a new policy, keyed on **that table's own** tenant
+     column — which is `id` on `tenants`, not `tenant_id`. `ENABLE` *and*
+     `FORCE ROW LEVEL SECURITY`: the owner bypasses RLS without FORCE.
+   - Policies compare against
+     `nullif(current_setting('app.tenant_id', true), '')::uuid`. Without
+     `nullif`, cleared context is an empty string and `''::uuid` raises
+     rather than matching no rows.
 3. **Append-only**: `events` and `verdicts` tables are INSERT-only.
    Corrections are new reversing entries, never UPDATE/DELETE.
 4. **Every investor-facing gate** calls `compliance.evaluate(...)` and
@@ -57,7 +64,10 @@ pnpm lint
    founder edits/approves it. No non-trivial work without a spec.
 2. **Plan mode** for anything touching money, tenancy, auth, or migrations.
 3. Implement with tests. Money-path tests must cover failure cases and
-   idempotent replays, not just happy paths.
+   idempotent replays, not just happy paths. Security tests must be
+   mutation-free: assert the privilege (`has_schema_privilege`), never attempt
+   the forbidden act — if the property regresses, the attempt *succeeds* and
+   corrupts the thing under test. Prove they can fail before trusting them.
 4. `/review` (or the `fiamora-reviewer` agent) before every PR. The founder
    reviews and merges — Claude never merges.
 5. Decisions get ADRs (`/adr`). Deferred is a status, not a deletion —
