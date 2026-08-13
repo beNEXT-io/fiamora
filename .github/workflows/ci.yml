@@ -6,6 +6,24 @@ on:
 jobs:
   build-test:
     runs-on: ubuntu-latest
+    # RLS cannot be exercised against a mock, and cannot be exercised as a
+    # superuser either (ADR-0010) — so the substrate tests need a real database
+    # and a real least-privilege role.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fiamora # owner/admin — migrations only
+          POSTGRES_PASSWORD: fiamora_ci # throwaway CI credential
+          POSTGRES_DB: fiamora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fiamora -d fiamora"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      MIGRATION_DATABASE_URL: postgres://fiamora:fiamora_ci@localhost:5432/fiamora
+      APP_DATABASE_URL: postgres://fiamora_app:fiamora_app_ci@localhost:5432/fiamora
     steps:
       - uses: actions/checkout@v7
         with:
@@ -25,6 +43,15 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The migration creates fiamora_app but deliberately sets no password —
+      # migrations run in production too, and a credential in migration history
+      # is a committed secret. Each environment assigns it: this step for CI,
+      # the docker-compose init script locally.
+      - name: Migrate, then give the runtime role its CI password
+        run: |
+          pnpm db:migrate
+          PGPASSWORD=fiamora_ci psql -h localhost -U fiamora -d fiamora \
+            -c "ALTER ROLE fiamora_app PASSWORD 'fiamora_app_ci';"
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test

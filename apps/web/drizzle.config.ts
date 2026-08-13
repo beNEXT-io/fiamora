@@ -4,5 +4,6 @@ export default defineConfig({
   schema: "./src/db/schema.ts",
   out: "./drizzle",
   dialect: "postgresql",
-  dbCredentials: { url: process.env.DATABASE_URL! },
+  // Migrations run as the owner/admin role (ADR-0010). Never the runtime role.
+  dbCredentials: { url: process.env.MIGRATION_DATABASE_URL! },
 });
