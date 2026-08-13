@@ -1,6 +1,6 @@
 # SPEC-0001 — Tracer slice: issuer sign-in → branded marketplace
 
-**Status**: ready to plan · **Demo beats advanced**: 1, 2
+**Status**: **delivered** (PRs #10–#17), with one item deferred — see *Closeout* below · **Demo beats advanced**: 1, 2
 **Related**: ADR-0002 (modular monolith), ADR-0004 (RLS tenancy), ADR-0005 (money/events/verdicts), ADR-0008 (Cognito OIDC), ADR-0010 (DB role separation). **Iron rules**: #2 tenancy, #3 append-only, #5 module boundaries, #6 verified identity.
 
 ## Problem
@@ -170,6 +170,49 @@ deliberately weakened policy before being trusted.
 - **Unit**: `withTenant` param-binding + UUID rejection; slug validation; typed-error mapping.
 - **Integration (real Postgres via docker compose, connecting as `fiamora_app`)**: RLS cross-tenant isolation (A5/A6) — the headline test; role-cannot-bypass + append-only grant (A15/A11); idempotent provisioning (A2). RLS cannot be exercised against a mock or as a superuser, so these run against a real DB as the restricted role.
 - **Flow**: sign-in → create marketplace → view `/m/[slug]`, with the OIDC seam stubbed (the local stub is the first seam implementation — step 4). Keep it light; the DB tests carry the security weight.
+
+## Closeout
+
+Delivered across PRs #10–#17. Demo beats 1 and 2 run live, and `pnpm smoke`
+drives both in CI on every push — sign in, create a marketplace, then fetch
+`/m/<slug>` with no cookie at all.
+
+**Every acceptance criterion is met and tested** (164 tests), with one exception
+and two amendments, all recorded above rather than quietly absorbed:
+
+- **A9/A10 amended** (step 6): the "4xx" is realised as a 303 with a clean
+  banner, because the create surface is a server action rather than a JSON
+  route. The requirement it stood for — typed domain error, no 500, nothing
+  from Postgres — is unchanged.
+- **A6 amended** (step 7): it named only `app.tenant_id`, which became literally
+  false once `app.user_id` and `app.public_slug` existed. Restated as the
+  conjunction, with exactly two enumerated `FOR SELECT` exceptions.
+
+**Deferred — step 4b, Cognito behind the seam.** The OIDC seam, the session
+layer and a local stub provider all shipped in #11; what has *not* been built is
+the Cognito implementation behind the seam. It is blocked on AWS access (SSO
+token expired, and `infra/` carries no CDK yet), not on design. Because callers
+depend only on the seam and never on provider specifics — enforced by
+`auth/__tests__/seam-boundary.test.ts` — this remains a provider swap rather
+than a rewrite, and **the ADR-0008 ~2-day tripwire has not started**: no
+magic-link custom-auth work has been attempted. When it does start, the
+tripwire applies from that point, and exceeding it means switching to Auth0 EU
+rather than pushing on.
+
+Phase 0a is non-custodial throughout: test-mode only, no client money, no
+production keys.
+
+**Known gaps, deliberately not in this slice** (each needs its own change, and
+none blocks the demo):
+
+- No rate limiting on `POST /api/auth/request-link` — anyone can trigger
+  unbounded sign-in emails for any address.
+- No Content-Security-Policy anywhere. `/m/[slug]` is the first page to load a
+  tenant-supplied remote image, so that host sees every visitor's IP and
+  user-agent.
+- Nothing enforces the Node version. The repo needs ≥22.12 for `require(esm)`
+  and `.nvmrc` says 24, but a shell that resolves an older 22.x fails to load
+  the vitest config with an error that names neither cause nor fix.
 
 ## Definition of Done
 

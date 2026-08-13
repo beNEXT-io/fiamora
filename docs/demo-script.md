@@ -3,10 +3,14 @@
 Eight beats, one continuous story. Every slice advances a numbered step;
 the MVP is done when the whole script runs live without hand-waving.
 
-- [ ] **1. Issuer signs in** — magic link / passkey via the managed IdP.
+- [x] **1. Issuer signs in** — magic link / passkey via the managed IdP.
       Lands on an empty tenant.
-- [ ] **2. Creates a branded marketplace** — name, slug, logo, colours.
+      *(SPEC-0001, PRs #11–#13. Runs on the local stub provider today; the
+      Cognito implementation behind the same seam is still to come.)*
+- [x] **2. Creates a branded marketplace** — name, slug, logo, colours.
       Opens the investor portal on its own URL and it *looks like theirs*.
+      *(SPEC-0001, PRs #16–#17. `pnpm smoke` drives beats 1 and 2 end to end in
+      CI on every push, including the anonymous fetch of `/m/<slug>`.)*
 - [ ] **3. Builds an offering** — name, token count, price (entered in
       pounds, stored in pence), eligibility choices compiled to a versioned
       ruleset.
