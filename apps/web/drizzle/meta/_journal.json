@@ -22,6 +22,20 @@
       "when": 1786584856270,
       "tag": "0002_events_idempotency_key",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1786629138306,
+      "tag": "0003_users_oidc_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1786632944997,
+      "tag": "0004_membership_self_read",
+      "breakpoints": true
     }
   ]
 }

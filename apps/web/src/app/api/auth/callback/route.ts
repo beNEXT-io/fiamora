@@ -6,6 +6,11 @@ import {
   createSession,
   identityProvider,
 } from "@/auth";
+import {
+  getOrCreateUserFromOidc,
+  provisionTenantForUser,
+  recordTenantCreated,
+} from "@/modules/platform";
 
 /**
  * BFF: complete sign-in. Redeems the token through the seam, then issues the
@@ -27,9 +32,25 @@ export async function GET(request: Request) {
   let session;
   try {
     const identity = await identityProvider().redeemSignInLink({ token: parsed.data.token });
-    session = await createSession(identity);
-  } catch {
-    // Unknown, expired and already-redeemed all land here and look identical.
+
+    // Provisioning is idempotent, so this runs on every sign-in, not only the
+    // first (A1/A2). `recordTenantCreated` is called unconditionally too — see
+    // its doc comment: gating it on `created` would mean a crash between the
+    // two commits leaves a tenant with no creation record, permanently.
+    const { userId } = await getOrCreateUserFromOidc(identity);
+    const { tenantId } = await provisionTenantForUser({ userId, email: identity.email });
+    await recordTenantCreated({
+      tenantId,
+      userId,
+      name: identity.email.split("@")[0] ?? "tenant",
+    });
+
+    session = await createSession({ ...identity, userId });
+  } catch (error) {
+    // Unknown, expired and already-redeemed links all land here and look
+    // identical. Provisioning failures do too — the visitor learns nothing
+    // either way, but they must be visible to us.
+    console.error("[auth] sign-in callback failed", error);
     return NextResponse.redirect(new URL("/sign-in?error=invalid_link", url.origin));
   }
 

@@ -4,7 +4,8 @@ import { resetAuthEnvForTests } from "../env";
 import { createSession, readSession, renewSession } from "../session";
 import type { VerifiedIdentity } from "../seam";
 
-const identity: VerifiedIdentity = {
+const identity: VerifiedIdentity & { userId: string } = {
+  userId: "99999999-9999-4999-8999-999999999999",
   subject: "11111111-1111-4111-8111-111111111111",
   email: "founder@example.com",
   emailVerified: true,
@@ -32,6 +33,7 @@ describe("session cookie", () => {
     const session = await readSession(value);
 
     expect(session).toMatchObject({
+      userId: identity.userId,
       subject: identity.subject,
       email: identity.email,
       issuer: identity.issuer,
