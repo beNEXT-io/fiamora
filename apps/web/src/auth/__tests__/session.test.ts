@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeJwt } from "jose";
 import { resetAuthEnvForTests } from "../env";
-import { createSession, readSession, renewSession } from "../session";
+import { createSession, readSession, renewSession, sessionCookie } from "../session";
 import type { VerifiedIdentity } from "../seam";
 
 const identity: VerifiedIdentity & { userId: string } = {
@@ -24,6 +24,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
+  process.env.AUTH_URL = "http://localhost:3000";
   resetAuthEnvForTests();
 });
 
@@ -129,5 +131,56 @@ describe("rolling renewal", () => {
 
     const past = issuedAt + 13 * 60 * 60 * 1000;
     expect(await renewSession(session!, { now: past })).toBeNull();
+  });
+});
+
+describe("cookie configuration derives from the origin", () => {
+  // Regression tests for a bug that reached a real browser: the cookie was
+  // unconditionally named `__Host-` and marked Secure, which Chrome and Firefox
+  // accept on localhost but Safari and curl discard. Sign-in then "succeeded"
+  // and bounced straight back to /sign-in with nothing in the logs.
+  it("uses the hardened form over https", () => {
+    process.env.AUTH_URL = "https://app.fiamora.example";
+    resetAuthEnvForTests();
+
+    const cookie = sessionCookie();
+    expect(cookie.name).toBe("__Host-fiamora_session");
+    expect(cookie.options).toMatchObject({
+      secure: true,
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+    });
+  });
+
+  it("drops the prefix and Secure over http, so the client will actually store it", () => {
+    process.env.AUTH_URL = "http://localhost:3000";
+    resetAuthEnvForTests();
+
+    const cookie = sessionCookie();
+    // __Host- REQUIRES Secure, so the prefix cannot be kept once Secure is off:
+    // a browser would reject the whole cookie for violating the prefix contract.
+    expect(cookie.name).toBe("fiamora_session");
+    expect(cookie.options.secure).toBe(false);
+    // Everything not tied to transport security is unchanged.
+    expect(cookie.options).toMatchObject({ httpOnly: true, sameSite: "lax", path: "/" });
+  });
+
+  it("REFUSES to issue an insecure cookie in production", () => {
+    // The relaxation is a development affordance. In production it would put a
+    // session token in clear text, so it fails closed rather than degrading.
+    process.env.AUTH_URL = "http://app.fiamora.example";
+    resetAuthEnvForTests();
+    vi.stubEnv("NODE_ENV", "production");
+
+    expect(() => sessionCookie()).toThrow(/Refusing to issue session cookies over plain HTTP/);
+  });
+
+  it("allows the hardened cookie in production", () => {
+    process.env.AUTH_URL = "https://app.fiamora.example";
+    resetAuthEnvForTests();
+    vi.stubEnv("NODE_ENV", "production");
+
+    expect(sessionCookie().name).toBe("__Host-fiamora_session");
   });
 });

@@ -1,11 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  SESSION_COOKIE,
-  SESSION_COOKIE_OPTIONS,
-  createSession,
-  identityProvider,
-} from "@/auth";
+import { createSession, identityProvider, sessionCookie } from "@/auth";
 import {
   getOrCreateUserFromOidc,
   provisionTenantForUser,
@@ -55,8 +50,9 @@ export async function GET(request: Request) {
   }
 
   const response = NextResponse.redirect(new URL("/signed-in", url.origin));
-  response.cookies.set(SESSION_COOKIE, session.value, {
-    ...SESSION_COOKIE_OPTIONS,
+  const cookie = sessionCookie();
+  response.cookies.set(cookie.name, session.value, {
+    ...cookie.options,
     maxAge: session.maxAge,
   });
   return response;

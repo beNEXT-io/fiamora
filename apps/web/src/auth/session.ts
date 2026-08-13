@@ -26,15 +26,64 @@ const SESSION_TTL_SECONDS = 60 * 60;
 const ABSOLUTE_TTL_SECONDS = 12 * 60 * 60;
 
 /**
- * `__Host-` is a browser-enforced prefix: the cookie must be Secure, Path=/,
- * and carry no Domain. That last part is what matters for a white-label
- * platform — it prevents the session cookie being scoped to a parent domain
- * and shared with a tenant's subdomain.
+ * The cookie's name and attributes are derived from the origin, because
+ * `__Host-` and `Secure` are not free choices — `__Host-` REQUIRES `Secure`,
+ * and a `Secure` cookie is discarded over plain `http://`.
  *
- * Secure is required, and browsers treat http://localhost as a secure context,
- * so this still works in development.
+ * An earlier revision of this file asserted that "browsers treat
+ * http://localhost as a secure context, so this still works in development".
+ * That is true of Chrome and Firefox and FALSE of Safari and curl, both of
+ * which drop the cookie outright — so sign-in appeared to succeed, then bounced
+ * straight back to the sign-in page with nothing in the logs to explain it.
+ *
+ * Over https the hardened form is used and nothing is given up:
+ *   `__Host-` pins Path=/ and FORBIDS Domain, which is what stops a session
+ *   cookie being scoped to a parent domain and shared across a tenant's
+ *   subdomain — the property that matters most for a white-label platform.
+ *
+ * Over http (local development only) the prefix and `Secure` are dropped,
+ * because a cookie the client refuses to store is not a security control.
+ * Shipping that combination to production would be, so `sessionCookie` refuses
+ * to produce it when NODE_ENV is production.
  */
-export const SESSION_COOKIE = "__Host-fiamora_session";
+export interface SessionCookieConfig {
+  name: string;
+  options: {
+    httpOnly: true;
+    secure: boolean;
+    sameSite: "lax";
+    path: "/";
+  };
+}
+
+export function sessionCookie(): SessionCookieConfig {
+  const secure = authEnv().AUTH_URL.startsWith("https://");
+
+  if (!secure && process.env.NODE_ENV === "production") {
+    throw new Error(
+      "Refusing to issue session cookies over plain HTTP in production: AUTH_URL " +
+        `is "${authEnv().AUTH_URL}". Without Secure the session cookie travels in ` +
+        "clear text and any network position can replay it. Set AUTH_URL to https.",
+    );
+  }
+
+  return {
+    // The prefix is a browser-enforced contract, so it can only be claimed when
+    // the cookie actually satisfies it.
+    name: secure ? "__Host-fiamora_session" : "fiamora_session",
+    options: {
+      httpOnly: true,
+      secure,
+      /**
+       * Lax, not Strict: the sign-in link is clicked from an email client,
+       * which is a top-level cross-site GET. Strict would withhold the cookie
+       * on exactly the navigation that completes sign-in.
+       */
+      sameSite: "lax",
+      path: "/",
+    },
+  };
+}
 
 export interface Session {
   /**
@@ -52,18 +101,6 @@ export interface Session {
   /** Epoch seconds when rolling renewal stops extending this session. */
   absoluteExpiry: number;
 }
-
-export const SESSION_COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: true,
-  /**
-   * Lax, not Strict: the sign-in link is clicked from an email client, which
-   * is a top-level cross-site GET. Strict would withhold the cookie on exactly
-   * the navigation that completes sign-in.
-   */
-  sameSite: "lax",
-  path: "/",
-} as const;
 
 function key(): Uint8Array {
   // SHA-256 to a fixed 32 bytes, so AUTH_SECRET need not be exactly key-length.
