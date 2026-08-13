@@ -1,0 +1,69 @@
+-- SPEC-0001 step 7 — let an anonymous visitor read one marketplace by slug.
+--
+-- =========================================================================
+-- THE PROBLEM: /m/[slug] has no session
+-- =========================================================================
+--
+-- The public marketplace page is the third context problem in this slice, after
+-- the tenant bootstrap (0001) and the membership self-read (0004). An anonymous
+-- visitor has no session, so no user, so no membership, so no tenant — and
+-- `marketplaces` is policied on `tenant_id`. Worse, the slug→tenant mapping
+-- lives inside the very row that cannot be read. There is nothing to look up
+-- the answer with.
+--
+-- REJECTED — make marketplaces publicly readable outright, whether by
+-- `USING (... OR true)` or a `published` flag branch. Either would mean that a
+-- query with NO context of any kind returns rows. That destroys A6, and A6 is
+-- what makes every future forgotten `withTenant` fail closed with zero rows
+-- instead of silently reading across tenants. It is the single most valuable
+-- property in the substrate and is not worth trading for a convenience. The
+-- policy below still requires a named slug, so the property survives.
+--
+-- REJECTED — a SECURITY DEFINER resolver function. It bypasses RLS by
+-- construction, needs its search_path pinned and its own audit story, and
+-- introduces a privilege class this codebase does not otherwise have.
+--
+-- THE RESOLUTION — the 0004 precedent: a third transaction-local GUC, and a
+-- policy that admits a row only when the caller has already named its slug.
+--
+-- Three properties make this safe, and each of them is a test:
+--
+--   * FOR SELECT, not FOR ALL. USING governs DELETE as well, and DELETE has no
+--     WITH CHECK to fall back on, so a FOR ALL widening would let an anonymous
+--     page delete the row it renders. Migration 0004 made exactly that mistake
+--     on `memberships`; 0006 corrects it.
+--   * No context, no rows. An unset GUC read with missing_ok returns NULL, so
+--     the comparison is NULL and matches nothing. A6 still holds as amended —
+--     and it IS amended: it used to name only app.tenant_id, and this policy
+--     makes that wording false, so the criterion is now the conjunction of all
+--     three GUCs with this listed as one of exactly two exceptions.
+--
+--     The nullif() here does LESS work than in the uuid policies, and the
+--     comment should not pretend otherwise: there is no cast, so a cleared
+--     context cannot raise the way ''::uuid does. What it still buys is the
+--     cleared-to-empty-string case — `slug` is `text not null` with no CHECK,
+--     so a row with an empty slug is insertable at the database level even
+--     though the application refuses one, and without nullif() such a row
+--     would be world-readable whenever context was cleared to ''. Narrow, but
+--     it is the difference between failing closed by construction and failing
+--     closed because no such row happens to exist. There is a test for exactly
+--     that row.
+--   * Bounded by knowing the slug. A public URL is a public identifier; this
+--     grants reading the row you asked for by name and nothing else. It cannot
+--     enumerate, and it cannot widen to any other table.
+--
+-- Note on the global slug namespace: because `marketplaces.slug` is unique
+-- across all tenants, a tenant can discover that a slug is taken without
+-- learning who holds it. That is inherent to a public namespace — usernames
+-- behave the same way — and is accepted deliberately. Do not "fix" it later by
+-- exposing the holder.
+
+--> statement-breakpoint
+-- TO fiamora_app, unlike the 0001 policies which name no role. This one WIDENS
+-- access, so it is granted to exactly the role that needs it rather than to
+-- every present and future RLS subject.
+CREATE POLICY marketplaces_public_read ON marketplaces
+  FOR SELECT
+  TO fiamora_app
+  USING (slug = nullif(current_setting('app.public_slug', true), ''));
+--> statement-breakpoint

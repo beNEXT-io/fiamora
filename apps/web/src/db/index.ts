@@ -159,10 +159,15 @@ export async function withTenant<T>(
  * this user belong to?" was unanswerable — the row holding the answer was
  * invisible without the answer.
  *
- * Deliberately narrow. The policy admits self-reads only; WITH CHECK stays
- * tenant-scoped, so this cannot be used to create a membership. Use it for
- * resolving identity, and `withTenant` for everything that touches tenant data.
- * The value comes from the session, never from request input (iron rule #2).
+ * Deliberately narrow, and narrower since 0006: the self-read is now its own
+ * FOR SELECT policy, so `app.user_id` cannot authorise an INSERT, UPDATE or
+ * DELETE. Under 0004's FOR ALL shape it could — `USING` governs DELETE, which
+ * has no `WITH CHECK` to fall back on, so a session could delete the very
+ * membership row the GUC was meant only to reveal.
+ *
+ * Use it for resolving identity, and `withTenant` for everything that touches
+ * tenant data. The value comes from the session, never from request input
+ * (iron rule #2).
  */
 export async function withUser<T>(
   userId: string,
@@ -174,4 +179,51 @@ export async function withUser<T>(
     await tx.execute(sql`select set_config('app.user_id', ${validUserId}, true)`);
     return fn(tx);
   });
+}
+
+/**
+ * The anonymous counterpart: sets `app.public_slug` so a visitor with no
+ * session can read the ONE marketplace they named (migration 0005).
+ *
+ * This is the third chicken-and-egg. `/m/[slug]` has no session, so no user, so
+ * no membership, so no tenant — and the slug→tenant mapping lives inside the
+ * row that tenant context would be needed to read.
+ *
+ * Deliberately the narrowest of the three:
+ *
+ *  - the policy it activates is FOR SELECT, so this cannot update or delete;
+ *  - it admits exactly the row whose slug the caller already supplied, so it
+ *    cannot enumerate and cannot reach any other table;
+ *  - unset, it matches nothing, so A6 ("no context, no rows") still holds —
+ *    though A6's WORDING had to be amended, because it named only
+ *    `app.tenant_id` and this is a third GUC that can produce rows without it.
+ *
+ * The guard here is weaker than `withTenant`'s on purpose. A tenant id is cast
+ * to uuid inside the policy, so a non-UUID fails deep in Postgres — hence A4's
+ * pre-flight throw. A slug is compared as text: an unexpected value simply
+ * matches no rows. The value is bound as a parameter either way. What is
+ * rejected below is nonsense, not injection, and the domain rule for slugs
+ * stays where it belongs, in `platform`.
+ */
+export async function withPublicSlug<T>(
+  slug: string,
+  fn: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>,
+): Promise<T> {
+  if (typeof slug !== "string" || slug.length === 0 || slug.length > 64) {
+    throw new InvalidPublicSlugError(slug);
+  }
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.public_slug', ${slug}, true)`);
+    return fn(tx);
+  });
+}
+
+/** Thrown when a public slug is not a plausible identifier. Typed so callers can 404 rather than 500. */
+export class InvalidPublicSlugError extends Error {
+  readonly name = "InvalidPublicSlugError";
+  constructor(received: unknown) {
+    // Does not echo the value: it is attacker-controlled and this reaches logs.
+    super(`Public slug must be a string of 1–64 characters (received ${typeof received}).`);
+  }
 }

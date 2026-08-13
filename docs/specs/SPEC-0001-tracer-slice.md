@@ -86,9 +86,47 @@ and its owner membership are created through the runtime connection with no
 tenant context beforehand, and that application code never opens a connection
 from `MIGRATION_DATABASE_URL`.
 
+## Public reads under RLS: the anonymous marketplace page (step 7)
+
+The third context problem in this slice, after the bootstrap above and the
+membership self-read (migration 0004). `/m/[slug]` has **no session**, so no
+user, so no membership, so no tenant — and `marketplaces` is policied on
+`tenant_id`. The slug→tenant mapping lives inside the row that cannot be read.
+
+**Rejected — make marketplaces publicly readable** (`USING (… OR true)`, or a
+`published` flag branch). It would mean a query with *no* tenant context returns
+rows, which destroys **A6** — the property that makes every future forgotten
+`withTenant` fail closed instead of reading across tenants.
+
+**Rejected — a `SECURITY DEFINER` resolver.** Bypasses RLS by construction,
+needs its `search_path` pinned and its own audit story, and adds a privilege
+class the codebase does not otherwise have.
+
+**The pattern** (migration 0005): a third transaction-local GUC,
+`app.public_slug`, set by `withPublicSlug`, and a policy that admits a row only
+when the caller has already named its slug:
+
+```sql
+CREATE POLICY marketplaces_public_read ON marketplaces
+  FOR SELECT
+  USING (slug = nullif(current_setting('app.public_slug', true), ''));
+```
+
+`FOR SELECT`, not `FOR ALL` — `USING` governs `DELETE` too, and `DELETE` has no
+`WITH CHECK`, so a `FOR ALL` widening would let an anonymous page delete the row
+it renders. **Migration 0004 had exactly that shape**, and 0005 corrects it:
+`memberships` keeps a `FOR ALL` tenant policy and gains a separate `FOR SELECT`
+self-read. Confirmed against Postgres 16 — one row deleted under the old shape,
+zero under the new one.
+
+The widening is bounded by knowing the slug, so it cannot enumerate, cannot
+reach another table, and returns nothing when unset. Each of those is a test in
+`db/__tests__/tenant-isolation.test.ts`, and each was proven to fail against a
+deliberately weakened policy before being trusted.
+
 ## Module touchpoints
 
-- **platform**: gains `getOrCreateUserFromOidc`, `provisionTenantForUser` (idempotent), `createMarketplace`, `getMarketplaceBySlug`, `listMyMarketplaces` on its `index.ts`.
+- **platform**: gains `getOrCreateUserFromOidc`, `provisionTenantForUser` (idempotent), `createMarketplace`, `getPublicMarketplace`, `listMarketplaces` on its `index.ts`.
 - **ledger**: gains `recordEvent(tenantId, stream, type, payload)` — the append-only writer. First real ledger-module code; called by platform to prove the boundary + remote-call shape.
 - **compliance**, **chain**: untouched (interfaces only). If either gets imported, that's a scope error.
 
@@ -102,7 +140,11 @@ from `MIGRATION_DATABASE_URL`.
 **Tenancy & isolation (P0)**
 - **A4** `withTenant` binds `tenant_id` as a parameter (no interpolation) and throws on a non-UUID `tenantId` **before** any DB round-trip (unit test asserts the throw).
 - **A5** With `app.tenant_id` set to tenant B, a direct SQL select of tenant A's marketplace returns **zero rows** — test executes against real Postgres **as `fiamora_app`**, not the app layer, not a superuser.
-- **A6** With no `app.tenant_id` set, a tenant-scoped select returns zero rows (no accidental global read).
+- **A6** With **no session GUC set at all** — no `app.tenant_id`, no `app.user_id`, no `app.public_slug` — a tenant-scoped select returns zero rows (no accidental global read).
+  - **Amended during step 7.** The original wording named only `app.tenant_id`, and became literally false once migrations 0004 and 0005 introduced the other two: with `app.public_slug` set and no tenant context, a select on `marketplaces` returns the named row in full. The control the criterion exists to describe is unchanged — *nothing is readable without context* — but an auditor reads the criterion, not the intent, so it is restated as the conjunction.
+  - **The enumerated exceptions, and there are exactly two.** Both are `FOR SELECT` only, both are keyed on a value the caller must already know, and both are pinned by an inventory test in `security-substrate.test.ts` that fails if any policy on a tenant-scoped table is added, renamed or widened:
+    - `memberships_self_read` (0004, corrected in 0006) — a user reads their own membership rows via `app.user_id`.
+    - `marketplaces_public_read` (0005) — an anonymous visitor reads the one marketplace whose slug they named via `app.public_slug`.
 - **A15** The application's runtime connection uses `fiamora_app` (`NOSUPERUSER`, `NOBYPASSRLS`, non-owner); a test confirms this role **cannot** bypass RLS and **cannot** `UPDATE`/`DELETE` `events` (ADR-0010).
 - **A16** The runtime **refuses to start** if its database role is a superuser or has `BYPASSRLS` (checked at boot against `pg_roles`); runtime and migration connections use **distinct env vars** (`APP_DATABASE_URL`, `MIGRATION_DATABASE_URL`) with no shared `DATABASE_URL` fallback (ADR-0010 — fail-closed, so a mis-wired role stops the app rather than silently bypassing RLS).
 
