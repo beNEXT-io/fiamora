@@ -2,13 +2,7 @@ import { cookies } from "next/headers";
 import { authEnv } from "./env";
 import { createStubProvider } from "./providers/stub";
 import type { IdentityProvider } from "./seam";
-import {
-  SESSION_COOKIE,
-  SESSION_COOKIE_OPTIONS,
-  readSession,
-  renewSession,
-  type Session,
-} from "./session";
+import { readSession, renewSession, sessionCookie, type Session } from "./session";
 
 /**
  * The auth module's public surface. Route handlers, server components and
@@ -19,7 +13,8 @@ import {
 export type { IdentityProvider, VerifiedIdentity } from "./seam";
 export { InvalidSignInTokenError } from "./seam";
 export type { Session } from "./session";
-export { SESSION_COOKIE, SESSION_COOKIE_OPTIONS } from "./session";
+export { sessionCookie } from "./session";
+export type { SessionCookieConfig } from "./session";
 export { createSession } from "./session";
 
 let provider: IdentityProvider | undefined;
@@ -61,7 +56,7 @@ export function resetIdentityProviderForTests(): void {
  */
 export async function getSession(): Promise<Session | null> {
   const store = await cookies();
-  return readSession(store.get(SESSION_COOKIE)?.value);
+  return readSession(store.get(sessionCookie().name)?.value);
 }
 
 /**
@@ -71,15 +66,13 @@ export async function getSession(): Promise<Session | null> {
  */
 export async function getSessionAndRenew(): Promise<Session | null> {
   const store = await cookies();
-  const session = await readSession(store.get(SESSION_COOKIE)?.value);
+  const cookie = sessionCookie();
+  const session = await readSession(store.get(cookie.name)?.value);
   if (!session) return null;
 
   const renewed = await renewSession(session);
   if (renewed) {
-    store.set(SESSION_COOKIE, renewed.value, {
-      ...SESSION_COOKIE_OPTIONS,
-      maxAge: renewed.maxAge,
-    });
+    store.set(cookie.name, renewed.value, { ...cookie.options, maxAge: renewed.maxAge });
   }
   return session;
 }
@@ -87,5 +80,6 @@ export async function getSessionAndRenew(): Promise<Session | null> {
 /** Clears the session cookie. */
 export async function destroySession(): Promise<void> {
   const store = await cookies();
-  store.set(SESSION_COOKIE, "", { ...SESSION_COOKIE_OPTIONS, maxAge: 0 });
+  const cookie = sessionCookie();
+  store.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
 }

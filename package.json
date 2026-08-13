@@ -5,6 +5,7 @@
     "dev": "pnpm --filter web dev",
     "build": "pnpm --filter web build",
     "test": "pnpm --filter web test",
+    "smoke": "pnpm --filter web smoke",
     "typecheck": "pnpm --filter web typecheck",
     "lint": "pnpm --filter web lint",
     "db:up": "docker compose up -d",
