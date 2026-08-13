@@ -40,9 +40,11 @@ jobs:
             -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
             ghcr.io/gitleaks/gitleaks:v8.30.1 \
             git /repo --redact --exit-code 1 --no-banner
+      # No `version` input: the action reads `packageManager` from package.json,
+      # so the exact pnpm build is declared once. Pinning `version: 9` here as
+      # well would let CI drift to a different 9.x patch than the one developers
+      # and corepack use.
       - uses: pnpm/action-setup@v6
-        with:
-          version: 9
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
