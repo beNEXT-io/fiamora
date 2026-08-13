@@ -1,6 +1,10 @@
 import { drizzle } from "drizzle-orm/node-postgres";
+import { sql } from "drizzle-orm";
 import { Pool } from "pg";
 import * as schema from "./schema";
+import { assertTenantId } from "./tenant-id";
+
+export { InvalidTenantIdError, isTenantId, assertTenantId } from "./tenant-id";
 
 /**
  * Runtime connections use APP_DATABASE_URL — the least-privilege, RLS-subject
@@ -72,17 +76,29 @@ export async function assertRuntimeRole(): Promise<void> {
  * check. Handlers receive a scoped executor — never the raw `db` — for
  * tenant-scoped work.
  *
- * NOT HARDENED YET — deliberately unchanged in this PR. Binding the parameter
- * and validating the UUID is SPEC-0001 step 2 / A4, which lands with its own
- * unit tests. The RLS tests in this PR use raw SQL, so they prove isolation at
- * the database layer independently of this function.
+ * Two independent defences (A4), because iron rule #2 makes this the single
+ * path to every tenant-scoped query:
+ *
+ *  1. The id is validated as a UUID *before* the transaction opens, so a bad
+ *     value costs no round-trip and never reaches the driver.
+ *  2. The value is bound as a parameter, never interpolated. The previous
+ *     implementation built the string and stripped single quotes, which is
+ *     blocklisting — it leaves every other escape untried.
+ *
+ * `set_config`'s third argument stays `true`: transaction-local, so context
+ * cannot leak to the next checkout of a pooled connection. That is also what
+ * makes this usable for tenant bootstrap — see the bootstrap pattern in
+ * SPEC-0001, where provisioning sets context to a generated id and inserts the
+ * tenant row inside the same transaction.
  */
 export async function withTenant<T>(
   tenantId: string,
   fn: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>,
 ): Promise<T> {
+  const validTenantId = assertTenantId(tenantId);
+
   return db.transaction(async (tx) => {
-    await tx.execute(`select set_config('app.tenant_id', '${tenantId.replaceAll("'", "")}', true)`);
+    await tx.execute(sql`select set_config('app.tenant_id', ${validTenantId}, true)`);
     return fn(tx);
   });
 }
