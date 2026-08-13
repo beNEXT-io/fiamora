@@ -75,9 +75,19 @@ export function sessionCookie(): SessionCookieConfig {
       httpOnly: true,
       secure,
       /**
-       * Lax, not Strict: the sign-in link is clicked from an email client,
-       * which is a top-level cross-site GET. Strict would withhold the cookie
-       * on exactly the navigation that completes sign-in.
+       * Lax, not Strict.
+       *
+       * An earlier revision justified this by "the sign-in link is clicked
+       * from an email client, which is a top-level cross-site GET" — true of
+       * the magic-link flow this replaced, and no longer the reason: the code
+       * is typed into a form on our own site, so the completing request is
+       * same-site either way.
+       *
+       * It stays Lax because Strict withholds the cookie on ANY inbound
+       * top-level navigation, including a marketplace link someone follows
+       * from an email, which would present an already-signed-in person with a
+       * signed-out page. Lax is the weaker of the two and is chosen knowingly;
+       * revisit it when there is a state-changing GET anywhere in the app.
        */
       sameSite: "lax",
       path: "/",
@@ -146,7 +156,10 @@ export async function readSession(
   const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
 
   try {
-    const { payload } = await jwtDecrypt(value, key(), { currentDate: new Date(nowSeconds * 1000) });
+    const { payload } = await jwtDecrypt(value, key(), {
+      audience: SESSION_AUDIENCE,
+      currentDate: new Date(nowSeconds * 1000),
+    });
     const session = {
       userId: String(payload.userId ?? ""),
       subject: String(payload.sub ?? ""),
@@ -186,6 +199,13 @@ export async function renewSession(
   return { value: await seal(session, nowSeconds), maxAge };
 }
 
+/**
+ * Distinguishes this cookie from the pending sign-in cookie, which is sealed
+ * with the SAME derived key. See pending.ts — without an explicit audience the
+ * two are separated only by which claims each reader happens to demand.
+ */
+const SESSION_AUDIENCE = "fiamora:session";
+
 async function seal(session: Session, nowSeconds: number): Promise<string> {
   const expiry = Math.min(nowSeconds + SESSION_TTL_SECONDS, session.absoluteExpiry);
 
@@ -195,6 +215,7 @@ async function seal(session: Session, nowSeconds: number): Promise<string> {
     absoluteExpiry: session.absoluteExpiry,
   })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+    .setAudience(SESSION_AUDIENCE)
     .setSubject(session.subject)
     .setIssuer(session.issuer)
     .setIssuedAt(nowSeconds)

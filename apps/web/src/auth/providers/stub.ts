@@ -1,10 +1,15 @@
-import { createHash, randomBytes } from "node:crypto";
-import { InvalidSignInTokenError, type IdentityProvider, type VerifiedIdentity } from "../seam";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import {
+  InvalidSignInCodeError,
+  type CompleteSignInInput,
+  type IdentityProvider,
+  type VerifiedIdentity,
+} from "../seam";
 
 /**
  * LOCAL DEVELOPMENT AND TEST PROVIDER — NEVER PRODUCTION.
  *
- * Accepts any email address and prints the sign-in link to the server console
+ * Accepts any email address and prints the sign-in code to the server console
  * instead of sending it. That is, by construction, an unauthenticated login for
  * anyone who can read the logs.
  *
@@ -14,35 +19,34 @@ import { InvalidSignInTokenError, type IdentityProvider, type VerifiedIdentity }
  * auth system, with a login form on top.
  */
 
-const TOKEN_TTL_MS = 15 * 60 * 1000;
+const CODE_TTL_MS = 15 * 60 * 1000;
 
-interface PendingLink {
+interface PendingSignIn {
   email: string;
+  code: string;
   expiresAt: number;
 }
 
 export interface StubProviderOptions {
-  /** Where sign-in links point. */
-  baseUrl: string;
-  /** Overridable so tests can capture links instead of printing them. */
-  deliver?: (input: { email: string; url: string }) => void;
+  /** Overridable so tests can capture codes instead of printing them. */
+  deliver?: (input: { email: string; code: string }) => void;
   /** Overridable so tests can exercise expiry without waiting. */
   now?: () => number;
   /** Overridable so tests get an isolated store instead of the shared one. */
-  store?: Map<string, PendingLink>;
+  store?: Map<string, PendingSignIn>;
 }
 
-const STORE_KEY = Symbol.for("fiamora.auth.stub.pendingLinks");
+const STORE_KEY = Symbol.for("fiamora.auth.stub.pendingSignIns");
 
-function sharedStore(): Map<string, PendingLink> {
+function sharedStore(): Map<string, PendingSignIn> {
   const holder = globalThis as typeof globalThis & {
-    [STORE_KEY]?: Map<string, PendingLink>;
+    [STORE_KEY]?: Map<string, PendingSignIn>;
   };
-  holder[STORE_KEY] ??= new Map<string, PendingLink>();
+  holder[STORE_KEY] ??= new Map<string, PendingSignIn>();
   return holder[STORE_KEY];
 }
 
-export function createStubProvider(options: StubProviderOptions): IdentityProvider {
+export function createStubProvider(options: StubProviderOptions = {}): IdentityProvider {
   if (process.env.NODE_ENV === "production") {
     throw new Error(
       "Refusing to construct the stub identity provider in production: it grants " +
@@ -54,10 +58,10 @@ export function createStubProvider(options: StubProviderOptions): IdentityProvid
   // Shared via globalThis, not module scope.
   //
   // Next gives each route its own module instance in dev, so a Map held in
-  // module scope means /api/auth/request-link and /api/auth/callback keep
-  // SEPARATE stores: every link is issued into one map and looked up in
-  // another, and every sign-in fails as "invalid link". Unit tests do not catch
-  // this because they hold one provider instance — only running the app does.
+  // module scope means the two halves of sign-in keep SEPARATE stores: every
+  // code is issued into one map and looked up in another, and every sign-in
+  // fails as invalid. Unit tests do not catch this because they hold one
+  // provider instance — only running the app does.
   //
   // Per-instance state would also not survive across serverless invocations,
   // but the stub is refused in production by construction, so dev is the only
@@ -66,45 +70,66 @@ export function createStubProvider(options: StubProviderOptions): IdentityProvid
   const now = options.now ?? (() => Date.now());
   const deliver =
     options.deliver ??
-    (({ email, url }) => {
+    (({ email, code }) => {
       // The console IS this provider's delivery channel — see the file header.
-      console.info(`\n  [auth:stub] sign-in link for ${email}\n  ${url}\n`);
+      console.info(`\n  [auth:stub] sign-in code for ${email}\n  ${code}\n`);
     });
 
   return {
     name: "stub",
 
-    async requestSignInLink({ email }) {
-      const token = randomBytes(32).toString("base64url");
-      pending.set(token, { email, expiresAt: now() + TOKEN_TTL_MS });
+    async startSignIn({ email }) {
+      // The continuation is the store key, which is why it must be
+      // unguessable: possessing it plus the code is the whole credential.
+      const continuation = randomBytes(32).toString("base64url");
+      const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
 
-      const url = new URL("/api/auth/callback", options.baseUrl);
-      url.searchParams.set("token", token);
-      deliver({ email, url: url.toString() });
+      pending.set(continuation, { email, code, expiresAt: now() + CODE_TTL_MS });
+      deliver({ email, code });
+
+      return { continuation };
     },
 
-    async redeemSignInLink({ token }) {
-      const link = pending.get(token);
-      if (!link) throw new InvalidSignInTokenError();
+    async completeSignIn({ email, code, continuation }: CompleteSignInInput) {
+      const attempt = pending.get(continuation);
+      if (!attempt) throw new InvalidSignInCodeError();
 
-      // Single-use: delete before validating expiry, so a replay of an expired
-      // token cannot be distinguished from a replay of a fresh one by timing.
-      pending.delete(token);
-      if (link.expiresAt <= now()) throw new InvalidSignInTokenError();
+      // Single-use, and deleted BEFORE any of the checks below: a replay of an
+      // expired or wrong-code attempt must not be distinguishable from a replay
+      // of a fresh one, including by timing.
+      pending.delete(continuation);
+
+      if (attempt.expiresAt <= now()) throw new InvalidSignInCodeError();
+      // The continuation is bound to the address it was issued for, so one
+      // person's live attempt cannot be completed for somebody else's account.
+      if (attempt.email.toLowerCase() !== email.toLowerCase()) throw new InvalidSignInCodeError();
+      if (!codesMatch(attempt.code, code)) throw new InvalidSignInCodeError();
 
       const identity: VerifiedIdentity = {
         // Derived from the email rather than random, so the same address is the
         // same subject across server restarts. A stub whose subjects churn
         // would make step 5's idempotent provisioning (A2) look broken in dev
         // for a reason that has nothing to do with step 5.
-        subject: stableSubjectFor(link.email),
-        email: link.email,
+        subject: stableSubjectFor(attempt.email),
+        email: attempt.email,
         emailVerified: true,
         issuer: "urn:fiamora:stub",
       };
       return identity;
     },
   };
+}
+
+/**
+ * Constant-time comparison. The stub is dev-only, but a six-digit code is a
+ * small enough space that comparing it with `===` here would teach the wrong
+ * pattern to whatever gets written next to it.
+ */
+function codesMatch(expected: string, supplied: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(supplied, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 /** A stable, UUID-shaped subject derived from the address. Dev only. */

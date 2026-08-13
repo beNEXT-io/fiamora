@@ -13,12 +13,14 @@
  *     compiles for the edge runtime, so only dev broke.
  *  2. `db` threw at module load without APP_DATABASE_URL, which turned a
  *     database URL into a *build* requirement the moment a page imported it.
- *  3. The stub provider kept pending tokens in module scope, and Next gives
- *     each route its own module instance in dev — so every link was issued
+ *  3. The stub provider kept pending credentials in module scope, and Next
+ *     gives each route its own module instance in dev — so every one was issued
  *     into one store and looked up in another, and every real sign-in failed.
  *     The unit tests passed because each held a single instance.
  *  4. The session cookie was unconditionally `Secure`, which some clients
  *     discard over http, so sign-in bounced back to /sign-in.
+ *  5. `/signed-in?error=__proto__` reached `Object.prototype` through an
+ *     unvalidated query param and crashed the render with a 500.
  *
  * Every one of those is invisible to a test that never starts a server and
  * never follows a redirect. This script starts the server the same way a
@@ -65,37 +67,59 @@ try {
   const signIn = await fetch(`${ORIGIN}/sign-in`);
   assert(signIn.ok, `/sign-in returned ${signIn.status}`);
   const signInHtml = await signIn.text();
-  assert(signInHtml.includes("sign-in link"), "/sign-in did not render its form");
+  assert(signInHtml.includes("sign-in code"), "/sign-in did not render its form");
   log("/sign-in renders");
 
-  // 2. Request a link. Always 200 — the endpoint must not reveal whether an
-  //    account exists.
+  // 2. Ask for a code. Both steps are server actions with no JSON route behind
+  //    them, so this drives the actual form the way a browser with no
+  //    JavaScript does — which is the only way to reach them at all.
   const email = "smoke@example.com";
-  const requested = await fetch(`${ORIGIN}/api/auth/request-link`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email }),
-  });
-  assert(requested.ok, `request-link returned ${requested.status}`);
-  log("request-link accepted");
+  const codeCursor = output.length;
+  const requested = await submitForm(signInHtml, "", { email });
+  assert(
+    requested.location.endsWith("/sign-in?sent=1"),
+    `requesting a code redirected to ${requested.location} instead of ?sent=1`,
+  );
+  const pendingSet = cookieNamed(requested.cookies, "fiamora_pending");
+  assert(pendingSet !== undefined, "requesting a code set no pending sign-in cookie");
+  const pendingCookie = pendingSet.split(";")[0];
+  assert(
+    !pendingSet.includes(email),
+    "the pending cookie carries the address in readable form — it must be encrypted",
+  );
+  assert(/HttpOnly/i.test(pendingSet), "the pending cookie is not HttpOnly");
+  log("code requested, pending attempt sealed into a cookie");
 
-  // 3. The stub delivers to the console, so the link must appear in output.
-  //    This is what proves the token store is shared across route instances.
-  const link = await waitForLink();
-  log(`link issued: ${link.slice(0, 52)}...`);
+  // 3. The stub delivers to the console, so the code must appear in output.
+  //    This is what proves the pending store is shared across route instances.
+  const code = await waitForCode(codeCursor);
+  log(`code issued: ${code}`);
 
-  // 4. Redeem it. `redirect: manual` so the Set-Cookie on the redirect itself
+  // 4. Submit it. `redirect: manual` so the Set-Cookie on the redirect itself
   //    can be inspected — following it would hide the header under test.
-  const callback = await fetch(link, { redirect: "manual" });
-  const location = callback.headers.get("location") ?? "";
-  const setCookie = callback.headers.get("set-cookie") ?? "";
+  const codeForm = await (
+    await fetch(`${ORIGIN}/sign-in?sent=1`, { headers: { cookie: pendingCookie } })
+  ).text();
+  assert(codeForm.includes(email), "the code-entry form did not name the pending address");
+
+  const submitted = await submitForm(codeForm, pendingCookie, { code });
+  const location = submitted.location;
+  const setCookie = cookieNamed(submitted.cookies, "fiamora_session");
 
   assert(
     location.endsWith("/signed-in"),
-    `callback redirected to ${location || "(nothing)"} instead of /signed-in`,
+    `submitting the code redirected to ${location || "(nothing)"} instead of /signed-in`,
   );
-  assert(setCookie !== "", "callback set no session cookie");
-  log("callback redirects to /signed-in and sets a cookie");
+  assert(setCookie !== undefined, "submitting the code set no session cookie");
+
+  // The pending cookie must be cleared in the same response: a spent
+  // continuation left in the browser is a live credential nobody needs.
+  const clearedPending = cookieNamed(submitted.cookies, "fiamora_pending");
+  assert(
+    clearedPending !== undefined && /Max-Age=0/i.test(clearedPending),
+    "the pending sign-in cookie was not cleared once it had been spent",
+  );
+  log("code accepted, redirects to /signed-in, sets a session and clears the attempt");
 
   // 5. The cookie's security attributes, asserted rather than assumed.
   assert(/HttpOnly/i.test(setCookie), "session cookie is not HttpOnly");
@@ -134,11 +158,12 @@ try {
   //    other way, so nothing else in the suite covers it.
   const slug = `smoke-market-${randomUUID().slice(0, 8)}`;
   const branding = { logoUrl: "https://cdn.example.com/logo.svg", primaryColor: "#0b6e4f" };
-  const created = await submitCreateForm(signedInHtml, cookie, {
-    name: "Smoke Market",
-    slug,
-    ...branding,
-  });
+  const created = await submitForm(
+    signedInHtml,
+    cookie,
+    { name: "Smoke Market", slug, ...branding },
+    "/signed-in",
+  );
   assert(
     created.location.endsWith("/signed-in?created=1"),
     `creating a marketplace redirected to ${created.location || "(nothing)"} instead of ?created=1`,
@@ -150,22 +175,24 @@ try {
   log(`marketplace created and listed: /m/${slug}`);
 
   // 8. A10 at the surface: a clean redirect with a banner, not a 500.
-  const invalid = await submitCreateForm(listedHtml, cookie, {
-    name: "Bad",
-    slug: "Not A Slug!",
-    ...branding,
-  });
+  const invalid = await submitForm(
+    listedHtml,
+    cookie,
+    { name: "Bad", slug: "Not A Slug!", ...branding },
+    "/signed-in",
+  );
   assert(
     invalid.location.endsWith("/signed-in?error=invalid"),
     `an invalid slug redirected to ${invalid.location || "(nothing)"} instead of ?error=invalid`,
   );
 
   // The caller's own slug is idempotent in the module and a duplicate at the UI.
-  const ownDuplicate = await submitCreateForm(listedHtml, cookie, {
-    name: "Smoke Market Again",
-    slug,
-    ...branding,
-  });
+  const ownDuplicate = await submitForm(
+    listedHtml,
+    cookie,
+    { name: "Smoke Market Again", slug, ...branding },
+    "/signed-in",
+  );
   assert(
     ownDuplicate.location.endsWith("/signed-in?error=slug_exists"),
     `re-submitting an own slug redirected to ${ownDuplicate.location} instead of ?error=slug_exists`,
@@ -176,11 +203,12 @@ try {
   //    the one that goes through the unique constraint.
   const other = await signInAs("smoke-other@example.com");
   const otherHtml = await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie: other } })).text();
-  const taken = await submitCreateForm(otherHtml, other, {
-    name: "Squatter",
-    slug,
-    ...branding,
-  });
+  const taken = await submitForm(
+    otherHtml,
+    other,
+    { name: "Squatter", slug, ...branding },
+    "/signed-in",
+  );
   assert(
     taken.location.endsWith("/signed-in?error=slug_taken"),
     `another tenant's slug redirected to ${taken.location || "(nothing)"} instead of ?error=slug_taken`,
@@ -249,13 +277,51 @@ try {
   );
   log("/signed-in redirects when signed out");
 
-  // 13. Links are single-use — a magic link sits in an inbox.
-  const replay = await fetch(link, { redirect: "manual" });
+  // 13. Codes are single-use, and the pending cookie is the other half of the
+  //     credential — so replaying BOTH must still fail. A code sits in an inbox,
+  //     and inboxes get forwarded.
+  const replay = await submitForm(codeForm, pendingCookie, { code });
   assert(
-    (replay.headers.get("location") ?? "").includes("error=invalid_link"),
-    "a redeemed link could be replayed",
+    replay.location.includes("error=invalid_code"),
+    `a spent code and its cookie could be replayed (went to ${replay.location})`,
   );
-  log("replayed link is rejected");
+  assert(
+    cookieNamed(replay.cookies, "fiamora_session") === undefined,
+    "replaying a spent code issued a session",
+  );
+  log("replayed code is rejected, with no session issued");
+
+  // 14. A wrong code must fail identically to a spent one — the page must not
+  //     tell a guesser which of the two they hit.
+  const freshCursor = output.length;
+  const fresh = await submitForm(signInHtml, "", { email: "smoke-guess@example.com" });
+  const freshPendingSet = cookieNamed(fresh.cookies, "fiamora_pending");
+  assert(freshPendingSet !== undefined, "no pending cookie issued for the guessing attempt");
+  const freshPending = freshPendingSet.split(";")[0];
+  const realCode = await waitForCode(freshCursor);
+  const wrongCode = realCode === "000000" ? "111111" : "000000";
+
+  const freshForm = await (
+    await fetch(`${ORIGIN}/sign-in?sent=1`, { headers: { cookie: freshPending } })
+  ).text();
+  const guessed = await submitForm(freshForm, freshPending, { code: wrongCode });
+  assert(
+    guessed.location.includes("error=invalid_code"),
+    `a wrong code went to ${guessed.location} instead of ?error=invalid_code`,
+  );
+  assert(
+    cookieNamed(guessed.cookies, "fiamora_session") === undefined,
+    "a wrong code issued a session",
+  );
+
+  // And the attempt is burned: the RIGHT code no longer works either. Without
+  // this a six-digit code with unlimited guesses is a twenty-bit secret.
+  const burned = await submitForm(freshForm, freshPending, { code: realCode });
+  assert(
+    burned.location.includes("error=invalid_code"),
+    "the correct code still worked after a wrong guess — the attempt was not burned",
+  );
+  log("a wrong code is refused, and burns the attempt");
 
   console.log("\n✓ smoke passed\n");
 } catch (error) {
@@ -286,70 +352,85 @@ async function waitForBoot() {
 }
 
 /**
- * Submits the create-marketplace server action the way a browser with
- * JavaScript disabled does: multipart POST back to the same URL, carrying the
- * hidden `$ACTION_ID_…` field React renders into the form.
+ * Submits a server-action form the way a browser with JavaScript disabled does:
+ * a multipart POST back to the same URL, carrying the hidden `$ACTION_ID_…`
+ * field React renders into the form.
  *
- * Driving it this way rather than calling the module directly is the point —
- * it exercises the session, the tenant derivation and the redirect, none of
- * which the unit tests touch.
+ * Driving forms this way rather than calling the modules directly is the point.
+ * Sign-in and marketplace creation are both server actions with no JSON route
+ * behind them, so this is the only path that exercises the cookies, the tenant
+ * derivation and the redirects together.
+ *
+ * `formUrl` is where the form posts back to — the page it was rendered on.
  */
-async function submitCreateForm(html, cookie, fields) {
+async function submitForm(html, cookie, fields, formUrl = "/sign-in") {
   const match = html.match(/name="(\$ACTION_ID_[a-z0-9]+)"/);
-  if (!match) throw new Error("no server-action field found in the create form");
+  if (!match) throw new Error(`no server-action field found in the form at ${formUrl}`);
 
   const body = new FormData();
   body.set(match[1], "");
   for (const [key, value] of Object.entries(fields)) body.set(key, value);
 
-  const response = await fetch(`${ORIGIN}/signed-in`, {
+  const response = await fetch(`${ORIGIN}${formUrl}`, {
     method: "POST",
-    headers: { cookie },
+    headers: cookie ? { cookie } : {},
     body,
     redirect: "manual",
   });
 
+  // getSetCookie(), not get(): a response may set more than one cookie — the
+  // code step issues a session AND clears the pending attempt — and get() joins
+  // them into one string in which no single cookie's attributes can be read.
+  const cookies = response.headers.getSetCookie();
+
   // A server action's redirect arrives as a header on the 303 for the no-JS
   // path; on the RSC path it is in the streamed payload instead.
   const header = response.headers.get("location");
-  if (header) return { status: response.status, location: header };
+  if (header) return { status: response.status, location: header, cookies };
 
   const text = await response.text();
-  const inline = text.match(/\/signed-in\?[a-z_0-9=&]+/);
-  if (inline) return { status: response.status, location: inline[0] };
-  throw new Error(`create form returned ${response.status} with no redirect`);
+  const inline = text.match(/\/(?:signed-in|sign-in)\?[a-z_0-9=&]+/);
+  if (inline) return { status: response.status, location: inline[0], cookies };
+  throw new Error(`the form at ${formUrl} returned ${response.status} with no redirect`);
+}
+
+/** The Set-Cookie line for `name`, or undefined. Matches the __Host- prefix too. */
+function cookieNamed(cookies, name) {
+  return cookies.find((line) => line.startsWith(name) || line.startsWith(`__Host-${name}`));
 }
 
 /**
  * `from` is where in the captured output to start looking. Without it a second
- * sign-in would match the FIRST user's link, redeem it, and silently assert
+ * sign-in would match the FIRST user's code, redeem it, and silently assert
  * everything about the wrong session.
  */
-async function waitForLink(from = 0) {
+async function waitForCode(from = 0) {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    const match = output
-      .slice(from)
-      .match(new RegExp(`${ORIGIN}/api/auth/callback\\?token=[A-Za-z0-9_-]+`));
-    if (match) return match[0];
+    const match = output.slice(from).match(/\[auth:stub\] sign-in code for \S+\s+([0-9]{6})/);
+    if (match) return match[1];
     await sleep(250);
   }
-  throw new Error("no sign-in link appeared in the server output within 30s");
+  throw new Error("no sign-in code appeared in the server output within 30s");
 }
 
-/** Requests, redeems and returns a session cookie for `address`. */
+/** Drives both sign-in steps for `address` and returns its session cookie. */
 async function signInAs(address) {
   const from = output.length;
-  const requested = await fetch(`${ORIGIN}/api/auth/request-link`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: address }),
-  });
-  assert(requested.ok, `request-link for ${address} returned ${requested.status}`);
+  const form = await (await fetch(`${ORIGIN}/sign-in`)).text();
 
-  const issued = await waitForLink(from);
-  const callback = await fetch(issued, { redirect: "manual" });
-  const cookie = (callback.headers.get("set-cookie") ?? "").split(";")[0];
-  assert(cookie !== "", `no session cookie issued for ${address}`);
-  return cookie;
+  const started = await submitForm(form, "", { email: address });
+  const pending = cookieNamed(started.cookies, "fiamora_pending");
+  assert(pending !== undefined, `no pending cookie issued for ${address}`);
+  const pendingValue = pending.split(";")[0];
+
+  const code = await waitForCode(from);
+  const codeForm = await (
+    await fetch(`${ORIGIN}/sign-in?sent=1`, { headers: { cookie: pendingValue } })
+  ).text();
+
+  const completed = await submitForm(codeForm, pendingValue, { code });
+  const session = cookieNamed(completed.cookies, "fiamora_session");
+  assert(session !== undefined, `no session cookie issued for ${address}`);
+  return session.split(";")[0];
 }

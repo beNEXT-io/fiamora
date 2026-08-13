@@ -1,6 +1,50 @@
 # ADR-0008 — Managed OIDC identity: Amazon Cognito (eu-west-2)
 
-**Status**: accepted · 2026-08-12 · supersedes the placeholder ADR-0008 (provider now decided)
+**Status**: accepted · 2026-08-12 · **amended 2026-08-14** (magic link → native email OTP; see *Amendment* below) · supersedes the placeholder ADR-0008 (provider now decided)
+
+## Amendment (2026-08-14) — email one-time code, not magic link
+
+The decision below stands: **Amazon Cognito, eu-west-2**. What changes is *how*
+passwordless is done, and it makes the ADR cheaper rather than more expensive.
+
+This ADR assumed magic link required **custom-auth Lambda triggers**, and named
+that as the risk the ~2-day tripwire was there to catch. That was true when it
+was written. Since **November 2024 Cognito supports passwordless sign-in
+natively** — `InitiateAuth` with `AuthFlow: USER_AUTH` and
+`PREFERRED_CHALLENGE: EMAIL_OTP` — with no Lambda triggers, no KMS key and no
+SES wiring. Magic *links* are still not native and still need all three.
+
+**We take the native path.** Everything that actually drove this ADR is
+unaffected: London residency, cost, single-cloud IAM, our own white-label UI,
+and passkeys (also native, and the intended fast-follow).
+
+What is given up:
+
+- **The UX is a six-digit code, not a clickable link.** For a demo this is
+  arguably easier to show than an email round-trip.
+- **Sign-in is no longer cross-browser.** The code must be typed into the
+  browser that asked for it, because the provider's session is held there. A
+  magic link works from any device; a code does not.
+
+**The tripwire was never spent.** No custom-auth Lambda work was attempted, so
+the ~2-day budget for switching to Auth0 EU remains fully available if the
+Cognito integration turns out worse than expected.
+
+**Consequence for the seam.** `InitiateAuth` returns a `Session` string that
+must be replayed to `RespondToAuthChallenge`, which the original
+`requestSignInLink` / `redeemSignInLink` pair could not express. The seam is now
+`startSignIn` → `{ continuation }` → `completeSignIn`, where the continuation is
+opaque to every caller. No provider type crosses the boundary, so the fallback
+this ADR protects is intact.
+
+**Magic links are deferred, not dropped** — recorded in ADR-0009's register.
+The trigger to revive them is a real need for cross-browser or cross-device
+sign-in, at which point the three-Lambda cost is bought deliberately.
+
+**Not yet resolved, and flagged:** the runtime needs `AdminCreateUser` to
+enrol a person on first sign-in, so it holds administrative Cognito permissions
+on an unauthenticated path. Acceptable for a phase-0a dev pool; wrong for
+production, where self-service sign-up or an invite flow replaces it.
 
 ## Context
 

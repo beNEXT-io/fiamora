@@ -1,25 +1,27 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStubProvider } from "../providers/stub";
-import { InvalidSignInTokenError } from "../seam";
+import { InvalidSignInCodeError } from "../seam";
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function capturing(store?: Map<string, { email: string; expiresAt: number }>) {
-  const links: { email: string; url: string }[] = [];
-  const provider = createStubProvider({
-    baseUrl: "http://localhost:3000",
-    deliver: (link) => links.push(link),
-    // Isolated per test. The real provider shares one store across route
-    // bundles via globalThis; tests must not inherit each other's tokens.
-    store: store ?? new Map(),
-  });
-  return { provider, links };
+interface PendingSignIn {
+  email: string;
+  code: string;
+  expiresAt: number;
 }
 
-function tokenFrom(url: string): string {
-  return new URL(url).searchParams.get("token") ?? "";
+function capturing(store?: Map<string, PendingSignIn>, now?: () => number) {
+  const sent: { email: string; code: string }[] = [];
+  const provider = createStubProvider({
+    deliver: (delivery) => sent.push(delivery),
+    ...(now ? { now } : {}),
+    // Isolated per test. The real provider shares one store across route
+    // bundles via globalThis; tests must not inherit each other's attempts.
+    store: store ?? new Map(),
+  });
+  return { provider, sent };
 }
 
 describe("stub provider — production guard", () => {
@@ -29,24 +31,30 @@ describe("stub provider — production guard", () => {
     // login form on top — so it fails closed rather than carrying a comment.
     vi.stubEnv("NODE_ENV", "production");
 
-    expect(() => createStubProvider({ baseUrl: "https://example.com" })).toThrow(
+    expect(() => createStubProvider()).toThrow(
       /Refusing to construct the stub identity provider in production/,
     );
   });
 
   it("constructs outside production", () => {
     vi.stubEnv("NODE_ENV", "development");
-    expect(() => createStubProvider({ baseUrl: "http://localhost:3000" })).not.toThrow();
+    expect(() => createStubProvider()).not.toThrow();
   });
 });
 
 describe("stub provider — sign-in flow", () => {
-  it("issues a link and redeems it to a verified identity", async () => {
-    const { provider, links } = capturing();
-    await provider.requestSignInLink({ email: "founder@example.com" });
+  it("issues a code and completes to a verified identity", async () => {
+    const { provider, sent } = capturing();
+    const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
 
-    expect(links).toHaveLength(1);
-    const identity = await provider.redeemSignInLink({ token: tokenFrom(links[0]!.url) });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.code).toMatch(/^[0-9]{6}$/);
+
+    const identity = await provider.completeSignIn({
+      email: "founder@example.com",
+      code: sent[0]!.code,
+      continuation,
+    });
 
     expect(identity).toMatchObject({
       email: "founder@example.com",
@@ -60,74 +68,178 @@ describe("stub provider — sign-in flow", () => {
     // Step 5's idempotent provisioning (A2) should not look broken in dev
     // merely because the server restarted.
     const first = capturing();
-    await first.provider.requestSignInLink({ email: "founder@example.com" });
-    const a = await first.provider.redeemSignInLink({ token: tokenFrom(first.links[0]!.url) });
+    const a = await first.provider.startSignIn({ email: "founder@example.com" });
+    const one = await first.provider.completeSignIn({
+      email: "founder@example.com",
+      code: first.sent[0]!.code,
+      continuation: a.continuation,
+    });
 
     const second = capturing();
-    await second.provider.requestSignInLink({ email: "FOUNDER@example.com" });
-    const b = await second.provider.redeemSignInLink({ token: tokenFrom(second.links[0]!.url) });
+    const b = await second.provider.startSignIn({ email: "FOUNDER@example.com" });
+    const two = await second.provider.completeSignIn({
+      email: "FOUNDER@example.com",
+      code: second.sent[0]!.code,
+      continuation: b.continuation,
+    });
 
-    expect(b.subject).toBe(a.subject);
+    expect(two.subject).toBe(one.subject);
   });
 
-  it("tokens are single-use", async () => {
-    // A magic link sits in an inbox, and inboxes get forwarded and backed up.
-    const { provider, links } = capturing();
-    await provider.requestSignInLink({ email: "founder@example.com" });
-    const token = tokenFrom(links[0]!.url);
+  it("codes are single-use", async () => {
+    // A code sits in an inbox, and inboxes get forwarded and backed up.
+    const { provider, sent } = capturing();
+    const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
+    const input = { email: "founder@example.com", code: sent[0]!.code, continuation };
 
-    await provider.redeemSignInLink({ token });
-    await expect(provider.redeemSignInLink({ token })).rejects.toThrow(InvalidSignInTokenError);
+    await provider.completeSignIn(input);
+    await expect(provider.completeSignIn(input)).rejects.toThrow(InvalidSignInCodeError);
   });
 
-  it("redeems a link issued by a DIFFERENT provider instance", async () => {
+  it("completes an attempt started by a DIFFERENT provider instance", async () => {
     // Regression test for a bug only running the app revealed. Next gives each
-    // route its own module instance in dev, so /api/auth/request-link and
-    // /api/auth/callback construct separate providers. With the pending-token
-    // map in module scope every link was issued into one store and looked up in
-    // another, and every real sign-in failed as "invalid link" — while these
-    // unit tests passed, because each held a single instance.
-    const shared = new Map<string, { email: string; expiresAt: number }>();
+    // route its own module instance in dev, so the two halves of sign-in
+    // construct separate providers. With the pending map in module scope every
+    // code was issued into one store and looked up in another, and every real
+    // sign-in failed as invalid — while these unit tests passed, because each
+    // held a single instance.
+    const shared = new Map<string, PendingSignIn>();
     const issuer = capturing(shared);
-    const redeemer = capturing(shared);
+    const completer = capturing(shared);
 
-    await issuer.provider.requestSignInLink({ email: "founder@example.com" });
-    const identity = await redeemer.provider.redeemSignInLink({
-      token: tokenFrom(issuer.links[0]!.url),
+    const { continuation } = await issuer.provider.startSignIn({ email: "founder@example.com" });
+    const identity = await completer.provider.completeSignIn({
+      email: "founder@example.com",
+      code: issuer.sent[0]!.code,
+      continuation,
     });
 
     expect(identity.email).toBe("founder@example.com");
   });
 
-  it("rejects unknown tokens", async () => {
+  it("rejects an unknown continuation", async () => {
     const { provider } = capturing();
-    await expect(provider.redeemSignInLink({ token: "never-issued" })).rejects.toThrow(
-      InvalidSignInTokenError,
-    );
+    await expect(
+      provider.completeSignIn({
+        email: "founder@example.com",
+        code: "000000",
+        continuation: "never-issued",
+      }),
+    ).rejects.toThrow(InvalidSignInCodeError);
   });
 
-  it("rejects expired tokens", async () => {
-    const clock = { now: Date.now() };
-    const links: { email: string; url: string }[] = [];
-    const provider = createStubProvider({
-      baseUrl: "http://localhost:3000",
-      deliver: (link) => links.push(link),
-      now: () => clock.now,
-      store: new Map(),
-    });
+  it("rejects a wrong code", async () => {
+    const { provider, sent } = capturing();
+    const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
 
-    await provider.requestSignInLink({ email: "founder@example.com" });
-    clock.now += 16 * 60 * 1000;
+    const wrong = sent[0]!.code === "000000" ? "111111" : "000000";
+    await expect(
+      provider.completeSignIn({ email: "founder@example.com", code: wrong, continuation }),
+    ).rejects.toThrow(InvalidSignInCodeError);
+  });
+
+  it("BURNS the attempt on a wrong code", async () => {
+    // Otherwise a six-digit code with an unlimited number of guesses is a
+    // twenty-bit secret guessable in an afternoon. One attempt, one code.
+    const { provider, sent } = capturing();
+    const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
+    const right = sent[0]!.code;
+    const wrong = right === "000000" ? "111111" : "000000";
 
     await expect(
-      provider.redeemSignInLink({ token: tokenFrom(links[0]!.url) }),
-    ).rejects.toThrow(InvalidSignInTokenError);
+      provider.completeSignIn({ email: "founder@example.com", code: wrong, continuation }),
+    ).rejects.toThrow(InvalidSignInCodeError);
+
+    await expect(
+      provider.completeSignIn({ email: "founder@example.com", code: right, continuation }),
+    ).rejects.toThrow(InvalidSignInCodeError);
+  });
+
+  it("rejects a code redeemed for a DIFFERENT address", async () => {
+    // The continuation is bound to the address it was issued for. Without this,
+    // possessing any live continuation plus a guessed code would sign you in as
+    // whoever you named.
+    const { provider, sent } = capturing();
+    const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
+
+    await expect(
+      provider.completeSignIn({
+        email: "victim@example.com",
+        code: sent[0]!.code,
+        continuation,
+      }),
+    ).rejects.toThrow(InvalidSignInCodeError);
+  });
+
+  it("rejects a code AT the expiry boundary, not merely well past it", async () => {
+    // Exactly 15 minutes, not 16. A test that jumps clear of the window passes
+    // just as happily against `<` as against `<=`, and never exercises the
+    // moment the decision is actually made.
+    const clock = { now: Date.now() };
+    const { provider, sent } = capturing(new Map(), () => clock.now);
+
+    const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
+    clock.now += 15 * 60 * 1000;
+
+    await expect(
+      provider.completeSignIn({
+        email: "founder@example.com",
+        code: sent[0]!.code,
+        continuation,
+      }),
+    ).rejects.toThrow(InvalidSignInCodeError);
+  });
+
+  it("accepts a code one millisecond BEFORE expiry", async () => {
+    // The other side of the same boundary: without this, a provider that
+    // rejected everything would satisfy the test above.
+    const clock = { now: Date.now() };
+    const { provider, sent } = capturing(new Map(), () => clock.now);
+
+    const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
+    clock.now += 15 * 60 * 1000 - 1;
+
+    await expect(
+      provider.completeSignIn({
+        email: "founder@example.com",
+        code: sent[0]!.code,
+        continuation,
+      }),
+    ).resolves.toMatchObject({ email: "founder@example.com" });
+  });
+
+  it("returns the STORED address, not the one it was called with", async () => {
+    // The identity must come from what was recorded when the code was issued.
+    // If the caller's input became the identity, the address binding above
+    // would be the only thing standing between a guessed code and an
+    // impersonation — and defence in depth means it should not be.
+    const { provider, sent } = capturing();
+    const { continuation } = await provider.startSignIn({ email: "Founder@Example.com" });
+
+    const identity = await provider.completeSignIn({
+      // Same address, different case — accepted by the binding check, so the
+      // returned value shows which of the two was used.
+      email: "founder@example.com",
+      code: sent[0]!.code,
+      continuation,
+    });
+
+    expect(identity.email).toBe("Founder@Example.com");
   });
 
   it("does not leak whether an address is known", async () => {
-    // requestSignInLink resolves identically for any address — there is no
-    // account store to consult, and the real providers must behave the same.
+    // startSignIn resolves identically for any address — there is no account
+    // store to consult, and the real providers must behave the same.
     const { provider } = capturing();
-    await expect(provider.requestSignInLink({ email: "nobody@example.com" })).resolves.toBeUndefined();
+    await expect(provider.startSignIn({ email: "nobody@example.com" })).resolves.toMatchObject({
+      continuation: expect.any(String),
+    });
+  });
+
+  it("gives every attempt a distinct continuation", async () => {
+    const { provider } = capturing();
+    const a = await provider.startSignIn({ email: "founder@example.com" });
+    const b = await provider.startSignIn({ email: "founder@example.com" });
+    expect(a.continuation).not.toBe(b.continuation);
   });
 });
