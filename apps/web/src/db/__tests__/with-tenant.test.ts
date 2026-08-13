@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
-import { db, withTenant } from "../index";
+import { InvalidPublicSlugError, db, withPublicSlug, withTenant } from "../index";
 import { InvalidTenantIdError, assertTenantId, isTenantId } from "../tenant-id";
 import { TENANT_A, TENANT_B, cleanup, ownerPool, seedTwoTenants } from "./helpers";
 
@@ -107,5 +107,45 @@ describe("withTenant", () => {
     );
     const [row] = leaked.rows as { ctx: string }[];
     expect(row?.ctx).toBe("unset");
+  });
+
+  describe("withPublicSlug (migration 0005)", () => {
+    // The guard is unreachable from `getPublicMarketplace`, which validates the
+    // slug against the domain pattern first. It is tested directly because it
+    // is the contract for the next caller, and an untested guard is a comment.
+    it.each([
+      ["an empty string", ""],
+      ["an over-long value", "m".repeat(65)],
+      ["a non-string", 42 as unknown as string],
+      ["null", null as unknown as string],
+    ])("rejects %s before opening a transaction", async (_label, slug) => {
+      const transaction = vi.spyOn(db, "transaction");
+      try {
+        await expect(withPublicSlug(slug, async () => "unreachable")).rejects.toBeInstanceOf(
+          InvalidPublicSlugError,
+        );
+        expect(transaction).not.toHaveBeenCalled();
+      } finally {
+        transaction.mockRestore();
+      }
+    });
+
+    it("does not echo the rejected value", async () => {
+      const secret = "x".repeat(100);
+      const error = await withPublicSlug(secret, async () => null).catch((e) => e);
+      expect(error.message).not.toContain(secret);
+    });
+
+    it("does not leak public-slug context to the next pooled checkout", async () => {
+      await withPublicSlug("rls-a-market", async (tx) => {
+        await tx.execute(`select 1`);
+      });
+
+      const leaked = await db.execute(
+        `select coalesce(nullif(current_setting('app.public_slug', true), ''), 'unset') as ctx`,
+      );
+      const [row] = leaked.rows as { ctx: string }[];
+      expect(row?.ctx).toBe("unset");
+    });
   });
 });

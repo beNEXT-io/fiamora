@@ -116,6 +116,71 @@ describe("security substrate", () => {
       expect(rows.map((r) => r.relname), "tables with a tenant_id but no RLS policy").toEqual([]);
     });
 
+    it("pins the exact policy inventory on tenant-scoped tables", async () => {
+      // "At least one policy" is not enough, and this branch is why: migration
+      // 0005 adds the first policy on a tenant-scoped table that is NOT keyed on
+      // tenant_id, and the count-based guard above cannot tell
+      // `USING (slug = …)` from `USING (true)`.
+      //
+      // So the inventory is pinned. Adding, widening or renaming any policy on
+      // a tenant-scoped table fails here and forces a deliberate edit — which
+      // is the point. `polcmd` is '*' for ALL and 'r' for SELECT; anything that
+      // widens should be 'r'.
+      const { rows } = await owner.query<{ tbl: string; polname: string; polcmd: string }>(
+        `select c.relname as tbl, p.polname, p.polcmd
+           from pg_class c
+           join pg_policy p on p.polrelid = c.oid
+          where c.relnamespace = 'public'::regnamespace
+            and c.relkind = 'r'
+            and (
+              c.relname = 'tenants'
+              or exists (
+                select 1 from pg_attribute a
+                 where a.attrelid = c.oid and a.attname = 'tenant_id' and a.attnum > 0
+              )
+            )
+          order by c.relname, p.polname`,
+      );
+
+      const expected = [
+        ["chain_assets", "chain_assets_tenant_isolation", "*"],
+        ["chain_transactions", "chain_transactions_tenant_isolation", "*"],
+        ["events", "events_tenant_isolation", "*"],
+        ["kyc_cases", "kyc_cases_tenant_isolation", "*"],
+        ["ledger_accounts", "ledger_accounts_tenant_isolation", "*"],
+        ["ledger_entries", "ledger_entries_tenant_isolation", "*"],
+        // The two deliberate widenings, both SELECT-only. See 0005 and 0006.
+        ["marketplaces", "marketplaces_public_read", "r"],
+        ["marketplaces", "marketplaces_tenant_isolation", "*"],
+        ["memberships", "memberships_self_read", "r"],
+        ["memberships", "memberships_tenant_isolation", "*"],
+        ["offerings", "offerings_tenant_isolation", "*"],
+        ["orders", "orders_tenant_isolation", "*"],
+        ["rulesets", "rulesets_tenant_isolation", "*"],
+        ["tenants", "tenants_self_isolation", "*"],
+        ["verdicts", "verdicts_tenant_isolation", "*"],
+      ].map(([tbl, polname, polcmd]) => ({ tbl, polname, polcmd }));
+
+      expect(rows).toEqual(expected);
+    });
+
+    it("keeps every widening policy SELECT-only", async () => {
+      // The rule behind the inventory above, stated so it survives a rename:
+      // a policy that does not scope by tenant_id must not govern writes.
+      // USING covers DELETE, and DELETE has no WITH CHECK — that is the 0004
+      // defect, fixed in 0006.
+      const { rows } = await owner.query<{ tbl: string; polname: string; polcmd: string }>(
+        `select c.relname as tbl, p.polname, p.polcmd
+           from pg_class c
+           join pg_policy p on p.polrelid = c.oid
+          where c.relnamespace = 'public'::regnamespace
+            and pg_get_expr(p.polqual, p.polrelid) not like '%tenant_id%'
+            and c.relname <> 'tenants'
+            and p.polcmd <> 'r'`,
+      );
+      expect(rows, "policies that widen access but also govern INSERT/UPDATE/DELETE").toEqual([]);
+    });
+
     it("protects tenants itself, which has no tenant_id column", async () => {
       const { rows } = await owner.query(
         `select relrowsecurity, relforcerowsecurity from pg_class

@@ -36,6 +36,20 @@
       "when": 1786632944997,
       "tag": "0004_membership_self_read",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1786655068008,
+      "tag": "0005_public_marketplace_read",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1786657053468,
+      "tag": "0006_memberships_self_read_select_only",
+      "breakpoints": true
     }
   ]
 }

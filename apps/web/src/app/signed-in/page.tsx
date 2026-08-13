@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { getSession } from "@/auth";
@@ -128,8 +129,12 @@ export default async function SignedInPage({
                 style={{ backgroundColor: marketplace.primaryColor ?? "transparent" }}
               />
               <span className="flex-1">{marketplace.name}</span>
-              {/* Step 7 turns this into a link, once /m/[slug] exists. */}
-              <code className="text-xs text-neutral-600">/m/{marketplace.slug}</code>
+              <Link
+                href={`/m/${marketplace.slug}`}
+                className="font-mono text-xs text-neutral-600 underline underline-offset-4"
+              >
+                /m/{marketplace.slug}
+              </Link>
             </li>
           ))}
         </ul>

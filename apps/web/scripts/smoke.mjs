@@ -206,8 +206,42 @@ try {
   }
   log("hostile ?error values render rather than crash");
 
-  // 11. Without the cookie it must bounce. Proves the page is genuinely gated
-  //     rather than rendering for anyone.
+  // 11. Demo beat 2: the public page, fetched with NO cookie at all. This is
+  //     the assertion that the RLS widening in migration 0005 actually works
+  //     end to end — an anonymous visitor reading tenant-scoped data.
+  const publicPage = await fetch(`${ORIGIN}/m/${slug}`);
+  assert(publicPage.status === 200, `/m/${slug} returned ${publicPage.status} anonymously`);
+  const publicHtml = await publicPage.text();
+  assert(publicHtml.includes("Smoke Market"), "the public page did not render the marketplace name");
+  assert(publicHtml.includes("#0b6e4f"), "the public page did not render the primary colour");
+  assert(
+    publicHtml.includes("https://cdn.example.com/logo.svg"),
+    "the public page did not render the logo",
+  );
+  // The negative A8 rests on: internal identifiers must not reach the wire.
+  // The unit test pins the returned object; this checks what is actually sent,
+  // including the RSC payload embedded in the same document.
+  assert(
+    !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(publicHtml),
+    "a UUID reached the public page — tenant or marketplace ids must not be published",
+  );
+  log(`/m/${slug} renders branding for an anonymous visitor, with no ids on the wire`);
+
+  // A8's other half: an unknown slug is a clean 404, not a crash — and a
+  // malformed one is the same answer, so the page cannot be used to probe.
+  for (const missing of ["no-such-market", "Not-A-Slug", "..%2f..%2fetc"]) {
+    const absent = await fetch(`${ORIGIN}/m/${missing}`);
+    assert(absent.status === 404, `/m/${missing} returned ${absent.status} instead of 404`);
+  }
+  const notFoundHtml = await (await fetch(`${ORIGIN}/m/no-such-market`)).text();
+  assert(
+    notFoundHtml.includes("No such marketplace"),
+    "the 404 did not render the marketplace not-found page",
+  );
+  log("unknown and malformed slugs both give a clean 404");
+
+  // 12. Without the cookie the private page must bounce. Proves it is genuinely
+  //     gated rather than rendering for anyone.
   const anonymous = await fetch(`${ORIGIN}/signed-in`, { redirect: "manual" });
   assert(
     anonymous.status >= 300 && anonymous.status < 400,
@@ -215,7 +249,7 @@ try {
   );
   log("/signed-in redirects when signed out");
 
-  // 12. Links are single-use — a magic link sits in an inbox.
+  // 13. Links are single-use — a magic link sits in an inbox.
   const replay = await fetch(link, { redirect: "manual" });
   assert(
     (replay.headers.get("location") ?? "").includes("error=invalid_link"),

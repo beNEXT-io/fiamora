@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db, withTenant, withUser } from "@/db";
+import { db, withPublicSlug, withTenant, withUser } from "@/db";
 import { marketplaces, memberships, tenants, users } from "@/db/schema";
 import { recordEvent } from "@/modules/ledger";
 
@@ -406,6 +406,54 @@ export async function createMarketplace(request: unknown): Promise<CreateMarketp
   });
 
   return { marketplaceId: row.id, created };
+}
+
+export interface PublicMarketplace {
+  name: string;
+  slug: string;
+  logoUrl: string | null;
+  primaryColor: string | null;
+}
+
+/**
+ * A marketplace as an anonymous visitor sees it (A8), or null when no such slug
+ * exists — which the caller renders as a clean 404.
+ *
+ * Reads through `withPublicSlug`, which activates a FOR SELECT policy admitting
+ * only the named slug (migration 0005). A visitor has no session, so there is
+ * no tenant context to be had; this is the narrowest thing that answers the
+ * question without weakening A6.
+ *
+ * Returns presentation fields ONLY. `tenant_id`, `id` and `created_at` are read
+ * by the query but never leave this function: the page has no use for them, and
+ * a public page is the wrong place to publish internal identifiers.
+ *
+ * Branding is re-validated on the way out by `readBranding`, because the column
+ * is free-form jsonb and these values become an <img src> and a style attribute
+ * on a page anyone can load.
+ */
+export async function getPublicMarketplace(slug: unknown): Promise<PublicMarketplace | null> {
+  const parsed = z.string().regex(SLUG_PATTERN).safeParse(slug);
+  // An ill-formed slug cannot name a marketplace, so it is a 404, not an error.
+  // Failing here also keeps obvious nonsense off the database entirely.
+  if (!parsed.success) return null;
+
+  const rows = await withPublicSlug(parsed.data, (tx) =>
+    tx
+      .select({
+        name: marketplaces.name,
+        slug: marketplaces.slug,
+        branding: marketplaces.branding,
+      })
+      .from(marketplaces)
+      .where(eq(marketplaces.slug, parsed.data))
+      .limit(1),
+  );
+
+  const found = rows[0];
+  if (!found) return null;
+
+  return { name: found.name, slug: found.slug, ...readBranding(found.branding) };
 }
 
 /** The tenant's own row for a slug, or null. Another tenant's row is invisible here. */

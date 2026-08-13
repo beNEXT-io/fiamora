@@ -4,6 +4,7 @@ import {
   InvalidRequestError,
   SlugTakenError,
   createMarketplace,
+  getPublicMarketplace,
   listMarketplaces,
 } from "../index";
 import { ownerPool } from "@/db/__tests__/helpers";
@@ -329,6 +330,84 @@ describe("marketplaces", () => {
 
       const [only] = await listMarketplaces(TENANT_ONE);
       expect(only).toMatchObject({ logoUrl: null, primaryColor: "#0b6e4f" });
+    });
+  });
+
+  describe("A8 — the public read", () => {
+    it("returns a marketplace by slug with no tenant context anywhere", async () => {
+      await createMarketplace(request());
+
+      const found = await getPublicMarketplace("mkt-example");
+      expect(found).toEqual({
+        name: "mkt-example",
+        slug: "mkt-example",
+        logoUrl: "https://cdn.example.com/logo.svg",
+        primaryColor: "#1a2b3c",
+      });
+    });
+
+    it("returns presentation fields only — no id, no tenant id", async () => {
+      // A public page is the wrong place to publish internal identifiers, and
+      // the tenant id in particular is the key the whole isolation model turns
+      // on. toEqual above already pins the shape; this states the intent.
+      await createMarketplace(request());
+      const found = await getPublicMarketplace("mkt-example");
+      expect(Object.keys(found ?? {}).sort()).toEqual(["logoUrl", "name", "primaryColor", "slug"]);
+    });
+
+    it("returns null for an unknown slug", async () => {
+      expect(await getPublicMarketplace("mkt-nothing-here")).toBeNull();
+    });
+
+    it("reads a DIFFERENT tenant's marketplace, which is the whole point", async () => {
+      // Without this the block would pass against an implementation that used
+      // withTenant and happened to be called with the right tenant. An
+      // anonymous visitor has no tenant, so the only honest test is to read a
+      // slug belonging to a tenant the caller has no relationship with.
+      await createMarketplace(request({ slug: "mkt-one-owned" }));
+      await createMarketplace(
+        request({ tenantId: TENANT_TWO, slug: "mkt-two-owned", name: "Second tenant" }),
+      );
+
+      expect(await getPublicMarketplace("mkt-two-owned")).toMatchObject({
+        name: "Second tenant",
+        slug: "mkt-two-owned",
+      });
+      expect(await getPublicMarketplace("mkt-one-owned")).toMatchObject({ slug: "mkt-one-owned" });
+    });
+
+    it.each([
+      ["uppercase", "MKT-Example"],
+      ["a path traversal", "../../etc/passwd"],
+      ["a quote", "mkt'; drop table marketplaces; --"],
+      ["empty", ""],
+      ["over-long", "m".repeat(200)],
+      ["not a string", 42],
+      ["null", null],
+    ])("returns null rather than throwing for %s", async (_label, slug) => {
+      expect(await getPublicMarketplace(slug)).toBeNull();
+    });
+
+    it("survives the quoted slug without damage", async () => {
+      // The value is bound, never interpolated — but the table should still be
+      // standing afterwards, and that is worth asserting rather than assuming.
+      await createMarketplace(request());
+      await getPublicMarketplace("mkt'; drop table marketplaces; --");
+      const { rows } = await owner.query(
+        `select count(*)::int as n from marketplaces where tenant_id = $1`,
+        [TENANT_ONE],
+      );
+      expect(rows[0].n).toBe(1);
+    });
+
+    it("nulls hostile stored branding on the public path too", async () => {
+      await owner.query(
+        `insert into marketplaces (tenant_id, name, slug, branding) values ($1,'Hostile','mkt-hostile',$2)`,
+        [TENANT_ONE, JSON.stringify({ logoUrl: "javascript:alert(1)", primaryColor: "red" })],
+      );
+
+      const found = await getPublicMarketplace("mkt-hostile");
+      expect(found).toMatchObject({ logoUrl: null, primaryColor: null });
     });
   });
 
