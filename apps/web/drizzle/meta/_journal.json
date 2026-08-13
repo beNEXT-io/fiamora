@@ -15,6 +15,13 @@
       "when": 1786578625529,
       "tag": "0001_security_substrate",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1786584856270,
+      "tag": "0002_events_idempotency_key",
+      "breakpoints": true
     }
   ]
 }
