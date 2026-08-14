@@ -31,7 +31,14 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+
+// The app under test loads .env for itself; this script does not, so without
+// this its cleanup silently found no MIGRATION_DATABASE_URL and skipped —
+// which is how nineteen "Smoke Market" rows accumulated in a dev database.
+// Same mechanism vitest.setup.ts uses: a Node built-in, no dotenv.
+if (existsSync(".env")) process.loadEnvFile(".env");
 
 const PORT = Number(process.env.SMOKE_PORT ?? 3210);
 const ORIGIN = `http://localhost:${PORT}`;
@@ -362,6 +369,7 @@ try {
   );
   log("a wrong code is refused, and burns the attempt");
 
+  await cleanUp();
   console.log("\n✓ smoke passed\n");
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
@@ -369,6 +377,52 @@ try {
   console.error(output.split("\n").slice(-40).join("\n"));
 } finally {
   shutdown();
+}
+
+/**
+ * Removes what this run created.
+ *
+ * Every run signs in three throwaway users, provisions them a tenant each and
+ * creates a marketplace — and until this existed, none of it was ever removed.
+ * A developer's database accumulated nineteen "Smoke Market" rows, which is
+ * noise in exactly the place you go to check whether the app works.
+ *
+ * Owner connection, because it has to cross tenants; and only ever rows this
+ * script is responsible for, matched on the fixed addresses and slug prefix it
+ * uses. Skipped without MIGRATION_DATABASE_URL rather than failing the run: the
+ * assertions have already passed by this point, and litter is not worth a red
+ * build.
+ */
+async function cleanUp() {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  if (!url) return;
+
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: url });
+  try {
+    await client.connect();
+    const emails = ["smoke@example.com", "smoke-other@example.com", "smoke-stranded@example.com",
+      "smoke-guess@example.com"];
+    const tenants = `select tenant_id from memberships where user_id in
+                       (select id from users where email = any($1::text[]))`;
+
+    await client.query(`delete from events where tenant_id in (${tenants})`, [emails]);
+    await client.query(`delete from marketplaces where tenant_id in (${tenants})`, [emails]);
+    await client.query(
+      `delete from memberships where user_id in (select id from users where email = any($1::text[]))`,
+      [emails],
+    );
+    await client.query(
+      `delete from tenants where id not in (select tenant_id from memberships)
+         and slug like 'smoke%'`,
+    );
+    await client.query(`delete from users where email = any($1::text[])`, [emails]);
+    log("cleaned up after itself");
+  } catch (error) {
+    console.warn(`  (cleanup skipped: ${error instanceof Error ? error.message : error})`);
+  } finally {
+    await client.end().catch(() => {});
+  }
 }
 
 function assert(condition, message) {
