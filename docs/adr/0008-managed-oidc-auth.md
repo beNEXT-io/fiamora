@@ -41,10 +41,25 @@ this ADR protects is intact.
 The trigger to revive them is a real need for cross-browser or cross-device
 sign-in, at which point the three-Lambda cost is bought deliberately.
 
-**Not yet resolved, and flagged:** the runtime needs `AdminCreateUser` to
-enrol a person on first sign-in, so it holds administrative Cognito permissions
-on an unauthenticated path. Acceptable for a phase-0a dev pool; wrong for
-production, where self-service sign-up or an invite flow replaces it.
+**Not yet resolved, and flagged.** Enrolling a person on first sign-in needs
+`AdminCreateUser` **and** `AdminSetUserPassword` — the second because
+`AdminCreateUser` alone leaves the account in `FORCE_CHANGE_PASSWORD`, which
+blocks the passwordless flow. So the runtime holds administrative Cognito
+permissions on an unauthenticated path. Two consequences worth stating plainly:
+
+- Cognito **refuses to create a pool** unless `PASSWORD` is among the allowed
+  first-auth factors, and `ALLOW_USER_AUTH` on its own permits password and SRP
+  sign-in as well as passwordless — AWS documents it as covering all of them
+  "without other `ExplicitAuthFlows` permitting them". The only thing actually
+  preventing password sign-in is that the passwords are random and never
+  revealed. A leaked runtime credential could set a known one and use it.
+- Without enrolment in the request path, this provider would need **no AWS
+  credentials at all**: `InitiateAuth` and `RespondToAuthChallenge` are
+  unauthenticated APIs.
+
+Acceptable for a phase-0a dev pool with no real users. **Before production,
+enrolment moves out of the request path** — an invite flow or self-service
+sign-up — at which point the runtime's Cognito permissions drop to none.
 
 ## Context
 

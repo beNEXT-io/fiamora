@@ -299,7 +299,7 @@ try {
   assert(freshPendingSet !== undefined, "no pending cookie issued for the guessing attempt");
   const freshPending = freshPendingSet.split(";")[0];
   const realCode = await waitForCode(freshCursor);
-  const wrongCode = realCode === "000000" ? "111111" : "000000";
+  const wrongCode = realCode === "00000000" ? "11111111" : "00000000";
 
   const freshForm = await (
     await fetch(`${ORIGIN}/sign-in?sent=1`, { headers: { cookie: freshPending } })
@@ -407,7 +407,8 @@ function cookieNamed(cookies, name) {
 async function waitForCode(from = 0) {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    const match = output.slice(from).match(/\[auth:stub\] sign-in code for \S+\s+([0-9]{6})/);
+    // {4,10}, not {6}: the length belongs to the provider. Cognito sends eight.
+    const match = output.slice(from).match(/\[auth:stub\] sign-in code for \S+\s+([0-9]{4,10})/);
     if (match) return match[1];
     await sleep(250);
   }

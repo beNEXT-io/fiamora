@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { authEnv } from "./env";
 import { pendingCookie, readPendingSignIn, sealPendingSignIn } from "./pending";
+import { createCognitoProvider } from "./providers/cognito";
 import { createStubProvider } from "./providers/stub";
 import { InvalidSignInCodeError, type IdentityProvider, type VerifiedIdentity } from "./seam";
 import { readSession, renewSession, sessionCookie, type Session } from "./session";
@@ -38,12 +39,8 @@ export function identityProvider(): IdentityProvider {
       provider = createStubProvider();
       return provider;
     case "cognito":
-      // Lands in the Cognito PR, behind this same seam. Until then, failing
-      // loudly beats silently falling back to the stub.
-      throw new Error(
-        "AUTH_PROVIDER=cognito is not implemented yet (SPEC-0001 step 4b). " +
-          "Use AUTH_PROVIDER=stub for local development.",
-      );
+      provider = createCognitoProvider();
+      return provider;
   }
 }
 
