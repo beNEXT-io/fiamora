@@ -61,6 +61,20 @@ Acceptable for a phase-0a dev pool with no real users. **Before production,
 enrolment moves out of the request path** — an invite flow or self-service
 sign-up — at which point the runtime's Cognito permissions drop to none.
 
+**This already cost a debugging session.** A dev server started without
+`AWS_PROFILE` behaved perfectly for every address already in the pool, because
+`InitiateAuth` is unauthenticated, and silently failed for every new one,
+because enrolment is not. The symptom — "only one address ever receives a code"
+— points squarely at email deliverability, and was diagnosed as that. The
+give-away was that the pool contained a single user: enrolment precedes the
+send, so no user row means no send was ever attempted.
+
+Two guards now exist. `assertReady` calls `DescribeUserPool` at boot, so a
+runtime that cannot enrol refuses to start rather than half working; and a
+credentials failure during sign-in is surfaced rather than swallowed, because
+no choice of address can provoke one, so it leaks nothing about who has an
+account. Both become unnecessary the day enrolment leaves the request path.
+
 ## Context
 
 We use a managed OIDC provider rather than hand-rolling auth (the reference platform's bespoke NextAuth-adapter service is the cautionary tale — ADR-0002/0008 rationale). This ADR resolves *which* provider. Fiamora's requirements are specific:

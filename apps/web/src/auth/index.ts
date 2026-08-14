@@ -44,6 +44,17 @@ export function identityProvider(): IdentityProvider {
   }
 }
 
+/**
+ * A16's counterpart for identity: refuse to start with an unusable provider.
+ *
+ * Called from instrumentation alongside the database role check, and for the
+ * same reason — a mis-wired dependency should stop the process rather than
+ * degrade into something that half works.
+ */
+export async function assertIdentityProviderReady(): Promise<void> {
+  await identityProvider().assertReady();
+}
+
 /** Test seam: drops the memoised provider so configuration can vary. */
 export function resetIdentityProviderForTests(): void {
   provider = undefined;

@@ -78,6 +78,10 @@ export function createStubProvider(options: StubProviderOptions = {}): IdentityP
   return {
     name: "stub",
 
+    // Nothing to be wrong with: no network, no credentials. The one thing that
+    // could be — running in production — is refused at construction above.
+    async assertReady() {},
+
     async startSignIn({ email }) {
       // The continuation is the store key, which is why it must be
       // unguessable: possessing it plus the code is the whole credential.

@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { SignJWT, exportJWK, generateKeyPair, type JWK } from "jose";
 import { createLocalJWKSet } from "jose";
 import { createCognitoProvider } from "../providers/cognito";
@@ -251,6 +251,119 @@ describe("cognito provider — starting sign-in", () => {
         email: "founder@example.com",
       }),
     ).rejects.toThrow(/did not issue an email code challenge/);
+  });
+});
+
+describe("cognito provider — refusing to start when unusable", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("passes when the pool can be described", async () => {
+    const client = fakeClient(async (command) => {
+      expect(commandName(command)).toBe("DescribeUserPoolCommand");
+      return { UserPool: { Id: env.COGNITO_USER_POOL_ID } };
+    });
+    await expect(
+      createCognitoProvider({ client, env, keys: localKeys() }).assertReady(),
+    ).resolves.toBeUndefined();
+  });
+
+  it("REFUSES to start when the credentials are rejected", async () => {
+    // The real incident: a dev server started without AWS_PROFILE. Every
+    // address already in the pool signed in perfectly, because InitiateAuth is
+    // unauthenticated; every NEW address silently got no code, because
+    // enrolment needs an admin API. It looked exactly like an email
+    // deliverability problem and was diagnosed as one.
+    const client = fakeClient(async () => {
+      const error = new Error("The security token included in the request is invalid.");
+      error.name = "UnrecognizedClientException";
+      throw error;
+    });
+
+    await expect(
+      createCognitoProvider({ client, env, keys: localKeys() }).assertReady(),
+    ).rejects.toThrow(/Refusing to start.*UnrecognizedClientException/s);
+  });
+
+  async function readyError() {
+    const client = fakeClient(async () => {
+      const error = new Error("expired");
+      error.name = "ExpiredTokenException";
+      throw error;
+    });
+    return createCognitoProvider({ client, env, keys: localKeys() })
+      .assertReady()
+      .catch((cause) => cause);
+  }
+
+  it("names the PROFILE and the exact command when one is set", async () => {
+    // The two likely causes — no profile, so stale default credentials; or the
+    // right profile with an expired session — both surface as the same SDK
+    // error. Naming the profile is what tells them apart, and its absence is
+    // what made a real incident take an evening.
+    //
+    // AWS_PROFILE is stubbed rather than read: .env sets it on a developer
+    // machine and CI does not, so a test that trusted the ambient value would
+    // pass locally and fail in CI, or worse, pass in both while asserting a
+    // different branch in each.
+    vi.stubEnv("AWS_PROFILE", "some-profile");
+
+    const thrown = await readyError();
+    expect(thrown.message).toMatch(/AWS_PROFILE=some-profile/);
+    expect(thrown.message).toMatch(/aws sso login --profile some-profile/);
+    expect(thrown.message).toMatch(/silently receives no code/);
+  });
+
+  it("says so plainly when NO profile is set", async () => {
+    vi.stubEnv("AWS_PROFILE", "");
+
+    const thrown = await readyError();
+    expect(thrown.message).toMatch(/AWS_PROFILE is not set/);
+    expect(thrown.message).toMatch(/\.env/);
+  });
+});
+
+describe("cognito provider — a credentials failure is not swallowed", () => {
+  it("surfaces it instead of pretending a code was sent", async () => {
+    // Systemic, not address-specific: no choice of address provokes it, so
+    // surfacing leaks nothing — while swallowing hides a total outage behind
+    // "your code is on its way".
+    const client = fakeClient(async (command) => {
+      if (commandName(command) === "InitiateAuthCommand") {
+        const error = new Error("invalid token");
+        error.name = "UnrecognizedClientException";
+        throw error;
+      }
+      return {};
+    });
+
+    await expect(
+      createCognitoProvider({ client, env, keys: localKeys() }).startSignIn({
+        email: "someone@example.com",
+      }),
+    ).rejects.toThrow(/Cognito rejected our credentials/);
+  });
+
+  it("still swallows an unknown user, which IS address-specific", async () => {
+    let initiated = 0;
+    const client = fakeClient(async (command) => {
+      if (commandName(command) === "InitiateAuthCommand") {
+        if (initiated++ === 0) {
+          const error = new Error("no such user");
+          error.name = "UserNotFoundException";
+          throw error;
+        }
+        return { ChallengeName: "EMAIL_OTP", Session: "s" };
+      }
+      return {};
+    });
+
+    await expect(
+      createCognitoProvider({ client, env, keys: localKeys() }).startSignIn({
+        email: "new@example.com",
+      }),
+    ).resolves.toEqual({ continuation: "s" });
   });
 });
 
