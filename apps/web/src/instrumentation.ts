@@ -17,5 +17,12 @@ export async function register() {
 
     const { assertRuntimeRole } = await import("./db");
     await assertRuntimeRole();
+
+    // Identity gets the same treatment. A provider that cannot enrol anyone
+    // fails per-request in a way that is INDISTINGUISHABLE from success by
+    // design — every new address is told a code is on its way and none arrives
+    // — so the only place it can be caught loudly is before serving traffic.
+    const { assertIdentityProviderReady } = await import("./auth");
+    await assertIdentityProviderReady();
   }
 }

@@ -3,6 +3,7 @@ import {
   AdminCreateUserCommand,
   AdminSetUserPasswordCommand,
   CognitoIdentityProviderClient,
+  DescribeUserPoolCommand,
   InitiateAuthCommand,
   RespondToAuthChallengeCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
@@ -135,6 +136,38 @@ export function createCognitoProvider(options: CognitoProviderOptions = {}): Ide
   return {
     name: "cognito",
 
+    /**
+     * Proves at boot that the admin credentials enrolment needs are actually
+     * there and actually work.
+     *
+     * `DescribeUserPool` is chosen because it needs the SAME credentials as
+     * `AdminCreateUser` and changes nothing. Checking that credentials merely
+     * *resolve* would not do: an expired SSO token resolves fine and fails on
+     * use with UnrecognizedClientException.
+     *
+     * This is not hypothetical. A dev server started without AWS_PROFILE
+     * behaved perfectly for every address already in the pool — `InitiateAuth`
+     * is an unauthenticated API — and silently failed for every NEW one, which
+     * looked exactly like an email deliverability problem and was diagnosed as
+     * one.
+     */
+    async assertReady() {
+      try {
+        await client.send(
+          new DescribeUserPoolCommand({ UserPoolId: env.COGNITO_USER_POOL_ID }),
+        );
+      } catch (cause) {
+        throw new Error(
+          `Refusing to start: the identity provider is configured but unusable (${errorName(cause)}). ` +
+            "Enrolling a new user needs AWS credentials for " +
+            `${env.COGNITO_USER_POOL_ID} in ${env.AWS_REGION}. Without them, everyone already in ` +
+            "the pool signs in normally and every NEW address silently receives no code. " +
+            "Run with AWS_PROFILE set, or refresh an expired SSO session with `aws sso login`.",
+          { cause },
+        );
+      }
+    },
+
     async startSignIn({ email }) {
       const address = email.toLowerCase();
 
@@ -142,6 +175,16 @@ export function createCognitoProvider(options: CognitoProviderOptions = {}): Ide
       try {
         response = await initiate(address);
       } catch (cause) {
+        // A credentials failure is systemic, not address-specific — no choice of
+        // address can provoke it — so letting it propagate tells an attacker
+        // nothing, and letting it be swallowed tells the OPERATOR nothing.
+        if (isCredentialsFailure(cause)) {
+          throw new Error(
+            `Cognito rejected our credentials (${errorName(cause)}). New users cannot be ` +
+              "enrolled, so no code was sent. Check AWS_PROFILE or run `aws sso login`.",
+            { cause },
+          );
+        }
         if (!meansUnknownUser(cause)) throw cause;
         // First sign-in. Enrolling here is also what keeps the endpoint from
         // enumerating: every address behaves identically because every address
@@ -262,6 +305,26 @@ function errorName(cause: unknown): string {
  * recreated by hand would not, and the failure would be silent: nobody gets
  * enrolled, everybody is told a code is on its way, forever.
  */
+/**
+ * Whether this failure is about US rather than about the address.
+ *
+ * These cannot be provoked by choosing a particular address, so surfacing them
+ * leaks nothing — while swallowing them hides a total outage behind a cheerful
+ * "your code is on its way".
+ */
+function isCredentialsFailure(cause: unknown): boolean {
+  return [
+    "UnrecognizedClientException",
+    "ExpiredTokenException",
+    "InvalidSignatureException",
+    "AccessDeniedException",
+    "CredentialsProviderError",
+    // NotAuthorizedException is deliberately ABSENT: it is what Cognito returns
+    // for an unknown user when PreventUserExistenceErrors is ENABLED, so
+    // treating it as systemic would break enrolment on a hardened client.
+  ].includes(errorName(cause));
+}
+
 function meansUnknownUser(cause: unknown): boolean {
   return ["UserNotFoundException", "NotAuthorizedException"].includes(errorName(cause));
 }

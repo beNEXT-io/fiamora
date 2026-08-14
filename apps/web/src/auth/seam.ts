@@ -59,6 +59,18 @@ export interface IdentityProvider {
   readonly name: string;
 
   /**
+   * Fails if this provider is not usable — bad credentials, missing pool,
+   * wrong configuration.
+   *
+   * Called once at boot, alongside the database role check (A16), for the same
+   * reason: a mis-wired provider must stop the process rather than degrade into
+   * something that half works. Without it, the failure surfaces per-request as
+   * "your code is on its way" for a code that was never sent — which is
+   * indistinguishable, by design, from success.
+   */
+  assertReady(): Promise<void>;
+
+  /**
    * Begins sign-in for `email`, sending them a one-time code.
    *
    * Must NOT reveal whether an account exists — callers always report success.
