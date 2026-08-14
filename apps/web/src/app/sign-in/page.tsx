@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { PendingSignInTooLargeError } from "@/auth/pending";
 import {
   InvalidSignInCodeError,
   completeSignIn,
@@ -45,7 +46,17 @@ const BANNERS = {
 /** Bounded: this value is sealed into a cookie, and cookies have a size limit. */
 const emailSchema = z.string().email().max(320);
 
-const codeSchema = z.string().regex(/^[0-9]{6}$/);
+/**
+ * A RANGE, not an exact length, because the length is the provider's to choose
+ * and this is above the seam.
+ *
+ * It was `{6}` until a live sign-in proved Cognito sends EIGHT digits — so the
+ * form refused every real code before Cognito ever saw it, and reported it as
+ * "that code is not valid". 204 tests could not catch it: the stub invented its
+ * own six-digit codes, so every layer agreed with itself and none agreed with
+ * the provider.
+ */
+const codeSchema = z.string().regex(/^[0-9]{4,10}$/);
 
 export default async function SignInPage({
   searchParams,
@@ -72,11 +83,16 @@ export default async function SignInPage({
         await startSignIn(email.data);
       } catch (cause) {
         console.error("[auth] startSignIn failed", cause instanceof Error ? cause.name : "unknown");
+        // The one failure that must NOT look like success: no attempt was
+        // stored, so sending them to the code form would be the infinite loop
+        // the size guard exists to prevent. This failure is ours, not theirs,
+        // and it leaks nothing about the address.
+        if (cause instanceof PendingSignInTooLargeError) redirect("/sign-in?error=failed");
       }
     }
 
-    // One destination for every outcome — valid, invalid, provider down. A
-    // rejected address that redirected somewhere else would answer a question
+    // One destination for every other outcome — valid, invalid, provider down.
+    // A rejected address that redirected somewhere else would answer a question
     // nobody is entitled to ask.
     redirect("/sign-in?sent=1");
   }
@@ -144,15 +160,15 @@ export default async function SignInPage({
         <>
           <form action={submitCode} className="flex flex-col gap-3">
             <label htmlFor="code" className="text-sm text-neutral-600">
-              Six-digit code sent to <span className="font-mono text-xs">{pending.email}</span>
+              Code sent to <span className="font-mono text-xs">{pending.email}</span>
             </label>
             <input
               id="code"
               name="code"
               inputMode="numeric"
               autoComplete="one-time-code"
-              pattern="[0-9]{6}"
-              maxLength={6}
+              pattern="[0-9]{4,10}"
+              maxLength={10}
               required
               className="rounded border border-neutral-300 p-2 font-mono text-lg tracking-widest"
             />

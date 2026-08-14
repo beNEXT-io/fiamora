@@ -10,3 +10,4 @@ dist/
 .DS_Store
 coverage/
 _to_delete/
+infra/cognito/.env.generated

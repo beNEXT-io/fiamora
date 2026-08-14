@@ -79,6 +79,25 @@ describe("pending sign-in cookie", () => {
     ).resolves.toBeNull();
   });
 
+  it("REFUSES to seal an attempt a browser would silently discard", async () => {
+    // Browsers drop a cookie over ~4096 bytes with no error and no warning: the
+    // visitor would be sent to the code form, arrive with no attempt, be shown
+    // the email box again, and loop with nothing in any log to explain it.
+    //
+    // A real Cognito challenge session measured 1542 characters — 2339 bytes
+    // sealed — so this is headroom, not slack, and the session's size is the
+    // provider's to change.
+    const { PendingSignInTooLargeError } = await import("../pending");
+
+    await expect(
+      sealPendingSignIn({ email: "founder@example.com", continuation: "x".repeat(1542) }),
+    ).resolves.toBeTypeOf("string");
+
+    await expect(
+      sealPendingSignIn({ email: "founder@example.com", continuation: "x".repeat(4000) }),
+    ).rejects.toBeInstanceOf(PendingSignInTooLargeError);
+  });
+
   it("returns null for absent or empty input", async () => {
     await expect(readPendingSignIn(undefined)).resolves.toBeNull();
     await expect(readPendingSignIn("")).resolves.toBeNull();

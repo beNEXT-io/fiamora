@@ -48,7 +48,8 @@ describe("stub provider — sign-in flow", () => {
     const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
 
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.code).toMatch(/^[0-9]{6}$/);
+    // Eight, matching Cognito. See the stub for why this is not arbitrary.
+    expect(sent[0]!.code).toMatch(/^[0-9]{8}$/);
 
     const identity = await provider.completeSignIn({
       email: "founder@example.com",
@@ -122,7 +123,7 @@ describe("stub provider — sign-in flow", () => {
     await expect(
       provider.completeSignIn({
         email: "founder@example.com",
-        code: "000000",
+        code: "00000000",
         continuation: "never-issued",
       }),
     ).rejects.toThrow(InvalidSignInCodeError);
@@ -132,7 +133,7 @@ describe("stub provider — sign-in flow", () => {
     const { provider, sent } = capturing();
     const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
 
-    const wrong = sent[0]!.code === "000000" ? "111111" : "000000";
+    const wrong = sent[0]!.code === "00000000" ? "11111111" : "00000000";
     await expect(
       provider.completeSignIn({ email: "founder@example.com", code: wrong, continuation }),
     ).rejects.toThrow(InvalidSignInCodeError);
@@ -144,7 +145,7 @@ describe("stub provider — sign-in flow", () => {
     const { provider, sent } = capturing();
     const { continuation } = await provider.startSignIn({ email: "founder@example.com" });
     const right = sent[0]!.code;
-    const wrong = right === "000000" ? "111111" : "000000";
+    const wrong = right === "00000000" ? "11111111" : "00000000";
 
     await expect(
       provider.completeSignIn({ email: "founder@example.com", code: wrong, continuation }),

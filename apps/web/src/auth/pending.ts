@@ -84,18 +84,51 @@ function key(): Uint8Array {
   return new Uint8Array(createHash("sha256").update(authEnv().AUTH_SECRET).digest());
 }
 
+/**
+ * Browsers drop a cookie over roughly 4096 bytes SILENTLY — no error, no
+ * warning. The visitor would be redirected to the code form, arrive with no
+ * pending attempt, be shown the email box again, and loop forever with nothing
+ * in any log to explain it.
+ *
+ * This is not hypothetical headroom. A real Cognito challenge session measured
+ * 1542 characters, which seals to 2339 bytes — comfortable, but under half the
+ * budget, and the session's size is the provider's to change, not ours. So the
+ * limit is checked rather than assumed, and breaching it is a loud failure.
+ */
+const MAX_COOKIE_BYTES = 3800;
+
 export async function sealPendingSignIn(
   pending: PendingSignIn,
   options: { now?: number } = {},
 ): Promise<string> {
   const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
 
-  return new EncryptJWT({ email: pending.email, continuation: pending.continuation })
+  const sealed = await new EncryptJWT({
+    email: pending.email,
+    continuation: pending.continuation,
+  })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setAudience(PENDING_AUDIENCE)
     .setIssuedAt(nowSeconds)
     .setExpirationTime(nowSeconds + PENDING_TTL_SECONDS)
     .encrypt(key());
+
+  if (sealed.length > MAX_COOKIE_BYTES) {
+    throw new PendingSignInTooLargeError(sealed.length);
+  }
+  return sealed;
+}
+
+/** Thrown when a sealed attempt would exceed what a browser will store. */
+export class PendingSignInTooLargeError extends Error {
+  readonly name = "PendingSignInTooLargeError";
+  constructor(size: number) {
+    super(
+      `The pending sign-in cookie would be ${size} bytes, over the ${MAX_COOKIE_BYTES}-byte ` +
+        "limit, and browsers discard an oversized cookie without saying so. The provider's " +
+        "continuation has grown; hold it server-side instead of in the cookie.",
+    );
+  }
 }
 
 /**

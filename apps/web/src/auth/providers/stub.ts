@@ -82,7 +82,12 @@ export function createStubProvider(options: StubProviderOptions = {}): IdentityP
       // The continuation is the store key, which is why it must be
       // unguessable: possessing it plus the code is the whole credential.
       const continuation = randomBytes(32).toString("base64url");
-      const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
+      // EIGHT digits, matching what Cognito actually sends. The stub used six,
+      // which meant dev and CI agreed with each other and disagreed with the
+      // only provider that matters — and the form's own validation rejected
+      // every real code. A stub that models the wrong shape is worse than no
+      // stub, because it makes the wrong shape look verified.
+      const code = randomInt(0, 100_000_000).toString().padStart(8, "0");
 
       pending.set(continuation, { email, code, expiresAt: now() + CODE_TTL_MS });
       deliver({ email, code });
