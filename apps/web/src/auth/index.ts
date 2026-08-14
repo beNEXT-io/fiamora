@@ -111,6 +111,23 @@ export async function startSignIn(email: string): Promise<void> {
 }
 
 /**
+ * Discards the sign-in attempt in progress.
+ *
+ * Needed because the code-entry screen was otherwise a dead end: someone whose
+ * code never arrives — spam-trapped, mistyped address, wrong mailbox — could
+ * only escape by clearing a cookie by hand or waiting for it to expire.
+ *
+ * Discarding is also the safe direction. The continuation left behind is a live
+ * authentication attempt, and abandoning one should not leave it lying in the
+ * browser for the next person at the machine.
+ */
+export async function abandonSignIn(): Promise<void> {
+  const store = await cookies();
+  const cookie = pendingCookie();
+  store.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
+}
+
+/**
  * The address of the sign-in attempt in progress, or null.
  *
  * Deliberately does NOT return the continuation. Callers are server components

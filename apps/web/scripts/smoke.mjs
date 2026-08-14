@@ -268,7 +268,46 @@ try {
   );
   log("unknown and malformed slugs both give a clean 404");
 
-  // 12. Without the cookie the private page must bounce. Proves it is genuinely
+  // 12. The escape hatch. Someone whose code never arrives — spam-trapped,
+  //     mistyped address — must be able to start again without clearing a
+  //     cookie by hand. This screen was a dead end until a real sign-in hit it.
+  const strandedCursor = output.length;
+  const stranded = await submitForm(signInHtml, "", { email: "smoke-stranded@example.com" });
+  const strandedSet = cookieNamed(stranded.cookies, "fiamora_pending");
+  assert(strandedSet !== undefined, "no pending cookie for the stranded attempt");
+  const strandedCookie = strandedSet.split(";")[0];
+  await waitForCode(strandedCursor);
+
+  const strandedForm = await (
+    await fetch(`${ORIGIN}/sign-in?sent=1`, { headers: { cookie: strandedCookie } })
+  ).text();
+  assert(
+    strandedForm.includes("Use a different address"),
+    "the code screen offers no way back to the email form",
+  );
+
+  // Three server-action forms on that page, in document order: submit the code,
+  // resend it, abandon the attempt. The escape hatch is the third.
+  const abandoned = await submitForm(strandedForm, strandedCookie, {}, "/sign-in", 2);
+  assert(
+    abandoned.location.endsWith("/sign-in"),
+    `abandoning went to ${abandoned.location} instead of /sign-in`,
+  );
+  const clearedAttempt = cookieNamed(abandoned.cookies, "fiamora_pending");
+  assert(
+    clearedAttempt !== undefined && /Max-Age=0/i.test(clearedAttempt),
+    "abandoning left the attempt — a live continuation stays in the browser",
+  );
+
+  // And the email form is back, rather than the code box.
+  const restarted = await (await fetch(`${ORIGIN}/sign-in`)).text();
+  assert(
+    restarted.includes("Email me a sign-in code"),
+    "after abandoning, the page did not return to the email form",
+  );
+  log("a stranded attempt can be abandoned and restarted");
+
+  // 13. Without the cookie the private page must bounce. Proves it is genuinely
   //     gated rather than rendering for anyone.
   const anonymous = await fetch(`${ORIGIN}/signed-in`, { redirect: "manual" });
   assert(
@@ -363,12 +402,21 @@ async function waitForBoot() {
  *
  * `formUrl` is where the form posts back to — the page it was rendered on.
  */
-async function submitForm(html, cookie, fields, formUrl = "/sign-in") {
-  const match = html.match(/name="(\$ACTION_ID_[a-z0-9]+)"/);
-  if (!match) throw new Error(`no server-action field found in the form at ${formUrl}`);
+async function submitForm(html, cookie, fields, formUrl = "/sign-in", formIndex = 0) {
+  // `formIndex` picks between multiple server-action forms on one page — the
+  // code screen carries three (submit, resend, abandon), and they are told
+  // apart only by their action ids, in document order.
+  const ids = [...html.matchAll(/name="(\$ACTION_ID_[a-z0-9]+)"/g)].map((m) => m[1]);
+  const unique = [...new Set(ids)];
+  const actionId = unique[formIndex];
+  if (!actionId) {
+    throw new Error(
+      `no server-action field #${formIndex} in the form at ${formUrl} (found ${unique.length})`,
+    );
+  }
 
   const body = new FormData();
-  body.set(match[1], "");
+  body.set(actionId, "");
   for (const [key, value] of Object.entries(fields)) body.set(key, value);
 
   const response = await fetch(`${ORIGIN}${formUrl}`, {

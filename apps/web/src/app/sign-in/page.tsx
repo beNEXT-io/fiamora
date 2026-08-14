@@ -3,10 +3,12 @@ import { z } from "zod";
 import { PendingSignInTooLargeError } from "@/auth/pending";
 import {
   InvalidSignInCodeError,
+  abandonSignIn,
   completeSignIn,
   createSession,
   getPendingSignIn,
   getSession,
+  identityProvider,
   sessionCookie,
   startSignIn,
 } from "@/auth";
@@ -68,6 +70,7 @@ export default async function SignInPage({
   const parsed = searchParamsSchema.safeParse(await searchParams);
   const { error, sent } = parsed.success ? parsed.data : {};
   const pending = await getPendingSignIn();
+  const usingStub = identityProvider().name === "stub";
 
   async function requestCode(formData: FormData) {
     "use server";
@@ -95,6 +98,16 @@ export default async function SignInPage({
     // A rejected address that redirected somewhere else would answer a question
     // nobody is entitled to ask.
     redirect("/sign-in?sent=1");
+  }
+
+  async function useDifferentAddress() {
+    "use server";
+
+    // The way out of a dead end. Without this, someone whose code never arrives
+    // — spam-trapped, wrong address, mistyped — has no route back to the email
+    // form except clearing a cookie by hand or waiting ten minutes.
+    await abandonSignIn();
+    redirect("/sign-in");
   }
 
   async function submitCode(formData: FormData) {
@@ -147,8 +160,19 @@ export default async function SignInPage({
 
       {sent ? (
         <p className="rounded border border-neutral-300 p-3 text-sm">
-          If that address has an account, a sign-in code is on its way. With{" "}
-          <code>AUTH_PROVIDER=stub</code> the code is printed in the server console.
+          If that address has an account, a sign-in code is on its way.
+          {/* Only say this when it is TRUE. The line was unconditional, so a
+              real deployment told people to go and read a server console, and
+              anyone debugging a missing email was told the wrong place to look. */}
+          {usingStub ? (
+            <>
+              {" "}
+              With <code>AUTH_PROVIDER=stub</code> no email is sent — the code is printed in the
+              server console.
+            </>
+          ) : (
+            " It can take a minute, and it may land in spam."
+          )}
         </p>
       ) : null}
 
@@ -177,14 +201,28 @@ export default async function SignInPage({
             </button>
           </form>
 
-          <form action={requestCode}>
-            {/* Re-sending needs the address again, and it is not a secret to
-                the person who just typed it. */}
-            <input type="hidden" name="email" value={pending.email} />
-            <button type="submit" className="text-sm text-neutral-600 underline underline-offset-4">
-              Send a new code
-            </button>
-          </form>
+          <div className="flex gap-4">
+            <form action={requestCode}>
+              {/* Re-sending needs the address again, and it is not a secret to
+                  the person who just typed it. */}
+              <input type="hidden" name="email" value={pending.email} />
+              <button
+                type="submit"
+                className="text-sm text-neutral-600 underline underline-offset-4"
+              >
+                Send a new code
+              </button>
+            </form>
+
+            <form action={useDifferentAddress}>
+              <button
+                type="submit"
+                className="text-sm text-neutral-600 underline underline-offset-4"
+              >
+                Use a different address
+              </button>
+            </form>
+          </div>
         </>
       ) : (
         <form action={requestCode} className="flex flex-col gap-3">
