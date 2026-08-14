@@ -90,14 +90,24 @@ export const db = new Proxy({} as ReturnType<typeof drizzle<typeof schema>>, {
  * process — a mis-wired role must break loudly, not degrade quietly.
  */
 export async function assertRuntimeRole(): Promise<void> {
-  const { rows } = await pool().query<{
-    current_user: string;
-    rolsuper: boolean;
-    rolbypassrls: boolean;
-  }>(
-    `select current_user, rolsuper, rolbypassrls
-       from pg_roles where rolname = current_user`,
-  );
+  let rows: { current_user: string; rolsuper: boolean; rolbypassrls: boolean }[];
+  try {
+    ({ rows } = await pool().query<{
+      current_user: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+    }>(
+      `select current_user, rolsuper, rolbypassrls
+         from pg_roles where rolname = current_user`,
+    ));
+  } catch (cause) {
+    // Being unable to REACH the database is a different problem from being
+    // wired to the wrong role, and it deserves a different message. Left
+    // uncaught, a stopped container surfaces as an AggregateError with an EMPTY
+    // message and a stack pointing into this function — which says nothing
+    // about Postgres, nothing about docker, and nothing about what to do.
+    throw new Error(unreachableDatabaseMessage(cause), { cause });
+  }
 
   const role = rows[0];
   if (!role) {
@@ -114,6 +124,51 @@ export async function assertRuntimeRole(): Promise<void> {
         `security would not be enforced and tenant isolation would silently ` +
         `not apply (ADR-0010). Point APP_DATABASE_URL at fiamora_app.`,
     );
+  }
+}
+
+/**
+ * Says which of the two likely causes it is, and what to do about each.
+ *
+ * The distinction matters: a refused connection is almost always "the container
+ * is not running", while a failed authentication is "the role has no password
+ * in this environment" — and the fixes share nothing.
+ */
+function unreachableDatabaseMessage(cause: unknown): string {
+  const code = (cause as { code?: unknown })?.code;
+  const target = describeTarget();
+
+  if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "ETIMEDOUT") {
+    return (
+      `Refusing to start: cannot reach the database at ${target} (${String(code)}).\n` +
+      "  If this is local development, Postgres is probably not running — start it with " +
+      "`pnpm db:up` (and check Docker itself is running, since a machine restart stops it)."
+    );
+  }
+
+  if (code === "28P01" || code === "28000") {
+    return (
+      `Refusing to start: the database at ${target} rejected our credentials (${String(code)}).\n` +
+      "  The fiamora_app role is created by migration 0001 with NO password — each environment " +
+      "assigns one. Locally that is infra/db/init/01-app-role.sh; re-run `pnpm db:up` on a fresh " +
+      "volume, or set the password by hand."
+    );
+  }
+
+  return (
+    `Refusing to start: the database at ${target} could not be queried ` +
+    `(${String(code ?? "no error code")}). ADR-0010's role check cannot run, and starting ` +
+    "without it would mean serving traffic with row-level security unverified."
+  );
+}
+
+/** Host and database only. The URL carries a password. */
+function describeTarget(): string {
+  try {
+    const url = new URL(appDatabaseUrl());
+    return `${url.host}${url.pathname}`;
+  } catch {
+    return "APP_DATABASE_URL";
   }
 }
 
