@@ -57,6 +57,9 @@ export default async function SignedInPage({
   const { error, created } = parsed.success ? parsed.data : {};
   const tenant = await getTenantForUser(session.userId);
   const marketplaces = tenant ? await listMarketplaces(tenant.id) : [];
+  // Shown next to the slug field so the whole URL reads as one line. Host only:
+  // the scheme is noise in a form field.
+  const publicOrigin = new URL(process.env.AUTH_URL ?? "http://localhost:3000").host;
 
   async function create(formData: FormData) {
     "use server";
@@ -156,16 +159,28 @@ export default async function SignedInPage({
         />
 
         <label htmlFor="slug" className="text-sm text-neutral-600">
-          Address <span className="font-mono text-xs">/m/…</span>
+          Public address
         </label>
-        <input
-          id="slug"
-          name="slug"
-          required
-          maxLength={63}
-          pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
-          className="rounded border border-neutral-300 p-2 font-mono"
-        />
+        {/* The prefix is shown rather than described. "Address /m/…" assumed the
+            reader already knew /m/ was the public route, which is the one thing
+            a first-time user does not know. */}
+        <div className="flex items-stretch rounded border border-neutral-300">
+          <span className="flex items-center bg-neutral-100 px-2 font-mono text-xs text-neutral-600">
+            {publicOrigin}/m/
+          </span>
+          <input
+            id="slug"
+            name="slug"
+            required
+            maxLength={63}
+            pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
+            className="min-w-0 flex-1 rounded-r p-2 font-mono"
+          />
+        </div>
+        <p className="-mt-1 text-xs text-neutral-500">
+          Lowercase letters, numbers and hyphens. Anyone can visit this page — and it cannot be
+          changed later without breaking every link you have shared.
+        </p>
 
         <label htmlFor="logoUrl" className="text-sm text-neutral-600">
           Logo URL (https)
