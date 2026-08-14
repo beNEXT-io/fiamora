@@ -22,14 +22,16 @@ import type { Money } from "./money";
 /* Money — the public surface (implementation in ./money)              */
 /* ------------------------------------------------------------------ */
 
-export type { Money } from "./money";
+export type { CurrencyCode, Money } from "./money";
 export {
   CurrencyNotOfferableError,
   InvalidAmountError,
   UnknownCurrencyError,
+  assertCurrency,
   formatMoney,
   isOfferable,
   minorUnitExponent,
+  moneyFromMinorUnits,
   offerableCurrencies,
   parseMoney,
   toDecimalString,
