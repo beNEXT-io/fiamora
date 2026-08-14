@@ -28,6 +28,8 @@ import { SRC, filesMatching } from "@/test/source-scan";
 
 const REGISTRY = path.join("modules", "ledger", "money.ts");
 const THIS_TEST = path.join("modules", "ledger", "__tests__", "money-boundary.test.ts");
+/** Coerces a session expiry timestamp, not an amount. The one float excusable. */
+const SESSION_EXPIRY = path.join("auth", "session.ts");
 
 /** This file is a literal match for most of its own patterns. */
 const self = (file: string) => file === THIS_TEST;
@@ -70,25 +72,34 @@ describe("money boundary", () => {
     expect(offenders, "module files padding to a hardcoded width").toEqual([]);
   });
 
-  it("keeps floats out of the ledger entirely", async () => {
-    // SPEC-0002 B3. `Number(` is included deliberately: it is the quiet route
-    // back to a float, and `Number(someBigint)` silently loses precision above
-    // 2^53 — which a price in minor units reaches sooner than it looks.
+  it("keeps floats off the money path — all of src, not just the ledger", async () => {
+    // SPEC-0002 B3 names `ledger`'s money path and `platform`'s offering path.
+    // Scanning all of src covers both without waiting for the second to exist,
+    // and reaches the place a float is likeliest to appear: the offering *form*
+    // in src/app, where a price arrives as a string and `Number(field)` is the
+    // obvious wrong reflex.
     //
-    // Scoped to `ledger` because `Number(` has honest uses elsewhere (see
-    // auth/session.ts). B3 also names `platform`'s offering path: that path does
-    // not exist yet, so extend `within` to cover it when createOffering lands.
+    // `Number(` earns its place: it is the quiet route back to a float, and
+    // `Number(someBigint)` silently loses precision above 2^53 — which a price
+    // in minor units reaches sooner than it looks.
+    //
+    // One exclusion, named rather than scoped: auth/session.ts coerces a session
+    // expiry timestamp, which is not money. Naming it keeps the scan honest
+    // everywhere else — and if a second file ever needs excusing, that is a
+    // prompt to think about why, not a line to add without reading.
     const offenders = await filesMatching(
       /\bparseFloat\b|\btoFixed\b|\bNumber\s*\(|\bMath\.round\b/,
-      { within: path.join(SRC, "modules", "ledger"), excluding: self },
+      { excluding: (file) => self(file) || file === SESSION_EXPIRY },
     );
 
-    expect(offenders, "ledger files reaching for float arithmetic").toEqual([]);
+    expect(offenders, "files reaching for float arithmetic").toEqual([]);
   });
 
   it("formats money nowhere with toFixed", async () => {
-    // Wider than the ledger: `toFixed` is a float formatter, so its appearance
-    // anywhere means an amount became a float on the way to the screen.
+    // Overlaps the scan above but keeps its own test, because this is the one
+    // with no exclusions at all: `Number(` has an honest non-money use, and
+    // `toFixed` has none anywhere in this codebase. Its appearance in any file,
+    // auth included, means an amount became a float on the way to the screen.
     const offenders = await filesMatching(/\btoFixed\b/, { excluding: self });
 
     expect(offenders, "files formatting with toFixed").toEqual([]);
