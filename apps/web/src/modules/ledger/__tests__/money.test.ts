@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
+import type { CurrencyCode, Money } from "../index";
 import {
   CurrencyNotOfferableError,
   InvalidAmountError,
   UnknownCurrencyError,
+  assertCurrency,
   formatMoney,
   isOfferable,
   minorUnitExponent,
+  moneyFromMinorUnits,
   offerableCurrencies,
   parseMoney,
   toDecimalString,
@@ -40,7 +43,11 @@ describe("currency registry", () => {
   it("rejects a currency it does not know", () => {
     expect(() => minorUnitExponent("XYZ")).toThrow(UnknownCurrencyError);
     expect(() => parseMoney("1.00", "XYZ")).toThrow(UnknownCurrencyError);
-    expect(() => formatMoney({ amount: 1n, currency: "XYZ" })).toThrow(UnknownCurrencyError);
+    // Cast on purpose: the type stops this being written by accident, and this
+    // asserts the runtime guard still refuses it when someone forces it past.
+    expect(() => formatMoney({ amount: 1n, currency: "XYZ" as CurrencyCode })).toThrow(
+      UnknownCurrencyError,
+    );
   });
 
   it("treats the code as an identifier, so case is not meaningful", () => {
@@ -68,8 +75,45 @@ describe("currency registry", () => {
   });
 });
 
+describe("the gates into Money", () => {
+  // `Money.currency` is a CurrencyCode rather than a string, which is only worth
+  // having if every construction path validates. These are those paths.
+
+  it("narrows a string to a code, or refuses it", () => {
+    expect(assertCurrency("GBP")).toBe(GBP);
+    expect(assertCurrency("  kwd  ")).toBe(KWD);
+    expect(() => assertCurrency("XYZ")).toThrow(UnknownCurrencyError);
+    expect(() => assertCurrency("")).toThrow(UnknownCurrencyError);
+  });
+
+  it("does not mistake an inherited property for a currency", () => {
+    // `code in CURRENCIES` would answer yes to these, because `in` walks the
+    // prototype chain. Uppercasing hides it today; the guard should not depend
+    // on that.
+    for (const impostor of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+      expect(() => assertCurrency(impostor), impostor).toThrow(UnknownCurrencyError);
+      expect(isOfferable(impostor), impostor).toBe(false);
+    }
+  });
+
+  it("builds Money from database columns, validating the code", () => {
+    // The offerings table stores price_per_token_minor (bigint) + currency
+    // (char(3)); this is how those two columns become one value.
+    expect(moneyFromMinorUnits(1250n, "GBP")).toEqual({ amount: 1250n, currency: GBP });
+    expect(moneyFromMinorUnits(1n, "kwd")).toEqual({ amount: 1n, currency: KWD });
+    // A type constrains what new code writes. It says nothing about a row
+    // written before the type existed, so the column is checked, not trusted.
+    expect(() => moneyFromMinorUnits(1250n, "XYZ")).toThrow(UnknownCurrencyError);
+  });
+
+  it("round-trips a parsed amount back out through the database path", () => {
+    const parsed = parseMoney("12.345", KWD);
+    expect(moneyFromMinorUnits(parsed.amount, parsed.currency)).toEqual(parsed);
+  });
+});
+
 describe("parseMoney", () => {
-  const accepted: Array<[string, string, bigint]> = [
+  const accepted: Array<[CurrencyCode, string, bigint]> = [
     // GBP — 2 minor-unit digits
     [GBP, "12.50", 1250n],
     [GBP, "0.01", 1n],
@@ -167,7 +211,7 @@ describe("parseMoney", () => {
 });
 
 describe("formatMoney / toDecimalString", () => {
-  const displayed: Array<[bigint, string, string, string]> = [
+  const displayed: Array<[bigint, CurrencyCode, string, string]> = [
     // amount, currency, bare decimal, display form
     [1250n, GBP, "12.50", "£12.50"],
     [0n, GBP, "0.00", "£0.00"],
@@ -175,9 +219,11 @@ describe("formatMoney / toDecimalString", () => {
     [-1250n, GBP, "-12.50", "-£12.50"],
     [100n, JPY, "100", "¥100"],
     [0n, JPY, "0", "¥0"],
+    [-100n, JPY, "-100", "-¥100"],
     [12345n, KWD, "12.345", "KWD 12.345"],
     [1n, KWD, "0.001", "KWD 0.001"],
     [0n, KWD, "0.000", "KWD 0.000"],
+    [-12345n, KWD, "-12.345", "-KWD 12.345"],
   ];
 
   it.each(displayed)("%s %s renders as %s / %s", (amount, currency, decimal, display) => {
@@ -189,7 +235,24 @@ describe("formatMoney / toDecimalString", () => {
     expect(formatMoney({ amount: 1000000n, currency: JPY })).toBe("¥1000000");
   });
 
-  const roundTrip: Array<[string, string]> = [
+  it("leads with the sign in both spellings", () => {
+    // Symbol currencies and code-prefixed currencies must agree on where the
+    // minus goes. `KWD -12.345` buries it mid-string, so a column of amounts
+    // stops aligning on it and a reader scanning a statement can miss that a
+    // line is a reversal — the line they most need to see.
+    const reversals: Money[] = [
+      { amount: -1250n, currency: GBP },
+      { amount: -100n, currency: JPY },
+      { amount: -12345n, currency: KWD },
+    ];
+    for (const money of reversals) {
+      expect(formatMoney(money).startsWith("-"), `${money.currency} leads with the sign`).toBe(
+        true,
+      );
+    }
+  });
+
+  const roundTrip: Array<[CurrencyCode, string]> = [
     [GBP, "0.01"],
     [GBP, "0.99"],
     [GBP, "12.50"],
@@ -221,7 +284,7 @@ describe("formatMoney / toDecimalString", () => {
     // leading `-` in the grammar, which would let a negative price through an
     // offering form. If that change is ever made deliberately, this test is
     // where the argument for it has to be had.
-    const reversal = { amount: -1250n, currency: GBP };
+    const reversal: Money = { amount: -1250n, currency: GBP };
     expect(toDecimalString(reversal)).toBe("-12.50");
     expect(formatMoney(reversal)).toBe("-£12.50");
     expect(() => parseMoney(toDecimalString(reversal), GBP)).toThrow(InvalidAmountError);

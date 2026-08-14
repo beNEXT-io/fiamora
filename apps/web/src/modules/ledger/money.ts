@@ -12,13 +12,6 @@
  * (ADR-0003), so it holds plain TypeScript and no framework types.
  */
 
-export interface Money {
-  /** integer minor units, e.g. pence, cents, fils */
-  amount: bigint;
-  /** ISO 4217, e.g. "GBP" — normalised uppercase */
-  currency: string;
-}
-
 interface CurrencyInfo {
   /** ISO 4217 minor-unit exponent. Held as a number, not a 0|2|3 union: CLF and
    *  UYW are 4, and a union would have to be reopened rather than extended. */
@@ -33,19 +26,43 @@ interface CurrencyInfo {
  * non-2dp paths exercised, while actually offering a currency is an operational
  * commitment (a bank account that holds it, FX liquidity, reconciliation), which
  * is what OFFERABLE below records. ADR-0011: "not a dropdown entry".
+ *
+ * `satisfies` rather than an annotation, so each entry is still checked against
+ * CurrencyInfo while the key literals survive into `CurrencyCode` below.
  */
-const CURRENCIES: Readonly<Record<string, CurrencyInfo>> = {
+const CURRENCIES = {
   GBP: { exponent: 2, symbol: "£" },
   USD: { exponent: 2, symbol: "$" },
   EUR: { exponent: 2, symbol: "€" },
   JPY: { exponent: 0, symbol: "¥" },
   KWD: { exponent: 3 },
   BHD: { exponent: 3 },
-};
+} as const satisfies Readonly<Record<string, CurrencyInfo>>;
+
+/** The registry's keys, as a type: "GBP" | "USD" | "EUR" | "JPY" | "KWD" | "BHD". */
+export type CurrencyCode = keyof typeof CURRENCIES;
+
+/**
+ * An amount and the currency it is denominated in — the pair is the unit, and
+ * neither half means anything alone (ADR-0011).
+ *
+ * `currency` is a `CurrencyCode`, not a `string`, so a `Money` cannot be built
+ * from a code the registry has never heard of without an explicit cast. The
+ * gate is `parseMoney` for user input and `moneyFromMinorUnits` for values read
+ * back out of the database; both validate and narrow. Runtime checks stay in
+ * the formatters regardless, because a `char(3)` column can hold anything and a
+ * type is not a constraint on data already at rest.
+ */
+export interface Money {
+  /** integer minor units, e.g. pence, cents, fils */
+  amount: bigint;
+  /** ISO 4217, normalised uppercase */
+  currency: CurrencyCode;
+}
 
 /** GBP is the phase 0a operating default — an entry in this set, never an
  *  assumption baked into parsing or formatting code. */
-const OFFERABLE: ReadonlySet<string> = new Set(["GBP"]);
+const OFFERABLE: ReadonlySet<CurrencyCode> = new Set<CurrencyCode>(["GBP"]);
 
 /** Beyond this, an amount is a data-entry accident rather than a price. */
 const MAX_INTEGER_DIGITS = 12;
@@ -96,24 +113,65 @@ function normalise(currency: string): string {
   return currency.trim().toUpperCase();
 }
 
-function lookup(currency: string): CurrencyInfo {
-  const entry = CURRENCIES[normalise(currency)];
-  if (!entry) throw new UnknownCurrencyError(currency);
-  return entry;
+/**
+ * Registry entry for a code that is already narrowed. Widened to `CurrencyInfo`
+ * on the way out so `symbol` reads as optional-and-absent rather than as a
+ * property that does not exist on KWD — `as const` keeps each entry's exact
+ * shape, which is what makes `CurrencyCode` possible and what makes this
+ * one-line widening necessary.
+ */
+function info(code: CurrencyCode): CurrencyInfo {
+  return CURRENCIES[code];
+}
+
+function isCurrencyCode(code: string): code is CurrencyCode {
+  // `Object.hasOwn`, not `in`: `in` walks the prototype chain, which would make
+  // "CONSTRUCTOR" and "TOSTRING" answer yes. Uppercasing happens to dodge that
+  // today — every prototype key is lowercase — but resting a money guarantee on
+  // a coincidence of casing is not a guarantee.
+  return Object.hasOwn(CURRENCIES, code);
+}
+
+/**
+ * Narrows an arbitrary string to a code the registry knows, or refuses it.
+ *
+ * The single gate between untyped data — form fields, `char(3)` columns, RPC
+ * payloads — and a `Money`. Everything that builds a `Money` goes through here,
+ * which is what makes `Money.currency`'s type worth having.
+ */
+export function assertCurrency(currency: string): CurrencyCode {
+  const code = normalise(currency);
+  if (!isCurrencyCode(code)) throw new UnknownCurrencyError(currency);
+  return code;
 }
 
 /** The only place scale comes from. */
 export function minorUnitExponent(currency: string): number {
-  return lookup(currency).exponent;
+  return info(assertCurrency(currency)).exponent;
 }
 
+/** Unknown currencies are simply not offerable — this asks a question rather
+ *  than asserting a precondition, so it answers instead of throwing. */
 export function isOfferable(currency: string): boolean {
-  return OFFERABLE.has(normalise(currency));
+  const code = normalise(currency);
+  return isCurrencyCode(code) && OFFERABLE.has(code);
 }
 
 /** For UI that must not hardcode "GBP" in a dropdown. */
-export function offerableCurrencies(): string[] {
+export function offerableCurrencies(): CurrencyCode[] {
   return [...OFFERABLE];
+}
+
+/**
+ * The database path: a `bigint` minor-units column and a `char(3)` currency
+ * column become a `Money`.
+ *
+ * Validates the code rather than trusting the column. A type constrains what
+ * new code can write; it says nothing about rows already at rest, and this is
+ * the boundary where those two meet.
+ */
+export function moneyFromMinorUnits(amount: bigint, currency: string): Money {
+  return { amount, currency: assertCurrency(currency) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -158,8 +216,8 @@ function expectation(exponent: number): string {
  * `toDecimalString` is not a total inverse of this function; see its note.
  */
 export function parseMoney(input: string, currency: string): Money {
-  const { exponent } = lookup(currency);
-  const code = normalise(currency);
+  const code = assertCurrency(currency);
+  const { exponent } = info(code);
   const trimmed = input.trim();
 
   if (trimmed === "") {
@@ -192,7 +250,9 @@ export function parseMoney(input: string, currency: string): Money {
  * Pinned by test, because the tempting "fix" is to allow `-` in the grammar.
  */
 export function toDecimalString(money: Money): string {
-  const { exponent } = lookup(money.currency);
+  // Re-validated rather than trusted: `Money` can still be forged with a cast,
+  // and this is money.
+  const { exponent } = info(assertCurrency(money.currency));
   const negative = money.amount < 0n;
   const digits = (negative ? -money.amount : money.amount).toString();
   const sign = negative ? "-" : "";
@@ -206,17 +266,23 @@ export function toDecimalString(money: Money): string {
 }
 
 /**
- * The display form: `£12.50`, `¥100`, `KWD 12.345`.
+ * The display form: `£12.50`, `¥100`, `KWD 12.345`, `-£12.50`, `-KWD 12.345`.
  *
  * Currencies with no Latin symbol print their ISO code instead — "KWD 12.345"
  * is unambiguous to a reader in a way a transliterated symbol is not.
+ *
+ * The sign always leads, in both spellings. `KWD -12.345` would bury the minus
+ * mid-string, where a column of amounts no longer aligns on it and a reader
+ * scanning a statement can miss that a line is a reversal — which is exactly
+ * the line they most need to see.
  */
 export function formatMoney(money: Money): string {
-  const entry = lookup(money.currency);
+  const code = assertCurrency(money.currency);
   const decimal = toDecimalString(money);
+  const negative = decimal.startsWith("-");
+  const magnitude = negative ? decimal.slice(1) : decimal;
+  const sign = negative ? "-" : "";
+  const { symbol } = info(code);
 
-  if (!entry.symbol) return `${normalise(money.currency)} ${decimal}`;
-  return decimal.startsWith("-")
-    ? `-${entry.symbol}${decimal.slice(1)}`
-    : `${entry.symbol}${decimal}`;
+  return symbol ? `${sign}${symbol}${magnitude}` : `${sign}${code} ${magnitude}`;
 }

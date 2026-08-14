@@ -48,7 +48,7 @@ No new tables. No new policy shapes, so the drift guard's pinned inventory shoul
 
 | Module | Gains | Notes |
 |---|---|---|
-| `ledger` | currency registry, `parseMoney`, `toDecimalString`, `formatMoney`, `minorUnitExponent`, `isOfferable` | Iron rule #1's "one rounding policy, in `ledger`", plus ADR-0011's one source of scale. Framework-free (ADR-0003). |
+| `ledger` | currency registry, `CurrencyCode`, `parseMoney`, `moneyFromMinorUnits`, `assertCurrency`, `toDecimalString`, `formatMoney`, `minorUnitExponent`, `isOfferable` | Iron rule #1's "one rounding policy, in `ledger`", plus ADR-0011's one source of scale. `Money.currency` is a `CurrencyCode`, so the two constructors are the only ways in. Framework-free (ADR-0003). |
 | `compliance` | `compileRuleset`, `activateRuleset`, `getActiveRuleset` | Its **first** exports. Owns `rulesets`. Framework-free. |
 | `platform` | `createOffering`, `publishOffering`, `listOfferings` | Owns `offerings`. Calls the other two only via their `index.ts`. |
 | `chain` | — | Untouched. |
