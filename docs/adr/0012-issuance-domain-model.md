@@ -1,6 +1,6 @@
 # ADR-0012 — Issuance domain model: LegalEntity → Asset → Offering, two axes
 
-**Status**: accepted · 2026-08-14
+**Status**: accepted · 2026-08-14 · amended 2026-08-15 (two column names — see Amendments)
 **Related**: ADR-0004 (tenancy/RLS), ADR-0010 (role separation — new tables inherit it), ADR-0011 (money), SPEC-0002 (implements this), Cowork artifact `fiamora-schema-spec0002` (ER diagram of this decision).
 
 ## Context
@@ -95,3 +95,22 @@ will ever be to introduce.
   `assets` → re-point `chain_assets` → alter `offerings` (add `asset_id`,
   rename `total_tokens` → `tokens_offered`). All cheap now; surgery after
   the first real offering exists.
+
+## Amendments
+
+**2026-08-15 — two column names, found while revising SPEC-0002 against this
+ADR.** The decision above is unchanged; only its spelling is.
+
+1. **`chain_assets.chain_ref`.** This ADR says re-point `offering_id` →
+   `asset_id` with `unique (asset_id, chain)`. But `chain_assets` *already* had
+   an `asset_id` column — `text not null`, holding the on-chain identifier /
+   ticker. Taken literally the change either collides or lands the unique
+   constraint on the ticker, which enforces something else entirely and leaves
+   "one chain token per Asset per chain" unenforced. So: the new uuid FK takes
+   `asset_id` as intended here, and the existing ticker column is renamed
+   `chain_ref`. Free at 0 rows; the constraint then means what this ADR says.
+2. **`legal_entities.verification_status`, not `kyb_status`.** `entity_kind`
+   includes `natural_person`, whose path is KYC rather than KYB, and funds need
+   manager + fund docs — all three of which this ADR already describes the kind
+   as driving. One column covering all three is right; renaming it once
+   compliance writes to it would not be free.
