@@ -157,12 +157,21 @@ export function createCognitoProvider(options: CognitoProviderOptions = {}): Ide
           new DescribeUserPoolCommand({ UserPoolId: env.COGNITO_USER_POOL_ID }),
         );
       } catch (cause) {
+        // The profile is named because it is what tells the two likely causes
+        // apart. "No profile, so stale default credentials" and "right profile,
+        // expired session" both surface as UnrecognizedClientException, and
+        // without this line the reader cannot tell which they are looking at.
+        const profile = process.env.AWS_PROFILE || undefined;
         throw new Error(
           `Refusing to start: the identity provider is configured but unusable (${errorName(cause)}). ` +
             "Enrolling a new user needs AWS credentials for " +
             `${env.COGNITO_USER_POOL_ID} in ${env.AWS_REGION}. Without them, everyone already in ` +
-            "the pool signs in normally and every NEW address silently receives no code. " +
-            "Run with AWS_PROFILE set, or refresh an expired SSO session with `aws sso login`.",
+            "the pool signs in normally and every NEW address silently receives no code.\n" +
+            (profile
+              ? `  AWS_PROFILE=${profile} — if that is right, the session has probably expired: ` +
+                `run \`aws sso login --profile ${profile}\`.`
+              : "  AWS_PROFILE is not set, so the default credential chain was used. Set it in " +
+                "apps/web/.env (see .env.example) rather than prefixing every command."),
           { cause },
         );
       }

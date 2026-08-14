@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { SignJWT, exportJWK, generateKeyPair, type JWK } from "jose";
 import { createLocalJWKSet } from "jose";
 import { createCognitoProvider } from "../providers/cognito";
@@ -255,6 +255,10 @@ describe("cognito provider — starting sign-in", () => {
 });
 
 describe("cognito provider — refusing to start when unusable", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("passes when the pool can be described", async () => {
     const client = fakeClient(async (command) => {
       expect(commandName(command)).toBe("DescribeUserPoolCommand");
@@ -282,19 +286,41 @@ describe("cognito provider — refusing to start when unusable", () => {
     ).rejects.toThrow(/Refusing to start.*UnrecognizedClientException/s);
   });
 
-  it("names the fix in the message, because the symptom points elsewhere", async () => {
+  async function readyError() {
     const client = fakeClient(async () => {
       const error = new Error("expired");
       error.name = "ExpiredTokenException";
       throw error;
     });
-
-    const thrown = await createCognitoProvider({ client, env, keys: localKeys() })
+    return createCognitoProvider({ client, env, keys: localKeys() })
       .assertReady()
       .catch((cause) => cause);
+  }
 
-    expect(thrown.message).toMatch(/aws sso login/);
+  it("names the PROFILE and the exact command when one is set", async () => {
+    // The two likely causes — no profile, so stale default credentials; or the
+    // right profile with an expired session — both surface as the same SDK
+    // error. Naming the profile is what tells them apart, and its absence is
+    // what made a real incident take an evening.
+    //
+    // AWS_PROFILE is stubbed rather than read: .env sets it on a developer
+    // machine and CI does not, so a test that trusted the ambient value would
+    // pass locally and fail in CI, or worse, pass in both while asserting a
+    // different branch in each.
+    vi.stubEnv("AWS_PROFILE", "some-profile");
+
+    const thrown = await readyError();
+    expect(thrown.message).toMatch(/AWS_PROFILE=some-profile/);
+    expect(thrown.message).toMatch(/aws sso login --profile some-profile/);
     expect(thrown.message).toMatch(/silently receives no code/);
+  });
+
+  it("says so plainly when NO profile is set", async () => {
+    vi.stubEnv("AWS_PROFILE", "");
+
+    const thrown = await readyError();
+    expect(thrown.message).toMatch(/AWS_PROFILE is not set/);
+    expect(thrown.message).toMatch(/\.env/);
   });
 });
 

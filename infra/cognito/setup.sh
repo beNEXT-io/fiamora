@@ -135,6 +135,7 @@ out="${OUTPUT_FILE:-infra/cognito/.env.generated}"
   cat > "$out" <<CONFIG
 AUTH_PROVIDER=cognito
 AWS_REGION=${REGION}
+AWS_PROFILE=${AWS_PROFILE:-}
 COGNITO_USER_POOL_ID=${pool_id}
 COGNITO_CLIENT_ID=${client_id}
 COGNITO_CLIENT_SECRET=${client_secret}
