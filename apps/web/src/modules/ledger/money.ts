@@ -148,7 +148,14 @@ function expectation(exponent: number): string {
  * because no float is ever constructed.
  *
  * Surrounding whitespace is trimmed (forms produce it); nothing else is
- * coerced. Thousands separators, signs, and exponent notation all reject.
+ * coerced. Thousands separators and exponent notation reject.
+ *
+ * A leading sign rejects too, and that is a decision rather than an omission:
+ * this function reads *user input*, where a minus is a data-entry error, not an
+ * intention — a negative price is never a thing anyone means to type. Negative
+ * amounts do exist downstream (a reversing entry under iron rule #3), but they
+ * are produced by ledger arithmetic and never typed. The consequence is that
+ * `toDecimalString` is not a total inverse of this function; see its note.
  */
 export function parseMoney(input: string, currency: string): Money {
   const { exponent } = lookup(currency);
@@ -173,8 +180,16 @@ export function parseMoney(input: string, currency: string): Money {
 /* ------------------------------------------------------------------ */
 
 /**
- * The bare decimal, for round-tripping and for form fields: `1250n` GBP is
+ * The bare decimal, for display and for pre-filling form fields: `1250n` GBP is
  * `"12.50"`, `100n` JPY is `"100"`, `1n` KWD is `"0.001"`.
+ *
+ * Inverse of `parseMoney` for every amount `parseMoney` can produce — but NOT a
+ * total inverse. Negatives render (`-12.50`) and will not parse back, because
+ * `parseMoney` refuses signs on purpose. A reversing entry has to be
+ * *displayable* without a negative price becoming *typeable*, and those two
+ * requirements pull in opposite directions; this is where the seam sits.
+ *
+ * Pinned by test, because the tempting "fix" is to allow `-` in the grammar.
  */
 export function toDecimalString(money: Money): string {
   const { exponent } = lookup(money.currency);

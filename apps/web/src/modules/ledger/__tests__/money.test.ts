@@ -202,9 +202,35 @@ describe("formatMoney / toDecimalString", () => {
     [KWD, "12.345"],
   ];
 
+  // Non-negative by construction — see the asymmetry test below for why that is
+  // a property of the table rather than a gap in it.
   it.each(roundTrip)("%s %s survives a parse/format round trip", (currency, input) => {
     const money = parseMoney(input, currency);
     expect(toDecimalString(money)).toBe(input);
     expect(parseMoney(toDecimalString(money), currency)).toEqual(money);
+  });
+
+  it("renders negatives it deliberately will not parse back", () => {
+    // The round trip is not total, and that is the design rather than a bug.
+    // `parseMoney` reads user input, where a minus sign is a data-entry error;
+    // negative amounts arise only from ledger arithmetic — a reversing entry
+    // under iron rule #3. So a reversal must be *displayable* without a
+    // negative price becoming *typeable*.
+    //
+    // Pinned here because the tempting "fix" for the asymmetry is to allow a
+    // leading `-` in the grammar, which would let a negative price through an
+    // offering form. If that change is ever made deliberately, this test is
+    // where the argument for it has to be had.
+    const reversal = { amount: -1250n, currency: GBP };
+    expect(toDecimalString(reversal)).toBe("-12.50");
+    expect(formatMoney(reversal)).toBe("-£12.50");
+    expect(() => parseMoney(toDecimalString(reversal), GBP)).toThrow(InvalidAmountError);
+
+    // Same asymmetry at 0 and 3 decimal places, so it cannot be mistaken for a
+    // quirk of two-digit currencies.
+    expect(toDecimalString({ amount: -100n, currency: JPY })).toBe("-100");
+    expect(() => parseMoney("-100", JPY)).toThrow(InvalidAmountError);
+    expect(toDecimalString({ amount: -1n, currency: KWD })).toBe("-0.001");
+    expect(() => parseMoney("-0.001", KWD)).toThrow(InvalidAmountError);
   });
 });
