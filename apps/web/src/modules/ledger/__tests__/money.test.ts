@@ -1,0 +1,236 @@
+import { describe, expect, it } from "vitest";
+import {
+  CurrencyNotOfferableError,
+  InvalidAmountError,
+  UnknownCurrencyError,
+  formatMoney,
+  isOfferable,
+  minorUnitExponent,
+  offerableCurrencies,
+  parseMoney,
+  toDecimalString,
+} from "../index";
+
+/**
+ * SPEC-0002 step 1 — money in `ledger`, registry-driven (ADR-0011).
+ *
+ * Imported through `index.ts` rather than `../money`, because that is the only
+ * path a consumer is allowed to use (modules/README rule 1) — a test that
+ * reaches past the public interface proves something no caller can rely on.
+ *
+ * Pure unit tests: no Postgres. Everything here is arithmetic on strings.
+ *
+ * Every case is stated for three currency *shapes*, not three currencies:
+ * GBP (2 minor-unit digits), JPY (0) and KWD (3). Only GBP is sellable today,
+ * but a suite that only ever sees 2dp cannot tell a registry lookup from a
+ * hardcoded 2 — and that is precisely the bug ADR-0011 exists to prevent.
+ */
+
+const GBP = "GBP";
+const JPY = "JPY";
+const KWD = "KWD";
+
+describe("currency registry", () => {
+  it("knows each currency's minor-unit exponent", () => {
+    expect(minorUnitExponent(GBP)).toBe(2);
+    expect(minorUnitExponent(JPY)).toBe(0);
+    expect(minorUnitExponent(KWD)).toBe(3);
+  });
+
+  it("rejects a currency it does not know", () => {
+    expect(() => minorUnitExponent("XYZ")).toThrow(UnknownCurrencyError);
+    expect(() => parseMoney("1.00", "XYZ")).toThrow(UnknownCurrencyError);
+    expect(() => formatMoney({ amount: 1n, currency: "XYZ" })).toThrow(UnknownCurrencyError);
+  });
+
+  it("treats the code as an identifier, so case is not meaningful", () => {
+    expect(parseMoney("12.50", "gbp")).toEqual({ amount: 1250n, currency: GBP });
+    expect(minorUnitExponent("kwd")).toBe(3);
+  });
+
+  it("separates what it can represent from what the platform will settle", () => {
+    // The whole point of the split (ADR-0011): knowing JPY's shape costs
+    // nothing, offering JPY is a bank account and a reconciliation process.
+    expect(parseMoney("100", JPY).amount).toBe(100n);
+    expect(isOfferable(JPY)).toBe(false);
+    expect(isOfferable(KWD)).toBe(false);
+    expect(isOfferable("USD")).toBe(false);
+
+    expect(isOfferable(GBP)).toBe(true);
+    expect(isOfferable("gbp")).toBe(true);
+    expect(offerableCurrencies()).toEqual([GBP]);
+  });
+
+  it("names the currency on a not-offerable refusal", () => {
+    const error = new CurrencyNotOfferableError(JPY);
+    expect(error.currency).toBe(JPY);
+    expect(error.name).toBe("CurrencyNotOfferableError");
+  });
+});
+
+describe("parseMoney", () => {
+  const accepted: Array<[string, string, bigint]> = [
+    // GBP — 2 minor-unit digits
+    [GBP, "12.50", 1250n],
+    [GBP, "0.01", 1n],
+    [GBP, "12", 1200n],
+    [GBP, "0", 0n],
+    [GBP, "1000000.00", 100000000n],
+    [GBP, "999999999999.99", 99999999999999n],
+    // JPY — 0 minor-unit digits: ¥100 is 100 minor units, not 10000
+    [JPY, "100", 100n],
+    [JPY, "0", 0n],
+    [JPY, "1000000", 1000000n],
+    // KWD — 3 minor-unit digits: 1.000 KWD is 1000 fils
+    [KWD, "12.345", 12345n],
+    [KWD, "1.2", 1200n],
+    [KWD, "0.001", 1n],
+    [KWD, "12", 12000n],
+  ];
+
+  it.each(accepted)("%s %s parses to %s minor units", (currency, input, expected) => {
+    expect(parseMoney(input, currency)).toEqual({ amount: expected, currency });
+  });
+
+  it("takes its scale from the currency, never from a literal 2", () => {
+    // The assertion that fails the moment anyone reintroduces a fixed 2dp
+    // grammar: one call site, one input string, three different verdicts.
+    expect(parseMoney("12.345", KWD).amount).toBe(12345n);
+    expect(() => parseMoney("12.345", GBP)).toThrow(InvalidAmountError);
+    expect(() => parseMoney("12.34", JPY)).toThrow(InvalidAmountError);
+  });
+
+  it("never routes an amount through a float", () => {
+    // parseFloat("0.29") * 100 is 28.999999999999996, which truncates to 28 —
+    // a penny lost per order, silently, forever. This is iron rule #1's reason
+    // for existing, so it is asserted rather than assumed.
+    expect(parseMoney("0.29", GBP).amount).toBe(29n);
+    expect(parseMoney("0.07", GBP).amount).toBe(7n);
+    expect(parseMoney("1.10", GBP).amount).toBe(110n);
+    expect(parseMoney("10.30", GBP).amount).toBe(1030n);
+    expect(parseMoney("8.115", KWD).amount).toBe(8115n);
+  });
+
+  it("pads a short fraction rather than rounding it", () => {
+    expect(parseMoney("1.5", GBP).amount).toBe(150n);
+    expect(parseMoney("1.5", KWD).amount).toBe(1500n);
+  });
+
+  it("trims surrounding whitespace, because forms produce it", () => {
+    expect(parseMoney("  12.50  ", GBP).amount).toBe(1250n);
+  });
+
+  const alwaysRejected = [
+    ["", "empty"],
+    ["   ", "whitespace only"],
+    ["abc", "not a number"],
+    ["12.5.0", "two decimal points"],
+    ["1,250", "thousands separator"],
+    ["1 000", "internal space"],
+    ["-5", "negative"],
+    ["+5", "explicit sign"],
+    ["1e3", "exponent notation"],
+    ["£12.50", "symbol included"],
+    [".50", "no integer part"],
+    ["12.", "trailing point"],
+    ["1234567890123", "more than 12 integer digits"],
+  ];
+
+  describe.each([GBP, JPY, KWD])("rejections for %s", (currency) => {
+    it.each(alwaysRejected)("rejects %j (%s)", (input) => {
+      expect(() => parseMoney(input, currency)).toThrow(InvalidAmountError);
+    });
+  });
+
+  it("rejects fractions finer than the currency allows", () => {
+    expect(() => parseMoney("12.345", GBP)).toThrow(InvalidAmountError);
+    expect(() => parseMoney("12.3456", KWD)).toThrow(InvalidAmountError);
+    // For a 0-digit currency the decimal point is itself malformed — "100.0"
+    // JPY is not a rounding question.
+    expect(() => parseMoney("100.0", JPY)).toThrow(InvalidAmountError);
+    expect(() => parseMoney("100.5", JPY)).toThrow(InvalidAmountError);
+  });
+
+  it("reports the rule that was broken, not the value that broke it", () => {
+    // Rejected amounts reach logs, and a rejected amount is still someone's
+    // financial data.
+    try {
+      parseMoney("99.999", GBP);
+      expect.unreachable("should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(InvalidAmountError);
+      expect((error as InvalidAmountError).currency).toBe(GBP);
+      expect((error as Error).message).toContain("at most 2 decimal places");
+      expect((error as Error).message).not.toContain("99.999");
+    }
+  });
+});
+
+describe("formatMoney / toDecimalString", () => {
+  const displayed: Array<[bigint, string, string, string]> = [
+    // amount, currency, bare decimal, display form
+    [1250n, GBP, "12.50", "£12.50"],
+    [0n, GBP, "0.00", "£0.00"],
+    [1n, GBP, "0.01", "£0.01"],
+    [-1250n, GBP, "-12.50", "-£12.50"],
+    [100n, JPY, "100", "¥100"],
+    [0n, JPY, "0", "¥0"],
+    [12345n, KWD, "12.345", "KWD 12.345"],
+    [1n, KWD, "0.001", "KWD 0.001"],
+    [0n, KWD, "0.000", "KWD 0.000"],
+  ];
+
+  it.each(displayed)("%s %s renders as %s / %s", (amount, currency, decimal, display) => {
+    expect(toDecimalString({ amount, currency })).toBe(decimal);
+    expect(formatMoney({ amount, currency })).toBe(display);
+  });
+
+  it("does not invent a decimal point for a 0-digit currency", () => {
+    expect(formatMoney({ amount: 1000000n, currency: JPY })).toBe("¥1000000");
+  });
+
+  const roundTrip: Array<[string, string]> = [
+    [GBP, "0.01"],
+    [GBP, "0.99"],
+    [GBP, "12.50"],
+    [GBP, "1000000.00"],
+    [JPY, "1"],
+    [JPY, "100"],
+    [JPY, "1000000"],
+    [KWD, "0.001"],
+    [KWD, "0.999"],
+    [KWD, "12.345"],
+  ];
+
+  // Non-negative by construction — see the asymmetry test below for why that is
+  // a property of the table rather than a gap in it.
+  it.each(roundTrip)("%s %s survives a parse/format round trip", (currency, input) => {
+    const money = parseMoney(input, currency);
+    expect(toDecimalString(money)).toBe(input);
+    expect(parseMoney(toDecimalString(money), currency)).toEqual(money);
+  });
+
+  it("renders negatives it deliberately will not parse back", () => {
+    // The round trip is not total, and that is the design rather than a bug.
+    // `parseMoney` reads user input, where a minus sign is a data-entry error;
+    // negative amounts arise only from ledger arithmetic — a reversing entry
+    // under iron rule #3. So a reversal must be *displayable* without a
+    // negative price becoming *typeable*.
+    //
+    // Pinned here because the tempting "fix" for the asymmetry is to allow a
+    // leading `-` in the grammar, which would let a negative price through an
+    // offering form. If that change is ever made deliberately, this test is
+    // where the argument for it has to be had.
+    const reversal = { amount: -1250n, currency: GBP };
+    expect(toDecimalString(reversal)).toBe("-12.50");
+    expect(formatMoney(reversal)).toBe("-£12.50");
+    expect(() => parseMoney(toDecimalString(reversal), GBP)).toThrow(InvalidAmountError);
+
+    // Same asymmetry at 0 and 3 decimal places, so it cannot be mistaken for a
+    // quirk of two-digit currencies.
+    expect(toDecimalString({ amount: -100n, currency: JPY })).toBe("-100");
+    expect(() => parseMoney("-100", JPY)).toThrow(InvalidAmountError);
+    expect(toDecimalString({ amount: -1n, currency: KWD })).toBe("-0.001");
+    expect(() => parseMoney("-0.001", KWD)).toThrow(InvalidAmountError);
+  });
+});

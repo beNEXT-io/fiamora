@@ -23,6 +23,13 @@ carry everything the code needs to know.
 
 1. **Money** is `bigint` minor units + ISO 4217 currency code. No floats, no
    string arithmetic, no `parseFloat`. One rounding policy, in `ledger`.
+   - Minor-unit **scale comes from the currency registry**
+     (`apps/web/src/modules/ledger/money.ts`, ADR-0011), never from a literal.
+     GBP is 2 digits, JPY 0, KWD 3 — so no `* 100`, no `toFixed(2)`, no
+     `\.\d{1,2}` outside that file. Asserted in `money-boundary.test.ts`.
+   - The currency code is load-bearing, not decoration: amounts sum only
+     within one currency, and a group mixing currencies is rejected. GBP is
+     the operating default, never an assumption.
 2. **Tenancy**: every tenant-scoped table has `tenant_id` + RLS; all queries
    on them go through `withTenant` (`apps/web/src/db/index.ts`). Never trust a
    tenant id from user input — derive it from the session.

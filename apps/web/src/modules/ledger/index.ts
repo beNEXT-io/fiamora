@@ -6,20 +6,34 @@
  *
  * Iron rules:
  *  - Amounts are bigint minor units + ISO currency code. No floats. Ever.
- *  - Every posting balances: sum(debits) === sum(credits) per transaction.
+ *  - Minor-unit scale comes from the currency registry in ./money (ADR-0011),
+ *    never from a literal. GBP is 2 digits; JPY is 0 and KWD is 3.
+ *  - Every posting balances: sum(debits) === sum(credits) per transaction,
+ *    within a single currency — mixed-currency groups are rejected (ADR-0011).
  *  - Events are INSERT-only. Corrections are reversing entries, not updates.
  */
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { withTenant } from "@/db";
 import { events } from "@/db/schema";
+import type { Money } from "./money";
 
-export interface Money {
-  /** integer minor units, e.g. pence, cents */
-  amount: bigint;
-  /** ISO 4217, e.g. "GBP" */
-  currency: string;
-}
+/* ------------------------------------------------------------------ */
+/* Money — the public surface (implementation in ./money)              */
+/* ------------------------------------------------------------------ */
+
+export type { Money } from "./money";
+export {
+  CurrencyNotOfferableError,
+  InvalidAmountError,
+  UnknownCurrencyError,
+  formatMoney,
+  isOfferable,
+  minorUnitExponent,
+  offerableCurrencies,
+  parseMoney,
+  toDecimalString,
+} from "./money";
 
 export interface PostingLeg {
   accountId: string;
