@@ -12,6 +12,13 @@ Deliberately deferred from the target architecture, with their triggers:
 - D7 DSS vs partner — trigger: licensing decision ~Q1 2027.
 - Ops console with SSO/roles — trigger: first non-founder operator.
 - SQS/outbox, OpenTofu multi-env, OTel vendor — triggers per ADR-0002/0007.
+- Multi-currency operations (ADR-0011, which records all three in full) — the
+  FX subsystem, trigger: first cross-currency flow or first non-GBP offering;
+  per-currency client-money accounts and CASS reconciliation, trigger: phase 2,
+  when the platform holds client money; the currency allow-list expansion
+  process, trigger: first customer demand for non-GBP settlement. Currency
+  *correctness* is explicitly NOT deferred — it shipped with the registry,
+  because retrofitting it once real amounts exist is data surgery.
 - Magic-link sign-in — trigger: a real need to sign in on a different device or
   browser from the one that asked. Deferred during SPEC-0001 step 4b in favour
   of Cognito's **native** email one-time code, which needs no Lambda triggers;
