@@ -175,9 +175,11 @@ describe("formatMoney / toDecimalString", () => {
     [-1250n, GBP, "-12.50", "-£12.50"],
     [100n, JPY, "100", "¥100"],
     [0n, JPY, "0", "¥0"],
+    [-100n, JPY, "-100", "-¥100"],
     [12345n, KWD, "12.345", "KWD 12.345"],
     [1n, KWD, "0.001", "KWD 0.001"],
     [0n, KWD, "0.000", "KWD 0.000"],
+    [-12345n, KWD, "-12.345", "-KWD 12.345"],
   ];
 
   it.each(displayed)("%s %s renders as %s / %s", (amount, currency, decimal, display) => {
@@ -187,6 +189,22 @@ describe("formatMoney / toDecimalString", () => {
 
   it("does not invent a decimal point for a 0-digit currency", () => {
     expect(formatMoney({ amount: 1000000n, currency: JPY })).toBe("¥1000000");
+  });
+
+  it("leads with the sign in both spellings", () => {
+    // Symbol currencies and code-prefixed currencies must agree on where the
+    // minus goes. `KWD -12.345` buries it mid-string, so a column of amounts
+    // stops aligning on it and a reader scanning a statement can miss that a
+    // line is a reversal — the line they most need to see.
+    for (const money of [
+      { amount: -1250n, currency: GBP },
+      { amount: -100n, currency: JPY },
+      { amount: -12345n, currency: KWD },
+    ]) {
+      expect(formatMoney(money).startsWith("-"), `${money.currency} leads with the sign`).toBe(
+        true,
+      );
+    }
   });
 
   const roundTrip: Array<[string, string]> = [

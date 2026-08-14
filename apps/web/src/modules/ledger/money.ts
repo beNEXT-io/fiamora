@@ -206,17 +206,24 @@ export function toDecimalString(money: Money): string {
 }
 
 /**
- * The display form: `£12.50`, `¥100`, `KWD 12.345`.
+ * The display form: `£12.50`, `¥100`, `KWD 12.345`, `-£12.50`, `-KWD 12.345`.
  *
  * Currencies with no Latin symbol print their ISO code instead — "KWD 12.345"
  * is unambiguous to a reader in a way a transliterated symbol is not.
+ *
+ * The sign always leads, in both spellings. `KWD -12.345` would bury the minus
+ * mid-string, where a column of amounts no longer aligns on it and a reader
+ * scanning a statement can miss that a line is a reversal — which is exactly
+ * the line they most need to see.
  */
 export function formatMoney(money: Money): string {
   const entry = lookup(money.currency);
   const decimal = toDecimalString(money);
+  const negative = decimal.startsWith("-");
+  const magnitude = negative ? decimal.slice(1) : decimal;
+  const sign = negative ? "-" : "";
 
-  if (!entry.symbol) return `${normalise(money.currency)} ${decimal}`;
-  return decimal.startsWith("-")
-    ? `-${entry.symbol}${decimal.slice(1)}`
-    : `${entry.symbol}${decimal}`;
+  return entry.symbol
+    ? `${sign}${entry.symbol}${magnitude}`
+    : `${sign}${normalise(money.currency)} ${magnitude}`;
 }
