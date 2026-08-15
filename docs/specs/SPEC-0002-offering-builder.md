@@ -76,6 +76,12 @@ The `chain_assets` and `offerings` column changes touch no pin — the inventory
 
 Two guards need **no** edit, because they are computed rather than pinned: RLS enabled-and-forced, and at-least-one-policy, are both asserted over every table carrying a `tenant_id`. Both new tables fall under them the moment they exist, so a table that lands without RLS fails CI without anyone having to remember it. There is no grants *inventory* to extend either — grants are asserted negatively, on append-only tables only — which is why B12 below has to assert the new tables' grants explicitly rather than relying on a list.
 
+### A second migration, at step 5a
+
+B17's unique expression index on `assets` is the one piece of schema this slice adds outside step 2. It is deliberately **not** folded back into 0007/0008: those shipped before `createAsset` existed, migration history is audit evidence, and a constraint added because a domain rule was articulated later should be legible as exactly that rather than back-dated into the migration that created the table.
+
+It adds no policy, so the pinned inventory is untouched; it is asserted with the other indexes in `issuance-schema.test.ts`.
+
 ## Module touchpoints
 
 | Module | Gains | Notes |
@@ -111,8 +117,12 @@ Two guards need **no** edit, because they are computed rather than pinned: RLS e
 - **B14** *(new)* `chain_assets` references `assets`, not `offerings`: `offering_id` is gone, `unique (asset_id, chain)` holds, and the on-chain ticker lives in `chain_ref`.
 - **B15** *(new)* A LegalEntity is a record only: created with `verification_status = 'unverified'`, and no code path in this slice transitions it. Asserted by test, because the tempting next step is to wire a status flip that would quietly become the verification engine.
 - **B16** *(new)* One entity per registration: `legal_entities` refuses a duplicate `(tenant_id, jurisdiction, registration_ref)`, allows the same ref under a different jurisdiction — a company number is only unique within the register that issued it — and allows any number of natural persons, who have none. Scoped per tenant deliberately: two operators onboarding the same company is legitimate, and cross-tenant dedup would cut against the isolation model.
-  - **The registration ref is canonicalised at the module boundary** before insert — trim, collapse internal whitespace, upper-case — so `"12345678"`, `" 12345678 "` and `"1234 5678"` are one entity rather than three. The index only dedups exact strings, so without this the constraint is satisfied by spelling rather than by identity. A duplicate-spelling test proves it.
+  - **The registration ref is canonicalised at the module boundary** before insert — whitespace **removed** (not merely collapsed) and upper-cased — so `"12345678"`, `" 12345678 "` and `"1234 5678"` are one entity rather than three. Punctuation is deliberately left alone: some registers use it meaningfully, and folding `"SC-123456"` into `"SC123456"` would merge references this platform has no authority to declare equal. The index only dedups exact strings, so without this the constraint is satisfied by spelling rather than by identity. A duplicate-spelling test proves it.
   - The index lands in **step 2**; the canonicaliser is **step 3** work, with `createLegalEntity`. Recorded here so step 3 cannot quietly skip it.
+- **B17** *(new, step 5a — must land before step 6)* **One issuer cannot hold two asset classes with the same display name.** This is a domain rule, not double-submit armour: an issuer with two "Ordinary Shares" makes the asset picker ambiguous, the cap table unreadable, and every statement that names an asset unciteable. Double-submit protection is a consequence, not the justification — which is what earns it a migration of its own.
+  - **Shape**: an *additional* unique expression index on `(tenant_id, legal_entity_id, lower(name))`. The surrogate uuid primary key stays exactly as it is — this is never a composite PK. Case-insensitive by the same principle as B16's registration ref: canonicalise before you make something unique, or the constraint is satisfied by spelling. `"Ordinary Shares"` and `"ordinary shares"` are one asset class.
+  - **Behaviour**: `createAsset` adopts the pattern approved for `createLegalEntity`. On collision, an identical payload after normalisation returns `{ assetId, created: false }` idempotently; a differing payload throws a typed `AssetNameTaken` carrying the existing id. Both branches tested, including case-variant names.
+  - **Drift guard**: the pinned policy inventory does **not** change — it selects from `pg_policy`, and an index is not a policy. The new index is asserted alongside the others in `issuance-schema.test.ts`. Stated because "update the expected delta" is the natural assumption here and would send someone editing a list that has nothing to say about indexes.
 
 ## Testing plan
 
@@ -135,7 +145,8 @@ All B-criteria met and CI green; demo beat 3 runnable locally end to end; the mo
 3. **`platform.createLegalEntity` / `createAsset`** + events + B15.
 4. **Ruleset compilation in `compliance`** + B5, B6.
 5. **`platform.createOffering` / `publishOffering`** + the Σ invariant (B13), pinning (B7), typed errors (B8), events (B9).
-6. **UI**: entity → asset → offering on the marketplace surface, price entered in pounds; published offerings listed.
+5a. **Asset name uniqueness** — migration, `createAsset`'s conditional branch, and B17's tests. **Must land before step 6.** Numbered 5a rather than renumbering the rest, so existing references to "step 6" keep meaning the UI.
+6. **UI**: entity → asset → offering on the marketplace surface, price entered in pounds; published offerings listed. **Depends on 5a** — a form is exactly where double-submits come from, and wiring one to a table with no natural key would build the duplicate in.
 7. **Tests, review pass, spec closeout.**
 
 ## Open questions for the founder

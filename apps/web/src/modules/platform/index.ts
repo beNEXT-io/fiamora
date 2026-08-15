@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, withPublicSlug, withTenant, withUser } from "@/db";
-import { marketplaces, memberships, tenants, users } from "@/db/schema";
+import { assets, legalEntities, marketplaces, memberships, tenants, users } from "@/db/schema";
 import { recordEvent } from "@/modules/ledger";
 
 export type TenantId = string & { readonly __brand: "TenantId" };
@@ -536,4 +536,303 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
   return cleaned.length > 0 ? cleaned : "tenant";
+}
+
+/* ------------------------------------------------------------------ */
+/* Issuance — LegalEntity and Asset (ADR-0012, SPEC-0002 step 3)       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Thrown when a registration already names an entity, and the caller is
+ * describing a *different* one.
+ *
+ * Carries the existing id so the caller can offer "did you mean this?" rather
+ * than a dead end. It does not carry the stored values: the caller can read
+ * them through the id if the user is entitled to, and an error message is a
+ * poor place to publish another record's contents.
+ */
+export class LegalEntityConflictError extends Error {
+  readonly name = "LegalEntityConflictError";
+  readonly legalEntityId: string;
+  readonly field: string;
+  constructor(legalEntityId: string, field: string) {
+    super(`That registration already names a different entity (differs by ${field})`);
+    this.legalEntityId = legalEntityId;
+    this.field = field;
+  }
+}
+
+/**
+ * Thrown when an asset names a legal entity this tenant cannot see.
+ *
+ * Deliberately does not distinguish "no such entity" from "belongs to another
+ * tenant" — the same reasoning `SlugTakenError` carries no owner. A caller who
+ * can tell the two apart can enumerate other tenants' identifiers.
+ */
+export class UnknownLegalEntityError extends Error {
+  readonly name = "UnknownLegalEntityError";
+  readonly legalEntityId: string;
+  constructor(legalEntityId: string) {
+    super(`No such legal entity: ${legalEntityId}`);
+    this.legalEntityId = legalEntityId;
+  }
+}
+
+/**
+ * The canonical form of a registration reference (SPEC-0002 B16).
+ *
+ * The unique index dedups exact strings, so without this "12345678",
+ * " 12345678 " and "1234 5678" are three entities — the constraint satisfied by
+ * spelling rather than by identity, which is the failure it exists to prevent.
+ *
+ * Whitespace is REMOVED, not merely collapsed: registers print the same number
+ * as "SC 123456" and "SC123456", and a space inside an identifier is
+ * formatting rather than content. So "1234 5678" and "12345678" are one
+ * registration, which is what B16 asks for.
+ *
+ * Punctuation is left alone, deliberately. Some registers use it meaningfully,
+ * and folding "SC-123456" into "SC123456" would merge references this platform
+ * has no authority to declare equal.
+ */
+function canonicalRegistrationRef(value: string): string {
+  return value.replace(/\s+/g, "").toUpperCase();
+}
+
+/** Trimmed and whitespace-collapsed, but NOT case-folded — the operator's
+ *  chosen spelling of a legal name is theirs to keep. */
+function tidyName(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+const ENTITY_KINDS = [
+  "company",
+  "fund",
+  "trust",
+  "partnership",
+  "public_body",
+  "natural_person",
+] as const;
+
+const INSTRUMENT_TYPES = [
+  "equity_share",
+  "bond_note",
+  "fund_unit",
+  "revenue_share",
+  "other",
+] as const;
+
+const createLegalEntitySchema = z.object({
+  tenantId: z.string().uuid(),
+  actorUserId: z.string().uuid(),
+  legalName: z.string().trim().min(1).max(200),
+  entityKind: z.enum(ENTITY_KINDS),
+  /** ISO 3166-1 alpha-2, normalised to upper case before use. */
+  jurisdiction: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z]{2}$/, "must be an ISO 3166-1 alpha-2 code"),
+  /** Absent for a natural person, who has no company number. */
+  registrationRef: z.string().trim().min(1).max(100).optional(),
+});
+
+export interface CreateLegalEntityResult {
+  legalEntityId: string;
+  /** False when this call matched an entity that already existed. */
+  created: boolean;
+}
+
+/**
+ * Records the issuer of record for an asset (ADR-0012). A record only —
+ * `verification_status` takes its `unverified` default and nothing here moves
+ * it, because compliance owns verification truth and platform only projects it.
+ *
+ * Get-or-create when the payload matches after normalisation; a typed conflict
+ * when it does not. Those two look identical at the database — both are the
+ * unique index refusing a second row — but they are opposite intentions: one is
+ * a retry, the other is a user asserting different facts about the same
+ * registration. Silently returning the existing row would discard the second
+ * user's edit without telling them it had happened.
+ */
+export async function createLegalEntity(request: unknown): Promise<CreateLegalEntityResult> {
+  const input = parse(createLegalEntitySchema, request);
+  await assertMembership(input.actorUserId, input.tenantId);
+
+  const legalName = tidyName(input.legalName);
+  const jurisdiction = input.jurisdiction.toUpperCase();
+  const registrationRef = input.registrationRef
+    ? canonicalRegistrationRef(input.registrationRef)
+    : null;
+
+  // A natural person has no registration, so there is no natural key and no
+  // lookup to do: two people with the same name are two people, and the partial
+  // index allows exactly that. Stated because a lookup silently not running
+  // otherwise reads like a bug.
+  const existing = registrationRef
+    ? await findLegalEntityByRegistration(input.tenantId, jurisdiction, registrationRef)
+    : null;
+
+  let row = existing;
+  let created = false;
+
+  if (!row) {
+    const legalEntityId = randomUUID();
+    try {
+      await withTenant(input.tenantId, (tx) =>
+        tx.insert(legalEntities).values({
+          id: legalEntityId,
+          tenantId: input.tenantId,
+          legalName,
+          entityKind: input.entityKind,
+          jurisdiction,
+          registrationRef,
+        }),
+      );
+      row = { id: legalEntityId, legalName, entityKind: input.entityKind };
+      created = true;
+    } catch (error) {
+      if (
+        !registrationRef ||
+        !isUniqueViolation(error, "legal_entities_tenant_jurisdiction_registration_key")
+      ) {
+        throw error;
+      }
+      // Lost a race with a concurrent call for the same registration. The
+      // aborted transaction cannot say what the winner wrote, so read it back
+      // and fall through to the same comparison a first-look hit would take.
+      row = await findLegalEntityByRegistration(input.tenantId, jurisdiction, registrationRef);
+      if (!row) throw error;
+    }
+  }
+
+  if (!created) {
+    // Case-folded: "ACME LTD" and "Acme Ltd" are one company, and the stored
+    // spelling stays as whoever created it first wrote it.
+    if (row.legalName.toLowerCase() !== legalName.toLowerCase()) {
+      throw new LegalEntityConflictError(row.id, "legalName");
+    }
+    if (row.entityKind !== input.entityKind) {
+      throw new LegalEntityConflictError(row.id, "entityKind");
+    }
+  }
+
+  // Unconditional, deterministic reference: a repeat call de-duplicates, and a
+  // call following a crashed one repairs the event that never landed.
+  await recordEvent({
+    tenantId: input.tenantId,
+    stream: `legalEntity:${row.id}`,
+    type: "LegalEntityCreated",
+    // From the persisted row, not the request: on the idempotent path the
+    // request may spell the name differently, and an audit record that
+    // disagrees with the row it describes is worse than one that is missing.
+    payload: {
+      legalEntityId: row.id,
+      legalName: row.legalName,
+      entityKind: row.entityKind,
+      jurisdiction,
+      registrationRef,
+    },
+    actorUserId: input.actorUserId,
+    reference: `legalEntity.created:${row.id}`,
+  });
+
+  return { legalEntityId: row.id, created };
+}
+
+async function findLegalEntityByRegistration(
+  tenantId: string,
+  jurisdiction: string,
+  registrationRef: string,
+): Promise<{ id: string; legalName: string; entityKind: string } | null> {
+  const rows = await withTenant(tenantId, (tx) =>
+    tx
+      .select({
+        id: legalEntities.id,
+        legalName: legalEntities.legalName,
+        entityKind: legalEntities.entityKind,
+      })
+      .from(legalEntities)
+      .where(
+        and(
+          eq(legalEntities.jurisdiction, jurisdiction),
+          eq(legalEntities.registrationRef, registrationRef),
+        ),
+      )
+      .limit(1),
+  );
+  return rows[0] ?? null;
+}
+
+const createAssetSchema = z.object({
+  tenantId: z.string().uuid(),
+  actorUserId: z.string().uuid(),
+  legalEntityId: z.string().uuid(),
+  name: z.string().trim().min(1).max(200),
+  instrumentType: z.enum(INSTRUMENT_TYPES),
+  /** Token units, not money — no currency pairs with it (ADR-0011 §4). */
+  totalSupply: z.bigint().positive(),
+});
+
+export interface CreateAssetResult {
+  assetId: string;
+}
+
+/**
+ * Records one fungible class of security issued by one LegalEntity (ADR-0012).
+ *
+ * The entity is looked up under `withTenant` before the insert, and that is not
+ * belt-and-braces. PostgreSQL runs referential-integrity checks as the table
+ * owner and does NOT apply row-level security to them, so the foreign key alone
+ * would happily accept another tenant's `legal_entity_id`. RLS would then hide
+ * that entity from every subsequent read, leaving an asset permanently pointing
+ * at something its own tenant cannot see — a broken row that no later query
+ * could explain.
+ *
+ * No `created` flag, unlike `createLegalEntity`: an asset has no natural key, so
+ * a repeat call genuinely creates a second asset rather than matching the first.
+ */
+export async function createAsset(request: unknown): Promise<CreateAssetResult> {
+  const input = parse(createAssetSchema, request);
+  await assertMembership(input.actorUserId, input.tenantId);
+
+  const visible = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({ id: legalEntities.id })
+      .from(legalEntities)
+      .where(eq(legalEntities.id, input.legalEntityId))
+      .limit(1),
+  );
+  if (!visible[0]) throw new UnknownLegalEntityError(input.legalEntityId);
+
+  const name = tidyName(input.name);
+  const assetId = randomUUID();
+
+  await withTenant(input.tenantId, (tx) =>
+    tx.insert(assets).values({
+      id: assetId,
+      tenantId: input.tenantId,
+      legalEntityId: input.legalEntityId,
+      name,
+      instrumentType: input.instrumentType,
+      totalSupply: input.totalSupply,
+    }),
+  );
+
+  await recordEvent({
+    tenantId: input.tenantId,
+    stream: `asset:${assetId}`,
+    type: "AssetCreated",
+    payload: {
+      assetId,
+      legalEntityId: input.legalEntityId,
+      name,
+      instrumentType: input.instrumentType,
+      // Serialised: a bigint has no JSON representation, and the payload column
+      // is jsonb. String rather than number, because supply can exceed 2^53.
+      totalSupply: input.totalSupply.toString(),
+    },
+    actorUserId: input.actorUserId,
+    reference: `asset.created:${assetId}`,
+  });
+
+  return { assetId };
 }
