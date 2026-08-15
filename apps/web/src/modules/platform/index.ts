@@ -827,6 +827,71 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
   return { offeringId: published.id, rulesetVersion: published.rulesetVersion };
 }
 
+export interface LegalEntitySummary {
+  id: string;
+  legalName: string;
+  entityKind: string;
+  jurisdiction: string;
+  registrationRef: string | null;
+  verificationStatus: string;
+}
+
+/**
+ * The tenant's issuers (ADR-0012).
+ *
+ * Plural because an operator may hold many, and nothing downstream is allowed
+ * to assume otherwise — the demo creates one, which is not the same fact.
+ */
+export async function listLegalEntities(tenantId: string): Promise<LegalEntitySummary[]> {
+  const input = parse(z.string().uuid(), tenantId);
+
+  return withTenant(input, (tx) =>
+    tx
+      .select({
+        id: legalEntities.id,
+        legalName: legalEntities.legalName,
+        entityKind: legalEntities.entityKind,
+        jurisdiction: legalEntities.jurisdiction,
+        registrationRef: legalEntities.registrationRef,
+        verificationStatus: legalEntities.verificationStatus,
+      })
+      .from(legalEntities)
+      .orderBy(legalEntities.legalName),
+  );
+}
+
+export interface AssetSummary {
+  id: string;
+  legalEntityId: string;
+  name: string;
+  instrumentType: string;
+  totalSupply: bigint;
+}
+
+/**
+ * The tenant's asset classes.
+ *
+ * Carries `legalEntityId` so a caller can group by issuer without a second
+ * query — an issuer with ordinaries and a bond is two assets (ADR-0012), and
+ * that is the shape a screen has to render even while the demo shows one.
+ */
+export async function listAssets(tenantId: string): Promise<AssetSummary[]> {
+  const input = parse(z.string().uuid(), tenantId);
+
+  return withTenant(input, (tx) =>
+    tx
+      .select({
+        id: assets.id,
+        legalEntityId: assets.legalEntityId,
+        name: assets.name,
+        instrumentType: assets.instrumentType,
+        totalSupply: assets.totalSupply,
+      })
+      .from(assets)
+      .orderBy(assets.name),
+  );
+}
+
 export interface OfferingSummary {
   id: string;
   name: string;

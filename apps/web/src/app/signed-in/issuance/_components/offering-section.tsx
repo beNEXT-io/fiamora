@@ -1,0 +1,274 @@
+import { redirect } from "next/navigation";
+import { getSession } from "@/auth";
+import { InvalidAmountError, formatMoney, moneyFromMinorUnits } from "@/modules/ledger";
+import {
+  type AssetSummary,
+  InvalidRequestError,
+  type MarketplaceSummary,
+  NoActiveRulesetError,
+  type OfferingSummary,
+  SupplyExceededError,
+  UnknownAssetError,
+  UnknownMarketplaceError,
+  createOffering,
+  getTenantForUser,
+  publishOffering,
+} from "@/modules/platform";
+import {
+  Banner,
+  type BannerCode,
+  Blocked,
+  Section,
+  bannerFor,
+  isStorableTokenCount,
+  emptyClass,
+  inputClass,
+  labelClass,
+  submitClass,
+} from "./shared";
+
+/**
+ * The junction of ADR-0012's two axes: what (asset) × where (marketplace) ×
+ * terms. Beat 3's destination.
+ *
+ * Publishing is a separate submission per draft, not a checkbox on the create
+ * form: it pins the ruleset version and enforces the supply invariant, and both
+ * are decisions rather than form fields.
+ */
+export function OfferingSection({
+  offerings,
+  assets,
+  marketplaces,
+  hasActiveRuleset,
+  msg,
+}: {
+  offerings: OfferingSummary[];
+  assets: AssetSummary[];
+  marketplaces: MarketplaceSummary[];
+  hasActiveRuleset: boolean;
+  msg: BannerCode | undefined;
+}) {
+  async function create(formData: FormData) {
+    "use server";
+
+    const actor = await getSession();
+    if (!actor) redirect("/sign-in");
+    const owned = await getTenantForUser(actor.userId);
+    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+
+    const tokens = String(formData.get("tokensOffered") ?? "");
+    if (!isStorableTokenCount(tokens)) redirect("/signed-in/issuance?msg=offering_invalid");
+
+    try {
+      await createOffering({
+        tenantId: owned.id,
+        actorUserId: actor.userId,
+        assetId: String(formData.get("assetId") ?? ""),
+        marketplaceId: String(formData.get("marketplaceId") ?? ""),
+        name: String(formData.get("name") ?? ""),
+        // Entered in pounds; `createOffering` hands it to ledger.parseMoney,
+        // which is the only thing that knows what a pound divides into.
+        pricePerToken: String(formData.get("pricePerToken") ?? ""),
+        tokensOffered: BigInt(tokens),
+      });
+    } catch (cause) {
+      if (cause instanceof UnknownAssetError) {
+        redirect("/signed-in/issuance?msg=offering_unknown_asset");
+      }
+      if (cause instanceof UnknownMarketplaceError) {
+        redirect("/signed-in/issuance?msg=offering_unknown_marketplace");
+      }
+      if (cause instanceof InvalidRequestError || cause instanceof InvalidAmountError) {
+        redirect("/signed-in/issuance?msg=offering_invalid");
+      }
+      const { name, code, constraint } = cause as Record<string, unknown>;
+      console.error("[platform] createOffering failed", { name, code, constraint });
+      redirect("/signed-in/issuance?msg=failed");
+    }
+
+    redirect("/signed-in/issuance?msg=offering_created");
+  }
+
+  async function publish(formData: FormData) {
+    "use server";
+
+    const actor = await getSession();
+    if (!actor) redirect("/sign-in");
+    const owned = await getTenantForUser(actor.userId);
+    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+
+    try {
+      await publishOffering({
+        tenantId: owned.id,
+        actorUserId: actor.userId,
+        offeringId: String(formData.get("offeringId") ?? ""),
+      });
+    } catch (cause) {
+      if (cause instanceof NoActiveRulesetError) {
+        redirect("/signed-in/issuance?msg=offering_no_ruleset");
+      }
+      if (cause instanceof SupplyExceededError) redirect("/signed-in/issuance?msg=offering_supply");
+      if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=offering_invalid");
+      const { name, code, constraint } = cause as Record<string, unknown>;
+      console.error("[platform] publishOffering failed", { name, code, constraint });
+      redirect("/signed-in/issuance?msg=failed");
+    }
+
+    redirect("/signed-in/issuance?msg=offering_published");
+  }
+
+  const assetName = (id: string) => assets.find((a) => a.id === id)?.name ?? "unknown asset";
+
+  return (
+    <Section
+      title="Offerings"
+      hint="Part of an asset, offered on one marketplace, at a price. Publishing pins the ruleset it is judged against."
+    >
+      <Banner code={bannerFor(msg, "offering_")} />
+
+      {offerings.length > 0 ? (
+        <ul className="flex flex-col gap-2 text-sm">
+          {offerings.map((offering) => (
+            <li
+              key={offering.id}
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded border border-neutral-300 p-3"
+            >
+              <span
+                className={
+                  offering.status === "draft"
+                    ? "rounded bg-neutral-100 px-2 py-0.5 text-xs text-neutral-600"
+                    : "rounded bg-neutral-900 px-2 py-0.5 text-xs text-white"
+                }
+              >
+                {offering.status.toUpperCase()}
+              </span>
+              <span className="font-medium">{offering.name}</span>
+              <span className="text-xs text-neutral-600">{assetName(offering.assetId)}</span>
+              <span className="font-mono text-xs">
+                {/* Through the registry, never string interpolation: 1250n is
+                    £12.50 because GBP has two minor-unit digits and only the
+                    registry knows that (ADR-0011). moneyFromMinorUnits rather
+                    than an object literal because the currency arrives from a
+                    char(3) column as a bare string, and validating it is what
+                    that constructor is for. */}
+                {formatMoney(
+                  moneyFromMinorUnits(offering.pricePerTokenMinor, offering.currency),
+                )}
+                {" × "}
+                {offering.tokensOffered.toLocaleString("en-GB")}
+              </span>
+              {offering.rulesetVersion ? (
+                <span className="font-mono text-xs text-neutral-500">
+                  ruleset {offering.rulesetVersion}
+                </span>
+              ) : null}
+              {offering.status === "draft" ? (
+                <form action={publish} className="ml-auto">
+                  <input type="hidden" name="offeringId" value={offering.id} />
+                  <button
+                    type="submit"
+                    className="rounded border border-neutral-900 px-3 py-1 text-xs"
+                  >
+                    Publish
+                  </button>
+                </form>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className={emptyClass}>None yet.</p>
+      )}
+
+      {!hasActiveRuleset && offerings.some((o) => o.status === "draft") ? (
+        <Blocked>
+          Activate an eligibility ruleset above before publishing — a live offering records the
+          rules it was published against.
+        </Blocked>
+      ) : null}
+
+      {assets.length === 0 ? (
+        <Blocked>Record an asset first — an offering allocates part of one.</Blocked>
+      ) : marketplaces.length === 0 ? (
+        <Blocked>
+          Create a marketplace first — an offering is made somewhere.{" "}
+          <a href="/signed-in" className="underline underline-offset-4">
+            Back to marketplaces
+          </a>
+          .
+        </Blocked>
+      ) : (
+        <form action={create} className="flex flex-col gap-3">
+          <label htmlFor="assetId" className={labelClass}>
+            Asset
+          </label>
+          <select id="assetId" name="assetId" required className={inputClass}>
+            {assets.map((asset) => (
+              <option key={asset.id} value={asset.id}>
+                {asset.name} ({asset.totalSupply.toLocaleString("en-GB")} tokens)
+              </option>
+            ))}
+          </select>
+
+          <label htmlFor="marketplaceId" className={labelClass}>
+            Marketplace
+          </label>
+          <select id="marketplaceId" name="marketplaceId" required className={inputClass}>
+            {marketplaces.map((marketplace) => (
+              <option key={marketplace.id} value={marketplace.id}>
+                {marketplace.name}
+              </option>
+            ))}
+          </select>
+
+          <label htmlFor="offeringName" className={labelClass}>
+            Offering name
+          </label>
+          <input
+            id="offeringName"
+            name="name"
+            required
+            maxLength={200}
+            defaultValue="Series A"
+            className={inputClass}
+          />
+
+          <label htmlFor="pricePerToken" className={labelClass}>
+            Price per token (£)
+          </label>
+          <input
+            id="pricePerToken"
+            name="pricePerToken"
+            required
+            inputMode="decimal"
+            defaultValue="12.50"
+            className={`${inputClass} font-mono`}
+          />
+          <p className="-mt-1 text-xs text-neutral-500">
+            Entered in pounds and stored in pence. No value here is ever held as a decimal number.
+          </p>
+
+          <label htmlFor="tokensOffered" className={labelClass}>
+            Tokens offered
+          </label>
+          <input
+            id="tokensOffered"
+            name="tokensOffered"
+            required
+            inputMode="numeric"
+            pattern="[0-9]+"
+            className={`${inputClass} font-mono`}
+          />
+          <p className="-mt-1 text-xs text-neutral-500">
+            An allocation from the asset&rsquo;s supply. Everything already published counts against
+            it, checked when you publish.
+          </p>
+
+          <button type="submit" className={submitClass}>
+            Draft offering
+          </button>
+        </form>
+      )}
+    </Section>
+  );
+}

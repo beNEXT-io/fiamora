@@ -369,6 +369,23 @@ export const events = pgTable(
   ],
 );
 
+/*
+ * VISIBILITY — `legal_entities`, `assets` and `offerings` are never anonymously
+ * readable, and no public `FOR SELECT` policy on them will exist in any
+ * migration (ADR-0013, invariant 1).
+ *
+ * This is a regulatory constraint, not a technical one. Showing deals to
+ * anonymous visitors is a financial promotion under s21 FSMA; the investor read
+ * path is authenticated, membership-scoped and verification-gated, and lands
+ * with the investor slice. `marketplaces_public_read` (migration 0005) stays
+ * the only anonymous read surface, and stays brand-level — no offering-derived
+ * data, not even counts.
+ *
+ * The drift guard's pinned policy inventory is what enforces this: a rogue
+ * policy on these three tables is a test failure. That pin now carries
+ * regulatory weight, not just hygiene.
+ */
+
 /* ------------------------------------------------------------------ */
 /* compliance module (future Compliance Engine)                        */
 /* ------------------------------------------------------------------ */

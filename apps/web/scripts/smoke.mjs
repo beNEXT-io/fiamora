@@ -262,6 +262,175 @@ try {
   );
   log(`/m/${slug} renders branding for an anonymous visitor, with no ids on the wire`);
 
+  // 12. Demo beat 3: entity -> asset -> ruleset -> offering, driven through the
+  //     real forms with no browser and no JavaScript. This is the demo script
+  //     executing itself; if it passes, beat 3 can be performed live.
+  const issuanceUrl = "/signed-in/issuance";
+  // Every fixture below is unique to this run. Shared names made the <select>
+  // lookups ambiguous across runs — the asset attached to a previous run's
+  // entity, and B17 then correctly refused it as a duplicate.
+  const runId = randomUUID().slice(0, 8).toUpperCase();
+  const entityName = `Smoke Holdings ${runId} Ltd`;
+  const assetName = `Ordinary Shares ${runId}`;
+  const offeringName = `Smoke Series A ${runId}`;
+  const readIssuance = async () =>
+    await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+
+  let issuance = await readIssuance();
+  assert(issuance.includes("Legal entities"), "the issuance page did not render");
+
+  const entityDone = await submitForm(
+    issuance,
+    cookie,
+    {
+      legalName: entityName,
+      entityKind: "company",
+      jurisdiction: "GB",
+      // Unique per run, like the slug above. A fixed value makes this step
+      // non-idempotent: createLegalEntity correctly MATCHES the entity a
+      // previous run left behind and reports entity_exists, so the second run
+      // fails on an assertion about creation rather than on a real defect.
+      registrationRef: `SMOKE${runId}`,
+    },
+    issuanceUrl,
+    { near: "Record legal entity" },
+  );
+  assert(
+    entityDone.location.includes("msg=entity_created"),
+    `creating a legal entity redirected to ${entityDone.location}`,
+  );
+
+  issuance = await readIssuance();
+  assert(issuance.includes(entityName), "the legal entity is not listed");
+
+  const assetDone = await submitForm(
+    issuance,
+    cookie,
+    {
+      legalEntityId: optionValueByLabel(issuance, "legalEntityId", entityName),
+      name: assetName,
+      instrumentType: "equity_share",
+      totalSupply: "1000000",
+    },
+    issuanceUrl,
+    { near: "Record asset" },
+  );
+  assert(
+    assetDone.location.includes("msg=asset_created"),
+    `creating an asset redirected to ${assetDone.location}`,
+  );
+
+  issuance = await readIssuance();
+  assert(issuance.includes(assetName), "the asset is not listed");
+
+  const rulesetDone = await submitForm(
+    issuance,
+    cookie,
+    {
+      allowedJurisdictions: "GB",
+      investorCategories: "professional",
+      minInvestment: "500.00",
+      maxInvestment: "100000.00",
+    },
+    issuanceUrl,
+    { near: "Compile and activate" },
+  );
+  assert(
+    rulesetDone.location.includes("msg=ruleset_activated"),
+    `activating a ruleset redirected to ${rulesetDone.location}`,
+  );
+
+  issuance = await readIssuance();
+  assert(issuance.includes("ACTIVE"), "no ruleset is shown as active");
+  // The limits render through the currency registry, so this is also the
+  // assertion that £5.00-style formatting is not string interpolation.
+  assert(issuance.includes("£500.00"), "the ruleset's minimum did not render as pounds");
+
+  const offeringDone = await submitForm(
+    issuance,
+    cookie,
+    {
+      assetId: optionValueByLabel(issuance, "assetId", assetName),
+      marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+      name: offeringName,
+      pricePerToken: "12.50",
+      tokensOffered: "100000",
+    },
+    issuanceUrl,
+    { near: "Draft offering" },
+  );
+  assert(
+    offeringDone.location.includes("msg=offering_created"),
+    `drafting an offering redirected to ${offeringDone.location}`,
+  );
+
+  issuance = await readIssuance();
+  assert(issuance.includes(offeringName), "the draft offering is not listed");
+  assert(issuance.includes("DRAFT"), "the offering is not shown as a draft");
+  // Entered as 12.50 pounds, stored as 1250 pence, rendered back through the
+  // registry. Iron rule #1 and ADR-0011, visible on a page.
+  assert(issuance.includes("£12.50"), "the offering price did not render as pounds");
+
+  // Located by the hidden field unique to this form. The button's label is on
+  // its own JSX line, so ">Publish<" never appears contiguously in the output —
+  // and the offering's own id has to be posted anyway.
+  const publishDone = await submitForm(
+    issuance,
+    cookie,
+    { offeringId: offeringIdFrom(issuance) },
+    issuanceUrl,
+    { near: 'name="offeringId"' },
+  );
+  assert(
+    publishDone.location.includes("msg=offering_published"),
+    `publishing redirected to ${publishDone.location}`,
+  );
+
+  issuance = await readIssuance();
+  assert(issuance.includes("LIVE"), "the published offering is not shown as live");
+  // React separates adjacent text and interpolation with an empty HTML comment,
+  // so `ruleset {version}` reaches the wire as `ruleset <!-- -->2026-08-15.1`.
+  // Stripping those is the difference between asserting the rendered text and
+  // asserting React's serialisation.
+  const rendered = issuance.replace(/<!--\s*-->/g, "");
+  assert(
+    /ruleset \d{4}-\d{2}-\d{2}\.\d+/.test(rendered),
+    "the live offering does not show the ruleset version it was published against",
+  );
+  log("beat 3: entity -> asset -> ruleset -> offering, published and priced in pounds");
+
+  // 13. ADR-0013: the public page carries NO offering-derived data. Fetched
+  //     with no cookie, AFTER an offering has gone live — the only moment this
+  //     assertion means anything. Showing deals to anonymous visitors is a
+  //     financial promotion (s21 FSMA), so this is a regulatory boundary, not a
+  //     product preference.
+  const publicResponse = await fetch(`${ORIGIN}/m/${slug}`);
+  // Status and a positive assertion FIRST. Without them every negative below
+  // passes on a 404 or a 500 — the guard reports green precisely when the page
+  // is broken, which is the one case it exists to notice. Step 11 does this
+  // correctly on the same URL; this block did not, until review reproduced the
+  // vacuous pass against the app's real not-found body.
+  assert(
+    publicResponse.status === 200,
+    `/m/${slug} returned ${publicResponse.status} after publishing`,
+  );
+  const publicAfterPublish = await publicResponse.text();
+  assert(
+    publicAfterPublish.includes("Smoke Market"),
+    "the public page stopped rendering the marketplace — the checks below would pass on anything",
+  );
+  for (const leaked of [offeringName, assetName, entityName, "£12.50"]) {
+    assert(
+      !publicAfterPublish.includes(leaked),
+      `the public page leaked "${leaked}" — ADR-0013 forbids any offering-derived data there`,
+    );
+  }
+  assert(
+    !/\bLIVE\b/.test(publicAfterPublish),
+    "the public page leaked an offering status",
+  );
+  log("/m/<slug> still shows no offering data with a live offering (ADR-0013)");
+
   // A8's other half: an unknown slug is a clean 404, not a crash — and a
   // malformed one is the same answer, so the page cannot be used to probe.
   for (const missing of ["no-such-market", "Not-A-Slug", "..%2f..%2fetc"]) {
@@ -407,6 +576,12 @@ async function cleanUp() {
                        (select id from users where email = any($1::text[]))`;
 
     await client.query(`delete from events where tenant_id in (${tenants})`, [emails]);
+    // FK order: offerings -> marketplaces, and offerings -> assets ->
+    // legal_entities. Deleting marketplaces first now fails on a foreign key.
+    await client.query(`delete from offerings where tenant_id in (${tenants})`, [emails]);
+    await client.query(`delete from assets where tenant_id in (${tenants})`, [emails]);
+    await client.query(`delete from legal_entities where tenant_id in (${tenants})`, [emails]);
+    await client.query(`delete from rulesets where tenant_id in (${tenants})`, [emails]);
     await client.query(`delete from marketplaces where tenant_id in (${tenants})`, [emails]);
     await client.query(
       `delete from memberships where user_id in (select id from users where email = any($1::text[]))`,
@@ -460,13 +635,35 @@ async function submitForm(html, cookie, fields, formUrl = "/sign-in", formIndex 
   // `formIndex` picks between multiple server-action forms on one page — the
   // code screen carries three (submit, resend, abandon), and they are told
   // apart only by their action ids, in document order.
-  const ids = [...html.matchAll(/name="(\$ACTION_ID_[a-z0-9]+)"/g)].map((m) => m[1]);
-  const unique = [...new Set(ids)];
-  const actionId = unique[formIndex];
-  if (!actionId) {
-    throw new Error(
-      `no server-action field #${formIndex} in the form at ${formUrl} (found ${unique.length})`,
-    );
+  //
+  // It may also be `{ near: "text" }`, which picks the action owning the form
+  // that contains that text. The issuance page grows and shrinks forms as the
+  // chain fills in — publishing a draft inserts one ahead of the create form —
+  // so a positional index there would silently submit the wrong thing the
+  // moment the page changed shape.
+  const matches = [...html.matchAll(/name="(\$ACTION_ID_[a-z0-9]+)"/g)];
+  let actionId;
+
+  if (formIndex && typeof formIndex === "object" && formIndex.near) {
+    const marker = html.indexOf(formIndex.near);
+    if (marker === -1) {
+      throw new Error(`"${formIndex.near}" is not on the page at ${formUrl}`);
+    }
+    // The hidden action field is emitted at the top of its own form, so the
+    // owning action is the last one declared before the marker.
+    const before = matches.filter((m) => m.index < marker);
+    actionId = before.length ? before[before.length - 1][1] : undefined;
+    if (!actionId) {
+      throw new Error(`no server action precedes "${formIndex.near}" at ${formUrl}`);
+    }
+  } else {
+    const unique = [...new Set(matches.map((m) => m[1]))];
+    actionId = unique[formIndex];
+    if (!actionId) {
+      throw new Error(
+        `no server-action field #${formIndex} in the form at ${formUrl} (found ${unique.length})`,
+      );
+    }
   }
 
   const body = new FormData();
@@ -491,9 +688,40 @@ async function submitForm(html, cookie, fields, formUrl = "/sign-in", formIndex 
   if (header) return { status: response.status, location: header, cookies };
 
   const text = await response.text();
-  const inline = text.match(/\/(?:signed-in|sign-in)\?[a-z_0-9=&]+/);
+  const inline = text.match(/\/(?:signed-in(?:\/issuance)?|sign-in)\?[a-z_0-9=&]+/);
   if (inline) return { status: response.status, location: inline[0], cookies };
   throw new Error(`the form at ${formUrl} returned ${response.status} with no redirect`);
+}
+
+/** The offering id carried by the publish form's hidden field. */
+function offeringIdFrom(html) {
+  const match = html.match(/name="offeringId" value="([0-9a-f-]{36})"/);
+  if (!match) throw new Error("no publish form on the issuance page");
+  return match[1];
+}
+
+/**
+ * The value of the `<option>` whose label contains `label`.
+ *
+ * A browser submits whichever option is selected; this script builds FormData
+ * by hand, so it has to name the one it means. Matching by label rather than
+ * position because several runs' rows can coexist in a developer's database,
+ * and "the first option" then silently means "some earlier run's row".
+ */
+function optionValueByLabel(html, selectName, label) {
+  const select = html.indexOf(`name="${selectName}"`);
+  if (select === -1) throw new Error(`no <select name="${selectName}"> on the page`);
+  const end = html.indexOf("</select>", select);
+  const options = [...html.slice(select, end).matchAll(/<option value="([^"]+)"[^>]*>([^<]*)/g)];
+  const match = options.find(([, , text]) => text.includes(label));
+  if (!match) {
+    throw new Error(
+      `no option labelled "${label}" in <select name="${selectName}"> (saw ${options
+        .map(([, , t]) => t.trim())
+        .join(", ")})`,
+    );
+  }
+  return match[1];
 }
 
 /** The Set-Cookie line for `name`, or undefined. Matches the __Host- prefix too. */
