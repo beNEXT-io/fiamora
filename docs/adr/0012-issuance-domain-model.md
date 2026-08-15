@@ -1,6 +1,6 @@
 # ADR-0012 — Issuance domain model: LegalEntity → Asset → Offering, two axes
 
-**Status**: accepted · 2026-08-14 · amended 2026-08-15 (two column names — see Amendments)
+**Status**: accepted · 2026-08-14 · amended 2026-08-15 (two column names; invariant 1's range — see Amendments)
 **Related**: ADR-0004 (tenancy/RLS), ADR-0010 (role separation — new tables inherit it), ADR-0011 (money), SPEC-0002 (implements this), Cowork artifact `fiamora-schema-spec0002` (ER diagram of this decision).
 
 ## Context
@@ -114,3 +114,25 @@ ADR.** The decision above is unchanged; only its spelling is.
    manager + fund docs — all three of which this ADR already describes the kind
    as driving. One column covering all three is right; renaming it once
    compliance writes to it would not be free.
+
+**2026-08-15 — invariant 1's range, settled while planning SPEC-0002 step 5.**
+This one is semantics, not spelling.
+
+Invariant 1 above says Σ `tokens_offered` across an asset's **non-cancelled**
+offerings. There is no `cancelled` status: `offerings.status` is
+`draft | live | paused | completed`. Read literally, "non-cancelled" therefore
+means *all* offerings including drafts — which would let a tenant's own
+unpublished sketches refuse a legitimate offering.
+
+The sum ranges over **published** offerings — `live | paused | completed` —
+enforced at `publishOffering` inside a `SELECT … FOR UPDATE` on the asset row,
+since a cross-row SUM cannot be a CHECK constraint and without the lock two
+concurrent publishes both read the same total and both commit.
+
+`completed` contributing its full `tokens_offered` is deliberately conservative:
+it becomes sold-not-offered once order data exists to say how much actually
+moved. Until then, over-counting refuses a legitimate offering where
+under-counting would permit an oversell, and that is the right way round.
+
+Cancelling is deferred, with its status value and its Σ exclusion landing
+together (ADR-0009) — an enum value no code path can set is worse than none.

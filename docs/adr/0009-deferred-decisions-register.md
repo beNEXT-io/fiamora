@@ -19,6 +19,12 @@ Deliberately deferred from the target architecture, with their triggers:
   process, trigger: first customer demand for non-GBP settlement. Currency
   *correctness* is explicitly NOT deferred — it shipped with the registry,
   because retrofitting it once real amounts exist is data surgery.
+- Cancel an offering — the `cancelled` status value and its exclusion from the
+  supply sum land **together with the feature**, not before it. SPEC-0002 step 5
+  enforces Σ `tokens_offered` over `live | paused | completed`; adding a fourth
+  status now would put a value in the enum that no code path could set, which
+  reads as an unimplemented feature rather than a deliberate omission. Trigger:
+  the first requirement to withdraw a published offering.
 - Magic-link sign-in — trigger: a real need to sign in on a different device or
   browser from the one that asked. Deferred during SPEC-0001 step 4b in favour
   of Cognito's **native** email one-time code, which needs no Lambda triggers;
