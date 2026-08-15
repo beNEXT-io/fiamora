@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 import {
+  AssetNameTaken,
   InvalidRequestError,
   LegalEntityConflictError,
   UnknownLegalEntityError,
@@ -255,6 +256,177 @@ describe("issuance writers", () => {
       } finally {
         client.release();
       }
+    });
+
+    describe("B17: one issuer, one asset class per display name", () => {
+      it("returns the existing asset when the payload matches", async () => {
+        const legalEntityId = await anEntity();
+        const first = await createAsset(asset(legalEntityId));
+        const again = await createAsset(asset(legalEntityId));
+
+        expect(first.created).toBe(true);
+        expect(again.created).toBe(false);
+        expect(again.assetId).toBe(first.assetId);
+
+        const { rows } = await owner.query(`select id from assets where tenant_id = $1`, [
+          TENANT_ONE,
+        ]);
+        expect(rows).toHaveLength(1);
+      });
+
+      it("folds case, without overwriting the stored spelling", async () => {
+        // A constraint that can be satisfied by spelling is not a constraint.
+        const legalEntityId = await anEntity();
+        const first = await createAsset(asset(legalEntityId, { name: "Ordinary Shares" }));
+        const shouty = await createAsset(asset(legalEntityId, { name: "ORDINARY SHARES" }));
+
+        expect(shouty.created).toBe(false);
+        expect(shouty.assetId).toBe(first.assetId);
+
+        const { rows } = await owner.query(`select name from assets where id = $1`, [
+          first.assetId,
+        ]);
+        expect(rows[0].name, "the first spelling is the operator's").toBe("Ordinary Shares");
+      });
+
+      it("collapses whitespace, which the index alone would not", async () => {
+        // The index is on lower(name) only. Double spaces match because every
+        // write goes through tidyName in createAsset — this test is where that
+        // dependency is written down, for whenever a second writer appears.
+        const legalEntityId = await anEntity();
+        const first = await createAsset(asset(legalEntityId, { name: "Ordinary Shares" }));
+        const spaced = await createAsset(asset(legalEntityId, { name: "Ordinary  Shares " }));
+
+        expect(spaced.created).toBe(false);
+        expect(spaced.assetId).toBe(first.assetId);
+      });
+
+      it("treats composed and decomposed spellings as one name", async () => {
+        // "Café" with a composed é (U+00E9) and with e + combining acute
+        // (U+0301) render identically and compare as different bytes: Postgres
+        // lower() does no Unicode normalisation and the collation is
+        // byte-wise. Without NFC in tidyName these are two assets under one
+        // issuer, which is precisely what B17 forbids — and nothing on screen
+        // would show why.
+        const legalEntityId = await anEntity();
+        // Escapes, not literals: the two forms are indistinguishable on screen,
+        // and any tool that normalises this file would quietly turn the
+        // assertion below into a tautology. It did exactly that on first write.
+        const composed = "Caf\u00E9 Shares"; // e-acute as one code point
+        const decomposed = "Cafe\u0301 Shares"; // e + combining acute
+        expect(composed).not.toBe(decomposed);
+
+        const first = await createAsset(asset(legalEntityId, { name: composed }));
+        const second = await createAsset(asset(legalEntityId, { name: decomposed }));
+
+        expect(second.created).toBe(false);
+        expect(second.assetId).toBe(first.assetId);
+      });
+
+      it("refuses a different instrument type under the same name", async () => {
+        const legalEntityId = await anEntity();
+        const first = await createAsset(asset(legalEntityId));
+
+        try {
+          await createAsset(asset(legalEntityId, { instrumentType: "bond_note" }));
+          expect.unreachable("should have refused");
+        } catch (error) {
+          expect(error).toBeInstanceOf(AssetNameTaken);
+          expect((error as AssetNameTaken).assetId).toBe(first.assetId);
+          expect((error as AssetNameTaken).field).toBe("instrumentType");
+        }
+      });
+
+      it("refuses a different supply under the same name", async () => {
+        // total_supply is load-bearing for the Σ invariant, so a changed supply
+        // is emphatically not a retry.
+        const legalEntityId = await anEntity();
+        await createAsset(asset(legalEntityId, { totalSupply: 1_000_000n }));
+
+        await expect(
+          createAsset(asset(legalEntityId, { totalSupply: 2_000_000n })),
+        ).rejects.toThrow(AssetNameTaken);
+      });
+
+      it("scopes the rule to one issuer, not to the tenant", async () => {
+        // Two companies may each have "Ordinary Shares"; that is not a clash.
+        const one = await anEntity();
+        const { legalEntityId: two } = await createLegalEntity(
+          entity({ legalName: "Beta Ltd", registrationRef: "99999999" }),
+        );
+
+        const a = await createAsset(asset(one));
+        const b = await createAsset(asset(two));
+
+        expect(b.created).toBe(true);
+        expect(b.assetId).not.toBe(a.assetId);
+      });
+
+      it("scopes the rule per tenant", async () => {
+        const mine = await anEntity(TENANT_ONE);
+        const theirs = await anEntity(TENANT_TWO);
+
+        const a = await createAsset(asset(mine));
+        const b = await createAsset(asset(theirs, { tenantId: TENANT_TWO }));
+
+        expect(b.created).toBe(true);
+        expect(b.assetId).not.toBe(a.assetId);
+      });
+
+      it("is the database, not the lookup, that refuses a duplicate", async () => {
+        // Written as the OWNER, bypassing createAsset entirely.
+        //
+        // This test exists because dropping the index did NOT fail the
+        // concurrent test below: three racing calls still produced one asset,
+        // because the pre-insert lookup happened to win every time. That makes
+        // the concurrent test a check on behaviour, not on the constraint — so
+        // the constraint needs its own proof, the same way B6's does.
+        const legalEntityId = await anEntity();
+        const { assetId } = await createAsset(asset(legalEntityId, { name: "Ordinary Shares" }));
+
+        await expect(
+          owner.query(
+            `insert into assets (tenant_id, legal_entity_id, name, instrument_type, total_supply)
+             values ($1, $2, 'ORDINARY SHARES', 'equity_share', 1000000)`,
+            [TENANT_ONE, legalEntityId],
+          ),
+        ).rejects.toThrow(/assets_tenant_entity_name_key/);
+
+        const { rows } = await owner.query(`select id from assets where tenant_id = $1`, [
+          TENANT_ONE,
+        ]);
+        expect(rows.map((r) => r.id)).toEqual([assetId]);
+      });
+
+      it("lets exactly one concurrent create win", async () => {
+        // What actually happens, measured rather than assumed: all three calls
+        // serialise on `findAssetByName`, so two take the lookup path and
+        // return created:false. The insert-conflict catch in createAsset does
+        // NOT run here — instrumenting it showed 0 hits in 15 runs, and
+        // mutating its constraint name leaves this test green.
+        //
+        // So this asserts a behavioural guarantee (concurrent callers converge
+        // on one asset), not the recovery path. That catch remains a safety net
+        // for a race narrow enough that the lookup misses, and the suite does
+        // not exercise it — stated here rather than implied, because a comment
+        // claiming coverage that does not exist is worse than no comment.
+        // The constraint itself is proven by the owner-level test above.
+        const legalEntityId = await anEntity();
+        const results = await Promise.all([
+          createAsset(asset(legalEntityId)),
+          createAsset(asset(legalEntityId)),
+          createAsset(asset(legalEntityId)),
+        ]);
+
+        const ids = new Set(results.map((r) => r.assetId));
+        expect(ids.size, "all three calls must name the same asset").toBe(1);
+        expect(results.filter((r) => r.created)).toHaveLength(1);
+
+        const { rows } = await owner.query(`select id from assets where tenant_id = $1`, [
+          TENANT_ONE,
+        ]);
+        expect(rows).toHaveLength(1);
+      });
     });
 
     it("refuses a non-positive supply before reaching the database", async () => {
