@@ -1,0 +1,463 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Pool } from "pg";
+import {
+  InvalidRequestError,
+  NoActiveRulesetError,
+  SupplyExceededError,
+  UnknownAssetError,
+  UnknownMarketplaceError,
+  createAsset,
+  createLegalEntity,
+  createOffering,
+  listOfferings,
+  publishOffering,
+} from "../index";
+import { activateRuleset, compileRuleset } from "@/modules/compliance";
+import { appPool, ownerPool } from "@/db/__tests__/helpers";
+
+/**
+ * SPEC-0002 step 5 — offerings: B4, B7, B8, B13 and the last two events of B9.
+ *
+ * Real Postgres as `fiamora_app`. The invariant that matters here is not
+ * arithmetic — it is that two publishes racing for the same asset's remaining
+ * supply cannot both win. That is a property of a row lock, so it can only be
+ * demonstrated against a real database with real concurrent transactions.
+ */
+
+const TENANT_ONE = "1111aaaa-1111-4111-8111-111111111111";
+const TENANT_TWO = "2222bbbb-2222-4222-8222-222222222222";
+const ACTOR = "3333cccc-3333-4333-8333-333333333333";
+const OUTSIDER = "4444dddd-4444-4444-8444-444444444444";
+
+describe("offerings", () => {
+  let owner: Pool;
+  let app: Pool;
+
+  beforeAll(() => {
+    owner = ownerPool();
+    app = appPool();
+  });
+
+  async function reset() {
+    const tenants = [[TENANT_ONE, TENANT_TWO]];
+    await owner.query(`delete from events where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from offerings where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from assets where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from legal_entities where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from rulesets where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from marketplaces where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from memberships where user_id = any($1::uuid[])`, [
+      [ACTOR, OUTSIDER],
+    ]);
+    await owner.query(`delete from tenants where id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from users where id = any($1::uuid[])`, [[ACTOR, OUTSIDER]]);
+  }
+
+  /** Marketplace ids, seeded per tenant. */
+  const MARKET_ONE = "aaaa0001-0000-4000-8000-000000000001";
+  const MARKET_TWO = "aaaa0002-0000-4000-8000-000000000002";
+
+  beforeEach(async () => {
+    await reset();
+    await owner.query(
+      `insert into tenants (id, name, slug) values ($1,'off-one','off-tenant-one'), ($2,'off-two','off-tenant-two')`,
+      [TENANT_ONE, TENANT_TWO],
+    );
+    await owner.query(
+      `insert into users (id, email) values ($1,'off-actor@example.com'), ($2,'off-outsider@example.com')`,
+      [ACTOR, OUTSIDER],
+    );
+    await owner.query(
+      `insert into memberships (tenant_id, user_id, role) values ($1,$3,'owner'), ($2,$3,'owner')`,
+      [TENANT_ONE, TENANT_TWO, ACTOR],
+    );
+    await owner.query(
+      `insert into marketplaces (id, tenant_id, name, slug) values ($1,$3,'M One','off-m-one'), ($2,$4,'M Two','off-m-two')`,
+      [MARKET_ONE, MARKET_TWO, TENANT_ONE, TENANT_TWO],
+    );
+  });
+
+  afterEach(reset);
+
+  afterAll(async () => {
+    await app.end();
+    await owner.end();
+  });
+
+  /** An asset of `supply` tokens, for the given tenant. */
+  async function anAsset(supply: bigint, tenantId = TENANT_ONE): Promise<string> {
+    const { legalEntityId } = await createLegalEntity({
+      tenantId,
+      actorUserId: ACTOR,
+      legalName: "Acme Holdings Ltd",
+      entityKind: "company",
+      jurisdiction: "GB",
+      registrationRef: tenantId.slice(0, 8),
+    });
+    const { assetId } = await createAsset({
+      tenantId,
+      actorUserId: ACTOR,
+      legalEntityId,
+      name: "Ordinary Shares",
+      instrumentType: "equity_share",
+      totalSupply: supply,
+    });
+    return assetId;
+  }
+
+  async function aDraft(assetId: string, tokens: bigint, tenantId = TENANT_ONE) {
+    const { offeringId } = await createOffering({
+      tenantId,
+      actorUserId: ACTOR,
+      assetId,
+      marketplaceId: tenantId === TENANT_ONE ? MARKET_ONE : MARKET_TWO,
+      name: "Series A",
+      pricePerToken: "12.50",
+      tokensOffered: tokens,
+    });
+    return offeringId;
+  }
+
+  /** Compiles and activates a ruleset, returning its version. */
+  async function anActiveRuleset(tenantId = TENANT_ONE, jurisdictions = ["GB"]): Promise<string> {
+    const { version } = await compileRuleset({
+      tenantId,
+      actorUserId: ACTOR,
+      allowedJurisdictions: jurisdictions,
+      investorCategories: ["professional"],
+      minInvestment: { minor: "50000", currency: "GBP" },
+      maxInvestment: { minor: "10000000", currency: "GBP" },
+    });
+    await activateRuleset({ tenantId, actorUserId: ACTOR, version });
+    return version;
+  }
+
+  describe("B4: created as a draft, scoped to its tenant", () => {
+    it("persists price in minor units, from pounds", async () => {
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+
+      const { rows } = await owner.query(
+        `select status, price_per_token_minor, currency, tokens_offered, ruleset_version
+           from offerings where id = $1`,
+        [offeringId],
+      );
+      expect(rows[0].status).toBe("draft");
+      // "12.50" entered, 1250 stored. Iron rule #1's whole point.
+      expect(BigInt(rows[0].price_per_token_minor)).toBe(1250n);
+      expect(rows[0].currency).toBe("GBP");
+      expect(rows[0].ruleset_version).toBeNull();
+    });
+
+    it("lists the tenant's own offerings, drafts included", async () => {
+      const assetId = await anAsset(1000n);
+      await aDraft(assetId, 100n);
+
+      const mine = await listOfferings(TENANT_ONE);
+      expect(mine).toHaveLength(1);
+      expect(mine[0]?.status).toBe("draft");
+
+      const theirs = await listOfferings(TENANT_TWO);
+      expect(theirs, "another tenant sees none of it").toHaveLength(0);
+    });
+
+    it("is invisible to another tenant at the database, as fiamora_app", async () => {
+      const assetId = await anAsset(1000n);
+      await aDraft(assetId, 100n);
+
+      const client = await app.connect();
+      try {
+        await client.query("reset all");
+        await client.query(`select set_config('app.tenant_id', $1, false)`, [TENANT_TWO]);
+        const { rows } = await client.query(`select id from offerings`);
+        expect(rows).toHaveLength(0);
+      } finally {
+        client.release();
+      }
+    });
+
+    it("refuses an asset belonging to another tenant", async () => {
+      // Same FK/RLS gap createAsset guards: PostgreSQL runs referential
+      // integrity as the table owner and does not consult RLS.
+      const foreign = await anAsset(1000n, TENANT_TWO);
+      await expect(aDraft(foreign, 100n)).rejects.toThrow(UnknownAssetError);
+    });
+
+    it("refuses a marketplace belonging to another tenant", async () => {
+      const assetId = await anAsset(1000n);
+      await expect(
+        createOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          assetId,
+          marketplaceId: MARKET_TWO,
+          name: "Series A",
+          pricePerToken: "12.50",
+          tokensOffered: 100n,
+        }),
+      ).rejects.toThrow(UnknownMarketplaceError);
+    });
+
+    it("refuses a price that is not money", async () => {
+      const assetId = await anAsset(1000n);
+      await expect(
+        createOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          assetId,
+          marketplaceId: MARKET_ONE,
+          name: "Series A",
+          pricePerToken: "12.345",
+          tokensOffered: 100n,
+        }),
+      ).rejects.toThrow(/at most 2 decimal places/);
+    });
+
+    it("refuses a currency the platform does not settle", async () => {
+      const assetId = await anAsset(1000n);
+      await expect(
+        createOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          assetId,
+          marketplaceId: MARKET_ONE,
+          name: "Series A",
+          pricePerToken: "12.50",
+          currency: "EUR",
+          tokensOffered: 100n,
+        }),
+      ).rejects.toThrow(InvalidRequestError);
+    });
+
+    it("refuses an outsider", async () => {
+      const assetId = await anAsset(1000n);
+      await expect(
+        createOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: OUTSIDER,
+          assetId,
+          marketplaceId: MARKET_ONE,
+          name: "Series A",
+          pricePerToken: "12.50",
+          tokensOffered: 100n,
+        }),
+      ).rejects.toThrow(InvalidRequestError);
+    });
+  });
+
+  describe("B8: publishing needs a ruleset in force", () => {
+    it("refuses with a typed error when none is active", async () => {
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+      ).rejects.toThrow(NoActiveRulesetError);
+
+      const { rows } = await owner.query(`select status from offerings where id = $1`, [offeringId]);
+      expect(rows[0].status, "the refused publish must not have changed status").toBe("draft");
+    });
+
+    it("refuses when a ruleset exists but none is activated", async () => {
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+      await compileRuleset({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        allowedJurisdictions: ["GB"],
+        investorCategories: ["professional"],
+        minInvestment: { minor: "50000", currency: "GBP" },
+        maxInvestment: { minor: "10000000", currency: "GBP" },
+      });
+
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+      ).rejects.toThrow(NoActiveRulesetError);
+    });
+  });
+
+  describe("B7: publishing pins the version it was published against", () => {
+    it("keeps the pinned version after a newer ruleset is activated", async () => {
+      const first = await anActiveRuleset(TENANT_ONE, ["GB"]);
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+
+      const published = await publishOffering({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        offeringId,
+      });
+      expect(published.rulesetVersion).toBe(first);
+
+      // Beat 5's live flip: a new ruleset comes into force afterwards.
+      const second = await anActiveRuleset(TENANT_ONE, ["GB", "IE"]);
+      expect(second).not.toBe(first);
+
+      const { rows } = await owner.query(`select ruleset_version from offerings where id = $1`, [
+        offeringId,
+      ]);
+      expect(rows[0].ruleset_version, "the live offering keeps what it was published against").toBe(
+        first,
+      );
+    });
+
+    it("is idempotent, returning the pinned version rather than the current one", async () => {
+      const first = await anActiveRuleset(TENANT_ONE, ["GB"]);
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId });
+      await anActiveRuleset(TENANT_ONE, ["GB", "IE"]);
+
+      const again = await publishOffering({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        offeringId,
+      });
+      expect(again.rulesetVersion).toBe(first);
+    });
+  });
+
+  describe("B13: Σ tokens_offered ≤ total_supply", () => {
+    it("allows an exact fit", async () => {
+      await anActiveRuleset();
+      const assetId = await anAsset(100n);
+      const offeringId = await aDraft(assetId, 100n);
+
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+      ).resolves.toBeTruthy();
+    });
+
+    it("refuses one token over, naming what is left", async () => {
+      await anActiveRuleset();
+      const assetId = await anAsset(100n);
+      await publishOffering({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        offeringId: await aDraft(assetId, 60n),
+      });
+
+      const second = await aDraft(assetId, 41n);
+      try {
+        await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId: second });
+        expect.unreachable("should have refused");
+      } catch (error) {
+        expect(error).toBeInstanceOf(SupplyExceededError);
+        const e = error as SupplyExceededError;
+        expect(e.requested).toBe("41");
+        expect(e.alreadyPublished).toBe("60");
+        expect(e.totalSupply).toBe("100");
+      }
+    });
+
+    it("counts published offerings only, never drafts", async () => {
+      // Drafts are excluded deliberately: an operator may sketch more than
+      // exists, and publishing is where reality is enforced. If drafts counted,
+      // this publish would be refused by the tenant's own unpublished sketches.
+      await anActiveRuleset();
+      const assetId = await anAsset(100n);
+      await aDraft(assetId, 90n);
+      await aDraft(assetId, 90n);
+
+      const real = await aDraft(assetId, 100n);
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId: real }),
+      ).resolves.toBeTruthy();
+    });
+
+    it("counts a paused offering, which is still published", async () => {
+      await anActiveRuleset();
+      const assetId = await anAsset(100n);
+      const first = await aDraft(assetId, 60n);
+      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId: first });
+      await owner.query(`update offerings set status = 'paused' where id = $1`, [first]);
+
+      const second = await aDraft(assetId, 60n);
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId: second }),
+      ).rejects.toThrow(SupplyExceededError);
+    });
+
+    /**
+     * The reason this step exists.
+     *
+     * Four publishes race for one asset's supply, each wanting 60 of 100. The
+     * arithmetic is trivial; what is being tested is that the FOR UPDATE lock
+     * serialises them, so the second to arrive re-reads a sum that now includes
+     * the first. Without the lock all four read zero, all four pass, and all
+     * four commit — an oversell no constraint catches, because a cross-row SUM
+     * cannot be a CHECK.
+     *
+     * Four racers rather than two: without the lock the failure depends on the
+     * transactions actually overlapping, and more concurrent readers make that
+     * reliable rather than occasional.
+     */
+    it("serialises concurrent publishes, so exactly one wins", async () => {
+      await anActiveRuleset();
+      const assetId = await anAsset(100n);
+      const drafts = await Promise.all([
+        aDraft(assetId, 60n),
+        aDraft(assetId, 60n),
+        aDraft(assetId, 60n),
+        aDraft(assetId, 60n),
+      ]);
+
+      const outcomes = await Promise.allSettled(
+        drafts.map((offeringId) =>
+          publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+        ),
+      );
+
+      const won = outcomes.filter((o) => o.status === "fulfilled");
+      const lost = outcomes.filter((o) => o.status === "rejected");
+      expect(won, "exactly one publish may win").toHaveLength(1);
+      expect(lost).toHaveLength(3);
+      for (const outcome of lost) {
+        expect((outcome as PromiseRejectedResult).reason).toBeInstanceOf(SupplyExceededError);
+      }
+
+      // The claim that actually matters: the asset is not oversold.
+      const { rows } = await owner.query(
+        `select coalesce(sum(tokens_offered), 0)::text as total
+           from offerings where asset_id = $1 and status in ('live','paused','completed')`,
+        [assetId],
+      );
+      expect(BigInt(rows[0].total)).toBe(60n);
+    });
+  });
+
+  describe("B9: one event each, with a deterministic reference", () => {
+    async function events(type: string) {
+      const { rows } = await owner.query(
+        `select reference, payload from events where tenant_id = $1 and type = $2`,
+        [TENANT_ONE, type],
+      );
+      return rows;
+    }
+
+    it("OfferingCreated: appended once, with money as strings", async () => {
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+
+      const rows = await events("OfferingCreated");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].reference).toBe(`offering.created:${offeringId}`);
+      expect(rows[0].payload.pricePerTokenMinor).toBe("1250");
+      expect(rows[0].payload.tokensOffered).toBe("100");
+    });
+
+    it("OfferingPublished: appended once, and de-duplicated on a repeat", async () => {
+      const version = await anActiveRuleset();
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+
+      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId });
+      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId });
+
+      const rows = await events("OfferingPublished");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].reference).toBe(`offering.published:${offeringId}`);
+      expect(rows[0].payload.rulesetVersion).toBe(version);
+    });
+  });
+});
