@@ -7,6 +7,8 @@ import {
   UnknownLegalEntityError,
   createAsset,
   createLegalEntity,
+  listAssets,
+  listLegalEntities,
 } from "../index";
 import { appPool, ownerPool } from "@/db/__tests__/helpers";
 
@@ -98,6 +100,27 @@ describe("issuance writers", () => {
       [tenantId],
     );
     return rows;
+  }
+
+  /** Shared by the asset blocks and the read blocks — one definition, so a
+   *  fixture change cannot make two describes disagree about what an asset is. */
+  async function anEntity(tenantId = TENANT_ONE) {
+    const { legalEntityId } = await createLegalEntity(
+      entity({ tenantId, registrationRef: tenantId.slice(0, 8) }),
+    );
+    return legalEntityId;
+  }
+
+  function asset(legalEntityId: string, overrides: Record<string, unknown> = {}) {
+    return {
+      tenantId: TENANT_ONE,
+      actorUserId: ACTOR,
+      legalEntityId,
+      name: "Ordinary Shares",
+      instrumentType: "equity_share",
+      totalSupply: 1_000_000n,
+      ...overrides,
+    };
   }
 
   describe("B16: one entity per registration, whatever its spelling", () => {
@@ -196,25 +219,6 @@ describe("issuance writers", () => {
   });
 
   describe("assets", () => {
-    async function anEntity(tenantId = TENANT_ONE) {
-      const { legalEntityId } = await createLegalEntity(
-        entity({ tenantId, registrationRef: tenantId.slice(0, 8) }),
-      );
-      return legalEntityId;
-    }
-
-    function asset(legalEntityId: string, overrides: Record<string, unknown> = {}) {
-      return {
-        tenantId: TENANT_ONE,
-        actorUserId: ACTOR,
-        legalEntityId,
-        name: "Ordinary Shares",
-        instrumentType: "equity_share",
-        totalSupply: 1_000_000n,
-        ...overrides,
-      };
-    }
-
     it("persists the asset against its entity", async () => {
       const legalEntityId = await anEntity();
       const { assetId } = await createAsset(asset(legalEntityId));
@@ -434,6 +438,34 @@ describe("issuance writers", () => {
       await expect(createAsset(asset(legalEntityId, { totalSupply: 0n }))).rejects.toThrow(
         InvalidRequestError,
       );
+    });
+  });
+
+  describe("the reads are plural and tenant-scoped", () => {
+    it("lists a tenant's entities and assets, and never another's", async () => {
+      // Plural by construction (ADR-0012 is 1:N). The demo creates one asset;
+      // that is a fact about the script, not about the shape, and a second is
+      // an off-script flourish that has to just work.
+      const mine = await anEntity(TENANT_ONE);
+      await createAsset(asset(mine, { name: "Ordinary Shares" }));
+      await createAsset(asset(mine, { name: "Series B Preference" }));
+
+      const theirs = await anEntity(TENANT_TWO);
+      await createAsset(asset(theirs, { tenantId: TENANT_TWO, name: "Their Shares" }));
+
+      const entities = await listLegalEntities(TENANT_ONE);
+      const assets = await listAssets(TENANT_ONE);
+      expect(entities).toHaveLength(1);
+      expect(assets.map((a) => a.name)).toEqual(["Ordinary Shares", "Series B Preference"]);
+      expect(assets.every((a) => a.legalEntityId === mine)).toBe(true);
+
+      const otherAssets = await listAssets(TENANT_TWO);
+      expect(otherAssets.map((a) => a.name)).toEqual(["Their Shares"]);
+    });
+
+    it("returns empty lists for a tenant with nothing, not an error", async () => {
+      expect(await listLegalEntities(TENANT_TWO)).toEqual([]);
+      expect(await listAssets(TENANT_TWO)).toEqual([]);
     });
   });
 
