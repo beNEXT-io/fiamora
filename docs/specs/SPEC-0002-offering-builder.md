@@ -110,6 +110,9 @@ Two guards need **no** edit, because they are computed rather than pinned: RLS e
 - **B13** *(new)* Σ `tokens_offered` across an asset's non-cancelled offerings ≤ `total_supply`, refused with a typed error when exceeded. Tested three ways: under the limit passes, over the limit refuses, and **two concurrent publishes cannot both succeed** past the limit — the case the `FOR UPDATE` lock exists for, and the one a sequential test would miss.
 - **B14** *(new)* `chain_assets` references `assets`, not `offerings`: `offering_id` is gone, `unique (asset_id, chain)` holds, and the on-chain ticker lives in `chain_ref`.
 - **B15** *(new)* A LegalEntity is a record only: created with `verification_status = 'unverified'`, and no code path in this slice transitions it. Asserted by test, because the tempting next step is to wire a status flip that would quietly become the verification engine.
+- **B16** *(new)* One entity per registration: `legal_entities` refuses a duplicate `(tenant_id, jurisdiction, registration_ref)`, allows the same ref under a different jurisdiction — a company number is only unique within the register that issued it — and allows any number of natural persons, who have none. Scoped per tenant deliberately: two operators onboarding the same company is legitimate, and cross-tenant dedup would cut against the isolation model.
+  - **The registration ref is canonicalised at the module boundary** before insert — trim, collapse internal whitespace, upper-case — so `"12345678"`, `" 12345678 "` and `"1234 5678"` are one entity rather than three. The index only dedups exact strings, so without this the constraint is satisfied by spelling rather than by identity. A duplicate-spelling test proves it.
+  - The index lands in **step 2**; the canonicaliser is **step 3** work, with `createLegalEntity`. Recorded here so step 3 cannot quietly skip it.
 
 ## Testing plan
 
