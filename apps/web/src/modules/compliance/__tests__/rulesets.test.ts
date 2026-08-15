@@ -119,6 +119,46 @@ describe("ruleset compilation", () => {
       expect((await rulesetRows())[0].definition.allowedJurisdictions).toEqual(["GB", "IE"]);
     });
 
+    it("treats a padded amount as the same amount", async () => {
+      // The lookup compares jsonb, so "050000" and "50000" — the same limit,
+      // one of them typed by someone padding a field — were two rulesets until
+      // `minor` was round-tripped through BigInt. B5 failing for a reason
+      // nobody would think to look for.
+      const first = await compileRuleset(choices({ minInvestment: { minor: "50000", currency: "GBP" } }));
+      const padded = await compileRuleset(choices({ minInvestment: { minor: "050000", currency: "GBP" } }));
+
+      expect(padded.created).toBe(false);
+      expect(padded.version).toBe(first.version);
+      expect(await rulesetRows()).toHaveLength(1);
+      expect((await rulesetRows())[0].definition.minInvestment.minor).toBe("50000");
+    });
+
+    it("treats a lower-case currency code as the same currency", async () => {
+      const first = await compileRuleset(choices({ minInvestment: { minor: "50000", currency: "GBP" } }));
+      const lower = await compileRuleset(choices({ minInvestment: { minor: "50000", currency: "gbp" } }));
+
+      expect(lower.created).toBe(false);
+      expect(lower.version).toBe(first.version);
+    });
+
+    it("stores exactly the canonical key set, and no more", async () => {
+      // Pins the shape. Unknown keys are stripped by zod, so a caller cannot
+      // widen the definition by accident — and the day an OPTIONAL field is
+      // added, this test fails and forces a decision about its canonical form
+      // (absent, or present-and-null?) rather than letting both shapes exist
+      // and quietly mint two versions of one ruleset.
+      await compileRuleset(choices({ unexpectedField: "ignored" }));
+
+      const definition = (await rulesetRows())[0].definition;
+      expect(Object.keys(definition).sort()).toEqual([
+        "allowedJurisdictions",
+        "investorCategories",
+        "maxInvestment",
+        "minInvestment",
+      ]);
+      expect(Object.keys(definition.minInvestment).sort()).toEqual(["currency", "minor"]);
+    });
+
     it("mints a new version when the choices genuinely differ", async () => {
       const first = await compileRuleset(choices());
       const second = await compileRuleset(choices({ allowedJurisdictions: ["GB"] }));

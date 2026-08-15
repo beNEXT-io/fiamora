@@ -135,9 +135,25 @@ function canonicalise(input: z.infer<typeof compileRulesetSchema>): RulesetDefin
   return {
     allowedJurisdictions: [...new Set(input.allowedJurisdictions.map((j) => j.toUpperCase()))].sort(),
     investorCategories: [...new Set(input.investorCategories)].sort(),
-    minInvestment: { minor: input.minInvestment.minor, currency: assertCurrency(input.minInvestment.currency) },
-    maxInvestment: { minor: input.maxInvestment.minor, currency: assertCurrency(input.maxInvestment.currency) },
+    minInvestment: canonicalLimit(input.minInvestment),
+    maxInvestment: canonicalLimit(input.maxInvestment),
   };
+}
+
+/**
+ * A limit in canonical form: the amount as its own shortest spelling, the
+ * currency as the registry's.
+ *
+ * Round-tripping `minor` through `BigInt` is not decoration. The lookup compares
+ * `jsonb` values, so "050000" and "50000" — the same amount, one of them typed
+ * by someone padding a field — would otherwise be different rulesets, and
+ * compiling the same choices twice would mint two versions. That is B5 failing
+ * for a reason no one would think to look for.
+ *
+ * `assertCurrency` does the same job for the code, folding "gbp" to "GBP".
+ */
+function canonicalLimit(limit: { minor: string; currency: string }): MoneyLimit {
+  return { minor: BigInt(limit.minor).toString(), currency: assertCurrency(limit.currency) };
 }
 
 /**
