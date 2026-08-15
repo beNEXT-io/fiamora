@@ -64,6 +64,13 @@
       "when": 1786752374043,
       "tag": "0008_issuance_repoint",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1786796578041,
+      "tag": "0009_asset_name_uniqueness",
+      "breakpoints": true
     }
   ]
 }
