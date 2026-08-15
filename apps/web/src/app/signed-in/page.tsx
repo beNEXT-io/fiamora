@@ -88,8 +88,14 @@ export default async function SignedInPage({
       // Narrowed rather than logged whole: a driver error's `detail` embeds the
       // offending values, which is harmless for a slug and is not harmless once
       // this pattern is copied onto orders or KYC cases.
-      const { name, code, constraint, message } = cause as Record<string, unknown>;
-      console.error("[platform] createMarketplace failed", { name, code, constraint, message });
+      //
+      // `message` is excluded for the same reason, found by review: drizzle
+      // wraps every query error in DrizzleQueryError, whose message is
+      // "Failed query: <sql>\nparams: <bound values>". Logging it put the
+      // parameters straight back into the log this narrowing exists to keep
+      // them out of.
+      const { name, code, constraint } = cause as Record<string, unknown>;
+      console.error("[platform] createMarketplace failed", { name, code, constraint });
       redirect("/signed-in?error=failed");
     }
 

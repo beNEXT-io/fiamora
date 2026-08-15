@@ -70,10 +70,20 @@ export default async function MarketplacePage({ params }: { params: Promise<{ sl
         <h1 className="text-3xl font-semibold tracking-tight">{marketplace.name}</h1>
       </header>
 
+      {/* This page carries NO offering-derived data — not a listing, not a
+          count (ADR-0013 invariant 2). "3 live deals" would itself be deal-flow
+          promotion. Showing deals to anonymous visitors is a financial
+          promotion under s21 FSMA, so offerings are default-deny and the
+          investor read path is authenticated, membership-scoped and
+          verification-gated. The earlier copy here promised a listing feed;
+          that promise will never be kept, which is why it is gone. */}
       <section className="mx-auto max-w-2xl p-8">
         <p className="text-neutral-600">
-          Offerings appear here once this marketplace lists one. Nothing on this page requires an
-          account.
+          {marketplace.name} raises capital through invited, verified investors. There is nothing
+          to browse here — access to an opportunity follows an invitation and identity checks.
+        </p>
+        <p className="mt-4 text-sm text-neutral-500">
+          If you were invited, use the link you were sent to sign in.
         </p>
         <p className="mt-4 font-mono text-xs text-neutral-500">/m/{marketplace.slug}</p>
       </section>

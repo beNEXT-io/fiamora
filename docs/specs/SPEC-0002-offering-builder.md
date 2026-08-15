@@ -150,7 +150,7 @@ All B-criteria met and CI green; demo beat 3 runnable locally end to end; the mo
 4. **Ruleset compilation in `compliance`** + B5, B6.
 5. **`platform.createOffering` / `publishOffering`** + the Σ invariant (B13), pinning (B7), typed errors (B8), events (B9).
 5a. ✅ **Asset name uniqueness** — migration 0009, `createAsset`'s conditional branch, and B17's tests. Numbered 5a rather than renumbering the rest, so existing references to "step 6" keep meaning the UI.
-6. **UI**: entity → asset → offering on the marketplace surface, price entered in pounds; published offerings listed. Depended on 5a, now satisfied — a form is exactly where double-submits come from, and wiring one to a table with no natural key would have built the duplicate in.
+6. **UI**: entity → asset → ruleset → offering on the issuer's surface, price entered in pounds; published offerings listed **there**. **The public page never lists offerings — see ADR-0013.** Depended on 5a, now satisfied — a form is exactly where double-submits come from, and wiring one to a table with no natural key would have built the duplicate in.
 7. **Tests, review pass, spec closeout.**
 
 ## Open questions for the founder

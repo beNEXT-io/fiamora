@@ -148,6 +148,13 @@ describe("security substrate", () => {
         // migration was written, precisely so that updating this list stayed a
         // deliberate act rather than a reflex. Any OTHER difference is a
         // finding, not a test to update.
+        //
+        // THIS LIST NOW CARRIES REGULATORY WEIGHT, not just hygiene (ADR-0013).
+        // `legal_entities`, `assets` and `offerings` must never gain an
+        // anonymous-read policy: showing deals to anonymous visitors is a
+        // financial promotion under s21 FSMA. A row appearing here for one of
+        // those three tables is a compliance question, not a merge conflict —
+        // it is reviewed against ADR-0013 before this list is touched.
         ["assets", "assets_tenant_isolation", "*"],
         ["chain_assets", "chain_assets_tenant_isolation", "*"],
         ["chain_transactions", "chain_transactions_tenant_isolation", "*"],
