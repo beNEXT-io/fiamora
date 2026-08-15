@@ -415,11 +415,22 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
       it(`${table}: sees only its own tenant's row`, async () => {
         const client = await freshClient();
         try {
-          const seeded = await owner.query(`select count(*)::int as n from ${table}`);
-          expect(seeded.rows[0].n, "owner sees both tenants' rows").toBe(2);
+          // Scoped to the fixture tenants, not a global count. It counted
+          // every row in the table, so any unrelated data in a developer's
+          // database — a hand-driven demo run, another suite's leftovers —
+          // failed a test about isolation for reasons that had nothing to do
+          // with isolation.
+          const seeded = await owner.query(
+            `select count(*)::int as n from ${table} where tenant_id = any($1::uuid[])`,
+            [[TENANT_A, TENANT_B]],
+          );
+          expect(seeded.rows[0].n, "owner sees both fixture tenants' rows").toBe(2);
 
           await client.query(`select set_config('app.tenant_id', $1, false)`, [TENANT_A]);
-          const own = await client.query(`select tenant_id from ${table}`);
+          const own = await client.query(
+            `select tenant_id from ${table} where tenant_id = any($1::uuid[])`,
+            [[TENANT_A, TENANT_B]],
+          );
           expect(own.rows.map((r) => r.tenant_id)).toEqual([TENANT_A]);
 
           const cross = await client.query(`select id from ${table} where tenant_id = $1`, [
