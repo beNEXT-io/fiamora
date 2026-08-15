@@ -183,6 +183,25 @@ export const assets = pgTable(
   (t) => [
     index("assets_tenant_idx").on(t.tenantId),
     index("assets_legal_entity_idx").on(t.legalEntityId),
+    /**
+     * One issuer cannot hold two asset classes with the same display name
+     * (SPEC-0002 B17). A domain rule, not double-submit armour: two "Ordinary
+     * Shares" under one entity make the asset picker ambiguous, the cap table
+     * unreadable, and every statement naming an asset unciteable.
+     *
+     * An ADDITIONAL constraint — the surrogate uuid primary key is untouched,
+     * and this is never a composite key.
+     *
+     * Case-folded, by the same principle as the registration-ref index above:
+     * canonicalise before you make something unique, or the constraint is
+     * satisfied by spelling. Whitespace is collapsed by `tidyName` in
+     * `platform.createAsset`, which is the only writer.
+     */
+    uniqueIndex("assets_tenant_entity_name_key").on(
+      t.tenantId,
+      t.legalEntityId,
+      sql`lower(${t.name})`,
+    ),
     check(
       "assets_instrument_type_check",
       sql`${t.instrumentType} in ('equity_share','bond_note','fund_unit','revenue_share','other')`,

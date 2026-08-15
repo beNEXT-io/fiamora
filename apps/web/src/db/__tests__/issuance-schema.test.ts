@@ -173,6 +173,35 @@ describe("issuance schema (ADR-0012)", () => {
     });
   });
 
+  describe("B17: one issuer, one asset class per display name", () => {
+    it("has a unique expression index on the case-folded name", async () => {
+      // Read from the catalogue, not assumed: an index that exists but is not
+      // unique, or is on `name` rather than `lower(name)`, would let the rule be
+      // satisfied by spelling — and both mistakes look identical in schema.ts.
+      const { rows } = await owner.query(
+        `select i.indisunique, pg_get_indexdef(i.indexrelid) as def
+           from pg_index i
+           join pg_class c on c.oid = i.indexrelid
+          where c.relname = 'assets_tenant_entity_name_key'`,
+      );
+      expect(rows, "assets_tenant_entity_name_key should exist").toHaveLength(1);
+      expect(rows[0].indisunique).toBe(true);
+      expect(rows[0].def).toMatch(/lower\(name\)/);
+      expect(rows[0].def).toMatch(/tenant_id/);
+      expect(rows[0].def).toMatch(/legal_entity_id/);
+    });
+
+    it("leaves the surrogate primary key alone — this is not a composite key", async () => {
+      const { rows } = await owner.query(
+        `select a.attname
+           from pg_index i
+           join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+          where i.indrelid = 'assets'::regclass and i.indisprimary`,
+      );
+      expect(rows.map((r) => r.attname)).toEqual(["id"]);
+    });
+  });
+
   describe("assets: supply is positive and the instrument is known", () => {
     it("refuses a zero or negative total supply", async () => {
       await expect(
