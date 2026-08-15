@@ -5,11 +5,20 @@
  * to `ledger`, and chain operations to `chain`. See src/modules/README.md.
  */
 import { randomUUID } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, withPublicSlug, withTenant, withUser } from "@/db";
-import { assets, legalEntities, marketplaces, memberships, tenants, users } from "@/db/schema";
-import { recordEvent } from "@/modules/ledger";
+import {
+  assets,
+  legalEntities,
+  marketplaces,
+  memberships,
+  offerings,
+  tenants,
+  users,
+} from "@/db/schema";
+import { getActiveRuleset } from "@/modules/compliance";
+import { isOfferable, parseMoney, recordEvent } from "@/modules/ledger";
 
 export type TenantId = string & { readonly __brand: "TenantId" };
 
@@ -521,6 +530,343 @@ export async function listMarketplaces(tenantId: string): Promise<MarketplaceSum
  * constraint name is checked because "some unique index was violated" is not
  * specific enough to turn into a message about a slug.
  */
+/* ------------------------------------------------------------------ */
+/* Offerings — the junction of ADR-0012's two axes                     */
+/* ------------------------------------------------------------------ */
+
+/** Thrown when an asset names nothing this tenant can see. */
+export class UnknownAssetError extends Error {
+  readonly name = "UnknownAssetError";
+  readonly assetId: string;
+  constructor(assetId: string) {
+    super(`No such asset: ${assetId}`);
+    this.assetId = assetId;
+  }
+}
+
+/** Thrown when a marketplace names nothing this tenant can see. */
+export class UnknownMarketplaceError extends Error {
+  readonly name = "UnknownMarketplaceError";
+  readonly marketplaceId: string;
+  constructor(marketplaceId: string) {
+    super(`No such marketplace: ${marketplaceId}`);
+    this.marketplaceId = marketplaceId;
+  }
+}
+
+/** Thrown when an offering names nothing this tenant can see. */
+export class UnknownOfferingError extends Error {
+  readonly name = "UnknownOfferingError";
+  readonly offeringId: string;
+  constructor(offeringId: string) {
+    super(`No such offering: ${offeringId}`);
+    this.offeringId = offeringId;
+  }
+}
+
+/**
+ * Thrown when publishing would allocate more of an asset than exists (B13).
+ *
+ * Carries the three numbers a caller needs to say something useful — "you have
+ * 40 left" beats "that failed" — as strings, because they are token quantities
+ * and a JSON number would lose precision on a large supply.
+ */
+export class SupplyExceededError extends Error {
+  readonly name = "SupplyExceededError";
+  readonly requested: string;
+  readonly alreadyPublished: string;
+  readonly totalSupply: string;
+  constructor(requested: bigint, alreadyPublished: bigint, totalSupply: bigint) {
+    super(
+      `Publishing ${requested} tokens would exceed the asset's supply: ` +
+        `${alreadyPublished} of ${totalSupply} are already published`,
+    );
+    this.requested = requested.toString();
+    this.alreadyPublished = alreadyPublished.toString();
+    this.totalSupply = totalSupply.toString();
+  }
+}
+
+/** Thrown when an offering is published with no ruleset in force (B8). */
+export class NoActiveRulesetError extends Error {
+  readonly name = "NoActiveRulesetError";
+  constructor() {
+    super("This tenant has no active ruleset; activate one before publishing");
+  }
+}
+
+/**
+ * Offering statuses that count against an asset's supply: everything ever
+ * published. Drafts are excluded deliberately — an operator may sketch more
+ * than exists, and publishing is where reality is enforced.
+ *
+ * `completed` contributing its full `tokens_offered` is deliberately
+ * conservative. It becomes sold-not-offered once order data exists to say how
+ * much actually moved; until then, over-counting refuses a legitimate offering
+ * where under-counting would permit an oversell.
+ *
+ * No `cancelled` here because there is no `cancelled` status: an enum value no
+ * code path can set is worse than none at all. It arrives with the feature
+ * (ADR-0009).
+ */
+const PUBLISHED_STATUSES = ["live", "paused", "completed"] as const;
+
+const createOfferingSchema = z.object({
+  tenantId: z.string().uuid(),
+  actorUserId: z.string().uuid(),
+  assetId: z.string().uuid(),
+  marketplaceId: z.string().uuid(),
+  name: z.string().trim().min(1).max(200),
+  /** Entered in pounds, as a string. Never a number — see parseMoney. */
+  pricePerToken: z.string().min(1),
+  /** Optional; defaults to GBP at the use site, where the default is visible. */
+  currency: z.string().length(3).optional(),
+  tokensOffered: z.bigint().positive(),
+});
+
+export interface CreateOfferingResult {
+  offeringId: string;
+}
+
+/**
+ * Drafts an offering: *what* (`assetId`) × *where* (`marketplaceId`) × terms.
+ *
+ * Both foreign keys are checked against what this tenant can see, for the
+ * reason `createAsset` documents: PostgreSQL runs referential-integrity checks
+ * as the table owner and does not apply RLS to them, so either FK would happily
+ * accept another tenant's row and leave an offering pointing at something its
+ * own tenant cannot read.
+ *
+ * The price is parsed by `ledger`, the one place minor-unit scale is known
+ * (ADR-0011). Currency is an input with a GBP default rather than a constant:
+ * GBP is the operating default, never an assumption baked into code, and
+ * `isOfferable` is what refuses the rest.
+ *
+ * No supply check here — see `publishOffering`.
+ */
+export async function createOffering(request: unknown): Promise<CreateOfferingResult> {
+  const input = parse(createOfferingSchema, request);
+  await assertMembership(input.actorUserId, input.tenantId);
+
+  // GBP is the phase 0a operating default, stated here rather than baked into
+  // the parser — ADR-0011's distinction between a default and an assumption.
+  const currency = input.currency ?? "GBP";
+  if (!isOfferable(currency)) {
+    throw new InvalidRequestError(`currency ${currency} is not available for settlement`);
+  }
+  const price = parseMoney(input.pricePerToken, currency);
+
+  await assertAssetVisible(input.tenantId, input.assetId);
+
+  const marketplace = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({ id: marketplaces.id })
+      .from(marketplaces)
+      .where(eq(marketplaces.id, input.marketplaceId))
+      .limit(1),
+  );
+  if (!marketplace[0]) throw new UnknownMarketplaceError(input.marketplaceId);
+
+  const name = tidyName(input.name);
+  const offeringId = randomUUID();
+
+  await withTenant(input.tenantId, (tx) =>
+    tx.insert(offerings).values({
+      id: offeringId,
+      tenantId: input.tenantId,
+      assetId: input.assetId,
+      marketplaceId: input.marketplaceId,
+      name,
+      pricePerTokenMinor: price.amount,
+      currency: price.currency,
+      tokensOffered: input.tokensOffered,
+    }),
+  );
+
+  await recordEvent({
+    tenantId: input.tenantId,
+    stream: `offering:${offeringId}`,
+    type: "OfferingCreated",
+    payload: {
+      offeringId,
+      assetId: input.assetId,
+      marketplaceId: input.marketplaceId,
+      name,
+      pricePerTokenMinor: price.amount.toString(),
+      currency: price.currency,
+      tokensOffered: input.tokensOffered.toString(),
+    },
+    actorUserId: input.actorUserId,
+    reference: `offering.created:${offeringId}`,
+  });
+
+  return { offeringId };
+}
+
+async function assertAssetVisible(tenantId: string, assetId: string): Promise<void> {
+  const rows = await withTenant(tenantId, (tx) =>
+    tx.select({ id: assets.id }).from(assets).where(eq(assets.id, assetId)).limit(1),
+  );
+  if (!rows[0]) throw new UnknownAssetError(assetId);
+}
+
+const publishOfferingSchema = z.object({
+  tenantId: z.string().uuid(),
+  actorUserId: z.string().uuid(),
+  offeringId: z.string().uuid(),
+});
+
+export interface PublishOfferingResult {
+  offeringId: string;
+  rulesetVersion: string;
+}
+
+/**
+ * Puts an offering live, pinning the ruleset it was published against and
+ * refusing to allocate more of an asset than exists.
+ *
+ * The ruleset is read BEFORE the transaction, on purpose. `compliance` opens its
+ * own (modules/README rule 3 — a live handle cannot cross a gRPC boundary, so a
+ * cross-module call is shaped as a remote one), and reading first means the
+ * common refusal costs no lock. The cost is a window in which a ruleset could be
+ * deactivated between the read and the write; the pinned version records what
+ * was in force when the decision was made, which is the fact a replay needs.
+ *
+ * The supply invariant (B13, ADR-0012 invariant 1) is enforced under
+ * `SELECT … FOR UPDATE` on the asset row. Without that lock two concurrent
+ * publishes both read the same sum, both pass the check, and both commit — an
+ * oversell that no constraint would catch, because a cross-row SUM cannot be a
+ * CHECK. The lock is the invariant; the arithmetic is only its arithmetic.
+ */
+export async function publishOffering(request: unknown): Promise<PublishOfferingResult> {
+  const input = parse(publishOfferingSchema, request);
+  await assertMembership(input.actorUserId, input.tenantId);
+
+  const active = await getActiveRuleset(input.tenantId);
+  if (!active) throw new NoActiveRulesetError();
+
+  const published = await withTenant(input.tenantId, async (tx) => {
+    const existing = await tx
+      .select({
+        id: offerings.id,
+        assetId: offerings.assetId,
+        status: offerings.status,
+        tokensOffered: offerings.tokensOffered,
+        rulesetVersion: offerings.rulesetVersion,
+      })
+      .from(offerings)
+      .where(eq(offerings.id, input.offeringId))
+      .limit(1);
+
+    const offering = existing[0];
+    if (!offering) throw new UnknownOfferingError(input.offeringId);
+
+    // Already live: return what was pinned. Re-running the sum would count this
+    // offering against itself and refuse a retry that changes nothing.
+    if (offering.status !== "draft") {
+      if (!offering.rulesetVersion) {
+        throw new InvalidRequestError("a published offering is missing its ruleset version");
+      }
+      return { id: offering.id, rulesetVersion: offering.rulesetVersion, alreadyLive: true };
+    }
+
+    // The serialisation point. Everything below reads a supply figure that
+    // cannot change underneath it until this transaction commits.
+    const lockedAsset = await tx
+      .select({ totalSupply: assets.totalSupply })
+      .from(assets)
+      .where(eq(assets.id, offering.assetId))
+      .for("update")
+      .limit(1);
+
+    const asset = lockedAsset[0];
+    if (!asset) throw new UnknownAssetError(offering.assetId);
+
+    const allocated = await tx
+      .select({ total: sql<string>`coalesce(sum(${offerings.tokensOffered}), 0)` })
+      .from(offerings)
+      .where(
+        and(
+          eq(offerings.assetId, offering.assetId),
+          inArray(offerings.status, [...PUBLISHED_STATUSES]),
+        ),
+      );
+
+    // `sum()` over bigint returns numeric, which arrives as a string. BigInt,
+    // never Number — a supply figure can exceed 2^53, and the boundary scan
+    // forbids `Number(` on this path anyway.
+    const alreadyPublished = BigInt(allocated[0]?.total ?? "0");
+    if (alreadyPublished + offering.tokensOffered > asset.totalSupply) {
+      throw new SupplyExceededError(
+        offering.tokensOffered,
+        alreadyPublished,
+        asset.totalSupply,
+      );
+    }
+
+    await tx
+      .update(offerings)
+      .set({ status: "live", rulesetVersion: active.version })
+      .where(eq(offerings.id, offering.id));
+
+    return { id: offering.id, rulesetVersion: active.version, alreadyLive: false };
+  });
+
+  await recordEvent({
+    tenantId: input.tenantId,
+    stream: `offering:${published.id}`,
+    type: "OfferingPublished",
+    // The pinned version, not the currently-active one: on the idempotent path
+    // a newer ruleset may since have been activated, and the event must describe
+    // the offering as it is rather than as the tenant is now configured.
+    payload: { offeringId: published.id, rulesetVersion: published.rulesetVersion },
+    actorUserId: input.actorUserId,
+    reference: `offering.published:${published.id}`,
+  });
+
+  return { offeringId: published.id, rulesetVersion: published.rulesetVersion };
+}
+
+export interface OfferingSummary {
+  id: string;
+  name: string;
+  assetId: string;
+  marketplaceId: string;
+  status: string;
+  pricePerTokenMinor: bigint;
+  currency: string;
+  tokensOffered: bigint;
+  rulesetVersion: string | null;
+}
+
+/**
+ * The tenant's offerings, drafts included (B4).
+ *
+ * Scoped by `withTenant`, so another tenant's rows are not filtered out — they
+ * are never returned by the database at all. Plural by construction: an asset
+ * may carry many offerings (ADR-0012), and nothing here assumes otherwise.
+ */
+export async function listOfferings(tenantId: string): Promise<OfferingSummary[]> {
+  const input = parse(z.string().uuid(), tenantId);
+
+  return withTenant(input, (tx) =>
+    tx
+      .select({
+        id: offerings.id,
+        name: offerings.name,
+        assetId: offerings.assetId,
+        marketplaceId: offerings.marketplaceId,
+        status: offerings.status,
+        pricePerTokenMinor: offerings.pricePerTokenMinor,
+        currency: offerings.currency,
+        tokensOffered: offerings.tokensOffered,
+        rulesetVersion: offerings.rulesetVersion,
+      })
+      .from(offerings)
+      .orderBy(desc(offerings.createdAt)),
+  );
+}
+
 function isUniqueViolation(error: unknown, constraint: string): boolean {
   for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
     const candidate = cause as { code?: unknown; constraint?: unknown };
