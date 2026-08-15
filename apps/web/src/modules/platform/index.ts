@@ -941,13 +941,28 @@ export class UnknownLegalEntityError extends Error {
  * has no authority to declare equal.
  */
 function canonicalRegistrationRef(value: string): string {
-  return value.replace(/\s+/g, "").toUpperCase();
+  // NFC for the same reason as `tidyName` — this also feeds a uniqueness rule,
+  // and a registration ref is no more allowed two byte-spellings than a name is.
+  return value.normalize("NFC").replace(/\s+/g, "").toUpperCase();
 }
 
-/** Trimmed and whitespace-collapsed, but NOT case-folded — the operator's
- *  chosen spelling of a legal name is theirs to keep. */
+/**
+ * Trimmed and whitespace-collapsed, but NOT case-folded — the operator's chosen
+ * spelling of a name is theirs to keep.
+ *
+ * NFC first, because this feeds a uniqueness rule. Postgres's `lower()` does no
+ * Unicode normalisation and the database's collation compares byte-wise, so
+ * "Café Shares" typed with a composed é (U+00E9) and the same name with a
+ * decomposed one (e + U+0301) are different index keys — one issuer, two
+ * visually identical assets, B17 defeated by a spelling nothing renders
+ * differently. Composed form is what a keyboard produces; decomposed arrives
+ * from PDF extraction and older macOS paths.
+ *
+ * Cheaper now than once duplicates exist, which is the same argument that put
+ * the whole constraint here.
+ */
 function tidyName(value: string): string {
-  return value.trim().replace(/\s+/g, " ");
+  return value.normalize("NFC").trim().replace(/\s+/g, " ");
 }
 
 const ENTITY_KINDS = [
@@ -1118,8 +1133,29 @@ const createAssetSchema = z.object({
   totalSupply: z.bigint().positive(),
 });
 
+/**
+ * Thrown when an issuer already holds a differently-specified asset class under
+ * the same display name (SPEC-0002 B17).
+ *
+ * Carries the existing id so a caller can offer "did you mean this?", and the
+ * field that disagreed so it can say why. Not the stored values — an error
+ * message is a poor place to publish another record's contents.
+ */
+export class AssetNameTaken extends Error {
+  readonly name = "AssetNameTaken";
+  readonly assetId: string;
+  readonly field: string;
+  constructor(assetId: string, field: string) {
+    super(`That issuer already has a different asset by that name (differs by ${field})`);
+    this.assetId = assetId;
+    this.field = field;
+  }
+}
+
 export interface CreateAssetResult {
   assetId: string;
+  /** False when this call matched an asset that already existed. */
+  created: boolean;
 }
 
 /**
@@ -1133,8 +1169,12 @@ export interface CreateAssetResult {
  * at something its own tenant cannot see — a broken row that no later query
  * could explain.
  *
- * No `created` flag, unlike `createLegalEntity`: an asset has no natural key, so
- * a repeat call genuinely creates a second asset rather than matching the first.
+ * Get-or-create on `(tenant, legal entity, case-folded name)` — the same shape
+ * as `createLegalEntity`, and for the same reason. An issuer holding two
+ * "Ordinary Shares" makes the asset picker ambiguous and every statement naming
+ * an asset unciteable (B17), so a repeat call returns the existing asset with
+ * `created: false`, and a call describing a *different* asset under a name
+ * already in use throws `AssetNameTaken` rather than silently discarding it.
  */
 export async function createAsset(request: unknown): Promise<CreateAssetResult> {
   const input = parse(createAssetSchema, request);
@@ -1150,35 +1190,109 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
   if (!visible[0]) throw new UnknownLegalEntityError(input.legalEntityId);
 
   const name = tidyName(input.name);
-  const assetId = randomUUID();
 
-  await withTenant(input.tenantId, (tx) =>
-    tx.insert(assets).values({
-      id: assetId,
-      tenantId: input.tenantId,
-      legalEntityId: input.legalEntityId,
-      name,
-      instrumentType: input.instrumentType,
-      totalSupply: input.totalSupply,
-    }),
-  );
+  // Get-or-create when the payload matches, a typed conflict when it does not —
+  // the shape `createLegalEntity` established. At the database these are the
+  // same event (a unique index refusing a second row), but they are opposite
+  // intentions: one is a retry, the other is someone describing a different
+  // asset class under a name already in use.
+  let row = await findAssetByName(input.tenantId, input.legalEntityId, name);
+  let created = false;
+
+  if (!row) {
+    const assetId = randomUUID();
+    try {
+      await withTenant(input.tenantId, (tx) =>
+        tx.insert(assets).values({
+          id: assetId,
+          tenantId: input.tenantId,
+          legalEntityId: input.legalEntityId,
+          name,
+          instrumentType: input.instrumentType,
+          totalSupply: input.totalSupply,
+        }),
+      );
+      row = {
+        id: assetId,
+        name,
+        instrumentType: input.instrumentType,
+        totalSupply: input.totalSupply,
+      };
+      created = true;
+    } catch (error) {
+      if (!isUniqueViolation(error, "assets_tenant_entity_name_key")) throw error;
+      // Lost a race for the same name. The aborted transaction cannot say what
+      // the winner wrote, so read it back and take the same comparison a
+      // first-look hit would have taken.
+      row = await findAssetByName(input.tenantId, input.legalEntityId, name);
+      if (!row) throw error;
+    }
+  }
+
+  if (!created) {
+    // `total_supply` is load-bearing for the Σ invariant (B13), so a changed
+    // supply is emphatically not a retry.
+    if (row.instrumentType !== input.instrumentType) {
+      throw new AssetNameTaken(row.id, "instrumentType");
+    }
+    if (row.totalSupply !== input.totalSupply) {
+      throw new AssetNameTaken(row.id, "totalSupply");
+    }
+  }
+
+  const assetId = row.id;
 
   await recordEvent({
     tenantId: input.tenantId,
     stream: `asset:${assetId}`,
     type: "AssetCreated",
+    // From the persisted row, not the request: on the idempotent path the
+    // request may spell the name differently, and an audit record that
+    // disagrees with the row it describes is worse than one that is missing.
     payload: {
       assetId,
       legalEntityId: input.legalEntityId,
-      name,
-      instrumentType: input.instrumentType,
+      name: row.name,
+      instrumentType: row.instrumentType,
       // Serialised: a bigint has no JSON representation, and the payload column
       // is jsonb. String rather than number, because supply can exceed 2^53.
-      totalSupply: input.totalSupply.toString(),
+      totalSupply: row.totalSupply.toString(),
     },
     actorUserId: input.actorUserId,
     reference: `asset.created:${assetId}`,
   });
 
-  return { assetId };
+  return { assetId, created };
+}
+
+/**
+ * An issuer's asset by case-folded name, within this tenant's visibility.
+ *
+ * `lower(name)` matches the expression the unique index is built on, so the
+ * lookup and the constraint agree on what "the same name" means — the two
+ * drifting apart is how a get-or-create quietly becomes a duplicate.
+ */
+async function findAssetByName(
+  tenantId: string,
+  legalEntityId: string,
+  name: string,
+): Promise<{ id: string; name: string; instrumentType: string; totalSupply: bigint } | null> {
+  const rows = await withTenant(tenantId, (tx) =>
+    tx
+      .select({
+        id: assets.id,
+        name: assets.name,
+        instrumentType: assets.instrumentType,
+        totalSupply: assets.totalSupply,
+      })
+      .from(assets)
+      .where(
+        and(
+          eq(assets.legalEntityId, legalEntityId),
+          sql`lower(${assets.name}) = lower(${name})`,
+        ),
+      )
+      .limit(1),
+  );
+  return rows[0] ?? null;
 }
