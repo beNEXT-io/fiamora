@@ -1,6 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
-import { TENANT_A, TENANT_B, appPool, cleanup, ownerPool, seedTwoTenants } from "./helpers";
+import {
+  TENANT_A,
+  TENANT_B,
+  appPool,
+  cleanup,
+  ownerPool,
+  seedIssuance,
+  seedTwoTenants,
+} from "./helpers";
 
 /**
  * SPEC-0001 A5/A6 — tenant isolation, proven at the database layer.
@@ -18,6 +26,7 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
     app = appPool();
     owner = ownerPool();
     await seedTwoTenants(owner);
+    await seedIssuance(owner);
   });
 
 
@@ -390,6 +399,47 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
       ).rejects.toThrow(/row-level security/i);
     } finally {
       client.release();
+    }
+  });
+
+  /**
+   * SPEC-0002 B12, enforced half — ADR-0012's two new tables.
+   *
+   * The pinned inventory in security-substrate says a policy is *declared* on
+   * these tables. Only this says it *works*. Both rows exist — seeded as the
+   * owner, which bypasses nothing here because FORCE is on and the owner is not
+   * the role asking — so a zero-row result is isolation, not an empty table.
+   */
+  describe("B12: the issuance tables are isolated, not merely policied", () => {
+    for (const table of ["legal_entities", "assets"]) {
+      it(`${table}: sees only its own tenant's row`, async () => {
+        const client = await freshClient();
+        try {
+          const seeded = await owner.query(`select count(*)::int as n from ${table}`);
+          expect(seeded.rows[0].n, "owner sees both tenants' rows").toBe(2);
+
+          await client.query(`select set_config('app.tenant_id', $1, false)`, [TENANT_A]);
+          const own = await client.query(`select tenant_id from ${table}`);
+          expect(own.rows.map((r) => r.tenant_id)).toEqual([TENANT_A]);
+
+          const cross = await client.query(`select id from ${table} where tenant_id = $1`, [
+            TENANT_B,
+          ]);
+          expect(cross.rows, "another tenant's rows, asked for by id").toHaveLength(0);
+        } finally {
+          client.release();
+        }
+      });
+
+      it(`${table}: returns zero rows with no tenant context`, async () => {
+        const client = await freshClient();
+        try {
+          const { rows } = await client.query(`select id from ${table}`);
+          expect(rows).toHaveLength(0);
+        } finally {
+          client.release();
+        }
+      });
     }
   });
 });

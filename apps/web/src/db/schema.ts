@@ -12,10 +12,12 @@
  *  - Table ownership follows apps/web/src/modules/README.md — the owning
  *    module is the only writer.
  */
+import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
   char,
+  check,
   index,
   jsonb,
   pgTable,
@@ -93,11 +95,116 @@ export const marketplaces = pgTable(
   (t) => [index("marketplaces_tenant_idx").on(t.tenantId)],
 );
 
+/**
+ * The issuer of record for its assets (ADR-0012). Anchored to the tenant, not
+ * to a marketplace: identity is one thing a party has, not one per venue it
+ * appears in. Cross-venue presence is a listing concern; duplicating the entity
+ * would duplicate its verification, which invariant 2 forbids.
+ *
+ * `verification_status` is a **projection** of compliance-module state, never
+ * the truth of it — platform displays, compliance decides. Nothing in SPEC-0002
+ * moves it off `unverified`.
+ */
+export const legalEntities = pgTable(
+  "legal_entities",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    legalName: text("legal_name").notNull(),
+    /** Drives the verification path: KYB for organisations, KYC for a natural
+     *  person, manager + fund docs for a fund. */
+    entityKind: text("entity_kind", {
+      enum: ["company", "fund", "trust", "partnership", "public_body", "natural_person"],
+    }).notNull(),
+    /** ISO 3166-1 alpha-2. Part of the registration key: a company number is
+     *  only unique within the register that issued it. */
+    jurisdiction: text("jurisdiction").notNull(),
+    /** Company number or equivalent. Null for a natural person, who has none. */
+    registrationRef: text("registration_ref"),
+    verificationStatus: text("verification_status", {
+      enum: ["unverified", "in_progress", "verified", "rejected"],
+    })
+      .notNull()
+      .default("unverified"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("legal_entities_tenant_idx").on(t.tenantId),
+    /**
+     * One entity per registration, per jurisdiction, per tenant — so the same
+     * company cannot be onboarded twice and end up with two verification
+     * records. Partial, because natural persons have no registration ref and
+     * NULLs would otherwise collide with each other.
+     *
+     * Scoped per tenant deliberately: two operators onboarding the same company
+     * is legitimate, and deduplicating across tenants would cut against the
+     * isolation model.
+     */
+    uniqueIndex("legal_entities_tenant_jurisdiction_registration_key")
+      .on(t.tenantId, t.jurisdiction, t.registrationRef)
+      .where(sql`${t.registrationRef} is not null`),
+    // TS unions are compile-time only; these are what stop a bad value arriving
+    // from a future RPC or a manual fix. entity_kind is load-bearing (ADR-0012).
+    check(
+      "legal_entities_entity_kind_check",
+      sql`${t.entityKind} in ('company','fund','trust','partnership','public_body','natural_person')`,
+    ),
+    check(
+      "legal_entities_verification_status_check",
+      sql`${t.verificationStatus} in ('unverified','in_progress','verified','rejected')`,
+    ),
+  ],
+);
+
+/**
+ * One fungible class of security, issued by exactly one LegalEntity (ADR-0012).
+ * Ordinary shares and a bond from the same company are two assets.
+ *
+ * What is tokenised is the *security*, never the physical thing it relates to.
+ * `total_supply` defines how much exists; offerings allocate from it.
+ */
+export const assets = pgTable(
+  "assets",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    legalEntityId: uuid("legal_entity_id")
+      .notNull()
+      .references(() => legalEntities.id),
+    name: text("name").notNull(),
+    /** Load-bearing: the compliance engine and the FCA analysis key off it. */
+    instrumentType: text("instrument_type", {
+      enum: ["equity_share", "bond_note", "fund_unit", "revenue_share", "other"],
+    }).notNull(),
+    /** Token units. Not money — no currency pairs with it (ADR-0011 §4). */
+    totalSupply: bigint("total_supply", { mode: "bigint" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("assets_tenant_idx").on(t.tenantId),
+    index("assets_legal_entity_idx").on(t.legalEntityId),
+    check(
+      "assets_instrument_type_check",
+      sql`${t.instrumentType} in ('equity_share','bond_note','fund_unit','revenue_share','other')`,
+    ),
+    check("assets_total_supply_positive", sql`${t.totalSupply} > 0`),
+  ],
+);
+
+/**
+ * The junction of ADR-0012's two axes: *what* (`asset_id`) × *where*
+ * (`marketplace_id`) × *terms*. Asset:Offering is 1:N, parallel or sequential.
+ */
 export const offerings = pgTable(
   "offerings",
   {
     id: id(),
     tenantId: tenantId(),
+    /** What is being offered. A real FK: both tables are platform-owned, so
+     *  this crosses no module boundary (unlike ruleset_version below). */
+    assetId: uuid("asset_id")
+      .notNull()
+      .references(() => assets.id),
     marketplaceId: uuid("marketplace_id")
       .notNull()
       .references(() => marketplaces.id),
@@ -110,12 +217,22 @@ export const offerings = pgTable(
     /** price per token in minor units + currency (iron rule #1) */
     pricePerTokenMinor: bigint("price_per_token_minor", { mode: "bigint" }).notNull(),
     currency: char("currency", { length: 3 }).notNull().default("GBP"),
-    totalTokens: bigint("total_tokens", { mode: "bigint" }).notNull(),
-    /** compiled ruleset version this offering gates on (compliance module) */
+    /** An allocation from the asset's total_supply, not a definition of it.
+     *  Σ across an asset's non-cancelled offerings ≤ total_supply (ADR-0012
+     *  invariant 1) — enforced in the module layer under a row lock, since a
+     *  cross-row SUM cannot be a CHECK. */
+    tokensOffered: bigint("tokens_offered", { mode: "bigint" }).notNull(),
+    /** compiled ruleset version this offering gates on (compliance module).
+     *  Carried as a value, not an FK — `rulesets` belongs to another module. */
     rulesetVersion: text("ruleset_version"),
     createdAt: createdAt(),
   },
-  (t) => [index("offerings_tenant_idx").on(t.tenantId)],
+  (t) => [
+    index("offerings_tenant_idx").on(t.tenantId),
+    index("offerings_asset_idx").on(t.assetId),
+    check("offerings_price_positive", sql`${t.pricePerTokenMinor} > 0`),
+    check("offerings_tokens_offered_positive", sql`${t.tokensOffered} > 0`),
+  ],
 );
 
 export const orders = pgTable(
@@ -248,7 +365,17 @@ export const rulesets = pgTable(
     active: boolean("active").notNull().default(false),
     createdAt: createdAt(),
   },
-  (t) => [index("rulesets_tenant_idx").on(t.tenantId)],
+  (t) => [
+    index("rulesets_tenant_idx").on(t.tenantId),
+    /** A version names one definition per tenant — it is what a verdict is
+     *  replayed against years later, so it must resolve to exactly one row. */
+    uniqueIndex("rulesets_tenant_version_key").on(t.tenantId, t.version),
+    /** At most one active ruleset per tenant, enforced by the database rather
+     *  than by whichever code path last wrote `active` (SPEC-0002 B6). */
+    uniqueIndex("rulesets_one_active_per_tenant")
+      .on(t.tenantId)
+      .where(sql`${t.active}`),
+  ],
 );
 
 /** Append-only. Every gate decision, with its inputs — replayable. */
@@ -293,17 +420,32 @@ export const kycCases = pgTable(
 /* chain module (future Custody & Chain Gateway)                       */
 /* ------------------------------------------------------------------ */
 
+/**
+ * The on-chain representation of an Asset (ADR-0012). Re-pointed from the
+ * offering: a token belongs to the security, and outlives any single offering
+ * of it.
+ *
+ * `chain_ref` was called `asset_id` until ADR-0012's amendment — that name now
+ * belongs to the FK, so `unique (asset_id, chain)` means "one token per Asset
+ * per chain" rather than accidentally constraining the ticker.
+ */
 export const chainAssets = pgTable(
   "chain_assets",
   {
     id: id(),
     tenantId: tenantId(),
-    offeringId: uuid("offering_id").references(() => offerings.id),
+    assetId: uuid("asset_id")
+      .notNull()
+      .references(() => assets.id),
     chain: text("chain").notNull().default("polymesh-testnet"),
-    assetId: text("asset_id").notNull(), // on-chain identifier / ticker
+    /** on-chain identifier / ticker */
+    chainRef: text("chain_ref").notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("chain_assets_tenant_idx").on(t.tenantId)],
+  (t) => [
+    index("chain_assets_tenant_idx").on(t.tenantId),
+    uniqueIndex("chain_assets_asset_chain_key").on(t.assetId, t.chain),
+  ],
 );
 
 export const chainTransactions = pgTable(
