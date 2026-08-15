@@ -143,12 +143,19 @@ describe("security substrate", () => {
       );
 
       const expected = [
+        // SPEC-0002 step 2 / ADR-0012 added exactly two rows here: `assets` and
+        // `legal_entities`. That delta was declared in the spec before the
+        // migration was written, precisely so that updating this list stayed a
+        // deliberate act rather than a reflex. Any OTHER difference is a
+        // finding, not a test to update.
+        ["assets", "assets_tenant_isolation", "*"],
         ["chain_assets", "chain_assets_tenant_isolation", "*"],
         ["chain_transactions", "chain_transactions_tenant_isolation", "*"],
         ["events", "events_tenant_isolation", "*"],
         ["kyc_cases", "kyc_cases_tenant_isolation", "*"],
         ["ledger_accounts", "ledger_accounts_tenant_isolation", "*"],
         ["ledger_entries", "ledger_entries_tenant_isolation", "*"],
+        ["legal_entities", "legal_entities_tenant_isolation", "*"],
         // The two deliberate widenings, both SELECT-only. See 0005 and 0006.
         ["marketplaces", "marketplaces_public_read", "r"],
         ["marketplaces", "marketplaces_tenant_isolation", "*"],
@@ -199,5 +206,60 @@ describe("security substrate", () => {
       );
       expect(rows[0].relrowsecurity).toBe(false);
     });
+  });
+
+  /**
+   * SPEC-0002 B12, declared half — ADR-0012's two new tables carry the same
+   * posture as the thirteen already here.
+   *
+   * The pinned inventory above says a policy exists; the grants below say the
+   * runtime role can do exactly four things and no more; and the cross-tenant
+   * reads in tenant-isolation.test.ts say the policy is actually enforced. A
+   * pin on its own only proves something was declared.
+   *
+   * There is no grants *inventory* to extend — 0001 asserts grants negatively,
+   * on append-only tables only — so these two are asserted explicitly rather
+   * than inherited from a list.
+   */
+  describe("B12: the issuance tables enter the substrate with full posture", () => {
+    for (const table of ["legal_entities", "assets"]) {
+      it(`${table}: the runtime role holds exactly SELECT, INSERT, UPDATE, DELETE`, async () => {
+        // has_table_privilege, not an attempted write: if a privilege ever
+        // widens, an attempt-based test would SUCCEED and leave the row it was
+        // meant to prove impossible. Mutation-free (CLAUDE.md workflow 3).
+        const { rows } = await app.query(
+          `select
+             has_table_privilege(current_user, $1, 'SELECT')     as sel,
+             has_table_privilege(current_user, $1, 'INSERT')     as ins,
+             has_table_privilege(current_user, $1, 'UPDATE')     as upd,
+             has_table_privilege(current_user, $1, 'DELETE')     as del,
+             has_table_privilege(current_user, $1, 'TRUNCATE')   as trunc,
+             has_table_privilege(current_user, $1, 'REFERENCES') as refs`,
+          [table],
+        );
+        expect(rows[0]).toEqual({
+          sel: true,
+          ins: true,
+          upd: true,
+          del: true,
+          // TRUNCATE bypasses RLS entirely and REFERENCES lets a role wire
+          // constraints to the table; neither belongs to a request handler.
+          trunc: false,
+          refs: false,
+        });
+      });
+
+      it(`${table}: RLS is enabled AND forced`, async () => {
+        // Covered generically by the drift guard above, but stated per table so
+        // a failure names which one regressed.
+        const { rows } = await owner.query(
+          `select relrowsecurity, relforcerowsecurity from pg_class
+            where oid = ('public.' || $1)::regclass`,
+          [table],
+        );
+        expect(rows[0].relrowsecurity, "ENABLE ROW LEVEL SECURITY").toBe(true);
+        expect(rows[0].relforcerowsecurity, "FORCE ROW LEVEL SECURITY").toBe(true);
+      });
+    }
   });
 });
