@@ -1,6 +1,6 @@
 # ADR-0012 — Issuance domain model: LegalEntity → Asset → Offering, two axes
 
-**Status**: accepted · 2026-08-14 · amended 2026-08-15 (two column names; invariant 1's range — see Amendments)
+**Status**: accepted · 2026-08-14 · amended 2026-08-16 (denomination currency)
 **Related**: ADR-0004 (tenancy/RLS), ADR-0010 (role separation — new tables inherit it), ADR-0011 (money), SPEC-0002 (implements this), Cowork artifact `fiamora-schema-spec0002` (ER diagram of this decision).
 
 ## Context
@@ -136,3 +136,76 @@ under-counting would permit an oversell, and that is the right way round.
 
 Cancelling is deferred, with its status value and its Σ exclusion landing
 together (ADR-0009) — an enum value no code path can set is worse than none.
+
+## Amendment (2026-08-16) — Denomination currency; value stays off the Asset
+
+**Context.** Step 6's ruleset form pinned £ at the edge, which raised the
+question of where currency truly lives. PCP answers it by putting value on
+the share class (price = value ÷ supply), which fixes currency at definition
+— but only works because PCP assumes one offering per class and a mutable
+valuation. Finance answers differently: instruments are *denominated* — UK
+shares carry a sterling nominal value by law, a bond is a GBP or EUR
+instrument intrinsically, funds issue per-currency unit classes — but an
+instrument's "total value" is not an attribute of the instrument. Value is
+one of three other things: implied value (price × supply, derived per
+offering), legal nominal capital, or a dated appraisal. Storing an appraisal
+on the Asset would mean mutating a record referenced by `chain_assets`,
+prior offerings, and persisted verdicts every time an opinion changes, and
+it collides with Asset:Offering = 1:N, where price belongs to the offering
+event — a £12.50 Series A and a £15.00 follow-on are the same instrument at
+two moments of price discovery.
+
+**Decision.**
+
+1. **`assets.denomination_currency`** — `char(3)`, NOT NULL, DB default
+   `'GBP'` (operating default per ADR-0011; validated against the currency
+   registry at the edge; the registry is fiat-only, so this is never a
+   token or crypto code). Chosen by the issuer when the asset is defined.
+   Per-instrument, not per-issuer or per-jurisdiction: a UK entity may
+   issue a USD bond. Immutable once set — redenomination is a corporate
+   action, out of scope.
+2. **New invariant (ADR-0012 invariant 4): every Offering prices in its
+   Asset's denomination currency.** Enforced in `publishOffering` beside
+   the Σ-supply check, typed conflict on mismatch, tested. Combined with
+   ADR-0011's per-currency ledger balance, the chain becomes
+   single-currency **by construction** — asset → offering → ruleset limits
+   → entry group — and FX stays exactly where ADR-0011 deferred it.
+3. **Total value / valuation stays off the Asset.** Implied value is
+   derived per offering; nominal/par value is deferred to instrument-type
+   detail; a valuation is dated, sourced evidence and belongs with offering
+   disclosure (or a future valuations record), never with instrument
+   identity.
+4. **PCP's ergonomics survive as a calculator.** The offering form may
+   derive price from valuation ÷ supply (or valuation × percentage
+   offered); it stores the mechanical units — price, quantity, currency —
+   and may record the stated valuation as offering metadata. Same principle
+   as "percentage of the asset is UX language": valuation-driven pricing is
+   UX language; price × quantity is the mechanical unit.
+5. **Money labels at the form edge render from the registry** (formatting
+   hint for the relevant currency — today the asset's denomination,
+   defaulting GBP), never a literal glyph in JSX.
+
+**Deferred (ADR-0009 style):**
+
+- Ruleset-limit currency selection, plus the offering/ruleset
+  currency-match guard at publish → first non-GBP offering (alongside
+  ADR-0011's FX triggers).
+- Nominal/par value per instrument type (equity par, bond face) → the FCA
+  instrument-detail work / cap-table feature.
+- Redenomination of an existing asset → corporate-actions work, if ever.
+- Valuations as dated, sourced evidence records → disclosure/cap-table
+  work.
+- Per-jurisdiction local-currency limits (regime packs) →
+  regulation-as-configuration growth, per ADR-0011.
+
+**Consequences and sequencing.** Easier: currency mismatches across the
+chain become unrepresentable rather than merely checked; future currency
+work has a single anchor; the offering form can offer PCP's flow without
+PCP's mutation problem. Harder: one more column and one more publish guard
+— and the migration should land now, while `assets` holds demo data only.
+Land as its own micro-slice after SPEC-0002 closes (not inside step 7):
+migration (add column, NOT NULL DEFAULT 'GBP'), the publish guard with its
+typed error and tests — including a mismatch attempt via an owner-level
+write, since the UI cannot yet express a mismatch — and the form edge
+rendering its default from the registry. RLS and grants are unchanged:
+existing table, ADR-0010 posture inherited.

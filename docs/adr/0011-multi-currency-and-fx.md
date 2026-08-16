@@ -1,7 +1,7 @@
 # ADR-0011 — Multi-currency by construction; GBP as operating default; FX deferred
 
 **Status**: accepted · 2026-08-14 · amends ADR-0005
-**Related**: ADR-0005 (money/events/verdicts), ADR-0006 (on-chain assets are not currencies), ADR-0009 (deferred register), the licensing roadmap (jurisdiction reach).
+**Related**: ADR-0005 (money/events/verdicts), ADR-0006 (on-chain assets are not currencies), ADR-0009 (deferred register), the licensing roadmap (jurisdiction reach). Asset denomination extends the single-currency invariant up the chain — see ADR-0012, amendment 2026-08-16.
 
 ## Context
 
