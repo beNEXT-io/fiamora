@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 import {
+  ASSET_B,
   ENTITY_A,
+  ENTITY_B,
   TENANT_A,
   cleanup,
   ownerPool,
@@ -66,6 +68,121 @@ describe("issuance schema (ADR-0012)", () => {
           order by column_name`,
       );
       expect(rows.map((r) => r.column_name)).toEqual(["asset_id", "tokens_offered"]);
+    });
+  });
+
+  describe("ADR-0015: cross-tenant references are unrepresentable", () => {
+    /*
+     * Constraint proofs, run as the owner — which is BYPASSRLS — and therefore
+     * deliberately past both the module layer and RLS. That is the only level
+     * at which they mean anything: `WITH CHECK` already pins `tenant_id` for
+     * app-role writes, and `createOffering` looks its parents up under tenant
+     * context first, so a test driven through the app would pass whether or not
+     * the constraint existed. Proved: reverting the composite FKs to plain ones
+     * leaves every behavioural test green and fails exactly these.
+     *
+     * EVERY ATTEMPT ROLLS BACK. These are attempt-based, which the file's
+     * header permits for constraint properties — but the attempts here are
+     * different in kind from the ones above. A regression does not merely leave
+     * a stray row in a seeded table: it leaves an INVISIBLE one, in the exact
+     * class ADR-0015 exists to prevent, that no tenant context can ever select
+     * and therefore no cleanup can find by tenant.
+     *
+     * That is not hypothetical. Mutating the schema to check these tests could
+     * fail left two such rows behind and then blocked the constraint from being
+     * restored. So the write is wrapped in a transaction that always rolls
+     * back, which keeps CLAUDE.md workflow rule 3 satisfied — the test cannot
+     * corrupt the thing it is testing — while still proving the constraint
+     * rather than the code path.
+     */
+
+    /** Attempts `sql` inside a transaction that is always rolled back, and
+     *  asserts the database refused it. */
+    async function refuses(sql: string, params: unknown[], pattern: RegExp) {
+      const client = await owner.connect();
+      try {
+        await client.query("begin");
+        await expect(client.query(sql, params)).rejects.toThrow(pattern);
+      } finally {
+        await client.query("rollback").catch(() => {});
+        client.release();
+      }
+    }
+
+    /** TENANT_A's seeded marketplace. Looked up rather than pinned to a
+     *  constant: `seedTwoTenants` lets the database generate the id, and adding
+     *  a fixture constant for one assertion is more coupling than it is worth. */
+    async function marketplaceA(): Promise<string> {
+      const { rows } = await owner.query<{ id: string }>(
+        `select id from marketplaces where tenant_id = $1 limit 1`,
+        [TENANT_A],
+      );
+      const marketplace = rows[0];
+      if (!marketplace) throw new Error("TENANT_A has no seeded marketplace");
+      return marketplace.id;
+    }
+
+    it("refuses an asset whose legal entity belongs to another tenant", async () => {
+      // ENTITY_B belongs to TENANT_B. Before ADR-0015 this insert SUCCEEDED:
+      // referential integrity runs as the table owner and does not consult RLS,
+      // so the single-column FK only ever asked "does this entity exist".
+      await refuses(
+        `insert into assets (tenant_id, legal_entity_id, name, instrument_type, total_supply)
+         values ($1, $2, 'cross-tenant asset', 'equity_share', 1000)`,
+        [TENANT_A, ENTITY_B],
+        /assets_tenant_legal_entity_fk|violates foreign key/i,
+      );
+    });
+
+    it("refuses an offering whose asset belongs to another tenant", async () => {
+      await refuses(
+        `insert into offerings (tenant_id, asset_id, marketplace_id, name,
+                                price_per_token_minor, currency, tokens_offered)
+         values ($1, $2, $3, 'cross-tenant offering', 1250, 'GBP', 10)`,
+        [TENANT_A, ASSET_B, await marketplaceA()],
+        /offerings_tenant_asset_fk|violates foreign key/i,
+      );
+    });
+
+    it("refuses a row whose tenant_id names no tenant at all", async () => {
+      // The invisible-row class. Without the FK this row is written
+      // successfully and is then unreachable forever, because no tenant context
+      // will ever match it and nothing will read it back to notice.
+      await refuses(
+        `insert into legal_entities (tenant_id, legal_name, entity_kind, jurisdiction)
+         values ('00000000-0000-4000-8000-000000000000', 'ghost', 'company', 'GB')`,
+        [],
+        /legal_entities_tenant_id_tenants_id_fk|violates foreign key/i,
+      );
+    });
+
+    it("still accepts the same-tenant versions", async () => {
+      // Discrimination, not mere rejection: without this the three above would
+      // pass just as happily against a constraint that refused everything.
+      // Rolled back too, so the suite's row counts are untouched either way.
+      const client = await owner.connect();
+      try {
+        await client.query("begin");
+        const inserted = await client.query<{ id: string }>(
+          `insert into assets (tenant_id, legal_entity_id, name, instrument_type, total_supply)
+           values ($1, $2, 'same-tenant asset', 'equity_share', 1000) returning id`,
+          [TENANT_A, ENTITY_A],
+        );
+        const asset = inserted.rows[0];
+        if (!asset) throw new Error("the same-tenant asset insert returned no row");
+
+        await expect(
+          client.query(
+            `insert into offerings (tenant_id, asset_id, marketplace_id, name,
+                                    price_per_token_minor, currency, tokens_offered)
+             values ($1, $2, $3, 'same-tenant offering', 1250, 'GBP', 10)`,
+            [TENANT_A, asset.id, await marketplaceA()],
+          ),
+        ).resolves.toBeTruthy();
+      } finally {
+        await client.query("rollback").catch(() => {});
+        client.release();
+      }
     });
   });
 

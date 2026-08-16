@@ -304,6 +304,83 @@ describe("security substrate", () => {
      */
   });
 
+  describe("drift guard: referential integrity under RLS (ADR-0015)", () => {
+    /**
+     * Pinned as a CLASS, like the currency-shape guard beside it: a future
+     * table carrying `tenant_id` without a foreign key to `tenants` is a test
+     * failure rather than something a reviewer has to remember. ADR-0014's
+     * "born complete" rule is what this makes checkable.
+     */
+    it("gives every tenant_id a foreign key to tenants", async () => {
+      const { rows } = await owner.query<{ relname: string }>(
+        `select c.relname
+           from pg_class c
+           join pg_attribute a on a.attrelid = c.oid and a.attname = 'tenant_id' and a.attnum > 0
+          where c.relnamespace = 'public'::regnamespace
+            and c.relkind = 'r'
+            and not exists (
+              select 1 from pg_constraint con
+               where con.conrelid = c.oid
+                 and con.contype = 'f'
+                 and con.confrelid = 'tenants'::regclass
+                 and a.attnum = any(con.conkey)
+            )
+          order by c.relname`,
+      );
+      expect(rows.map((r) => r.relname), "tenant-scoped tables with no FK to tenants").toEqual([]);
+    });
+
+    it("keeps the security-relevant edges same-tenant, not merely referential", async () => {
+      // A single-column FK proves the parent exists; only the composite proves
+      // it belongs to the same tenant. Pinned by name so replacing one with a
+      // plain FK — which still passes every behavioural test, because the module
+      // layer looks parents up under tenant context anyway — fails here.
+      const { rows } = await owner.query<{ def: string }>(
+        `select src.relname || ': ' || pg_get_constraintdef(con.oid) as def
+           from pg_constraint con
+           join pg_class src on src.oid = con.conrelid
+          where con.contype = 'f'
+            and src.relnamespace = 'public'::regnamespace
+            and array_length(con.conkey, 1) = 2
+          order by 1`,
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "assets: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
+        "offerings: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
+        "offerings: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
+      ]);
+    });
+
+    /*
+     * The proofs below are CONSTRAINT proofs, not behaviour proofs: they run as
+     * the owner, which is BYPASSRLS, and so deliberately bypass both the module
+     * layer and RLS. That is the point. Everything the app does already passes
+     * — `WITH CHECK` pins `tenant_id`, and the module looks parents up under
+     * tenant context — so a test driven through the app could never tell
+     * whether the constraint existed. These are the writers RLS does not
+     * police, which is the whole reason ADR-0015 exists.
+     */
+    it("refuses a row whose tenant_id names no tenant", async () => {
+      // The invisible-row class. Without the FK this insert SUCCEEDS and the
+      // row is unreachable forever: no tenant context will ever match it, so
+      // nothing reads it back to notice it is there.
+      await expect(
+        owner.query(
+          `insert into marketplaces (tenant_id, name, slug)
+           values ('00000000-0000-4000-8000-000000000000', 'ghost', $1)`,
+          [`fk-ghost-${Date.now()}`],
+        ),
+      ).rejects.toThrow(/marketplaces_tenant_id_tenants_id_fk|violates foreign key/i);
+    });
+
+    /*
+     * The cross-tenant proof lives in issuance-schema.test.ts, which seeds two
+     * tenants with an entity and asset each. Written there rather than here
+     * with a "skip if nothing is seeded" guard: a test that quietly passes when
+     * its fixture is missing is the same false green this sweep keeps finding.
+     */
+  });
+
   describe("B12: the issuance tables enter the substrate with full posture", () => {
     for (const table of ["legal_entities", "assets"]) {
       it(`${table}: the runtime role holds exactly SELECT, INSERT, UPDATE, DELETE`, async () => {

@@ -27,6 +27,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  foreignKey,
   char,
   check,
   index,
@@ -34,6 +35,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -41,7 +43,30 @@ import {
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () =>
   timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
-const tenantId = () => uuid("tenant_id").notNull();
+/**
+ * Every tenant-scoped table's `tenant_id`, WITH its foreign key (ADR-0015).
+ *
+ * The FK is not redundant with RLS, and that is the whole argument. For
+ * app-role writes the `WITH CHECK` policy already pins `tenant_id` to the
+ * session GUC, so the FK never fires. It exists for the writers RLS does not
+ * police — the BYPASSRLS role the tests use, superuser fixes, migration seeds,
+ * or a session bug setting the GUC to a well-formed uuid that names no tenant
+ * (`withTenant` validates format, not existence). Those can write a row that is
+ * not merely orphaned but INVISIBLE: no tenant context will ever match it, so
+ * nothing will ever read it back to notice. The FK is the only layer that can
+ * refuse that write.
+ *
+ * ON DELETE NO ACTION, the default, stated by omission: tenants are never hard
+ * deleted in a regulated platform, so there is no cascade to design.
+ *
+ * A lazy callback because `tenants` is declared below this helper; drizzle
+ * defers resolution, so the ordering is a style choice rather than a
+ * constraint.
+ */
+const tenantId = () =>
+  uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id);
 
 /* ------------------------------------------------------------------ */
 /* platform module                                                     */
@@ -103,7 +128,17 @@ export const marketplaces = pgTable(
     branding: jsonb("branding").$type<Record<string, unknown>>().default({}),
     createdAt: createdAt(),
   },
-  (t) => [index("marketplaces_tenant_idx").on(t.tenantId)],
+  (t) => [
+    index("marketplaces_tenant_idx").on(t.tenantId),
+    /**
+     * The target of a composite same-tenant foreign key (ADR-0015). Redundant
+     * as a uniqueness claim — `id` is already the primary key — and that is
+     * fine: its job is to be referenceable, so a child can name
+     * `(tenant_id, id)` and make a cross-tenant reference unrepresentable
+     * rather than merely unreached.
+     */
+    unique("marketplaces_tenant_id_key").on(t.tenantId, t.id),
+  ],
 );
 
 /**
@@ -142,6 +177,14 @@ export const legalEntities = pgTable(
   (t) => [
     index("legal_entities_tenant_idx").on(t.tenantId),
     /**
+     * The target of a composite same-tenant foreign key (ADR-0015). Redundant
+     * as a uniqueness claim — `id` is already the primary key — and that is
+     * fine: its job is to be referenceable, so a child can name
+     * `(tenant_id, id)` and make a cross-tenant reference unrepresentable
+     * rather than merely unreached.
+     */
+    unique("legal_entities_tenant_id_key").on(t.tenantId, t.id),
+    /**
      * One entity per registration, per jurisdiction, per tenant — so the same
      * company cannot be onboarded twice and end up with two verification
      * records. Partial, because natural persons have no registration ref and
@@ -179,9 +222,8 @@ export const assets = pgTable(
   {
     id: id(),
     tenantId: tenantId(),
-    legalEntityId: uuid("legal_entity_id")
-      .notNull()
-      .references(() => legalEntities.id),
+    /** Composite FK below — see the same-tenant note in the constraint list. */
+    legalEntityId: uuid("legal_entity_id").notNull(),
     name: text("name").notNull(),
     /** Load-bearing: the compliance engine and the FCA analysis key off it. */
     instrumentType: text("instrument_type", {
@@ -224,6 +266,34 @@ export const assets = pgTable(
   },
   (t) => [
     index("assets_tenant_idx").on(t.tenantId),
+    /**
+     * The target of a composite same-tenant foreign key (ADR-0015). Redundant
+     * as a uniqueness claim — `id` is already the primary key — and that is
+     * fine: its job is to be referenceable, so a child can name
+     * `(tenant_id, id)` and make a cross-tenant reference unrepresentable
+     * rather than merely unreached.
+     */
+    unique("assets_tenant_id_key").on(t.tenantId, t.id),
+    /**
+     * SAME-TENANT foreign key (ADR-0015), not merely a foreign key.
+     *
+     * A single-column FK proves the parent EXISTS; it says nothing about whose
+     * it is, so nothing in the database stopped a row referencing another
+     * tenant's parent. That was module-layer behaviour — the code looks the
+     * parent up under its own tenant context first — and house doctrine is to
+     * convert behaviour into constraint wherever the database can express it.
+     *
+     * Naming `(tenant_id, parent_id)` against the parent's `(tenant_id, id)`
+     * makes a cross-tenant reference unrepresentable rather than unreached.
+     * Note this also closes the FK-checks-bypass-RLS hole from the other side:
+     * referential integrity runs as the table owner and ignores RLS, so the
+     * plain FK would happily have accepted another tenant's row.
+     */
+    foreignKey({
+      columns: [t.tenantId, t.legalEntityId],
+      foreignColumns: [legalEntities.tenantId, legalEntities.id],
+      name: "assets_tenant_legal_entity_fk",
+    }),
     index("assets_legal_entity_idx").on(t.legalEntityId),
     /**
      * One issuer cannot hold two asset classes with the same display name
@@ -268,12 +338,9 @@ export const offerings = pgTable(
     tenantId: tenantId(),
     /** What is being offered. A real FK: both tables are platform-owned, so
      *  this crosses no module boundary (unlike ruleset_version below). */
-    assetId: uuid("asset_id")
-      .notNull()
-      .references(() => assets.id),
-    marketplaceId: uuid("marketplace_id")
-      .notNull()
-      .references(() => marketplaces.id),
+    /** Composite FKs below — see the same-tenant note in the constraint list. */
+    assetId: uuid("asset_id").notNull(),
+    marketplaceId: uuid("marketplace_id").notNull(),
     name: text("name").notNull(),
     status: text("status", {
       enum: ["draft", "live", "paused", "completed"],
@@ -296,6 +363,31 @@ export const offerings = pgTable(
   (t) => [
     index("offerings_tenant_idx").on(t.tenantId),
     index("offerings_asset_idx").on(t.assetId),
+    /**
+     * SAME-TENANT foreign key (ADR-0015), not merely a foreign key.
+     *
+     * A single-column FK proves the parent EXISTS; it says nothing about whose
+     * it is, so nothing in the database stopped a row referencing another
+     * tenant's parent. That was module-layer behaviour — the code looks the
+     * parent up under its own tenant context first — and house doctrine is to
+     * convert behaviour into constraint wherever the database can express it.
+     *
+     * Naming `(tenant_id, parent_id)` against the parent's `(tenant_id, id)`
+     * makes a cross-tenant reference unrepresentable rather than unreached.
+     * Note this also closes the FK-checks-bypass-RLS hole from the other side:
+     * referential integrity runs as the table owner and ignores RLS, so the
+     * plain FK would happily have accepted another tenant's row.
+     */
+    foreignKey({
+      columns: [t.tenantId, t.assetId],
+      foreignColumns: [assets.tenantId, assets.id],
+      name: "offerings_tenant_asset_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.marketplaceId],
+      foreignColumns: [marketplaces.tenantId, marketplaces.id],
+      name: "offerings_tenant_marketplace_fk",
+    }),
     check("offerings_price_positive", sql`${t.pricePerTokenMinor} > 0`),
     check("offerings_tokens_offered_positive", sql`${t.tokensOffered} > 0`),
     /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
