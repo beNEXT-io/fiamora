@@ -2,10 +2,13 @@
   "name": "fiamora",
   "private": true,
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks",
     "dev": "pnpm --filter web dev",
+    "dev:https": "pnpm --filter web dev:https",
     "build": "pnpm --filter web build",
     "test": "pnpm --filter web test",
     "smoke": "pnpm --filter web smoke",
+    "smoke:webkit": "pnpm --filter web smoke:webkit",
     "typecheck": "pnpm --filter web typecheck",
     "lint": "pnpm --filter web lint",
     "db:up": "docker compose up -d",

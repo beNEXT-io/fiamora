@@ -1,0 +1,310 @@
+/**
+ * The Safari check — sign-in over HTTPS, in WebKit, with the hardened cookie.
+ *
+ * WHY THIS EXISTS. `sessionCookie()` derives its name and attributes from
+ * AUTH_URL's scheme, and the comment justifying that says Safari drops what
+ * Chrome and Firefox accept on http://localhost. That claim came from a real
+ * incident — sign-in appearing to succeed and bouncing straight back with
+ * nothing in the logs — but it was a claim in a comment, tested by nobody, and
+ * `pnpm smoke` runs over plain http where the hardened path never executes.
+ *
+ * So the branch that only production takes had no coverage in the browser
+ * engine it exists for. This is that coverage.
+ *
+ * MEASURED, 2026-08-16, WebKit 26.5 (the engine behind Safari 26) — see
+ * `assertSecureCookiePolicy` below for the probe that produces this:
+ *
+ *     over http://localhost   __Host- + Secure  DROPPED
+ *                             Secure, no prefix DROPPED
+ *                             plain             stored
+ *     over https://localhost  all three         stored
+ *
+ * The issue REPRODUCES on current Safari, and the probe isolates why: WebKit
+ * refuses the `Secure` ATTRIBUTE over plain http, whatever the cookie is
+ * called. The `__Host-` prefix is not the trigger — it merely requires `Secure`
+ * and so inherits the refusal. Chrome and Firefox treat http://localhost as a
+ * secure context and store it; WebKit does not, and nothing in this repo can
+ * change that. The origin-derived branching is therefore correct and stays.
+ *
+ * Run: `pnpm smoke:webkit` (needs `pnpm exec playwright install webkit`).
+ */
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { createServer as createTlsServer } from "node:https";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { webkit } from "@playwright/test";
+
+// Same mechanism smoke.mjs uses, for the same reason it needed it: without this
+// the cleanup below finds no MIGRATION_DATABASE_URL and silently skips, and
+// every run leaves another tenant behind. A no-op that reports success is the
+// failure mode this whole sweep keeps running into.
+if (existsSync(".env")) process.loadEnvFile(".env");
+
+const PORT = Number(process.env.SMOKE_WEBKIT_PORT ?? 3310);
+const ORIGIN = `https://localhost:${PORT}`;
+const CERT_DIR = path.resolve(import.meta.dirname, "..", "certificates");
+
+let output = "";
+let browser;
+let server;
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function log(message) {
+  console.log(`  ${message}`);
+}
+
+/* ------------------------------------------------------------------ */
+/* The browser-behaviour probe — the evidence, re-measured every run   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Serves three cookies and reports which ones come back.
+ *
+ * Deliberately a bare node server rather than the app: this measures the
+ * BROWSER, and routing it through Next would leave the result open to being
+ * explained by our own code. The control cookie is the load-bearing part — if
+ * it goes missing, the harness is broken and every other conclusion here is
+ * worthless.
+ */
+async function cookiesAccepted(origin, server) {
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  await page.goto(`${origin}/set`);
+  await page.goto(`${origin}/echo`);
+  const received = (await page.textContent("body")) ?? "";
+  await page.close();
+  await new Promise((resolve) => server.close(resolve));
+
+  return {
+    hardened: received.includes("__Host-probe_hardened=yes"),
+    secureOnly: received.includes("probe_secure_only=yes"),
+    plain: received.includes("probe_plain=yes"),
+  };
+}
+
+function probeHandler(req, res) {
+  if (req.url === "/set") {
+    res.setHeader("Set-Cookie", [
+      "__Host-probe_hardened=yes; Path=/; Secure; HttpOnly; SameSite=Lax",
+      "probe_secure_only=yes; Path=/; Secure; HttpOnly; SameSite=Lax",
+      "probe_plain=yes; Path=/; HttpOnly; SameSite=Lax",
+    ]);
+    res.end("set");
+    return;
+  }
+  res.setHeader("content-type", "text/plain");
+  res.end(req.headers.cookie ?? "");
+}
+
+async function assertSecureCookiePolicy() {
+  const plainServer = createServer(probeHandler);
+  await new Promise((resolve) => plainServer.listen(PORT + 91, resolve));
+  const overHttp = await cookiesAccepted(`http://localhost:${PORT + 91}`, plainServer);
+
+  assert(overHttp.plain, "the control cookie was dropped over http — the probe itself is broken");
+  assert(
+    !overHttp.hardened,
+    "WebKit now STORES a __Host- cookie over plain http. The measurement in this " +
+      "file's header is out of date — re-record it, and re-decide whether the " +
+      "origin-derived branching in sessionCookie() is still earning its keep.",
+  );
+  assert(
+    !overHttp.secureOnly,
+    "WebKit now stores a Secure cookie over plain http. Same as above: the " +
+      "reason for the branching has changed, so the comment must change with it.",
+  );
+  log("http://localhost — WebKit drops Secure cookies, prefixed or not (control stored)");
+
+  const tlsServer = createTlsServer(
+    {
+      key: readFileSync(path.join(CERT_DIR, "localhost-key.pem")),
+      cert: readFileSync(path.join(CERT_DIR, "localhost.pem")),
+    },
+    probeHandler,
+  );
+  await new Promise((resolve) => tlsServer.listen(PORT + 92, resolve));
+  const overHttps = await cookiesAccepted(`https://localhost:${PORT + 92}`, tlsServer);
+
+  assert(
+    overHttps.hardened && overHttps.secureOnly && overHttps.plain,
+    "WebKit refused a cookie over https — the hardened form the app ships in " +
+      "production would not survive Safari",
+  );
+  log("https://localhost — WebKit stores all three, including __Host-");
+}
+
+/* ------------------------------------------------------------------ */
+/* The flow — real sign-in, real forms, real browser                   */
+/* ------------------------------------------------------------------ */
+
+async function waitForCode(from) {
+  for (let i = 0; i < 60; i += 1) {
+    const match = output.slice(from).match(/\[auth:stub\] sign-in code for \S+\s+([0-9]{4,10})/);
+    if (match) return match[1];
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("no sign-in code appeared in the server output within 30s");
+}
+
+/** Fills `field` and submits the form that contains it — never a sibling form. */
+async function submitForm(page, field, value) {
+  await page.fill(field, value);
+  await page.locator(`form:has(${field}) button[type="submit"]`).first().click();
+}
+
+async function signIn() {
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+
+  // The root is a signpost: an anonymous visitor lands on the sign-in form.
+  await page.goto(`${ORIGIN}/`);
+  assert(
+    page.url().includes("/sign-in"),
+    `/ sent an anonymous visitor to ${page.url()} instead of /sign-in`,
+  );
+
+  const cursor = output.length;
+  // Each click is scoped to the form that owns the field. The code step renders
+  // THREE forms — submit, resend, use-a-different-address — so a bare
+  // `button[type="submit"]` is ambiguous, and the ambiguity is silent: the
+  // first version of this script resent the code instead of submitting it, and
+  // reported a dropped session cookie.
+  await submitForm(page, 'input[name="email"]', `webkit-${Date.now()}@example.invalid`);
+  await page.waitForURL(/sent=1/);
+
+  await submitForm(page, 'input[name="code"]', await waitForCode(cursor));
+  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"), { timeout: 15_000 });
+  // Settle before navigating away: sign-in lands on /signed-in via a redirect,
+  // and a `goto` issued while that is still in flight is cancelled by it.
+  await page.waitForLoadState("networkidle");
+
+  assert(
+    page.url().includes("/signed-in"),
+    `after the code, WebKit was at ${page.url()} rather than /signed-in — ` +
+      "the session cookie was almost certainly dropped",
+  );
+  log("signed in end to end, in WebKit, over https");
+  return page;
+}
+
+async function assertHardenedSessionCookie(page) {
+  const cookies = await page.context().cookies();
+  const session = cookies.find((c) => c.name.includes("fiamora_session"));
+
+  assert(session, "no session cookie was stored at all");
+  // The point of running over https: this is the branch production takes, and
+  // until now nothing exercised it in any browser.
+  assert(
+    session.name === "__Host-fiamora_session",
+    `the session cookie is "${session.name}" — over https it must carry the ` +
+      "__Host- prefix, which is what forbids a Domain and stops the cookie " +
+      "being shared across a tenant's subdomains",
+  );
+  assert(session.secure, "the __Host- session cookie is not marked Secure");
+  assert(session.httpOnly, "the session cookie is not HttpOnly");
+  assert(session.path === "/", `__Host- requires Path=/, got "${session.path}"`);
+  log("session cookie is __Host-fiamora_session; Secure; HttpOnly; Path=/");
+}
+
+async function assertSignedInSurface(page) {
+  // Retried: the post-sign-in redirect can still be in flight, and a `goto`
+  // issued into it is cancelled by it rather than failing on its own merits.
+  // One retry is enough — this is a race with a redirect, not a flaky server.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await page.goto(`${ORIGIN}/signed-in/issuance`, { waitUntil: "domcontentloaded" });
+      break;
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+  const body = (await page.textContent("body")) ?? "";
+  for (const section of ["Legal entities", "Assets", "Eligibility ruleset", "Offerings"]) {
+    assert(
+      body.toLowerCase().includes(section.toLowerCase()),
+      `the issuance page did not render the ${section} section in WebKit`,
+    );
+  }
+  log("the issuance page renders in WebKit behind a __Host- session");
+}
+
+/* ------------------------------------------------------------------ */
+
+/**
+ * Removes the users and tenants this run provisioned.
+ *
+ * Each run signs in with a fresh address, so without this every run leaves a
+ * tenant behind — three had already accumulated before anyone looked. Matched
+ * on the `webkit-` email prefix rather than on ids, because a run that dies
+ * mid-flight never gets to report what it created.
+ *
+ * FK order matters and is the same one `smoke.mjs` learned: offerings before
+ * assets before legal_entities, and marketplaces after offerings.
+ */
+async function cleanUp() {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  if (!url) return;
+
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: url });
+  try {
+    await client.connect();
+    const mine = `select tenant_id from memberships where user_id in
+                    (select id from users where email like 'webkit-%@example.invalid')`;
+
+    for (const table of ["events", "offerings", "assets", "legal_entities", "rulesets",
+                         "marketplaces"]) {
+      await client.query(`delete from ${table} where tenant_id in (${mine})`);
+    }
+    await client.query(`delete from memberships where user_id in
+                          (select id from users where email like 'webkit-%@example.invalid')`);
+    await client.query(`delete from tenants where id not in (select tenant_id from memberships)
+                          and name like 'webkit-%'`);
+    await client.query(`delete from users where email like 'webkit-%@example.invalid'`);
+    log("cleaned up after itself");
+  } catch (error) {
+    console.warn(`  (cleanup skipped: ${error instanceof Error ? error.message : error})`);
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+async function main() {
+  server = spawn("pnpm", ["exec", "next", "dev", "--experimental-https", "-p", String(PORT)], {
+    cwd: path.resolve(import.meta.dirname, ".."),
+    env: { ...process.env, AUTH_URL: ORIGIN, AUTH_PROVIDER: "stub" },
+  });
+  server.stdout.on("data", (d) => (output += d.toString()));
+  server.stderr.on("data", (d) => (output += d.toString()));
+
+  log(`booting \`next dev --experimental-https\` on ${ORIGIN}`);
+  for (let i = 0; i < 120; i += 1) {
+    if (/Ready in/.test(output)) break;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (i === 119) throw new Error(`server never became ready:\n${output}`);
+  }
+
+  browser = await webkit.launch();
+  log(`WebKit ${browser.version()}`);
+
+  await assertSecureCookiePolicy();
+  const page = await signIn();
+  await assertHardenedSessionCookie(page);
+  await assertSignedInSurface(page);
+}
+
+try {
+  await main();
+  console.log("\n✓ webkit smoke passed");
+} catch (error) {
+  console.error(`\n✗ WEBKIT SMOKE FAILED: ${error.message}`);
+  console.error(output.slice(-2000));
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  await cleanUp();
+  server?.kill("SIGTERM");
+}

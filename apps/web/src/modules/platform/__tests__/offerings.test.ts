@@ -517,21 +517,34 @@ describe("offerings", () => {
       ).rejects.toThrow(OfferingCurrencyMismatchError);
     });
 
-    it("compares codes case-insensitively, because offerings.currency is unconstrained", async () => {
-      // The asset side is constrained to `^[A-Z]{3}$` since migration 0010, so
-      // the odd spelling has to come from the OFFERING — and `offerings.currency`
-      // is one of the four older columns still without that CHECK (ADR-0009's
-      // retrofit sweep). This is exactly where `normaliseStoredCurrency` is
-      // still load-bearing rather than defence-in-depth.
+    it("cannot be handed a stored spelling to disagree with, on either side", async () => {
+      // This test used to assert the opposite: that `normaliseStoredCurrency`
+      // TOLERATED a lowercase 'gbp' in the column, because comparing raw would
+      // have called one currency two and refused a legitimate publish.
       //
-      // 'gbp' is the same currency as 'GBP', not a mismatch. Refusing it would
-      // be a false alarm on real data, and on a publish path, a false alarm is
-      // an issuer told their offering is malformed when it is not.
+      // Migration 0011 retrofitted `CHECK (… ~ '^[A-Z]{3}$')` onto
+      // `offerings.currency`, so that row can no longer exist — and the
+      // normaliser was retired with the threat it guarded. What was a tolerance
+      // test therefore becomes a refusal test, asserted on BOTH sides of the
+      // comparison, because the guarantee that replaced the normaliser is the
+      // pair of constraints rather than either one.
+      //
+      // Worth keeping rather than deleting: the property "these two codes are
+      // directly comparable" is exactly what `publishOffering` now assumes, and
+      // an assumption with no test is the one that quietly stops holding.
       await anActiveRuleset();
       const assetId = await anAsset(100n);
       const offeringId = await aDraft(assetId, 60n);
-      await owner.query(`update offerings set currency = 'gbp' where id = $1`, [offeringId]);
 
+      await expect(
+        owner.query(`update offerings set currency = 'gbp' where id = $1`, [offeringId]),
+      ).rejects.toThrow(/offerings_currency_shape/);
+      await expect(
+        owner.query(`update assets set denomination_currency = 'gbp' where id = $1`, [assetId]),
+      ).rejects.toThrow(/assets_denomination_currency_shape/);
+
+      // Still publishes: the constraints refused the bad writes, and the good
+      // row was never touched.
       await expect(
         publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
       ).resolves.toBeTruthy();

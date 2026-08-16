@@ -7,6 +7,17 @@
  *    migration that checks `current_setting('app.tenant_id', true)`.
  *  - Money columns are ALWAYS a bigint minor-units column paired with a
  *    3-letter currency column. No numeric/float money. (Iron rule #1.)
+ *  - CURRENCY COLUMNS carry `CHECK (… ~ '^[A-Z]{3}$')`. That constrains the
+ *    SHAPE of an ISO 4217 code, never the SET of them: it names no currency, so
+ *    it is not a second copy of the registry in `ledger/money.ts` (ADR-0011) to
+ *    drift from. `'XYZ'` passes the database and is refused by `assertCurrency`
+ *    — the database says "this is a currency code", the registry says "this is
+ *    a currency we know", and adding a currency stays an application decision
+ *    rather than a migration.
+ *    What it buys is that malformed-at-rest is unrepresentable: `char(n)` keeps
+ *    the case it is handed and pads to width, so without it a column will hold
+ *    `'gbp'` or `'GB '`, and two spellings of one currency compare as two
+ *    currencies. Every new currency column gets this constraint at birth.
  *  - `events` and `verdicts` are append-only: INSERT granted, UPDATE/DELETE
  *    revoked in the migration. (Iron rule #3.)
  *  - Table ownership follows apps/web/src/modules/README.md — the owning
@@ -287,6 +298,8 @@ export const offerings = pgTable(
     index("offerings_asset_idx").on(t.assetId),
     check("offerings_price_positive", sql`${t.pricePerTokenMinor} > 0`),
     check("offerings_tokens_offered_positive", sql`${t.tokensOffered} > 0`),
+    /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
+    check("offerings_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
   ],
 );
 
@@ -320,7 +333,11 @@ export const orders = pgTable(
     verdictId: uuid("verdict_id"),
     createdAt: createdAt(),
   },
-  (t) => [index("orders_tenant_idx").on(t.tenantId)],
+  (t) => [
+    index("orders_tenant_idx").on(t.tenantId),
+    /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
+    check("orders_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+  ],
 );
 
 /* ------------------------------------------------------------------ */
@@ -340,7 +357,24 @@ export const ledgerAccounts = pgTable(
     currency: char("currency", { length: 3 }),
     createdAt: createdAt(),
   },
-  (t) => [index("ledger_accounts_tenant_ref_idx").on(t.tenantId, t.ref)],
+  (t) => [
+    index("ledger_accounts_tenant_ref_idx").on(t.tenantId, t.ref),
+    /**
+     * Shape, not membership — and NULLABLE, unlike the other three. A
+     * multi-currency account has no single currency, so `null` is meaningful
+     * here rather than missing.
+     *
+     * The `is null or` arm is explicit rather than load-bearing: a CHECK passes
+     * when its expression is NULL, so `null ~ '…'` would already be admitted.
+     * Written out because that rule is a thing a reader has to *know* — and the
+     * alternative is a constraint whose treatment of the interesting case is
+     * invisible unless you remember three-valued logic.
+     */
+    check(
+      "ledger_accounts_currency_shape",
+      sql`${t.currency} is null or ${t.currency} ~ '^[A-Z]{3}$'`,
+    ),
+  ],
 );
 
 /** Append-only. One row per balanced double-entry transaction leg. */
@@ -365,6 +399,8 @@ export const ledgerEntries = pgTable(
   (t) => [
     index("ledger_entries_tenant_group_idx").on(t.tenantId, t.entryGroupId),
     index("ledger_entries_reference_idx").on(t.tenantId, t.reference),
+    /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
+    check("ledger_entries_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
   ],
 );
 

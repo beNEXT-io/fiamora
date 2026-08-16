@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
-import { appPool, ownerPool } from "./helpers";
+import { TENANT_A, appPool, ownerPool } from "./helpers";
 
 /**
  * SPEC-0001 A15/A16 and the drift guard — properties of the substrate itself.
@@ -228,6 +228,85 @@ describe("security substrate", () => {
    * on append-only tables only — so these two are asserted explicitly rather
    * than inherited from a list.
    */
+  describe("drift guard: every currency column is constrained to an ISO 4217 shape", () => {
+    /**
+     * Written as a rule over the catalogue rather than as four assertions about
+     * four known columns, for the same reason the RLS guard above is: the value
+     * is in catching the column that does not exist yet. A per-column test
+     * passes forever while the fifth currency column ships unguarded.
+     *
+     * The constraint is on SHAPE, never membership — `^[A-Z]{3}$` names no
+     * currency, so it is not a copy of the registry in `ledger/money.ts` to
+     * drift from (ADR-0011). What it guarantees is that malformed-at-rest is
+     * unrepresentable: `char(n)` keeps the case it is handed and pads to width,
+     * so without it a column holds 'gbp' or 'GB ' and two spellings of one
+     * currency compare as two currencies.
+     *
+     * That guarantee is load-bearing now rather than merely tidy: `platform`
+     * compares `assets.denomination_currency` against `offerings.currency`
+     * directly (ADR-0012 invariant 4), and the normaliser that used to make
+     * that comparison safe was retired once these constraints made it
+     * unnecessary.
+     */
+    it("leaves no currency column without a shape check", async () => {
+      const { rows } = await owner.query<{ column: string }>(
+        `select c.relname || '.' || a.attname as column
+           from pg_class c
+           join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+          where c.relnamespace = 'public'::regnamespace
+            and c.relkind = 'r'
+            and a.attname like '%currency%'
+            and not exists (
+              select 1 from pg_constraint con
+               where con.conrelid = c.oid
+                 and con.contype = 'c'
+                 and a.attnum = any(con.conkey)
+                 and pg_get_constraintdef(con.oid) like '%[A-Z]{3}%'
+            )
+          order by 1`,
+      );
+      expect(rows.map((r) => r.column), "currency columns with no shape CHECK").toEqual([]);
+    });
+
+    it("refuses a malformed code at rest, and admits a well-formed unknown one", async () => {
+      // The two halves of the division of labour, on one column. 'XYZ' passing
+      // here is not a gap — it is what keeps adding a currency an application
+      // decision (`assertCurrency`) rather than a migration.
+      await owner.query(`insert into tenants (id, name, slug) values ($1,'cur','cur-shape')
+                         on conflict (id) do nothing`, [TENANT_A]);
+
+      for (const bad of ["gbp", "GB", "GB ", "G8P", ""]) {
+        await expect(
+          owner.query(
+            `insert into ledger_entries (tenant_id, entry_group_id, account_id, direction,
+                                         amount_minor, currency, reference, kind)
+             values ($1, gen_random_uuid(), gen_random_uuid(), 'debit', 1, $2, $3, 'test')`,
+            [TENANT_A, bad, `shape-${bad || "empty"}`],
+          ),
+          `currency = ${JSON.stringify(bad)}`,
+        ).rejects.toThrow(/ledger_entries_currency_shape|value too long/);
+      }
+    });
+
+    it("still admits a null currency where the column allows one", async () => {
+      // `ledger_accounts.currency` is nullable — a multi-currency account has no
+      // single currency. The `is null or` arm is documentation rather than
+      // logic (a CHECK passes on NULL anyway), but the behaviour it documents
+      // is worth pinning: a later "tidy-up" that made the column NOT NULL, or
+      // dropped the arm believing it load-bearing, should be a failing test.
+      await owner.query(`insert into tenants (id, name, slug) values ($1,'cur','cur-shape')
+                         on conflict (id) do nothing`, [TENANT_A]);
+
+      await expect(
+        owner.query(
+          `insert into ledger_accounts (tenant_id, ref, kind, currency)
+           values ($1, $2, 'house', null)`,
+          [TENANT_A, `shape-null-${Date.now()}`],
+        ),
+      ).resolves.toBeTruthy();
+    });
+  });
+
   describe("B12: the issuance tables enter the substrate with full posture", () => {
     for (const table of ["legal_entities", "assets"]) {
       it(`${table}: the runtime role holds exactly SELECT, INSERT, UPDATE, DELETE`, async () => {

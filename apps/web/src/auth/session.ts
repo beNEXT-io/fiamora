@@ -36,6 +36,24 @@ const ABSOLUTE_TTL_SECONDS = 12 * 60 * 60;
  * which drop the cookie outright — so sign-in appeared to succeed, then bounced
  * straight back to the sign-in page with nothing in the logs to explain it.
  *
+ * MEASURED rather than remembered, 2026-08-16, WebKit 26.5 (Safari 26's
+ * engine). It still reproduces, and the probe isolates the cause more precisely
+ * than the paragraph above did:
+ *
+ *     over http://localhost   __Host- + Secure  DROPPED
+ *                             Secure, no prefix DROPPED
+ *                             plain             stored
+ *     over https://localhost  all three         stored
+ *
+ * It is the `Secure` ATTRIBUTE that WebKit refuses over plain http, whatever
+ * the cookie is called — `__Host-` is not the trigger, it merely requires
+ * `Secure` and inherits the refusal. So the branching below is not a
+ * workaround for a prefix quirk; it is the only way to have a session on
+ * http at all in that engine.
+ *
+ * `pnpm smoke:webkit` re-measures this on every run and fails if the answer
+ * changes, so the claim cannot quietly rot into folklore.
+ *
  * Over https the hardened form is used and nothing is given up:
  *   `__Host-` pins Path=/ and FORBIDS Domain, which is what stops a session
  *   cookie being scoped to a parent domain and shared across a tenant's

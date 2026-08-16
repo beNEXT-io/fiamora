@@ -506,6 +506,26 @@ try {
   );
   log("/signed-in redirects when signed out");
 
+  // 13b. The root is a signpost, not a page. It used to render a scaffold
+  //      placeholder naming docs/specs/, CLAUDE.md and docs/adr/ to the open
+  //      internet — the one route with no auth in front of it, publishing the
+  //      repository's own layout. Asserted as a redirect AND as the absence of
+  //      those paths, because a future placeholder would satisfy neither.
+  const root = await fetch(`${ORIGIN}/`, { redirect: "manual" });
+  assert(
+    root.status >= 300 && root.status < 400,
+    `/ returned ${root.status} instead of redirecting`,
+  );
+  assert(
+    (root.headers.get("location") ?? "").includes("/sign-in"),
+    `/ sent an anonymous visitor to ${root.headers.get("location")} instead of /sign-in`,
+  );
+  const rootBody = await root.text();
+  for (const leaked of ["docs/specs", "docs/adr", "CLAUDE.md", "demo-script"]) {
+    assert(!rootBody.includes(leaked), `the root page leaked the internal path ${leaked}`);
+  }
+  log("/ redirects by session state and names no internal paths");
+
   // 13. Codes are single-use, and the pending cookie is the other half of the
   //     credential — so replaying BOTH must still fail. A code sits in an inbox,
   //     and inboxes get forwarded.

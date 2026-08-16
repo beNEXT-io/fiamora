@@ -1,0 +1,49 @@
+#!/bin/sh
+# Iron rule #6: gitleaks runs pre-commit AND in CI.
+#
+# The pre-commit half did not exist. CLAUDE.md has claimed it since the repo was
+# set up, there is no .husky and no core.hooksPath, so every commit went
+# unscanned until it reached CI — which is after the secret is already in the
+# history, where removing it means a rewrite rather than an amend. Found by
+# writing the block-test that was supposed to prove the guard worked.
+#
+# FAILS CLOSED. If neither a local gitleaks nor docker is available this refuses
+# the commit rather than waving it through: a scanner that silently skips is
+# indistinguishable from one that found nothing, and the difference matters
+# exactly once. Both escapes are deliberate and loud — see the message below.
+#
+# `git --staged` scans what is about to be committed rather than the whole
+# history, so it stays fast enough to run on every commit. NOT `protect`:
+# gitleaks removed that subcommand, and it now limps along on some builds
+# while erroring on others — both of which exit non-zero, so a hook using it
+# looks like it is catching secrets when it is only failing. That is how the
+# first version of this file passed its own test.
+set -eu
+
+GITLEAKS_VERSION="v8.30.1" # keep in step with .github/workflows/ci.yml
+
+if command -v gitleaks >/dev/null 2>&1; then
+  exec gitleaks git --staged --redact --no-banner
+fi
+
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  exec docker run --rm -v "$(pwd):/repo" -w /repo \
+    -e GIT_CONFIG_COUNT=1 \
+    -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+    "ghcr.io/gitleaks/gitleaks:${GITLEAKS_VERSION}" \
+    git --staged --redact --no-banner
+fi
+
+cat >&2 <<'MSG'
+pre-commit: cannot run gitleaks — no local binary and no running docker.
+
+Refusing the commit rather than skipping the scan. A secret reaching the
+history is a rewrite, not an amend, so this fails closed on purpose.
+
+  brew install gitleaks     (fastest)
+  or start Docker Desktop   (the pinned image is used instead)
+
+To bypass in a genuine emergency: git commit --no-verify — and then check
+what you committed.
+MSG
+exit 1
