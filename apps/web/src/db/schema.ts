@@ -188,10 +188,19 @@ export const assets = pgTable(
      * default (ADR-0011), which is what the column default records — never an
      * assumption baked into a query.
      *
-     * Deliberately no CHECK constraint. The valid set is the currency registry
-     * in `ledger/money.ts`, and copying six codes into SQL would create a
-     * second source of truth that drifts from it. Validation is at the edge,
-     * through `assertCurrency`.
+     * CHECK-constrained to the SHAPE of an ISO 4217 code, not to the set of
+     * them. The distinction is the whole design: `^[A-Z]{3}$` refuses `'gbp'`,
+     * `'GB'` and `''` without naming a single currency, so it adds no second
+     * copy of the registry to drift from `ledger/money.ts`. Membership stays at
+     * the edge, through `assertCurrency` — the database says "this is a
+     * currency code", the registry says "this is a currency we know".
+     *
+     * Born constrained on purpose. `normaliseStoredCurrency` in `platform`
+     * exists because `char` keeps the case it is handed, and a normaliser that
+     * is the ONLY wall is one bad writer away from silently comparing 'gbp'
+     * against 'GBP'. With this here it is defence-in-depth instead of the last
+     * line — and the older currency columns that still lack it are on the
+     * register for the same treatment (ADR-0009).
      *
      * Immutable once set. Nothing in `platform` updates `assets`, so today that
      * is structural rather than enforced; redenomination is deferred (ADR-0012)
@@ -229,6 +238,11 @@ export const assets = pgTable(
       sql`${t.instrumentType} in ('equity_share','bond_note','fund_unit','revenue_share','other')`,
     ),
     check("assets_total_supply_positive", sql`${t.totalSupply} > 0`),
+    /** The shape of an ISO 4217 code, not the set of them — see the column. */
+    check(
+      "assets_denomination_currency_shape",
+      sql`${t.denominationCurrency} ~ '^[A-Z]{3}$'`,
+    ),
   ],
 );
 

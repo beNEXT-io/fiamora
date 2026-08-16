@@ -38,13 +38,21 @@ const DEFAULT_CURRENCY = "GBP";
  * A currency code read back out of a `char(3)` column, put into the shape
  * `assertCurrency` produces.
  *
+ * `char` pads to width and keeps whatever case it was given, so 'gbp' and
+ * 'GB ' are things a column can hold — and comparing those raw against 'GBP'
+ * says "different currency" about a row that is nothing of the kind.
+ *
+ * Defence-in-depth, not the wall. Since migration 0010
+ * `assets.denomination_currency` is CHECK-constrained to `^[A-Z]{3}$`, so on
+ * that side this cannot fire; a normaliser that is the ONLY guarantee is one
+ * careless writer away from being wrong, which is why the constraint exists
+ * too. It is still load-bearing for `offerings.currency` and the other three
+ * older currency columns, which have no such CHECK yet — the retrofit sweep is
+ * on the ADR-0009 register.
+ *
  * Deliberately not `assertCurrency` itself: this is used in comparisons, where
  * an unrecognised stored code should make the comparison *fail* rather than
- * throw `UnknownCurrencyError` from underneath an unrelated operation. `char`
- * pads to width and stores whatever case it was given, so trimming and
- * uppercasing here is what stops a row written by a fixture or an importer
- * reading as a different currency from the identical one written through this
- * module.
+ * throw `UnknownCurrencyError` from underneath an unrelated operation.
  */
 function normaliseStoredCurrency(stored: string): string {
   return stored.trim().toUpperCase();

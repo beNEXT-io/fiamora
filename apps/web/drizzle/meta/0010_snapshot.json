@@ -1,5 +1,5 @@
 {
-  "id": "65a56248-d129-42c2-ba22-5ec979055567",
+  "id": "a7a52319-1e52-48ee-a6db-e91dd3973429",
   "prevId": "35f878b4-e542-41ad-8616-5c03007e77da",
   "version": "7",
   "dialect": "postgresql",
@@ -145,6 +145,10 @@
         "assets_total_supply_positive": {
           "name": "assets_total_supply_positive",
           "value": "\"assets\".\"total_supply\" > 0"
+        },
+        "assets_denomination_currency_shape": {
+          "name": "assets_denomination_currency_shape",
+          "value": "\"assets\".\"denomination_currency\" ~ '^[A-Z]{3}$'"
         }
       },
       "isRLSEnabled": false

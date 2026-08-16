@@ -75,7 +75,7 @@
     {
       "idx": 10,
       "version": "7",
-      "when": 1786899289744,
+      "when": 1786901387051,
       "tag": "0010_asset_denomination_currency",
       "breakpoints": true
     }

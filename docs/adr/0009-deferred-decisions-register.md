@@ -33,6 +33,28 @@ Deliberately deferred from the target architecture, with their triggers:
   would make every pre-filled amount unparseable on resubmit. That asymmetry is
   now asserted directly rather than left as a comment. Superseded by the entry
   below, which is the same subject framed correctly.
+- Retrofit the ISO 4217 **shape** CHECK onto the four older currency columns —
+  `offerings.currency`, `orders.currency`, `ledger_entries.currency` and
+  `ledger_accounts.currency`. `assets.denomination_currency` was born with
+  `CHECK (… ~ '^[A-Z]{3}$')` in migration 0010; the four that predate it are
+  guarded only by application code, so `char(3)` will hold `'gbp'`, `'GB '` or
+  `'x1!'` if anything ever writes one — and `platform`'s
+  `normaliseStoredCurrency` is currently the ONLY thing standing between that
+  and two spellings of one currency comparing as two currencies.
+
+  It constrains the **shape**, never the set: `^[A-Z]{3}$` names no currency, so
+  it adds no second copy of the registry (ADR-0011) to drift from. `'XYZ'` still
+  passes the database and is still refused by `assertCurrency`, which keeps
+  adding a currency an application decision rather than a migration. That
+  division is why this is cheap enough to be one small sweep.
+
+  `ledger_accounts.currency` is nullable, so its constraint reads
+  `currency is null or currency ~ '^[A-Z]{3}$'` — the others are NOT NULL.
+  Each needs its existing rows checked first: `ADD CONSTRAINT` validates
+  immediately, so a single non-conforming row fails the migration. Trigger:
+  **scheduled — the leftovers sweep**, the next small named PR. Not a trigger
+  waiting on an event: the argument for doing it is already made, and every
+  slice that adds a currency column without it widens the gap.
 - Locale-driven display formatting at the edge — the grouping that shipped
   above uses a comma for every currency, and that is an **en-GB operating
   default, not a property of the currency**. Grouping is reader-locale truth:

@@ -517,21 +517,23 @@ describe("offerings", () => {
       ).rejects.toThrow(OfferingCurrencyMismatchError);
     });
 
-    it("compares codes case-insensitively, because char(3) stores what it is given", async () => {
-      // The registry normalises on the way in, but a column is not a constraint
-      // on rows already at rest — a row written by a migration, a fixture or a
-      // future importer can hold 'gbp'. That is the same currency, not a
-      // mismatch, and refusing it would be a false alarm on real data.
+    it("compares codes case-insensitively, because offerings.currency is unconstrained", async () => {
+      // The asset side is constrained to `^[A-Z]{3}$` since migration 0010, so
+      // the odd spelling has to come from the OFFERING — and `offerings.currency`
+      // is one of the four older columns still without that CHECK (ADR-0009's
+      // retrofit sweep). This is exactly where `normaliseStoredCurrency` is
+      // still load-bearing rather than defence-in-depth.
+      //
+      // 'gbp' is the same currency as 'GBP', not a mismatch. Refusing it would
+      // be a false alarm on real data, and on a publish path, a false alarm is
+      // an issuer told their offering is malformed when it is not.
       await anActiveRuleset();
       const assetId = await anAsset(100n);
-      await owner.query(`update assets set denomination_currency = 'gbp' where id = $1`, [assetId]);
+      const offeringId = await aDraft(assetId, 60n);
+      await owner.query(`update offerings set currency = 'gbp' where id = $1`, [offeringId]);
 
       await expect(
-        publishOffering({
-          tenantId: TENANT_ONE,
-          actorUserId: ACTOR,
-          offeringId: await aDraft(assetId, 60n),
-        }),
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
       ).resolves.toBeTruthy();
     });
   });

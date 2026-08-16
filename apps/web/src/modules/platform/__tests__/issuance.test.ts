@@ -447,19 +447,27 @@ describe("issuance writers", () => {
         expect(again.assetId).toBe(first.assetId);
       });
 
-      it("does not mistake a stored spelling for a different currency", async () => {
+      it("cannot be handed a stored spelling to disagree with", async () => {
         // The case the test above does NOT cover: there both calls went through
         // `assertCurrency`, so both were already uppercase and the comparison
-        // could not have failed. This one puts the odd spelling in the COLUMN,
-        // which is where it actually comes from — `char(3)` keeps the case it
-        // was handed, so a fixture, an importer or a migration can leave 'gbp'
-        // behind. Comparing raw would then refuse a legitimate retry as a
-        // conflict, and only on rows nobody wrote through this function.
+        // could not have failed. The odd spelling has to arrive in the COLUMN
+        // to matter — and since 0010 the column refuses it, which is the point
+        // of constraining the shape at birth. `normaliseStoredCurrency` in
+        // `createAsset` is now the second wall rather than the only one.
+        //
+        // Asserted as the database's refusal rather than as the normaliser's
+        // tolerance, because that is where the guarantee actually lives. The
+        // normaliser still earns its place on the columns without this
+        // constraint yet — see the offering-side test in offerings.test.ts, and
+        // the retrofit sweep on the ADR-0009 register.
         const legalEntityId = await anEntity();
         const first = await createAsset(asset(legalEntityId));
-        await owner.query(`update assets set denomination_currency = 'gbp' where id = $1`, [
-          first.assetId,
-        ]);
+
+        await expect(
+          owner.query(`update assets set denomination_currency = 'gbp' where id = $1`, [
+            first.assetId,
+          ]),
+        ).rejects.toThrow(/assets_denomination_currency_shape/);
 
         const again = await createAsset(asset(legalEntityId));
         expect(again.created).toBe(false);

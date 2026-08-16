@@ -132,12 +132,7 @@ describe("issuance schema (ADR-0012)", () => {
       expect(rows[0].unset).toBe(0);
     });
 
-    it("carries no CHECK constraint, deliberately", async () => {
-      // The valid set is the currency registry in ledger/money.ts (ADR-0011).
-      // A copy of it in SQL would be a second source of truth that drifts from
-      // the first one silently, so validation is at the edge via
-      // `assertCurrency`. Asserted so its absence reads as a decision — and so
-      // that adding one later is a conversation rather than a surprise.
+    it("is CHECK-constrained to the shape of an ISO 4217 code", async () => {
       const { rows } = await owner.query(
         `select con.conname
            from pg_constraint con
@@ -146,7 +141,50 @@ describe("issuance schema (ADR-0012)", () => {
           where c.relname = 'assets' and con.contype = 'c'
             and a.attname = 'denomination_currency'`,
       );
-      expect(rows.map((r) => r.conname)).toEqual([]);
+      expect(rows.map((r) => r.conname)).toEqual(["assets_denomination_currency_shape"]);
+    });
+
+    it("refuses a code that is not three uppercase letters", async () => {
+      // Case matters because `char` keeps whatever it is handed, and 'gbp'
+      // compared against 'GBP' is two currencies to anything reading the column
+      // raw. This is what makes `normaliseStoredCurrency` in `platform`
+      // defence-in-depth rather than the only wall.
+      //
+      // 'GB ' is here because `char(3)` pads to width: a two-letter code does
+      // not become a short string, it becomes a padded one, and a regex written
+      // without anchors would have let it through.
+      for (const bad of ["gbp", "GB", "GB ", "G8P", "", "£££"]) {
+        await expect(
+          owner.query(
+            `insert into assets (tenant_id, legal_entity_id, name, instrument_type,
+                                 total_supply, denomination_currency)
+             values ($1, $2, $3, 'equity_share', 1000, $4)`,
+            [TENANT_A, ENTITY_A, `shape-check-${bad || "empty"}`, bad],
+          ),
+          `denomination_currency = ${JSON.stringify(bad)}`,
+        ).rejects.toThrow(/assets_denomination_currency_shape|value too long/);
+      }
+    });
+
+    it("accepts a well-formed code the registry has never heard of", async () => {
+      // The division of labour, asserted rather than described. The constraint
+      // knows the SHAPE of a currency code; only `ledger`'s registry knows the
+      // SET, and `createAsset` is where that is enforced (see the platform
+      // tests, where 'XYZ' is refused with UnknownCurrencyError).
+      //
+      // Deliberate: a CHECK listing the six known codes would be a second copy
+      // of the registry, and adding a currency would become a migration rather
+      // than an application decision.
+      await expect(
+        owner.query(
+          `insert into assets (tenant_id, legal_entity_id, name, instrument_type,
+                               total_supply, denomination_currency)
+           values ($1, $2, 'shape-check-unknown', 'equity_share', 1000, 'XYZ')`,
+          [TENANT_A, ENTITY_A],
+        ),
+      ).resolves.toBeTruthy();
+
+      await owner.query(`delete from assets where name = 'shape-check-unknown'`);
     });
   });
 

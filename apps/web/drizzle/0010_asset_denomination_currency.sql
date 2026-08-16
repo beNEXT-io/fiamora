@@ -11,12 +11,27 @@
 -- the platform can actually settle is `OFFERABLE` in ledger/money.ts. The two
 -- move independently, which is why this is a column and not a constant.
 --
--- No CHECK constraint, deliberately. The set of valid codes is the currency
--- registry (ADR-0011), and a copy of it in SQL is a second source of truth that
--- drifts from the first one silently. The edge validates via `assertCurrency`.
+-- THE CHECK CONSTRAINS THE SHAPE, NOT THE SET. `^[A-Z]{3}$` refuses 'gbp',
+-- 'GB', '' and 'x1!' without naming a single currency, so it adds no copy of
+-- the registry (ADR-0011) that could drift from it. Membership stays at the
+-- edge in `assertCurrency`: the database says "this is a currency code", the
+-- registry says "this is a currency we know". 'XYZ' therefore passes here and
+-- is refused there, which is the correct division — a new currency must be an
+-- application decision, never a migration.
+--
+-- Born constrained deliberately. `normaliseStoredCurrency` in `platform`
+-- exists because `char` keeps the case it is handed; a normaliser that is the
+-- only wall is one careless writer away from comparing 'gbp' against 'GBP' and
+-- calling them different currencies. With the constraint here that normaliser
+-- is defence-in-depth rather than the last line. The four older currency
+-- columns still lack it — `offerings`, `orders`, `ledger_entries`,
+-- `ledger_accounts` — and are on the ADR-0009 register for one small
+-- retrofitting sweep.
 --
 -- Additive: ADD COLUMN with a non-volatile DEFAULT backfills existing rows in
--- place, so no data migration and no table rewrite. RLS and grants are
+-- place, so no data migration and no table rewrite. The constraint is added
+-- after, against rows that are all 'GBP' by that default. RLS and grants are
 -- untouched — existing table, ADR-0010 posture inherited, and table-level
 -- grants already cover columns added later.
-ALTER TABLE "assets" ADD COLUMN "denomination_currency" char(3) DEFAULT 'GBP' NOT NULL;
+ALTER TABLE "assets" ADD COLUMN "denomination_currency" char(3) DEFAULT 'GBP' NOT NULL;--> statement-breakpoint
+ALTER TABLE "assets" ADD CONSTRAINT "assets_denomination_currency_shape" CHECK ("assets"."denomination_currency" ~ '^[A-Z]{3}$');
