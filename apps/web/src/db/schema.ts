@@ -178,6 +178,37 @@ export const assets = pgTable(
     }).notNull(),
     /** Token units. Not money — no currency pairs with it (ADR-0011 §4). */
     totalSupply: bigint("total_supply", { mode: "bigint" }).notNull(),
+    /**
+     * What the instrument is *worth* in — the currency every offering of this
+     * asset must price in (ADR-0012 invariant 4, amendment 2026-08-16).
+     *
+     * Distinct from what the platform *settles*: denomination is a property of
+     * the instrument, so a UK entity may issue a USD bond, while `isOfferable`
+     * decides what money can actually change hands here. GBP is the operating
+     * default (ADR-0011), which is what the column default records — never an
+     * assumption baked into a query.
+     *
+     * CHECK-constrained to the SHAPE of an ISO 4217 code, not to the set of
+     * them. The distinction is the whole design: `^[A-Z]{3}$` refuses `'gbp'`,
+     * `'GB'` and `''` without naming a single currency, so it adds no second
+     * copy of the registry to drift from `ledger/money.ts`. Membership stays at
+     * the edge, through `assertCurrency` — the database says "this is a
+     * currency code", the registry says "this is a currency we know".
+     *
+     * Born constrained on purpose. `normaliseStoredCurrency` in `platform`
+     * exists because `char` keeps the case it is handed, and a normaliser that
+     * is the ONLY wall is one bad writer away from silently comparing 'gbp'
+     * against 'GBP'. With this here it is defence-in-depth instead of the last
+     * line — and the older currency columns that still lack it are on the
+     * register for the same treatment (ADR-0009).
+     *
+     * Immutable once set. Nothing in `platform` updates `assets`, so today that
+     * is structural rather than enforced; redenomination is deferred (ADR-0012)
+     * and is where an explicit guard would belong.
+     */
+    denominationCurrency: char("denomination_currency", { length: 3 })
+      .notNull()
+      .default("GBP"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -207,6 +238,11 @@ export const assets = pgTable(
       sql`${t.instrumentType} in ('equity_share','bond_note','fund_unit','revenue_share','other')`,
     ),
     check("assets_total_supply_positive", sql`${t.totalSupply} > 0`),
+    /** The shape of an ISO 4217 code, not the set of them — see the column. */
+    check(
+      "assets_denomination_currency_shape",
+      sql`${t.denominationCurrency} ~ '^[A-Z]{3}$'`,
+    ),
   ],
 );
 

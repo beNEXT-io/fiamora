@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import {
   InvalidRequestError,
   NoActiveRulesetError,
+  OfferingCurrencyMismatchError,
   SupplyExceededError,
   UnknownAssetError,
   UnknownMarketplaceError,
@@ -85,7 +86,11 @@ describe("offerings", () => {
   });
 
   /** An asset of `supply` tokens, for the given tenant. */
-  async function anAsset(supply: bigint, tenantId = TENANT_ONE): Promise<string> {
+  async function anAsset(
+    supply: bigint,
+    tenantId = TENANT_ONE,
+    denominationCurrency?: string,
+  ): Promise<string> {
     const { legalEntityId } = await createLegalEntity({
       tenantId,
       actorUserId: ACTOR,
@@ -101,6 +106,7 @@ describe("offerings", () => {
       name: "Ordinary Shares",
       instrumentType: "equity_share",
       totalSupply: supply,
+      denominationCurrency,
     });
     return assetId;
   }
@@ -423,6 +429,112 @@ describe("offerings", () => {
         [assetId],
       );
       expect(BigInt(rows[0].total)).toBe(60n);
+    });
+  });
+
+  /**
+   * ADR-0012 invariant 4 (amendment 2026-08-16) — an offering prices in its
+   * asset's denomination currency, or it does not publish.
+   *
+   * Enforced at publish rather than at create, on the same doctrine as B13
+   * above: drafts sketch, publishing enforces. Two routes reach a mismatch and
+   * both are exercised, because they fail differently.
+   */
+  describe("invariant 4: an offering prices in its asset's currency", () => {
+    it("publishes when the currencies agree", async () => {
+      // First, so the tests below are known to be discriminating rather than
+      // merely throwing: everything here is one currency code away from this.
+      await anActiveRuleset();
+      const assetId = await anAsset(100n, TENANT_ONE, "GBP");
+
+      await expect(
+        publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId: await aDraft(assetId, 60n),
+        }),
+      ).resolves.toBeTruthy();
+    });
+
+    it("refuses a GBP offering against a USD-denominated asset", async () => {
+      // Reachable through the module API alone, which the amendment did not
+      // anticipate. `createAsset` validates the denomination against the
+      // registry but NOT against `isOfferable` — a UK entity may issue a USD
+      // bond — while `createOffering` refuses USD as not settleable. So an
+      // issuer with a USD asset gets a GBP price by the only route open, and
+      // this is where that stops.
+      await anActiveRuleset();
+      const assetId = await anAsset(100n, TENANT_ONE, "USD");
+      const offeringId = await aDraft(assetId, 60n);
+
+      try {
+        await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId });
+        expect.unreachable("should have refused a currency mismatch");
+      } catch (error) {
+        expect(error).toBeInstanceOf(OfferingCurrencyMismatchError);
+        const e = error as OfferingCurrencyMismatchError;
+        expect(e.assetId).toBe(assetId);
+        expect(e.offeringCurrency).toBe("GBP");
+        expect(e.denominationCurrency).toBe("USD");
+      }
+
+      // Refused, not silently converted: there is no FX in phase 0a to convert
+      // with, and the draft is left exactly as it was.
+      const { rows } = await owner.query(`select status from offerings where id = $1`, [offeringId]);
+      expect(rows[0].status).toBe("draft");
+    });
+
+    it("refuses when the asset is redenominated under a waiting draft", async () => {
+      // The case the guard is positioned for, and the reason it sits inside the
+      // FOR UPDATE transaction rather than before it. An owner-level write
+      // because RLS is not the point here — the point is that the asset row can
+      // change between drafting and publishing, and the check must read the row
+      // it locked rather than one it saw earlier.
+      await anActiveRuleset();
+      const assetId = await anAsset(100n);
+      const offeringId = await aDraft(assetId, 60n);
+
+      await owner.query(`update assets set denomination_currency = 'EUR' where id = $1`, [assetId]);
+
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+      ).rejects.toThrow(OfferingCurrencyMismatchError);
+    });
+
+    it("checks the currency before the supply, so the error names the real fault", async () => {
+      // A draft that is both mis-denominated AND oversubscribed must report the
+      // currency. Told "not enough tokens", an operator reduces the allocation
+      // and publishes again into the same refusal, having fixed nothing.
+      await anActiveRuleset();
+      const assetId = await anAsset(100n, TENANT_ONE, "USD");
+
+      await expect(
+        publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId: await aDraft(assetId, 500n),
+        }),
+      ).rejects.toThrow(OfferingCurrencyMismatchError);
+    });
+
+    it("compares codes case-insensitively, because offerings.currency is unconstrained", async () => {
+      // The asset side is constrained to `^[A-Z]{3}$` since migration 0010, so
+      // the odd spelling has to come from the OFFERING — and `offerings.currency`
+      // is one of the four older columns still without that CHECK (ADR-0009's
+      // retrofit sweep). This is exactly where `normaliseStoredCurrency` is
+      // still load-bearing rather than defence-in-depth.
+      //
+      // 'gbp' is the same currency as 'GBP', not a mismatch. Refusing it would
+      // be a false alarm on real data, and on a publish path, a false alarm is
+      // an issuer told their offering is malformed when it is not.
+      await anActiveRuleset();
+      const assetId = await anAsset(100n);
+      const offeringId = await aDraft(assetId, 60n);
+      await owner.query(`update offerings set currency = 'gbp' where id = $1`, [offeringId]);
+
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+      ).resolves.toBeTruthy();
     });
   });
 

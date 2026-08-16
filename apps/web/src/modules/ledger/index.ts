@@ -28,6 +28,7 @@ export {
   InvalidAmountError,
   UnknownCurrencyError,
   assertCurrency,
+  currencyLabel,
   formatMoney,
   isOfferable,
   minorUnitExponent,

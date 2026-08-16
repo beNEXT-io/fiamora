@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
   InvalidRequestError,
@@ -63,8 +64,7 @@ export function LegalEntitySection({
         redirect("/signed-in/issuance?msg=entity_conflict");
       }
       if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=entity_invalid");
-      const { name, code, constraint } = cause as Record<string, unknown>;
-      console.error("[platform] createLegalEntity failed", { name, code, constraint });
+      logDriverError("platform", "createLegalEntity", cause);
       redirect("/signed-in/issuance?msg=failed");
     }
 

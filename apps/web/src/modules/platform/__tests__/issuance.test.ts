@@ -10,6 +10,7 @@ import {
   listAssets,
   listLegalEntities,
 } from "../index";
+import { UnknownCurrencyError } from "@/modules/ledger";
 import { appPool, ownerPool } from "@/db/__tests__/helpers";
 
 /**
@@ -232,6 +233,61 @@ describe("issuance writers", () => {
       expect(BigInt(rows[0].total_supply)).toBe(1_000_000n);
     });
 
+    it("denominates in the operating currency when none is named", async () => {
+      const legalEntityId = await anEntity();
+      const { assetId } = await createAsset(asset(legalEntityId));
+
+      const { rows } = await owner.query(
+        `select denomination_currency from assets where id = $1`,
+        [assetId],
+      );
+      expect(rows[0].denomination_currency).toBe("GBP");
+    });
+
+    it("accepts a currency the platform cannot settle in", async () => {
+      // Denomination is validated against the registry but NOT against
+      // `isOfferable`. ADR-0012 is explicit that a UK entity may issue a USD
+      // bond: what an instrument is worth in is a property of the instrument,
+      // while what money can change hands here is an operational commitment
+      // (ADR-0011). Such an asset simply has no publishable offering yet —
+      // `publishOffering` is what says so, not this.
+      const legalEntityId = await anEntity();
+      const { assetId } = await createAsset(
+        asset(legalEntityId, { denominationCurrency: "USD", name: "Series B Notes" }),
+      );
+
+      const { rows } = await owner.query(
+        `select denomination_currency from assets where id = $1`,
+        [assetId],
+      );
+      expect(rows[0].denomination_currency).toBe("USD");
+    });
+
+    it("refuses a currency the registry has never heard of", async () => {
+      const legalEntityId = await anEntity();
+      await expect(
+        createAsset(asset(legalEntityId, { denominationCurrency: "XYZ" })),
+      ).rejects.toThrow(UnknownCurrencyError);
+
+      const { rows } = await owner.query(`select id from assets where tenant_id = $1`, [
+        TENANT_ONE,
+      ]);
+      expect(rows, "the refused call must not have written").toHaveLength(0);
+    });
+
+    it("normalises the code, so a column never holds a stray spelling", async () => {
+      const legalEntityId = await anEntity();
+      const { assetId } = await createAsset(
+        asset(legalEntityId, { denominationCurrency: "  usd  ", name: "Series C Notes" }),
+      );
+
+      const { rows } = await owner.query(
+        `select denomination_currency from assets where id = $1`,
+        [assetId],
+      );
+      expect(rows[0].denomination_currency).toBe("USD");
+    });
+
     it("refuses a legal entity belonging to another tenant", async () => {
       // The guard this test exists for: PostgreSQL runs FK checks as the table
       // owner and does not apply RLS to them, so the foreign key alone would
@@ -350,6 +406,72 @@ describe("issuance writers", () => {
         await expect(
           createAsset(asset(legalEntityId, { totalSupply: 2_000_000n })),
         ).rejects.toThrow(AssetNameTaken);
+      });
+
+      it("refuses a different denomination under the same name", async () => {
+        // Without this the get-or-create would treat it as a retry and hand
+        // back the GBP asset, and the caller would then price an offering
+        // against a denomination it never asked for. Denomination is part of
+        // what the asset IS (ADR-0012 invariant 4), so it belongs in the
+        // comparison beside instrument type and supply rather than being
+        // carried along by whichever call happened to create the row.
+        const legalEntityId = await anEntity();
+        const first = await createAsset(asset(legalEntityId));
+
+        try {
+          await createAsset(asset(legalEntityId, { denominationCurrency: "USD" }));
+          expect.unreachable("should have refused");
+        } catch (error) {
+          expect(error).toBeInstanceOf(AssetNameTaken);
+          expect((error as AssetNameTaken).assetId).toBe(first.assetId);
+          expect((error as AssetNameTaken).field).toBe("denominationCurrency");
+        }
+
+        const { rows } = await owner.query(
+          `select denomination_currency from assets where id = $1`,
+          [first.assetId],
+        );
+        expect(rows[0].denomination_currency, "the refused call must not have written").toBe("GBP");
+      });
+
+      it("still retries idempotently when the denomination is spelled differently", async () => {
+        // `assertCurrency` normalises case, so "gbp" and "GBP" are the same
+        // currency and the second call is a retry. A conflict here would be a
+        // false alarm — and the kind that only shows up in production, from a
+        // client that happened to lowercase its payload.
+        const legalEntityId = await anEntity();
+        const first = await createAsset(asset(legalEntityId, { denominationCurrency: "GBP" }));
+        const again = await createAsset(asset(legalEntityId, { denominationCurrency: "gbp" }));
+
+        expect(again.created).toBe(false);
+        expect(again.assetId).toBe(first.assetId);
+      });
+
+      it("cannot be handed a stored spelling to disagree with", async () => {
+        // The case the test above does NOT cover: there both calls went through
+        // `assertCurrency`, so both were already uppercase and the comparison
+        // could not have failed. The odd spelling has to arrive in the COLUMN
+        // to matter — and since 0010 the column refuses it, which is the point
+        // of constraining the shape at birth. `normaliseStoredCurrency` in
+        // `createAsset` is now the second wall rather than the only one.
+        //
+        // Asserted as the database's refusal rather than as the normaliser's
+        // tolerance, because that is where the guarantee actually lives. The
+        // normaliser still earns its place on the columns without this
+        // constraint yet — see the offering-side test in offerings.test.ts, and
+        // the retrofit sweep on the ADR-0009 register.
+        const legalEntityId = await anEntity();
+        const first = await createAsset(asset(legalEntityId));
+
+        await expect(
+          owner.query(`update assets set denomination_currency = 'gbp' where id = $1`, [
+            first.assetId,
+          ]),
+        ).rejects.toThrow(/assets_denomination_currency_shape/);
+
+        const again = await createAsset(asset(legalEntityId));
+        expect(again.created).toBe(false);
+        expect(again.assetId).toBe(first.assetId);
       });
 
       it("scopes the rule to one issuer, not to the tenant", async () => {
