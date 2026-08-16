@@ -1,11 +1,18 @@
 import { redirect } from "next/navigation";
+import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
-import { InvalidAmountError, formatMoney, moneyFromMinorUnits } from "@/modules/ledger";
+import {
+  InvalidAmountError,
+  currencyLabel,
+  formatMoney,
+  moneyFromMinorUnits,
+} from "@/modules/ledger";
 import {
   type AssetSummary,
   InvalidRequestError,
   type MarketplaceSummary,
   NoActiveRulesetError,
+  OfferingCurrencyMismatchError,
   type OfferingSummary,
   SupplyExceededError,
   UnknownAssetError,
@@ -26,6 +33,20 @@ import {
   labelClass,
   submitClass,
 } from "./shared";
+
+/**
+ * The currency a price is entered in. GBP because that is what the platform
+ * settles (`isOfferable`), and `createOffering` applies the same default — this
+ * names the glyph, it does not choose the currency.
+ *
+ * It should eventually come from the *asset's* denomination rather than from
+ * here, since ADR-0012 invariant 4 says those must agree. That needs the form
+ * to react to the asset picker, which needs client JavaScript this page does
+ * not have; both arrive with the first non-GBP offerable currency (ADR-0012's
+ * deferred entry). Until then every asset is GBP-denominated and the two
+ * cannot disagree.
+ */
+const PRICE_SYMBOL = currencyLabel("GBP");
 
 /**
  * The junction of ADR-0012's two axes: what (asset) × where (marketplace) ×
@@ -81,8 +102,7 @@ export function OfferingSection({
       if (cause instanceof InvalidRequestError || cause instanceof InvalidAmountError) {
         redirect("/signed-in/issuance?msg=offering_invalid");
       }
-      const { name, code, constraint } = cause as Record<string, unknown>;
-      console.error("[platform] createOffering failed", { name, code, constraint });
+      logDriverError("platform", "createOffering", cause);
       redirect("/signed-in/issuance?msg=failed");
     }
 
@@ -109,8 +129,28 @@ export function OfferingSection({
       }
       if (cause instanceof SupplyExceededError) redirect("/signed-in/issuance?msg=offering_supply");
       if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=offering_invalid");
-      const { name, code, constraint } = cause as Record<string, unknown>;
-      console.error("[platform] publishOffering failed", { name, code, constraint });
+      // ADR-0012 invariant 4. Caught by name so it is logged as itself rather
+      // than as an unrecognised driver error, but mapped to the generic banner
+      // rather than its own: this page has no denomination picker, so every
+      // asset is GBP-denominated and no submission can produce a mismatch. A
+      // banner string no user can reach is the same "unimplemented feature"
+      // smell that kept the `cancelled` status out of SPEC-0002. It gets real
+      // wording when the picker lands (ADR-0012's deferred entry) — by which
+      // point the form derives its currency from the asset, and this becomes
+      // unreachable again, for a better reason.
+      if (cause instanceof OfferingCurrencyMismatchError) {
+        // Logged with its own fields rather than through `logDriverError`: that
+        // narrows a *driver* error down to name/code/constraint, which for a
+        // typed error would discard the only three facts worth having. Currency
+        // codes are identifiers, not amounts, so there is nothing to withhold.
+        console.error("[platform] publishOffering refused a currency mismatch", {
+          assetId: cause.assetId,
+          offeringCurrency: cause.offeringCurrency,
+          denominationCurrency: cause.denominationCurrency,
+        });
+        redirect("/signed-in/issuance?msg=failed");
+      }
+      logDriverError("platform", "publishOffering", cause);
       redirect("/signed-in/issuance?msg=failed");
     }
 
@@ -234,7 +274,7 @@ export function OfferingSection({
           />
 
           <label htmlFor="pricePerToken" className={labelClass}>
-            Price per token (£)
+            Price per token ({PRICE_SYMBOL})
           </label>
           <input
             id="pricePerToken"

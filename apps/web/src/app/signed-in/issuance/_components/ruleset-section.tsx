@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
   type ActiveRuleset,
@@ -11,6 +12,7 @@ import {
 import {
   CurrencyNotOfferableError,
   InvalidAmountError,
+  currencyLabel,
   formatMoney,
   minorUnitExponent,
   moneyFromMinorUnits,
@@ -39,6 +41,11 @@ const LIMIT_CURRENCY = "GBP";
  * is what actually decides.
  */
 const poundsPattern = `[0-9]+(\\.[0-9]{1,${minorUnitExponent(LIMIT_CURRENCY)}})?`;
+
+/** The glyph beside a money field, from the registry rather than typed into
+ *  JSX — the same reason the exponent above is looked up. A hardcoded "£"
+ *  survives a currency change silently; this does not. */
+const LIMIT_SYMBOL = currencyLabel(LIMIT_CURRENCY);
 
 const JURISDICTIONS = [
   { code: "GB", label: "United Kingdom" },
@@ -105,8 +112,7 @@ export function RulesetSection({
       if (cause instanceof InvalidRulesetError || cause instanceof InvalidAmountError) {
         redirect("/signed-in/issuance?msg=ruleset_invalid");
       }
-      const { name, code, constraint } = cause as Record<string, unknown>;
-      console.error("[compliance] compileRuleset failed", { name, code, constraint });
+      logDriverError("compliance", "compileRuleset", cause);
       redirect("/signed-in/issuance?msg=failed");
     }
 
@@ -114,8 +120,7 @@ export function RulesetSection({
       await activateRuleset({ tenantId: owned.id, actorUserId: actor.userId, version });
     } catch (cause) {
       if (cause instanceof InvalidRulesetError) redirect("/signed-in/issuance?msg=ruleset_invalid");
-      const { name, code, constraint } = cause as Record<string, unknown>;
-      console.error("[compliance] activateRuleset failed", { name, code, constraint });
+      logDriverError("compliance", "activateRuleset", cause);
       redirect("/signed-in/issuance?msg=failed");
     }
 
@@ -202,7 +207,7 @@ export function RulesetSection({
         </fieldset>
 
         <label htmlFor="minInvestment" className={labelClass}>
-          Minimum investment (£)
+          Minimum investment ({LIMIT_SYMBOL})
         </label>
         <input
           id="minInvestment"
@@ -215,7 +220,7 @@ export function RulesetSection({
         />
 
         <label htmlFor="maxInvestment" className={labelClass}>
-          Maximum investment (£)
+          Maximum investment ({LIMIT_SYMBOL})
         </label>
         <input
           id="maxInvestment"

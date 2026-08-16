@@ -5,6 +5,7 @@ import {
   InvalidAmountError,
   UnknownCurrencyError,
   assertCurrency,
+  currencyLabel,
   formatMoney,
   isOfferable,
   minorUnitExponent,
@@ -72,6 +73,25 @@ describe("currency registry (B1)", () => {
     const error = new CurrencyNotOfferableError(JPY);
     expect(error.currency).toBe(JPY);
     expect(error.name).toBe("CurrencyNotOfferableError");
+  });
+
+  it("labels a currency the same way formatMoney does", () => {
+    // The point of `currencyLabel` is that a form reading "Minimum investment
+    // (£)" and an amount reading "KWD 12.345" can never disagree, so it is
+    // asserted against `formatMoney` rather than against a hardcoded glyph —
+    // a copy of the symbol table here would be the second source of truth the
+    // helper exists to remove.
+    expect(currencyLabel(GBP)).toBe("£");
+    expect(currencyLabel(KWD)).toBe(KWD);
+    expect(currencyLabel("gbp")).toBe("£");
+
+    for (const currency of [GBP, JPY, KWD] as const) {
+      expect(formatMoney({ amount: 0n, currency }).startsWith(currencyLabel(currency))).toBe(true);
+    }
+  });
+
+  it("refuses to label a currency the registry has never heard of", () => {
+    expect(() => currencyLabel("XYZ")).toThrow(UnknownCurrencyError);
   });
 });
 
@@ -232,7 +252,61 @@ describe("formatMoney / toDecimalString (B10)", () => {
   });
 
   it("does not invent a decimal point for a 0-digit currency", () => {
-    expect(formatMoney({ amount: 1000000n, currency: JPY })).toBe("¥1000000");
+    expect(formatMoney({ amount: 1000000n, currency: JPY })).toBe("¥1,000,000");
+  });
+
+  const grouped: Array<[bigint, CurrencyCode, string]> = [
+    // The boundary, from both sides — the off-by-one a grouping regex gets wrong.
+    [99999n, GBP, "£999.99"],
+    [100000n, GBP, "£1,000.00"],
+    [99999999n, GBP, "£999,999.99"],
+    [100000000n, GBP, "£1,000,000.00"],
+    // 0-digit: the whole number is the integer part, so all of it groups.
+    [999n, JPY, "¥999"],
+    [1000n, JPY, "¥1,000"],
+    [1000000n, JPY, "¥1,000,000"],
+    // 3-digit: `12,345.678` — the integer half groups, the fils do not. A
+    // fraction split into `12.345,678` would read as a second amount.
+    [12345678n, KWD, "KWD 12,345.678"],
+    [999999n, KWD, "KWD 999.999"],
+    [1000000n, KWD, "KWD 1,000.000"],
+    // The sign still leads, in both spellings.
+    [-125000n, GBP, "-£1,250.00"],
+    [-1000000n, JPY, "-¥1,000,000"],
+    [-12345678n, KWD, "-KWD 12,345.678"],
+  ];
+
+  it.each(grouped)("%s %s groups thousands as %s", (amount, currency, display) => {
+    expect(formatMoney({ amount, currency })).toBe(display);
+  });
+
+  it("never groups toDecimalString, whatever formatMoney does", () => {
+    // The load-bearing asymmetry. `toDecimalString` round-trips through
+    // `parseMoney` and pre-fills form fields; `parseMoney` refuses separators on
+    // purpose, so grouping here would make every pre-filled amount unparseable
+    // the moment its form was resubmitted. Asserted rather than left to the
+    // round-trip table, because that table would fail with an unhelpful
+    // diff — this one names the reason.
+    const big: Money[] = [
+      { amount: 100000000n, currency: GBP },
+      { amount: 1000000n, currency: JPY },
+      { amount: 1000000n, currency: KWD },
+      { amount: -100000000n, currency: GBP },
+    ];
+    for (const money of big) {
+      expect(toDecimalString(money), `${money.currency} decimal is ungrouped`).not.toContain(",");
+      expect(formatMoney(money), `${money.currency} display is grouped`).toContain(",");
+    }
+  });
+
+  it("still refuses to parse what it now displays", () => {
+    // `formatMoney` emits separators, so copy-pasting a figure off the screen
+    // into a form is a real path rather than a hypothetical one. It must fail
+    // loudly: a parser that skipped commas would read "1,000" as either 1000 or
+    // 1, and both are defensible, which is exactly why neither is acceptable.
+    for (const input of ["1,000.00", "1,000", "100,000.00", "12,345.678"]) {
+      expect(() => parseMoney(input, GBP), `parseMoney(${input})`).toThrow(InvalidAmountError);
+    }
   });
 
   it("leads with the sign in both spellings", () => {

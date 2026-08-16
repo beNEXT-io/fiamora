@@ -178,6 +178,28 @@ export const assets = pgTable(
     }).notNull(),
     /** Token units. Not money — no currency pairs with it (ADR-0011 §4). */
     totalSupply: bigint("total_supply", { mode: "bigint" }).notNull(),
+    /**
+     * What the instrument is *worth* in — the currency every offering of this
+     * asset must price in (ADR-0012 invariant 4, amendment 2026-08-16).
+     *
+     * Distinct from what the platform *settles*: denomination is a property of
+     * the instrument, so a UK entity may issue a USD bond, while `isOfferable`
+     * decides what money can actually change hands here. GBP is the operating
+     * default (ADR-0011), which is what the column default records — never an
+     * assumption baked into a query.
+     *
+     * Deliberately no CHECK constraint. The valid set is the currency registry
+     * in `ledger/money.ts`, and copying six codes into SQL would create a
+     * second source of truth that drifts from it. Validation is at the edge,
+     * through `assertCurrency`.
+     *
+     * Immutable once set. Nothing in `platform` updates `assets`, so today that
+     * is structural rather than enforced; redenomination is deferred (ADR-0012)
+     * and is where an explicit guard would belong.
+     */
+    denominationCurrency: char("denomination_currency", { length: 3 })
+      .notNull()
+      .default("GBP"),
     createdAt: createdAt(),
   },
   (t) => [

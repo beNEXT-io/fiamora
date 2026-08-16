@@ -163,6 +163,20 @@ export function offerableCurrencies(): CurrencyCode[] {
 }
 
 /**
+ * How a currency is named in a form label: `"£"` for GBP, `"KWD"` where the
+ * registry has no Latin symbol.
+ *
+ * Exists so `Minimum investment (£)` in JSX becomes a lookup rather than a
+ * literal glyph. The same symbol-or-code rule `formatMoney` applies, and
+ * deliberately the same function's worth of logic — a label reading `£` above a
+ * field whose values render as `KWD 12.345` is worse than either alone.
+ */
+export function currencyLabel(currency: string): string {
+  const code = assertCurrency(currency);
+  return info(code).symbol ?? code;
+}
+
+/**
  * The database path: a `bigint` minor-units column and a `char(3)` currency
  * column become a `Money`.
  *
@@ -266,7 +280,25 @@ export function toDecimalString(money: Money): string {
 }
 
 /**
- * The display form: `£12.50`, `¥100`, `KWD 12.345`, `-£12.50`, `-KWD 12.345`.
+ * Thousands separators for the integer part: `100000` becomes `100,000`.
+ *
+ * The comma is an **en-GB operating default, not a property of the currency** —
+ * it does not belong in the registry beside the exponent. A German reader
+ * writes `1.000.000,00` for USD and an Indian reader groups in lakhs, so
+ * grouping is a fact about who is reading, while the exponent is a fact about
+ * the money. Conflating them would put six speculative guesses in the registry
+ * and still be wrong for the first non-en-GB audience. That audience is the
+ * trigger for making this a parameter (ADR-0009).
+ *
+ * Written out rather than delegated to `toLocaleString`: its output varies with
+ * the host's ICU build and locale, and these strings are asserted exactly.
+ */
+function group(digits: string): string {
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/**
+ * The display form: `£12.50`, `¥1,000,000`, `KWD 12,345.678`, `-£1,250.00`.
  *
  * Currencies with no Latin symbol print their ISO code instead — "KWD 12.345"
  * is unambiguous to a reader in a way a transliterated symbol is not.
@@ -275,6 +307,12 @@ export function toDecimalString(money: Money): string {
  * mid-string, where a column of amounts no longer aligns on it and a reader
  * scanning a statement can miss that a line is a reversal — which is exactly
  * the line they most need to see.
+ *
+ * Grouped, while `toDecimalString` is not, and the split is load-bearing rather
+ * than stylistic. This function's output is *read*; that one's is round-tripped
+ * back through `parseMoney` to pre-fill form fields, and `parseMoney` refuses a
+ * separator on purpose. Grouping there would make every pre-filled amount
+ * unparseable the moment its form was resubmitted.
  */
 export function formatMoney(money: Money): string {
   const code = assertCurrency(money.currency);
@@ -284,5 +322,10 @@ export function formatMoney(money: Money): string {
   const sign = negative ? "-" : "";
   const { symbol } = info(code);
 
-  return symbol ? `${sign}${symbol}${magnitude}` : `${sign}${code} ${magnitude}`;
+  // Only the integer half is grouped. `KWD 12,345.678` — the fraction is a
+  // count of fils, and splitting it would read as a second amount.
+  const [whole = "", fraction] = magnitude.split(".");
+  const grouped = fraction === undefined ? group(whole) : `${group(whole)}.${fraction}`;
+
+  return symbol ? `${sign}${symbol}${grouped}` : `${sign}${code} ${grouped}`;
 }

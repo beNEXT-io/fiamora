@@ -1,0 +1,22 @@
+-- ADR-0012 amendment 2026-08-16 — an Asset carries the currency it is
+-- denominated in, and every Offering of it must price in that currency.
+--
+-- Until now the model assumed GBP by omission, which is the shape iron rule #1
+-- exists to refuse: "GBP is the operating default, never an assumption". The
+-- default below records the default; it does not license a query to skip
+-- reading the column.
+--
+-- Denomination is not settlement. What an instrument is *worth* in is a
+-- property of the instrument — a UK entity may issue a USD bond — while what
+-- the platform can actually settle is `OFFERABLE` in ledger/money.ts. The two
+-- move independently, which is why this is a column and not a constant.
+--
+-- No CHECK constraint, deliberately. The set of valid codes is the currency
+-- registry (ADR-0011), and a copy of it in SQL is a second source of truth that
+-- drifts from the first one silently. The edge validates via `assertCurrency`.
+--
+-- Additive: ADD COLUMN with a non-volatile DEFAULT backfills existing rows in
+-- place, so no data migration and no table rewrite. RLS and grants are
+-- untouched — existing table, ADR-0010 posture inherited, and table-level
+-- grants already cover columns added later.
+ALTER TABLE "assets" ADD COLUMN "denomination_currency" char(3) DEFAULT 'GBP' NOT NULL;

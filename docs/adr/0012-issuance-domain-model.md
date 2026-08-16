@@ -187,9 +187,22 @@ two moments of price discovery.
 
 **Deferred (ADR-0009 style):**
 
-- Ruleset-limit currency selection, plus the offering/ruleset
-  currency-match guard at publish → first non-GBP offering (alongside
-  ADR-0011's FX triggers).
+- Ruleset-limit currency selection, the asset denomination picker, and the
+  offering/ruleset currency-match guard → first non-GBP offerable currency
+  (alongside ADR-0011's FX triggers).
+
+  The picker is named explicitly because "chosen by the issuer" above states
+  where authority lives in the *model*; the choosing *UI* arrives with this
+  trigger. Shipping it sooner would let an issuer record an asset denominated
+  in a currency the platform cannot settle, whose offerings could therefore
+  never be published — a dead end the model permits and the screen should not
+  offer. Until then the column defaults GBP and the form says so.
+
+  When that work lands, **the offering form derives its price currency from
+  the selected asset**, so a mismatch stays unreachable for a human and the
+  publish guard becomes what it should be: a backstop against the asset
+  changing under a waiting draft, rather than the only thing standing between
+  an issuer and an unpublishable offering.
 - Nominal/par value per instrument type (equity par, bond face) → the FCA
   instrument-detail work / cap-table feature.
 - Redenomination of an existing asset → corporate-actions work, if ever.

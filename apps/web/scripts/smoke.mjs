@@ -322,6 +322,13 @@ try {
 
   issuance = await readIssuance();
   assert(issuance.includes(assetName), "the asset is not listed");
+  // The form posts no currency field, so this is the module's default arriving
+  // on the page — and the offering published below prices in it, which is the
+  // whole of ADR-0012 invariant 4 executing rather than being asserted about.
+  assert(
+    issuance.includes("GBP (£)"),
+    "the asset did not show the currency its offerings must be priced in",
+  );
 
   const rulesetDone = await submitForm(
     issuance,
@@ -345,6 +352,13 @@ try {
   // The limits render through the currency registry, so this is also the
   // assertion that £5.00-style formatting is not string interpolation.
   assert(issuance.includes("£500.00"), "the ruleset's minimum did not render as pounds");
+  // Grouped, because the reason for grouping was always what a person sees:
+  // this line sits beside "1,000,000 tokens", and ungrouped money next to
+  // grouped counts is how a six-figure limit gets misread on a stage.
+  assert(
+    issuance.includes("£100,000.00"),
+    "the ruleset's maximum did not render with thousands separators",
+  );
 
   const offeringDone = await submitForm(
     issuance,

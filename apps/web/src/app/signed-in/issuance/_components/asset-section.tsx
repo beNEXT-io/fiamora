@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
+import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
+import { currencyLabel } from "@/modules/ledger";
 import {
   AssetNameTaken,
   type AssetSummary,
@@ -21,6 +23,13 @@ import {
   labelClass,
   submitClass,
 } from "./shared";
+
+/**
+ * What `createAsset` applies when the form names no currency, stated here so
+ * the screen and the module cannot drift apart silently. Not sent as a field —
+ * see the note beside it in the form.
+ */
+const DEFAULT_DENOMINATION = "GBP";
 
 /**
  * One fungible class of security, issued by exactly one entity (ADR-0012).
@@ -69,8 +78,7 @@ export function AssetSection({
         redirect("/signed-in/issuance?msg=asset_unknown_entity");
       }
       if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=asset_invalid");
-      const { name, code, constraint } = cause as Record<string, unknown>;
-      console.error("[platform] createAsset failed", { name, code, constraint });
+      logDriverError("platform", "createAsset", cause);
       redirect("/signed-in/issuance?msg=failed");
     }
 
@@ -110,6 +118,19 @@ export function AssetSection({
                       </span>
                       <span className="font-mono text-xs text-neutral-600">
                         {asset.totalSupply.toLocaleString("en-GB")} tokens
+                      </span>
+                      {/* Shown, not implied. Every offering of this asset must
+                          price in this currency (ADR-0012 invariant 4), so it
+                          is a term of the instrument rather than a display
+                          preference — and the reader should not have to assume
+                          it from the price on a different row. */}
+                      {/* One expression, not `{code} ({symbol})`: React splits
+                          adjacent dynamic and static text with `<!-- -->`
+                          markers, so the label a reader sees as one phrase
+                          would not exist as one string in the markup — which
+                          the smoke test discovered by failing to find it. */}
+                      <span className="text-xs text-neutral-600">
+                        {`${asset.denominationCurrency} (${currencyLabel(asset.denominationCurrency)})`}
                       </span>
                     </li>
                   ))}
@@ -173,6 +194,21 @@ export function AssetSection({
             pattern="[0-9]+"
             className={`${inputClass} font-mono`}
           />
+
+          {/* Stated rather than chosen. The model puts the choice with the
+              issuer (ADR-0012), but a picker over currencies the platform
+              cannot settle would let someone record an asset whose offerings
+              can never be published — so the choosing UI arrives with the first
+              non-GBP offerable currency, and until then this says plainly what
+              the default is instead of leaving it to be discovered later.
+
+              Text, not a hidden input: the module applies the same default, and
+              a field the form never varies is a value pretending to be a
+              decision. */}
+          <p className="text-xs text-neutral-500">
+            {`Denominated in ${DEFAULT_DENOMINATION} (${currencyLabel(DEFAULT_DENOMINATION)})`} — the
+            currency every offering of this asset must be priced in.
+          </p>
 
           <button type="submit" className={submitClass}>
             Record asset

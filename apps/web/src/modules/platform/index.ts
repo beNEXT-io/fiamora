@@ -18,9 +18,37 @@ import {
   users,
 } from "@/db/schema";
 import { getActiveRuleset } from "@/modules/compliance";
-import { isOfferable, parseMoney, recordEvent } from "@/modules/ledger";
+import { assertCurrency, isOfferable, parseMoney, recordEvent } from "@/modules/ledger";
 
 export type TenantId = string & { readonly __brand: "TenantId" };
+
+/**
+ * The phase 0a operating default, applied where a caller names no currency —
+ * an asset's denomination and an offering's price.
+ *
+ * Named rather than spelled inline at each site, because the two are separate
+ * decisions that happen to agree today: they are checked against each other in
+ * `publishOffering` (ADR-0012 invariant 4) precisely because they can diverge.
+ * A shared constant makes the agreement visible; two `"GBP"` literals would
+ * make it look like one fact.
+ */
+const DEFAULT_CURRENCY = "GBP";
+
+/**
+ * A currency code read back out of a `char(3)` column, put into the shape
+ * `assertCurrency` produces.
+ *
+ * Deliberately not `assertCurrency` itself: this is used in comparisons, where
+ * an unrecognised stored code should make the comparison *fail* rather than
+ * throw `UnknownCurrencyError` from underneath an unrelated operation. `char`
+ * pads to width and stores whatever case it was given, so trimming and
+ * uppercasing here is what stops a row written by a fixture or an importer
+ * reading as a different currency from the identical one written through this
+ * module.
+ */
+function normaliseStoredCurrency(stored: string): string {
+  return stored.trim().toUpperCase();
+}
 
 /** Thrown when a request fails validation at the module boundary. */
 export class InvalidRequestError extends Error {
@@ -587,6 +615,35 @@ export class SupplyExceededError extends Error {
   }
 }
 
+/**
+ * Thrown when an offering's price is denominated differently from the asset it
+ * allocates from — ADR-0012 invariant 4, amendment 2026-08-16.
+ *
+ * The rule it protects is ADR-0011's: amounts only mean something paired with a
+ * currency, and a £1.50 price against a USD-denominated bond is not a cheap
+ * bond, it is an unanswerable question. There is no FX in phase 0a to answer
+ * it with, so the offering is refused rather than converted.
+ *
+ * Carries both codes, unlike `InvalidAmountError` which carries none. A
+ * currency code is an identifier, not someone's financial data — and a log line
+ * saying only "currencies disagreed" is a log line nobody can act on.
+ */
+export class OfferingCurrencyMismatchError extends Error {
+  readonly name = "OfferingCurrencyMismatchError";
+  readonly assetId: string;
+  readonly offeringCurrency: string;
+  readonly denominationCurrency: string;
+  constructor(assetId: string, offeringCurrency: string, denominationCurrency: string) {
+    super(
+      `Offering is priced in ${offeringCurrency} but its asset is denominated ` +
+        `in ${denominationCurrency}`,
+    );
+    this.assetId = assetId;
+    this.offeringCurrency = offeringCurrency;
+    this.denominationCurrency = denominationCurrency;
+  }
+}
+
 /** Thrown when an offering is published with no ruleset in force (B8). */
 export class NoActiveRulesetError extends Error {
   readonly name = "NoActiveRulesetError";
@@ -620,7 +677,7 @@ const createOfferingSchema = z.object({
   /** Entered in pounds, as a string. Never a number — see parseMoney. */
   pricePerToken: z.string().min(1),
   /** Optional; defaults to GBP at the use site, where the default is visible. */
-  currency: z.string().length(3).optional(),
+  currency: z.string().trim().length(3).optional(),
   tokensOffered: z.bigint().positive(),
 });
 
@@ -650,7 +707,7 @@ export async function createOffering(request: unknown): Promise<CreateOfferingRe
 
   // GBP is the phase 0a operating default, stated here rather than baked into
   // the parser — ADR-0011's distinction between a default and an assumption.
-  const currency = input.currency ?? "GBP";
+  const currency = input.currency ?? DEFAULT_CURRENCY;
   if (!isOfferable(currency)) {
     throw new InvalidRequestError(`currency ${currency} is not available for settlement`);
   }
@@ -752,6 +809,7 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
         assetId: offerings.assetId,
         status: offerings.status,
         tokensOffered: offerings.tokensOffered,
+        currency: offerings.currency,
         rulesetVersion: offerings.rulesetVersion,
       })
       .from(offerings)
@@ -773,7 +831,10 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
     // The serialisation point. Everything below reads a supply figure that
     // cannot change underneath it until this transaction commits.
     const lockedAsset = await tx
-      .select({ totalSupply: assets.totalSupply })
+      .select({
+        totalSupply: assets.totalSupply,
+        denominationCurrency: assets.denominationCurrency,
+      })
       .from(assets)
       .where(eq(assets.id, offering.assetId))
       .for("update")
@@ -781,6 +842,30 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
 
     const asset = lockedAsset[0];
     if (!asset) throw new UnknownAssetError(offering.assetId);
+
+    // ADR-0012 invariant 4, checked before the supply arithmetic: a currency
+    // mismatch is a definitional error, and reporting it as "not enough tokens"
+    // would send someone to fix the wrong thing.
+    //
+    // Here rather than in `createOffering`, on the same doctrine as the Σ check
+    // beneath it: drafts sketch, publishing enforces. And here rather than
+    // outside the transaction because the row is under FOR UPDATE — an asset
+    // whose denomination moved after the draft was written is exactly the case
+    // this exists for, and reading it unlocked would race with that.
+    //
+    // Both sides normalised because `char(3)` stores whatever it is handed and
+    // pads to width; the registry normalises on the way in, but a column is not
+    // a constraint on rows already at rest.
+    if (
+      normaliseStoredCurrency(asset.denominationCurrency) !==
+      normaliseStoredCurrency(offering.currency)
+    ) {
+      throw new OfferingCurrencyMismatchError(
+        offering.assetId,
+        offering.currency,
+        asset.denominationCurrency,
+      );
+    }
 
     const allocated = await tx
       .select({ total: sql<string>`coalesce(sum(${offerings.tokensOffered}), 0)` })
@@ -866,6 +951,8 @@ export interface AssetSummary {
   name: string;
   instrumentType: string;
   totalSupply: bigint;
+  /** ISO 4217 — what offerings of this asset must price in (ADR-0012). */
+  denominationCurrency: string;
 }
 
 /**
@@ -886,6 +973,7 @@ export async function listAssets(tenantId: string): Promise<AssetSummary[]> {
         name: assets.name,
         instrumentType: assets.instrumentType,
         totalSupply: assets.totalSupply,
+        denominationCurrency: assets.denominationCurrency,
       })
       .from(assets)
       .orderBy(assets.name),
@@ -1196,6 +1284,13 @@ const createAssetSchema = z.object({
   instrumentType: z.enum(INSTRUMENT_TYPES),
   /** Token units, not money — no currency pairs with it (ADR-0011 §4). */
   totalSupply: z.bigint().positive(),
+  /**
+   * What the instrument is denominated in (ADR-0012 invariant 4). Optional
+   * here and defaulted at the use site rather than with zod's `.default()`,
+   * which makes the *input* type optional and hides an omission that should be
+   * visible in the call.
+   */
+  denominationCurrency: z.string().trim().length(3).optional(),
 });
 
 /**
@@ -1255,6 +1350,13 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
   if (!visible[0]) throw new UnknownLegalEntityError(input.legalEntityId);
 
   const name = tidyName(input.name);
+  // Validated against the registry, NOT against `isOfferable`. Denomination is
+  // what the instrument is worth in; offerable is what this platform settles.
+  // ADR-0012 is explicit that a UK entity may issue a USD bond, so a USD asset
+  // is a legitimate record even while GBP is the only currency we can take
+  // money in — such an asset simply has no publishable offering yet, which the
+  // guard in `publishOffering` is what enforces.
+  const denominationCurrency = assertCurrency(input.denominationCurrency ?? DEFAULT_CURRENCY);
 
   // Get-or-create when the payload matches, a typed conflict when it does not —
   // the shape `createLegalEntity` established. At the database these are the
@@ -1275,6 +1377,7 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
           name,
           instrumentType: input.instrumentType,
           totalSupply: input.totalSupply,
+          denominationCurrency,
         }),
       );
       row = {
@@ -1282,6 +1385,7 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
         name,
         instrumentType: input.instrumentType,
         totalSupply: input.totalSupply,
+        denominationCurrency,
       };
       created = true;
     } catch (error) {
@@ -1303,6 +1407,21 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
     if (row.totalSupply !== input.totalSupply) {
       throw new AssetNameTaken(row.id, "totalSupply");
     }
+    // Denomination is part of what the asset *is*, so it belongs in this
+    // comparison rather than being carried along by whichever call happened to
+    // create the row. Omitting it would make "same name, different currency"
+    // an idempotent hit that silently returns the existing asset in the OTHER
+    // currency — and the caller would then price an offering against a
+    // denomination it never asked for.
+    // Normalised on the stored side too. `denominationCurrency` came through
+    // `assertCurrency` and is already uppercase, but `char(3)` holds whatever
+    // it was handed and pads to width — so a row written by a fixture, an
+    // importer or a migration can read back as 'gbp' or 'GB '. Comparing raw
+    // would refuse a legitimate retry as a conflict, and only ever on the rows
+    // nobody wrote through this function.
+    if (normaliseStoredCurrency(row.denominationCurrency) !== denominationCurrency) {
+      throw new AssetNameTaken(row.id, "denominationCurrency");
+    }
   }
 
   const assetId = row.id;
@@ -1319,6 +1438,7 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
       legalEntityId: input.legalEntityId,
       name: row.name,
       instrumentType: row.instrumentType,
+      denominationCurrency: row.denominationCurrency,
       // Serialised: a bigint has no JSON representation, and the payload column
       // is jsonb. String rather than number, because supply can exceed 2^53.
       totalSupply: row.totalSupply.toString(),
@@ -1341,7 +1461,13 @@ async function findAssetByName(
   tenantId: string,
   legalEntityId: string,
   name: string,
-): Promise<{ id: string; name: string; instrumentType: string; totalSupply: bigint } | null> {
+): Promise<{
+  id: string;
+  name: string;
+  instrumentType: string;
+  totalSupply: bigint;
+  denominationCurrency: string;
+} | null> {
   const rows = await withTenant(tenantId, (tx) =>
     tx
       .select({
@@ -1349,6 +1475,7 @@ async function findAssetByName(
         name: assets.name,
         instrumentType: assets.instrumentType,
         totalSupply: assets.totalSupply,
+        denominationCurrency: assets.denominationCurrency,
       })
       .from(assets)
       .where(

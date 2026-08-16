@@ -19,31 +19,32 @@ Deliberately deferred from the target architecture, with their triggers:
   process, trigger: first customer demand for non-GBP settlement. Currency
   *correctness* is explicitly NOT deferred — it shipped with the registry,
   because retrofitting it once real amounts exist is data surgery.
-- A shared driver-error log helper — the `catch (cause) { const { name, code,
-  constraint } = cause; console.error(…) }` block is copied seven times across
-  five files. The narrowing exists so a driver error's bound values stay out of
-  the log, and review found `message` had been leaking them: drizzle wraps every
-  query error in `DrizzleQueryError`, whose message is `Failed query: <sql>
-  params: <values>`. Fixing that meant editing five copies by hand, which is the
-  argument — a safety fix applied five times is one that gets missed the sixth.
-  One `logDriverError(module, operation, cause)` instead.
-  **Scheduled: the leftovers sweep** — a small named PR after the denomination
-  micro-slice, carrying this and anything else the SPEC-0002 closeout surfaced
-  without a home. Not a trigger: a trigger waits for an event that may never
-  come, and this one is already overdue. If the denomination slice ends up
-  editing those catch blocks anyway — it will, to catch the new denomination
-  mismatch error — do it there instead and strike this entry.
-  (Not flagged during step 6; noticed at closeout.)
-- Thousands separators in `formatMoney` — it renders `£100000.00` while token
-  counts alongside it render `1,000,000` via `toLocaleString`. Inconsistent on a
-  screen showing financial figures, and the offering page shows both on one
-  line. Grouping is a formatter decision inside `ledger` (ADR-0011 puts all
-  money formatting there), not something the UI may do for itself, and it must
-  not change `toDecimalString`, which round-trips with `parseMoney`.
-  **Scheduled: the denomination micro-slice** (ADR-0012 amendment 2026-08-16),
-  which already reaches into the same two places — `ledger`'s formatter and the
-  money label at the form edge — so this rides along rather than waiting for a
-  screen to be misread. Flagged in PR #34 and nowhere durable until PR #38.
+- ~~A shared driver-error log helper~~ — **DONE** in the denomination
+  micro-slice, 2026-08-16. Its escape hatch fired exactly as written: catching
+  `OfferingCurrencyMismatchError` at publish put that slice inside one of the
+  seven copies, so it was extracted there rather than waiting for the sweep.
+  Now `logDriverError(module, operation, cause)` in `src/app/_lib/log.ts`, with
+  the narrowing — and the two separate reasons `detail` and `message` are both
+  excluded — stated once instead of seven times.
+- ~~Thousands separators in `formatMoney`~~ — **DONE** in the denomination
+  micro-slice, 2026-08-16. Grouped in `ledger`'s formatter where ADR-0011 puts
+  all money formatting, and deliberately NOT in `toDecimalString`, which
+  round-trips with `parseMoney` and pre-fills form fields — grouping there
+  would make every pre-filled amount unparseable on resubmit. That asymmetry is
+  now asserted directly rather than left as a comment. Superseded by the entry
+  below, which is the same subject framed correctly.
+- Locale-driven display formatting at the edge — the grouping that shipped
+  above uses a comma for every currency, and that is an **en-GB operating
+  default, not a property of the currency**. Grouping is reader-locale truth:
+  a German reader writes `1.000.000,00` for USD, and an Indian reader groups
+  any currency in lakhs and crores. So it does not belong in the currency
+  registry beside the exponent — the exponent is a fact about the money, the
+  separator is a fact about who is reading it. Per-currency grouping hints in
+  the registry would be six speculative guesses that are still wrong for the
+  first reader who is not British. What eventually belongs there is a locale
+  parameter on the formatter, resolved at the edge from the request; the
+  exponent stays in the registry regardless. Trigger: the first non-en-GB
+  audience, or any i18n work.
 - Module-boundary enforcement that a determined developer cannot walk around —
   a per-module schema-scoped db executor (so `db.query.offerings` simply does
   not exist inside `ledger`), plus module-graph analysis for the import side

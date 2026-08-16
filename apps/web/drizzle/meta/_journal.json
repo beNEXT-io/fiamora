@@ -71,6 +71,13 @@
       "when": 1786796578041,
       "tag": "0009_asset_name_uniqueness",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1786899289744,
+      "tag": "0010_asset_denomination_currency",
+      "breakpoints": true
     }
   ]
 }

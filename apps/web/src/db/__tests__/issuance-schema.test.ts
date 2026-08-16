@@ -106,6 +106,50 @@ describe("issuance schema (ADR-0012)", () => {
     });
   });
 
+  describe("invariant 4: an asset carries the currency it is denominated in", () => {
+    it("is char(3), not null, and defaults to the operating currency", async () => {
+      const { rows } = await owner.query(
+        `select data_type, character_maximum_length, is_nullable, column_default
+           from information_schema.columns
+          where table_name = 'assets' and column_name = 'denomination_currency'`,
+      );
+      expect(rows[0], "assets.denomination_currency exists").toBeDefined();
+      expect(rows[0].data_type).toBe("character");
+      expect(rows[0].character_maximum_length).toBe(3);
+      // NOT NULL matters more than the default: a nullable column would let a
+      // row exist whose offerings have no currency to be checked against, and
+      // invariant 4 would have nothing to compare.
+      expect(rows[0].is_nullable).toBe("NO");
+      expect(rows[0].column_default).toContain("GBP");
+    });
+
+    it("backfilled the rows that existed before it did", async () => {
+      // The migration is ADD COLUMN with a DEFAULT, so this is what stops an
+      // older asset sitting there with no denomination for the guard to read.
+      const { rows } = await owner.query(
+        `select count(*)::int as unset from assets where denomination_currency is null`,
+      );
+      expect(rows[0].unset).toBe(0);
+    });
+
+    it("carries no CHECK constraint, deliberately", async () => {
+      // The valid set is the currency registry in ledger/money.ts (ADR-0011).
+      // A copy of it in SQL would be a second source of truth that drifts from
+      // the first one silently, so validation is at the edge via
+      // `assertCurrency`. Asserted so its absence reads as a decision — and so
+      // that adding one later is a conversation rather than a surprise.
+      const { rows } = await owner.query(
+        `select con.conname
+           from pg_constraint con
+           join pg_class c on c.oid = con.conrelid
+           join pg_attribute a on a.attrelid = c.oid and a.attnum = any(con.conkey)
+          where c.relname = 'assets' and con.contype = 'c'
+            and a.attname = 'denomination_currency'`,
+      );
+      expect(rows.map((r) => r.conname)).toEqual([]);
+    });
+  });
+
   describe("entity uniqueness: one registration, per jurisdiction, per tenant", () => {
     const insertEntity = `insert into legal_entities
       (tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
