@@ -26,17 +26,24 @@ Deliberately deferred from the target architecture, with their triggers:
   query error in `DrizzleQueryError`, whose message is `Failed query: <sql>
   params: <values>`. Fixing that meant editing five copies by hand, which is the
   argument — a safety fix applied five times is one that gets missed the sixth.
-  One `logDriverError(module, operation, cause)` instead. Trigger: the next
-  handler added to the app layer, or the next time this pattern needs changing
-  at all. (Not flagged during step 6; noticed at closeout.)
+  One `logDriverError(module, operation, cause)` instead.
+  **Scheduled: the leftovers sweep** — a small named PR after the denomination
+  micro-slice, carrying this and anything else the SPEC-0002 closeout surfaced
+  without a home. Not a trigger: a trigger waits for an event that may never
+  come, and this one is already overdue. If the denomination slice ends up
+  editing those catch blocks anyway — it will, to catch the new denomination
+  mismatch error — do it there instead and strike this entry.
+  (Not flagged during step 6; noticed at closeout.)
 - Thousands separators in `formatMoney` — it renders `£100000.00` while token
   counts alongside it render `1,000,000` via `toLocaleString`. Inconsistent on a
   screen showing financial figures, and the offering page shows both on one
   line. Grouping is a formatter decision inside `ledger` (ADR-0011 puts all
   money formatting there), not something the UI may do for itself, and it must
-  not change `toDecimalString`, which round-trips with `parseMoney`. Trigger:
-  the first screen shown to an investor, or the first figure large enough to
-  misread. Flagged in PR #34 and nowhere durable until now.
+  not change `toDecimalString`, which round-trips with `parseMoney`.
+  **Scheduled: the denomination micro-slice** (ADR-0012 amendment 2026-08-16),
+  which already reaches into the same two places — `ledger`'s formatter and the
+  money label at the form edge — so this rides along rather than waiting for a
+  screen to be misread. Flagged in PR #34 and nowhere durable until PR #38.
 - Module-boundary enforcement that a determined developer cannot walk around —
   a per-module schema-scoped db executor (so `db.query.offerings` simply does
   not exist inside `ledger`), plus module-graph analysis for the import side
