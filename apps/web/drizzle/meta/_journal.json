@@ -85,6 +85,13 @@
       "when": 1786904297884,
       "tag": "0011_currency_shape_retrofit",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1786907806748,
+      "tag": "0012_prune_anticipatory_tables",
+      "breakpoints": true
     }
   ]
 }

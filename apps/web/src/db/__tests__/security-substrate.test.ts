@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
-import { TENANT_A, appPool, ownerPool } from "./helpers";
+import { appPool, ownerPool } from "./helpers";
 
 /**
  * SPEC-0001 A15/A16 and the drift guard — properties of the substrate itself.
@@ -57,8 +57,20 @@ describe("security substrate", () => {
     });
   });
 
+  /**
+   * The append-only tables that EXIST. `verdicts` and `ledger_entries` were
+   * dropped by ADR-0014 — nothing wrote to either — and return with their first
+   * writers in SPEC-0003, born complete under ADR-0014's rule. Iron rule #3 is
+   * unchanged and still governs them; there is simply nothing to assert about a
+   * table that is not there.
+   *
+   * A list rather than three inline strings so re-adding one is a one-line edit
+   * that switches every assertion below back on at once.
+   */
+  const APPEND_ONLY = ["events"] as const;
+
   describe("A11: append-only is enforced by grant, not convention", () => {
-    for (const table of ["events", "verdicts", "ledger_entries"]) {
+    for (const table of APPEND_ONLY) {
       it(`${table}: UPDATE is refused`, async () => {
         await expect(app.query(`update ${table} set tenant_id = tenant_id`)).rejects.toThrow(
           /permission denied/i,
@@ -75,8 +87,9 @@ describe("security substrate", () => {
         `select table_name, privilege_type
            from information_schema.role_table_grants
           where grantee = 'fiamora_app'
-            and table_name in ('events','verdicts','ledger_entries')
+            and table_name = any($1::text[])
             and privilege_type in ('UPDATE','DELETE')`,
+        [[...APPEND_ONLY]],
       );
       expect(rows).toEqual([]);
     });
@@ -155,13 +168,16 @@ describe("security substrate", () => {
         // financial promotion under s21 FSMA. A row appearing here for one of
         // those three tables is a compliance question, not a merge conflict —
         // it is reviewed against ADR-0013 before this list is touched.
+        //
+        // ADR-0014 removed exactly seven rows: chain_assets, chain_transactions,
+        // kyc_cases, ledger_accounts, ledger_entries, orders and verdicts — the
+        // tables nothing wrote to, dropped in migration 0012. Declared in the
+        // ADR before the migration was written, for the same reason the two
+        // additions were: the pin is designed to change deliberately and never
+        // silently. They return in SPEC-0003 and the chain slice, each with the
+        // policy it is born with. Any OTHER difference is still a finding.
         ["assets", "assets_tenant_isolation", "*"],
-        ["chain_assets", "chain_assets_tenant_isolation", "*"],
-        ["chain_transactions", "chain_transactions_tenant_isolation", "*"],
         ["events", "events_tenant_isolation", "*"],
-        ["kyc_cases", "kyc_cases_tenant_isolation", "*"],
-        ["ledger_accounts", "ledger_accounts_tenant_isolation", "*"],
-        ["ledger_entries", "ledger_entries_tenant_isolation", "*"],
         ["legal_entities", "legal_entities_tenant_isolation", "*"],
         // The two deliberate widenings, both SELECT-only. See 0005 and 0006.
         ["marketplaces", "marketplaces_public_read", "r"],
@@ -169,10 +185,8 @@ describe("security substrate", () => {
         ["memberships", "memberships_self_read", "r"],
         ["memberships", "memberships_tenant_isolation", "*"],
         ["offerings", "offerings_tenant_isolation", "*"],
-        ["orders", "orders_tenant_isolation", "*"],
         ["rulesets", "rulesets_tenant_isolation", "*"],
         ["tenants", "tenants_self_isolation", "*"],
-        ["verdicts", "verdicts_tenant_isolation", "*"],
       ].map(([tbl, polname, polcmd]) => ({ tbl, polname, polcmd }));
 
       expect(rows).toEqual(expected);
@@ -268,43 +282,26 @@ describe("security substrate", () => {
       expect(rows.map((r) => r.column), "currency columns with no shape CHECK").toEqual([]);
     });
 
-    it("refuses a malformed code at rest, and admits a well-formed unknown one", async () => {
-      // The two halves of the division of labour, on one column. 'XYZ' passing
-      // here is not a gap — it is what keeps adding a currency an application
-      // decision (`assertCurrency`) rather than a migration.
-      await owner.query(`insert into tenants (id, name, slug) values ($1,'cur','cur-shape')
-                         on conflict (id) do nothing`, [TENANT_A]);
-
-      for (const bad of ["gbp", "GB", "GB ", "G8P", ""]) {
-        await expect(
-          owner.query(
-            `insert into ledger_entries (tenant_id, entry_group_id, account_id, direction,
-                                         amount_minor, currency, reference, kind)
-             values ($1, gen_random_uuid(), gen_random_uuid(), 'debit', 1, $2, $3, 'test')`,
-            [TENANT_A, bad, `shape-${bad || "empty"}`],
-          ),
-          `currency = ${JSON.stringify(bad)}`,
-        ).rejects.toThrow(/ledger_entries_currency_shape|value too long/);
-      }
-    });
-
-    it("still admits a null currency where the column allows one", async () => {
-      // `ledger_accounts.currency` is nullable — a multi-currency account has no
-      // single currency. The `is null or` arm is documentation rather than
-      // logic (a CHECK passes on NULL anyway), but the behaviour it documents
-      // is worth pinning: a later "tidy-up" that made the column NOT NULL, or
-      // dropped the arm believing it load-bearing, should be a failing test.
-      await owner.query(`insert into tenants (id, name, slug) values ($1,'cur','cur-shape')
-                         on conflict (id) do nothing`, [TENANT_A]);
-
-      await expect(
-        owner.query(
-          `insert into ledger_accounts (tenant_id, ref, kind, currency)
-           values ($1, $2, 'house', null)`,
-          [TENANT_A, `shape-null-${Date.now()}`],
-        ),
-      ).resolves.toBeTruthy();
-    });
+    /*
+     * The two behavioural tests that lived here are gone with ADR-0014.
+     *
+     * "refuses a malformed code at rest" wrote to `ledger_entries`; the same
+     * property is asserted on `assets.denomination_currency` in
+     * issuance-schema.test.ts, against a properly seeded fixture, so nothing is
+     * lost but a duplicate that happened to use a table nothing wrote to.
+     *
+     * "still admits a null currency where the column allows one" wrote to
+     * `ledger_accounts`, the only nullable currency column there has ever been.
+     * There is no such column now, so the assertion has nothing to make. It
+     * returns with `ledger_accounts` in SPEC-0003, where the `is null or` arm
+     * is written again from scratch under ADR-0014's born-complete rule.
+     *
+     * That second test also inserted without cleaning up, leaving one row per
+     * run — six had accumulated before ADR-0014's empty-table proof refused to
+     * drop the table and said why. A test that mutates shared state and does
+     * not clean up is a test that will eventually be the reason something else
+     * fails, a long way from here.
+     */
   });
 
   describe("B12: the issuance tables enter the substrate with full posture", () => {

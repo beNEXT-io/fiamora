@@ -303,106 +303,9 @@ export const offerings = pgTable(
   ],
 );
 
-export const orders = pgTable(
-  "orders",
-  {
-    id: id(),
-    tenantId: tenantId(),
-    offeringId: uuid("offering_id")
-      .notNull()
-      .references(() => offerings.id),
-    investorUserId: uuid("investor_user_id")
-      .notNull()
-      .references(() => users.id),
-    status: text("status", {
-      enum: [
-        "created",
-        "verdict_refused",
-        "awaiting_payment",
-        "paid",
-        "settled",
-        "cancelled",
-      ],
-    })
-      .notNull()
-      .default("created"),
-    tokens: bigint("tokens", { mode: "bigint" }).notNull(),
-    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
-    currency: char("currency", { length: 3 }).notNull(),
-    /** verdict that admitted this order — audit linkage (iron rule #4) */
-    verdictId: uuid("verdict_id"),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    index("orders_tenant_idx").on(t.tenantId),
-    /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
-    check("orders_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
-  ],
-);
-
 /* ------------------------------------------------------------------ */
 /* ledger module (future Financial Core)                               */
 /* ------------------------------------------------------------------ */
-
-export const ledgerAccounts = pgTable(
-  "ledger_accounts",
-  {
-    id: id(),
-    tenantId: tenantId(),
-    /** e.g. investor:<userId>:cash, offering:<id>:unsold, house:fees */
-    ref: text("ref").notNull(),
-    kind: text("kind", {
-      enum: ["investor_cash", "offering_inventory", "investor_assets", "house"],
-    }).notNull(),
-    currency: char("currency", { length: 3 }),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    index("ledger_accounts_tenant_ref_idx").on(t.tenantId, t.ref),
-    /**
-     * Shape, not membership — and NULLABLE, unlike the other three. A
-     * multi-currency account has no single currency, so `null` is meaningful
-     * here rather than missing.
-     *
-     * The `is null or` arm is explicit rather than load-bearing: a CHECK passes
-     * when its expression is NULL, so `null ~ '…'` would already be admitted.
-     * Written out because that rule is a thing a reader has to *know* — and the
-     * alternative is a constraint whose treatment of the interesting case is
-     * invisible unless you remember three-valued logic.
-     */
-    check(
-      "ledger_accounts_currency_shape",
-      sql`${t.currency} is null or ${t.currency} ~ '^[A-Z]{3}$'`,
-    ),
-  ],
-);
-
-/** Append-only. One row per balanced double-entry transaction leg. */
-export const ledgerEntries = pgTable(
-  "ledger_entries",
-  {
-    id: id(),
-    tenantId: tenantId(),
-    /** groups the legs of one balanced transaction */
-    entryGroupId: uuid("entry_group_id").notNull(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => ledgerAccounts.id),
-    direction: text("direction", { enum: ["debit", "credit"] }).notNull(),
-    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
-    currency: char("currency", { length: 3 }).notNull(),
-    /** idempotency key from the caller (e.g. order id + step) */
-    reference: text("reference").notNull(),
-    kind: text("kind").notNull(), // e.g. "order.payment.recorded"
-    createdAt: createdAt(),
-  },
-  (t) => [
-    index("ledger_entries_tenant_group_idx").on(t.tenantId, t.entryGroupId),
-    index("ledger_entries_reference_idx").on(t.tenantId, t.reference),
-    /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
-    check("ledger_entries_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
-  ],
-);
 
 /** Append-only domain event log — anything money- or compliance-shaped. */
 export const events = pgTable(
@@ -486,92 +389,20 @@ export const rulesets = pgTable(
   ],
 );
 
-/** Append-only. Every gate decision, with its inputs — replayable. */
-export const verdicts = pgTable(
-  "verdicts",
-  {
-    id: id(),
-    tenantId: tenantId(),
-    subjectId: uuid("subject_id").notNull(),
-    action: text("action").notNull(), // compliance.Action
-    allowed: boolean("allowed").notNull(),
-    reasons: jsonb("reasons").$type<string[]>().notNull(),
-    rulesetVersion: text("ruleset_version").notNull(),
-    /** full evaluation inputs, snapshotted for replay */
-    context: jsonb("context").$type<Record<string, unknown>>().notNull(),
-    createdAt: createdAt(),
-  },
-  (t) => [index("verdicts_tenant_subject_idx").on(t.tenantId, t.subjectId)],
-);
-
-export const kycCases = pgTable(
-  "kyc_cases",
-  {
-    id: id(),
-    tenantId: tenantId(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id),
-    status: text("status", {
-      enum: ["not_started", "in_progress", "approved", "rejected", "review"],
-    })
-      .notNull()
-      .default("not_started"),
-    /** vendor references only — no PII documents stored here */
-    providerRef: text("provider_ref"),
-    createdAt: createdAt(),
-  },
-  (t) => [index("kyc_cases_tenant_user_idx").on(t.tenantId, t.userId)],
-);
-
 /* ------------------------------------------------------------------ */
 /* chain module (future Custody & Chain Gateway)                       */
 /* ------------------------------------------------------------------ */
 
-/**
- * The on-chain representation of an Asset (ADR-0012). Re-pointed from the
- * offering: a token belongs to the security, and outlives any single offering
- * of it.
+/*
+ * No tables yet. `chain_assets` and `chain_transactions` were scaffolded here
+ * and dropped in migration 0012 (ADR-0014) — nothing wrote to either, and
+ * `chain_assets` had already been re-pointed once, from offering to asset,
+ * before any code touched it.
  *
- * `chain_ref` was called `asset_id` until ADR-0012's amendment — that name now
- * belongs to the FK, so `unique (asset_id, chain)` means "one token per Asset
- * per chain" rather than accidentally constraining the ticker.
+ * They return with the chain slice, under ADR-0014's rule: a table lands in
+ * the same slice as its first writer, born complete in one migration — RLS
+ * ENABLE+FORCE, least-privilege grants, its tenant FK and CHECKs (ADR-0015),
+ * and its posture tests. The shape is not lost: one-token-per-asset-per-chain
+ * is ADR-0012, and it is re-decided with the writer in front of us rather than
+ * guessed a year early.
  */
-export const chainAssets = pgTable(
-  "chain_assets",
-  {
-    id: id(),
-    tenantId: tenantId(),
-    assetId: uuid("asset_id")
-      .notNull()
-      .references(() => assets.id),
-    chain: text("chain").notNull().default("polymesh-testnet"),
-    /** on-chain identifier / ticker */
-    chainRef: text("chain_ref").notNull(),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    index("chain_assets_tenant_idx").on(t.tenantId),
-    uniqueIndex("chain_assets_asset_chain_key").on(t.assetId, t.chain),
-  ],
-);
-
-export const chainTransactions = pgTable(
-  "chain_transactions",
-  {
-    id: id(),
-    tenantId: tenantId(),
-    chain: text("chain").notNull().default("polymesh-testnet"),
-    kind: text("kind").notNull(), // create_asset | mint | settle
-    /** links chain movement back to ledger entries / orders */
-    reference: text("reference").notNull(),
-    txHash: text("tx_hash"),
-    status: text("status", {
-      enum: ["submitted", "finalised", "failed"],
-    })
-      .notNull()
-      .default("submitted"),
-    createdAt: createdAt(),
-  },
-  (t) => [index("chain_tx_tenant_ref_idx").on(t.tenantId, t.reference)],
-);
