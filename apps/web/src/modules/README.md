@@ -5,10 +5,17 @@ boundaries are enforced now so extraction later is mechanical.
 
 | Module        | Future service            | Owns (tables)                                  |
 | ------------- | ------------------------- | ---------------------------------------------- |
-| `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings, orders |
-| `ledger/`     | Financial Core (Rust)     | ledger_accounts, ledger_entries, events        |
-| `compliance/` | Compliance Engine (Rust)  | rulesets, verdicts, kyc_cases                  |
-| `chain/`      | Custody & Chain Gateway   | chain_assets, chain_transactions               |
+| `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings |
+| `ledger/`     | Financial Core (Rust)     | events                                         |
+| `compliance/` | Compliance Engine (Rust)  | rulesets                                       |
+| `chain/`      | Custody & Chain Gateway   | (none yet)                                     |
+
+The table lists what EXISTS, not what is planned. ADR-0014 dropped the seven
+tables nothing wrote to — `orders`, `verdicts`, `kyc_cases`,
+`ledger_accounts`, `ledger_entries`, `chain_assets`, `chain_transactions` —
+and they return with their first writers, born complete in one migration.
+Ownership when they do is unchanged: this table's rows are module boundaries,
+which the prune did not move.
 
 ## Boundary rules (enforced in review — see .claude/agents/reviewer.md)
 

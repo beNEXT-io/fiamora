@@ -76,10 +76,10 @@ export async function seedIssuance(owner: Pool): Promise<void> {
   );
 }
 
-/** FK order: chain_assets → offerings → assets → legal_entities. */
+/** FK order: offerings → assets → legal_entities. (`chain_assets` led this
+ *  chain until ADR-0014 dropped it; it returns with the chain slice.) */
 async function deleteIssuance(owner: Pool): Promise<void> {
   const tenants = [[TENANT_A, TENANT_B]];
-  await owner.query(`delete from chain_assets where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from offerings where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from assets where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from legal_entities where tenant_id = any($1::uuid[])`, tenants);

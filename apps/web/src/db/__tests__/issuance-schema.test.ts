@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 import {
-  ASSET_A,
   ENTITY_A,
   TENANT_A,
   cleanup,
@@ -40,59 +39,23 @@ describe("issuance schema (ADR-0012)", () => {
     await owner.end();
   });
 
-  describe("B14: chain_assets belongs to the Asset, not to an offering", () => {
-    it("has no offering_id column", async () => {
-      const { rows } = await owner.query(
-        `select column_name from information_schema.columns
-          where table_name = 'chain_assets' and column_name = 'offering_id'`,
-      );
-      expect(rows, "chain_assets.offering_id should be gone (ADR-0012)").toHaveLength(0);
-    });
-
-    it("carries the on-chain ticker as chain_ref, a text column", async () => {
-      const { rows } = await owner.query(
-        `select data_type from information_schema.columns
-          where table_name = 'chain_assets' and column_name = 'chain_ref'`,
-      );
-      expect(rows[0]?.data_type).toBe("text");
-    });
-
-    it("references assets via a uuid asset_id", async () => {
-      // The rename's whole point: `asset_id` had to stop meaning "ticker"
-      // before it could mean "the Asset this token represents".
-      const { rows } = await owner.query(
-        `select c.data_type, ccu.table_name as references_table
-           from information_schema.columns c
-           left join information_schema.key_column_usage kcu
-             on kcu.table_name = c.table_name and kcu.column_name = c.column_name
-           left join information_schema.referential_constraints rc
-             on rc.constraint_name = kcu.constraint_name
-           left join information_schema.constraint_column_usage ccu
-             on ccu.constraint_name = rc.unique_constraint_name
-          where c.table_name = 'chain_assets' and c.column_name = 'asset_id'`,
-      );
-      expect(rows[0]?.data_type).toBe("uuid");
-      expect(rows[0]?.references_table, "asset_id should reference assets").toBe("assets");
-    });
-
-    it("allows one token per asset per chain, and refuses a second", async () => {
-      const insert = `insert into chain_assets (tenant_id, asset_id, chain, chain_ref)
-                      values ($1, $2, 'polymesh-testnet', $3)`;
-      await owner.query(insert, [TENANT_A, ASSET_A, "ACME1"]);
-
-      // Same asset, same chain, different ticker — still one token.
-      await expect(owner.query(insert, [TENANT_A, ASSET_A, "ACME2"])).rejects.toThrow(
-        /chain_assets_asset_chain_key/,
-      );
-
-      // Same asset on a different chain is a different token, and allowed.
-      await owner.query(
-        `insert into chain_assets (tenant_id, asset_id, chain, chain_ref)
-         values ($1, $2, 'polymesh-mainnet', 'ACME1')`,
-        [TENANT_A, ASSET_A],
-      );
-    });
-  });
+  /*
+   * B14's `chain_assets` half is gone with the table (ADR-0014, migration 0012).
+   * Nothing wrote to it, and it had already been re-pointed once — from
+   * offering to asset — before any code touched it, which is the case ADR-0014
+   * is built on.
+   *
+   * Worth naming rather than quietly deleting: of the four tests here, three
+   * failed when the table disappeared and one PASSED — "has no offering_id
+   * column" is vacuously true of a table that does not exist. A schema
+   * assertion phrased as an absence cannot tell "the column is gone" from "the
+   * table is gone", so it reported success about a thing it could no longer
+   * see. The replacements in the chain slice assert presence and shape first.
+   *
+   * ADR-0012 still holds the design — one token per asset per chain, the
+   * `chain_ref` naming — and it is re-asserted when the table returns with its
+   * first writer.
+   */
 
   describe("B14: offerings allocate from an asset", () => {
     it("has asset_id and tokens_offered, and no total_tokens", async () => {

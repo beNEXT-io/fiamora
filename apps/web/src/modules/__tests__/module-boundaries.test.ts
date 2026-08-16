@@ -48,7 +48,12 @@ type ModuleName = (typeof MODULES)[number];
 
 /**
  * Which tables each module owns (modules/README rule 2, extended by ADR-0012
- * with `legal_entities` and `assets` under platform).
+ * with `legal_entities` and `assets` under platform, and reduced by ADR-0014,
+ * which dropped the seven tables nothing wrote to).
+ *
+ * This lists tables that EXIST. `chain` owns nothing today, which is a fact
+ * about the schema rather than about the boundary — the module is still a
+ * module, and its tables return with the chain slice.
  *
  * Names are the `schema.ts` export identifiers, because that is what an import
  * statement actually carries.
@@ -62,11 +67,10 @@ const OWNED: Record<ModuleName, string[]> = {
     "legalEntities",
     "assets",
     "offerings",
-    "orders",
   ],
-  ledger: ["ledgerAccounts", "ledgerEntries", "events"],
-  compliance: ["rulesets", "verdicts", "kycCases"],
-  chain: ["chainAssets", "chainTransactions"],
+  ledger: ["events"],
+  compliance: ["rulesets"],
+  chain: [],
 };
 
 const SELF = "module-boundaries.test.ts";
