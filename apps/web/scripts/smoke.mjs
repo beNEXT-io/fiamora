@@ -360,6 +360,23 @@ try {
     "the ruleset's maximum did not render with thousands separators",
   );
 
+  // The other half of "a default is only honest when exactly one valid value
+  // exists": right here there IS exactly one asset and one marketplace, so the
+  // preselect states a fact and a placeholder would be ceremony. Asserted
+  // before the second of each is created below, because this is the only
+  // moment in the run when it can be.
+  for (const [field, placeholder] of [
+    ["assetId", "Select an asset…"],
+    ["marketplaceId", "Select a marketplace…"],
+  ]) {
+    assert(
+      !(selectMarkup(issuance, field) ?? "").includes(placeholder),
+      `${field} shows "${placeholder}" with only one option — there is no choice ` +
+        "to make, so demanding one is ceremony",
+    );
+  }
+  log("with one of each, both selects preselect rather than demand a choice");
+
   const offeringDone = await submitForm(
     issuance,
     cookie,
@@ -412,6 +429,62 @@ try {
     "the live offering does not show the ruleset version it was published against",
   );
   log("beat 3: entity -> asset -> ruleset -> offering, published and priced in pounds");
+
+  // 12b. A default is only honest when exactly one valid value exists.
+  //
+  //      Everything above runs with one asset and one marketplace, where a
+  //      `<select>`'s preselect states a fact. Add a second of each and the
+  //      form would otherwise arrive already answered — with an answer that is
+  //      alphabetical accident, which `required` cannot refuse because
+  //      something is always selected. Submitting without looking would then
+  //      create an offering against the wrong asset, silently.
+  //
+  //      Placed after the beat-3 assertions so nothing above depends on these
+  //      counts, and a second asset is the founder's off-script demo flourish
+  //      anyway: it has to just work.
+  const secondMarket = `smoke-market-2-${randomUUID().slice(0, 8)}`;
+  await submitForm(
+    await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } })).text(),
+    cookie,
+    { name: "Smoke Market Two", slug: secondMarket, ...branding },
+    "/signed-in",
+  );
+
+  issuance = await readIssuance();
+  await submitForm(
+    issuance,
+    cookie,
+    {
+      legalEntityId: optionValueByLabel(issuance, "legalEntityId", entityName),
+      name: `${assetName} II`,
+      instrumentType: "bond_note",
+      totalSupply: "500000",
+    },
+    issuanceUrl,
+    { near: "Record asset" },
+  );
+
+  issuance = await readIssuance();
+  for (const [field, placeholder] of [
+    ["assetId", "Select an asset…"],
+    ["marketplaceId", "Select a marketplace…"],
+  ]) {
+    const select = selectMarkup(issuance, field);
+    assert(select, `the ${field} select disappeared once a second value existed`);
+    assert(
+      select.includes(placeholder),
+      `${field} has two values but no "${placeholder}" placeholder — the form ` +
+        "arrives pre-answered with whichever option sorts first",
+    );
+    // The placeholder must be BOTH empty-valued and disabled: empty so
+    // `required` rejects it, disabled so it cannot be chosen deliberately.
+    assert(
+      /<option[^>]*value=""[^>]*disabled|<option[^>]*disabled[^>]*value=""/.test(select),
+      `${field}'s placeholder is not both empty-valued and disabled, so \`required\` ` +
+        "would accept it as an answer",
+    );
+  }
+  log("with a second asset and marketplace, both selects demand an explicit choice");
 
   // 13. ADR-0013: the public page carries NO offering-derived data. Fetched
   //     with no cookie, AFTER an offering has gone live — the only moment this
@@ -512,15 +585,21 @@ try {
   //      repository's own layout. Asserted as a redirect AND as the absence of
   //      those paths, because a future placeholder would satisfy neither.
   const root = await fetch(`${ORIGIN}/`, { redirect: "manual" });
+  const rootBody = await root.text();
   assert(
     root.status >= 300 && root.status < 400,
-    `/ returned ${root.status} instead of redirecting`,
+    // The body is included because this assertion failed ONCE, transiently, and
+    // said only "500". Nine subsequent runs and four cold-start requests to `/`
+    // could not reproduce it, and the obvious hypothesis — a dev-server compile
+    // race on the first request to a not-yet-compiled route — was tested
+    // directly and disproved. So the cause is still unknown; if it recurs, this
+    // message is the difference between knowing and guessing again.
+    `/ returned ${root.status} instead of redirecting. Body:\n${rootBody.slice(0, 600)}`,
   );
   assert(
     (root.headers.get("location") ?? "").includes("/sign-in"),
     `/ sent an anonymous visitor to ${root.headers.get("location")} instead of /sign-in`,
   );
-  const rootBody = await root.text();
   for (const leaked of ["docs/specs", "docs/adr", "CLAUDE.md", "demo-script"]) {
     assert(!rootBody.includes(leaked), `the root page leaked the internal path ${leaked}`);
   }
@@ -572,13 +651,19 @@ try {
   );
   log("a wrong code is refused, and burns the attempt");
 
-  await cleanUp();
   console.log("\n✓ smoke passed\n");
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
   console.error("--- server output ---");
   console.error(output.split("\n").slice(-40).join("\n"));
 } finally {
+  // In `finally`, not on the success path. Cleanup used to run only after a
+  // pass, so a FAILED run left its rows behind — and the next run then failed
+  // somewhere else entirely, against data the previous failure created. That
+  // turns one broken assertion into a broken suite, and the second symptom is
+  // always more confusing than the first. `cleanUp` swallows its own errors, so
+  // it cannot mask the failure that brought us here.
+  await cleanUp();
   shutdown();
 }
 
@@ -742,6 +827,21 @@ function offeringIdFrom(html) {
  * position because several runs' rows can coexist in a developer's database,
  * and "the first option" then silently means "some earlier run's row".
  */
+/**
+ * The markup of one `<select>`, from its `name=` to its closing tag.
+ *
+ * Deliberately not reusing `optionValueByLabel`: that one only matches
+ * `value="…"` with a NON-EMPTY value, so it cannot see the placeholder option
+ * at all — which is exactly the thing being asserted about.
+ */
+function selectMarkup(html, selectName) {
+  const start = html.indexOf(`name="${selectName}"`);
+  if (start === -1) return null;
+  const open = html.lastIndexOf("<select", start);
+  const end = html.indexOf("</select>", start);
+  return open === -1 || end === -1 ? null : html.slice(open, end);
+}
+
 function optionValueByLabel(html, selectName, label) {
   const select = html.indexOf(`name="${selectName}"`);
   if (select === -1) throw new Error(`no <select name="${selectName}"> on the page`);
