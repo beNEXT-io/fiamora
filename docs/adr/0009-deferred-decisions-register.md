@@ -19,6 +19,24 @@ Deliberately deferred from the target architecture, with their triggers:
   process, trigger: first customer demand for non-GBP settlement. Currency
   *correctness* is explicitly NOT deferred — it shipped with the registry,
   because retrofitting it once real amounts exist is data surgery.
+- A shared driver-error log helper — the `catch (cause) { const { name, code,
+  constraint } = cause; console.error(…) }` block is copied seven times across
+  five files. The narrowing exists so a driver error's bound values stay out of
+  the log, and review found `message` had been leaking them: drizzle wraps every
+  query error in `DrizzleQueryError`, whose message is `Failed query: <sql>
+  params: <values>`. Fixing that meant editing five copies by hand, which is the
+  argument — a safety fix applied five times is one that gets missed the sixth.
+  One `logDriverError(module, operation, cause)` instead. Trigger: the next
+  handler added to the app layer, or the next time this pattern needs changing
+  at all. (Not flagged during step 6; noticed at closeout.)
+- Thousands separators in `formatMoney` — it renders `£100000.00` while token
+  counts alongside it render `1,000,000` via `toLocaleString`. Inconsistent on a
+  screen showing financial figures, and the offering page shows both on one
+  line. Grouping is a formatter decision inside `ledger` (ADR-0011 puts all
+  money formatting there), not something the UI may do for itself, and it must
+  not change `toDecimalString`, which round-trips with `parseMoney`. Trigger:
+  the first screen shown to an investor, or the first figure large enough to
+  misread. Flagged in PR #34 and nowhere durable until now.
 - Module-boundary enforcement that a determined developer cannot walk around —
   a per-module schema-scoped db executor (so `db.query.offerings` simply does
   not exist inside `ledger`), plus module-graph analysis for the import side
