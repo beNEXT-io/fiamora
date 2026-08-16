@@ -1,5 +1,5 @@
 # ADR-0004 — Postgres with row-scoped tenancy (tenant_id + RLS)
-**Status**: accepted · 2026-08-12
+**Status**: accepted · 2026-08-12 · amended 2026-08-16 by ADR-0015 (foreign keys, which this ADR never specified)
 
 One Postgres database; every tenant-scoped table carries tenant_id with an
 RLS policy checking current_setting('app.tenant_id'). App code uses the
