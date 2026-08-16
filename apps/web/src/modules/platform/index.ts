@@ -34,30 +34,6 @@ export type TenantId = string & { readonly __brand: "TenantId" };
  */
 const DEFAULT_CURRENCY = "GBP";
 
-/**
- * A currency code read back out of a `char(3)` column, put into the shape
- * `assertCurrency` produces.
- *
- * `char` pads to width and keeps whatever case it was given, so 'gbp' and
- * 'GB ' are things a column can hold — and comparing those raw against 'GBP'
- * says "different currency" about a row that is nothing of the kind.
- *
- * Defence-in-depth, not the wall. Since migration 0010
- * `assets.denomination_currency` is CHECK-constrained to `^[A-Z]{3}$`, so on
- * that side this cannot fire; a normaliser that is the ONLY guarantee is one
- * careless writer away from being wrong, which is why the constraint exists
- * too. It is still load-bearing for `offerings.currency` and the other three
- * older currency columns, which have no such CHECK yet — the retrofit sweep is
- * on the ADR-0009 register.
- *
- * Deliberately not `assertCurrency` itself: this is used in comparisons, where
- * an unrecognised stored code should make the comparison *fail* rather than
- * throw `UnknownCurrencyError` from underneath an unrelated operation.
- */
-function normaliseStoredCurrency(stored: string): string {
-  return stored.trim().toUpperCase();
-}
-
 /** Thrown when a request fails validation at the module boundary. */
 export class InvalidRequestError extends Error {
   readonly name = "InvalidRequestError";
@@ -861,13 +837,13 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
     // whose denomination moved after the draft was written is exactly the case
     // this exists for, and reading it unlocked would race with that.
     //
-    // Both sides normalised because `char(3)` stores whatever it is handed and
-    // pads to width; the registry normalises on the way in, but a column is not
-    // a constraint on rows already at rest.
-    if (
-      normaliseStoredCurrency(asset.denominationCurrency) !==
-      normaliseStoredCurrency(offering.currency)
-    ) {
+    // Compared directly. Both columns carry `CHECK (… ~ '^[A-Z]{3}$')` since
+    // migrations 0010 and 0011, so neither can hold 'gbp' or a padded 'GB ' —
+    // the two spellings that once made one currency look like two. The
+    // normaliser that used to sit here was retired with the threat it guarded:
+    // code that outlives its reason tells the next reader the column is still
+    // dangerous, which is a worse lie than no comment at all.
+    if (asset.denominationCurrency !== offering.currency) {
       throw new OfferingCurrencyMismatchError(
         offering.assetId,
         offering.currency,
@@ -1421,13 +1397,10 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
     // an idempotent hit that silently returns the existing asset in the OTHER
     // currency — and the caller would then price an offering against a
     // denomination it never asked for.
-    // Normalised on the stored side too. `denominationCurrency` came through
-    // `assertCurrency` and is already uppercase, but `char(3)` holds whatever
-    // it was handed and pads to width — so a row written by a fixture, an
-    // importer or a migration can read back as 'gbp' or 'GB '. Comparing raw
-    // would refuse a legitimate retry as a conflict, and only ever on the rows
-    // nobody wrote through this function.
-    if (normaliseStoredCurrency(row.denominationCurrency) !== denominationCurrency) {
+    // Both sides are canonical by construction: the request went through
+    // `assertCurrency`, and the column cannot hold anything but three uppercase
+    // letters (migration 0010). No normalisation needed on either side.
+    if (row.denominationCurrency !== denominationCurrency) {
       throw new AssetNameTaken(row.id, "denominationCurrency");
     }
   }
