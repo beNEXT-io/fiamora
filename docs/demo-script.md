@@ -13,13 +13,15 @@ the MVP is done when the whole script runs live without hand-waving.
       Opens the investor portal on its own URL and it *looks like theirs*.
       *(SPEC-0001, PRs #16–#17. `pnpm smoke` drives beats 1 and 2 end to end in
       CI on every push, including the anonymous fetch of `/m/<slug>`.)*
-- [ ] **3. Builds an offering** — registers the issuing legal entity and the
+- [x] **3. Builds an offering** — registers the issuing legal entity and the
       asset it has issued, then offers part of that asset: name, tokens
       offered from the asset's supply, price (entered in pounds, stored in
       pence), eligibility choices compiled to a versioned ruleset.
-      *(SPEC-0002. Money landed in PRs #26–#27. ADR-0012 makes an offering the
-      junction of asset × marketplace × terms, so the token count is an
-      allocation from a supply rather than a number invented per offering.)*
+      *(SPEC-0002, PRs #26–#36. ADR-0012 makes an offering the junction of
+      asset × marketplace × terms, so the token count is an allocation from a
+      supply rather than a number invented per offering. `pnpm smoke` drives
+      beats 1–3 end to end on every push — entity, asset, ruleset, offering,
+      publish — and asserts the public page shows none of it (ADR-0013).)*
 - [ ] **4. Investor onboards** — signs up on the marketplace, completes
       sandbox KYC. Show the kyc_case moving to approved via webhook.
 - [ ] **5. The rules decide** — eligible investor is admitted; then flip a

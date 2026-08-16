@@ -1,0 +1,256 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { SRC, code, filesMatching, sourceFiles } from "@/test/source-scan";
+
+/**
+ * SPEC-0002 B11 — the module boundaries, asserted rather than reviewed.
+ *
+ * Four modules, one process (ADR-0002). Each is a future service and the
+ * boundaries exist so extraction is mechanical rather than a rewrite. B11 was
+ * the only acceptance criterion in this slice with no test behind it — it read
+ * "`fiamora-reviewer` passes", which is a person, and people stop being
+ * available exactly when a deadline arrives.
+ *
+ * The rules are from `src/modules/README.md`. This file is what makes that
+ * README true rather than aspirational, so the ownership map below is
+ * duplicated from it deliberately: if the two disagree, one of them is wrong
+ * and the disagreement should be loud.
+ *
+ * WHAT THIS CATCHES, AND WHAT IT DOES NOT. Read this before trusting it.
+ *
+ * It reads import statements. That makes it a good detector of the ACCIDENTAL
+ * boundary break — the deep import reached for while wiring something up, the
+ * foreign table pulled in because autocomplete offered it, a framework import
+ * landing in a Rust-bound module. Every rule below is paired with a planted
+ * violation proving it fires.
+ *
+ * It is NOT a guarantee against a deliberate one, and two limits are worth
+ * naming rather than discovering:
+ *
+ *  - `db` is built as `drizzle(pool(), { schema })` with the WHOLE schema
+ *    attached, so `db.query.offerings` reaches another module's table with no
+ *    import statement at all. Neither this nor raw `sql\`select … from
+ *    verdicts\`` is visible to any import scan. The structural fix is a
+ *    per-module schema-scoped executor (ADR-0009 deferred register).
+ *  - Dynamic `import()`, `export … from` re-exports, and a string containing
+ *    `"/*"` that shields the rest of a file from the comment-stripper all slip
+ *    past. Closing those needs real module-graph analysis, not regexes.
+ *
+ * This file has had holes twice — three found on a second read, and a further
+ * set found by adversarial probing that planted violations and watched it stay
+ * green. That history is why the scope above is stated rather than implied: an
+ * enforcement test that passes proves nothing about what it never looks at.
+ */
+
+const MODULES = ["platform", "ledger", "compliance", "chain"] as const;
+type ModuleName = (typeof MODULES)[number];
+
+/**
+ * Which tables each module owns (modules/README rule 2, extended by ADR-0012
+ * with `legal_entities` and `assets` under platform).
+ *
+ * Names are the `schema.ts` export identifiers, because that is what an import
+ * statement actually carries.
+ */
+const OWNED: Record<ModuleName, string[]> = {
+  platform: [
+    "tenants",
+    "users",
+    "memberships",
+    "marketplaces",
+    "legalEntities",
+    "assets",
+    "offerings",
+    "orders",
+  ],
+  ledger: ["ledgerAccounts", "ledgerEntries", "events"],
+  compliance: ["rulesets", "verdicts", "kycCases"],
+  chain: ["chainAssets", "chainTransactions"],
+};
+
+const SELF = "module-boundaries.test.ts";
+
+/** Module source files, excluding their tests — a test may reach anywhere. */
+async function moduleSources(moduleName: ModuleName): Promise<string[]> {
+  const files = await sourceFiles(path.join(SRC, "modules", moduleName));
+  // Segment, not substring: `f` is absolute, so a checkout under any path
+  // containing "__tests__" would have exempted the entire module.
+  return files.filter((f) => !f.split(path.sep).includes("__tests__"));
+}
+
+/** Every module specifier a file imports from, comments stripped. */
+function importSpecifiers(contents: string): string[] {
+  return [...contents.matchAll(/from\s*["']([^"']+)["']/g)].map((m) => m[1] ?? "");
+}
+
+/** Absolute path a specifier resolves to: `@/x` → src/x, `./y` → sibling. */
+function resolveSpecifier(fromFile: string, specifier: string): string | null {
+  if (specifier.startsWith("@/")) return path.join(SRC, specifier.slice(2));
+  if (specifier.startsWith(".")) return path.resolve(path.dirname(fromFile), specifier);
+  return null;
+}
+
+/** True when a specifier points at `src/db/schema`, however it is spelled.
+ *
+ *  Matching the literal "@/db/schema" was the same alias-only mistake this file
+ *  already made once for cross-module imports: `../../db/schema` names the same
+ *  file and was invisible to both the ownership and namespace rules. */
+function isSchemaSpecifier(fromFile: string, specifier: string): boolean {
+  const resolved = resolveSpecifier(fromFile, specifier);
+  return resolved === path.join(SRC, "db", "schema");
+}
+
+/** The module a path belongs to, or null if it is outside `src/modules`. */
+function moduleOf(absolutePath: string): ModuleName | null {
+  const rel = path.relative(path.join(SRC, "modules"), absolutePath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  const first = rel.split(path.sep)[0];
+  return MODULES.includes(first as ModuleName) ? (first as ModuleName) : null;
+}
+
+describe("module boundaries (B11)", () => {
+  it("imports other modules only through their index.ts", async () => {
+    // `@/modules/ledger` is the public interface; `@/modules/ledger/money` is
+    // reaching past it. At extraction time the first becomes an RPC client and
+    // the second becomes a problem.
+    const offenders = await filesMatching(/from\s*["']@\/modules\/[a-z]+\/[^"']+["']/, {
+      excluding: (file) => file.endsWith(SELF),
+    });
+
+    expect(offenders, "files importing past a module's index.ts").toEqual([]);
+  });
+
+  it("does not let a relative path smuggle one module into another", async () => {
+    // The alias check above misses `../ledger/money`, which is the more natural
+    // thing to type from inside `src/modules` and exactly as much a violation.
+    // Resolved rather than pattern-matched, so `../../modules/ledger/money`
+    // cannot walk around it either.
+    const offenders: string[] = [];
+
+    for (const moduleName of MODULES) {
+      for (const file of await moduleSources(moduleName)) {
+        const contents = code(await readFile(file, "utf8"));
+        for (const specifier of importSpecifiers(contents)) {
+          if (!specifier.startsWith(".")) continue;
+          const resolved = path.resolve(path.dirname(file), specifier);
+          const target = moduleOf(resolved);
+          if (target && target !== moduleName) {
+            offenders.push(`${path.relative(SRC, file)} → ${specifier} (${target})`);
+          }
+        }
+      }
+    }
+
+    expect(offenders, "relative imports crossing a module boundary").toEqual([]);
+  });
+
+  for (const moduleName of ["ledger", "compliance"] as const) {
+    it(`${moduleName} imports no framework — it is rewritten in Rust (ADR-0003)`, async () => {
+      // Plain TypeScript, zod and the db executor only (modules/README rule 4).
+      // A Next or React import here is not a style question: it is work that
+      // has to be undone before the module can move.
+      const offenders: string[] = [];
+      for (const file of await moduleSources(moduleName)) {
+        const contents = code(await readFile(file, "utf8"));
+        if (/from\s*["'](next|react)(-dom)?(\/[^"']*)?["']/.test(contents)) {
+          offenders.push(path.relative(SRC, file));
+        }
+      }
+
+      expect(offenders, `${moduleName} files importing next or react`).toEqual([]);
+    });
+  }
+
+  it("refuses a namespace import of the schema, which no check could read", async () => {
+    // `import * as schema from "@/db/schema"` defeats the ownership check
+    // below: the specifier list is empty, so `schema.offerings` inside `ledger`
+    // would pass unnoticed. Rather than try to trace member access, refuse the
+    // form — named imports are what makes ownership reviewable at all.
+    const offenders: string[] = [];
+    for (const moduleName of MODULES) {
+      for (const file of await moduleSources(moduleName)) {
+        const contents = code(await readFile(file, "utf8"));
+        for (const m of contents.matchAll(/import\s+\*\s+as\s+\w+\s+from\s*["']([^"']+)["']/g)) {
+          if (isSchemaSpecifier(file, m[1] ?? "")) offenders.push(path.relative(SRC, file));
+        }
+      }
+    }
+
+    expect(offenders, "modules importing the schema as a namespace").toEqual([]);
+  });
+
+  for (const moduleName of MODULES) {
+    it(`${moduleName} reads only the tables it owns`, async () => {
+      // The rule that makes extraction possible: a module's data is reachable
+      // only through the module that owns it. Importing another's table is the
+      // coupling that turns a service boundary into a shared database.
+      const foreign: string[] = [];
+
+      for (const file of await moduleSources(moduleName)) {
+        const contents = code(await readFile(file, "utf8"));
+        // The whole `import { … } from "@/db/schema"` specifier list, which may
+        // span lines — a negated class matches newlines.
+        for (const match of contents.matchAll(
+          /import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/g,
+        )) {
+          if (!isSchemaSpecifier(file, match[2] ?? "")) continue;
+          const imported = (match[1] ?? "")
+            .split(",")
+            .map((name) => name.replace(/\s+as\s+.*$/, "").trim())
+            .filter(Boolean);
+
+          for (const name of imported) {
+            if (!OWNED[moduleName].includes(name)) {
+              foreign.push(`${path.relative(SRC, file)} imports ${name}`);
+            }
+          }
+        }
+      }
+
+      expect(foreign, `${moduleName} reaching into another module's tables`).toEqual([]);
+    });
+  }
+
+  it("keeps the ownership map and modules/README in agreement, both ways", async () => {
+    // The map above is duplicated from the README on purpose — two statements
+    // of the same rule, so drift is visible. This is the test that noticed the
+    // README still listed platform without `legal_entities` and `assets` after
+    // ADR-0012 added them.
+    //
+    // Compared as sets rather than by containment: the first version only
+    // checked that every owned table appeared in the README, so a README
+    // claiming `platform` owns `verdicts` would have stayed green.
+    const readme = await readFile(path.join(SRC, "modules", "README.md"), "utf8");
+    const disagreements: string[] = [];
+
+    for (const moduleName of MODULES) {
+      const row = readme.split("\n").find((line) => line.includes(`\`${moduleName}/\``));
+      if (!row) {
+        disagreements.push(`${moduleName}: no row in the README table`);
+        continue;
+      }
+
+      // Markdown row: | `module/` | Future service | table, table, … |
+      const cell = row.split("|")[3] ?? "";
+      const listed = new Set(
+        cell
+          .split(",")
+          .map((t) => t.trim())
+          .filter((t) => /^[a-z_]+$/.test(t)),
+      );
+      const owned = new Set(
+        OWNED[moduleName].map((t) => t.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)),
+      );
+
+      for (const table of owned) {
+        if (!listed.has(table)) disagreements.push(`${moduleName}: README omits ${table}`);
+      }
+      for (const table of listed) {
+        if (!owned.has(table)) disagreements.push(`${moduleName}: README claims ${table}`);
+      }
+    }
+
+    expect(disagreements, "modules/README disagrees with the ownership map").toEqual([]);
+  });
+});

@@ -5,8 +5,8 @@ boundaries are enforced now so extraction later is mechanical.
 
 | Module        | Future service            | Owns (tables)                                  |
 | ------------- | ------------------------- | ---------------------------------------------- |
-| `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, offerings, orders |
-| `ledger/`     | Financial Core (Rust)     | accounts, entries, events                      |
+| `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings, orders |
+| `ledger/`     | Financial Core (Rust)     | ledger_accounts, ledger_entries, events        |
 | `compliance/` | Compliance Engine (Rust)  | rulesets, verdicts, kyc_cases                  |
 | `chain/`      | Custody & Chain Gateway   | chain_assets, chain_transactions               |
 

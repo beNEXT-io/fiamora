@@ -19,6 +19,17 @@ Deliberately deferred from the target architecture, with their triggers:
   process, trigger: first customer demand for non-GBP settlement. Currency
   *correctness* is explicitly NOT deferred — it shipped with the registry,
   because retrofitting it once real amounts exist is data surgery.
+- Module-boundary enforcement that a determined developer cannot walk around —
+  a per-module schema-scoped db executor (so `db.query.offerings` simply does
+  not exist inside `ledger`), plus module-graph analysis for the import side
+  (eslint-plugin-boundaries or dependency-cruiser). `module-boundaries.test.ts`
+  reads import statements, which catches the accidental break and nothing more:
+  `db` is built as `drizzle(pool(), { schema })` with the whole schema
+  attached, so another module's table is reachable with no import at all, and
+  raw `sql` names tables as text. Found by adversarially probing the guard —
+  it stayed green with a planted cross-module read. Trigger: the first
+  extraction of `ledger` or `compliance` to a service (ADR-0003), when the
+  boundary stops being advisory; or sooner if a real violation ships.
 - Cancel an offering — the `cancelled` status value and its exclusion from the
   supply sum land **together with the feature**, not before it. SPEC-0002 step 5
   enforces Σ `tokens_offered` over `live | paused | completed`; adding a fourth

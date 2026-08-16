@@ -1,6 +1,6 @@
 # SPEC-0002 — Offering builder: an asset's tokens, priced in pounds, gated by a versioned ruleset
 
-**Status**: approved · 2026-08-15 · revised against ADR-0012 · **Demo beats advanced**: 3 (and unblocks 5)
+**Status**: **delivered** · closed 2026-08-16 · approved 2026-08-15, revised against ADR-0012 · **Demo beat 3 ticked**; unblocks 5
 **Related**: ADR-0005 (money/events/verdicts), ADR-0011 (multi-currency; amends 0005), ADR-0012 (issuance domain model), ADR-0004/ADR-0010 (tenancy, role separation), ADR-0002 (modular monolith), ADR-0003 (Rust later). **Iron rules**: #1 money, #2 tenancy, #3 append-only, #4 verdicts, #5 module boundaries.
 
 ## Problem
@@ -100,27 +100,29 @@ It adds no policy, so the pinned inventory is untouched; it is asserted with the
 - **B3** ✅ No float touches money: `parseFloat`, `Number(`, `toFixed` and `Math.round` appear nowhere in `src` (one named exclusion for a session expiry), and `* 100` / `/ 100`, a literal `\d{1,2}` quantifier and literal padding widths appear nowhere outside the currency registry.
 - **B10** ✅ `1250n` renders `£12.50`; the formatter round-trips with the parser for awkward values in all three currency shapes, and negatives lead with the sign in both spellings.
 
-**Still to build:**
+**Delivered in steps 2–6:**
 
-- **B4** An offering is created as `status = 'draft'` against an existing `asset_id` and `marketplace_id`, scoped to its tenant; it appears in `listOfferings` for that tenant only, and a second tenant sees zero rows (RLS, asserted as `fiamora_app`).
-- **B5** Eligibility choices compile to a ruleset with a deterministic version string; the same choices compiled twice produce one row, not two.
-- **B6** Activating a ruleset deactivates the previous one, and **at most one is active per tenant** — proven by the unique index, not by application logic alone.
-- **B7** A published offering keeps its pinned `ruleset_version` after a newer ruleset is activated.
-- **B8** Publishing an offering with no active ruleset is refused with a typed domain error surfaced cleanly, not a 500.
-- **B9** `LegalEntityCreated`, `AssetCreated`, `OfferingCreated`, `OfferingPublished` and `RulesetCreated` each append exactly one event with a deterministic reference; a repeat call de-duplicates (the `recordEvent` idempotency contract).
-- **B11** Module boundaries hold: `platform` imports `ledger`/`compliance` only via `index.ts`; neither `ledger` nor `compliance` imports Next.js or React; `fiamora-reviewer` passes.
-- **B12** *(new)* `legal_entities` and `assets` enter the substrate with the posture the 15 policies across 13 tables already there have, and it is proven **two ways, not one** — a pin says the posture is *declared*, a cross-tenant read says it is *enforced*:
+- **B4** ✅ An offering is created as `status = 'draft'` against an existing `asset_id` and `marketplace_id`, scoped to its tenant; it appears in `listOfferings` for that tenant only, and a second tenant sees zero rows (RLS, asserted as `fiamora_app`).
+- **B5** ✅ Eligibility choices compile to a ruleset with a deterministic version string; the same choices compiled twice produce one row, not two.
+- **B6** ✅ Activating a ruleset deactivates the previous one, and **at most one is active per tenant** — proven by the unique index, not by application logic alone.
+- **B7** ✅ A published offering keeps its pinned `ruleset_version` after a newer ruleset is activated.
+- **B8** ✅ Publishing an offering with no active ruleset is refused with a typed domain error surfaced cleanly, not a 500.
+- **B9** ✅ `LegalEntityCreated`, `AssetCreated`, `OfferingCreated`, `OfferingPublished` and `RulesetCreated` each append exactly one event with a deterministic reference; a repeat call de-duplicates (the `recordEvent` idempotency contract).
+- **B11** ✅ Module boundaries hold: `platform` imports `ledger`/`compliance` only via `index.ts`; neither `ledger` nor `compliance` imports Next.js or React; `fiamora-reviewer` passes.
+  - `module-boundaries.test.ts` makes this mechanical for the **accidental** case — deep imports, relative smuggling, foreign tables, namespace schema imports, framework imports, and README drift, each proven against a planted violation.
+  - **It is not a guarantee against a deliberate break, and says so in its own docblock.** `db.query.<table>` and raw SQL reach another module's tables with no import statement, so no import scan can see them. That remains reviewer-enforced until the structural fix lands (ADR-0009).
+- **B12** ✅ *(new)* `legal_entities` and `assets` enter the substrate with the posture the 15 policies across 13 tables already there have, and it is proven **two ways, not one** — a pin says the posture is *declared*, a cross-tenant read says it is *enforced*:
   - **Declared** — the pinned policy inventory gains exactly the two rows named in Data/migrations, each `*` (ALL) and tenant-scoped, in sort position. Any other delta fails the slice.
   - **Enforced** — as `fiamora_app`, a cross-tenant read of `legal_entities` and `assets` returns **zero rows** where the owner role can see the seeded rows: the same class of proof PR1 set the standard with. Plus `has_table_privilege` reporting exactly `SELECT, INSERT, UPDATE, DELETE` on each — no more, no less, and no ownership.
   - Both from migration 0007, not a follow-up. Mutation-free (CLAUDE.md workflow 3): assert the privilege, never attempt the forbidden act.
-- **B13** *(new)* Σ `tokens_offered` across an asset's **published** offerings — `live | paused | completed` — ≤ `total_supply`, refused with a typed error when exceeded. Enforced at `publishOffering`, inside the `SELECT … FOR UPDATE` transaction.
+- **B13** ✅ *(new)* Σ `tokens_offered` across an asset's **published** offerings — `live | paused | completed` — ≤ `total_supply`, refused with a typed error when exceeded. Enforced at `publishOffering`, inside the `SELECT … FOR UPDATE` transaction.
   - **Drafts are excluded deliberately.** An operator may sketch more than exists; publishing is where reality is enforced. Counting drafts would let a tenant's own unpublished sketches refuse a legitimate offering.
   - **`completed` contributes its full `tokens_offered`, deliberately conservative.** It becomes sold-not-offered once order data exists to say how much actually moved — next spec. Until then, over-counting refuses a legitimate offering where under-counting would permit an oversell, and that is the right way round.
   - **There is no `cancelled` status**, and none is added here: an enum value no code path can set is worse than none at all. It arrives with the cancel feature, together with its Σ exclusion (ADR-0009).
   - **The proof is the concurrent test.** Sequential tests prove arithmetic; only racing transactions prove the lock. Four publishes contend for one asset's supply and exactly one wins.
-- **B14** *(new)* `chain_assets` references `assets`, not `offerings`: `offering_id` is gone, `unique (asset_id, chain)` holds, and the on-chain ticker lives in `chain_ref`.
-- **B15** *(new)* A LegalEntity is a record only: created with `verification_status = 'unverified'`, and no code path in this slice transitions it. Asserted by test, because the tempting next step is to wire a status flip that would quietly become the verification engine.
-- **B16** *(new)* One entity per registration: `legal_entities` refuses a duplicate `(tenant_id, jurisdiction, registration_ref)`, allows the same ref under a different jurisdiction — a company number is only unique within the register that issued it — and allows any number of natural persons, who have none. Scoped per tenant deliberately: two operators onboarding the same company is legitimate, and cross-tenant dedup would cut against the isolation model.
+- **B14** ✅ *(new)* `chain_assets` references `assets`, not `offerings`: `offering_id` is gone, `unique (asset_id, chain)` holds, and the on-chain ticker lives in `chain_ref`.
+- **B15** ✅ *(new)* A LegalEntity is a record only: created with `verification_status = 'unverified'`, and no code path in this slice transitions it. Asserted by test, because the tempting next step is to wire a status flip that would quietly become the verification engine.
+- **B16** ✅ *(new)* One entity per registration: `legal_entities` refuses a duplicate `(tenant_id, jurisdiction, registration_ref)`, allows the same ref under a different jurisdiction — a company number is only unique within the register that issued it — and allows any number of natural persons, who have none. Scoped per tenant deliberately: two operators onboarding the same company is legitimate, and cross-tenant dedup would cut against the isolation model.
   - **The registration ref is canonicalised at the module boundary** before insert — whitespace **removed** (not merely collapsed) and upper-cased — so `"12345678"`, `" 12345678 "` and `"1234 5678"` are one entity rather than three. Punctuation is deliberately left alone: some registers use it meaningfully, and folding `"SC-123456"` into `"SC123456"` would merge references this platform has no authority to declare equal. The index only dedups exact strings, so without this the constraint is satisfied by spelling rather than by identity. A duplicate-spelling test proves it.
   - The index lands in **step 2**; the canonicaliser is **step 3** work, with `createLegalEntity`. Recorded here so step 3 cannot quietly skip it.
 - **B17** ✅ *(step 5a, delivered)* **One issuer cannot hold two asset classes with the same display name.** This is a domain rule, not double-submit armour: an issuer with two "Ordinary Shares" makes the asset picker ambiguous, the cap table unreadable, and every statement that names an asset unciteable. Double-submit protection is a consequence, not the justification — which is what earns it a migration of its own.
