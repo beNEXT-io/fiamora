@@ -79,7 +79,17 @@ pnpm lint
    reviews and merges — Claude never merges.
 5. Decisions get ADRs (`/adr`). Deferred is a status, not a deletion —
    see ADR-0009 for the deferred register and extraction triggers.
-6. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
+6. **Closeout sweeps every PR body in the slice** for things flagged and not
+   fixed. Each gets a fix or a tracked home with a scheduled vehicle. A merged
+   PR description is not a tracked home — nobody reads it again.
+7. **A merged PR's branch name is dead.** Before pushing to a branch that ever
+   had a PR, check whether that PR merged: pushing afterwards silently
+   *recreates* the branch, and the commit lands somewhere nobody is looking.
+   Never reuse the name — branch afresh from `main`.
+8. **A fix applied by hand in more than two places is automatically a flagged
+   item**, whether or not it is finished. Three copies means the fourth gets
+   missed, and the copies that matter are the ones nobody remembered.
+9. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
 
 ## Extraction triggers (from ADR-0002/0009 — check before "just adding" infra)
 
