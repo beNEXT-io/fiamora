@@ -31,7 +31,10 @@ export async function sourceFiles(dir: string): Promise<string[]> {
     entries.map(async (entry) => {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) return sourceFiles(full);
-      return entry.name.endsWith(".ts") || entry.name.endsWith(".tsx") ? [full] : [];
+      // .mts/.cts included: they were invisible to every scan in this repo,
+      // so a violation in one was unreachable by seam-boundary, money-boundary,
+      // no-client-js and module-boundaries alike.
+      return /\.(ts|tsx|mts|cts)$/.test(entry.name) ? [full] : [];
     }),
   );
   return files.flat();
