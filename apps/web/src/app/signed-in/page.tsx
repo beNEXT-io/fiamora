@@ -106,13 +106,26 @@ export default async function SignedInPage({
 
   return (
     <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 p-8">
-      <h1 className="text-2xl font-semibold tracking-tight">
-        {tenant ? tenant.name : "Signed in"}
-      </h1>
-      <p className="text-sm text-neutral-600">
-        {session.email}
-        {tenant ? <span className="font-mono text-xs"> · {tenant.slug}</span> : null}
-      </p>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {tenant ? tenant.name : "Signed in"}
+          </h1>
+          <p className="text-sm text-neutral-600">
+            {session.email}
+            {tenant ? <span className="font-mono text-xs"> · {tenant.slug}</span> : null}
+          </p>
+        </div>
+        {/* The way in to beat 3. Without it the issuance page is reachable only
+            by typing the URL, which is not a thing to discover on stage.
+            Hidden without a tenant, because every read behind it is
+            tenant-scoped and there would be nothing to show. */}
+        {tenant ? (
+          <Link href="/signed-in/issuance" className="text-sm underline underline-offset-4">
+            Issuance
+          </Link>
+        ) : null}
+      </div>
 
       {created ? (
         <p className="rounded border border-neutral-300 p-3 text-sm">Marketplace created.</p>
