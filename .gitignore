@@ -11,3 +11,13 @@ dist/
 coverage/
 _to_delete/
 infra/cognito/.env.generated
+
+# Locally-generated TLS for `pnpm dev:https`. `next dev --experimental-https`
+# writes a real private key here, which is exactly the thing iron rule #6 exists
+# to keep out of the history — and it is per-developer, so there is nothing to
+# share even if it were safe to.
+certificates/
+apps/web/certificates/
+# Playwright's own artefacts from the WebKit check.
+test-results/
+playwright-report/

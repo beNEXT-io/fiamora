@@ -43,6 +43,20 @@ pnpm db:migrate
 pnpm dev                                  # http://localhost:3000
 ```
 
+### HTTPS locally
+
+```bash
+pnpm dev:https    # https://localhost:3000, with AUTH_URL set to match
+```
+
+Worth knowing rather than optional trivia: over plain HTTP the session cookie
+is deliberately issued **without** `Secure` and without the `__Host-` prefix,
+because WebKit refuses `Secure` cookies on `http://localhost` — measured, not
+assumed (see [`session.ts`](apps/web/src/auth/session.ts)). So `pnpm dev` never
+exercises the cookie form production actually uses, and `pnpm dev:https` is how
+you see it. The certificate is generated on first run into
+`apps/web/certificates/`, which is gitignored — it contains a private key.
+
 ### Walking the demo by hand
 
 `/` redirects by session state, so start there and sign in.
@@ -68,9 +82,13 @@ deliberate: offerings are never anonymously viewable (ADR-0013).
 ```bash
 pnpm typecheck
 pnpm lint
-pnpm test        # unit + real-Postgres integration; needs `pnpm db:up`
-pnpm smoke       # drives beats 1-3 end to end against a real dev server
+pnpm test         # unit + real-Postgres integration; needs `pnpm db:up`
+pnpm smoke        # drives beats 1-3 end to end against a real dev server
+pnpm smoke:webkit # the same sign-in over HTTPS, in Safari's engine
 ```
+
+`pnpm smoke:webkit` needs the browser once: `pnpm --filter web exec playwright
+install webkit`.
 
 `pnpm smoke` is the one to run before believing anything works: it boots the
 app, signs in, creates a marketplace, walks the whole issuance chain through
