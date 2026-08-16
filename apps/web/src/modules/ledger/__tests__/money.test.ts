@@ -33,7 +33,7 @@ const GBP = "GBP";
 const JPY = "JPY";
 const KWD = "KWD";
 
-describe("currency registry", () => {
+describe("currency registry (B1)", () => {
   it("knows each currency's minor-unit exponent", () => {
     expect(minorUnitExponent(GBP)).toBe(2);
     expect(minorUnitExponent(JPY)).toBe(0);
@@ -112,7 +112,7 @@ describe("the gates into Money", () => {
   });
 });
 
-describe("parseMoney", () => {
+describe("parseMoney (B1, B2)", () => {
   const accepted: Array<[CurrencyCode, string, bigint]> = [
     // GBP — 2 minor-unit digits
     [GBP, "12.50", 1250n],
@@ -210,7 +210,7 @@ describe("parseMoney", () => {
   });
 });
 
-describe("formatMoney / toDecimalString", () => {
+describe("formatMoney / toDecimalString (B10)", () => {
   const displayed: Array<[bigint, CurrencyCode, string, string]> = [
     // amount, currency, bare decimal, display form
     [1250n, GBP, "12.50", "£12.50"],
