@@ -209,3 +209,11 @@ typed error and tests — including a mismatch attempt via an owner-level
 write, since the UI cannot yet express a mismatch — and the form edge
 rendering its default from the registry. RLS and grants are unchanged:
 existing table, ADR-0010 posture inherited.
+
+**Also carried by this micro-slice** (added 2026-08-16, after the amendment
+above was written): thousands separators in `ledger`'s `formatMoney` — it
+renders `£100000.00` beside token counts rendering `1,000,000`. The slice
+already reaches into the formatter and the money label at the form edge, which
+is exactly where that fix belongs, so it rides along rather than waiting for a
+figure to be misread. It must not change `toDecimalString`, which round-trips
+with `parseMoney`. See ADR-0009.
