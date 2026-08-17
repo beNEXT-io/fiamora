@@ -81,6 +81,19 @@ Deliberately deferred from the target architecture, with their triggers:
   it stayed green with a planted cross-module read. Trigger: the first
   extraction of `ledger` or `compliance` to a service (ADR-0003), when the
   boundary stops being advisory; or sooner if a real violation ships.
+- ~~Per-offering ruleset selection~~ — **UN-DEFERRED by ADR-0016**, registered
+  and fired the same day (2026-08-16). SPEC-0002 shipped one active ruleset per
+  tenant and publishing took whatever was active; the domain says eligibility
+  attaches to the distribution event, because the same instrument legitimately
+  runs concurrent tranches under different investor classes.
+
+  Recorded rather than quietly skipped, because an entry that is deferred and
+  un-deferred within a day is the register working, not churn: it was written
+  down as a known simplification at the moment the simplification was made, and
+  it is what made the revision a decision rather than a discovery. The trigger
+  fired immediately — that is the system doing its job at speed, and a register
+  that only ever holds long-dated items is one nobody is writing to honestly.
+
 - Cancel an offering — the `cancelled` status value and its exclusion from the
   supply sum land **together with the feature**, not before it. SPEC-0002 step 5
   enforces Σ `tokens_offered` over `live | paused | completed`; adding a fourth

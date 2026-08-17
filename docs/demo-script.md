@@ -16,12 +16,19 @@ the MVP is done when the whole script runs live without hand-waving.
 - [x] **3. Builds an offering** — registers the issuing legal entity and the
       asset it has issued, then offers part of that asset: name, tokens
       offered from the asset's supply, price (entered in pounds, stored in
-      pence), eligibility choices compiled to a versioned ruleset.
+      pence), eligibility choices compiled into the ruleset library;
+      publishing selects and pins one.
       *(SPEC-0002, PRs #26–#36. ADR-0012 makes an offering the junction of
       asset × marketplace × terms, so the token count is an allocation from a
       supply rather than a number invented per offering. `pnpm smoke` drives
       beats 1–3 end to end on every push — entity, asset, ruleset, offering,
       publish — and asserts the public page shows none of it (ADR-0013).)*
+      *(**Optional flourish**, recorded for the demo and not required for the
+      beat: publish a second offering of the SAME asset under a different
+      ruleset. Two tranches, two investor classes, one screen — the clearest
+      regulation-as-configuration moment in the script, and it leaves beat 5
+      with two rulesets already in play. ADR-0016 is why this is expressible;
+      `pnpm smoke` drives it.)*
 - [ ] **4. Investor onboards** — signs up on the marketplace, completes
       sandbox KYC. Show the kyc_case moving to approved via webhook.
 - [ ] **5. The rules decide** — eligible investor is admitted; then flip a

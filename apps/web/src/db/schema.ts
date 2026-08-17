@@ -26,7 +26,6 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   foreignKey,
   char,
   check,
@@ -465,7 +464,31 @@ export const rulesets = pgTable(
     version: text("version").notNull(), // e.g. "2026-08-12.1"
     /** rules as data — jurisdictions, categories, limits (ADR-0002 principle) */
     definition: jsonb("definition").$type<Record<string, unknown>>().notNull(),
-    active: boolean("active").notNull().default(false),
+    /**
+     * Lifecycle, not selection (ADR-0016). `available` = offerable to a new
+     * publish; `archived` = off the shelf, but pinned history forever.
+     *
+     * There is deliberately no "active". A tenant accumulates a LIBRARY of
+     * compiled versions and publishing selects one explicitly — "whatever is
+     * active" was an ambient default for the most policy-bearing field in the
+     * product, which is the shape this codebase refuses everywhere else.
+     *
+     * Archiving is a shelf, not a bin: it is reversible, and version
+     * resolution is NEVER filtered by status, so an archived version still
+     * resolves for replay and every past verdict stays answerable.
+     */
+    status: text("status", { enum: ["available", "archived"] })
+      .notNull()
+      .default("available"),
+    /**
+     * Display name for the version, optional and NOT unique — versions of one
+     * policy share a label naturally ("UK retail", twice, as it evolves).
+     *
+     * Metadata, not identity: deliberately excluded from the content-equality
+     * set that makes compilation idempotent, so it lives here rather than
+     * inside `definition`. See `compileRuleset`.
+     */
+    label: text("label"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -473,11 +496,7 @@ export const rulesets = pgTable(
     /** A version names one definition per tenant — it is what a verdict is
      *  replayed against years later, so it must resolve to exactly one row. */
     uniqueIndex("rulesets_tenant_version_key").on(t.tenantId, t.version),
-    /** At most one active ruleset per tenant, enforced by the database rather
-     *  than by whichever code path last wrote `active` (SPEC-0002 B6). */
-    uniqueIndex("rulesets_one_active_per_tenant")
-      .on(t.tenantId)
-      .where(sql`${t.active}`),
+    check("rulesets_status_check", sql`${t.status} in ('available', 'archived')`),
   ],
 );
 

@@ -17,7 +17,7 @@ import {
   tenants,
   users,
 } from "@/db/schema";
-import { getActiveRuleset } from "@/modules/compliance";
+import { resolveForPublish } from "@/modules/compliance";
 import { assertCurrency, isOfferable, parseMoney, recordEvent } from "@/modules/ledger";
 
 export type TenantId = string & { readonly __brand: "TenantId" };
@@ -628,11 +628,23 @@ export class OfferingCurrencyMismatchError extends Error {
   }
 }
 
-/** Thrown when an offering is published with no ruleset in force (B8). */
-export class NoActiveRulesetError extends Error {
-  readonly name = "NoActiveRulesetError";
+/**
+ * Thrown when a publish names no ruleset at all — B8's first successor under
+ * ADR-0016.
+ *
+ * `NoActiveRulesetError` stood here until rulesets became a library. It said
+ * "activate one before publishing", which described a mechanism that no longer
+ * exists: nothing is activated, and publishing chooses. The other two
+ * successors — unknown version, archived version — belong to `compliance`,
+ * which is the module that knows what a version is.
+ *
+ * Reachable through zod's own refusal too, but named here so the app layer can
+ * turn "you did not choose" into a sentence rather than a validation dump.
+ */
+export class RulesetNotSelectedError extends Error {
+  readonly name = "RulesetNotSelectedError";
   constructor() {
-    super("This tenant has no active ruleset; activate one before publishing");
+    super("Publishing needs a ruleset: choose the rules this offering is judged against");
   }
 }
 
@@ -755,6 +767,13 @@ const publishOfferingSchema = z.object({
   tenantId: z.string().uuid(),
   actorUserId: z.string().uuid(),
   offeringId: z.string().uuid(),
+  /**
+   * Which ruleset this offering is judged against (ADR-0016). Required, with no
+   * default and no "latest": eligibility is the most policy-bearing field in
+   * the product, and inferring it is exactly the ambient default this codebase
+   * refuses on far less important fields.
+   */
+  rulesetVersion: z.string().min(1).max(64),
 });
 
 export interface PublishOfferingResult {
@@ -783,8 +802,15 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
   const input = parse(publishOfferingSchema, request);
   await assertMembership(input.actorUserId, input.tenantId);
 
-  const active = await getActiveRuleset(input.tenantId);
-  if (!active) throw new NoActiveRulesetError();
+  // The publish gate (ADR-0016). Refuses an unknown version and an archived one
+  // separately — see `resolveForPublish`, whose docblock also owns the residual
+  // window between this check and the pin below.
+  //
+  // Deliberately NOT inside the transaction opened next: `platform` may not read
+  // `rulesets` (iron rule #5), and a live handle may not cross a module boundary
+  // (modules/README rule 3). What that buys is that extraction stays a move
+  // rather than a rewrite; what it costs is documented where it is created.
+  const selected = await resolveForPublish(input.tenantId, input.rulesetVersion);
 
   const published = await withTenant(input.tenantId, async (tx) => {
     const existing = await tx
@@ -875,10 +901,10 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
 
     await tx
       .update(offerings)
-      .set({ status: "live", rulesetVersion: active.version })
+      .set({ status: "live", rulesetVersion: selected.version })
       .where(eq(offerings.id, offering.id));
 
-    return { id: offering.id, rulesetVersion: active.version, alreadyLive: false };
+    return { id: offering.id, rulesetVersion: selected.version, alreadyLive: false };
   });
 
   await recordEvent({
