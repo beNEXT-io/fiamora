@@ -105,8 +105,10 @@ It adds no policy, so the pinned inventory is untouched; it is asserted with the
 - **B4** ✅ An offering is created as `status = 'draft'` against an existing `asset_id` and `marketplace_id`, scoped to its tenant; it appears in `listOfferings` for that tenant only, and a second tenant sees zero rows (RLS, asserted as `fiamora_app`).
 - **B5** ✅ Eligibility choices compile to a ruleset with a deterministic version string; the same choices compiled twice produce one row, not two.
 - **B6** ✅ Activating a ruleset deactivates the previous one, and **at most one is active per tenant** — proven by the unique index, not by application logic alone.
+  - *Selection model revised by ADR-0016*: rulesets became a library and the one-active index was dropped. What is recorded here is what was delivered.
 - **B7** ✅ A published offering keeps its pinned `ruleset_version` after a newer ruleset is activated.
 - **B8** ✅ Publishing an offering with no active ruleset is refused with a typed domain error surfaced cleanly, not a 500.
+  - *Selection model revised by ADR-0016*: one refusal became three — no selection, unknown version, archived version.
 - **B9** ✅ `LegalEntityCreated`, `AssetCreated`, `OfferingCreated`, `OfferingPublished` and `RulesetCreated` each append exactly one event with a deterministic reference; a repeat call de-duplicates (the `recordEvent` idempotency contract).
 - **B11** ✅ Module boundaries hold: `platform` imports `ledger`/`compliance` only via `index.ts`; neither `ledger` nor `compliance` imports Next.js or React; `fiamora-reviewer` passes.
   - `module-boundaries.test.ts` makes this mechanical for the **accidental** case — deep imports, relative smuggling, foreign tables, namespace schema imports, framework imports, and README drift, each proven against a planted violation.
