@@ -89,7 +89,23 @@ pnpm lint
 8. **A fix applied by hand in more than two places is automatically a flagged
    item**, whether or not it is finished. Three copies means the fourth gets
    missed, and the copies that matter are the ones nobody remembered.
-9. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
+9. **An attempt-based test whose regression WRITES runs inside a transaction
+   that always rolls back.** Rule 3 keeps *privilege* tests mutation-free by
+   asserting the privilege instead of attempting the act. Constraint proofs are
+   the case rule 3 does not cover: the refusal IS the assertion, so the attempt
+   has to be made — and when the constraint regresses, that attempt succeeds
+   and leaves the row behind. Twice now the row then blocked the constraint
+   from being restored (ADR-0015's tenant FK, ADR-0016's status CHECK), turning
+   a two-second mutation check into a hunt. Re-running the mutation must leave
+   **zero** rows; if it does not, the test is not finished.
+10. **Stage deliberately. Never `git add -A`.** Read `git status` before every
+    commit and stage the paths the change is about. A commit carries only its
+    own PR's story: PR #45 was scoped to a form fix and silently swept in an
+    uncommitted ADR that had nothing to do with it — verbatim and unmodified, so
+    nothing was corrupted, but it landed where no reader would look for it and
+    the PR body described none of it. An unrelated file in a diff is a reviewer
+    reading something nobody wrote a sentence about.
+11. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
 
 ## Extraction triggers (from ADR-0002/0009 — check before "just adding" infra)
 
