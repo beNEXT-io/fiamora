@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Pool } from "pg";
 import {
   InvalidRequestError,
-  NoActiveRulesetError,
   OfferingCurrencyMismatchError,
   SupplyExceededError,
   UnknownAssetError,
@@ -13,7 +12,12 @@ import {
   listOfferings,
   publishOffering,
 } from "../index";
-import { activateRuleset, compileRuleset } from "@/modules/compliance";
+import {
+  RulesetNotSelectableError,
+  UnknownRulesetError,
+  archiveRuleset,
+  compileRuleset,
+} from "@/modules/compliance";
 import { appPool, ownerPool } from "@/db/__tests__/helpers";
 
 /**
@@ -124,8 +128,9 @@ describe("offerings", () => {
     return offeringId;
   }
 
-  /** Compiles and activates a ruleset, returning its version. */
-  async function anActiveRuleset(tenantId = TENANT_ONE, jurisdictions = ["GB"]): Promise<string> {
+  /** Compiles a ruleset into the library and returns its version. Nothing is
+   *  activated — under ADR-0016 there is nothing to activate. */
+  async function aRuleset(tenantId = TENANT_ONE, jurisdictions = ["GB"]): Promise<string> {
     const { version } = await compileRuleset({
       tenantId,
       actorUserId: ACTOR,
@@ -134,7 +139,6 @@ describe("offerings", () => {
       minInvestment: { minor: "50000", currency: "GBP" },
       maxInvestment: { minor: "10000000", currency: "GBP" },
     });
-    await activateRuleset({ tenantId, actorUserId: ACTOR, version });
     return version;
   }
 
@@ -251,101 +255,175 @@ describe("offerings", () => {
     });
   });
 
-  describe("B8: publishing needs a ruleset in force", () => {
-    it("refuses with a typed error when none is active", async () => {
+  describe("B8 under ADR-0016: three refusals, not one", () => {
+    /*
+     * B8 was "publishing with no active ruleset is refused". With rulesets a
+     * library and selection explicit, that one refusal becomes three, and they
+     * are kept apart because each sends an operator somewhere different: you
+     * did not choose; that version does not exist; that version is off the
+     * shelf. Collapsing them would make the third — which is a live race with
+     * another tab — look like a typo.
+     */
+    it("refuses a publish that names no ruleset", async () => {
+      await aRuleset();
       const assetId = await anAsset(1000n);
       const offeringId = await aDraft(assetId, 100n);
 
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
-      ).rejects.toThrow(NoActiveRulesetError);
+        publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId,
+          rulesetVersion: "",
+        }),
+      ).rejects.toThrow(InvalidRequestError);
 
       const { rows } = await owner.query(`select status from offerings where id = $1`, [offeringId]);
       expect(rows[0].status, "the refused publish must not have changed status").toBe("draft");
     });
 
-    it("refuses when a ruleset exists but none is activated", async () => {
+    it("refuses a version that does not exist", async () => {
       const assetId = await anAsset(1000n);
       const offeringId = await aDraft(assetId, 100n);
-      await compileRuleset({
-        tenantId: TENANT_ONE,
-        actorUserId: ACTOR,
-        allowedJurisdictions: ["GB"],
-        investorCategories: ["professional"],
-        minInvestment: { minor: "50000", currency: "GBP" },
-        maxInvestment: { minor: "10000000", currency: "GBP" },
-      });
 
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
-      ).rejects.toThrow(NoActiveRulesetError);
+        publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId,
+          rulesetVersion: "1999-01-01.1",
+        }),
+      ).rejects.toThrow(UnknownRulesetError);
+    });
+
+    it("refuses a version that has been archived", async () => {
+      // The render-versus-submit race the gate exists for: this page offered
+      // the version, someone archived it, and the submit arrives anyway. Closed
+      // because the check runs at publish rather than at render.
+      const ruleset = await aRuleset();
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: ruleset });
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+
+      await expect(
+        publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId,
+          rulesetVersion: ruleset,
+        }),
+      ).rejects.toThrow(RulesetNotSelectableError);
+
+      const { rows } = await owner.query(`select status from offerings where id = $1`, [offeringId]);
+      expect(rows[0].status).toBe("draft");
+    });
+
+    it("refuses another tenant's version", async () => {
+      // Version strings are per tenant and collide by design — two operators
+      // compiling on the same day both get `.1`. Without tenant scoping in the
+      // gate, one tenant could publish against another's rules.
+      const theirs = await aRuleset(TENANT_TWO, ["FR"]);
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+
+      await owner.query(`delete from rulesets where tenant_id = $1`, [TENANT_ONE]);
+
+      await expect(
+        publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId,
+          rulesetVersion: theirs,
+        }),
+      ).rejects.toThrow(UnknownRulesetError);
     });
   });
 
-  describe("B7: publishing pins the version it was published against", () => {
-    it("keeps the pinned version after a newer ruleset is activated", async () => {
-      const first = await anActiveRuleset(TENANT_ONE, ["GB"]);
+  describe("ADR-0016: eligibility rides the offering, not the tenant", () => {
+    it("publishes two offerings of one asset under different rulesets", async () => {
+      // The reason ADR-0016 exists. One instrument, two tranches, two investor
+      // classes — an HNW round beside an approved-retail round. Under the old
+      // model this was unrepresentable: whatever was active applied to both.
+      const professional = await aRuleset(TENANT_ONE, ["GB"]);
+      const wider = await aRuleset(TENANT_ONE, ["GB", "IE"]);
+      expect(wider).not.toBe(professional);
+
+      const assetId = await anAsset(1000n);
+      const trancheA = await aDraft(assetId, 100n);
+      const trancheB = await aDraft(assetId, 200n);
+
+      await publishOffering({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        offeringId: trancheA,
+        rulesetVersion: professional,
+      });
+      await publishOffering({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        offeringId: trancheB,
+        rulesetVersion: wider,
+      });
+
+      const { rows } = await owner.query(
+        `select id, ruleset_version from offerings where asset_id = $1 order by tokens_offered`,
+        [assetId],
+      );
+      expect(rows.map((r) => r.ruleset_version)).toEqual([professional, wider]);
+    });
+
+    it("keeps a live offering's pin after its ruleset is archived", async () => {
+      // Archiving is a shelf, not a bin. A published offering's judgment stays
+      // answerable forever — which is the property that lets archiving be safe
+      // at all.
+      const ruleset = await aRuleset();
       const assetId = await anAsset(1000n);
       const offeringId = await aDraft(assetId, 100n);
-
-      const published = await publishOffering({
+      await publishOffering({
         tenantId: TENANT_ONE,
         actorUserId: ACTOR,
         offeringId,
+        rulesetVersion: ruleset,
       });
-      expect(published.rulesetVersion).toBe(first);
 
-      // Beat 5's live flip: a new ruleset comes into force afterwards.
-      const second = await anActiveRuleset(TENANT_ONE, ["GB", "IE"]);
-      expect(second).not.toBe(first);
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: ruleset });
 
       const { rows } = await owner.query(`select ruleset_version from offerings where id = $1`, [
         offeringId,
       ]);
-      expect(rows[0].ruleset_version, "the live offering keeps what it was published against").toBe(
-        first,
-      );
-    });
-
-    it("is idempotent, returning the pinned version rather than the current one", async () => {
-      const first = await anActiveRuleset(TENANT_ONE, ["GB"]);
-      const assetId = await anAsset(1000n);
-      const offeringId = await aDraft(assetId, 100n);
-      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId });
-      await anActiveRuleset(TENANT_ONE, ["GB", "IE"]);
-
-      const again = await publishOffering({
-        tenantId: TENANT_ONE,
-        actorUserId: ACTOR,
-        offeringId,
-      });
-      expect(again.rulesetVersion).toBe(first);
+      expect(rows[0].ruleset_version).toBe(ruleset);
     });
   });
 
   describe("B13: Σ tokens_offered ≤ total_supply", () => {
     it("allows an exact fit", async () => {
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
       const offeringId = await aDraft(assetId, 100n);
 
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset }),
       ).resolves.toBeTruthy();
     });
 
     it("refuses one token over, naming what is left", async () => {
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
       await publishOffering({
         tenantId: TENANT_ONE,
         actorUserId: ACTOR,
         offeringId: await aDraft(assetId, 60n),
+        rulesetVersion: ruleset,
       });
 
       const second = await aDraft(assetId, 41n);
       try {
-        await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId: second });
+        await publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId: second,
+          rulesetVersion: ruleset,
+        });
         expect.unreachable("should have refused");
       } catch (error) {
         expect(error).toBeInstanceOf(SupplyExceededError);
@@ -360,27 +438,42 @@ describe("offerings", () => {
       // Drafts are excluded deliberately: an operator may sketch more than
       // exists, and publishing is where reality is enforced. If drafts counted,
       // this publish would be refused by the tenant's own unpublished sketches.
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
       await aDraft(assetId, 90n);
       await aDraft(assetId, 90n);
 
       const real = await aDraft(assetId, 100n);
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId: real }),
+        publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId: real,
+          rulesetVersion: ruleset,
+        }),
       ).resolves.toBeTruthy();
     });
 
     it("counts a paused offering, which is still published", async () => {
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
       const first = await aDraft(assetId, 60n);
-      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId: first });
+      await publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId: first,
+          rulesetVersion: ruleset,
+        });
       await owner.query(`update offerings set status = 'paused' where id = $1`, [first]);
 
       const second = await aDraft(assetId, 60n);
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId: second }),
+        publishOffering({
+          tenantId: TENANT_ONE,
+          actorUserId: ACTOR,
+          offeringId: second,
+          rulesetVersion: ruleset,
+        }),
       ).rejects.toThrow(SupplyExceededError);
     });
 
@@ -399,7 +492,7 @@ describe("offerings", () => {
      * reliable rather than occasional.
      */
     it("serialises concurrent publishes, so exactly one wins", async () => {
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
       const drafts = await Promise.all([
         aDraft(assetId, 60n),
@@ -410,7 +503,7 @@ describe("offerings", () => {
 
       const outcomes = await Promise.allSettled(
         drafts.map((offeringId) =>
-          publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+          publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset }),
         ),
       );
 
@@ -444,7 +537,7 @@ describe("offerings", () => {
     it("publishes when the currencies agree", async () => {
       // First, so the tests below are known to be discriminating rather than
       // merely throwing: everything here is one currency code away from this.
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n, TENANT_ONE, "GBP");
 
       await expect(
@@ -452,6 +545,7 @@ describe("offerings", () => {
           tenantId: TENANT_ONE,
           actorUserId: ACTOR,
           offeringId: await aDraft(assetId, 60n),
+          rulesetVersion: ruleset,
         }),
       ).resolves.toBeTruthy();
     });
@@ -463,12 +557,12 @@ describe("offerings", () => {
       // bond — while `createOffering` refuses USD as not settleable. So an
       // issuer with a USD asset gets a GBP price by the only route open, and
       // this is where that stops.
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n, TENANT_ONE, "USD");
       const offeringId = await aDraft(assetId, 60n);
 
       try {
-        await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId });
+        await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset });
         expect.unreachable("should have refused a currency mismatch");
       } catch (error) {
         expect(error).toBeInstanceOf(OfferingCurrencyMismatchError);
@@ -490,14 +584,14 @@ describe("offerings", () => {
       // because RLS is not the point here — the point is that the asset row can
       // change between drafting and publishing, and the check must read the row
       // it locked rather than one it saw earlier.
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
       const offeringId = await aDraft(assetId, 60n);
 
       await owner.query(`update assets set denomination_currency = 'EUR' where id = $1`, [assetId]);
 
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset }),
       ).rejects.toThrow(OfferingCurrencyMismatchError);
     });
 
@@ -505,7 +599,7 @@ describe("offerings", () => {
       // A draft that is both mis-denominated AND oversubscribed must report the
       // currency. Told "not enough tokens", an operator reduces the allocation
       // and publishes again into the same refusal, having fixed nothing.
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n, TENANT_ONE, "USD");
 
       await expect(
@@ -513,6 +607,7 @@ describe("offerings", () => {
           tenantId: TENANT_ONE,
           actorUserId: ACTOR,
           offeringId: await aDraft(assetId, 500n),
+          rulesetVersion: ruleset,
         }),
       ).rejects.toThrow(OfferingCurrencyMismatchError);
     });
@@ -532,7 +627,7 @@ describe("offerings", () => {
       // Worth keeping rather than deleting: the property "these two codes are
       // directly comparable" is exactly what `publishOffering` now assumes, and
       // an assumption with no test is the one that quietly stops holding.
-      await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
       const offeringId = await aDraft(assetId, 60n);
 
@@ -546,7 +641,7 @@ describe("offerings", () => {
       // Still publishes: the constraints refused the bad writes, and the good
       // row was never touched.
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId }),
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset }),
       ).resolves.toBeTruthy();
     });
   });
@@ -572,17 +667,17 @@ describe("offerings", () => {
     });
 
     it("OfferingPublished: appended once, and de-duplicated on a repeat", async () => {
-      const version = await anActiveRuleset();
+      const ruleset = await aRuleset();
       const assetId = await anAsset(1000n);
       const offeringId = await aDraft(assetId, 100n);
 
-      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId });
-      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId });
+      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset });
+      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset });
 
       const rows = await events("OfferingPublished");
       expect(rows).toHaveLength(1);
       expect(rows[0].reference).toBe(`offering.published:${offeringId}`);
-      expect(rows[0].payload.rulesetVersion).toBe(version);
+      expect(rows[0].payload.rulesetVersion).toBe(ruleset);
     });
   });
 });

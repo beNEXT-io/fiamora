@@ -334,21 +334,31 @@ try {
     issuance,
     cookie,
     {
+      label: `Professional only ${runId}`,
       allowedJurisdictions: "GB",
       investorCategories: "professional",
       minInvestment: "500.00",
       maxInvestment: "100000.00",
     },
     issuanceUrl,
-    { near: "Compile and activate" },
+    // A field name, not the button label: "Compile" also appears in the
+    // section's hint text ABOVE this form, so the marker matched the asset
+    // form's action and submitted a ruleset to createAsset.
+    { near: 'name="label"' },
   );
   assert(
-    rulesetDone.location.includes("msg=ruleset_activated"),
-    `activating a ruleset redirected to ${rulesetDone.location}`,
+    rulesetDone.location.includes("msg=ruleset_compiled"),
+    `compiling a ruleset redirected to ${rulesetDone.location}`,
   );
 
   issuance = await readIssuance();
-  assert(issuance.includes("ACTIVE"), "no ruleset is shown as active");
+  // AVAILABLE, not ACTIVE: compiling adds to the library and puts nothing in
+  // force. Publishing is where a ruleset is chosen (ADR-0016).
+  assert(issuance.includes("AVAILABLE"), "the compiled ruleset is not shown as available");
+  assert(
+    issuance.includes(`Professional only ${runId}`),
+    "the ruleset's label is not shown — it is what makes the publish picker meaningful",
+  );
   // The limits render through the currency registry, so this is also the
   // assertion that £5.00-style formatting is not string interpolation.
   assert(issuance.includes("£500.00"), "the ruleset's minimum did not render as pounds");
@@ -409,7 +419,11 @@ try {
   const publishDone = await submitForm(
     issuance,
     cookie,
-    { offeringId: offeringIdFrom(issuance) },
+    {
+      offeringId: offeringIdFrom(issuance),
+      // Explicit, because publishing selects rather than inherits.
+      rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", `Professional only ${runId}`),
+    },
     issuanceUrl,
     { near: 'name="offeringId"' },
   );
@@ -430,6 +444,73 @@ try {
     "the live offering does not show the ruleset version it was published against",
   );
   log("beat 3: entity -> asset -> ruleset -> offering, published and priced in pounds");
+
+  // 12a. ADR-0016's reason for existing, executed rather than described: one
+  //      asset, two tranches, two investor classes. Under the old model this
+  //      was unrepresentable — whatever ruleset was active applied to every
+  //      offering at once, so a professional round and a retail round could not
+  //      coexist. It is also the demo's regulation-as-configuration moment.
+  const widerLabel = `UK retail ${runId}`;
+  issuance = await readIssuance();
+  await submitForm(
+    issuance,
+    cookie,
+    {
+      label: widerLabel,
+      allowedJurisdictions: "GB",
+      investorCategories: "retail",
+      minInvestment: "100.00",
+      maxInvestment: "5000.00",
+    },
+    issuanceUrl,
+    { near: 'name="label"' },
+  );
+
+  issuance = await readIssuance();
+  const secondOffering = await submitForm(
+    issuance,
+    cookie,
+    {
+      assetId: optionValueByLabel(issuance, "assetId", assetName),
+      marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+      name: `${offeringName} retail tranche`,
+      pricePerToken: "12.50",
+      tokensOffered: "50000",
+    },
+    issuanceUrl,
+    { near: "Draft offering" },
+  );
+  assert(
+    secondOffering.location.includes("msg=offering_created"),
+    `drafting the second tranche redirected to ${secondOffering.location}`,
+  );
+
+  issuance = await readIssuance();
+  const secondPublish = await submitForm(
+    issuance,
+    cookie,
+    {
+      offeringId: offeringIdFrom(issuance),
+      // The OTHER ruleset. The whole point: two live offerings of one asset,
+      // each pinned to different rules.
+      rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", widerLabel),
+    },
+    issuanceUrl,
+    { near: 'name="offeringId"' },
+  );
+  assert(
+    secondPublish.location.includes("msg=offering_published"),
+    `publishing the second tranche redirected to ${secondPublish.location}`,
+  );
+
+  issuance = await readIssuance();
+  const pins = [...issuance.replace(/<!--\s*-->/g, "").matchAll(/ruleset (\d{4}-\d{2}-\d{2}\.\d+)/g)]
+    .map((m) => m[1]);
+  assert(
+    new Set(pins).size === 2,
+    `two tranches of one asset must pin two different rulesets, saw ${JSON.stringify(pins)}`,
+  );
+  log("two tranches of one asset, live under different rulesets (ADR-0016)");
 
   // 12b. A default is only honest when exactly one valid value exists.
   //

@@ -2,12 +2,13 @@ import { redirect } from "next/navigation";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
-  type ActiveRuleset,
   CurrencyMismatchError,
-  type MoneyLimit,
   InvalidRulesetError,
-  activateRuleset,
+  type RulesetSummary,
+  UnknownRulesetError,
+  archiveRuleset,
   compileRuleset,
+  unarchiveRuleset,
 } from "@/modules/compliance";
 import {
   CurrencyNotOfferableError,
@@ -17,7 +18,6 @@ import {
   minorUnitExponent,
   moneyFromMinorUnits,
   parseMoney,
-  toDecimalString,
 } from "@/modules/ledger";
 import { getTenantForUser } from "@/modules/platform";
 import {
@@ -47,6 +47,23 @@ const poundsPattern = `[0-9]+(\\.[0-9]{1,${minorUnitExponent(LIMIT_CURRENCY)}})?
  *  survives a currency change silently; this does not. */
 const LIMIT_SYMBOL = currencyLabel(LIMIT_CURRENCY);
 
+/**
+ * The creator form's canvas — constants, not a seed from any stored version.
+ *
+ * `limitAsPounds` stood here and read the active ruleset's limits into the
+ * fields. That was correct while this was an editor: a form that edits state
+ * must show the state it edits, or a submit discards what it did not display.
+ * It is wrong now that compiling mints a version rather than replacing one —
+ * seeding from "the most recent" would be the ambient default ADR-0016 exists
+ * to remove, reappearing one screen to the left.
+ *
+ * Written as pounds because that is what the field takes; `parseMoney` is what
+ * turns them into minor units, and these strings go through it like any other
+ * input rather than being trusted for having been written here.
+ */
+const DEFAULT_MIN = "500.00";
+const DEFAULT_MAX = "100000.00";
+
 const JURISDICTIONS = [
   { code: "GB", label: "United Kingdom" },
   { code: "IE", label: "Ireland" },
@@ -61,22 +78,42 @@ const CATEGORIES = [
 ] as const;
 
 /**
- * Eligibility as data, compiled to an immutable version (SPEC-0002 B5/B6).
+ * The ruleset LIBRARY (ADR-0016).
  *
- * Compiling and activating are one submission here because that is the demo's
- * gesture, but they remain two module calls: activation changes who may invest,
- * and beat 5's live flip is a deliberate act on a named version. The version
- * string is shown because it is what a regulator reads off a verdict years
- * later.
+ * A tenant accumulates compiled versions; none is "in force". Publishing an
+ * offering selects one explicitly, because eligibility attaches to the
+ * distribution event — the same instrument legitimately runs concurrent tranches
+ * under different investor classes, and "whatever is active" cannot express two
+ * answers at once.
+ *
+ * This screen used to show a single ACTIVE card and its form both compiled AND
+ * activated. Both are gone: compiling adds to the library, and choosing happens
+ * where the choice belongs.
+ *
+ * WHY THE FORM SEEDS FROM CONSTANTS. It used to pre-fill from the active
+ * ruleset, which was right for what it then was — an editor, and an editor form
+ * seeds from the state it edits, or a submit silently discards what it did not
+ * show. It is now a CREATOR: every submit mints or matches a version rather than
+ * replacing one. A creator form seeds from a constant, conservative canvas,
+ * because seeding it from "the most recent version" would reintroduce exactly
+ * the ambient default ADR-0016 removes, on the same field.
+ *
+ * Professional-only and a single jurisdiction are deliberate as that canvas:
+ * compliance defaults fail restrictive. A form that opens with retail ticked
+ * invites a wider policy than anyone chose.
+ *
+ * Copying an existing version's values into a fresh form is a real convenience
+ * and is deferred, not dismissed — see ADR-0016's library-management entry for
+ * the no-JavaScript shape it takes.
  */
 export function RulesetSection({
-  active,
+  rulesets,
   msg,
 }: {
-  active: ActiveRuleset | null;
+  rulesets: RulesetSummary[];
   msg: BannerCode | undefined;
 }) {
-  async function compileAndActivate(formData: FormData) {
+  async function compile(formData: FormData) {
     "use server";
 
     const actor = await getSession();
@@ -88,12 +125,9 @@ export function RulesetSection({
     // form works without JavaScript.
     const jurisdictions = formData.getAll("allowedJurisdictions").map(String);
     const categories = formData.getAll("investorCategories").map(String);
+    const label = String(formData.get("label") ?? "").trim();
 
-    // Two calls, two try blocks. They were one, and the fallback log said
-    // "compileRuleset failed" for either — so an activation failure was
-    // reported as a compilation failure, sending anyone reading the log to the
-    // wrong function.
-    let version;
+    let created: boolean;
     try {
       const compiled = await compileRuleset({
         tenantId: owned.id,
@@ -103,8 +137,11 @@ export function RulesetSection({
         // Pounds in, minor units stored — the same rule as an offering price.
         minInvestment: { minor: poundsToMinor(formData.get("minInvestment")), currency: LIMIT_CURRENCY },
         maxInvestment: { minor: poundsToMinor(formData.get("maxInvestment")), currency: LIMIT_CURRENCY },
+        // Omitted rather than sent empty: the schema takes an optional label,
+        // and "" is not a name.
+        ...(label ? { label } : {}),
       });
-      version = compiled.version;
+      created = compiled.created;
     } catch (cause) {
       if (cause instanceof CurrencyMismatchError || cause instanceof CurrencyNotOfferableError) {
         redirect("/signed-in/issuance?msg=ruleset_currency");
@@ -116,60 +153,139 @@ export function RulesetSection({
       redirect("/signed-in/issuance?msg=failed");
     }
 
-    try {
-      await activateRuleset({ tenantId: owned.id, actorUserId: actor.userId, version });
-    } catch (cause) {
-      if (cause instanceof InvalidRulesetError) redirect("/signed-in/issuance?msg=ruleset_invalid");
-      logDriverError("compliance", "activateRuleset", cause);
-      redirect("/signed-in/issuance?msg=failed");
-    }
-
-    redirect("/signed-in/issuance?msg=ruleset_activated");
+    // Told apart, because they are different outcomes: a new version joined the
+    // library, or these exact choices already had one. The second is not a
+    // failure and must not read like an error, but a compile that silently
+    // looked like a create would leave someone hunting for a version that was
+    // never minted.
+    redirect(`/signed-in/issuance?msg=${created ? "ruleset_compiled" : "ruleset_exists"}`);
   }
+
+  /** Archive and unarchive share everything but the call, so they share a body. */
+  function shelver(move: typeof archiveRuleset, banner: string, operation: string) {
+    return async (formData: FormData) => {
+      "use server";
+
+      const actor = await getSession();
+      if (!actor) redirect("/sign-in");
+      const owned = await getTenantForUser(actor.userId);
+      if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+
+      try {
+        await move({
+          tenantId: owned.id,
+          actorUserId: actor.userId,
+          version: String(formData.get("version") ?? ""),
+        });
+      } catch (cause) {
+        if (cause instanceof UnknownRulesetError) {
+          redirect("/signed-in/issuance?msg=ruleset_unknown");
+        }
+        if (cause instanceof InvalidRulesetError) redirect("/signed-in/issuance?msg=ruleset_invalid");
+        logDriverError("compliance", operation, cause);
+        redirect("/signed-in/issuance?msg=failed");
+      }
+
+      redirect(`/signed-in/issuance?msg=${banner}`);
+    };
+  }
+
+  const archive = shelver(archiveRuleset, "ruleset_archived", "archiveRuleset");
+  const unarchive = shelver(unarchiveRuleset, "ruleset_unarchived", "unarchiveRuleset");
 
   return (
     <Section
       title="Eligibility ruleset"
-      hint="Who may invest, and how much. Compiled to a version that anything published from here is judged against."
+      hint="Who may invest, and how much. Compiled versions accumulate here; publishing an offering selects and pins one."
     >
       <Banner code={bannerFor(msg, "ruleset_")} />
 
-      {active ? (
-        <div className="flex flex-col gap-2 rounded border border-neutral-300 p-3 text-sm">
-          <div className="flex items-baseline gap-3">
-            <span className="rounded bg-neutral-900 px-2 py-0.5 text-xs text-white">ACTIVE</span>
-            <span className="font-mono text-xs">{active.version}</span>
-          </div>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs text-neutral-600">
-            <dt>Jurisdictions</dt>
-            <dd className="font-mono">{active.definition.allowedJurisdictions.join(", ")}</dd>
-            <dt>Categories</dt>
-            <dd>{active.definition.investorCategories.map((c) => c.replace("_", " ")).join(", ")}</dd>
-            <dt>Investment</dt>
-            <dd>
-              {/* The definition is jsonb, so its currency is a bare string until
-                  moneyFromMinorUnits validates it. */}
-              {formatMoney(
-                moneyFromMinorUnits(
-                  BigInt(active.definition.minInvestment.minor),
-                  active.definition.minInvestment.currency,
-                ),
-              )}{" "}
-              &ndash;{" "}
-              {formatMoney(
-                moneyFromMinorUnits(
-                  BigInt(active.definition.maxInvestment.minor),
-                  active.definition.maxInvestment.currency,
-                ),
-              )}
-            </dd>
-          </dl>
-        </div>
+      {rulesets.length > 0 ? (
+        <ul className="flex flex-col gap-2 text-sm">
+          {rulesets.map((ruleset) => (
+            <li
+              key={ruleset.version}
+              className="flex flex-col gap-2 rounded border border-neutral-300 p-3"
+            >
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                {/* Status first, because it is what decides whether this version
+                    can be chosen — and an archived one has to read as shelved
+                    rather than as deleted. */}
+                <span
+                  className={
+                    ruleset.status === "available"
+                      ? "rounded bg-neutral-900 px-2 py-0.5 text-xs text-white"
+                      : "rounded border border-neutral-400 px-2 py-0.5 text-xs text-neutral-600"
+                  }
+                >
+                  {ruleset.status.toUpperCase()}
+                </span>
+                {/* Label before version: choosing between "2026-08-17.1" and
+                    "2026-08-17.2" is meaningless, while choosing between
+                    "UK retail" and "Professional only" is a decision. The
+                    version still shows, because it is what a regulator reads
+                    off a verdict years later. */}
+                <span className="flex-1 font-medium">{ruleset.label ?? "Unlabelled"}</span>
+                <span className="font-mono text-xs text-neutral-600">{ruleset.version}</span>
+
+                <form action={ruleset.status === "available" ? archive : unarchive}>
+                  <input type="hidden" name="version" value={ruleset.version} />
+                  <button type="submit" className="text-xs underline underline-offset-4">
+                    {ruleset.status === "available" ? "Archive" : "Unarchive"}
+                  </button>
+                </form>
+              </div>
+
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs text-neutral-600">
+                <dt>Jurisdictions</dt>
+                <dd className="font-mono">{ruleset.definition.allowedJurisdictions.join(", ")}</dd>
+                <dt>Categories</dt>
+                <dd>
+                  {ruleset.definition.investorCategories.map((c) => c.replace("_", " ")).join(", ")}
+                </dd>
+                <dt>Investment</dt>
+                <dd>
+                  {/* The definition is jsonb, so its currency is a bare string
+                      until moneyFromMinorUnits validates it. */}
+                  {formatMoney(
+                    moneyFromMinorUnits(
+                      BigInt(ruleset.definition.minInvestment.minor),
+                      ruleset.definition.minInvestment.currency,
+                    ),
+                  )}{" "}
+                  &ndash;{" "}
+                  {formatMoney(
+                    moneyFromMinorUnits(
+                      BigInt(ruleset.definition.maxInvestment.minor),
+                      ruleset.definition.maxInvestment.currency,
+                    ),
+                  )}
+                </dd>
+              </dl>
+            </li>
+          ))}
+        </ul>
       ) : (
-        <p className={emptyClass}>None active. Nothing can be published until one is.</p>
+        <p className={emptyClass}>None yet. Publishing an offering needs one to pin.</p>
       )}
 
-      <form action={compileAndActivate} className="flex flex-col gap-3">
+      <form action={compile} className="flex flex-col gap-3">
+        <label htmlFor="rulesetLabel" className={labelClass}>
+          Label (optional)
+        </label>
+        <input
+          id="rulesetLabel"
+          name="label"
+          maxLength={120}
+          placeholder="UK retail · £500–£100k"
+          className={inputClass}
+        />
+        <p className="-mt-1 text-xs text-neutral-500">
+          What this policy is called when you pick it at publish. Not part of what makes two
+          compilations the same — recompiling identical choices under a new label returns the
+          existing version, keeping its first label.
+        </p>
+
         <fieldset className="flex flex-col gap-2">
           <legend className={labelClass}>Allowed jurisdictions</legend>
           {JURISDICTIONS.map((j) => (
@@ -178,9 +294,7 @@ export function RulesetSection({
                 type="checkbox"
                 name="allowedJurisdictions"
                 value={j.code}
-                defaultChecked={
-                  active ? active.definition.allowedJurisdictions.includes(j.code) : j.code === "GB"
-                }
+                defaultChecked={j.code === "GB"}
               />
               {j.label} <span className="font-mono text-xs text-neutral-500">{j.code}</span>
             </label>
@@ -195,11 +309,7 @@ export function RulesetSection({
                 type="checkbox"
                 name="investorCategories"
                 value={c.value}
-                defaultChecked={
-                  active
-                    ? active.definition.investorCategories.includes(c.value)
-                    : c.value === "professional"
-                }
+                defaultChecked={c.value === "professional"}
               />
               {c.label}
             </label>
@@ -215,7 +325,7 @@ export function RulesetSection({
           required
           inputMode="decimal"
           pattern={poundsPattern}
-          defaultValue={limitAsPounds(active?.definition.minInvestment, "500.00")}
+          defaultValue={DEFAULT_MIN}
           className={`${inputClass} font-mono`}
         />
 
@@ -228,33 +338,16 @@ export function RulesetSection({
           required
           inputMode="decimal"
           pattern={poundsPattern}
-          defaultValue={limitAsPounds(active?.definition.maxInvestment, "100000.00")}
+          defaultValue={DEFAULT_MAX}
           className={`${inputClass} font-mono`}
         />
 
         <button type="submit" className={submitClass}>
-          Compile and activate
+          Compile
         </button>
       </form>
     </Section>
   );
-}
-
-/**
- * A stored limit as pounds, for pre-filling the form — `toDecimalString`'s
- * documented second job.
- *
- * The form used to be hardcoded to 500.00/100000.00 with GB and professional
- * ticked, ignoring the ruleset it renders directly above. Found by review:
- * because every submit compiles AND activates, an issuer who reopened this page
- * to add one jurisdiction would silently reset the investment limits and drop
- * the others — changing who may invest, under a banner reading "Ruleset
- * activated". The form now starts from what is in force, so a submit changes
- * only what was edited.
- */
-function limitAsPounds(limit: MoneyLimit | undefined, fallback: string): string {
-  if (!limit) return fallback;
-  return toDecimalString(moneyFromMinorUnits(BigInt(limit.minor), limit.currency));
 }
 
 /**

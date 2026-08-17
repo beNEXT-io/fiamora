@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import { getActiveRuleset } from "@/modules/compliance";
+import { listRulesets } from "@/modules/compliance";
 import {
   getTenantForUser,
   listAssets,
@@ -51,13 +51,18 @@ export default async function IssuancePage({
 
   // Read in parallel: four independent tenant-scoped queries, and the page
   // cannot render until it has all of them.
-  const [entities, assets, offerings, marketplaces, activeRuleset] = await Promise.all([
+  const [entities, assets, offerings, marketplaces, rulesets] = await Promise.all([
     listLegalEntities(tenant.id),
     listAssets(tenant.id),
     listOfferings(tenant.id),
     listMarketplaces(tenant.id),
-    getActiveRuleset(tenant.id),
+    listRulesets(tenant.id),
   ]);
+
+  // Only selectable versions reach the publish picker. The library section
+  // shows archived ones too, because it has to offer unarchiving them — so the
+  // filter belongs at the point of use rather than inside `listRulesets`.
+  const selectableRulesets = rulesets.filter((r) => r.status === "available");
 
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-8">
@@ -78,12 +83,12 @@ export default async function IssuancePage({
 
       <LegalEntitySection entities={entities} msg={msg} />
       <AssetSection assets={assets} entities={entities} msg={msg} />
-      <RulesetSection active={activeRuleset} msg={msg} />
+      <RulesetSection rulesets={rulesets} msg={msg} />
       <OfferingSection
         offerings={offerings}
         assets={assets}
         marketplaces={marketplaces}
-        hasActiveRuleset={activeRuleset !== null}
+        selectableRulesets={selectableRulesets}
         msg={msg}
       />
     </main>

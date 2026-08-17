@@ -1,6 +1,6 @@
 # ADR-0016 — Eligibility is per-offering: the ruleset library, explicit selection at publish
 
-**Status**: accepted · 2026-08-16 · revises the selection model SPEC-0002 delivered (B6/B8 semantics forward; the delivered spec stays as history)
+**Status**: accepted · 2026-08-16 · revises the selection model SPEC-0002 delivered (B6/B8 semantics forward; the delivered spec stays as history) · decision 4 corrected 2026-08-17 at implementation
 **Related**: ADR-0005 (verdicts/pin doctrine — untouched), ADR-0012 (offering = junction; pin at publish — untouched), ADR-0015 (`ruleset_version` stays a pinned-history value), ADR-0014 (the migration lands born-complete), ADR-0013 (visibility — unaffected), ADR-0009 (the per-offering entry this un-defers, registered and fired the same day), SPEC-0003 (builds on this model).
 
 ## Context
@@ -48,9 +48,27 @@ ADR-0015's value-not-FK ruling. Only the *selection mechanism* changes.
    against every get-or-create equality set — this one is dispositioned OUT.
 4. **Selection at publish.** `publishOffering` takes an explicit ruleset
    version; validates it exists for the tenant and is `available`; pins it.
-   No fallback, no "latest", no ambient default. **Status is validated
-   inside the publish transaction**, not at form render — a ruleset archived
-   between render and submit is refused (TOCTOU closed; tested).
+   No fallback, no "latest", no ambient default.
+
+   *Corrected at implementation time (2026-08-17), replacing "status is
+   validated inside the publish transaction":* `publishOffering` validates
+   the selection through a `compliance` call that refuses unknown or
+   archived, then pins inside `platform`'s own transaction. A literal
+   same-transaction check would require `platform` to read another module's
+   table (iron rule #5) or share a live handle across a module boundary
+   (modules/README rule 3) — the two things that keep extraction mechanical.
+
+   The render→submit gap is closed, which is the gap that can mislead a
+   person. A residual window between compliance's check and platform's
+   commit remains and is **accepted, not hidden**: it cannot produce an
+   invalid state, because version resolution is never status-filtered — a
+   pin landing beside a concurrent archive still names an immutable,
+   replayable definition, and both acts appear in the event trail.
+
+   Doctrine: **close the races that can corrupt; document the races that can
+   only untidy.** No test pretends the window is closed — the refusal tests
+   cover the closable gap, and the window itself is documented on
+   `resolveForPublish`.
 5. **The form** follows the honest-default rule: exactly one `available`
    version → preselected and visible; several → a refusing placeholder
    ("Select a ruleset…", `required` blocks the inattentive submit); zero →
@@ -88,6 +106,14 @@ ADR-0015's value-not-FK ruling. Only the *selection mechanism* changes.
 - Named-policy grouping (a policy with a version lineage) → the `label` is
   the MVP of this; trigger: a tenant whose library outgrows flat labels.
 - Relabelling a compiled version → with the library-management UX.
+- **"Start from this version"** → with the same library-management UX. The
+  compile form seeds from constants (an editor form seeds from the state it
+  edits; a creator form seeds from a conservative canvas), which loses the
+  convenience of tweaking an existing version into a new one. The no-JS shape
+  is already known and needs no client JavaScript: a per-card link carrying
+  the version as a query param, the form seeded server-side from it, and a
+  provenance banner saying which version the values came from — so the seed is
+  a stated choice rather than an ambient one.
 - **Re-pinning a live offering's ruleset** → never casual: changing the
   rules of a live offering is a compliance event wanting its own ceremony —
   joins the parked eligibility-diff-confirmation entry; trigger: a real

@@ -71,6 +71,85 @@ describe("issuance schema (ADR-0012)", () => {
     });
   });
 
+  describe("ADR-0016: the ruleset library", () => {
+    it("carries status, CHECK-constrained, defaulting to available", async () => {
+      const { rows } = await owner.query(
+        `select column_default, is_nullable from information_schema.columns
+          where table_name = 'rulesets' and column_name = 'status'`,
+      );
+      expect(rows[0], "rulesets.status exists").toBeDefined();
+      expect(rows[0].is_nullable).toBe("NO");
+      expect(rows[0].column_default).toContain("available");
+
+      const { rows: constraints } = await owner.query(
+        `select con.conname from pg_constraint con
+           join pg_class c on c.oid = con.conrelid
+          where c.relname = 'rulesets' and con.contype = 'c'
+            and pg_get_constraintdef(con.oid) like '%archived%'`,
+      );
+      expect(constraints.map((r) => r.conname)).toEqual(["rulesets_status_check"]);
+    });
+
+    it("refuses a status outside the ADR-0016 pair", async () => {
+      // Rolled back, for the reason ADR-0015's proofs are: if the CHECK ever
+      // regresses this insert SUCCEEDS, and an attempt-based test that writes
+      // on regression corrupts the thing it is testing. Learned the hard way
+      // here too — verifying this test could fail left a `status = 'active'`
+      // row behind, which then blocked the constraint from being restored.
+      const client = await owner.connect();
+      try {
+        await client.query("begin");
+        await expect(
+          client.query(
+            `insert into rulesets (tenant_id, version, definition, status)
+             values ($1, 'shape-check.1', '{}'::jsonb, 'active')`,
+            [TENANT_A],
+          ),
+        ).rejects.toThrow(/rulesets_status_check/);
+      } finally {
+        await client.query("rollback").catch(() => {});
+        client.release();
+      }
+    });
+
+    it("has no one-active index, because there is no active", async () => {
+      // B6's index is gone (migration 0014). Asserted as an absence rather than
+      // left implicit: its successor proofs are the CHECK above and "archived is
+      // not selectable" in the module layer, and someone re-adding a
+      // one-active constraint would be reversing the decision, not fixing a gap.
+      const { rows } = await owner.query(
+        `select indexname from pg_indexes
+          where tablename = 'rulesets' and indexname = 'rulesets_one_active_per_tenant'`,
+      );
+      expect(rows).toEqual([]);
+    });
+
+    it("keeps the version index, which every pin depends on", async () => {
+      // The one index that must NOT have gone with it: a pinned version has to
+      // resolve to exactly one definition, forever.
+      const { rows } = await owner.query(
+        `select indexname from pg_indexes
+          where tablename = 'rulesets' and indexname = 'rulesets_tenant_version_key'`,
+      );
+      expect(rows).toHaveLength(1);
+    });
+
+    it("carries a nullable label", async () => {
+      const { rows } = await owner.query(
+        `select is_nullable from information_schema.columns
+          where table_name = 'rulesets' and column_name = 'label'`,
+      );
+      expect(rows[0]?.is_nullable).toBe("YES");
+    });
+
+    it("left no row without a status", async () => {
+      const { rows } = await owner.query(
+        `select count(*)::int as unset from rulesets where status is null`,
+      );
+      expect(rows[0].unset).toBe(0);
+    });
+  });
+
   describe("ADR-0015: cross-tenant references are unrepresentable", () => {
     /*
      * Constraint proofs, run as the owner — which is BYPASSRLS — and therefore
