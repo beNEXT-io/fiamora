@@ -161,37 +161,33 @@ export function RulesetSection({
     redirect(`/signed-in/issuance?msg=${created ? "ruleset_compiled" : "ruleset_exists"}`);
   }
 
-  /** Archive and unarchive share everything but the call, so they share a body. */
-  function shelver(move: typeof archiveRuleset, banner: string, operation: string) {
-    return async (formData: FormData) => {
-      "use server";
-
-      const actor = await getSession();
-      if (!actor) redirect("/sign-in");
-      const owned = await getTenantForUser(actor.userId);
-      if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
-
-      try {
-        await move({
-          tenantId: owned.id,
-          actorUserId: actor.userId,
-          version: String(formData.get("version") ?? ""),
-        });
-      } catch (cause) {
-        if (cause instanceof UnknownRulesetError) {
-          redirect("/signed-in/issuance?msg=ruleset_unknown");
-        }
-        if (cause instanceof InvalidRulesetError) redirect("/signed-in/issuance?msg=ruleset_invalid");
-        logDriverError("compliance", operation, cause);
-        redirect("/signed-in/issuance?msg=failed");
-      }
-
-      redirect(`/signed-in/issuance?msg=${banner}`);
-    };
+  /**
+   * Two actions, not one factory.
+   *
+   * `"use server"` has to be the first statement of a function Next can
+   * identify statically. A factory returning a closure defeats that: the
+   * directive sits inside a function that is *built* at render time, so Next
+   * never registers it, and what reaches the form is an ordinary function.
+   * React then refuses to serialise it — "Functions cannot be passed directly
+   * to Client Components" — on every render.
+   *
+   * The page still returned 200 while doing it, which is how this shipped: the
+   * render error is logged server-side and the response is whatever React had.
+   * `pnpm smoke` now reads the server console for exactly this reason.
+   *
+   * The shared body lives in `shelve` below, which is a plain function and must
+   * stay one — it is called BY these actions, never passed as one.
+   */
+  async function archive(formData: FormData) {
+    "use server";
+    await shelve(formData, archiveRuleset, "ruleset_archived", "archiveRuleset");
   }
 
-  const archive = shelver(archiveRuleset, "ruleset_archived", "archiveRuleset");
-  const unarchive = shelver(unarchiveRuleset, "ruleset_unarchived", "unarchiveRuleset");
+  async function unarchive(formData: FormData) {
+    "use server";
+    await shelve(formData, unarchiveRuleset, "ruleset_unarchived", "unarchiveRuleset");
+  }
+
 
   return (
     <Section
@@ -348,6 +344,46 @@ export function RulesetSection({
       </form>
     </Section>
   );
+}
+
+/**
+ * What archive and unarchive both do, minus the one call that differs.
+ *
+ * A plain async function, NOT a server action: it carries no `"use server"`
+ * and is never handed to a form. The two actions above call it. Keeping the
+ * shared body out of the directive is what lets the directive stay first in a
+ * function Next can register.
+ *
+ * `redirect` throws a control-flow signal that Next catches, so it works the
+ * same from here as from the action itself.
+ */
+async function shelve(
+  formData: FormData,
+  move: typeof archiveRuleset,
+  banner: string,
+  operation: string,
+): Promise<never> {
+  const actor = await getSession();
+  if (!actor) redirect("/sign-in");
+  const owned = await getTenantForUser(actor.userId);
+  if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+
+  try {
+    await move({
+      tenantId: owned.id,
+      actorUserId: actor.userId,
+      version: String(formData.get("version") ?? ""),
+    });
+  } catch (cause) {
+    if (cause instanceof UnknownRulesetError) {
+      redirect("/signed-in/issuance?msg=ruleset_unknown");
+    }
+    if (cause instanceof InvalidRulesetError) redirect("/signed-in/issuance?msg=ruleset_invalid");
+    logDriverError("compliance", operation, cause);
+    redirect("/signed-in/issuance?msg=failed");
+  }
+
+  redirect(`/signed-in/issuance?msg=${banner}`);
 }
 
 /**

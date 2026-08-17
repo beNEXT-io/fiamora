@@ -512,6 +512,43 @@ try {
   );
   log("two tranches of one asset, live under different rulesets (ADR-0016)");
 
+  // 12c. The library's archive/unarchive actions, driven for real — and the
+  //      server console checked, because a page can return 200 while its render
+  //      throws. Both halves are needed: without the round trip nothing touches
+  //      these buttons, and without the log check a broken action renders a
+  //      button that silently does nothing.
+  const beforeLibrary = output.length;
+  issuance = await readIssuance();
+  assertNoServerErrors(beforeLibrary, "rendering the issuance page with rulesets in the library");
+
+  const archived = await submitForm(
+    issuance,
+    cookie,
+    { version: rulesetVersionFrom(issuance) },
+    issuanceUrl,
+    { near: 'name="version"' },
+  );
+  assert(
+    archived.location.includes("msg=ruleset_archived"),
+    `archiving a ruleset redirected to ${archived.location}`,
+  );
+
+  issuance = await readIssuance();
+  assert(issuance.includes("ARCHIVED"), "the archived ruleset is not shown as archived");
+
+  const unarchived = await submitForm(
+    issuance,
+    cookie,
+    { version: rulesetVersionFrom(issuance) },
+    issuanceUrl,
+    { near: 'name="version"' },
+  );
+  assert(
+    unarchived.location.includes("msg=ruleset_unarchived"),
+    `unarchiving redirected to ${unarchived.location}`,
+  );
+  log("a ruleset archives and unarchives, and the page renders without server errors");
+
   // 12b. A default is only honest when exactly one valid value exists.
   //
   //      Everything above runs with one asset and one marketplace, where a
@@ -750,6 +787,15 @@ try {
   );
   log("a wrong code is refused, and burns the attempt");
 
+  // 17. Nothing in the whole run made the server log an error.
+  //
+  //     The per-page check at 12c catches the page it names; this catches every
+  //     other route this script touched, including the ones whose only
+  //     assertion is a status code. A 200 is not evidence that a render
+  //     succeeded — that is precisely how a broken archive button shipped.
+  assertNoServerErrors(0, "running the whole smoke script");
+  log("the server logged no errors across the entire run");
+
   console.log("\n✓ smoke passed\n");
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
@@ -816,6 +862,32 @@ async function cleanUp() {
   } finally {
     await client.end().catch(() => {});
   }
+}
+
+/**
+ * Fails if the server logged a render-time error since `from`.
+ *
+ * A page can return 200 while its render throws: React catches the failure,
+ * serves what it has, and writes the error to the server console. Every
+ * assertion in this file reads the HTTP response, so all of them stayed green
+ * while `/signed-in/issuance` logged "Functions cannot be passed directly to
+ * Client Components" on every load — a broken archive button that no status
+ * code and no string match could see.
+ *
+ * Deliberately broad: any `⨯`, unhandled rejection, or serialisation refusal is
+ * a defect, and naming only the one we hit would catch only the one we hit.
+ */
+function assertNoServerErrors(from, context) {
+  const since = output.slice(from);
+  const lines = since
+    .split("\n")
+    .filter((l) => /⨯|unhandledRejection|Functions cannot be passed|Error:/.test(l));
+  assert(
+    lines.length === 0,
+    `the server logged ${lines.length} error line(s) while ${context}:\n${lines
+      .slice(0, 6)
+      .join("\n")}`,
+  );
 }
 
 function assert(condition, message) {
@@ -933,6 +1005,13 @@ function offeringIdFrom(html) {
  * `value="…"` with a NON-EMPTY value, so it cannot see the placeholder option
  * at all — which is exactly the thing being asserted about.
  */
+/** The version carried by the first archive/unarchive form on the page. */
+function rulesetVersionFrom(html) {
+  const match = html.match(/name="version" value="([^"]+)"/);
+  if (!match) throw new Error("no archive/unarchive form on the issuance page");
+  return match[1];
+}
+
 function selectMarkup(html, selectName) {
   const start = html.indexOf(`name="${selectName}"`);
   if (start === -1) return null;
