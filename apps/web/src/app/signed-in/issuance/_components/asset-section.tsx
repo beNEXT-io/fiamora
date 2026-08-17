@@ -17,6 +17,7 @@ import {
   Blocked,
   Section,
   bannerFor,
+  choiceOf,
   emptyClass,
   isStorableTokenCount,
   inputClass,
@@ -85,6 +86,10 @@ export function AssetSection({
     redirect(`/signed-in/issuance?msg=${created ? "asset_created" : "asset_exists"}`);
   }
 
+  // One issuer means no choice to make; two or more means the form must not
+  // answer on the operator's behalf. See `choiceOf`.
+  const issuer = choiceOf(entities.length, "Select an issuer…");
+
   const byEntity = entities.map((entity) => ({
     entity,
     owned: assets.filter((asset) => asset.legalEntityId === entity.id),
@@ -149,7 +154,14 @@ export function AssetSection({
           <label htmlFor="legalEntityId" className={labelClass}>
             Issued by
           </label>
-          <select id="legalEntityId" name="legalEntityId" required className={inputClass}>
+          <select
+            id="legalEntityId"
+            name="legalEntityId"
+            required
+            defaultValue={issuer.defaultValue}
+            className={inputClass}
+          >
+            {issuer.placeholder}
             {entities.map((entity) => (
               <option key={entity.id} value={entity.id}>
                 {entity.legalName}

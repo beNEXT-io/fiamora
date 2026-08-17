@@ -27,6 +27,7 @@ import {
   Blocked,
   Section,
   bannerFor,
+  choiceOf,
   isStorableTokenCount,
   emptyClass,
   inputClass,
@@ -56,42 +57,9 @@ const PRICE_SYMBOL = currencyLabel("GBP");
  * form: it pins the ruleset version and enforces the supply invariant, and both
  * are decisions rather than form fields.
  *
- * A DEFAULT IS ONLY HONEST WHEN EXACTLY ONE VALID VALUE EXISTS.
- *
- * A `<select>` preselects its first option, so with two assets or two
- * marketplaces the form arrives already answered — and the answer is
- * alphabetical accident rather than intent. `required` cannot help, because
- * something is always selected. Submit without looking and the offering is
- * created against whichever asset happened to sort first, which is a real
- * mistake this page can make silently: nothing downstream can tell an
- * unconsidered choice from a considered one.
- *
- * So where a choice exists, these selects start on a disabled empty option and
- * `required` refuses the submission until someone picks. Where exactly one
- * value exists there is no choice to make, the preselect states a fact, and a
- * placeholder would be ceremony.
- *
- * The rule generalises past these two fields: a default is a claim about what
- * the user probably wants, and that claim is only safe when there is nothing
- * else they could have wanted.
- *
- * Two nearby selects that the rule does NOT change, for different reasons:
- *
- *  - `instrumentType` (asset form) carries an explicit
- *    `defaultValue="equity_share"`. That is a stated choice over a fixed list
- *    where every option is valid, not the first-option accident described
- *    above — the distinction is that someone decided it, and it survives a
- *    reordering of the options.
- *  - The asset's denomination is text rather than a picker at all (ADR-0012's
- *    deferred entry), which is the same rule taken further: there is currently
- *    exactly one offerable currency, so a picker would offer choices that
- *    cannot be published.
- *
- * `legalEntityId` on the asset form is NOT covered here and has the same shape
- * as the two selects below — a data-driven picker with no placeholder, so a
- * second legal entity makes it silently preselect whichever sorts first. Left
- * alone deliberately: this change was scoped to the offering form, and
- * widening it silently is how a scoped change becomes an unreviewable one.
+ * The asset and marketplace pickers demand an explicit choice when there is one
+ * to make — see `choiceOf` in ./shared for the rule and why it lives there
+ * rather than in each section.
  */
 export function OfferingSection({
   offerings,
@@ -196,6 +164,12 @@ export function OfferingSection({
 
   const assetName = (id: string) => assets.find((a) => a.id === id)?.name ?? "unknown asset";
 
+  // Named `…Choice` rather than `asset`/`market`: the bare names would shadow
+  // the `assets.map((asset) => …)` parameter below, and a shadowed identifier in
+  // JSX is the kind of thing that reads correctly and renders the wrong value.
+  const assetChoice = choiceOf(assets.length, "Select an asset…");
+  const marketChoice = choiceOf(marketplaces.length, "Select a marketplace…");
+
   return (
     <Section
       title="Offerings"
@@ -283,17 +257,10 @@ export function OfferingSection({
             id="assetId"
             name="assetId"
             required
-            // Empty when there is a choice to make, so `required` has something
-            // to refuse. Omitted when there is exactly one asset, which leaves
-            // the browser's own preselect in place.
-            defaultValue={assets.length === 1 ? undefined : ""}
+            defaultValue={assetChoice.defaultValue}
             className={inputClass}
           >
-            {assets.length > 1 ? (
-              <option value="" disabled>
-                Select an asset…
-              </option>
-            ) : null}
+            {assetChoice.placeholder}
             {assets.map((asset) => (
               <option key={asset.id} value={asset.id}>
                 {asset.name} ({asset.totalSupply.toLocaleString("en-GB")} tokens)
@@ -308,14 +275,10 @@ export function OfferingSection({
             id="marketplaceId"
             name="marketplaceId"
             required
-            defaultValue={marketplaces.length === 1 ? undefined : ""}
+            defaultValue={marketChoice.defaultValue}
             className={inputClass}
           >
-            {marketplaces.length > 1 ? (
-              <option value="" disabled>
-                Select a marketplace…
-              </option>
-            ) : null}
+            {marketChoice.placeholder}
             {marketplaces.map((marketplace) => (
               <option key={marketplace.id} value={marketplace.id}>
                 {marketplace.name}

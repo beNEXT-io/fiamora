@@ -366,6 +366,7 @@ try {
   // before the second of each is created below, because this is the only
   // moment in the run when it can be.
   for (const [field, placeholder] of [
+    ["legalEntityId", "Select an issuer…"],
     ["assetId", "Select an asset…"],
     ["marketplaceId", "Select a marketplace…"],
   ]) {
@@ -375,7 +376,7 @@ try {
         "to make, so demanding one is ceremony",
     );
   }
-  log("with one of each, both selects preselect rather than demand a choice");
+  log("with one of each, all three pickers preselect rather than demand a choice");
 
   const offeringDone = await submitForm(
     issuance,
@@ -464,8 +465,25 @@ try {
     { near: "Record asset" },
   );
 
+  // A second legal entity, so the issuer picker on the asset form faces the
+  // same choice the two offering pickers now do.
+  issuance = await readIssuance();
+  await submitForm(
+    issuance,
+    cookie,
+    {
+      legalName: `${entityName} Two`,
+      entityKind: "company",
+      jurisdiction: "GB",
+      registrationRef: `SMOKE${runId}B`,
+    },
+    issuanceUrl,
+    { near: "Record legal entity" },
+  );
+
   issuance = await readIssuance();
   for (const [field, placeholder] of [
+    ["legalEntityId", "Select an issuer…"],
     ["assetId", "Select an asset…"],
     ["marketplaceId", "Select a marketplace…"],
   ]) {
@@ -484,7 +502,7 @@ try {
         "would accept it as an answer",
     );
   }
-  log("with a second asset and marketplace, both selects demand an explicit choice");
+  log("with a second of each, all three pickers demand an explicit choice");
 
   // 13. ADR-0013: the public page carries NO offering-derived data. Fetched
   //     with no cookie, AFTER an offering has gone live — the only moment this
