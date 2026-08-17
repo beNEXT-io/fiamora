@@ -3,10 +3,13 @@ import type { Pool } from "pg";
 import {
   CurrencyMismatchError,
   InvalidRulesetError,
+  RulesetNotSelectableError,
   UnknownRulesetError,
-  activateRuleset,
+  archiveRuleset,
   compileRuleset,
-  getActiveRuleset,
+  listRulesets,
+  resolveForPublish,
+  unarchiveRuleset,
 } from "../index";
 import { CurrencyNotOfferableError } from "@/modules/ledger";
 import { appPool, ownerPool } from "@/db/__tests__/helpers";
@@ -17,7 +20,11 @@ import { appPool, ownerPool } from "@/db/__tests__/helpers";
  * Real Postgres as `fiamora_app`. Two of the properties here are the database's
  * rather than the module's: `jsonb` equality decides whether two sets of choices
  * are the same ruleset, and a partial unique index — not this code — is what
- * guarantees at most one active version per tenant. Neither survives a mock.
+ * enforces `(tenant_id, version)` uniqueness. Neither survives a mock.
+ *
+ * The one-active index this line used to name went with ADR-0016: rulesets
+ * became a library and selection moved to publish, so there is no active
+ * version for an index to constrain.
  */
 
 const TENANT_ONE = "aaaa1111-1111-4111-8111-aaaaaaaaaaaa";
@@ -71,7 +78,7 @@ describe("ruleset compilation", () => {
 
   async function rulesetRows(tenantId = TENANT_ONE) {
     const { rows } = await owner.query(
-      `select id, version, active, definition from rulesets where tenant_id = $1 order by version`,
+      `select id, version, status, label, definition from rulesets where tenant_id = $1 order by version`,
       [tenantId],
     );
     return rows;
@@ -220,53 +227,116 @@ describe("ruleset compilation", () => {
     });
   });
 
-  describe("B6: at most one active ruleset per tenant", () => {
-    it("activates a version and deactivates the previous one", async () => {
-      const first = await compileRuleset(choices());
-      const second = await compileRuleset(choices({ allowedJurisdictions: ["GB"] }));
+  describe("ADR-0016: the library, and the publish gate", () => {
+    it("compiles as available, with no notion of active", async () => {
+      const { version } = await compileRuleset(choices());
+      const [only] = await listRulesets(TENANT_ONE);
 
-      await activateRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: first.version });
-      expect((await getActiveRuleset(TENANT_ONE))?.version).toBe(first.version);
-
-      await activateRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: second.version });
-      expect((await getActiveRuleset(TENANT_ONE))?.version).toBe(second.version);
-
-      const active = (await rulesetRows()).filter((r) => r.active);
-      expect(active).toHaveLength(1);
+      expect(only?.version).toBe(version);
+      expect(only?.status).toBe("available");
     });
 
-    it("is the database, not the code, that refuses a second active row", async () => {
-      // B6's actual claim. Written as the OWNER, bypassing the module entirely:
-      // if this ever succeeds, the guarantee lives only in application logic.
-      const first = await compileRuleset(choices());
-      await activateRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: first.version });
-      const second = await compileRuleset(choices({ allowedJurisdictions: ["GB"] }));
+    it("archives and unarchives, keeping the row and its definition", async () => {
+      // A shelf, not a bin. The row survives, which is what lets an archived
+      // version still answer a replayed verdict.
+      const { version } = await compileRuleset(choices());
 
-      await expect(
-        owner.query(`update rulesets set active = true where tenant_id = $1 and version = $2`, [
-          TENANT_ONE,
-          second.version,
-        ]),
-      ).rejects.toThrow(/rulesets_one_active_per_tenant/);
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+      expect((await listRulesets(TENANT_ONE))[0]?.status).toBe("archived");
+
+      await unarchiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+      expect((await listRulesets(TENANT_ONE))[0]?.status).toBe("available");
+      expect((await listRulesets(TENANT_ONE))[0]?.definition.allowedJurisdictions).toEqual([
+        "GB",
+        "IE",
+      ]);
     });
 
-    it("refuses to activate a version that does not exist", async () => {
+    it("lists archived versions too, because the screen must offer unarchiving", async () => {
+      const { version } = await compileRuleset(choices());
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+
+      expect(await listRulesets(TENANT_ONE)).toHaveLength(1);
+    });
+
+    it("resolves an available version for publishing", async () => {
+      const { version } = await compileRuleset(choices());
+      expect(await resolveForPublish(TENANT_ONE, version)).toEqual({ version });
+    });
+
+    it("refuses an unknown version and an archived one, separately", async () => {
+      // Two refusals rather than one: "no such version" is a typo or a bug,
+      // "that version is archived" is a decision someone made — possibly
+      // seconds ago in another tab. An operator needs to be sent to different
+      // places, so collapsing them would make the second look like the first.
+      await expect(resolveForPublish(TENANT_ONE, "1999-01-01.1")).rejects.toThrow(
+        UnknownRulesetError,
+      );
+
+      const { version } = await compileRuleset(choices());
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+      await expect(resolveForPublish(TENANT_ONE, version)).rejects.toThrow(
+        RulesetNotSelectableError,
+      );
+    });
+
+    it("never filters version resolution by status", async () => {
+      // THE test of ADR-0016. Archiving must not make a pinned version
+      // unresolvable: every verdict ever recorded is replayed against the
+      // version it names, and a status filter here would silently break all of
+      // them years later, with no error at the moment the filter was added.
+      //
+      // Asserted through the read the library uses, because that is the read a
+      // future "only show current ones" change would touch.
+      const { version } = await compileRuleset(choices());
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+
+      const found = (await listRulesets(TENANT_ONE)).find((r) => r.version === version);
+      expect(found, "an archived version must still resolve").toBeDefined();
+      expect(found?.definition.minInvestment.minor).toBe("50000");
+    });
+
+    it("refuses to archive a version that does not exist", async () => {
       await expect(
-        activateRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: "1999-01-01.1" }),
+        archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: "1999-01-01.1" }),
       ).rejects.toThrow(UnknownRulesetError);
     });
 
-    it("is idempotent when the version is already in force", async () => {
+    it("is idempotent when the version already holds that status", async () => {
       const { version } = await compileRuleset(choices());
-      await activateRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
-      await activateRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
 
-      expect((await rulesetRows()).filter((r) => r.active)).toHaveLength(1);
+      expect((await listRulesets(TENANT_ONE))[0]?.status).toBe("archived");
+    });
+  });
+
+  describe("ADR-0016: label is metadata, not identity", () => {
+    it("returns the existing version when only the label differs", async () => {
+      // Dispositioned OUT of the content-equality set, deliberately. The
+      // `createAsset` gap taught us that every column must be dispositioned
+      // against every get-or-create equality set; this is that disposition,
+      // asserted rather than trusted to a comment.
+      const first = await compileRuleset({ ...choices(), label: "UK retail" });
+      const again = await compileRuleset({ ...choices(), label: "Something else entirely" });
+
+      expect(again.created).toBe(false);
+      expect(again.version).toBe(first.version);
+      expect(await rulesetRows(TENANT_ONE)).toHaveLength(1);
     });
 
-    it("returns null when nothing is in force", async () => {
+    it("keeps the label the version was first given", async () => {
+      // Relabelling is deferred (ADR-0016). A get-or-create that silently
+      // rewrote the label would be a second write nobody asked for.
+      await compileRuleset({ ...choices(), label: "UK retail" });
+      await compileRuleset({ ...choices(), label: "Renamed" });
+
+      expect((await listRulesets(TENANT_ONE))[0]?.label).toBe("UK retail");
+    });
+
+    it("compiles without a label at all", async () => {
       await compileRuleset(choices());
-      expect(await getActiveRuleset(TENANT_ONE)).toBeNull();
+      expect((await listRulesets(TENANT_ONE))[0]?.label).toBeNull();
     });
   });
 
@@ -316,15 +386,39 @@ describe("ruleset compilation", () => {
       expect(rows[0].reference).toMatch(/^ruleset\.created:/);
     });
 
-    it("RulesetActivated: records the act that changes who may invest", async () => {
-      // Beyond B9's list, deliberately — beat 5 shows a live flip to a
-      // regulator, and an unrecorded activation is a hole in that trail.
+    it("RulesetArchived / RulesetUnarchived: record what changes who may invest", async () => {
+      // Beyond B9's list, deliberately — the same reason activation was
+      // recorded before ADR-0016 replaced it. Archiving changes which rules a
+      // NEW offering can be judged against, and beat 5 is the slide where that
+      // is shown to a regulator. An unrecorded change is a hole in exactly the
+      // audit trail being demonstrated.
       const { version } = await compileRuleset(choices());
-      await activateRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
 
-      const rows = await events("RulesetActivated");
-      expect(rows).toHaveLength(1);
-      expect(rows[0].payload.version).toBe(version);
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+      await unarchiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version });
+
+      const archived = await events("RulesetArchived");
+      const unarchived = await events("RulesetUnarchived");
+      expect(archived).toHaveLength(1);
+      expect(unarchived).toHaveLength(1);
+      expect(archived[0].payload.version).toBe(version);
+      expect(archived[0].payload.status).toBe("archived");
+    });
+
+    it("de-duplicates a repeated archive, but not an archive after an unarchive", async () => {
+      // The reference is keyed on the transition, not on the act: retrying one
+      // archive must append once, while archive → unarchive → archive is three
+      // real decisions and must leave three events. Keying on the ruleset alone
+      // would silently collapse the third.
+      const { version } = await compileRuleset(choices());
+      const shelve = { tenantId: TENANT_ONE, actorUserId: ACTOR, version };
+
+      await archiveRuleset(shelve);
+      await archiveRuleset(shelve);
+      expect(await events("RulesetArchived")).toHaveLength(1);
+
+      await unarchiveRuleset(shelve);
+      expect(await events("RulesetUnarchived")).toHaveLength(1);
     });
   });
 });

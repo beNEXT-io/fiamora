@@ -9,7 +9,7 @@
  * Framework-free (modules/README rule 4): plain TypeScript, zod, and the db
  * executor. No Next, no React — this is Rust-bound.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withTenant } from "@/db";
 import { rulesets } from "@/db/schema";
@@ -77,6 +77,27 @@ export class UnknownRulesetError extends Error {
   }
 }
 
+/**
+ * Thrown when a version exists but cannot be selected for a new publish —
+ * today, because it is archived (ADR-0016).
+ *
+ * Distinct from `UnknownRulesetError` on purpose. "There is no such version"
+ * and "that version is off the shelf" send an operator to different places: the
+ * first is a bug or a typo, the second is a decision someone made, possibly
+ * seconds ago in another tab. Collapsing them would make the second look like
+ * the first.
+ */
+export class RulesetNotSelectableError extends Error {
+  readonly name = "RulesetNotSelectableError";
+  readonly version: string;
+  readonly status: string;
+  constructor(version: string, status: string) {
+    super(`Ruleset ${version} is ${status} and cannot be selected for a new offering`);
+    this.version = version;
+    this.status = status;
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* The definition — rules as data, never as code (ADR-0002)            */
 /* ------------------------------------------------------------------ */
@@ -119,6 +140,17 @@ const compileRulesetSchema = z.object({
   investorCategories: z.array(z.enum(INVESTOR_CATEGORIES)).min(1),
   minInvestment: moneyLimitSchema,
   maxInvestment: moneyLimitSchema,
+  /**
+   * Optional display name. Trimmed, never unique — versions of one policy
+   * share a label naturally as it evolves.
+   *
+   * DISPOSITIONED OUT of the content-equality set below, deliberately: it is a
+   * column, never part of `definition`, so `findByDefinition`'s jsonb
+   * comparison cannot see it. Spelled out because `createAsset` taught us that
+   * every column has to be dispositioned against every get-or-create equality
+   * set, and the ones silently left out are the ones that bite.
+   */
+  label: z.string().trim().min(1).max(120).optional(),
 });
 
 /**
@@ -206,8 +238,16 @@ export interface CompileRulesetResult {
  * that already exists. Without that lookup a date-based version and "the same
  * choices produce one row" would pull in opposite directions.
  *
- * Compiling does not activate. Activation changes who may invest, and that is a
- * deliberate act on a named version rather than a side effect of editing a form.
+ * Compiling adds to the LIBRARY (ADR-0016). It puts nothing in force: there is
+ * no "in force" any more, because eligibility attaches to the distribution
+ * event and an offering selects its ruleset explicitly at publish. A compiled
+ * version lands `available` and waits to be chosen.
+ *
+ * `label` rides along but is NOT part of what makes two compilations the same.
+ * Same choices, different label, returns the existing version with the label it
+ * was first given — relabelling is deferred (ADR-0016), and a get-or-create
+ * that silently rewrote a field would be the `createAsset` gap again in
+ * reverse.
  */
 export async function compileRuleset(request: unknown): Promise<CompileRulesetResult> {
   const parsed = compileRulesetSchema.safeParse(request);
@@ -227,7 +267,7 @@ export async function compileRuleset(request: unknown): Promise<CompileRulesetRe
 
   if (!row) {
     try {
-      row = await insertNextVersion(tenantId, definition);
+      row = await insertNextVersion(tenantId, definition, parsed.data.label);
       created = true;
     } catch (error) {
       if (!isUniqueViolation(error, "rulesets_tenant_version_key")) throw error;
@@ -270,6 +310,7 @@ async function findByDefinition(
 async function insertNextVersion(
   tenantId: string,
   definition: RulesetDefinition,
+  label: string | undefined,
 ): Promise<{ id: string; version: string }> {
   const today = new Date().toISOString().slice(0, 10);
 
@@ -287,7 +328,12 @@ async function insertNextVersion(
     const version = `${today}.${highest + 1}`;
     const inserted = await tx
       .insert(rulesets)
-      .values({ tenantId, version, definition: definition as unknown as Record<string, unknown> })
+      .values({
+        tenantId,
+        version,
+        definition: definition as unknown as Record<string, unknown>,
+        label: label ?? null,
+      })
       .returning({ id: rulesets.id, version: rulesets.version });
 
     const row = inserted[0];
@@ -297,21 +343,118 @@ async function insertNextVersion(
 }
 
 /* ------------------------------------------------------------------ */
-/* activateRuleset / getActiveRuleset                                  */
+/* The library — list, archive, and the publish gate (ADR-0016)        */
 /* ------------------------------------------------------------------ */
 
+export interface RulesetSummary {
+  version: string;
+  label: string | null;
+  status: "available" | "archived";
+  definition: RulesetDefinition;
+}
+
 /**
- * Puts one version in force and takes the previous one out (SPEC-0002 B6).
+ * The tenant's ruleset library, newest first.
  *
- * Both statements run in ONE transaction, deactivate first. The partial unique
- * index `rulesets_one_active_per_tenant` is what guarantees at most one active
- * row — not this function's good behaviour — so activating before deactivating
- * would abort against the index rather than silently leaving two.
- *
- * Idempotent: activating the version already in force is a no-op that still
- * records its event, so a retry repairs a lost one.
+ * Returns archived versions too, and that is deliberate: the library screen has
+ * to show what was archived in order to offer unarchiving it, and a list that
+ * hid them would make an archived version look deleted. Callers that need only
+ * selectable ones filter on `status`, which is a decision at the point of use
+ * rather than one baked into the read.
  */
-export async function activateRuleset(request: unknown): Promise<{ version: string }> {
+export async function listRulesets(tenantId: string): Promise<RulesetSummary[]> {
+  const parsed = z.string().uuid().safeParse(tenantId);
+  if (!parsed.success) throw new InvalidRulesetError("tenantId must be a uuid");
+
+  const rows = await withTenant(parsed.data, (tx) =>
+    tx
+      .select({
+        version: rulesets.version,
+        label: rulesets.label,
+        status: rulesets.status,
+        definition: rulesets.definition,
+      })
+      .from(rulesets)
+      .orderBy(desc(rulesets.createdAt)),
+  );
+
+  return rows.map((row) => ({
+    version: row.version,
+    label: row.label,
+    status: row.status,
+    definition: row.definition as unknown as RulesetDefinition,
+  }));
+}
+
+/**
+ * Resolves a version for a NEW publish, or refuses it — the publish gate.
+ *
+ * Two refusals rather than one: unknown means a typo or a bug, archived means a
+ * decision someone made, and an operator needs to be sent to different places.
+ *
+ * ON THE RESIDUAL WINDOW, since this is the function that owns it.
+ *
+ * This runs in its own transaction and `platform` pins the version in another —
+ * it cannot be otherwise, because `platform` may not read this module's table
+ * (iron rule #5) and a live handle may not cross a module boundary
+ * (modules/README rule 3; it is what keeps extraction mechanical). So a version
+ * archived between this check and that commit would still be pinned.
+ *
+ * That window is accepted, not hidden. It cannot produce an invalid state:
+ * version resolution is NEVER filtered by status, so a pin landing beside a
+ * concurrent archive still names an immutable, replayable definition, and both
+ * acts appear in the event trail. The gap that COULD mislead someone — a
+ * ruleset archived between rendering the form and submitting it — is closed,
+ * because this runs at publish rather than at render, and it is tested.
+ *
+ * Doctrine: close the races that can corrupt; document the races that can only
+ * untidy. There is deliberately no test pretending this window is shut.
+ */
+export async function resolveForPublish(
+  tenantId: string,
+  version: string,
+): Promise<{ version: string }> {
+  const input = z
+    .object({ tenantId: z.string().uuid(), version: z.string().min(1).max(64) })
+    .safeParse({ tenantId, version });
+  if (!input.success) {
+    throw new InvalidRulesetError(
+      input.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "),
+    );
+  }
+
+  const rows = await withTenant(input.data.tenantId, (tx) =>
+    tx
+      .select({ version: rulesets.version, status: rulesets.status })
+      .from(rulesets)
+      .where(eq(rulesets.version, input.data.version))
+      .limit(1),
+  );
+
+  const row = rows[0];
+  if (!row) throw new UnknownRulesetError(input.data.version);
+  if (row.status !== "available") {
+    throw new RulesetNotSelectableError(row.version, row.status);
+  }
+  return { version: row.version };
+}
+
+/**
+ * Moves a version on or off the shelf.
+ *
+ * Archiving is reversible and destroys nothing: the row stays, its definition
+ * stays, and every offering already pinned to it is untouched — version
+ * resolution does not consult status, so past verdicts stay answerable forever.
+ * What changes is only whether a NEW offering may select it.
+ *
+ * Idempotent, like `compileRuleset`: setting the status it already holds is a
+ * no-op that still records its event, so a retry repairs a lost one.
+ */
+async function setRulesetStatus(
+  request: unknown,
+  status: "available" | "archived",
+  eventType: "RulesetArchived" | "RulesetUnarchived",
+): Promise<{ version: string }> {
   const input = z
     .object({
       tenantId: z.string().uuid(),
@@ -334,47 +477,35 @@ export async function activateRuleset(request: unknown): Promise<{ version: stri
       .limit(1);
     if (!found[0]) throw new UnknownRulesetError(version);
 
-    // Deactivate first — see the note above about the index.
-    await tx.update(rulesets).set({ active: false }).where(eq(rulesets.active, true));
-    await tx.update(rulesets).set({ active: true }).where(eq(rulesets.id, found[0].id));
+    await tx.update(rulesets).set({ status }).where(eq(rulesets.id, found[0].id));
     return found[0].id;
   });
 
-  // Beyond B9's list, deliberately: activation changes who may invest, and beat
-  // 5 is the slide where that change is shown to a regulator. An unrecorded
-  // activation is a hole in exactly the audit trail being demonstrated.
+  // Beyond B9's list, deliberately — the same reason activation was recorded
+  // before it: archiving changes which rules a new offering can be judged
+  // against, and beat 5 is the slide where that is shown to a regulator.
   await recordEvent({
     tenantId,
     stream: `ruleset:${rulesetId}`,
-    type: "RulesetActivated",
-    payload: { rulesetId, version },
+    type: eventType,
+    payload: { rulesetId, version, status },
     actorUserId,
-    reference: `ruleset.activated:${rulesetId}`,
+    // Not keyed on status: archive/unarchive/archive must each append. Keyed on
+    // the transition instead, so a retry of ONE of them de-duplicates.
+    reference: `ruleset.${status}:${rulesetId}`,
   });
 
   return { version };
 }
 
-export interface ActiveRuleset {
-  version: string;
-  definition: RulesetDefinition;
+/** Takes a version off the shelf for new publishes. Reversible. */
+export async function archiveRuleset(request: unknown): Promise<{ version: string }> {
+  return setRulesetStatus(request, "archived", "RulesetArchived");
 }
 
-/** The ruleset currently in force for a tenant, or null when none is. */
-export async function getActiveRuleset(tenantId: string): Promise<ActiveRuleset | null> {
-  const parsed = z.string().uuid().safeParse(tenantId);
-  if (!parsed.success) throw new InvalidRulesetError("tenantId must be a uuid");
-
-  const rows = await withTenant(parsed.data, (tx) =>
-    tx
-      .select({ version: rulesets.version, definition: rulesets.definition })
-      .from(rulesets)
-      .where(and(eq(rulesets.active, true)))
-      .limit(1),
-  );
-
-  const row = rows[0];
-  return row ? { version: row.version, definition: row.definition as unknown as RulesetDefinition } : null;
+/** Puts an archived version back on the shelf. */
+export async function unarchiveRuleset(request: unknown): Promise<{ version: string }> {
+  return setRulesetStatus(request, "available", "RulesetUnarchived");
 }
 
 /**

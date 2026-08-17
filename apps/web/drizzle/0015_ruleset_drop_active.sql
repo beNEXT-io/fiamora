@@ -1,0 +1,13 @@
+-- ADR-0016, CONTRACT half — `active` goes.
+--
+-- Separate from 0014 so neither migration contains an ambiguous drop-and-add
+-- for drizzle-kit to prompt about (see the note there). By this point `status`
+-- carries the lifecycle and nothing reads `active`: `activateRuleset` and
+-- `getActiveRuleset` are removed in the same slice, so there is no code path
+-- left that could write it.
+--
+-- No data migration. Every row's `status` was set by 0014's default, and
+-- `active` was never the source of that value — under the old model a
+-- non-active version was superseded, not condemned, so mapping them all to
+-- `available` is the honest translation rather than a lossy one.
+ALTER TABLE "rulesets" DROP COLUMN "active";

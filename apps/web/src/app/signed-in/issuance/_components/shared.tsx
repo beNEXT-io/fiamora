@@ -37,13 +37,20 @@ export const BANNERS = {
     "Check the form: choose at least one jurisdiction and one investor category, and the minimum must not exceed the maximum.",
   ruleset_currency:
     "Investment limits must both be in pounds — this platform settles in GBP only.",
-  ruleset_activated: "Ruleset activated. It now governs anything published from here.",
+  ruleset_compiled: "Ruleset compiled and added to the library. Select it when you publish.",
+  ruleset_exists: "Those exact choices already had a version — nothing changed.",
+  ruleset_archived: "Ruleset archived. Offerings already pinned to it are unaffected.",
+  ruleset_unarchived: "Ruleset back on the shelf and selectable again.",
+  ruleset_unknown: "That ruleset version no longer exists.",
 
   // Offerings
   offering_invalid:
     "Check the form: a name is required, the price is in pounds such as 12.50, and tokens offered must be a whole number above zero.",
+  offering_unknown_ruleset: "That ruleset version does not exist for this tenant.",
+  offering_ruleset_archived:
+    "That ruleset was archived before this offering could publish — pick another, or unarchive it.",
   offering_no_ruleset:
-    "Activate an eligibility ruleset before publishing — a live offering must record the rules it was published against.",
+    "Choose the ruleset this offering is judged against — a live offering permanently records the rules it was published under.",
   offering_supply:
     "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",
   offering_unknown_asset: "That asset no longer exists.",
@@ -74,7 +81,10 @@ const GOOD = new Set<string>([
   "entity_exists",
   "asset_created",
   "asset_exists",
-  "ruleset_activated",
+  "ruleset_compiled",
+  "ruleset_exists",
+  "ruleset_archived",
+  "ruleset_unarchived",
   "offering_created",
   "offering_published",
 ]);

@@ -8,10 +8,15 @@ import {
   moneyFromMinorUnits,
 } from "@/modules/ledger";
 import {
+  RulesetNotSelectableError,
+  type RulesetSummary,
+  UnknownRulesetError,
+} from "@/modules/compliance";
+import {
   type AssetSummary,
   InvalidRequestError,
   type MarketplaceSummary,
-  NoActiveRulesetError,
+  RulesetNotSelectedError,
   OfferingCurrencyMismatchError,
   type OfferingSummary,
   SupplyExceededError,
@@ -65,13 +70,13 @@ export function OfferingSection({
   offerings,
   assets,
   marketplaces,
-  hasActiveRuleset,
+  selectableRulesets,
   msg,
 }: {
   offerings: OfferingSummary[];
   assets: AssetSummary[];
   marketplaces: MarketplaceSummary[];
-  hasActiveRuleset: boolean;
+  selectableRulesets: RulesetSummary[];
   msg: BannerCode | undefined;
 }) {
   async function create(formData: FormData) {
@@ -127,10 +132,22 @@ export function OfferingSection({
         tenantId: owned.id,
         actorUserId: actor.userId,
         offeringId: String(formData.get("offeringId") ?? ""),
+        rulesetVersion: String(formData.get("rulesetVersion") ?? ""),
       });
     } catch (cause) {
-      if (cause instanceof NoActiveRulesetError) {
+      // B8's three successors under ADR-0016, told apart because they send an
+      // operator to three different places: you did not choose; that version
+      // does not exist; that version is off the shelf. The last one is the
+      // race the gate exists for — someone archived it between this page
+      // rendering and this submit.
+      if (cause instanceof RulesetNotSelectedError) {
         redirect("/signed-in/issuance?msg=offering_no_ruleset");
+      }
+      if (cause instanceof UnknownRulesetError) {
+        redirect("/signed-in/issuance?msg=offering_unknown_ruleset");
+      }
+      if (cause instanceof RulesetNotSelectableError) {
+        redirect("/signed-in/issuance?msg=offering_ruleset_archived");
       }
       if (cause instanceof SupplyExceededError) redirect("/signed-in/issuance?msg=offering_supply");
       if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=offering_invalid");
@@ -168,6 +185,10 @@ export function OfferingSection({
   // the `assets.map((asset) => …)` parameter below, and a shadowed identifier in
   // JSX is the kind of thing that reads correctly and renders the wrong value.
   const assetChoice = choiceOf(assets.length, "Select an asset…");
+  // The fourth caller of `choiceOf`, and the field it matters most for:
+  // eligibility is the most policy-bearing choice in the product, so an
+  // unnoticed preselect here publishes an offering under rules nobody picked.
+  const rulesetChoice = choiceOf(selectableRulesets.length, "Select a ruleset…");
   const marketChoice = choiceOf(marketplaces.length, "Select a marketplace…");
 
   return (
@@ -214,8 +235,25 @@ export function OfferingSection({
                 </span>
               ) : null}
               {offering.status === "draft" ? (
-                <form action={publish} className="ml-auto">
+                <form action={publish} className="ml-auto flex items-center gap-2">
                   <input type="hidden" name="offeringId" value={offering.id} />
+                  {/* Per draft, not once for the section: two drafts may
+                      legitimately publish under different rulesets, which is
+                      the concurrent-tranche case ADR-0016 exists for. */}
+                  <select
+                    name="rulesetVersion"
+                    required
+                    aria-label="Ruleset"
+                    defaultValue={rulesetChoice.defaultValue}
+                    className="rounded border border-neutral-300 px-2 py-1 text-xs"
+                  >
+                    {rulesetChoice.placeholder}
+                    {selectableRulesets.map((ruleset) => (
+                      <option key={ruleset.version} value={ruleset.version}>
+                        {ruleset.label ? `${ruleset.label} · ${ruleset.version}` : ruleset.version}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="submit"
                     className="rounded border border-neutral-900 px-3 py-1 text-xs"
@@ -231,10 +269,10 @@ export function OfferingSection({
         <p className={emptyClass}>None yet.</p>
       )}
 
-      {!hasActiveRuleset && offerings.some((o) => o.status === "draft") ? (
+      {selectableRulesets.length === 0 && offerings.some((o) => o.status === "draft") ? (
         <Blocked>
-          Activate an eligibility ruleset above before publishing — a live offering records the
-          rules it was published against.
+          Compile a ruleset first — publishing needs rules to pin. A live offering records the
+          version it was judged against, and that record is permanent.
         </Blocked>
       ) : null}
 
