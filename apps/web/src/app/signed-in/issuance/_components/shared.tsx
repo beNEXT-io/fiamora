@@ -139,3 +139,53 @@ export const labelClass = "text-sm text-neutral-600";
 export const inputClass = "rounded border border-neutral-300 p-2";
 export const submitClass = "rounded bg-neutral-900 p-2 text-white";
 export const emptyClass = "text-sm text-neutral-600";
+
+/**
+ * A DEFAULT IS ONLY HONEST WHEN EXACTLY ONE VALID VALUE EXISTS.
+ *
+ * A `<select>` preselects its first option, so a data-driven picker with two or
+ * more rows arrives already answered — and the answer is alphabetical accident
+ * rather than intent. `required` cannot help, because something is always
+ * selected. Submit without looking and the record is created against whichever
+ * row happened to sort first, which is a mistake these forms can make silently:
+ * nothing downstream can tell an unconsidered choice from a considered one.
+ *
+ * So where a choice exists the select starts on a disabled, empty-valued
+ * option and `required` refuses the submission until someone picks. Empty so
+ * `required` rejects it; disabled so it cannot be chosen deliberately. Where
+ * exactly one value exists there is no choice to make, the preselect states a
+ * fact, and a placeholder would be ceremony.
+ *
+ * Here rather than copied into each section because it now governs three
+ * selects across two files — issuer on the asset form, asset and marketplace on
+ * the offering form. CLAUDE.md workflow rule 8: a fix applied by hand in more
+ * than two places is one where the fourth gets missed. The next data-driven
+ * picker gets this by calling it, not by remembering it.
+ *
+ * The rule generalises past `<select>`: a default is a claim about what the
+ * user probably wants, and that claim is only safe when there is nothing else
+ * they could have wanted. Two nearby cases it deliberately does NOT change:
+ *
+ *  - `instrumentType` and `entityKind` carry explicit defaults
+ *    (`"equity_share"`, `"company"`) over fixed lists where every option is
+ *    valid. Those are stated choices, not first-option accidents — each
+ *    survives a reordering of its options, which is the test that separates
+ *    the two cases.
+ *  - The asset's denomination is text rather than a picker at all (ADR-0012's
+ *    deferred entry): the same rule taken further, since there is exactly one
+ *    offerable currency and a picker would offer choices that cannot publish.
+ */
+export function choiceOf(
+  count: number,
+  placeholder: string,
+): { defaultValue: string | undefined; placeholder: React.ReactNode } {
+  if (count === 1) return { defaultValue: undefined, placeholder: null };
+  return {
+    defaultValue: "",
+    placeholder: (
+      <option value="" disabled>
+        {placeholder}
+      </option>
+    ),
+  };
+}
