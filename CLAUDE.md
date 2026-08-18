@@ -75,6 +75,13 @@ pnpm lint
    mutation-free: assert the privilege (`has_schema_privilege`), never attempt
    the forbidden act — if the property regresses, the attempt *succeeds* and
    corrupts the thing under test. Prove they can fail before trusting them.
+   **A test may drive a form; it may not supply the form's own parts.** `smoke`
+   was passing `flow=invite` itself, so the hidden field carrying it could have
+   been absent from the markup entirely, every assertion would still have gone
+   green, and a real invitee would have fallen through to the issuer path — the
+   silent tenant that invariant 1 exists to prevent. `submitForm` now carries a
+   form's hidden inputs as a browser does. A harness that supplies the value
+   under test is asserting against itself.
 4. `/review` (or the `fiamora-reviewer` agent) before every PR. The founder
    reviews and merges — Claude never merges.
 5. Decisions get ADRs (`/adr`). Deferred is a status, not a deletion —
@@ -122,6 +129,36 @@ pnpm lint
     same day. If a candidate must be recorded before it is verified, mark it as
     unverified.
 13. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
+
+## Framework traps (Next.js App Router)
+
+Each cost a debugging round, and none of them produces an error: the route
+returns 200 and the page renders, so there is nothing to grep for. Check these
+before reaching for a debugger.
+
+- **Closing over a render value BINDS a server action.** Next then encodes it
+  without the `$ACTION_ID_…` hidden field an unbound form carries. Nothing
+  breaks for a person clicking the button — and everything breaks for anything
+  selecting a form by that field, which is how `pnpm smoke` drives every form in
+  this app. Resolve the value *inside* the action instead. **Three occurrences,
+  so rule 9 has fired**: the ruleset `shelver` factory (#48), and twice in
+  SPEC-0003 step 2 (#52). Before writing `"use server"`, read what the closure
+  captures.
+- **A Server Component may not set a cookie during render.** Only an action or a
+  route handler can. So anything whose *first* job is to store something — an
+  invitation token, a return path — is a route handler, not a page, and that is
+  a design constraint rather than a workaround.
+- **`redirect()` works by throwing.** A refusal raised inside a `try` is caught
+  by that block's own `catch` and rewritten into whatever generic message the
+  catch reports — a designed refusal turned into a shrug. Decide before the
+  `try`, or rethrow. The SPEC-0003 invite-lost refusal reported `error=failed`
+  and read as a server fault (#52).
+
+**A landing route that stores a credential validates nothing and discloses
+nothing.** Answering "is this a real invitation?" at an unauthenticated endpoint
+makes it an oracle for guessing tokens. It stores, it redirects, and the one
+place that decides does the deciding — where the refusal can be typed, recorded
+and rate-limited on its own terms.
 
 ## Extraction triggers (from ADR-0002/0009 — check before "just adding" infra)
 
