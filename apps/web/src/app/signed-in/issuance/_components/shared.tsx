@@ -168,7 +168,7 @@ export const emptyClass = "text-sm text-neutral-600";
  *
  * Here rather than copied into each section because it now governs three
  * selects across two files — issuer on the asset form, asset and marketplace on
- * the offering form. CLAUDE.md workflow rule 8: a fix applied by hand in more
+ * the offering form. CLAUDE.md workflow rule 9: a fix applied by hand in more
  * than two places is one where the fourth gets missed. The next data-driven
  * picker gets this by calling it, not by remembering it.
  *
