@@ -41,7 +41,7 @@ refusals being *true*. Dropping `elective_professional` would strand compiled
 rather than tested.** A single exported `INVESTOR_CATEGORIES` is imported by the
 participation schema and by the compile form's options; neither restates it. Drift
 becomes *unrepresentable* instead of *asserted*, which matters because the list is
-currently hand-copied at four sites — CLAUDE.md workflow rule 8 (*a fix applied by hand in more than two places is automatically a flagged item*) territory, and a test that
+currently hand-copied at four sites — CLAUDE.md workflow rule 9 (*a fix applied by hand in more than two places is automatically a flagged item*) territory, and a test that
 compares two copies still leaves two copies.
 
 **C3 — [material] There is no dual-GUC precedent.** Migration 0006 **dropped** 0004's
@@ -259,7 +259,7 @@ That leaves `participations.status` = `invited \| active` and `invitations.statu
 - **B24** Nothing Cognito-specific appears in this slice; it develops and tests on the
   stub OIDC provider throughout (`AUTH_PROVIDER=stub`).
 - **B25** Every constraint proof whose regression *writes* runs inside a transaction that
-  always rolls back; re-running each mutation leaves **zero** rows (CLAUDE.md workflow rule 9, *attempt-based tests that write must roll back*).
+  always rolls back; re-running each mutation leaves **zero** rows (CLAUDE.md workflow rule 10, *attempt-based tests that write must roll back*).
 - **B26** `pnpm smoke` drives beats 4–5 end to end: invite → join → verify → see →
   invest (admitted) → second tranche under a stricter ruleset → invest (refused) —
   **twice, cleanly**, cleaning up after itself, and asserting the server logged no errors
@@ -280,7 +280,7 @@ That leaves `participations.status` = `invited \| active` and `invitations.statu
    the constant rather than restating it. The form's options are **derived from the
    imported constant with labels generated from the value**, leaving zero category
    literals outside `compliance` — which is what makes B19a a real assertion rather than
-   a formality (CLAUDE.md workflow rule 8, *a fix applied by hand in more than two
+   a formality (CLAUDE.md workflow rule 9, *a fix applied by hand in more than two
    places*).
 2. **Invitation + join + participations** (+ the `(issuer, subject)` partial unique).
    B1–B5. Tables: `participations`, `invitations`.

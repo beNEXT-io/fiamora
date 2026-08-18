@@ -16,7 +16,8 @@
  * of.
  *
  * Fixing that meant editing five copies by hand, which is the whole argument
- * for this function (ADR-0009, and now CLAUDE.md workflow rule 8): a safety fix
+ * for this function (ADR-0009, and now CLAUDE.md workflow rule 9, *a fix applied by hand in more than two places*):
+ * a safety fix
  * applied five times is one that gets missed the sixth. Widen the shape here
  * and every call site widens with it; widen it in one file and the other six
  * quietly keep leaking.

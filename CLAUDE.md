@@ -86,26 +86,34 @@ pnpm lint
    had a PR, check whether that PR merged: pushing afterwards silently
    *recreates* the branch, and the commit lands somewhere nobody is looking.
    Never reuse the name — branch afresh from `main`.
-8. **A fix applied by hand in more than two places is automatically a flagged
+8. **A branch stacked on a squash-merged parent conflicts the moment the parent
+   lands** — the tell is content colliding with itself. The fix is always
+   `git rebase --onto <new-base> <old-parent>`, never manual resolution, which
+   re-applies or drops work by hand. **Done means**: the branch's diff against
+   the new base shows only this PR's own files; the parent's landed content is
+   spot-verified present in the base; and the full verification chain has run
+   against the new base. Hit three times — PR #43, PR #50, and the #46
+   near-miss.
+9. **A fix applied by hand in more than two places is automatically a flagged
    item**, whether or not it is finished. Three copies means the fourth gets
    missed, and the copies that matter are the ones nobody remembered.
-9. **An attempt-based test whose regression WRITES runs inside a transaction
-   that always rolls back.** Rule 3 keeps *privilege* tests mutation-free by
-   asserting the privilege instead of attempting the act. Constraint proofs are
-   the case rule 3 does not cover: the refusal IS the assertion, so the attempt
-   has to be made — and when the constraint regresses, that attempt succeeds
-   and leaves the row behind. Twice now the row then blocked the constraint
-   from being restored (ADR-0015's tenant FK, ADR-0016's status CHECK), turning
-   a two-second mutation check into a hunt. Re-running the mutation must leave
-   **zero** rows; if it does not, the test is not finished.
-10. **Stage deliberately. Never `git add -A`.** Read `git status` before every
+10. **An attempt-based test whose regression WRITES runs inside a transaction
+    that always rolls back.** Rule 3 keeps *privilege* tests mutation-free by
+    asserting the privilege instead of attempting the act. Constraint proofs are
+    the case rule 3 does not cover: the refusal IS the assertion, so the attempt
+    has to be made — and when the constraint regresses, that attempt succeeds
+    and leaves the row behind. Twice now the row then blocked the constraint
+    from being restored (ADR-0015's tenant FK, ADR-0016's status CHECK), turning
+    a two-second mutation check into a hunt. Re-running the mutation must leave
+    **zero** rows; if it does not, the test is not finished.
+11. **Stage deliberately. Never `git add -A`.** Read `git status` before every
     commit and stage the paths the change is about. A commit carries only its
     own PR's story: PR #45 was scoped to a form fix and silently swept in an
     uncommitted ADR that had nothing to do with it — verbatim and unmodified, so
     nothing was corrupted, but it landed where no reader would look for it and
     the PR body described none of it. An unrelated file in a diff is a reviewer
     reading something nobody wrote a sentence about.
-11. **A finding folds into a document only after it is verified.** Review and audit
+12. **A finding folds into a document only after it is verified.** Review and audit
     produce *candidates*; verification is what turns one into a finding. Folding
     unverified candidates into a spec, an ADR or a correction block is the same error as
     trusting a check that never ran — it spends the reader's attention on claims that do
@@ -113,7 +121,7 @@ pnpm lint
     and 4 survived; the block written before verification finished had to be amended the
     same day. If a candidate must be recorded before it is verified, mark it as
     unverified.
-12. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
+13. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
 
 ## Extraction triggers (from ADR-0002/0009 — check before "just adding" infra)
 
