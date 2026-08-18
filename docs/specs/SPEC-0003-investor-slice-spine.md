@@ -293,6 +293,16 @@ are deferred to operator participant management (registered in ADR-0009); `expir
 scheduled job this slice does not have. Shipping values nothing can set is the defect
 that principle exists to prevent. Full disposition table in the spec.
 
+### Superseded by a later founder ruling
+
+**2026-08-18, founder ruling post-approval:** `kyc_cases` is **tenant-scoped**; *"once
+per platform"* is superseded by **"once per operator, never per venue"** — see the spec's
+`kyc_cases` row for the reasoning.
+
+*(The spine's Language section at line 42 still reads "KYC once per platform
+requirement"; its body is unedited by design, so the supersession is recorded here rather
+than by rewriting what was approved.)*
+
 ### One factual correction to the spine's prose
 
 *"Cognito 4b is its own slice"* is stale. ADR-0008 reads **"provider now decided"**, and
