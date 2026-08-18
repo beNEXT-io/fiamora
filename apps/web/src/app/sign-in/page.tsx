@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { readInviteToken } from "@/app/_lib/invite-cookie";
 import { PendingSignInTooLargeError } from "@/auth/pending";
 import {
   InvalidSignInCodeError,
@@ -36,12 +37,16 @@ import { cookies } from "next/headers";
 const searchParamsSchema = z.object({
   // Parsed, not indexed — an unvalidated query param reaching an object lookup
   // is what made /signed-in 500 on `?error=__proto__`.
-  error: z.enum(["invalid_code", "failed"]).optional(),
+  error: z.enum(["invalid_code", "failed", "invite_lost"]).optional(),
+  /** Non-secret marker: which of three sign-in situations this is. */
+  flow: z.literal("invite").optional(),
   sent: z.literal("1").optional(),
 });
 
 const BANNERS = {
   invalid_code: "That sign-in code is not valid. Request a new one.",
+  invite_lost:
+    "That invitation could not be matched to this sign-in. Open your invitation link again.",
   failed: "Something went wrong signing you in. Request a new code.",
 } as const;
 
@@ -68,7 +73,7 @@ export default async function SignInPage({
   if (await getSession()) redirect("/signed-in");
 
   const parsed = searchParamsSchema.safeParse(await searchParams);
-  const { error, sent } = parsed.success ? parsed.data : {};
+  const { error, sent, flow } = parsed.success ? parsed.data : {};
   const pending = await getPendingSignIn();
   const usingStub = identityProvider().name === "stub";
 
@@ -97,7 +102,24 @@ export default async function SignInPage({
     // One destination for every other outcome — valid, invalid, provider down.
     // A rejected address that redirected somewhere else would answer a question
     // nobody is entitled to ask.
-    redirect("/sign-in?sent=1");
+    // The marker rides along. Dropping it here would lose the invitee between
+    // the two forms and hand them the ISSUER path at completion — the
+    // silent-tenant failure, arriving through a redirect nobody thought about.
+    //
+    // Read from the closure rather than a hidden field: both actions are defined
+    // Read from the form, NOT from the enclosing render scope.
+    //
+    // Closing over a render value turns a server action into a BOUND one, and
+    // Next then encodes it differently: the `$ACTION_ID_…` hidden field the
+    // unbound form carries is replaced by a bound-argument encoding. That is
+    // invisible in the browser and breaks anything selecting a form by that
+    // field — `pnpm smoke` picked the wrong form and reported a sign-in failure
+    // that had nothing to do with sign-in.
+    //
+    // A hidden field keeps the action unbound, and the marker carries no
+    // authority, so putting it in the form costs nothing.
+    const carried = String(formData.get("flow") ?? "") === "invite" ? "&flow=invite" : "";
+    redirect(`/sign-in?sent=1${carried}`);
   }
 
   async function useDifferentAddress() {
@@ -128,17 +150,58 @@ export default async function SignInPage({
       redirect("/sign-in?error=invalid_code");
     }
 
+    /*
+     * THE FORK (SPEC-0003 step 2, invariant 1).
+     *
+     * Provisioning used to be unconditional, which is right for an operator and
+     * wrong for an invitee: an investor's relationship with a venue is a
+     * participation, and they must never be handed a tenant.
+     *
+     * Three cases, and the third is why the marker exists:
+     *
+     *   marker + cookie   → the invite path. No tenant; the invest route redeems
+     *                       once this returns.
+     *   marker, NO cookie → REFUSED. The cookie expired or was dropped, and we
+     *                       cannot tell which venue this person was joining.
+     *                       Falling through to the issuer path would silently
+     *                       make them an operator — invariant 1 failing quietly,
+     *                       which is far worse than an error they can act on.
+     *   no marker         → the issuer path, exactly as before.
+     *
+     * The marker is not a secret and does not need to be: it carries no
+     * authority. It says which situation this is, so the ambiguous one can fail
+     * closed rather than be guessed.
+     *
+     * Recovery is real rather than theoretical — someone refused here signs in
+     * normally and follows their link again. Redemption is email-bound (B2a), so
+     * arriving late is exactly as vetted as arriving in order.
+     *
+     * DECIDED BEFORE THE `try`, deliberately. `redirect()` works by throwing, so
+     * a refusal raised inside the block below is caught by its own catch and
+     * rewritten into the generic "something went wrong" banner — which is what
+     * happened, and it turned a designed refusal into a shrug. The refusal also
+     * now precedes `getOrCreateUserFromOidc`, so a refused invitee leaves
+     * nothing behind at all, which is what the test actually asserts.
+     */
+    const wantsInvite = String(formData.get("flow") ?? "") === "invite";
+    if (wantsInvite && !(await readInviteToken())) redirect("/sign-in?error=invite_lost");
+
     try {
       // Identical to what the old callback route did, and still unconditional:
       // each of these is idempotent, and calling recordTenantCreated on every
       // sign-in is what repairs an event lost between two transactions.
       const { userId } = await getOrCreateUserFromOidc(identity);
-      const { tenantId } = await provisionTenantForUser({ userId, email: identity.email });
-      await recordTenantCreated({
-        tenantId,
-        userId,
-        name: identity.email.split("@")[0] ?? "tenant",
-      });
+
+      if (!wantsInvite) {
+        // Idempotent, and calling recordTenantCreated on every sign-in is what
+        // repairs an event lost between two transactions.
+        const { tenantId } = await provisionTenantForUser({ userId, email: identity.email });
+        await recordTenantCreated({
+          tenantId,
+          userId,
+          name: identity.email.split("@")[0] ?? "tenant",
+        });
+      }
 
       const session = await createSession({ ...identity, userId });
       const cookie = sessionCookie();
@@ -183,6 +246,7 @@ export default async function SignInPage({
       {pending ? (
         <>
           <form action={submitCode} className="flex flex-col gap-3">
+            {flow ? <input type="hidden" name="flow" value={flow} /> : null}
             <label htmlFor="code" className="text-sm text-neutral-600">
               Code sent to <span className="font-mono text-xs">{pending.email}</span>
             </label>
@@ -203,7 +267,7 @@ export default async function SignInPage({
 
           <div className="flex gap-4">
             <form action={requestCode}>
-              {/* Re-sending needs the address again, and it is not a secret to
+                  {/* Re-sending needs the address again, and it is not a secret to
                   the person who just typed it. */}
               <input type="hidden" name="email" value={pending.email} />
               <button
@@ -226,6 +290,7 @@ export default async function SignInPage({
         </>
       ) : (
         <form action={requestCode} className="flex flex-col gap-3">
+          {flow ? <input type="hidden" name="flow" value={flow} /> : null}
           <label htmlFor="email" className="text-sm text-neutral-600">
             Email address
           </label>

@@ -282,3 +282,58 @@ export class InvalidPublicSlugError extends Error {
     super(`Public slug must be a string of 1–64 characters (received ${typeof received}).`);
   }
 }
+
+/**
+ * The invitee's counterpart: sets `app.invitation_token_hash` so someone with
+ * no session, no membership and no tenant can read the ONE invitation they hold
+ * a token for (SPEC-0003 B3, migration 0016).
+ *
+ * This is the fourth chicken-and-egg, and the sharpest. An invitation is
+ * tenant-scoped, but its reader is by definition outside every tenant — the row
+ * that would tell you which tenant is the row you need tenant context to read.
+ * An email-keyed lookup cannot help: it would have to cross tenants, which
+ * `fiamora_app` cannot do and should not be able to.
+ *
+ * IT CARRIES THE HASH, NOT THE TOKEN. The caller hashes what the invitee
+ * presented and passes that. A GUC is visible in `pg_stat_activity` and in any
+ * statement log, so putting the raw token there would leak a working credential
+ * into exactly the places operators look when debugging. The database stores
+ * only the hash too, so a dump yields nothing usable.
+ *
+ * Narrowest of the four executors, on the same reasoning as `withPublicSlug`:
+ *
+ *  - the policy it activates is FOR SELECT, so this cannot write;
+ *  - it admits exactly the row whose token the caller already holds, so it
+ *    cannot enumerate and reaches no other table;
+ *  - unset, it matches nothing, so "no context, no rows" still holds.
+ *
+ * Holding a token is not authorisation to JOIN — it is authorisation to READ
+ * the invitation. Redemption additionally requires the signed-in email to match
+ * the invited one (B2a), which is what makes an emailed link safe to send at
+ * all: forwarded or leaked, it admits nobody it was not addressed to.
+ */
+export async function withInvitationToken<T>(
+  tokenHash: string,
+  fn: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>,
+): Promise<T> {
+  // Compared as text by the policy, so an unexpected value matches no rows
+  // rather than failing deep in Postgres — the same guard shape as a slug. What
+  // is rejected here is nonsense, not injection: the value is bound either way.
+  if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(tokenHash)) {
+    throw new InvalidInvitationTokenError(tokenHash);
+  }
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.invitation_token_hash', ${tokenHash}, true)`);
+    return fn(tx);
+  });
+}
+
+/** Thrown when a token hash is not a SHA-256 hex digest. Typed so callers can 404. */
+export class InvalidInvitationTokenError extends Error {
+  readonly name = "InvalidInvitationTokenError";
+  constructor(received: unknown) {
+    // Never echoes the value: it derives from a credential and this reaches logs.
+    super(`Invitation token hash must be 64 hex characters (received ${typeof received}).`);
+  }
+}

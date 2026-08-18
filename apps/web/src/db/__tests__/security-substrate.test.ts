@@ -178,6 +178,16 @@ describe("security substrate", () => {
         // policy it is born with. Any OTHER difference is still a finding.
         ["assets", "assets_tenant_isolation", "*"],
         ["events", "events_tenant_isolation", "*"],
+        // SPEC-0003 step 2 adds exactly four rows: two tenant-isolation policies
+        // and two narrow reads. The narrow ones are the point — an invitee has
+        // no tenant, no membership and no participation, so `invitations_token_read`
+        // is the only way they can see the row that names their venue, and
+        // `participations_self_read` is what step 4's offering path stands on.
+        // Both are FOR SELECT ('r'): 0006's lesson is that a FOR ALL policy keyed
+        // on a user GUC lets that GUC authorise a DELETE. Every write goes
+        // through tenant context instead.
+        ["invitations", "invitations_tenant_isolation", "*"],
+        ["invitations", "invitations_token_read", "r"],
         ["legal_entities", "legal_entities_tenant_isolation", "*"],
         // The two deliberate widenings, both SELECT-only. See 0005 and 0006.
         ["marketplaces", "marketplaces_public_read", "r"],
@@ -185,6 +195,8 @@ describe("security substrate", () => {
         ["memberships", "memberships_self_read", "r"],
         ["memberships", "memberships_tenant_isolation", "*"],
         ["offerings", "offerings_tenant_isolation", "*"],
+        ["participations", "participations_self_read", "r"],
+        ["participations", "participations_tenant_isolation", "*"],
         ["rulesets", "rulesets_tenant_isolation", "*"],
         ["tenants", "tenants_self_isolation", "*"],
       ].map(([tbl, polname, polcmd]) => ({ tbl, polname, polcmd }));
@@ -346,8 +358,11 @@ describe("security substrate", () => {
       );
       expect(rows.map((r) => r.def)).toEqual([
         "assets: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
+        "invitations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
         "offerings: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
         "offerings: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
+        "participations: FOREIGN KEY (tenant_id, invitation_id) REFERENCES invitations(tenant_id, id)",
+        "participations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
       ]);
     });
 

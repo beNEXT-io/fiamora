@@ -67,6 +67,8 @@ const OWNED: Record<ModuleName, string[]> = {
     "legalEntities",
     "assets",
     "offerings",
+    "invitations",
+    "participations",
   ],
   ledger: ["events"],
   compliance: ["rulesets"],

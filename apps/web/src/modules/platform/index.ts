@@ -4,20 +4,22 @@
  * Owns the product surface; delegates verdicts to `compliance`, value movement
  * to `ledger`, and chain operations to `chain`. See src/modules/README.md.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, withPublicSlug, withTenant, withUser } from "@/db";
+import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
 import {
   assets,
+  invitations,
   legalEntities,
+  participations,
   marketplaces,
   memberships,
   offerings,
   tenants,
   users,
 } from "@/db/schema";
-import { resolveForPublish } from "@/modules/compliance";
+import { INVESTOR_CATEGORIES, resolveForPublish } from "@/modules/compliance";
 import { assertCurrency, isOfferable, parseMoney, recordEvent } from "@/modules/ledger";
 
 export type TenantId = string & { readonly __brand: "TenantId" };
@@ -97,15 +99,27 @@ export async function getOrCreateUserFromOidc(identity: unknown): Promise<GetOrC
   const input = parse(oidcIdentitySchema, identity);
   const email = input.email.toLowerCase();
 
-  const inserted = await db
-    .insert(users)
-    .values({
-      email,
-      oidcSubject: input.subject,
-      oidcIssuer: input.issuer,
-    })
-    .onConflictDoNothing({ target: users.email })
-    .returning({ id: users.id });
+  let inserted;
+  try {
+    inserted = await db
+      .insert(users)
+      .values({
+        email,
+        oidcSubject: input.subject,
+        oidcIssuer: input.issuer,
+      })
+      .onConflictDoNothing({ target: users.email })
+      .returning({ id: users.id });
+  } catch (error) {
+    // The email conflict is handled above by `onConflictDoNothing`; this one is
+    // the IDENTITY conflict B1 added, and it means the same (issuer, subject)
+    // already belongs to another address. Typed rather than left as a driver
+    // error, so sign-in can say a sentence instead of returning a 500.
+    if (isUniqueViolation(error, "users_oidc_identity_key")) {
+      throw new IdentityAlreadyLinkedError();
+    }
+    throw error;
+  }
 
   const created = inserted[0];
   if (created) return { userId: created.id, created: true };
@@ -124,6 +138,27 @@ export async function getOrCreateUserFromOidc(identity: unknown): Promise<GetOrC
     throw new InvalidRequestError(`user with email conflict could not be read back`);
   }
   return { userId: found.id, created: false };
+}
+
+/**
+ * Thrown when an IdP identity already belongs to a different user (B1).
+ *
+ * Reachable in one real scenario: a person's email changes at the IdP, so the
+ * same `(issuer, subject)` arrives carrying a new address. Before the partial
+ * unique existed this silently created a SECOND user — one human, two accounts,
+ * two sets of participations, and no way to tell which was which.
+ *
+ * Refusing loudly is the improvement. Merging the two is the Cognito finishing
+ * slice's job, where matching moves to `(issuer, subject)` and this stops being
+ * a conflict at all.
+ */
+export class IdentityAlreadyLinkedError extends Error {
+  readonly name = "IdentityAlreadyLinkedError";
+  constructor() {
+    // Names neither address: this reaches logs, and which email an identity was
+    // previously linked to is not the caller's to learn.
+    super("That sign-in identity is already linked to a different account.");
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1494,4 +1529,367 @@ async function findAssetByName(
       .limit(1),
   );
   return rows[0] ?? null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Invitations and participations (SPEC-0003 step 2)                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * How long an invitation stays redeemable. Days, because an emailed link is
+ * read on a human schedule — and deliberately NOT the same clock as the
+ * short-lived cookie that carries the token through sign-in. Those measure
+ * different things: this is how long an offer stands, that is how long one hop
+ * through a form takes.
+ */
+const INVITATION_TTL_DAYS = 14;
+
+/** Thrown when no invitation matches the token presented. */
+export class UnknownInvitationError extends Error {
+  readonly name = "UnknownInvitationError";
+  constructor() {
+    // Carries nothing. The token is a credential and this reaches logs; and a
+    // message distinguishing "no such token" from "not yours" would be an
+    // oracle for guessing tokens.
+    super("That invitation link is not valid.");
+  }
+}
+
+/** Thrown when an invitation has already been used (B2). */
+export class InvitationAlreadyRedeemedError extends Error {
+  readonly name = "InvitationAlreadyRedeemedError";
+  constructor() {
+    super("That invitation has already been used.");
+  }
+}
+
+/** Thrown when an invitation is past `expires_at` — computed, never stored (B2b). */
+export class InvitationExpiredError extends Error {
+  readonly name = "InvitationExpiredError";
+  constructor() {
+    super("That invitation has expired. Ask the operator for a new one.");
+  }
+}
+
+/**
+ * Thrown when the signed-in address is not the invited one (B2a).
+ *
+ * This is what makes emailing a bearer token acceptable: forwarded, leaked from
+ * an inbox, or pasted into a chat, the link admits nobody but the person it was
+ * addressed to. The invitation is the s21 door, so the promotion has to have
+ * been made to a person the operator actually assessed.
+ */
+export class InvitationEmailMismatchError extends Error {
+  readonly name = "InvitationEmailMismatchError";
+  constructor() {
+    // Does not name the invited address: that would leak who was invited to
+    // whoever holds the link.
+    super("That invitation was sent to a different address. Sign in as the invited address.");
+  }
+}
+
+/** Thrown when a token is redeemed against a venue it was not issued for (B2). */
+export class InvitationVenueMismatchError extends Error {
+  readonly name = "InvitationVenueMismatchError";
+  constructor() {
+    super("That invitation is for a different marketplace.");
+  }
+}
+
+/**
+ * SHA-256, hex. The stored form of a token and the value the GUC carries.
+ *
+ * Not a password hash, and deliberately not one: bcrypt/argon exist to make
+ * GUESSING expensive for low-entropy secrets. This token is 32 random bytes —
+ * guessing is already infeasible — and the read path needs a deterministic
+ * lookup by hash, which a salted KDF cannot give. What this buys is that a
+ * database dump yields no working credential.
+ */
+function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+const createInvitationSchema = z.object({
+  tenantId: z.string().uuid(),
+  actorUserId: z.string().uuid(),
+  marketplaceId: z.string().uuid(),
+  email: z.string().email(),
+});
+
+export interface CreateInvitationResult {
+  invitationId: string;
+  /**
+   * The RAW token, returned exactly once and never stored.
+   *
+   * The caller puts it in a link and forgets it. It appears in no event payload
+   * and no log line — asserted by test — because an audit trail that records
+   * credentials is a credential store with extra steps.
+   */
+  token: string;
+  expiresAt: Date;
+}
+
+/** Creates an invitation to one venue for one address (SPEC-0003 B2). */
+export async function createInvitation(request: unknown): Promise<CreateInvitationResult> {
+  const input = parse(createInvitationSchema, request);
+  await assertMembership(input.actorUserId, input.tenantId);
+
+  const email = input.email.toLowerCase();
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + INVITATION_TTL_DAYS * 24 * 60 * 60 * 1000);
+  const invitationId = randomUUID();
+
+  await withTenant(input.tenantId, async (tx) => {
+    // The marketplace must be this tenant's. PostgreSQL runs FK checks as the
+    // table owner and does NOT apply RLS to them, so the composite FK alone
+    // would accept another tenant's venue — the same gap `createAsset` guards.
+    const venue = await tx
+      .select({ id: marketplaces.id })
+      .from(marketplaces)
+      .where(eq(marketplaces.id, input.marketplaceId))
+      .limit(1);
+    if (!venue[0]) throw new UnknownMarketplaceError(input.marketplaceId);
+
+    await tx.insert(invitations).values({
+      id: invitationId,
+      tenantId: input.tenantId,
+      marketplaceId: input.marketplaceId,
+      email,
+      tokenHash: hashToken(token),
+      expiresAt,
+      invitedBy: input.actorUserId,
+    });
+  });
+
+  await recordEvent({
+    tenantId: input.tenantId,
+    stream: `invitation:${invitationId}`,
+    type: "InvitationCreated",
+    // The token is absent, deliberately. `events` is append-only, so a
+    // credential written here could never be removed — only compensated by
+    // another row, which does not un-leak it.
+    payload: { invitationId, marketplaceId: input.marketplaceId, email },
+    actorUserId: input.actorUserId,
+    reference: `invitation.created:${invitationId}`,
+  });
+
+  return { invitationId, token, expiresAt };
+}
+
+export interface InvitationSummary {
+  id: string;
+  tenantId: string;
+  marketplaceId: string;
+  email: string;
+  status: string;
+  expiresAt: Date;
+  redeemedBy: string | null;
+}
+
+/**
+ * Reads the one invitation a token names, for someone with no tenant context
+ * (B3).
+ *
+ * Holding a token authorises READING the invitation, not joining: redemption
+ * applies the email binding on top. This exists so the join page can say what
+ * the invitation is for before asking anyone to sign in.
+ */
+export async function readInvitationByToken(token: string): Promise<InvitationSummary | null> {
+  if (typeof token !== "string" || token.length === 0) return null;
+
+  const rows = await withInvitationToken(hashToken(token), (tx) =>
+    tx
+      .select({
+        id: invitations.id,
+        tenantId: invitations.tenantId,
+        marketplaceId: invitations.marketplaceId,
+        email: invitations.email,
+        status: invitations.status,
+        expiresAt: invitations.expiresAt,
+        redeemedBy: invitations.redeemedBy,
+      })
+      .from(invitations)
+      .limit(1),
+  );
+  return rows[0] ?? null;
+}
+
+const redeemInvitationSchema = z.object({
+  token: z.string().min(1),
+  userId: z.string().uuid(),
+  /** The address the session is signed in as — from the session, never a form. */
+  email: z.string().email(),
+  /**
+   * The venue the redemption arrived at, so a token cannot be used elsewhere.
+   *
+   * A SLUG, not an id: the public marketplace read deliberately exposes no ids
+   * (A8 — smoke asserts none reach the wire), so the route calling this has a
+   * slug and nothing else. Resolving it here, inside the invitation's own tenant
+   * context, keeps that property intact rather than widening a read to satisfy a
+   * caller.
+   */
+  marketplaceSlug: z.string().min(1).max(64).optional(),
+});
+
+export interface RedeemInvitationResult {
+  participationId: string;
+  tenantId: string;
+  marketplaceId: string;
+  created: boolean;
+}
+
+/**
+ * Turns a held token into a participation — the join (SPEC-0003 B2, B2a, B2b, B4).
+ *
+ * THE ORDER OF THE CHECKS IS THE DESIGN. The token is read first, without tenant
+ * context, because only it can say which tenant this concerns. The row it
+ * returns NAMES the tenant, and only then is `withTenant` opened to write. Tenant
+ * context is therefore established because the token proved which tenant — never
+ * from anything the caller asserted. Reversing those steps would let a request
+ * choose its own tenant.
+ *
+ * NO TENANT IS EVER CREATED HERE (invariant 1). An investor's relationship is a
+ * participation; the issuer path is the only one that provisions.
+ */
+export async function redeemInvitation(request: unknown): Promise<RedeemInvitationResult> {
+  const input = parse(redeemInvitationSchema, request);
+
+  const invitation = await readInvitationByToken(input.token);
+  if (!invitation) throw new UnknownInvitationError();
+
+  // Already spent. Refused — UNLESS it was this same user who spent it, in which
+  // case this is a double-submit and the honest answer is the participation they
+  // already have. Refusing a retry would show an error to someone who succeeded,
+  // and the distinction is exactly `redeemed_by`: a DIFFERENT person presenting
+  // a used token is the case B2 exists to refuse.
+  if (invitation.status === "redeemed" && invitation.redeemedBy !== input.userId) {
+    throw new InvitationAlreadyRedeemedError();
+  }
+
+  // Computed, not stored (B2b): the only writer of a stored `expired` would be a
+  // job this slice does not have, so the flag would sit permanently false.
+  if (invitation.expiresAt.getTime() <= Date.now()) throw new InvitationExpiredError();
+
+  // B2a. Compared lower-cased on both sides, as `users.email` is stored.
+  if (invitation.email !== input.email.toLowerCase()) throw new InvitationEmailMismatchError();
+
+  if (input.marketplaceSlug) {
+    const venue = await withTenant(invitation.tenantId, (tx) =>
+      tx
+        .select({ id: marketplaces.id })
+        .from(marketplaces)
+        .where(eq(marketplaces.slug, input.marketplaceSlug as string))
+        .limit(1),
+    );
+    if (venue[0]?.id !== invitation.marketplaceId) throw new InvitationVenueMismatchError();
+  }
+
+  const participationId = randomUUID();
+  const created = await withTenant(invitation.tenantId, async (tx) => {
+    // Already joined this venue? Return that, idempotently — a double-submitted
+    // redemption is a retry, not a second relationship.
+    const existing = await tx
+      .select({ id: participations.id })
+      .from(participations)
+      .where(
+        and(
+          eq(participations.marketplaceId, invitation.marketplaceId),
+          eq(participations.userId, input.userId),
+        ),
+      )
+      .limit(1);
+    if (existing[0]) return { id: existing[0].id, fresh: false };
+
+    await tx.insert(participations).values({
+      id: participationId,
+      tenantId: invitation.tenantId,
+      marketplaceId: invitation.marketplaceId,
+      userId: input.userId,
+      invitationId: invitation.id,
+      status: "active",
+    });
+
+    // Same transaction as the insert: a participation without its invitation
+    // marked spent would leave the token live, and marking it spent without the
+    // participation would strand the invitee with no way back in.
+    await tx
+      .update(invitations)
+      .set({ status: "redeemed", redeemedAt: new Date(), redeemedBy: input.userId })
+      .where(eq(invitations.id, invitation.id));
+
+    return { id: participationId, fresh: true };
+  });
+
+  if (created.fresh) {
+    await recordEvent({
+      tenantId: invitation.tenantId,
+      stream: `participation:${created.id}`,
+      type: "ParticipationCreated",
+      payload: {
+        participationId: created.id,
+        marketplaceId: invitation.marketplaceId,
+        userId: input.userId,
+        invitationId: invitation.id,
+      },
+      actorUserId: input.userId,
+      reference: `participation.created:${created.id}`,
+    });
+  }
+
+  return {
+    participationId: created.id,
+    tenantId: invitation.tenantId,
+    marketplaceId: invitation.marketplaceId,
+    created: created.fresh,
+  };
+}
+
+const declareCategorisationSchema = z.object({
+  participationId: z.string().uuid(),
+  userId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  /**
+   * Validated against `compliance`'s vocabulary — the single owner of the list.
+   * `platform` names no categories of its own (B19a); it defers to the module
+   * that decides what a ruleset can express.
+   */
+  investorCategory: z.enum(INVESTOR_CATEGORIES),
+});
+
+/**
+ * Records the investor's own statement of what they are (SPEC-0003 B5a).
+ *
+ * Self-declaration in the demo, and an EVENT because it is a regulated
+ * assertion the investor makes and an input `evaluate` reads. A verdict whose
+ * inputs have no history of their own is a verdict nobody can audit — and beat 5
+ * exists to show exactly that history.
+ */
+export async function declareCategorisation(request: unknown): Promise<{ participationId: string }> {
+  const input = parse(declareCategorisationSchema, request);
+
+  const updated = await withTenant(input.tenantId, async (tx) => {
+    const rows = await tx
+      .update(participations)
+      .set({ investorCategory: input.investorCategory })
+      .where(
+        and(eq(participations.id, input.participationId), eq(participations.userId, input.userId)),
+      )
+      .returning({ id: participations.id });
+    return rows[0] ?? null;
+  });
+
+  if (!updated) throw new InvalidRequestError("no such participation for this user");
+
+  await recordEvent({
+    tenantId: input.tenantId,
+    stream: `participation:${input.participationId}`,
+    type: "CategorisationDeclared",
+    payload: { participationId: input.participationId, investorCategory: input.investorCategory },
+    actorUserId: input.userId,
+    // Keyed on the value: re-declaring the SAME category is a retry, while
+    // changing it is a new assertion that must leave its own record.
+    reference: `participation.categorised:${input.participationId}:${input.investorCategory}`,
+  });
+
+  return { participationId: input.participationId };
 }

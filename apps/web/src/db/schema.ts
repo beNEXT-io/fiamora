@@ -83,24 +83,46 @@ export const tenants = pgTable("tenants", {
  * (see the 0001 migration): sign-in must resolve a user by email before any
  * tenant context exists, so a tenant policy here would break authentication.
  */
-export const users = pgTable("users", {
-  id: id(),
-  email: text("email").notNull().unique(),
-  displayName: text("display_name"),
-  /**
-   * The IdP's subject and issuer, RECORDED but not keyed on.
-   *
-   * Matching returning users happens on email, because subjects are
-   * provider-specific: if the ADR-0008 tripwire fires and Cognito is swapped
-   * for Auth0, every subject changes and subject-keyed users would all become
-   * new accounts — the migration ADR-0008 exists to keep cheap. Storing them
-   * keeps the audit trail of which IdP identity a user signed in with, and
-   * leaves re-keying open once the provider is settled.
-   */
-  oidcSubject: text("oidc_subject"),
-  oidcIssuer: text("oidc_issuer"),
-  createdAt: createdAt(),
-});
+export const users = pgTable(
+  "users",
+  {
+    id: id(),
+    email: text("email").notNull().unique(),
+    displayName: text("display_name"),
+    /**
+     * The IdP's subject and issuer, RECORDED but not keyed on.
+     *
+     * Matching returning users happens on email, because subjects are
+     * provider-specific: if the ADR-0008 tripwire fires and Cognito is swapped
+     * for Auth0, every subject changes and subject-keyed users would all become
+     * new accounts — the migration ADR-0008 exists to keep cheap. Storing them
+     * keeps the audit trail of which IdP identity a user signed in with, and
+     * leaves re-keying open once the provider is settled.
+     */
+    oidcSubject: text("oidc_subject"),
+    oidcIssuer: text("oidc_issuer"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    /**
+     * One IdP identity, one user (SPEC-0003 B1).
+     *
+     * PARTIAL, because both columns are nullable and NULLs are distinct in
+     * Postgres: without the `where`, any number of rows carrying no subject
+     * would satisfy a plain unique index and the constraint would say nothing
+     * about the case it exists for.
+     *
+     * A constraint, NOT a match key. Matching returning users still resolves on
+     * email — see the column note above. This makes a duplicate pair
+     * unrepresentable ahead of the re-key, which lands with the Cognito
+     * finishing slice, where it can be proven against real tokens rather than
+     * against the stub's subjects.
+     */
+    uniqueIndex("users_oidc_identity_key")
+      .on(t.oidcIssuer, t.oidcSubject)
+      .where(sql`${t.oidcIssuer} is not null and ${t.oidcSubject} is not null`),
+  ],
+);
 
 export const memberships = pgTable(
   "memberships",
@@ -137,6 +159,152 @@ export const marketplaces = pgTable(
      * rather than merely unreached.
      */
     unique("marketplaces_tenant_id_key").on(t.tenantId, t.id),
+  ],
+);
+
+/**
+ * An invitation to one venue, addressed to one email (SPEC-0003).
+ *
+ * Not plumbing: ADR-0013's lawful route to showing a deal is invitation plus
+ * certification, so this table IS the financial-promotion surface. A row here is
+ * the record that a promotion was made to a named person by a named operator.
+ *
+ * THE TOKEN IS STORED AS A HASH, never in the clear. The app hashes what the
+ * invitee presents and compares hashes, so a database read — a backup, a support
+ * query, a leaked dump — yields no working credential. The GUC used to read this
+ * row carries the hash too, so the secret never enters a database session where
+ * `pg_stat_activity` or a statement log would capture it.
+ *
+ * That the raw token travels in an emailed link at all is acceptable only
+ * because redemption is EMAIL-BOUND (B2a): a forwarded or leaked link admits
+ * nobody but the person it was addressed to.
+ */
+export const invitations = pgTable(
+  "invitations",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    marketplaceId: uuid("marketplace_id").notNull(),
+    /** Lower-cased on write, as `users.email` is — the two are compared. */
+    email: text("email").notNull(),
+    /** SHA-256 of the token. Unique: one row per credential. */
+    tokenHash: text("token_hash").notNull().unique(),
+    /**
+     * Expiry is a TIMESTAMP, not a status.
+     *
+     * A stored `expired` flag would need a writer, and the only writer is a
+     * scheduled job this slice does not have — so it would sit permanently
+     * `false` and silently wrong. Expiry is computed at redemption instead
+     * (B2b), which is also the only moment it matters.
+     */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /**
+     * `pending | redeemed` only. No `revoked`: nothing in this slice revokes,
+     * and a value no code path can set reads as an unimplemented feature rather
+     * than a deliberate omission (the cancelled-enum principle). Revocation
+     * arrives with operator participant management, on the ADR-0009 register.
+     */
+    status: text("status", { enum: ["pending", "redeemed"] })
+      .notNull()
+      .default("pending"),
+    invitedBy: uuid("invited_by")
+      .notNull()
+      .references(() => users.id),
+    redeemedAt: timestamp("redeemed_at", { withTimezone: true }),
+    redeemedBy: uuid("redeemed_by").references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("invitations_tenant_idx").on(t.tenantId),
+    /** Referenceable by `participations`, same-tenant (ADR-0015). */
+    unique("invitations_tenant_id_key").on(t.tenantId, t.id),
+    /** SAME-TENANT edge: an invitation cannot name another tenant's venue. */
+    foreignKey({
+      columns: [t.tenantId, t.marketplaceId],
+      foreignColumns: [marketplaces.tenantId, marketplaces.id],
+      name: "invitations_tenant_marketplace_fk",
+    }),
+    check("invitations_status_check", sql`${t.status} in ('pending', 'redeemed')`),
+  ],
+);
+
+/**
+ * A user's relationship with ONE marketplace — the venue axis applied to people
+ * (SPEC-0003).
+ *
+ * Staff belong to operators (`memberships`); investors belong to venues. One
+ * human holds one identity and N participations: KYC is done once per operator
+ * (see `kyc_cases`, step 3), never once per venue.
+ *
+ * Investors NEVER get a tenant. That is invariant 1, and it is why redemption
+ * forks provisioning rather than layering onto it.
+ */
+export const participations = pgTable(
+  "participations",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    marketplaceId: uuid("marketplace_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    /**
+     * Where this participation came from. NOT NULL, because in this slice every
+     * participation originates in an invitation — stating that as a constraint
+     * rather than leaving it to be inferred.
+     *
+     * A real column rather than provenance reconstructed from `redeemedBy` plus
+     * the unique triple below: derived provenance is provenance someone has to
+     * rebuild, and it stops working the first time a second route to a
+     * participation exists.
+     */
+    invitationId: uuid("invitation_id").notNull(),
+    /**
+     * `invited | active` only. No `suspended` — nothing here suspends, and the
+     * feature that will is what defines what suspension MEANS (visibility? past
+     * orders? re-verification?). Shipping the value now would imply answers to
+     * all three while providing none.
+     */
+    status: text("status", { enum: ["invited", "active"] })
+      .notNull()
+      .default("invited"),
+    /**
+     * NULL until declared (B5a). Not defaulted, because a categorisation is an
+     * assertion the investor makes — defaulting it would put words in their
+     * mouth on the most consequential field they supply, and `evaluate` reports
+     * "undeclared" as its own distinct refusal precisely so the difference
+     * survives to the audit trail.
+     *
+     * DELIBERATELY NO MEMBERSHIP CHECK, and no drizzle enum. The vocabulary is
+     * `INVESTOR_CATEGORIES` in `compliance`, which this file cannot import —
+     * `compliance` imports this schema, so the dependency only runs one way, and
+     * SQL cannot import at all. Naming the five values here would therefore
+     * create exactly the second source of truth ADR-0011 refused for currencies:
+     * a copy that drifts, silently, in the direction of whichever list someone
+     * edited. Validation is at the edge through the exported constant, and
+     * B19a's scan is what keeps it the only list.
+     */
+    investorCategory: text("investor_category"),
+    /** ISO 3166-1 alpha-2, snapshotted from verification in step 3. */
+    jurisdiction: text("jurisdiction"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("participations_tenant_idx").on(t.tenantId),
+    index("participations_user_idx").on(t.userId),
+    /** One relationship per person per venue. */
+    unique("participations_venue_user_key").on(t.tenantId, t.marketplaceId, t.userId),
+    foreignKey({
+      columns: [t.tenantId, t.marketplaceId],
+      foreignColumns: [marketplaces.tenantId, marketplaces.id],
+      name: "participations_tenant_marketplace_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.invitationId],
+      foreignColumns: [invitations.tenantId, invitations.id],
+      name: "participations_tenant_invitation_fk",
+    }),
+    check("participations_status_check", sql`${t.status} in ('invited', 'active')`),
   ],
 );
 
