@@ -105,7 +105,15 @@ pnpm lint
     nothing was corrupted, but it landed where no reader would look for it and
     the PR body described none of it. An unrelated file in a diff is a reviewer
     reading something nobody wrote a sentence about.
-11. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
+11. **A finding folds into a document only after it is verified.** Review and audit
+    produce *candidates*; verification is what turns one into a finding. Folding
+    unverified candidates into a spec, an ADR or a correction block is the same error as
+    trusting a check that never ran — it spends the reader's attention on claims that do
+    not hold, and buries the ones that do. The SPEC-0003 audit produced 28 candidates
+    and 4 survived; the block written before verification finished had to be amended the
+    same day. If a candidate must be recorded before it is verified, mark it as
+    unverified.
+12. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
 
 ## Extraction triggers (from ADR-0002/0009 — check before "just adding" infra)
 
