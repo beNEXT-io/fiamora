@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { EncryptJWT, jwtDecrypt } from "jose";
+import { hardenedCookie } from "./cookie";
 import { authEnv } from "./env";
 import type { VerifiedIdentity } from "./seam";
 
@@ -26,43 +27,10 @@ const SESSION_TTL_SECONDS = 60 * 60;
 const ABSOLUTE_TTL_SECONDS = 12 * 60 * 60;
 
 /**
- * The cookie's name and attributes are derived from the origin, because
- * `__Host-` and `Secure` are not free choices — `__Host-` REQUIRES `Secure`,
- * and a `Secure` cookie is discarded over plain `http://`.
- *
- * An earlier revision of this file asserted that "browsers treat
- * http://localhost as a secure context, so this still works in development".
- * That is true of Chrome and Firefox and FALSE of Safari and curl, both of
- * which drop the cookie outright — so sign-in appeared to succeed, then bounced
- * straight back to the sign-in page with nothing in the logs to explain it.
- *
- * MEASURED rather than remembered, 2026-08-16, WebKit 26.5 (Safari 26's
- * engine). It still reproduces, and the probe isolates the cause more precisely
- * than the paragraph above did:
- *
- *     over http://localhost   __Host- + Secure  DROPPED
- *                             Secure, no prefix DROPPED
- *                             plain             stored
- *     over https://localhost  all three         stored
- *
- * It is the `Secure` ATTRIBUTE that WebKit refuses over plain http, whatever
- * the cookie is called — `__Host-` is not the trigger, it merely requires
- * `Secure` and inherits the refusal. So the branching below is not a
- * workaround for a prefix quirk; it is the only way to have a session on
- * http at all in that engine.
- *
- * `pnpm smoke:webkit` re-measures this on every run and fails if the answer
- * changes, so the claim cannot quietly rot into folklore.
- *
- * Over https the hardened form is used and nothing is given up:
- *   `__Host-` pins Path=/ and FORBIDS Domain, which is what stops a session
- *   cookie being scoped to a parent domain and shared across a tenant's
- *   subdomain — the property that matters most for a white-label platform.
- *
- * Over http (local development only) the prefix and `Secure` are dropped,
- * because a cookie the client refuses to store is not a security control.
- * Shipping that combination to production would be, so `sessionCookie` refuses
- * to produce it when NODE_ENV is production.
+ * The session cookie. Its name and attributes come from `hardenedCookie`, which
+ * is where the `__Host-`/`Secure` branch and the measurement justifying it live
+ * — see `cookie.ts`. Two other cookies make the same choices, and this file
+ * used to hold the reasoning for all three, which is how the third one drifted.
  */
 export interface SessionCookieConfig {
   name: string;
@@ -75,42 +43,12 @@ export interface SessionCookieConfig {
 }
 
 export function sessionCookie(): SessionCookieConfig {
-  const secure = authEnv().AUTH_URL.startsWith("https://");
-
-  if (!secure && process.env.NODE_ENV === "production") {
-    throw new Error(
-      "Refusing to issue session cookies over plain HTTP in production: AUTH_URL " +
-        `is "${authEnv().AUTH_URL}". Without Secure the session cookie travels in ` +
-        "clear text and any network position can replay it. Set AUTH_URL to https.",
-    );
-  }
-
-  return {
-    // The prefix is a browser-enforced contract, so it can only be claimed when
-    // the cookie actually satisfies it.
-    name: secure ? "__Host-fiamora_session" : "fiamora_session",
-    options: {
-      httpOnly: true,
-      secure,
-      /**
-       * Lax, not Strict.
-       *
-       * An earlier revision justified this by "the sign-in link is clicked
-       * from an email client, which is a top-level cross-site GET" — true of
-       * the magic-link flow this replaced, and no longer the reason: the code
-       * is typed into a form on our own site, so the completing request is
-       * same-site either way.
-       *
-       * It stays Lax because Strict withholds the cookie on ANY inbound
-       * top-level navigation, including a marketplace link someone follows
-       * from an email, which would present an already-signed-in person with a
-       * signed-out page. Lax is the weaker of the two and is chosen knowingly;
-       * revisit it when there is a state-changing GET anywhere in the app.
-       */
-      sameSite: "lax",
-      path: "/",
-    },
-  };
+  return hardenedCookie(
+    "fiamora_session",
+    "session cookies",
+    "Without Secure the session cookie travels in clear text and any network " +
+      "position can replay it.",
+  );
 }
 
 export interface Session {

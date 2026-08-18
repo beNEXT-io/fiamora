@@ -41,8 +41,32 @@ import { setTimeout as sleep } from "node:timers/promises";
 if (existsSync(".env")) process.loadEnvFile(".env");
 
 const PORT = Number(process.env.SMOKE_PORT ?? 3210);
-const ORIGIN = `http://localhost:${PORT}`;
 const MODE = process.argv.includes("--start") ? "start" : "dev";
+
+/*
+ * `--https` runs the whole smoke over TLS.
+ *
+ * Without it this script only ever exercises the RELAXED cookie form: over http
+ * the app deliberately drops `Secure` and the `__Host-` prefix, so the shape it
+ * actually ships in production was the one shape nothing here tested. That gap
+ * was covered only by `pnpm smoke:webkit`, which is expensive enough that it no
+ * longer runs on every push — so the server-side half of the property moved
+ * here, where it costs a boot and no browser.
+ *
+ * What this canNOT tell you is whether a real engine ACCEPTS the cookie; that
+ * needs an engine, and it is why smoke:webkit still exists. Sending the right
+ * header and having it stored are two different claims.
+ */
+const HTTPS = process.argv.includes("--https");
+if (HTTPS && MODE === "start") {
+  console.error("\n✗ SMOKE FAILED: --https requires dev mode; `next start` has no --experimental-https\n");
+  process.exit(1);
+}
+const ORIGIN = `${HTTPS ? "https" : "http"}://localhost:${PORT}`;
+// Next generates a self-signed localhost certificate for --experimental-https,
+// so nothing in this process can chain it to a real root. Scoped to a harness
+// talking to its own child on localhost.
+if (HTTPS) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 const BOOT_TIMEOUT_MS = 120_000;
 
 const log = (message) => console.log(`  ${message}`);
@@ -52,10 +76,14 @@ const fail = (message) => {
 };
 
 let output = "";
-const server = spawn("pnpm", ["exec", "next", MODE, "-p", String(PORT)], {
-  env: { ...process.env, AUTH_URL: ORIGIN, AUTH_PROVIDER: "stub" },
-  stdio: ["ignore", "pipe", "pipe"],
-});
+const server = spawn(
+  "pnpm",
+  ["exec", "next", MODE, ...(HTTPS ? ["--experimental-https"] : []), "-p", String(PORT)],
+  {
+    env: { ...process.env, AUTH_URL: ORIGIN, AUTH_PROVIDER: "stub" },
+    stdio: ["ignore", "pipe", "pipe"],
+  },
+);
 server.stdout.on("data", (chunk) => (output += chunk));
 server.stderr.on("data", (chunk) => (output += chunk));
 
@@ -66,7 +94,7 @@ process.on("exit", shutdown);
 process.on("SIGINT", () => process.exit(130));
 
 try {
-  log(`booting \`next ${MODE}\` on ${ORIGIN}`);
+  log(`booting \`next ${MODE}${HTTPS ? " --experimental-https" : ""}\` on ${ORIGIN}`);
   await waitForBoot();
 
   // 1. The sign-in page renders at all. Catches compile failures that only
@@ -129,19 +157,8 @@ try {
   log("code accepted, redirects to /signed-in, sets a session and clears the attempt");
 
   // 5. The cookie's security attributes, asserted rather than assumed.
-  assert(/HttpOnly/i.test(setCookie), "session cookie is not HttpOnly");
-  assert(/SameSite=lax/i.test(setCookie), "session cookie is not SameSite=Lax");
-  const secure = /;\s*Secure/i.test(setCookie);
-  assert(
-    ORIGIN.startsWith("https://") === secure,
-    `Secure=${secure} does not match the ${ORIGIN.split(":")[0]} origin — this is ` +
-      `the mismatch that made the cookie unstorable in Safari and curl`,
-  );
-  assert(
-    !setCookie.startsWith("__Host-") || secure,
-    "__Host- prefix claimed without Secure; browsers reject the whole cookie",
-  );
-  log(`cookie attributes correct (Secure=${secure} for an http origin)`);
+  assertCookieShape(setCookie, "fiamora_session");
+  assertCookieShape(pendingSet, "fiamora_pending");
 
   // 6. The session actually round-trips. This is the step that fails when the
   //    client would have refused the cookie, or when provisioning threw.
@@ -829,6 +846,10 @@ try {
   const landed = await fetch(`${ORIGIN}${link}`, { redirect: "manual" });
   const inviteCookie = cookieNamed(landed.headers.getSetCookie?.() ?? [], "fiamora_invite");
   assert(inviteCookie !== undefined, "following the invitation set no invite cookie");
+  // The third cookie, asserted like the other two. It shipped in SPEC-0003 step
+  // 2 with no shape coverage at all, which is how it kept a `__Host-` branch
+  // that omitted the production guard.
+  assertCookieShape(inviteCookie, "fiamora_invite");
   assert(
     !link.includes("invite=") || !(landed.headers.get("location") ?? "").includes("invite="),
     "the token stayed in the URL after the first hop",
@@ -1163,6 +1184,37 @@ function optionValueByLabel(html, selectName, label) {
 }
 
 /** The Set-Cookie line for `name`, or undefined. Matches the __Host- prefix too. */
+/**
+ * One cookie's transport hardening, asserted the same way for all three.
+ *
+ * Per-cookie assertions are how `fiamora_invite` came to have none: the session
+ * had its own block, the pending cookie had another, and the third simply was
+ * not written. Driving them from one function means a new cookie is one call,
+ * and forgetting the call is visible in a way a missing block never was.
+ */
+function assertCookieShape(setCookie, base) {
+  const wantSecure = ORIGIN.startsWith("https://");
+  assert(/HttpOnly/i.test(setCookie), `${base} is not HttpOnly`);
+  assert(/SameSite=lax/i.test(setCookie), `${base} is not SameSite=Lax`);
+  assert(/Path=\//i.test(setCookie), `${base} does not pin Path=/`);
+  // `__Host-` FORBIDS Domain — a browser rejects the whole cookie otherwise,
+  // and rejection looks exactly like a wrong password.
+  assert(!/;\s*Domain=/i.test(setCookie), `${base} sets Domain, which __Host- forbids`);
+
+  const secure = /;\s*Secure/i.test(setCookie);
+  assert(
+    wantSecure === secure,
+    `${base}: Secure=${secure} does not match the ${ORIGIN.split(":")[0]} origin — ` +
+      "this is the mismatch that made the cookie unstorable in Safari and curl",
+  );
+  assert(
+    setCookie.startsWith(`__Host-${base}`) === wantSecure,
+    `${base}: the __Host- prefix must be claimed over https and dropped over http — ` +
+      `got "${setCookie.split("=")[0]}"`,
+  );
+  log(`${base}: ${wantSecure ? "__Host- + Secure" : "relaxed form"}, HttpOnly, Lax, Path=/`);
+}
+
 function cookieNamed(cookies, name) {
   return cookies.find((line) => line.startsWith(name) || line.startsWith(`__Host-${name}`));
 }

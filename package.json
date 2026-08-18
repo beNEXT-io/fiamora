@@ -8,6 +8,7 @@
     "build": "pnpm --filter web build",
     "test": "pnpm --filter web test",
     "smoke": "pnpm --filter web smoke",
+    "smoke:https": "pnpm --filter web smoke:https",
     "smoke:webkit": "pnpm --filter web smoke:webkit",
     "typecheck": "pnpm --filter web typecheck",
     "lint": "pnpm --filter web lint",

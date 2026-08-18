@@ -145,6 +145,34 @@ Deliberately deferred from the target architecture, with their triggers:
   status now would put a value in the enum that no code path could set, which
   reads as an unimplemented feature rather than a deliberate omission. Trigger:
   the first requirement to withdraw a published offering.
+- Browser-engine coverage beyond the one WebKit measurement — trigger: a second
+  browser-specific defect, or the first non-Chromium/WebKit support commitment.
+
+  The `pnpm smoke:webkit` check exists because a real defect reached a real
+  Safari: `Secure` cookies are refused over plain http, so sign-in appeared to
+  succeed and bounced back with nothing in the logs. It is worth keeping. But it
+  was never written down anywhere — no ADR, no register entry — so there was no
+  scheduled moment at which anyone would ask whether it still earned its place,
+  and it quietly grew to **40–313 seconds per run, up to 63% of CI wall-clock**,
+  ~98% of that `apt` re-downloading 114 MB of identical packages. It had gone
+  red **zero times in 32 runs**.
+
+  Resolved 2026-08-18 by separating two risks that the single check conflated:
+
+  - **Regression** — *our* code stops issuing the hardened cookie. A property of
+    what the server sends, so it now runs on every PR via `pnpm smoke:https` and
+    `auth/__tests__/cookie.test.ts`, for all three cookies, in seconds.
+  - **Discovery** — *Apple* changes the policy and the branch stops being
+    justified. Moves on Safari's release cadence, not ours, so it runs nightly
+    and on PRs touching auth, cookies or the routes that set them.
+
+  The general lesson, which is the reason this entry exists at all: **a check
+  that no change of ours can make fail is a measurement, not a test.** Both are
+  worth having; only one belongs on the critical path of every push. When a
+  guard cannot be made to fail by any edit (CLAUDE.md workflow rule 3), that is
+  not an argument to delete it — it is an argument that its frequency should
+  match what it observes.
+
 - Magic-link sign-in — trigger: a real need to sign in on a different device or
   browser from the one that asked. Deferred during SPEC-0001 step 4b in favour
   of Cognito's **native** email one-time code, which needs no Lambda triggers;

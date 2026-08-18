@@ -3,6 +3,14 @@ on:
   push:
     branches: [main]
   pull_request:
+
+# A new push to the same branch supersedes the run already in flight. Without
+# this every intermediate commit ran to completion, which on a job that has hit
+# twenty minutes is a queue nobody is reading the output of.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -72,17 +80,9 @@ jobs:
       # cookie was unstorable in Safari — none of which a check that never
       # starts a server can see. See apps/web/scripts/smoke.mjs.
       - run: pnpm smoke
-      # `pnpm smoke` runs over plain HTTP, where `sessionCookie()` deliberately
-      # drops `Secure` and the `__Host-` prefix — so the form the app actually
-      # ships in production is the one nothing above this line exercises. This
-      # runs the same sign-in over HTTPS in WebKit, Safari's engine, and
-      # re-measures the cookie behaviour that justifies the branching rather
-      # than trusting the comment in session.ts.
-      #
-      # `--with-deps` because the WebKit build needs system libraries the
-      # runner image does not carry; installing only the browser fails at
-      # launch with a missing-shared-object error that reads like a bug in the
-      # test.
-      - name: Install WebKit for the Safari check
-        run: pnpm --filter web exec playwright install --with-deps webkit
-      - run: pnpm smoke:webkit
+      # The same run over TLS. Over http the app deliberately drops `Secure` and
+      # the `__Host-` prefix, so without this the cookie form that actually
+      # ships is the one form CI never sees. It costs a second boot and no
+      # browser: what needs an engine is whether the cookie is STORED, and that
+      # is what webkit.yml still proves.
+      - run: pnpm smoke:https

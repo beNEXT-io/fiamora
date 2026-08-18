@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { EncryptJWT, jwtDecrypt } from "jose";
+import { hardenedCookie } from "./cookie";
 import { authEnv } from "./env";
 
 /**
@@ -43,32 +44,12 @@ export interface PendingSignIn {
 }
 
 export function pendingCookie(): { name: string; options: PendingCookieOptions } {
-  // Mirrors `sessionCookie()` exactly, including the production guard it
-  // applies — see session.ts for why the attributes are derived from AUTH_URL
-  // rather than hard-coded.
-  const secure = authEnv().AUTH_URL.startsWith("https://");
-
-  if (!secure && process.env.NODE_ENV === "production") {
-    throw new Error(
-      "Refusing to issue a pending sign-in cookie over plain HTTP in production: " +
-        `AUTH_URL is "${authEnv().AUTH_URL}". It carries a live authentication ` +
-        "attempt. Set AUTH_URL to https.",
-    );
-  }
-
-  return {
-    name: secure ? "__Host-fiamora_pending" : "fiamora_pending",
-    options: {
-      httpOnly: true,
-      secure,
-      // Lax rather than Strict: the code is typed into a form on our own site,
-      // so the completing request is same-site either way, and Lax keeps the
-      // attempt alive if the person arrives via a link from their mail client.
-      sameSite: "lax",
-      path: "/",
-      maxAge: PENDING_TTL_SECONDS,
-    },
-  };
+  const { name, options } = hardenedCookie(
+    "fiamora_pending",
+    "a pending sign-in cookie",
+    "It carries a live authentication attempt.",
+  );
+  return { name, options: { ...options, maxAge: PENDING_TTL_SECONDS } };
 }
 
 export interface PendingCookieOptions {
