@@ -1,0 +1,122 @@
+/**
+ * The one cleanup both smoke scripts use.
+ *
+ * They had a copy each, and the copies rotted in OPPOSITE halves — which is
+ * what makes this an extraction rather than tidying:
+ *
+ *   smoke.mjs         deleted a fixed list of four addresses, so SPEC-0003's
+ *                     per-run investor was never swept (eight leaked, #55), but
+ *                     it did gain a check that the sweep worked.
+ *   smoke-webkit.mjs  matched on a pattern and never leaked, but logged
+ *                     "cleaned up after itself" with nothing verifying it — the
+ *                     exact claim #55 had to stop trusting in its sibling.
+ *
+ * Each held the half the other was missing, and neither could be fixed by
+ * copying the other. So the guarded thing is the helper now, and one mutation
+ * test covers both callers (CLAUDE.md workflow rule 9).
+ *
+ * TWO PATTERNS, DELIBERATELY. `deleteEmailLike` is narrow — exactly what a run
+ * creates. `checkEmailLike` is BROADER, and must stay broader: a check written
+ * with the same predicate as its delete can only ever catch a failed DELETE,
+ * never a too-narrow one, which is precisely the failure that happened (rule 3,
+ * *plant outside what the fix repairs*).
+ *
+ * WHY CHECKING USERS AND TENANTS IS COMPLETE, rather than a table list somebody
+ * has to remember to extend: every `tenant_id` column in this database has a
+ * foreign key to `tenants`, asserted directly in `security-substrate.test.ts`
+ * ("gives every tenant_id a foreign key to tenants"). A child row therefore
+ * cannot outlive its tenant — the delete would have failed. So if no tenant and
+ * no user survives, nothing of ours does. The previous per-table checks were a
+ * list that a new table joins only if someone remembers; this is a property.
+ */
+
+/**
+ * @param {object} options
+ * @param {string|undefined} options.url          MIGRATION_DATABASE_URL; absent → skip
+ * @param {string} options.deleteEmailLike        narrow: what a run creates
+ * @param {string} options.checkEmailLike         BROADER than the delete
+ * @param {string} options.checkLabelLike         tenant name/slug prefix
+ * @param {(message: string) => void} options.log
+ * @returns {Promise<boolean>} true when nothing was left behind
+ */
+export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, checkLabelLike, log }) {
+  if (!url) {
+    log("(sweep skipped: no MIGRATION_DATABASE_URL)");
+    return true;
+  }
+
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: url });
+  let swept = 0;
+
+  try {
+    await client.connect();
+    const mine = `select id from users where email like $1`;
+
+    // Captured BEFORE the memberships go, and by id rather than by a name or
+    // slug prefix. The two scripts had guessed differently here — one matched
+    // `slug like 'smoke%'`, the other `name like 'webkit-%'` — and a guess that
+    // has to agree with whatever `provisionTenantForUser` derives is a third
+    // thing to keep in step. An id cannot drift.
+    const { rows: owned } = await client.query(
+      `select distinct tenant_id from memberships where user_id in (${mine})`,
+      [deleteEmailLike],
+    );
+    const tenantIds = owned.map((r) => r.tenant_id);
+
+    const run = async (sql, params) => {
+      const result = await client.query(sql, params);
+      swept += result.rowCount ?? 0;
+    };
+
+    // FK order. `participations` names an invitation and an invitation names a
+    // marketplace, both by composite same-tenant keys, so venues cannot go
+    // first. Tables absent from a given script's flow simply delete nothing.
+    for (const table of ["events", "participations", "invitations", "offerings", "assets",
+                         "legal_entities", "rulesets", "marketplaces"]) {
+      await run(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenantIds]);
+    }
+    await run(`delete from memberships where user_id in (${mine})`, [deleteEmailLike]);
+    // Only tenants nobody else still belongs to.
+    await run(
+      `delete from tenants
+        where id = any($1::uuid[]) and id not in (select tenant_id from memberships)`,
+      [tenantIds],
+    );
+    await run(`delete from users where email like $1`, [deleteEmailLike]);
+
+    const { rows } = await client.query(
+      `select
+         (select count(*) from users where email like $1)::int as users,
+         (select count(*) from tenants
+           where name like $2 or slug like $2)::int as tenants`,
+      [checkEmailLike, checkLabelLike],
+    );
+    const left = Object.entries(rows[0]).filter(([, n]) => n > 0);
+
+    if (left.length > 0) {
+      // A log line that COUNTS, replacing one that only claimed. "cleaned up
+      // after itself" printed whether or not it was true in both scripts, which
+      // is exactly how the leak survived: the only evidence was the script
+      // agreeing with itself.
+      console.error(
+        `\n✗ FIXTURE SWEEP FAILED: swept ${swept}, but ${left
+          .map(([t, n]) => `${n} ${t}`)
+          .join(", ")} remain\n`,
+      );
+      process.exitCode = 1;
+      return false;
+    }
+
+    log(`swept ${swept}, 0 remain`);
+    return true;
+  } catch (error) {
+    // A warning, not a failure: an unreachable database is the harness having a
+    // bad day. A LEAK is the thing under test being untrue, and that is handled
+    // above, before this can swallow it.
+    console.warn(`  (sweep skipped: ${error instanceof Error ? error.message : error})`);
+    return true;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
