@@ -1,0 +1,96 @@
+name: webkit
+
+# Off the per-push path, deliberately.
+#
+# This check is a MEASUREMENT of Apple's behaviour, not a test of ours: it
+# re-measures that WebKit refuses `Secure` cookies over http, which is the fact
+# `src/auth/cookie.ts` branches on. No change to this repo can make that
+# measurement fail — only a WebKit release can — and it has gone red zero times
+# in 32 runs. Meanwhile the two steps cost 40-313s per run, ~98% of it apt
+# re-downloading 114 MB of identical packages, and on a bad mirror day it was
+# five minutes of a nine-minute job.
+#
+# So the two risks were separated. The REGRESSION risk — our code stops issuing
+# the hardened cookie — is a property of what the server sends, and it now runs
+# on every PR as `pnpm smoke:https` plus `auth/__tests__/cookie.test.ts`, in
+# seconds and for all three cookies. The DISCOVERY risk — Apple changes the
+# policy and our branch stops being justified — moves on Safari's release
+# cadence, not our commit cadence, so nightly detects it far faster than anyone
+# would act on it.
+#
+# Paths still trigger it pre-merge: a PR that touches cookies, auth or the
+# routes that set them gets the engine-level proof before it merges.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "apps/web/src/auth/**"
+      - "apps/web/src/app/_lib/invite-cookie.ts"
+      - "apps/web/src/app/m/**"
+      - "apps/web/src/app/sign-in/**"
+      - "apps/web/scripts/smoke-webkit.mjs"
+      - ".github/workflows/webkit.yml"
+
+concurrency:
+  group: webkit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  safari-check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fiamora
+          POSTGRES_PASSWORD: fiamora_ci
+          POSTGRES_DB: fiamora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fiamora -d fiamora"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      MIGRATION_DATABASE_URL: postgres://fiamora:fiamora_ci@localhost:5432/fiamora
+      APP_DATABASE_URL: postgres://fiamora_app:fiamora_app_ci@localhost:5432/fiamora
+      AUTH_PROVIDER: stub
+      AUTH_SECRET: ci-only-session-secret-at-least-32-chars
+      AUTH_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Migrate, then give the runtime role its CI password
+        run: |
+          pnpm db:migrate
+          PGPASSWORD=fiamora_ci psql -h localhost -U fiamora -d fiamora \
+            -c "ALTER ROLE fiamora_app PASSWORD 'fiamora_app_ci';"
+
+      # The browser binary itself was never the expensive part — 102 MiB from
+      # Playwright's CDN in about five seconds. Cached anyway because it is free
+      # to do, and keyed on the resolved Playwright version so a bump misses the
+      # cache rather than launching a browser the library cannot drive.
+      - name: Resolve the Playwright version
+        id: pw
+        run: echo "version=$(pnpm --filter web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: webkit-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: webkit-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      # `--with-deps` pulls 114 MB of apt archives, and THAT is the cost. It
+      # cannot simply be dropped: installing only the browser fails at launch
+      # with a missing-shared-object error that reads like a bug in the test.
+      # So it is still installed — just no longer on every push.
+      - name: Install WebKit and its system libraries
+        run: pnpm --filter web exec playwright install --with-deps webkit
+
+      - run: pnpm build
+      - run: pnpm smoke:webkit

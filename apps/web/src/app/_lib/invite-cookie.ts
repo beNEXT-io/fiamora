@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { authEnv } from "@/auth/env";
+import { hardenedCookie } from "@/auth/cookie";
 
 /**
  * Carries an invitation token across the sign-in round trip (SPEC-0003 step 2).
@@ -30,25 +30,17 @@ import { authEnv } from "@/auth/env";
 const INVITE_COOKIE_TTL_SECONDS = 15 * 60;
 
 export function inviteCookie(): { name: string; options: Record<string, unknown> } {
-  // Mirrors `pendingCookie()` exactly, including deriving `Secure` and the
-  // `__Host-` prefix from AUTH_URL rather than hard-coding them — see
-  // session.ts for why that branching exists at all (WebKit refuses `Secure`
-  // cookies over http, measured).
-  const secure = authEnv().AUTH_URL.startsWith("https://");
-
-  return {
-    name: secure ? "__Host-fiamora_invite" : "fiamora_invite",
-    options: {
-      httpOnly: true,
-      secure,
-      // Lax, like the pending cookie: the invitee arrives by following a link
-      // from their mail client, and Strict would drop the cookie on exactly
-      // that navigation.
-      sameSite: "lax" as const,
-      path: "/",
-      maxAge: INVITE_COOKIE_TTL_SECONDS,
-    },
-  };
+  // Through `hardenedCookie`, so the `__Host-` prefix, `Secure` and the
+  // production refusal are inherited rather than copied. This function used to
+  // carry a comment claiming it mirrored `pendingCookie()` exactly; it did not,
+  // because it omitted the guard — which is why the derivation now lives in one
+  // place and no call site can drift from it again.
+  const { name, options } = hardenedCookie(
+    "fiamora_invite",
+    "an invitation cookie",
+    "It carries an invitation token, which admits its holder to a venue.",
+  );
+  return { name, options: { ...options, maxAge: INVITE_COOKIE_TTL_SECONDS } };
 }
 
 /** Stores the token for the sign-in hop. */
