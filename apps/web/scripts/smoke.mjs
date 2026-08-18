@@ -959,10 +959,21 @@ async function cleanUp() {
   const client = new Client({ connectionString: url });
   try {
     await client.connect();
-    const emails = ["smoke@example.com", "smoke-other@example.com", "smoke-stranded@example.com",
-      "smoke-guess@example.com"];
+    // A PATTERN, not a list of addresses.
+    //
+    // The list was four fixed addresses, and SPEC-0003 step 2 added a fifth
+    // that is per-run — `smoke-investor-<runId>@example.com`. It matched no
+    // entry, so every run left a user behind: eight had accumulated before
+    // anyone looked, while the script logged "cleaned up after itself" each
+    // time. `smoke-webkit.mjs` already used a pattern for exactly this reason
+    // (`webkit-%@example.invalid`); this file kept the list and drifted.
+    //
+    // Anything this script creates is named `smoke...@example.com`, so the
+    // pattern covers addresses nobody has invented yet — which is the property
+    // a list cannot have.
+    const emails = "smoke%@example.com";
     const tenants = `select tenant_id from memberships where user_id in
-                       (select id from users where email = any($1::text[]))`;
+                       (select id from users where email like $1)`;
 
     await client.query(`delete from events where tenant_id in (${tenants})`, [emails]);
     // FK order: offerings -> marketplaces, and offerings -> assets ->
@@ -978,15 +989,44 @@ async function cleanUp() {
     await client.query(`delete from rulesets where tenant_id in (${tenants})`, [emails]);
     await client.query(`delete from marketplaces where tenant_id in (${tenants})`, [emails]);
     await client.query(
-      `delete from memberships where user_id in (select id from users where email = any($1::text[]))`,
+      `delete from memberships where user_id in (select id from users where email like $1)`,
       [emails],
     );
     await client.query(
       `delete from tenants where id not in (select tenant_id from memberships)
          and slug like 'smoke%'`,
     );
-    await client.query(`delete from users where email = any($1::text[])`, [emails]);
-    log("cleaned up after itself");
+    await client.query(`delete from users where email like $1`, [emails]);
+
+    // ASSERTED, not announced — and asserted BROADER THAN IT DELETES.
+    //
+    // "cleaned up after itself" was a log line that printed whether or not it
+    // was true, which is how the leak survived: the only evidence anyone had
+    // was the script agreeing with itself.
+    //
+    // The check deliberately matches `smoke%` where the deletes match
+    // `smoke%@example.com`. Checking with the same predicate you delete with is
+    // tautological — it can only fail if the DELETE errored, never if the
+    // pattern is too narrow, which is precisely the failure that happened. A
+    // wider check is the only kind that can catch an address the deletes were
+    // never taught about.
+    const { rows } = await client.query(
+      `select
+         (select count(*) from users where email like 'smoke%')::int as users,
+         (select count(*) from tenants where slug like 'smoke%')::int as tenants,
+         (select count(*) from marketplaces where slug like 'smoke%')::int as marketplaces`,
+    );
+    const left = Object.entries(rows[0]).filter(([, n]) => n > 0);
+    if (left.length > 0) {
+      // `fail`, not `throw`: a leak must FAIL the run. The catch below turns a
+      // throw into a warning, which is right for "the database was unreachable"
+      // and wrong for "we left rows behind" — the first is the harness having a
+      // bad day, the second is the thing under test being untrue. Reporting a
+      // leak while exiting 0 is how it went unnoticed for eight runs.
+      fail(`left rows behind: ${left.map(([t, n]) => `${n} ${t}`).join(", ")}`);
+      return;
+    }
+    log("cleaned up after itself, and checked");
   } catch (error) {
     console.warn(`  (cleanup skipped: ${error instanceof Error ? error.message : error})`);
   } finally {
