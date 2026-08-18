@@ -94,6 +94,26 @@ Deliberately deferred from the target architecture, with their triggers:
   fired immediately — that is the system doing its job at speed, and a register
   that only ever holds long-dated items is one nobody is writing to honestly.
 
+- Operator KYC review surface — the regulated human at the operator visually
+  verifies the vendor's result data and **confirms** it, and that confirmation
+  is itself an auditable act: it appends an event, because a person accepting
+  a machine's verdict is the moment responsibility transfers, and an
+  unrecorded acceptance is a hole in exactly the CDD trail the operator has to
+  be able to show. SPEC-0003 ships the seam and the case lifecycle; the review
+  screen waits for a vendor, because what a reviewer looks AT is vendor-shaped.
+
+  Design questions parked with it rather than guessed at now: view-through to
+  the vendor via `provider_ref` versus a stored structured result summary (the
+  first keeps us thin and couples the screen to vendor availability; the second
+  is faster and durable but starts holding verification data we would then owe
+  a retention policy); MLR customer-due-diligence record-keeping and retention
+  periods; and vendor-exit export, so a change of provider is a migration
+  rather than a loss.
+
+  **Documents and media stay with the vendor, always** — no identity document
+  image ever lands in this database, whichever way the questions above are
+  answered. Trigger: the vendor adapter slice, or the KYC ADR written at vendor
+  selection, whichever comes first.
 - Investor categorisation: split the flat set into `client_category` ×
   `certification` — SPEC-0003 ships ONE five-value list (`retail`,
   `high_net_worth`, `sophisticated`, `elective_professional`, `professional`)

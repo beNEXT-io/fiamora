@@ -123,7 +123,7 @@ keys on real edges, currency-shape CHECKs, and posture tests **in the creating m
 |---|---|---|
 | `participations` | step 2 | `(tenant_id, marketplace_id, user_id)` unique; `status` = `invited \| active` (see below); `investor_category` **nullable**; `jurisdiction` nullable; provenance; `participations_self_read` FOR SELECT on `app.user_id` (the 0006 shape) |
 | `invitations` | step 2 | tenant-scoped, marketplace-bound, tokened, single-use; `expires_at` timestamp, **no stored `expired` status**; `status` = `pending \| redeemed`; redemption reads via a narrow token GUC (`withPublicSlug`'s precedent), never a tenant context |
-| `kyc_cases` | step 3 | **user-anchored, not tenant-scoped** — "KYC once per platform, never per venue" cannot hold on a per-tenant table. Provider ref only; no PII documents |
+| `kyc_cases` | step 3 | **Tenant-scoped**, like every other scoped table. **One OPEN case per `(tenant_id, user_id)`**, partial unique — partial so closed and superseded cases accumulate as history rather than blocking a re-run — serving **all of that tenant's venues**; a second tenant onboarding the same person opens its own case. *Each regulated operator carries its own CDD obligations and must be able to discharge them: the platform **orchestrates** verification, it does not **own** it. On-chain, Fiamora is the trusted claim issuer for the assets it administers — per-asset compliance configuration, no network-level role — writing claims on the basis of the responsible operator's verification. This deliberately keeps the `legal_entities` isolation precedent rather than inventing a second, platform-global identity surface.* Provider ref only; no PII documents |
 | `verdicts` | step 5 | ADR-0005 shape verbatim; INSERT-only by grant |
 | `orders` | step 6 | `submitted \| refused \| accepted`; `verdict_id` FK; tokens live here; composite same-tenant FK to `offerings` |
 | `ledger_accounts` | step 6 | kinds renamed away from token language: `offering_subscription`, `participant_commitment` |
@@ -193,8 +193,11 @@ That leaves `participations.status` = `invited \| active` and `invitations.statu
 - **B7** A kyc_case transitions via a simulated webhook shaped as *our* contract, not a
   vendor's; approval snapshots jurisdiction onto the participation and appends
   `VerificationApproved`; rejection appends `VerificationRejected` and grants nothing.
-- **B8** `kyc_cases` is user-anchored: one case serves participations in two venues —
-  no second verification is required or possible per venue.
+- **B8** **KYC once per operator, never per venue.** One open case serves participations
+  in two venues **of the same tenant** — no second verification is required or possible
+  per venue. A **second tenant** onboarding the same person opens its **own** case, and
+  the partial unique on `(tenant_id, user_id)` where the case is open permits exactly
+  that while refusing a second open case within one operator.
 
 **Visibility (step 4)**
 
