@@ -191,135 +191,101 @@ columns), and posture tests. Shapes are re-decided with context:
 
 ## Corrections at expansion time (2026-08-18)
 
-*Recorded here rather than silently reinterpreted during expansion — the
-ADR-0016 decision-4 pattern. Each item was checked against the code, not
-inferred. The founder ruled on items 1–5; items 6–14 came from an adversarial
-audit of this spine against CLAUDE.md, ADR-0005/0008/0011/0012/0013/0014/0015/
-0016, the demo script and the live schema. **The spine's direction is
-unchanged; what changes is mechanism and scope.***
+*Recorded rather than silently reinterpreted — the ADR-0016 decision-4 pattern.*
 
-### 1. Investor reads use `withUser` alone — never a tenant context
+**Amended the same day, after verification.** The first version of this block folded in
+28 candidate findings from an adversarial audit **before that audit's verification pass
+had finished**. Only **4 survived**. Folding unverified findings into a binding document
+is the same error as trusting a check that has not run, and it cost the founder attention
+on nine items that did not hold. The withdrawn items are listed below rather than deleted,
+because a correction block that quietly shrinks is no better than one that overstates.
 
-The spine proposed *"the marketplace's tenant context plus the `app.user_id`
-GUC"* with new SELECT policies to narrow. **That widens instead.** Every policy
-on `offerings`, `assets`, `legal_entities` and `rulesets` is `PERMISSIVE` and
-`FOR ALL` on `tenant_id = app.tenant_id`, and PostgreSQL **ORs** permissive
-policies — so setting the operator's tenant hands an investor the entire
-tenant, drafts included, before any new policy is consulted.
+### Confirmed — these stand
 
-Investor reads therefore run under `withUser` **only**: `app.user_id` set,
-`app.tenant_id` unset, with `FOR SELECT` policies that admit a row only where
-an active, verified participation of the current user covers it.
+**C1 · blocking · the investor read path widened access instead of narrowing it.**
+The spine proposed *"the marketplace's tenant context plus the `app.user_id` GUC"* with
+new SELECT policies to narrow. Every policy on `offerings`, `assets`, `legal_entities`
+and `rulesets` is `PERMISSIVE` and `FOR ALL` on `tenant_id = app.tenant_id`, and
+PostgreSQL **ORs** permissive policies — so the venue's tenant context alone admits every
+row of that tenant, drafts included, before any new policy is consulted. A second
+permissive policy can only widen.
 
-> **Principle, for the docblock:** never establish a broad context in order to
-> narrow it with policy. Narrow the context.
+**Resolution:** investor reads run under `withUser` **only** — `app.user_id` set,
+`app.tenant_id` unset — with `FOR SELECT` policies in the 0006 shape carrying both the
+reader gate (an active, verified participation) and the row gate (`status = 'live'`).
+Proven twice: the executor asserts `app.tenant_id` is unset, and a **negative-space
+test** shows drafts, legal entities and rulesets all return zero rows for a verified
+participant.
 
-Two proofs are required: the investor context asserts `app.tenant_id` is unset,
-and a **negative-space test** — for an active, verified participant, drafts,
-legal entities and rulesets all return zero rows.
+> **Principle:** never establish a broad context in order to narrow it with policy.
+> **Narrow the context.**
 
-### 2. Identity: constrain now, re-key with Cognito
+**C2 · blocking · the investor-category vocabulary cannot match any compiled ruleset.**
+`INVESTOR_CATEGORIES` is enforced by a zod enum at the write boundary and rendered as
+exactly three checkboxes in the compile form, so a participation stamped
+`high_net_worth` or `sophisticated` matches nothing compilable — and beat 5 depends on
+refusals being *true*. Dropping `elective_professional` would strand compiled
+`rulesets.definition` rows ADR-0016 requires to stay replayable.
 
-Invariant 7 said the re-key lands here *"exactly as recorded at the identity
-decision"*. The record says the opposite: `users` matches on email *"because
-subjects are provider-specific… leaves re-keying open **once the provider is
-settled**"*. Re-keying under the stub keys every user to the stub's subject.
+*(The first version of this item said the vocabularies were "disjoint". That was wrong —
+`retail` and `professional` are shared verbatim. The substance survives on narrower
+ground.)*
 
-**Resolution:** a partial unique constraint on `(oidc_issuer, oidc_subject)`
-where present lands in this slice; **matching stays on email**; the re-key
-itself moves to the Cognito slice. Consequence recorded: **Cognito precedes
-real investors.**
+**Resolution:** one five-value set — `retail`, `high_net_worth`, `sophisticated`,
+`elective_professional`, `professional` — owned by `compliance`, and made **structural**:
+one exported constant, imported by the participation schema and the compile form, so
+drift is unrepresentable rather than tested. Recorded in the register: the first, fourth
+and fifth are COBS client categorisation; `high_net_worth` and `sophisticated` are
+promotion certifications that **in law overlay retail rather than sibling it**. The flat
+set is a deliberate MVP conflation, treated as opaque tags by the engine. *Deferred:
+split into `client_category` × `certification`; trigger: first real venue configuration
+or FCA application prep.*
 
-### 3. Visibility is granted by a verdict, not by state alone
+**C3 · material · there is no dual-GUC precedent.** The spine cites *"the 0004
+memberships policy set the dual-GUC precedent"*. Migration **0006 dropped that policy as
+a security defect** — its `FOR ALL` shape let `app.user_id` authorise a DELETE — and
+replaced it with two separate policies. No executor sets both GUCs in one transaction.
+The real precedent is 0006's narrow `FOR SELECT`-only policy, which is what C1 follows.
 
-ADR-0013 decision 2 requires the granting transitions to *"go through
-`compliance.evaluate` and persist verdicts… Gate at state transitions, not per
-page render."* The spine's Join and Verify flows appended events only.
+**C4 · minor · `orders.submitted` needs an explicit disposition.** Verification split on
+whether invariant 4 forbids it. Settled by stating it: `submitted` **is** the birth
+state, written before evaluate with `verdict_id` null — which is exactly what "never null
+on `refused | accepted`" implies. `orders` is not append-only and insert-then-transition
+is the house pattern `offerings` already uses.
 
-**Resolution:** participation activation is an evaluate transition that
-persists a `VIEW_OFFERING`-class verdict; the read path filters on that
-persisted standing.
+### Founder decisions taken at the same time — improvements, not corrections
 
-### 4. The ledger posts consideration, not tokens
+These were raised as collisions and **refuted**. They stand as decisions on their own
+merits, and are filed as such rather than as defects in the spine.
 
-*"tokens committed from offering inventory to the investor"* collides with
-ADR-0011 §4 — *"token quantities are asset units, not money"* — and with
-`PostingLeg`, which carries `Money` and cannot express a token count.
+- **Ledger posts monetary consideration only**, offering-currency denominated; tokens
+  live on `orders`; account kinds renamed so nothing implies token units. *(The spine's
+  own sentence already said "money columns … currency = the offering's"; the token
+  phrasing named what the group represents, not the unit in the amount column.)*
+- **Participation activation is an evaluate transition** persisting a
+  `VIEW_OFFERING`-class verdict, with reads filtering persisted standing. *(ADR-0013
+  decision 2 requires this; the spine's flows omitted rather than contradicted it.)*
+- **`compliance.evaluate` is its own step** — deterministic reasons, replay test,
+  registry-driven `Money` comparisons with 0-dp and 3-dp fixtures. *(It does not exist
+  yet; that is unscoped work, not a contradiction.)*
+- **Identity:** a partial unique on `(oidc_issuer, oidc_subject)` lands here; matching
+  stays on email; the re-key moves to the Cognito finishing slice — *because match-logic
+  changes belong in the slice that can prove them against real tokens*. That slice is
+  next, before any real investor.
 
-**Resolution:** the ledger posts **monetary consideration only**, denominated
-in the offering's currency. **Tokens live on `orders`.** Account kinds are
-renamed so nothing implies token units.
+### Withdrawn — raised, verified, did not hold
 
-### 5. `compliance.evaluate` is its own step
+Beat 5's flip (the spine says "publish a stricter tranche", which `smoke.mjs` already
+does on `main`); the evaluate call's arity (two-argument cross-module calls already
+ship — rule 3's operative clause is "no shared mutable state"); tenant-scoping of
+`invitations` and `kyc_cases` as impossibilities (both are answerable by the
+`participations` self-read pattern and by anchoring, and the spec answers them); and the
+claim that the spine's step 1 is schema-first in a way ADR-0014 forbids (the spec
+distributes the tables to their writers regardless, which ADR-0014 requires on its own).
 
-It does not exist — only `EvaluationContext`, `Verdict` and `Action` do. The
-spine invoked it as though built, and the step outline never scoped it.
+### One factual correction to the spine's prose
 
-**Resolution:** its own step, with deterministic reason codes, a replay test,
-and registry-driven `Money` comparisons exercising 0-dp and 3-dp fixtures.
-
-### 6. Investor categories must be one vocabulary *(blocking)*
-
-The spine's `retail | high_net_worth | sophisticated | professional` is
-disjoint from `compliance.INVESTOR_CATEGORIES` =
-`retail | professional | elective_professional`. A participation categorised
-`high_net_worth` or `sophisticated` **can never match any compiled ruleset**,
-and `elective_professional` exists only on the ruleset side. Resolved during
-expansion — the vocabularies become one set, in `compliance`, which owns it.
-
-### 7. There is no dual-GUC precedent
-
-The spine cites *"the 0004 memberships policy set the dual-GUC precedent"*.
-Migration **0006 dropped that policy as a security defect** — its `FOR ALL`
-shape let `app.user_id` authorise a DELETE — and replaced it with two separate
-policies. No executor sets both GUCs in one transaction. The real precedent is
-0006's narrow, `FOR SELECT`-only `app.user_id` policy, which is what item 1
-follows.
-
-*(This also corrects the step-2 report, which called the claim accurate after
-reading 0004 without reading 0006.)*
-
-### 8. Cognito 4b has shipped
-
-*"Cognito 4b is its own slice"* is stale: `auth/providers/cognito.ts` exists and
-`AUTH_PROVIDER` accepts `cognito`. This slice still develops and tests on the
-stub — that part stands — but as a provider selection, not pending work.
-
-### 9. An invitee cannot read a tenant-scoped invitation
-
-`invitations` is tenant-scoped, yet its reader is by construction someone with
-no tenant context and no participation — the same shape as item 1. Redemption
-needs a narrow token-scoped path, following `withPublicSlug`'s precedent rather
-than a tenant context.
-
-### 10. `kyc_cases` tenancy contradicts "KYC once per platform"
-
-The spine wants verification *"once per platform requirement, never per venue"*
-while listing `kyc_cases` among tenant-scoped tables with a tenant FK. Anchoring
-is resolved during expansion; the platform-level fact cannot be per-tenant.
-
-### 11. `orders.status = 'submitted'` has no writer
-
-Invariant 4 persists a verdict *"before any order state is written"*, so an
-order is created already `refused` or `accepted`. `submitted` is then a value no
-code path can set — the exact defect the same bullet invokes the cancelled-enum
-principle to avoid.
-
-### 12. Beat 5's flip cannot be "a stricter ruleset version" on a live offering
-
-Re-pinning a live offering's ruleset is explicitly deferred (ADR-0016) and
-compiled versions are immutable. The spine's other two options — a second
-tranche, or a category change — both work and are what beat 5 uses.
-
-### 13. Step 1 is schema-first, which "born complete" forbids
-
-ADR-0014's rule is that a table lands **in the same slice as its first writer**.
-A step that creates seven tables ahead of every writer is the anticipatory
-pattern ADR-0014 exists to stop. Tables move to the steps that write them.
-
-### 14. The evaluate call shape
-
-`compliance.evaluate({jurisdiction, category, amount, currency}, pinnedRuleset)`
-is a two-argument call carrying neither subject nor action, yet the verdict it
-must persist records both. modules/README rule 3 requires one request object in,
-one response out. The signature is settled in step 5.
+*"Cognito 4b is its own slice"* is stale. ADR-0008 reads **"provider now decided"**, and
+`auth/providers/cognito.ts` ships with real ID-token verification. This slice still
+develops and tests on the stub — that part stands — but as a provider *selection*, not
+pending work.

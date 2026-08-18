@@ -1,0 +1,262 @@
+# SPEC-0003 — The investor slice: invitation, identity, verification, visibility, verdict
+
+**Status**: expanded from the approved spine · awaiting founder approval · no code until approved
+**Related**: the spine (`SPEC-0003-investor-slice-spine.md`, with its correction block),
+ADR-0005 (verdict shape), ADR-0008 (auth seam; Cognito decided and shipped), ADR-0011
+(money/currency), ADR-0012 (the two axes), ADR-0013 (visibility), ADR-0014/0015 (born
+complete, referential integrity), ADR-0016 (eligibility per offering). Demo beats 4–5.
+
+## Context
+
+Beats 1–3 built the issuer's half. Nothing can invest. This slice is the investor's
+half — invitation, identity, verification, visibility, and an investment judged by the
+offering's **pinned** ruleset, with the verdict trail as the product's proof.
+
+Written against the spine **as corrected**. An adversarial audit of the spine against
+CLAUDE.md, the ADRs, the demo script and the live schema produced 28 candidate
+collisions; **4 survived** verification. The correction block committed at
+`9fead37` folded in candidates before verification finished and overstates — it is
+amended alongside this spec (see *Correction-block amendment* below).
+
+## The four confirmed collisions, and how this spec answers them
+
+**C1 — [blocking] The proposed read path widened access instead of narrowing it.**
+Every policy on `offerings`/`assets`/`legal_entities`/`rulesets` is `PERMISSIVE`,
+`FOR ALL`, on `tenant_id = app.tenant_id`, and Postgres **ORs** permissive policies.
+Establishing the venue's tenant context for an investor grants the whole tenant —
+drafts included — before any new policy is consulted; a second permissive policy can
+only widen. → **Investor reads run under `withUser` alone.**
+
+> **Principle (goes in the executor docblock):** never establish a broad context in
+> order to narrow it with policy. **Narrow the context.**
+
+**C2 — [blocking] The investor-category vocabulary cannot match any ruleset.**
+`INVESTOR_CATEGORIES` is enforced by a zod enum at the write boundary
+(`compliance/index.ts:140`) and rendered as exactly three checkboxes in the compile
+form. A participation stamped `high_net_worth` or `sophisticated` matches nothing
+compilable, so evaluate would refuse every such investor — while beat 5 depends on
+refusals being *true*. Dropping `elective_professional` would strand compiled
+`rulesets.definition` rows that ADR-0016 requires to stay replayable.
+→ **One five-value vocabulary, owned by `compliance`, and the fix is STRUCTURAL
+rather than tested.** A single exported `INVESTOR_CATEGORIES` is imported by the
+participation schema and by the compile form's options; neither restates it. Drift
+becomes *unrepresentable* instead of *asserted*, which matters because the list is
+currently hand-copied at four sites — CLAUDE.md rule 8 territory, and a test that
+compares two copies still leaves two copies.
+
+**C3 — [material] There is no dual-GUC precedent.** Migration 0006 **dropped** 0004's
+combined policy as a security defect (its `FOR ALL` shape let `app.user_id` authorise a
+DELETE) and split it in two. No executor sets both GUCs in one transaction. The real
+precedent is 0006's narrow `FOR SELECT`-only `app.user_id` policy — which is what C1
+follows.
+
+**C4 — [minor] `orders.submitted` needs an explicit disposition.** Split verdict on
+whether invariant 4 forbids it. Resolved by stating it: `submitted` **is** the birth
+state, written before evaluate, with `verdict_id` null — which is what invariant 4's
+"never null on `refused | accepted`" already implies. Insert-then-transition is the
+house pattern (`offerings` does it) and `orders` is not append-only.
+
+## Founder rulings carried in
+
+| # | Ruling |
+|---|---|
+| 1 | `withUser`-only investor reads + two proofs (context asserts `app.tenant_id` unset; negative-space test) |
+| 2 | Partial unique on `(oidc_issuer, oidc_subject)` now; **matching stays email**; re-key moves to the Cognito finishing slice — *reason: match-logic changes land where they can be proven against real tokens* |
+| 3 | Participation activation is an evaluate transition persisting a `VIEW_OFFERING`-class verdict; reads filter persisted standing |
+| 4 | Ledger posts **monetary consideration only**, offering-currency denominated; **tokens live on `orders`**; account kinds renamed so nothing implies token units |
+| 5 | `compliance.evaluate` is its own step: deterministic reasons, replay test, registry-driven `Money` comparisons with 0-dp and 3-dp fixtures |
+| — | Naming: **`participations`** |
+| — | Categories: **union of five**, compliance-owned, with a register entry |
+| — | Screens: **separate `/m/<slug>/invest`**; public route keeps *no code path* to offering data |
+
+## Open questions — resolved
+
+1. **`participations`** — founder ruling. Staff keep `memberships`.
+2. **Categorisation fields.** `investor_category` (the five-value set) + `jurisdiction`
+   (snapshotted from verification). Self-declaration gets its own event,
+   `CategorisationDeclared` — it is a regulated assertion by the investor, and an
+   evaluate input; an input to a verdict that has no event of its own is a hole in the
+   audit trail beat 5 exists to show.
+   **Register entry (founder's wording):** `retail`/`elective_professional`/
+   `professional` are COBS client categorisation; `high_net_worth`/`sophisticated` are
+   promotion certifications that **in law overlay retail rather than sibling it**. The
+   flat set is a deliberate MVP conflation, treated as opaque tags by the engine.
+   *Deferred: split into `client_category` × `certification` on the participation.
+   Trigger: first real venue configuration, or FCA application prep.*
+3. **Page composition** — separate gated surface, on three founder reasons:
+   construction over behaviour for a regulatory invariant; cacheability aligned with
+   sensitivity (brand page freely cacheable, gated route always-dynamic, a mixed route
+   must never be cached — a cached verified render served anonymously is a leak RLS
+   cannot stop); and the smoke keeps its **absolute** assertion of zero offering-derived
+   bytes on the public route under any session. The public page gets a plain
+   sign-in/enter **door — a link, never content**; invitation links land on the gated route.
+4. **Order idempotency** — `order.submitted:<participationId>:<offeringId>:<clientRef>`,
+   where `clientRef` is a caller-supplied opaque key, mirroring `recordEvent`'s contract.
+   Rationale: without a caller key, a double-submit is indistinguishable from a genuine
+   second investment in the same offering — which is legitimate. The key makes retry
+   idempotent without making a real second order impossible.
+5. **Re-key PR** — moot under ruling 2: the re-key leaves this slice entirely. The
+   partial unique lands in step 2 with no sign-in behaviour change.
+
+## Data / migrations — seven tables, born complete, each with its writer
+
+ADR-0014's rule is *a table lands in the same slice as its first writer*, so there is
+**no schema-first step**. Each table arrives in the migration of the step that writes it,
+carrying RLS `ENABLE`+`FORCE`, least-privilege grants, tenant FK, composite same-tenant
+keys on real edges, currency-shape CHECKs, and posture tests **in the creating migration**.
+
+| Table | Lands in | Notes |
+|---|---|---|
+| `participations` | step 2 | `(tenant_id, marketplace_id, user_id)` unique; `status`, `investor_category`, `jurisdiction`, provenance; `participations_self_read` FOR SELECT on `app.user_id` (the 0006 shape) |
+| `invitations` | step 2 | tenant-scoped, marketplace-bound, tokened, expiring, single-use; redemption reads via a narrow token GUC (`withPublicSlug`'s precedent), never a tenant context |
+| `kyc_cases` | step 3 | **user-anchored, not tenant-scoped** — "KYC once per platform, never per venue" cannot hold on a per-tenant table. Provider ref only; no PII documents |
+| `verdicts` | step 5 | ADR-0005 shape verbatim; INSERT-only by grant |
+| `orders` | step 6 | `submitted \| refused \| accepted`; `verdict_id` FK; tokens live here; composite same-tenant FK to `offerings` |
+| `ledger_accounts` | step 6 | kinds renamed away from token language: `offering_subscription`, `participant_commitment` |
+| `ledger_entries` | step 6 | money only; INSERT-only; currency-shape CHECK |
+
+`boolean` returns to `schema.ts`'s drizzle imports (removed when `rulesets.active` went).
+
+## Acceptance criteria
+
+**Identity and invitation (step 2)**
+
+- **B1** A partial unique index on `(oidc_issuer, oidc_subject)` where both are present
+  refuses a duplicate pair; **matching still resolves on email**, proven by a test that
+  signs the same email in twice and gets one user.
+- **B2** An invitation is single-use, expiring, marketplace-bound: redeeming twice
+  refuses; an expired token refuses; a token for another venue refuses. Each is a typed
+  error surfaced as a sentence.
+- **B3** An invitee with no tenant context can read exactly their own invitation by
+  token and nothing else — asserted as `fiamora_app`.
+- **B4** Following an invitation creates a **participation, never a tenant** —
+  `tenants` row count is unchanged, asserted; the inverse of the issuer path, which is
+  asserted alongside it so both provisioning routes are explicit (spine invariant 1).
+- **B5** One user holds participations in two marketplaces simultaneously; one identity,
+  two rows, no duplicate user (invariant 2).
+
+**Verification (step 3)**
+
+- **B6** The verification seam is vendor-neutral: a **B3-style source scan** asserts no
+  candidate vendor name appears anywhere in `src` (invariant 8). The scan lists the
+  names it forbids in one place, and is proven against a planted violation.
+- **B7** A kyc_case transitions via a simulated webhook shaped as *our* contract, not a
+  vendor's; approval snapshots jurisdiction onto the participation and appends
+  `VerificationApproved`; rejection appends `VerificationRejected` and grants nothing.
+- **B8** `kyc_cases` is user-anchored: one case serves participations in two venues —
+  no second verification is required or possible per venue.
+
+**Visibility (step 4)**
+
+- **B9** Investor reads run under **`withUser` alone**: the executor asserts
+  `app.tenant_id` is unset, and fails loudly if it is not (ruling 1, proof one).
+- **B10** **Negative space** (ruling 1, proof two): for an active, verified participant,
+  `offerings` in `draft`/`paused`, `legal_entities`, `assets` not reachable through a
+  live offering, and `rulesets` **all return zero rows** — asserted as `fiamora_app`.
+- **B11** A verified participant sees the venue's **live** offerings and nothing from any
+  other venue or tenant. An unverified participant sees a verification-pending state and
+  zero offering rows. An anonymous visitor sees brand only.
+- **B12** The **public route carries zero offering-derived bytes under any session** —
+  including a signed-in, verified participant's session. Asserted in smoke as an
+  absolute, and structurally true because `/m/<slug>` has no code path to offering data.
+- **B13** The drift guard's pinned policy inventory grows by exactly the new SELECT
+  policies, named in the test comment — ADR-0013 gives that list regulatory weight, so
+  the delta is declared before the migration is written (the ADR-0014 precedent).
+
+**Evaluation (step 5)**
+
+- **B14** `compliance.evaluate` is deterministic: the same context and ruleset produce
+  the same `allowed` and the same **ordered** reason codes, every time.
+- **B15** **Replay**: a verdict's persisted context, replayed against the version it
+  names, reproduces the original verdict — including when that ruleset has since been
+  **archived** (ADR-0016: resolution is never status-filtered).
+- **B16** Money comparisons are registry-driven: limit checks are exercised with **0-dp
+  (JPY) and 3-dp (KWD) fixtures** as well as GBP, and a mixed-currency comparison is
+  refused rather than coerced (ADR-0011).
+- **B17** Every evaluate persists a verdict — **refusals included** — before any order
+  state is written (invariant 4).
+- **B18** Participation activation persists a `VIEW_OFFERING`-class verdict; the read
+  path filters on that persisted standing, not on participation status alone (ruling 3,
+  ADR-0013 decision 2).
+- **B19a** No file outside `compliance` declares an investor-category list: a source
+  scan asserts the literal values appear only in `compliance`, so the participation
+  schema and the compile form can only be importing them (the structural half of C2).
+- **B19** Reason codes distinguish *"category not permitted by this ruleset"* from
+  *"category unknown to this ruleset's vocabulary"*, so a vocabulary regression surfaces
+  as a bug rather than as a plausible refusal on the demo's closing slide.
+
+**Investment (step 6)**
+
+- **B20** An admitted investment becomes an `accepted` order with `verdict_id` non-null;
+  a refused one becomes a `refused` order with `verdict_id` non-null. `submitted` is the
+  birth state and is the only status on which `verdict_id` may be null (C4).
+- **B21** Σ accepted tokens per offering ≤ `tokens_offered`, enforced under
+  `SELECT … FOR UPDATE`, proven with the **four-racer** test: four concurrent
+  investments for overlapping tokens, exactly one winner, and the offering is not
+  oversold (the B13 pattern, one level down).
+- **B22** An accepted order posts **one balanced ledger group**: debits equal credits,
+  single-currency, currency equals the offering's. **Money only** — no leg carries a
+  token count, and account kinds name no token concept (ruling 4).
+- **B23** Order submission is idempotent on its caller key: the same key twice appends
+  one order and one event; a *different* key for the same participation and offering
+  creates a second, legitimate order.
+
+**Cross-cutting**
+
+- **B24** Nothing Cognito-specific appears in this slice; it develops and tests on the
+  stub OIDC provider throughout (`AUTH_PROVIDER=stub`).
+- **B25** Every constraint proof whose regression *writes* runs inside a transaction that
+  always rolls back; re-running each mutation leaves **zero** rows (CLAUDE.md rule 9).
+- **B26** `pnpm smoke` drives beats 4–5 end to end: invite → join → verify → see →
+  invest (admitted) → second tranche under a stricter ruleset → invest (refused) —
+  **twice, cleanly**, cleaning up after itself, and asserting the server logged no errors
+  across the run.
+
+## Step breakdown (one checkpoint per PR)
+
+1. **`compliance.evaluate`** — pure evaluation against a definition, no persistence.
+   B14, B16, B19. First because everything downstream asserts against it, and it needs
+   no new tables. Includes the five-value vocabulary change at all four sites, with the
+   compile form's options **derived from the exported constant** rather than restated a
+   fourth time (CLAUDE.md rule 8).
+2. **Invitation + join + participations** (+ the `(issuer, subject)` partial unique).
+   B1–B5. Tables: `participations`, `invitations`.
+3. **Verification seam + stub + webhook simulation.** B6–B8. Table: `kyc_cases`.
+4. **Read path.** B9–B13. New SELECT policies; `/m/<slug>/invest`; the public route's
+   door.
+5. **Verdict persistence + the activation verdict.** B15, B17, B18. Table: `verdicts`.
+6. **Invest.** B20–B23. Tables: `orders`, `ledger_accounts`, `ledger_entries`.
+7. **Audit surface + beats 4–5 + extended smoke.** B26, demo script ticked.
+8. **Closeout.** PR-body flag sweep (rule 6), B-criteria final check, `/review`.
+
+## Non-goals
+
+Payments and banking (D2 — so demo beat 6 is **not** ticked by this slice), custody and
+chain settlement, secondary transfers, cap-table import, invitation email delivery, live
+vendor verification calls, per-venue re-KYC (never), public offering pages (never —
+ADR-0013), and the identity re-key (Cognito finishing slice).
+
+## Verification
+
+```bash
+pnpm typecheck && pnpm lint && pnpm test
+pnpm db:up && pnpm db:migrate && pnpm smoke && pnpm smoke:webkit
+```
+Then rebuild from migration 0000 and re-run — seven tables and new policies.
+
+Mutations that must fail (rule 3):
+- Give the investor executor a tenant context → B9 and B10 must both fail.
+- Make an activation grant standing without a verdict → B18 fails.
+- Drop the `FOR UPDATE` from the availability guard → the four-racer test oversells.
+- Post a token count as a ledger leg → B22 fails.
+- Add a vendor name to any file in `src` → B6 fails.
+
+## Correction-block amendment (to land with this spec)
+
+The block at `9fead37` is amended to match verification: **C1–C4 stand**; the items on
+the ledger/tokens reading, the granting-transition verdict, the identity re-key
+rationale, the evaluate call arity, beat 5's flip, `invitations`/`kyc_cases` tenancy and
+the schema-first step are **withdrawn as collisions** and restated where they belong —
+as founder decisions (rulings 3, 4) or as design questions this spec answers. The
+`INVESTOR_CATEGORIES` item keeps its substance but drops the word *"disjoint"*, which was
+wrong: `retail` and `professional` are shared.
