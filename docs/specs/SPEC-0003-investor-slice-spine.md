@@ -1,6 +1,8 @@
 # SPEC-0003 — The investor slice (domain spine, for CC to expand)
 
-**Status**: spine · 2026-08-16 · founder-approved direction; CC expands into
+**Status**: spine · 2026-08-16 · **corrected 2026-08-18 at expansion time — see
+the correction block at the end; the body above is the spine as approved and is
+left unedited** · founder-approved direction; CC expands into
 full acceptance criteria in Plan mode; founder approves the expanded spec
 before code (the ADR-0012 → SPEC-0002 flow, repeated).
 **Related**: ADR-0013 (visibility — this spec builds its read path), ADR-0016
@@ -184,3 +186,140 @@ columns), and posture tests. Shapes are re-decided with context:
 - Order idempotency reference shape (caller key — the events discipline
   applied to orders).
 - Whether step 2's re-key migration wants its own PR (it touches sign-in).
+
+---
+
+## Corrections at expansion time (2026-08-18)
+
+*Recorded here rather than silently reinterpreted during expansion — the
+ADR-0016 decision-4 pattern. Each item was checked against the code, not
+inferred. The founder ruled on items 1–5; items 6–14 came from an adversarial
+audit of this spine against CLAUDE.md, ADR-0005/0008/0011/0012/0013/0014/0015/
+0016, the demo script and the live schema. **The spine's direction is
+unchanged; what changes is mechanism and scope.***
+
+### 1. Investor reads use `withUser` alone — never a tenant context
+
+The spine proposed *"the marketplace's tenant context plus the `app.user_id`
+GUC"* with new SELECT policies to narrow. **That widens instead.** Every policy
+on `offerings`, `assets`, `legal_entities` and `rulesets` is `PERMISSIVE` and
+`FOR ALL` on `tenant_id = app.tenant_id`, and PostgreSQL **ORs** permissive
+policies — so setting the operator's tenant hands an investor the entire
+tenant, drafts included, before any new policy is consulted.
+
+Investor reads therefore run under `withUser` **only**: `app.user_id` set,
+`app.tenant_id` unset, with `FOR SELECT` policies that admit a row only where
+an active, verified participation of the current user covers it.
+
+> **Principle, for the docblock:** never establish a broad context in order to
+> narrow it with policy. Narrow the context.
+
+Two proofs are required: the investor context asserts `app.tenant_id` is unset,
+and a **negative-space test** — for an active, verified participant, drafts,
+legal entities and rulesets all return zero rows.
+
+### 2. Identity: constrain now, re-key with Cognito
+
+Invariant 7 said the re-key lands here *"exactly as recorded at the identity
+decision"*. The record says the opposite: `users` matches on email *"because
+subjects are provider-specific… leaves re-keying open **once the provider is
+settled**"*. Re-keying under the stub keys every user to the stub's subject.
+
+**Resolution:** a partial unique constraint on `(oidc_issuer, oidc_subject)`
+where present lands in this slice; **matching stays on email**; the re-key
+itself moves to the Cognito slice. Consequence recorded: **Cognito precedes
+real investors.**
+
+### 3. Visibility is granted by a verdict, not by state alone
+
+ADR-0013 decision 2 requires the granting transitions to *"go through
+`compliance.evaluate` and persist verdicts… Gate at state transitions, not per
+page render."* The spine's Join and Verify flows appended events only.
+
+**Resolution:** participation activation is an evaluate transition that
+persists a `VIEW_OFFERING`-class verdict; the read path filters on that
+persisted standing.
+
+### 4. The ledger posts consideration, not tokens
+
+*"tokens committed from offering inventory to the investor"* collides with
+ADR-0011 §4 — *"token quantities are asset units, not money"* — and with
+`PostingLeg`, which carries `Money` and cannot express a token count.
+
+**Resolution:** the ledger posts **monetary consideration only**, denominated
+in the offering's currency. **Tokens live on `orders`.** Account kinds are
+renamed so nothing implies token units.
+
+### 5. `compliance.evaluate` is its own step
+
+It does not exist — only `EvaluationContext`, `Verdict` and `Action` do. The
+spine invoked it as though built, and the step outline never scoped it.
+
+**Resolution:** its own step, with deterministic reason codes, a replay test,
+and registry-driven `Money` comparisons exercising 0-dp and 3-dp fixtures.
+
+### 6. Investor categories must be one vocabulary *(blocking)*
+
+The spine's `retail | high_net_worth | sophisticated | professional` is
+disjoint from `compliance.INVESTOR_CATEGORIES` =
+`retail | professional | elective_professional`. A participation categorised
+`high_net_worth` or `sophisticated` **can never match any compiled ruleset**,
+and `elective_professional` exists only on the ruleset side. Resolved during
+expansion — the vocabularies become one set, in `compliance`, which owns it.
+
+### 7. There is no dual-GUC precedent
+
+The spine cites *"the 0004 memberships policy set the dual-GUC precedent"*.
+Migration **0006 dropped that policy as a security defect** — its `FOR ALL`
+shape let `app.user_id` authorise a DELETE — and replaced it with two separate
+policies. No executor sets both GUCs in one transaction. The real precedent is
+0006's narrow, `FOR SELECT`-only `app.user_id` policy, which is what item 1
+follows.
+
+*(This also corrects the step-2 report, which called the claim accurate after
+reading 0004 without reading 0006.)*
+
+### 8. Cognito 4b has shipped
+
+*"Cognito 4b is its own slice"* is stale: `auth/providers/cognito.ts` exists and
+`AUTH_PROVIDER` accepts `cognito`. This slice still develops and tests on the
+stub — that part stands — but as a provider selection, not pending work.
+
+### 9. An invitee cannot read a tenant-scoped invitation
+
+`invitations` is tenant-scoped, yet its reader is by construction someone with
+no tenant context and no participation — the same shape as item 1. Redemption
+needs a narrow token-scoped path, following `withPublicSlug`'s precedent rather
+than a tenant context.
+
+### 10. `kyc_cases` tenancy contradicts "KYC once per platform"
+
+The spine wants verification *"once per platform requirement, never per venue"*
+while listing `kyc_cases` among tenant-scoped tables with a tenant FK. Anchoring
+is resolved during expansion; the platform-level fact cannot be per-tenant.
+
+### 11. `orders.status = 'submitted'` has no writer
+
+Invariant 4 persists a verdict *"before any order state is written"*, so an
+order is created already `refused` or `accepted`. `submitted` is then a value no
+code path can set — the exact defect the same bullet invokes the cancelled-enum
+principle to avoid.
+
+### 12. Beat 5's flip cannot be "a stricter ruleset version" on a live offering
+
+Re-pinning a live offering's ruleset is explicitly deferred (ADR-0016) and
+compiled versions are immutable. The spine's other two options — a second
+tranche, or a category change — both work and are what beat 5 uses.
+
+### 13. Step 1 is schema-first, which "born complete" forbids
+
+ADR-0014's rule is that a table lands **in the same slice as its first writer**.
+A step that creates seven tables ahead of every writer is the anticipatory
+pattern ADR-0014 exists to stop. Tables move to the steps that write them.
+
+### 14. The evaluate call shape
+
+`compliance.evaluate({jurisdiction, category, amount, currency}, pinnedRuleset)`
+is a two-argument call carrying neither subject nor action, yet the verdict it
+must persist records both. modules/README rule 3 requires one request object in,
+one response out. The signature is settled in step 5.
