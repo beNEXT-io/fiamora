@@ -3,6 +3,8 @@ import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
   CurrencyMismatchError,
+  DEFAULT_INVESTOR_CATEGORY,
+  INVESTOR_CATEGORIES,
   InvalidRulesetError,
   type RulesetSummary,
   UnknownRulesetError,
@@ -64,6 +66,12 @@ const LIMIT_SYMBOL = currencyLabel(LIMIT_CURRENCY);
 const DEFAULT_MIN = "500.00";
 const DEFAULT_MAX = "100000.00";
 
+/** `elective_professional` → `Elective professional`. */
+function humanise(value: string): string {
+  const spaced = value.replace(/_/g, " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
 const JURISDICTIONS = [
   { code: "GB", label: "United Kingdom" },
   { code: "IE", label: "Ireland" },
@@ -71,11 +79,25 @@ const JURISDICTIONS = [
   { code: "DE", label: "Germany" },
 ] as const;
 
-const CATEGORIES = [
-  { value: "retail", label: "Retail" },
-  { value: "professional", label: "Professional" },
-  { value: "elective_professional", label: "Elective professional" },
-] as const;
+/**
+ * Derived from `compliance`'s vocabulary, never restated.
+ *
+ * This list used to be written out here with its own labels — a second copy of
+ * a set that only `compliance` can meaningfully own, since a category a ruleset
+ * cannot name is one no investor can be admitted under. Adding a category then
+ * meant remembering this file, and forgetting it would ship a value no operator
+ * could tick.
+ *
+ * Labels are generated rather than mapped, so there is no object literal here
+ * holding the values as keys either: `investor-categories.test.ts` asserts the
+ * category strings appear ONLY in `compliance`, and a label map would defeat
+ * that while looking like it had solved the problem. The same derivation
+ * already renders stored definitions further down this file.
+ */
+const CATEGORIES = INVESTOR_CATEGORIES.map((value) => ({
+  value,
+  label: humanise(value),
+}));
 
 /**
  * The ruleset LIBRARY (ADR-0016).
@@ -305,7 +327,7 @@ export function RulesetSection({
                 type="checkbox"
                 name="investorCategories"
                 value={c.value}
-                defaultChecked={c.value === "professional"}
+                defaultChecked={c.value === DEFAULT_INVESTOR_CATEGORY}
               />
               {c.label}
             </label>

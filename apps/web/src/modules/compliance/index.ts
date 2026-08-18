@@ -13,6 +13,7 @@ import { desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withTenant } from "@/db";
 import { rulesets } from "@/db/schema";
+import type { Money } from "@/modules/ledger";
 import {
   CurrencyNotOfferableError,
   assertCurrency,
@@ -102,8 +103,52 @@ export class RulesetNotSelectableError extends Error {
 /* The definition — rules as data, never as code (ADR-0002)            */
 /* ------------------------------------------------------------------ */
 
-export const INVESTOR_CATEGORIES = ["retail", "professional", "elective_professional"] as const;
+/**
+ * The one investor-category vocabulary, owned here (SPEC-0003 C2).
+ *
+ * `compliance` owns it because it owns what a ruleset can express: a category a
+ * ruleset cannot name is a category no investor can ever be admitted under, so
+ * the list and the engine that reads it cannot be allowed to drift apart. Every
+ * other site — the compile form, the participation schema — IMPORTS this and
+ * derives from it. Nothing restates the values, which is what makes the source
+ * scan in `investor-categories.test.ts` a real assertion rather than a
+ * formality.
+ *
+ * TWO REGULATORY AXES, DELIBERATELY FLATTENED FOR THE MVP. `retail`,
+ * `elective_professional` and `professional` are COBS client categorisation.
+ * `high_net_worth` and `sophisticated` are financial-promotion certifications
+ * which in law **overlay** retail rather than sibling it — a certified
+ * high-net-worth investor is a retail client carrying an exemption, not a
+ * fourth kind of client. The engine treats all five as opaque tags, which is
+ * honest for a demo and wrong for a filing; the split into
+ * `client_category` × `certification` is on the ADR-0009 register, triggered by
+ * the first real venue configuration or FCA application prep.
+ *
+ * Widening this list is additive and safe: stored `definition` rows are never
+ * re-validated on read, and the shape test pins the definition's KEY set rather
+ * than its values. NARROWING it is not — a value removed here is still frozen
+ * inside compiled definitions that ADR-0016 requires to stay replayable forever.
+ */
+export const INVESTOR_CATEGORIES = [
+  "retail",
+  "high_net_worth",
+  "sophisticated",
+  "elective_professional",
+  "professional",
+] as const;
 export type InvestorCategory = (typeof INVESTOR_CATEGORIES)[number];
+
+/**
+ * The category a blank compile form starts on.
+ *
+ * Here rather than in the form, because "which category is the conservative
+ * default" is a compliance judgment, not a layout one: compliance defaults fail
+ * RESTRICTIVE, and a form that opened with `retail` ticked would invite a wider
+ * policy than anyone chose. Keeping it here also keeps the form free of
+ * category literals, which is what `investor-categories.test.ts` asserts — the
+ * scan found this exact line on its first run.
+ */
+export const DEFAULT_INVESTOR_CATEGORY: InvestorCategory = "professional";
 
 /**
  * A money limit inside a ruleset definition.
@@ -520,4 +565,189 @@ function isUniqueViolation(error: unknown, constraint: string): boolean {
     if (candidate.code === "23505" && candidate.constraint === constraint) return true;
   }
   return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* evaluate — the gate (SPEC-0003 step 1)                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Machine-readable refusal reasons. Codes, not sentences: a verdict is replayed
+ * and audited years later, and prose drifts while a code does not. The UI maps
+ * these to language; the regulator reads the code.
+ *
+ * THREE CATEGORY CODES, KEPT APART DELIBERATELY. They send whoever reads them
+ * to three different places:
+ *
+ *  - `SUBJECT_CATEGORY_UNDECLARED` — the investor has not told us what they are.
+ *    They fix it, by declaring.
+ *  - `SUBJECT_CATEGORY_NOT_PERMITTED` — they told us, and this deal excludes it.
+ *    Nobody fixes it; the system is working, and this is beat 5's refusal.
+ *  - `SUBJECT_CATEGORY_UNKNOWN_TO_RULESET` — they told us something this ruleset
+ *    has never heard of. **A DEVELOPER fixes it: this is a bug**, a vocabulary
+ *    regression between the category list and a compiled definition.
+ *
+ * Collapsing the third into the second is the failure that matters most here:
+ * it would make a bug read as a lawful refusal on the demo's closing slide, and
+ * on a real platform it would refuse an eligible investor with a straight face.
+ */
+export type ReasonCode =
+  | "SUBJECT_CATEGORY_UNDECLARED"
+  | "SUBJECT_CATEGORY_NOT_PERMITTED"
+  | "SUBJECT_CATEGORY_UNKNOWN_TO_RULESET"
+  | "SUBJECT_JURISDICTION_UNDECLARED"
+  | "SUBJECT_JURISDICTION_NOT_PERMITTED"
+  | "AMOUNT_CURRENCY_MISMATCH"
+  | "AMOUNT_BELOW_MINIMUM"
+  | "AMOUNT_ABOVE_MAXIMUM";
+
+/**
+ * The order reasons are reported in, fixed here rather than emerging from the
+ * order the checks happen to run in.
+ *
+ * B14 requires the same input to produce the same ORDERED codes every time, and
+ * an array whose order is an accident of control flow is one refactor away from
+ * changing without anyone deciding to change it. Sorting alphabetically would
+ * be stable too, but it would put `AMOUNT_` before `SUBJECT_` and bury who the
+ * investor is beneath how much they offered.
+ */
+const REASON_ORDER: readonly ReasonCode[] = [
+  "SUBJECT_CATEGORY_UNDECLARED",
+  "SUBJECT_CATEGORY_NOT_PERMITTED",
+  "SUBJECT_CATEGORY_UNKNOWN_TO_RULESET",
+  "SUBJECT_JURISDICTION_UNDECLARED",
+  "SUBJECT_JURISDICTION_NOT_PERMITTED",
+  "AMOUNT_CURRENCY_MISMATCH",
+  "AMOUNT_BELOW_MINIMUM",
+  "AMOUNT_ABOVE_MAXIMUM",
+];
+
+/** What is known about the subject at the moment of evaluation. */
+export interface EvaluationSubject {
+  /**
+   * Both nullable, because an undeclared subject is representable: a
+   * participation carries no category until it is declared and no jurisdiction
+   * until verification snapshots one. Modelling them as required would push the
+   * "not yet known" case into a `""` or a lie.
+   */
+  investorCategory: string | null;
+  jurisdiction: string | null;
+}
+
+export interface EvaluationRequest {
+  action: Action;
+  subject: EvaluationSubject;
+  /** Omitted for actions that are not about an amount, e.g. VIEW_OFFERING. */
+  amount?: Money;
+  /** The PINNED definition and the version that names it (ADR-0016). */
+  definition: RulesetDefinition;
+  rulesetVersion: string;
+}
+
+/**
+ * The pure result. `Verdict` is the PERSISTED form and carries a `verdictId`;
+ * this one deliberately does not, because nothing here writes a row. Two names
+ * for two things — a pure function returning something called a Verdict would
+ * imply an audit record that does not exist yet (step 5 persists it).
+ */
+export interface EvaluationResult {
+  allowed: boolean;
+  reasons: ReasonCode[];
+  rulesetVersion: string;
+}
+
+const evaluateSchema = z.object({
+  action: z.enum(["VIEW_OFFERING", "INVEST", "SELL", "WITHDRAW"]),
+  subject: z.object({
+    investorCategory: z.string().nullable(),
+    jurisdiction: z.string().nullable(),
+  }),
+  amount: z.object({ amount: z.bigint(), currency: z.string() }).optional(),
+  definition: z.object({
+    allowedJurisdictions: z.array(z.string()),
+    investorCategories: z.array(z.string()),
+    minInvestment: moneyLimitSchema,
+    maxInvestment: moneyLimitSchema,
+  }),
+  rulesetVersion: z.string().min(1),
+});
+
+/**
+ * Judges a subject and an amount against a pinned ruleset. Pure: no database,
+ * no clock, no persistence.
+ *
+ * It is handed a definition and never resolves one. Selection happens at
+ * publish (ADR-0016), and resolution is never filtered by status — so an
+ * ARCHIVED version still evaluates, which is exactly what replaying a
+ * years-old verdict depends on.
+ *
+ * EVERY FAILING CHECK CONTRIBUTES A REASON; nothing short-circuits. An investor
+ * refused on both jurisdiction and amount is told both, and the audit record
+ * shows every ground rather than whichever the control flow reached first.
+ * Short-circuiting would also make the reason array depend on check order,
+ * which is precisely the determinism B14 exists to pin.
+ */
+export function evaluate(request: unknown): EvaluationResult {
+  const parsed = evaluateSchema.safeParse(request);
+  if (!parsed.success) {
+    throw new InvalidRulesetError(
+      parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "),
+    );
+  }
+  const { subject, amount, definition, rulesetVersion } = parsed.data;
+  const found = new Set<ReasonCode>();
+
+  /* --- category ------------------------------------------------------ */
+  if (subject.investorCategory === null) {
+    found.add("SUBJECT_CATEGORY_UNDECLARED");
+  } else if (!isKnownCategory(subject.investorCategory)) {
+    // Declared, but not a value this platform's vocabulary contains. Reported
+    // apart from "not permitted" because it is a bug rather than a decision.
+    found.add("SUBJECT_CATEGORY_UNKNOWN_TO_RULESET");
+  } else if (!definition.investorCategories.includes(subject.investorCategory)) {
+    found.add("SUBJECT_CATEGORY_NOT_PERMITTED");
+  }
+
+  /* --- jurisdiction --------------------------------------------------- */
+  if (subject.jurisdiction === null) {
+    found.add("SUBJECT_JURISDICTION_UNDECLARED");
+  } else if (!definition.allowedJurisdictions.includes(subject.jurisdiction.toUpperCase())) {
+    // Uppercased on the way in: the definition is canonicalised at compile
+    // (`canonicalise` upper-cases and sorts), so a subject carrying "gb" is the
+    // same jurisdiction, not a different one.
+    found.add("SUBJECT_JURISDICTION_NOT_PERMITTED");
+  }
+
+  /* --- amount --------------------------------------------------------- */
+  if (amount) {
+    const limitCurrency = assertCurrency(definition.minInvestment.currency);
+    const offered = assertCurrency(amount.currency);
+
+    if (offered !== limitCurrency) {
+      // REFUSED, never converted. No FX exists (ADR-0011 §3), so comparing a
+      // GBP amount to a JPY limit has no answer — and inventing one by
+      // ignoring the currency is how a limit silently becomes 100× wrong.
+      found.add("AMOUNT_CURRENCY_MISMATCH");
+    } else {
+      // Minor units throughout, compared as bigint. Exponent-agnostic by
+      // construction: nothing here divides, pads or assumes two decimals, which
+      // is what the 0-dp and 3-dp fixtures in the tests exist to prove.
+      if (amount.amount < BigInt(definition.minInvestment.minor)) {
+        found.add("AMOUNT_BELOW_MINIMUM");
+      }
+      if (amount.amount > BigInt(definition.maxInvestment.minor)) {
+        found.add("AMOUNT_ABOVE_MAXIMUM");
+      }
+    }
+  }
+
+  // Filtered through the declared order rather than emitted in check order, so
+  // the array is a property of the RULES and not of this function's shape.
+  const reasons = REASON_ORDER.filter((code) => found.has(code));
+  return { allowed: reasons.length === 0, reasons, rulesetVersion };
+}
+
+/** True when `value` is one of this platform's investor categories. */
+function isKnownCategory(value: string): value is InvestorCategory {
+  return (INVESTOR_CATEGORIES as readonly string[]).includes(value);
 }
