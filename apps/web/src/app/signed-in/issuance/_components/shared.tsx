@@ -59,6 +59,10 @@ export const BANNERS = {
   offering_published: "Offering is live.",
 
   // Whole-page
+  invite_created: "Invitation created. Copy the link below — it is shown once.",
+  invite_invalid: "Check the form: an email address and a marketplace are both required.",
+  invite_unknown_marketplace: "That marketplace no longer exists.",
+
   no_tenant: "No tenant found for this user — provisioning did not complete.",
   failed: "Something went wrong. Try again.",
 } as const;
@@ -67,6 +71,18 @@ export type BannerCode = keyof typeof BANNERS;
 
 export const issuanceSearchParams = z.object({
   msg: z.enum(Object.keys(BANNERS) as [BannerCode, ...BannerCode[]]).optional(),
+  /**
+   * A freshly-minted invitation link, shown once and never stored.
+   *
+   * Parsed like every other param rather than read raw — the `?msg=__proto__`
+   * 500 is why this file validates at all. Constrained to a relative path so a
+   * crafted `?link=` cannot render an off-site URL into the operator's screen.
+   */
+  link: z
+    .string()
+    .max(300)
+    .regex(/^\/m\/[a-z0-9-]{1,64}\/join\?invite=[A-Za-z0-9_-]{1,200}$/)
+    .optional(),
 });
 
 /** True when `msg` belongs to the named section, so sections stay quiet about
@@ -87,6 +103,7 @@ const GOOD = new Set<string>([
   "ruleset_unarchived",
   "offering_created",
   "offering_published",
+  "invite_created",
 ]);
 
 export function Banner({ code }: { code: BannerCode | undefined }) {

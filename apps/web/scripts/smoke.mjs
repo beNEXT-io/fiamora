@@ -796,6 +796,95 @@ try {
   assertNoServerErrors(0, "running the whole smoke script");
   log("the server logged no errors across the entire run");
 
+  // 18. SPEC-0003 step 2 — the invitation door, end to end.
+  //
+  //     The module tests prove redemption's rules. This proves the FORK, which
+  //     they cannot: whether a real sign-in through real forms hands an invitee
+  //     a tenant. That is invariant 1, and the failure mode is silent — a tenant
+  //     appears and nothing complains.
+  issuance = await readIssuance();
+  const inviteEmail = `smoke-investor-${runId}@example.com`;
+  const invited = await submitForm(
+    issuance,
+    cookie,
+    {
+      email: inviteEmail,
+      marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+    },
+    issuanceUrl,
+    { near: 'id="inviteEmail"' },
+  );
+  assert(
+    invited.location.includes("msg=invite_created"),
+    `creating an invitation redirected to ${invited.location}`,
+  );
+
+  const link = decodeURIComponent(new URL(invited.location, ORIGIN).searchParams.get("link") ?? "");
+  assert(/^\/m\/[a-z0-9-]+\/join\?invite=.+/.test(link), `no invitation link in ${invited.location}`);
+  log("operator created an invitation, link shown once");
+
+  const tenantsBefore = await tenantCount();
+
+  // Follow it exactly as an invitee does: cold, with no session.
+  const landed = await fetch(`${ORIGIN}${link}`, { redirect: "manual" });
+  const inviteCookie = cookieNamed(landed.headers.getSetCookie?.() ?? [], "fiamora_invite");
+  assert(inviteCookie !== undefined, "following the invitation set no invite cookie");
+  assert(
+    !link.includes("invite=") || !(landed.headers.get("location") ?? "").includes("invite="),
+    "the token stayed in the URL after the first hop",
+  );
+  const inviteJar = inviteCookie.split(";")[0];
+
+  // Sign in as the invited address, carrying the marker.
+  const inviteSignIn = await (await fetch(`${ORIGIN}/sign-in?flow=invite`)).text();
+  const inviteCursor = output.length;
+  // No `flow` field passed: it must come from the page's own hidden input.
+  const asked = await submitForm(inviteSignIn, inviteJar, { email: inviteEmail });
+  assert(
+    asked.location.includes("flow=invite"),
+    `the flow marker was dropped between the two forms: ${asked.location}`,
+  );
+
+  const invitePending = cookieNamed(asked.cookies, "fiamora_pending").split(";")[0];
+  const inviteCode = await waitForCode(inviteCursor);
+  const codePage = await (
+    await fetch(`${ORIGIN}${asked.location}`, { headers: { cookie: `${invitePending}; ${inviteJar}` } })
+  ).text();
+  const joined = await submitForm(codePage, `${invitePending}; ${inviteJar}`, { code: inviteCode });
+  assert(
+    !joined.location.includes("error="),
+    `the invited sign-in failed: ${joined.location}`,
+  );
+
+  assert(
+    (await tenantCount()) === tenantsBefore,
+    "signing in through an invitation provisioned a TENANT — invariant 1",
+  );
+  log("an invitee signs in and gets no tenant (invariant 1)");
+
+  // The marker WITHOUT the cookie must refuse rather than fall through to the
+  // issuer path. This is the silent-tenant failure, and it is the reason the
+  // marker exists at all.
+  const lostCookieSignIn = await (await fetch(`${ORIGIN}/sign-in?flow=invite`)).text();
+  const lostCookieCursor = output.length;
+  const lostCookieEmail = `smoke-stranded-${runId}@example.com`;
+  const lostCookieAsked = await submitForm(lostCookieSignIn, "", { email: lostCookieEmail });
+  const lostCookiePending = cookieNamed(lostCookieAsked.cookies, "fiamora_pending").split(";")[0];
+  const strandedCode = await waitForCode(lostCookieCursor);
+  const lostCookiePage = await (
+    await fetch(`${ORIGIN}${lostCookieAsked.location}`, { headers: { cookie: lostCookiePending } })
+  ).text();
+  const refused = await submitForm(lostCookiePage, lostCookiePending, { code: strandedCode });
+  assert(
+    refused.location.includes("error=invite_lost"),
+    `a marker with no cookie must refuse, got ${refused.location}`,
+  );
+  assert(
+    (await tenantCount()) === tenantsBefore,
+    "the refused invite sign-in still provisioned a tenant — it must fail CLOSED",
+  );
+  log("a lost invite cookie fails closed, never into the issuer path");
+
   console.log("\n✓ smoke passed\n");
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
@@ -826,6 +915,21 @@ try {
  * assertions have already passed by this point, and litter is not worth a red
  * build.
  */
+/** How many tenants exist. The invariant-1 assertion is a before/after on this. */
+async function tenantCount() {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  if (!url) return -1;
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: url });
+  try {
+    await client.connect();
+    const { rows } = await client.query("select count(*)::int as n from tenants");
+    return rows[0].n;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
 async function cleanUp() {
   const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) return;
@@ -842,6 +946,11 @@ async function cleanUp() {
     await client.query(`delete from events where tenant_id in (${tenants})`, [emails]);
     // FK order: offerings -> marketplaces, and offerings -> assets ->
     // legal_entities. Deleting marketplaces first now fails on a foreign key.
+    // Before offerings and marketplaces: a participation names its invitation and
+    // an invitation names its venue, both with composite same-tenant keys that
+    // did not exist before SPEC-0003 step 2.
+    await client.query(`delete from participations where tenant_id in (${tenants})`, [emails]);
+    await client.query(`delete from invitations where tenant_id in (${tenants})`, [emails]);
     await client.query(`delete from offerings where tenant_id in (${tenants})`, [emails]);
     await client.query(`delete from assets where tenant_id in (${tenants})`, [emails]);
     await client.query(`delete from legal_entities where tenant_id in (${tenants})`, [emails]);
@@ -958,6 +1067,23 @@ async function submitForm(html, cookie, fields, formUrl = "/sign-in", formIndex 
 
   const body = new FormData();
   body.set(actionId, "");
+
+  // Carry the form's own hidden inputs, as a browser does.
+  //
+  // Not convenience — it is what stops a check from being vacuous. The sign-in
+  // fork depends on a hidden `flow` field surviving two round trips, and when
+  // smoke supplied that value itself the field could have been absent from the
+  // markup entirely and every assertion would still have passed, while a real
+  // invitee fell through to the issuer path. A test may drive a form; it may not
+  // supply the form's own parts.
+  const formEnd = html.indexOf("</form>", html.indexOf(actionId));
+  const formBody = formEnd === -1 ? "" : html.slice(html.indexOf(actionId), formEnd);
+  for (const [, name, value] of formBody.matchAll(
+    /<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g,
+  )) {
+    if (!name.startsWith("$ACTION_ID_")) body.set(name, value);
+  }
+
   for (const [key, value] of Object.entries(fields)) body.set(key, value);
 
   const response = await fetch(`${ORIGIN}${formUrl}`, {

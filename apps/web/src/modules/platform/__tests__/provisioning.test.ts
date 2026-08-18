@@ -168,8 +168,13 @@ describe("tenant provisioning", () => {
 
     it("gives each tenant a distinct slug even for identical local-parts", async () => {
       const a = await getOrCreateUserFromOidc(identity("prov-dup"));
+      // A DIFFERENT subject, because these are two people. The fixture used to
+      // reuse `prov-dup`'s subject for both, which SPEC-0003 B1's partial unique
+      // now makes unrepresentable — two humans cannot share one IdP identity.
+      // The test is about slug uniqueness for identical local-parts, and that is
+      // unaffected.
       const b = await getOrCreateUserFromOidc({
-        ...identity("prov-dup"),
+        ...identity("prov-dup-other"),
         email: "prov-dup@other.example.com",
       });
 

@@ -11,6 +11,7 @@ import {
 } from "@/modules/platform";
 import { AssetSection } from "./_components/asset-section";
 import { LegalEntitySection } from "./_components/legal-entity-section";
+import { InvitationSection } from "./_components/invitation-section";
 import { OfferingSection } from "./_components/offering-section";
 import { RulesetSection } from "./_components/ruleset-section";
 import { Banner, issuanceSearchParams } from "./_components/shared";
@@ -38,6 +39,7 @@ export default async function IssuancePage({
   // sibling page before its params were validated. Same boundary, same rule.
   const parsed = issuanceSearchParams.safeParse(await searchParams);
   const msg = parsed.success ? parsed.data.msg : undefined;
+  const issuedLink = (parsed.success ? parsed.data.link : undefined) ?? null;
 
   const tenant = await getTenantForUser(session.userId);
   if (!tenant) {
@@ -84,6 +86,7 @@ export default async function IssuancePage({
       <LegalEntitySection entities={entities} msg={msg} />
       <AssetSection assets={assets} entities={entities} msg={msg} />
       <RulesetSection rulesets={rulesets} msg={msg} />
+      <InvitationSection marketplaces={marketplaces} msg={msg} issuedLink={issuedLink} />
       <OfferingSection
         offerings={offerings}
         assets={assets}
