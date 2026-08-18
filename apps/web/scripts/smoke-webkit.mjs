@@ -29,6 +29,7 @@
  * Run: `pnpm smoke:webkit` (needs `pnpm exec playwright install webkit`).
  */
 import { spawn } from "node:child_process";
+import { sweepFixtures } from "./sweep-fixtures.mjs";
 import { createServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { existsSync, readFileSync } from "node:fs";
@@ -245,32 +246,15 @@ async function assertSignedInSurface(page) {
  * assets before legal_entities, and marketplaces after offerings.
  */
 async function cleanUp() {
-  const url = process.env.MIGRATION_DATABASE_URL;
-  if (!url) return;
-
-  const { Client } = await import("pg");
-  const client = new Client({ connectionString: url });
-  try {
-    await client.connect();
-    const mine = `select tenant_id from memberships where user_id in
-                    (select id from users where email like 'webkit-%@example.invalid')`;
-
-    for (const table of ["events", "offerings", "assets", "legal_entities", "rulesets",
-                         "marketplaces"]) {
-      await client.query(`delete from ${table} where tenant_id in (${mine})`);
-    }
-    await client.query(`delete from memberships where user_id in
-                          (select id from users where email like 'webkit-%@example.invalid')`);
-    await client.query(`delete from tenants where id not in (select tenant_id from memberships)
-                          and name like 'webkit-%'`);
-    await client.query(`delete from users where email like 'webkit-%@example.invalid'`);
-    log("cleaned up after itself");
-  } catch (error) {
-    console.warn(`  (cleanup skipped: ${error instanceof Error ? error.message : error})`);
-  } finally {
-    await client.end().catch(() => {});
-  }
+  await sweepFixtures({
+    url: process.env.MIGRATION_DATABASE_URL,
+    deleteEmailLike: "webkit-%@example.invalid",
+    checkEmailLike: "webkit-%",
+    checkLabelLike: "webkit-%",
+    log,
+  });
 }
+
 
 async function main() {
   server = spawn("pnpm", ["exec", "next", "dev", "--experimental-https", "-p", String(PORT)], {
@@ -298,7 +282,7 @@ async function main() {
 
 try {
   await main();
-  console.log("\n✓ webkit smoke passed");
+  // Deliberately NOT printed here — see the note in smoke.mjs.
 } catch (error) {
   console.error(`\n✗ WEBKIT SMOKE FAILED: ${error.message}`);
   console.error(output.slice(-2000));
@@ -308,3 +292,5 @@ try {
   await cleanUp();
   server?.kill("SIGTERM");
 }
+
+if (!process.exitCode) console.log("\n✓ webkit smoke passed");

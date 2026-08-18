@@ -33,6 +33,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { sweepFixtures } from "./sweep-fixtures.mjs";
 
 // The app under test loads .env for itself; this script does not, so without
 // this its cleanup silently found no MIGRATION_DATABASE_URL and skipped —
@@ -906,7 +907,9 @@ try {
   );
   log("a lost invite cookie fails closed, never into the issuer path");
 
-  console.log("\n✓ smoke passed\n");
+  // Deliberately NOT printed here. The sweep in `finally` can now fail the run,
+  // and a "✓ passed" banner above a "✗ SWEEP FAILED" line is a log that
+  // contradicts itself — a reader stops at the first verdict they see.
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
   console.error("--- server output ---");
@@ -921,6 +924,8 @@ try {
   await cleanUp();
   shutdown();
 }
+
+if (!process.exitCode) console.log("\n✓ smoke passed\n");
 
 /**
  * Removes what this run created.
@@ -952,87 +957,18 @@ async function tenantCount() {
 }
 
 async function cleanUp() {
-  const url = process.env.MIGRATION_DATABASE_URL;
-  if (!url) return;
-
-  const { Client } = await import("pg");
-  const client = new Client({ connectionString: url });
-  try {
-    await client.connect();
-    // A PATTERN, not a list of addresses.
-    //
-    // The list was four fixed addresses, and SPEC-0003 step 2 added a fifth
-    // that is per-run — `smoke-investor-<runId>@example.com`. It matched no
-    // entry, so every run left a user behind: eight had accumulated before
-    // anyone looked, while the script logged "cleaned up after itself" each
-    // time. `smoke-webkit.mjs` already used a pattern for exactly this reason
-    // (`webkit-%@example.invalid`); this file kept the list and drifted.
-    //
-    // Anything this script creates is named `smoke...@example.com`, so the
-    // pattern covers addresses nobody has invented yet — which is the property
-    // a list cannot have.
-    const emails = "smoke%@example.com";
-    const tenants = `select tenant_id from memberships where user_id in
-                       (select id from users where email like $1)`;
-
-    await client.query(`delete from events where tenant_id in (${tenants})`, [emails]);
-    // FK order: offerings -> marketplaces, and offerings -> assets ->
-    // legal_entities. Deleting marketplaces first now fails on a foreign key.
-    // Before offerings and marketplaces: a participation names its invitation and
-    // an invitation names its venue, both with composite same-tenant keys that
-    // did not exist before SPEC-0003 step 2.
-    await client.query(`delete from participations where tenant_id in (${tenants})`, [emails]);
-    await client.query(`delete from invitations where tenant_id in (${tenants})`, [emails]);
-    await client.query(`delete from offerings where tenant_id in (${tenants})`, [emails]);
-    await client.query(`delete from assets where tenant_id in (${tenants})`, [emails]);
-    await client.query(`delete from legal_entities where tenant_id in (${tenants})`, [emails]);
-    await client.query(`delete from rulesets where tenant_id in (${tenants})`, [emails]);
-    await client.query(`delete from marketplaces where tenant_id in (${tenants})`, [emails]);
-    await client.query(
-      `delete from memberships where user_id in (select id from users where email like $1)`,
-      [emails],
-    );
-    await client.query(
-      `delete from tenants where id not in (select tenant_id from memberships)
-         and slug like 'smoke%'`,
-    );
-    await client.query(`delete from users where email like $1`, [emails]);
-
-    // ASSERTED, not announced — and asserted BROADER THAN IT DELETES.
-    //
-    // "cleaned up after itself" was a log line that printed whether or not it
-    // was true, which is how the leak survived: the only evidence anyone had
-    // was the script agreeing with itself.
-    //
-    // The check deliberately matches `smoke%` where the deletes match
-    // `smoke%@example.com`. Checking with the same predicate you delete with is
-    // tautological — it can only fail if the DELETE errored, never if the
-    // pattern is too narrow, which is precisely the failure that happened. A
-    // wider check is the only kind that can catch an address the deletes were
-    // never taught about.
-    const { rows } = await client.query(
-      `select
-         (select count(*) from users where email like 'smoke%')::int as users,
-         (select count(*) from tenants where slug like 'smoke%')::int as tenants,
-         (select count(*) from marketplaces where slug like 'smoke%')::int as marketplaces`,
-    );
-    const left = Object.entries(rows[0]).filter(([, n]) => n > 0);
-    if (left.length > 0) {
-      // `fail`, not `throw`: a leak must FAIL the run. The catch below turns a
-      // throw into a warning, which is right for "the database was unreachable"
-      // and wrong for "we left rows behind" — the first is the harness having a
-      // bad day, the second is the thing under test being untrue. Reporting a
-      // leak while exiting 0 is how it went unnoticed for eight runs.
-      fail(`left rows behind: ${left.map(([t, n]) => `${n} ${t}`).join(", ")}`);
-      return;
-    }
-    log("cleaned up after itself, and checked");
-  } catch (error) {
-    console.warn(`  (cleanup skipped: ${error instanceof Error ? error.message : error})`);
-  } finally {
-    await client.end().catch(() => {});
-  }
+  await sweepFixtures({
+    url: process.env.MIGRATION_DATABASE_URL,
+    // Narrow: exactly what this script creates. Broad: what it might create
+    // next — a per-run address invented later is caught by the check even
+    // before the delete has been taught about it.
+    deleteEmailLike: "smoke%@example.com",
+    checkEmailLike: "smoke%",
+    checkLabelLike: "smoke%",
+    log,
+  });
 }
+
 
 /**
  * Fails if the server logged a render-time error since `from`.
