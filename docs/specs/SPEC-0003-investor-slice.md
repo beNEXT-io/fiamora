@@ -268,10 +268,20 @@ That leaves `participations.status` = `invited \| active` and `invitations.statu
 ## Step breakdown (one checkpoint per PR)
 
 1. **`compliance.evaluate`** — pure evaluation against a definition, no persistence.
-   B14, B16, B19. First because everything downstream asserts against it, and it needs
-   no new tables. Includes the five-value vocabulary change at all four sites, with the
-   compile form's options **derived from the exported constant** rather than restated a
-   fourth time (CLAUDE.md workflow rule 8, *a fix applied by hand in more than two places*).
+   **B14, B16, B19, B19a, B5b.** First because everything downstream asserts against it,
+   and it is the one step that adds no table.
+
+   *B5b is listed here rather than with B5a, where it was first written: it describes
+   evaluate's behaviour, so it is built with evaluate. B5a — the `CategorisationDeclared`
+   event and the null-until-declared column — stays in step 2 with `participations`.*
+
+   Includes the five-value vocabulary change. There are **two** non-test sites, not four:
+   the constant, and the compile form's labelled list. The zod enum already *references*
+   the constant rather than restating it. The form's options are **derived from the
+   imported constant with labels generated from the value**, leaving zero category
+   literals outside `compliance` — which is what makes B19a a real assertion rather than
+   a formality (CLAUDE.md workflow rule 8, *a fix applied by hand in more than two
+   places*).
 2. **Invitation + join + participations** (+ the `(issuer, subject)` partial unique).
    B1–B5. Tables: `participations`, `invitations`.
 3. **Verification seam + stub + webhook simulation.** B6–B8. Table: `kyc_cases`.
