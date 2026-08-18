@@ -36,6 +36,9 @@ describe("sweepFixtures", () => {
     owner = ownerPool();
   });
   afterEach(async () => {
+    await owner.query(`delete from memberships where tenant_id in
+                         (select id from tenants where name like $1)`, [CHECK_LIKE]);
+    await owner.query(`delete from tenants where name like $1 or slug like $1`, [CHECK_LIKE]);
     await owner.query(`delete from users where email like $1`, [CHECK_LIKE]);
     // The helper sets `process.exitCode` when it finds a leak, which is how it
     // fails a smoke run. Left set, it would fail the whole vitest process for a
@@ -76,6 +79,27 @@ describe("sweepFixtures", () => {
       CHECK_LIKE,
     ]);
     expect(rows[0].n, "the row survives — that is what makes it detectable").toBe(1);
+  });
+
+  it("FAILS on a tenant it never captured — the check is broader on that half too", async () => {
+    // The tenant half of #56's question, and it needs its own proof because the
+    // DELETE runs off a captured id list while the CHECK runs off a label
+    // pattern. Had both run off the captured ids, this sweep could only ever
+    // catch a failed DELETE and never an UNCAPTURED tenant.
+    //
+    // Uncaptured means: no membership joins it to any matching user, so the
+    // `select tenant_id from memberships` capture cannot see it. Provisioning
+    // creates the tenant and its membership in ONE transaction
+    // (`provisionTenantForUser` → `withTenant(tenantId, tx => …)`), so this
+    // state should be unreachable in practice — which is exactly why it is
+    // asserted rather than assumed.
+    await owner.query(
+      `insert into tenants (name, slug) values ($1, $1)`,
+      [`${PREFIX}-orphan`],
+    );
+
+    await expect(sweep()).resolves.toBe(false);
+    expect(process.exitCode).toBe(1);
   });
 
   it("leaves rows belonging to nobody it was asked about", async () => {
