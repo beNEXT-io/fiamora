@@ -82,6 +82,16 @@ pnpm lint
    silent tenant that invariant 1 exists to prevent. `submitForm` now carries a
    form's hidden inputs as a browser does. A harness that supplies the value
    under test is asserting against itself.
+   **Test the guard, not the guarded — so the planted violation must not match
+   the cleanup pattern.** The check has to be BROADER than the delete, or it can
+   only ever catch a failed DELETE, never a too-narrow one. `smoke`'s cleanup
+   deleted four fixed addresses and the per-run investor matched none of them,
+   so eight users accumulated while the script logged "cleaned up after itself"
+   every run. The first mutation written to prove the new check planted an
+   address that *matched the delete pattern* — it was swept, the check passed,
+   and what had been tested was the fix rather than the guard. Plant outside
+   what the fix repairs; a violation the fix would have cleaned up anyway proves
+   nothing about the assertion.
 4. `/review` (or the `fiamora-reviewer` agent) before every PR. The founder
    reviews and merges — Claude never merges.
 5. Decisions get ADRs (`/adr`). Deferred is a status, not a deletion —
