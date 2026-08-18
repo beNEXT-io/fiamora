@@ -283,6 +283,16 @@ ship — rule 3's operative clause is "no shared mutable state"); tenant-scoping
 claim that the spine's step 1 is schema-first in a way ADR-0014 forbids (the spec
 distributes the tables to their writers regardless, which ADR-0014 requires on its own).
 
+### Guessed enum values, disposed at spec review (2026-08-18)
+
+The spine names `participations.status` as `invited | active | suspended` and describes
+invitations as *"expiring"*. Applying the cancelled-enum principle the spine itself
+invokes: `suspended` and a revoked-invitation value have **no setter in this slice** and
+are deferred to operator participant management (registered in ADR-0009); `expired` is
+**computed from `expires_at`, never stored**, because its only writer would be a
+scheduled job this slice does not have. Shipping values nothing can set is the defect
+that principle exists to prevent. Full disposition table in the spec.
+
 ### One factual correction to the spine's prose
 
 *"Cognito 4b is its own slice"* is stale. ADR-0008 reads **"provider now decided"**, and

@@ -41,7 +41,7 @@ refusals being *true*. Dropping `elective_professional` would strand compiled
 rather than tested.** A single exported `INVESTOR_CATEGORIES` is imported by the
 participation schema and by the compile form's options; neither restates it. Drift
 becomes *unrepresentable* instead of *asserted*, which matters because the list is
-currently hand-copied at four sites — CLAUDE.md rule 8 territory, and a test that
+currently hand-copied at four sites — CLAUDE.md workflow rule 8 (*a fix applied by hand in more than two places is automatically a flagged item*) territory, and a test that
 compares two copies still leaves two copies.
 
 **C3 — [material] There is no dual-GUC precedent.** Migration 0006 **dropped** 0004's
@@ -95,7 +95,21 @@ house pattern (`offerings` does it) and `orders` is not append-only.
    Rationale: without a caller key, a double-submit is indistinguishable from a genuine
    second investment in the same offering — which is legitimate. The key makes retry
    idempotent without making a real second order impossible.
-5. **Re-key PR** — moot under ruling 2: the re-key leaves this slice entirely. The
+5. **Invitation redemption is identity-bound** *(added at spec review — an undecided
+   security question, not an implementation detail).*
+   **Decision: redemption requires the signed-in email to match the invitation's**;
+   a mismatch is a typed refusal, not a silent re-address.
+   **Reasoning, recorded because either answer needed it:** the invitation is the s21
+   door — ADR-0013's lawful route is invitation + certification, so the token is what
+   makes a financial promotion lawful *to that person*. An unbound token is a bearer
+   credential: forwarded, leaked from an inbox, or pasted into a group chat, it admits
+   whoever opens it, and the promotion has then been made to someone the operator never
+   assessed. Binding costs a real case — an invitee whose sign-in address differs from
+   the invited one — and that case is handled by re-inviting, which is one operator
+   action and leaves a record, rather than by widening the door.
+   *Deferred with a trigger:* alias/secondary-address matching, if re-invitation proves
+   a real operational burden.
+6. **Re-key PR** — moot under ruling 2: the re-key leaves this slice entirely. The
    partial unique lands in step 2 with no sign-in behaviour change.
 
 ## Data / migrations — seven tables, born complete, each with its writer
@@ -107,8 +121,8 @@ keys on real edges, currency-shape CHECKs, and posture tests **in the creating m
 
 | Table | Lands in | Notes |
 |---|---|---|
-| `participations` | step 2 | `(tenant_id, marketplace_id, user_id)` unique; `status`, `investor_category`, `jurisdiction`, provenance; `participations_self_read` FOR SELECT on `app.user_id` (the 0006 shape) |
-| `invitations` | step 2 | tenant-scoped, marketplace-bound, tokened, expiring, single-use; redemption reads via a narrow token GUC (`withPublicSlug`'s precedent), never a tenant context |
+| `participations` | step 2 | `(tenant_id, marketplace_id, user_id)` unique; `status` = `invited \| active` (see below); `investor_category` **nullable**; `jurisdiction` nullable; provenance; `participations_self_read` FOR SELECT on `app.user_id` (the 0006 shape) |
+| `invitations` | step 2 | tenant-scoped, marketplace-bound, tokened, single-use; `expires_at` timestamp, **no stored `expired` status**; `status` = `pending \| redeemed`; redemption reads via a narrow token GUC (`withPublicSlug`'s precedent), never a tenant context |
 | `kyc_cases` | step 3 | **user-anchored, not tenant-scoped** — "KYC once per platform, never per venue" cannot hold on a per-tenant table. Provider ref only; no PII documents |
 | `verdicts` | step 5 | ADR-0005 shape verbatim; INSERT-only by grant |
 | `orders` | step 6 | `submitted \| refused \| accepted`; `verdict_id` FK; tokens live here; composite same-tenant FK to `offerings` |
@@ -116,6 +130,22 @@ keys on real edges, currency-shape CHECKs, and posture tests **in the creating m
 | `ledger_entries` | step 6 | money only; INSERT-only; currency-shape CHECK |
 
 `boolean` returns to `schema.ts`'s drizzle imports (removed when `rulesets.active` went).
+
+### Guessed enum values, disposed explicitly
+
+The spine named values no flow in this slice sets. **A value no code path can set reads
+as an unimplemented feature rather than a deliberate omission** — the principle SPEC-0002
+applied to `cancelled` and ADR-0016 applied again. Each is given a setter here or
+deferred out; none ships unset.
+
+| Value | Disposition |
+|---|---|
+| `participations.suspended` | **Deferred out.** Nothing in this slice suspends a participation — there is no operator surface for it and no flow that reaches it. It returns with the operator's participant-management feature, which is what will define what suspension *means* (does a suspended participant lose visibility, keep past orders, get re-verified?). Shipping the value now would answer none of that while implying all of it. |
+| `invitations.revoked` | **Deferred out**, same test: no flow revokes. Its natural home is the same operator surface, alongside re-invitation. |
+| `invitations.expired` **as a stored status** | **Not stored — computed.** A stored `expired` needs a writer, and the only writer is a scheduled job this slice does not have (and ADR-0009's extraction trigger says a background workload gets a Postgres job table first, not a cron). So expiry is `expires_at < now()`, evaluated at redemption. A stored flag that nothing sets would be permanently `false` and silently wrong. |
+
+That leaves `participations.status` = `invited \| active` and `invitations.status` =
+`pending \| redeemed` — every value with a writer in this slice.
 
 ## Acceptance criteria
 
@@ -129,11 +159,31 @@ keys on real edges, currency-shape CHECKs, and posture tests **in the creating m
   error surfaced as a sentence.
 - **B3** An invitee with no tenant context can read exactly their own invitation by
   token and nothing else — asserted as `fiamora_app`.
+- **B2a** **Redemption is identity-bound**: an invitation issued to one email, redeemed
+  by a session signed in as another, is refused with a typed error surfaced as a
+  sentence — and creates no participation. The matching address succeeds. Both halves
+  asserted, so the check is proven to discriminate rather than merely to refuse.
+- **B2b** Expiry is **computed at redemption**, not stored: an invitation past
+  `expires_at` refuses, and no column claims a status nothing writes (see the enum
+  disposition).
 - **B4** Following an invitation creates a **participation, never a tenant** —
   `tenants` row count is unchanged, asserted; the inverse of the issuer path, which is
   asserted alongside it so both provisioning routes are explicit (spine invariant 1).
 - **B5** One user holds participations in two marketplaces simultaneously; one identity,
   two rows, no duplicate user (invariant 2).
+
+- **B5a** **Categorisation is declared, not assumed.** `investor_category` is
+  **null until declared**; declaring it appends a `CategorisationDeclared` event
+  carrying the value and the declaring user; the value comes from the **single
+  compliance-owned `INVESTOR_CATEGORIES`**, never a list restated at the form or in
+  `platform` (the structural half of C2, asserted by B19a).
+- **B5b** **Evaluate's behaviour on an undeclared category is typed and distinct.**
+  A participation with `investor_category = null` produces a refusal whose reason code
+  says *the category has not been declared* — distinguishable from B19's two reasons
+  (*not permitted by this ruleset* and *unknown to this ruleset's vocabulary*). Three
+  different causes, three different codes: "you have not told us what you are", "you
+  told us and this deal excludes it", and "you told us something this ruleset has never
+  heard of" send an operator to three different places, and the last is a bug.
 
 **Verification (step 3)**
 
@@ -206,7 +256,7 @@ keys on real edges, currency-shape CHECKs, and posture tests **in the creating m
 - **B24** Nothing Cognito-specific appears in this slice; it develops and tests on the
   stub OIDC provider throughout (`AUTH_PROVIDER=stub`).
 - **B25** Every constraint proof whose regression *writes* runs inside a transaction that
-  always rolls back; re-running each mutation leaves **zero** rows (CLAUDE.md rule 9).
+  always rolls back; re-running each mutation leaves **zero** rows (CLAUDE.md workflow rule 9, *attempt-based tests that write must roll back*).
 - **B26** `pnpm smoke` drives beats 4–5 end to end: invite → join → verify → see →
   invest (admitted) → second tranche under a stricter ruleset → invest (refused) —
   **twice, cleanly**, cleaning up after itself, and asserting the server logged no errors
@@ -218,7 +268,7 @@ keys on real edges, currency-shape CHECKs, and posture tests **in the creating m
    B14, B16, B19. First because everything downstream asserts against it, and it needs
    no new tables. Includes the five-value vocabulary change at all four sites, with the
    compile form's options **derived from the exported constant** rather than restated a
-   fourth time (CLAUDE.md rule 8).
+   fourth time (CLAUDE.md workflow rule 8, *a fix applied by hand in more than two places*).
 2. **Invitation + join + participations** (+ the `(issuer, subject)` partial unique).
    B1–B5. Tables: `participations`, `invitations`.
 3. **Verification seam + stub + webhook simulation.** B6–B8. Table: `kyc_cases`.
@@ -227,7 +277,7 @@ keys on real edges, currency-shape CHECKs, and posture tests **in the creating m
 5. **Verdict persistence + the activation verdict.** B15, B17, B18. Table: `verdicts`.
 6. **Invest.** B20–B23. Tables: `orders`, `ledger_accounts`, `ledger_entries`.
 7. **Audit surface + beats 4–5 + extended smoke.** B26, demo script ticked.
-8. **Closeout.** PR-body flag sweep (rule 6), B-criteria final check, `/review`.
+8. **Closeout.** PR-body flag sweep (CLAUDE.md workflow rule 6, *closeout sweeps every PR body*), B-criteria final check, `/review`.
 
 ## Non-goals
 
@@ -244,7 +294,7 @@ pnpm db:up && pnpm db:migrate && pnpm smoke && pnpm smoke:webkit
 ```
 Then rebuild from migration 0000 and re-run — seven tables and new policies.
 
-Mutations that must fail (rule 3):
+Mutations that must fail (CLAUDE.md workflow rule 3, *prove they can fail before trusting them*):
 - Give the investor executor a tenant context → B9 and B10 must both fail.
 - Make an activation grant standing without a verdict → B18 fails.
 - Drop the `FOR UPDATE` from the availability guard → the four-racer test oversells.
