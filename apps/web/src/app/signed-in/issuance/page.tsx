@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { readIssuedInviteLink } from "@/app/_lib/invite-link-cookie";
 import { redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { listRulesets } from "@/modules/compliance";
@@ -39,7 +40,9 @@ export default async function IssuancePage({
   // sibling page before its params were validated. Same boundary, same rule.
   const parsed = issuanceSearchParams.safeParse(await searchParams);
   const msg = parsed.success ? parsed.data.msg : undefined;
-  const issuedLink = (parsed.success ? parsed.data.link : undefined) ?? null;
+  // Read at render, like the verification simulation reference: the action that
+  // minted it wrote the cookie, and a render may only read one.
+  const issuedLink = await readIssuedInviteLink();
 
   const tenant = await getTenantForUser(session.userId);
   if (!tenant) {
