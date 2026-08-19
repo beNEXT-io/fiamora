@@ -2078,6 +2078,22 @@ const applyCaseOutcomeSchema = z.object({
   jurisdiction: z.string().optional(),
 });
 
+export interface AppliedCaseOutcome {
+  tenantId: string;
+  stamped: number;
+  transitioned: boolean;
+  /**
+   * True when the delivered outcome contradicted the settled case, so nothing
+   * was written and the settled truth stands.
+   *
+   * Returned rather than logged here because no module in this repo logs —
+   * `logDriverError` lives in the app layer, and `platform` becomes a service
+   * whose console nobody reads. The caller decides what a convergence is worth
+   * saying, which is also what makes it assertable in a test.
+   */
+  converged: boolean;
+}
+
 /**
  * Applies a provider's decision — the webhook's whole job (B7).
  *
@@ -2092,13 +2108,19 @@ const applyCaseOutcomeSchema = z.object({
  * judgment nobody applied — and never standing that no verdict accounts for.
  * Every step is idempotent, so a redelivery converges rather than duplicating.
  *
+ * EVERYTHING DOWNSTREAM KEYS ON THE SETTLED STATUS, never on the delivered one.
+ * That distinction is the whole of this function's correctness. A redelivery may
+ * carry an outcome the case was NOT decided as, and the delivered value then
+ * describes nothing that happened: keying the stamp on it grants standing on a
+ * case that was refused, and keying the event reference on it produces a
+ * reference the original never used, so the append-once guarantee misses and a
+ * `VerificationRejected` lands on an approved case's stream.
+ *
  * STAMPS EVERY PARTICIPATION of the `(tenant, user)`, not just one. B8 says KYC
  * is once per operator and serves all of that operator's venues, so a person in
  * two of this tenant's venues gets standing in both from one approval.
  */
-export async function applyCaseOutcome(
-  request: unknown,
-): Promise<{ tenantId: string; stamped: number; transitioned: boolean }> {
+export async function applyCaseOutcome(request: unknown): Promise<AppliedCaseOutcome> {
   const input = parse(applyCaseOutcomeSchema, request);
 
   const kycCase = await readCaseByProviderRef(input.providerRef);
@@ -2111,7 +2133,23 @@ export async function applyCaseOutcome(
     jurisdiction: input.jurisdiction,
   });
 
-  const approved = input.outcome === "approved";
+  /*
+   * A DELIVERY THAT CONTRADICTS THE SETTLED CASE CONVERGES, and writes nothing.
+   *
+   * Not an error: the caller is a machine that may be retrying, and a 4xx would
+   * invite it to retry harder against a case whose answer is already final. Not
+   * an action either — acting on it would mean treating a stale or mistaken
+   * delivery as authority over a decision the provider already gave.
+   *
+   * A provider that genuinely CHANGES a decision is out of contract for this
+   * step, and is registered as a vendor-adapter design question rather than
+   * quietly implemented here (ADR-0009).
+   */
+  if (input.outcome !== decided.status) {
+    return { tenantId: kycCase.tenantId, stamped: 0, transitioned: false, converged: true };
+  }
+
+  const approved = decided.status === "approved";
 
   // Judgment in `compliance`; persistence follows it. A refusal is evidence too
   // (ADR-0005) — the case event proves what the provider said, and this proves
@@ -2131,7 +2169,9 @@ export async function applyCaseOutcome(
     reasons: judgment.reasons,
     rulesetVersion: judgment.rulesetVersion,
     // No provider ref here either — a verdict context is audit-readable forever.
-    context: { caseId: kycCase.id, outcome: input.outcome, jurisdiction: decided.jurisdiction },
+    // The outcome recorded is the SETTLED one, so the trail says what the case
+    // is, not what some delivery claimed.
+    context: { caseId: kycCase.id, outcome: decided.status, jurisdiction: decided.jurisdiction },
     reference: `grant.verification:${kycCase.id}`,
   });
 
@@ -2152,10 +2192,18 @@ export async function applyCaseOutcome(
     stream: `kycCase:${kycCase.id}`,
     type: approved ? "VerificationApproved" : "VerificationRejected",
     payload: { caseId: kycCase.id, userId: kycCase.userId, jurisdiction: decided.jurisdiction },
-    reference: `verification.${input.outcome}:${kycCase.id}`,
+    // The SETTLED status, so a redelivery reproduces the original reference and
+    // dedupes. Keyed on the delivered value, a contradicting delivery would mint
+    // a reference nothing had used and append a second, contradicting event.
+    reference: `verification.${decided.status}:${kycCase.id}`,
   });
 
-  return { tenantId: kycCase.tenantId, stamped, transitioned: decided.transitioned };
+  return {
+    tenantId: kycCase.tenantId,
+    stamped,
+    transitioned: decided.transitioned,
+    converged: false,
+  };
 }
 
 export interface ParticipantStanding {

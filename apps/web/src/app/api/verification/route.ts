@@ -49,6 +49,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   try {
     const result = await applyCaseOutcome(body);
+
+    if (result.converged) {
+      // A delivery that contradicted the settled case. Worth saying out loud —
+      // it means a provider sent us two different answers, which is either a
+      // replay of a stale event or a decision being changed, and the second is
+      // out of contract for this step.
+      //
+      // NOT `logDriverError`: that narrows a driver error's shape to keep bound
+      // values out of logs, and there is no error here to narrow. This carries
+      // no ids and no reference — the two statuses are the whole diagnosis.
+      console.warn("[platform] applyCaseOutcome converged on the settled outcome", {
+        delivered: (body as { outcome?: unknown })?.outcome,
+      });
+    }
+
     // Deliberately thin. The caller is a machine; a verbose body would be one
     // more place a provider reference could end up in someone's log.
     return NextResponse.json({ ok: true, stamped: result.stamped }, { status: 200 });

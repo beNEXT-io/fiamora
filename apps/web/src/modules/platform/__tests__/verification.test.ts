@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
+import { decideCase } from "@/modules/compliance";
 import {
   UnknownVerificationCaseError,
   applyCaseOutcome,
@@ -278,6 +279,126 @@ describe("verification", () => {
       expect(counts[0]).toEqual({ verdicts: 1, events: 1 });
     });
 
+    it("REJECTED-branch redelivery is idempotent too", async () => {
+      // Amendment 1's missing half. The original idempotency test redelivered
+      // "approved" twice, so the whole refusal path was untested on redelivery —
+      // and a refusal is evidence, which makes duplicating or losing it exactly
+      // as bad as duplicating or losing a grant.
+      const a = await aParticipant(TENANT_X, VENUE_A);
+      const ref = await aCase(a.userId, a.participationId);
+
+      await applyCaseOutcome({ providerRef: ref, outcome: "rejected" });
+      const second = await applyCaseOutcome({ providerRef: ref, outcome: "rejected" });
+      expect(second.transitioned).toBe(false);
+
+      const counts = await countFor(TENANT_X, "GRANT_VERIFICATION", "VerificationRejected");
+      expect(counts).toEqual({ verdicts: 1, events: 1 });
+      expect(await verifiedAt(a.participationId)).toBeNull();
+    });
+
+    it("a CONTRADICTING redelivery changes nothing — rejected, then 'approved'", async () => {
+      // The trace that made this a blocker. The verdict dedupes to the REFUSING
+      // one and the case refuses to transition — both correct — and then, keyed
+      // on the delivered outcome, the stamp would have run anyway: standing that
+      // no allowing verdict accounts for, with a null jurisdiction to go with it.
+      const a = await aParticipant(TENANT_X, VENUE_A);
+      const ref = await aCase(a.userId, a.participationId);
+      await applyCaseOutcome({ providerRef: ref, outcome: "rejected" });
+
+      const conflicting = await applyCaseOutcome({
+        providerRef: ref,
+        outcome: "approved",
+        jurisdiction: "GB",
+      });
+
+      expect(conflicting.stamped).toBe(0);
+      expect(conflicting.converged).toBe(true);
+      expect(await verifiedAt(a.participationId)).toBeNull();
+
+      const { rows } = await owner.query<{ verdicts: number; approvedEvents: number }>(
+        `select
+           (select count(*)::int from verdicts
+             where tenant_id = $1 and action = 'GRANT_VERIFICATION') as verdicts,
+           (select count(*)::int from events
+             where tenant_id = $1 and type = 'VerificationApproved') as "approvedEvents"`,
+        [TENANT_X],
+      );
+      expect(rows[0]).toEqual({ verdicts: 1, approvedEvents: 0 });
+
+      const verdict = await onlyVerdict(TENANT_X, a.userId);
+      expect(verdict.allowed, "the refusing verdict must stand").toBe(false);
+    });
+
+    it("and the mirror — approved, then a contradicting 'rejected'", async () => {
+      const a = await aParticipant(TENANT_X, VENUE_A);
+      const ref = await aCase(a.userId, a.participationId);
+      await applyCaseOutcome({ providerRef: ref, outcome: "approved", jurisdiction: "GB" });
+
+      const conflicting = await applyCaseOutcome({ providerRef: ref, outcome: "rejected" });
+      expect(conflicting.converged).toBe(true);
+
+      // Standing survives: a contradicting delivery cannot revoke a grant any
+      // more than it can create one.
+      expect(await verifiedAt(a.participationId)).not.toBeNull();
+
+      const { rows } = await owner.query<{ n: number }>(
+        `select count(*)::int as n from events
+          where tenant_id = $1 and type = 'VerificationRejected'`,
+        [TENANT_X],
+      );
+      // Zero, and this is the assertion the event REFERENCE fix carries: keyed
+      // on the delivered outcome it would have minted an unused reference and
+      // appended a rejection to an approved case's stream.
+      expect(rows[0]?.n).toBe(0);
+    });
+
+    it("HEALS a crash between the transition and everything after it", async () => {
+      // `decideCase` directly, which is what a crash after the transition leaves
+      // behind: a decided case with no verdict, no stamp and no event. The
+      // redelivery has to complete it — that is what makes verdict-first
+      // ordering safe rather than merely tidy, because the inert state it
+      // deliberately leaves must be recoverable.
+      const a = await aParticipant(TENANT_X, VENUE_A);
+      const ref = await aCase(a.userId, a.participationId);
+      const kycCaseId = await caseIdFor(TENANT_X, a.userId);
+
+      await decideCase({
+        tenantId: TENANT_X,
+        caseId: kycCaseId,
+        outcome: "approved",
+        jurisdiction: "GB",
+      });
+      expect(await verifiedAt(a.participationId), "the crash left no standing").toBeNull();
+
+      const healed = await applyCaseOutcome({
+        providerRef: ref,
+        outcome: "approved",
+        jurisdiction: "GB",
+      });
+      expect(healed.transitioned).toBe(false);
+      expect(healed.stamped).toBe(1);
+      expect(await verifiedAt(a.participationId)).not.toBeNull();
+
+      const counts = await countFor(TENANT_X, "GRANT_VERIFICATION", "VerificationApproved");
+      expect(counts, "healing must land exactly once").toEqual({ verdicts: 1, events: 1 });
+    });
+
+    it("heals the same crash on the REJECTED branch", async () => {
+      const a = await aParticipant(TENANT_X, VENUE_A);
+      const ref = await aCase(a.userId, a.participationId);
+      const kycCaseId = await caseIdFor(TENANT_X, a.userId);
+
+      await decideCase({ tenantId: TENANT_X, caseId: kycCaseId, outcome: "rejected" });
+
+      const healed = await applyCaseOutcome({ providerRef: ref, outcome: "rejected" });
+      expect(healed.stamped).toBe(0);
+      expect(healed.converged).toBe(false);
+
+      const counts = await countFor(TENANT_X, "GRANT_VERIFICATION", "VerificationRejected");
+      expect(counts).toEqual({ verdicts: 1, events: 1 });
+      expect(await verifiedAt(a.participationId)).toBeNull();
+    });
+
     it("refuses a reference that names no case, disclosing nothing", async () => {
       await expect(applyCaseOutcome({ providerRef: "not-a-real-ref", outcome: "approved" })).rejects.toThrow(
         UnknownVerificationCaseError,
@@ -464,6 +585,35 @@ describe("verification", () => {
       expect(covered[0]?.n).toBe(2);
     });
   });
+
+  /** `verified_at` for one participation, read as the owner. */
+  async function verifiedAt(participationId: string): Promise<Date | null> {
+    const { rows } = await owner.query<{ verified_at: Date | null }>(
+      `select verified_at from participations where id = $1`,
+      [participationId],
+    );
+    return rows[0]?.verified_at ?? null;
+  }
+
+  /** The open-or-decided case id for this person at this operator. */
+  async function caseIdFor(tenantId: string, userId: string): Promise<string> {
+    const { rows } = await owner.query<{ id: string }>(
+      `select id from kyc_cases where tenant_id = $1 and user_id = $2`,
+      [tenantId, userId],
+    );
+    return rows[0]?.id as string;
+  }
+
+  /** How many verdicts of one action, and events of one type, a tenant holds. */
+  async function countFor(tenantId: string, action: string, eventType: string) {
+    const { rows } = await owner.query<{ verdicts: number; events: number }>(
+      `select
+         (select count(*)::int from verdicts where tenant_id = $1 and action = $2) as verdicts,
+         (select count(*)::int from events where tenant_id = $1 and type = $3) as events`,
+      [tenantId, action, eventType],
+    );
+    return rows[0];
+  }
 
   /** The one verdict for this subject, asserted to be the only one. */
   async function onlyVerdict(tenantId: string, subjectId: string) {

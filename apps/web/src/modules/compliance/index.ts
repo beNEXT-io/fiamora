@@ -1138,6 +1138,20 @@ export async function readCaseStatusForUser(
   return rows[0]?.status ?? null;
 }
 
+export interface DecidedCase {
+  /** False when the case was ALREADY decided and this call changed nothing. */
+  transitioned: boolean;
+  /**
+   * What the case is decided as — the SETTLED truth, not what the caller
+   * delivered. On a redelivery those can differ, and everything downstream of a
+   * decision must key on this one: a caller acting on the delivered value would
+   * grant standing on a case that was refused.
+   */
+  status: "open" | "approved" | "rejected";
+  decidedAt: Date;
+  jurisdiction: string | null;
+}
+
 const decideCaseSchema = z.object({
   tenantId: z.string().uuid(),
   caseId: z.string().uuid(),
@@ -1153,9 +1167,7 @@ const decideCaseSchema = z.object({
  * decided and changes nothing, which is what makes the whole outcome path
  * idempotent without a dedupe table.
  */
-export async function decideCase(
-  request: unknown,
-): Promise<{ transitioned: boolean; decidedAt: Date; jurisdiction: string | null }> {
+export async function decideCase(request: unknown): Promise<DecidedCase> {
   const input = parseCompliance(decideCaseSchema, request);
   const decidedAt = new Date();
 
@@ -1168,21 +1180,33 @@ export async function decideCase(
         jurisdiction: input.jurisdiction ?? null,
       })
       .where(and(eq(kycCases.id, input.caseId), eq(kycCases.status, "open")))
-      .returning({ decidedAt: kycCases.decidedAt, jurisdiction: kycCases.jurisdiction });
+      .returning({
+        status: kycCases.status,
+        decidedAt: kycCases.decidedAt,
+        jurisdiction: kycCases.jurisdiction,
+      });
 
     const row = updated[0];
     if (row) {
       return {
         transitioned: true,
+        status: row.status,
         decidedAt: row.decidedAt ?? decidedAt,
         jurisdiction: row.jurisdiction,
       };
     }
 
-    // Already decided. Report what it was decided as, so a redelivery is a
-    // no-op that still tells the caller the truth rather than an error.
+    // Already decided. Report what it was decided AS — which this used to
+    // promise in a comment and not deliver, returning everything except the
+    // status. A caller that cannot see the settled outcome has nothing to act
+    // on but the one it was handed, which is exactly the value a redelivery may
+    // be wrong about.
     const settled = await tx
-      .select({ decidedAt: kycCases.decidedAt, jurisdiction: kycCases.jurisdiction })
+      .select({
+        status: kycCases.status,
+        decidedAt: kycCases.decidedAt,
+        jurisdiction: kycCases.jurisdiction,
+      })
       .from(kycCases)
       .where(eq(kycCases.id, input.caseId))
       .limit(1);
@@ -1191,6 +1215,7 @@ export async function decideCase(
     if (!found) throw new InvalidRulesetError("no such verification case for this tenant");
     return {
       transitioned: false,
+      status: found.status,
       decidedAt: found.decidedAt ?? decidedAt,
       jurisdiction: found.jurisdiction,
     };
