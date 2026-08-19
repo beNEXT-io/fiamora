@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { readInviteHop } from "@/app/_lib/invite-cookie";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
@@ -26,6 +27,9 @@ const BANNERS = {
   slug_exists: "You already have a marketplace at that address.",
   invalid:
     "Check the form: the address must be 1–63 lowercase letters, digits or hyphens; the logo must be an https:// URL; the colour must be a hex value such as #1a2b3c.",
+  // Still reachable, and still worth its own words: the form that produced it is
+  // now hidden without a tenant, but the action behind it refuses regardless —
+  // and a refusal nobody can see is a refusal nobody can act on.
   no_tenant: "No tenant found for this user — provisioning did not complete.",
   // Says "the same address" deliberately: resubmitting the same slug is what
   // repairs a MarketplaceCreated event lost to a crash. See createMarketplace.
@@ -58,6 +62,16 @@ export default async function SignedInPage({
   const { error, created } = parsed.success ? parsed.data : {};
   const tenant = await getTenantForUser(session.userId);
   const marketplaces = tenant ? await listMarketplaces(tenant.id) : [];
+
+  // Only asked when there is no tenant, because that is the only case that can
+  // use the answer — and it keeps a cookie read off the issuer's every render.
+  //
+  // #61 is open (the flight payload appears to serialise request cookies), so
+  // this was weighed rather than waved through: the page already reads the
+  // session cookie through `getSession`, the slug is a public path segment, and
+  // the token that shares this cookie never reaches a prop. What crosses to the
+  // client is a venue name that is in the URL bar two hops later anyway.
+  const hop = tenant ? null : await readInviteHop();
   // Shown next to the slug field so the whole URL reads as one line. Host only:
   // the scheme is noise in a form field.
   const publicOrigin = new URL(process.env.AUTH_URL ?? "http://localhost:3000").host;
@@ -130,98 +144,117 @@ export default async function SignedInPage({
         </p>
       ) : null}
 
-      <h2 className="mt-4 text-lg font-semibold tracking-tight">Marketplaces</h2>
-      {marketplaces.length > 0 ? (
-        <ul className="flex flex-col gap-2 text-sm">
-          {marketplaces.map((marketplace) => (
-            <li
-              key={marketplace.id}
-              className="flex items-center gap-3 rounded border border-neutral-300 p-3"
-            >
-              <span
-                aria-hidden
-                className="size-4 rounded-full border border-neutral-300"
-                style={{ backgroundColor: marketplace.primaryColor ?? "transparent" }}
-              />
-              <span className="flex-1">{marketplace.name}</span>
-              <Link
-                href={`/m/${marketplace.slug}`}
-                className="font-mono text-xs text-neutral-600 underline underline-offset-4"
-              >
-                /m/{marketplace.slug}
-              </Link>
-            </li>
-          ))}
-        </ul>
+      {/* THE ISSUER'S HALF, and it renders only for an issuer.
+
+          It used to render for anyone signed in. A tenant-less visitor — which
+          in practice means an invitee who landed here — was shown a
+          marketplace-creation form whose submission could only ever refuse with
+          `no_tenant`. Offering a stranded investor the operator's form reads as
+          an invitation to become one, which is invariant 1's failure mode
+          written as UX copy rather than as a bug.
+
+          The `create` action keeps its own `no_tenant` refusal regardless.
+          Hiding a form is presentation; the refusal is the control. #63 made
+          the same argument the other way round — s21 does not care whether a
+          button was disabled — and it cuts both ways. */}
+      {!tenant ? (
+        <NoTenantState hop={hop} />
       ) : (
-        <p className="text-sm text-neutral-600">None yet.</p>
+        <>
+          <h2 className="mt-4 text-lg font-semibold tracking-tight">Marketplaces</h2>
+          {marketplaces.length > 0 ? (
+            <ul className="flex flex-col gap-2 text-sm">
+              {marketplaces.map((marketplace) => (
+                <li
+                  key={marketplace.id}
+                  className="flex items-center gap-3 rounded border border-neutral-300 p-3"
+                >
+                  <span
+                    aria-hidden
+                    className="size-4 rounded-full border border-neutral-300"
+                    style={{ backgroundColor: marketplace.primaryColor ?? "transparent" }}
+                  />
+                  <span className="flex-1">{marketplace.name}</span>
+                  <Link
+                    href={`/m/${marketplace.slug}`}
+                    className="font-mono text-xs text-neutral-600 underline underline-offset-4"
+                  >
+                    /m/{marketplace.slug}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-neutral-600">None yet.</p>
+          )}
+
+          <h2 className="mt-4 text-lg font-semibold tracking-tight">New marketplace</h2>
+          <form action={create} className="flex flex-col gap-3">
+            <label htmlFor="name" className="text-sm text-neutral-600">
+              Name
+            </label>
+            <input
+              id="name"
+              name="name"
+              required
+              maxLength={200}
+              className="rounded border border-neutral-300 p-2"
+            />
+
+            <label htmlFor="slug" className="text-sm text-neutral-600">
+              Public address
+            </label>
+            {/* The prefix is shown rather than described. "Address /m/…" assumed
+                the reader already knew /m/ was the public route, which is the
+                one thing a first-time user does not know. */}
+            <div className="flex items-stretch rounded border border-neutral-300">
+              <span className="flex items-center bg-neutral-100 px-2 font-mono text-xs text-neutral-600">
+                {publicOrigin}/m/
+              </span>
+              <input
+                id="slug"
+                name="slug"
+                required
+                maxLength={63}
+                pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
+                className="min-w-0 flex-1 rounded-r p-2 font-mono"
+              />
+            </div>
+            <p className="-mt-1 text-xs text-neutral-500">
+              Lowercase letters, numbers and hyphens. Anyone can visit this page — and it cannot
+              be changed later without breaking every link you have shared.
+            </p>
+
+            <label htmlFor="logoUrl" className="text-sm text-neutral-600">
+              Logo URL (https)
+            </label>
+            <input
+              id="logoUrl"
+              name="logoUrl"
+              type="url"
+              required
+              maxLength={2048}
+              className="rounded border border-neutral-300 p-2"
+            />
+
+            <label htmlFor="primaryColor" className="text-sm text-neutral-600">
+              Primary colour
+            </label>
+            <input
+              id="primaryColor"
+              name="primaryColor"
+              type="color"
+              required
+              defaultValue="#1a2b3c"
+              className="h-10 w-20 rounded border border-neutral-300 p-1"
+            />
+
+            <button type="submit" className="rounded bg-neutral-900 p-2 text-white">
+              Create marketplace
+            </button>
+          </form>
+        </>
       )}
-
-      <h2 className="mt-4 text-lg font-semibold tracking-tight">New marketplace</h2>
-      <form action={create} className="flex flex-col gap-3">
-        <label htmlFor="name" className="text-sm text-neutral-600">
-          Name
-        </label>
-        <input
-          id="name"
-          name="name"
-          required
-          maxLength={200}
-          className="rounded border border-neutral-300 p-2"
-        />
-
-        <label htmlFor="slug" className="text-sm text-neutral-600">
-          Public address
-        </label>
-        {/* The prefix is shown rather than described. "Address /m/…" assumed the
-            reader already knew /m/ was the public route, which is the one thing
-            a first-time user does not know. */}
-        <div className="flex items-stretch rounded border border-neutral-300">
-          <span className="flex items-center bg-neutral-100 px-2 font-mono text-xs text-neutral-600">
-            {publicOrigin}/m/
-          </span>
-          <input
-            id="slug"
-            name="slug"
-            required
-            maxLength={63}
-            pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
-            className="min-w-0 flex-1 rounded-r p-2 font-mono"
-          />
-        </div>
-        <p className="-mt-1 text-xs text-neutral-500">
-          Lowercase letters, numbers and hyphens. Anyone can visit this page — and it cannot be
-          changed later without breaking every link you have shared.
-        </p>
-
-        <label htmlFor="logoUrl" className="text-sm text-neutral-600">
-          Logo URL (https)
-        </label>
-        <input
-          id="logoUrl"
-          name="logoUrl"
-          type="url"
-          required
-          maxLength={2048}
-          className="rounded border border-neutral-300 p-2"
-        />
-
-        <label htmlFor="primaryColor" className="text-sm text-neutral-600">
-          Primary colour
-        </label>
-        <input
-          id="primaryColor"
-          name="primaryColor"
-          type="color"
-          required
-          defaultValue="#1a2b3c"
-          className="h-10 w-20 rounded border border-neutral-300 p-1"
-        />
-
-        <button type="submit" className="rounded bg-neutral-900 p-2 text-white">
-          Create marketplace
-        </button>
-      </form>
 
       <form action="/api/auth/sign-out" method="post" className="mt-4">
         <button type="submit" className="rounded border border-neutral-300 p-2 text-sm">
@@ -229,5 +262,37 @@ export default async function SignedInPage({
         </button>
       </form>
     </main>
+  );
+}
+
+/**
+ * What a signed-in visitor with no tenant sees.
+ *
+ * Reachable two ways, and it must serve both without telling either of them
+ * anything about the other. An invitee whose sign-in predates the venue
+ * redirect, or who navigated here afterwards, still holds the hop cookie — so
+ * they get the way back. Anyone else gets an honest statement that there is
+ * nothing here for them, which is the truth and not a hint.
+ *
+ * NO OFFER TO BECOME AN OPERATOR. There is no "create a tenant" affordance and
+ * there should not be: provisioning happens at sign-in, on the fork, and a
+ * second route into it is a second place invariant 1 could be got wrong.
+ */
+function NoTenantState({ hop }: { hop: { slug: string } | null }) {
+  return (
+    <>
+      <p className="mt-4 text-sm text-neutral-600">
+        You are signed in. This account does not operate a marketplace, so there is nothing to
+        administer here.
+      </p>
+      {hop ? (
+        <Link
+          href={`/m/${hop.slug}/invest`}
+          className="rounded border border-neutral-300 p-3 text-sm underline underline-offset-4"
+        >
+          Continue to /m/{hop.slug}
+        </Link>
+      ) : null}
+    </>
   );
 }

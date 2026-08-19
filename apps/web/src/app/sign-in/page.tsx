@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { readInviteToken } from "@/app/_lib/invite-cookie";
+import { readInviteHop } from "@/app/_lib/invite-cookie";
 import { PendingSignInTooLargeError } from "@/auth/pending";
 import {
   InvalidSignInCodeError,
@@ -159,8 +159,17 @@ export default async function SignInPage({
      *
      * Three cases, and the third is why the marker exists:
      *
-     *   marker + cookie   → the invite path. No tenant; the invest route redeems
-     *                       once this returns.
+     *   marker + cookie   → the invite path. No tenant, and this returns them to
+     *                       the venue the cookie names, where the invest route
+     *                       redeems.
+     *
+     *                       That last clause used to read "the invest route
+     *                       redeems once this returns", which described the
+     *                       SMOKE rather than a person: smoke drives the next
+     *                       hop with an explicit fetch, so it never noticed that
+     *                       a browser was being sent to `/signed-in` — the
+     *                       issuer's surface — with no route onward. Invariant 1
+     *                       held throughout; the journey simply ended.
      *   marker, NO cookie → REFUSED. The cookie expired or was dropped, and we
      *                       cannot tell which venue this person was joining.
      *                       Falling through to the issuer path would silently
@@ -184,7 +193,11 @@ export default async function SignInPage({
      * nothing behind at all, which is what the test actually asserts.
      */
     const wantsInvite = String(formData.get("flow") ?? "") === "invite";
-    if (wantsInvite && !(await readInviteToken())) redirect("/sign-in?error=invite_lost");
+    // Read once, and read the whole hop: the venue decides where this ends, and
+    // taking the two halves from two reads would let a cookie that expired
+    // between them produce a refusal with a destination, or worse, the reverse.
+    const hop = wantsInvite ? await readInviteHop() : null;
+    if (wantsInvite && !hop) redirect("/sign-in?error=invite_lost");
 
     try {
       // Identical to what the old callback route did, and still unconditional:
@@ -214,7 +227,17 @@ export default async function SignInPage({
       redirect("/sign-in?error=failed");
     }
 
-    redirect("/signed-in");
+    // An invitee goes back to their venue; everyone else to the issuer surface.
+    //
+    // `/signed-in` for BOTH is what stranded them: it is the operator's page,
+    // it shows an invitee nothing they can use, and there is no link from it to
+    // the venue they were joining. The invest route redeems the token on
+    // arrival, so this hands the journey straight back to where it was.
+    //
+    // The slug came through `readInviteHop`'s pattern, so it cannot carry a path
+    // or a scheme; the encode below is belt to that braces, and matches the join
+    // route that wrote it.
+    redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : "/signed-in");
   }
 
   return (
