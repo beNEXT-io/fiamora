@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
-import { TenantContextLeakError, withTenant, withUser } from "@/db";
+import { sql } from "drizzle-orm";
+import { TenantContextLeakError, db, withUser } from "@/db";
 import { appPool, ownerPool } from "@/db/__tests__/helpers";
 import { listEligibleOfferings, listVisibleOfferings } from "../index";
 
@@ -190,16 +191,26 @@ describe("the investor read path", () => {
         // disinfect a pooled connection that already picked it up — it would
         // ride into the next test and quietly widen its reads. Found by this
         // test polluting the three that ran after it.
-        await owner.query(
-          `select pg_terminate_backend(pid) from pg_stat_activity
-            where usename = 'fiamora_app' and pid <> pg_backend_pid() and state = 'idle'`,
+        // DISINFECTED, NOT TERMINATED.
+        //
+        // A session default is applied when a connection STARTS, so resetting
+        // the role does not clean a pooled connection that already picked it up
+        // — it rides into the next test and widens its reads. The obvious fix,
+        // `pg_terminate_backend`, was tried twice and is wrong both times: it
+        // made a concurrency test in another file time out intermittently, and
+        // then it failed CI outright, because killing a pooled socket raises an
+        // asynchronous `57P01` that surfaces as an unhandled rejection long
+        // after this test has passed. Every test still passed; the run still
+        // failed.
+        //
+        // So the GUC is cleared in place instead. The burst is wider than the
+        // pool so every connection is handed out and cleaned, and nothing is
+        // destroyed, which means nothing can error later.
+        await Promise.all(
+          Array.from({ length: 16 }, () =>
+            db.execute(sql`select set_config('app.tenant_id', '', false)`),
+          ),
         );
-        // IDLE only, and then re-warm. An earlier version terminated every
-        // app-role connection and made a concurrency test in another file time
-        // out intermittently — the pool handed out a handle that had been killed
-        // underneath it. A test that occasionally breaks a different test is
-        // worse than the pollution it was cleaning up.
-        await withUser(INVESTOR, async () => null).catch(() => null);
       }
     });
 
