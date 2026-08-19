@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inviteCookie } from "@/app/_lib/invite-cookie";
+import { inviteLinkCookie } from "@/app/_lib/invite-link-cookie";
 import { verificationRefCookie } from "@/app/_lib/verification-ref-cookie";
 import { filesMatching } from "@/test/source-scan";
 import { resetAuthEnvForTests } from "../env";
@@ -36,6 +37,15 @@ const COOKIES = [
     base: "fiamora_kyc_ref",
     get: () => verificationRefCookie(),
     refusal: /a verification reference cookie/,
+  },
+  // The fifth. It replaced a query parameter that had been carrying a live
+  // invitation token in the operator's URL — and going through `hardenedCookie`
+  // is what makes the production refusal true for it without anyone writing
+  // that refusal a fifth time.
+  {
+    base: "fiamora_invite_link",
+    get: () => inviteLinkCookie(),
+    refusal: /an issued-invitation cookie/,
   },
 ];
 

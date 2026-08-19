@@ -71,18 +71,16 @@ export type BannerCode = keyof typeof BANNERS;
 
 export const issuanceSearchParams = z.object({
   msg: z.enum(Object.keys(BANNERS) as [BannerCode, ...BannerCode[]]).optional(),
-  /**
-   * A freshly-minted invitation link, shown once and never stored.
+  /*
+   * NO `link` PARAM. An issued invitation link used to arrive here and be
+   * rendered from the URL, which put a live token in the operator's history and
+   * logs. It now travels in `invite-link-cookie.ts`, and its shape check moved
+   * with it — the check always guarded the SCREEN rather than the transport, so
+   * it belongs wherever the value now comes from.
    *
-   * Parsed like every other param rather than read raw — the `?msg=__proto__`
-   * 500 is why this file validates at all. Constrained to a relative path so a
-   * crafted `?link=` cannot render an off-site URL into the operator's screen.
+   * Removed rather than left unused: a parameter still parsed here is one a
+   * future render can quietly start reading again.
    */
-  link: z
-    .string()
-    .max(300)
-    .regex(/^\/m\/[a-z0-9-]{1,64}\/join\?invite=[A-Za-z0-9_-]{1,200}$/)
-    .optional(),
 });
 
 /** True when `msg` belongs to the named section, so sections stay quiet about

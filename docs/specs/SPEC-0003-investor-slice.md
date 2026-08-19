@@ -410,6 +410,27 @@ that contradicts it converges: no transition, no verdict, no stamp, no event.
 The original idempotency test only ever redelivered the same outcome, which is
 why none of this was visible.
 
+### A third defect, found in manual testing
+
+**The issued invitation link travelled in the operator's URL.** `invite()`
+redirected to `?msg=invite_created&link=<token>` and the copy box rendered from
+that param, so a live invitation token landed in the operator's history, in the
+access log and in every subsequent `Referer` — the dev server had captured it
+three times in one walkthrough. It also had one flash slot, so drafting an
+offering destroyed the operator's only chance to copy the link, and the box's
+"cannot be retrieved" was false to the Back button.
+
+It now travels in a short-TTL `__Host-` HttpOnly cookie, the fifth row of the
+cookie table, so the redirect carries no trace of it.
+
+**The generalisable lesson, which is why this is recorded rather than just
+fixed: when a new pattern's docblock names the reason for its shape, sweep every
+older site that reason condemns.** `verification-ref-cookie.ts` was written in
+step 3 citing *"the invitation token's reason"* for being a cookie rather than a
+URL — while the invitation token itself was still going by URL. The rule was
+articulated and the site it was drawn from was never swept against it. Naming a
+principle is not applying it.
+
 ### Audit-cadence note
 
 **Bin C is for questions doctrine ANSWERS, never for code doctrine CONDEMNS.** A

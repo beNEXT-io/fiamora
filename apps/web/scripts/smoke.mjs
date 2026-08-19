@@ -837,9 +837,44 @@ try {
     `creating an invitation redirected to ${invited.location}`,
   );
 
-  const link = decodeURIComponent(new URL(invited.location, ORIGIN).searchParams.get("link") ?? "");
-  assert(/^\/m\/[a-z0-9-]+\/join\?invite=.+/.test(link), `no invitation link in ${invited.location}`);
-  log("operator created an invitation, link shown once");
+  // Pinned as a NEGATIVE, like the join redirect's. The link used to ride back
+  // in `?link=`, which put a live invitation token in the operator's history,
+  // access log and every subsequent `Referer` — so what matters is not that the
+  // cookie exists but that the URL is clean.
+  assert(
+    !invited.location.includes("link=") && !invited.location.includes("invite="),
+    `the invitation token is still travelling in the operator's URL: ${invited.location}`,
+  );
+
+  const linkCookie = cookieNamed(invited.cookies, "fiamora_invite_link");
+  assert(linkCookie !== undefined, "creating an invitation handed back no link cookie");
+  assertCookieShape(linkCookie, "fiamora_invite_link");
+  const linkJar = linkCookie.split(";")[0];
+  const link = decodeURIComponent(linkJar.slice(linkJar.indexOf("=") + 1));
+  assert(/^\/m\/[a-z0-9-]+\/join\?invite=.+/.test(link), "no invitation link in the cookie");
+
+  // The box renders from the cookie, so the operator can actually copy it.
+  // Asserted on the BOX, not merely on the link string. The link can appear in a
+  // response for reasons that have nothing to do with the operator being able to
+  // read it — a mutation of the render proved exactly that by passing while the
+  // box was gone. The copy prompt only exists when the box does.
+  const showsBox = (html) => html.includes("Copy this now") && html.includes(link);
+
+  const issuedPage = await (
+    await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie: `${cookie}; ${linkJar}` } })
+  ).text();
+  assert(showsBox(issuedPage), "the issuance page did not show the issued link");
+
+  // AND it survives another section's flash message. That papercut is what
+  // surfaced the whole defect: with one query-string slot, drafting an offering
+  // destroyed the operator's only chance to copy the invitation.
+  const clobbered = await (
+    await fetch(`${ORIGIN}${issuanceUrl}?msg=offering_created`, {
+      headers: { cookie: `${cookie}; ${linkJar}` },
+    })
+  ).text();
+  assert(showsBox(clobbered), "an unrelated flash message destroyed the issued link");
+  log("operator created an invitation; the link is in a cookie, not the URL");
 
   const tenantsBefore = await tenantCount();
 

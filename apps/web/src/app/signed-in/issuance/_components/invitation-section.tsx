@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { setIssuedInviteLink } from "@/app/_lib/invite-link-cookie";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
@@ -29,10 +30,16 @@ import {
  * It belongs on the issuance surface beside the offerings it will admit people
  * to.
  *
- * THE LINK IS SHOWN ONCE AND NEVER AGAIN. Only a hash is stored, so this render
- * is the single opportunity to copy it — which is stated on the screen rather
- * than left for someone to discover by reloading. Email delivery is out of scope
- * for the demo (the spine says so); the operator sends the link themselves.
+ * THE LINK IS SHOWN FOR MINUTES, NOT FOR ONE RENDER. Only a hash is stored, so
+ * once the cookie carrying it expires there is nowhere it could come from — but
+ * "shown once" was never true and the Back button proved it, so the screen now
+ * says what actually happens. Email delivery is out of scope for the demo (the
+ * spine says so); the operator sends the link themselves.
+ *
+ * Surviving a few minutes is deliberate. It used to survive exactly one render,
+ * which meant any other section's redirect destroyed the operator's only chance
+ * to copy it — drafting an offering lost the invitation. That papercut is what
+ * surfaced the transport problem underneath it.
  */
 export function InvitationSection({
   marketplaces,
@@ -83,13 +90,23 @@ export function InvitationSection({
       redirect("/signed-in/issuance?msg=failed");
     }
 
-    // The token travels back in the URL exactly once, to be rendered exactly
-    // once. It is never stored in the clear, so there is nowhere else it could
-    // come from — and the alternative, holding it server-side to show later,
-    // would be storing a credential to solve a display problem.
-    redirect(
-      `/signed-in/issuance?msg=invite_created&link=${encodeURIComponent(`/m/${slug}/join?invite=${token}`)}`,
-    );
+    // The link goes back in a cookie, and the redirect carries no trace of it.
+    //
+    // It used to travel as `?link=…`. The argument for that was that the
+    // alternative — "holding it server-side to show later" — would be storing a
+    // credential to solve a display problem. The dichotomy was false: a
+    // short-TTL HttpOnly cookie is neither a URL nor server-side storage, and
+    // the URL was the worse of the three. It put a live invitation token in the
+    // operator's history, in the access log and in every subsequent `Referer`;
+    // manual testing found the dev server had captured it three times over.
+    //
+    // Kept as a comment rather than quietly swapped, because the reasoning is
+    // the part worth having: `verification-ref-cookie.ts` cites "the invitation
+    // token's reason" for being a cookie, while the invitation token itself was
+    // still going by URL. The newer pattern named the rule and the older site
+    // was never swept against it.
+    await setIssuedInviteLink(`/m/${slug}/join?invite=${token}`);
+    redirect("/signed-in/issuance?msg=invite_created");
   }
 
   const venue = choiceOf(marketplaces.length, "Select a marketplace…");
@@ -104,7 +121,8 @@ export function InvitationSection({
       {issuedLink ? (
         <div className="flex flex-col gap-1 rounded border border-neutral-300 p-3">
           <span className="text-xs text-neutral-600">
-            Copy this now — it is shown once and cannot be retrieved.
+            Copy this now — it disappears from this screen after a few minutes and
+            cannot be retrieved afterwards.
           </span>
           <code className="break-all font-mono text-xs">{issuedLink}</code>
         </div>
