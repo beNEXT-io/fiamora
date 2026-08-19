@@ -138,7 +138,12 @@ pnpm lint
     and 4 survived; the block written before verification finished had to be amended the
     same day. If a candidate must be recorded before it is verified, mark it as
     unverified.
-13. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...).
+13. Conventional commits (`feat:`, `fix:`, `chore:`, `docs:`...), **signed off
+    (`git commit -s`)**. Not enforced in CI: the rule and this line are the
+    mechanism, which is enough if it is written down and was not while it
+    lapsed. The last commit carrying the trailer before this week was `3db1493`
+    (#25, 14 Aug) — roughly twenty went without it, unnoticed because nothing
+    said it was required. #59 resumed the practice; this makes it deliberate.
 
 ## Framework traps (Next.js App Router)
 
