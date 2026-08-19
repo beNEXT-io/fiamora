@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
+    "repo:sync": "node scripts/repo-sync.mjs",
     "dev": "pnpm --filter web dev",
     "dev:https": "pnpm --filter web dev:https",
     "build": "pnpm --filter web build",
