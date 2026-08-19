@@ -1080,6 +1080,28 @@ try {
   // category is an assertion the investor makes, and asking for it after
   // showing the deals would be asking after the promotion had happened.
   assert(invest.includes("Declare"), "a verified, undeclared participant saw no declaration form");
+
+  // NOTHING PRE-SELECTED. The form shipped with `professional` ticked — copied
+  // from the operator's compile form, whose default is an operating convenience
+  // about what a RULESET admits. An investor's category is a regulated
+  // self-assertion, and the column's own comment forbids defaulting it: a
+  // pre-ticked radio is an answer submitted on their behalf, on the field that
+  // decides what they may be shown.
+  //
+  // Asserted on the MARKUP rather than on behaviour, because the defect is that
+  // a default exists at all. A behavioural test would have to submit without
+  // choosing, which is the thing `required` now prevents.
+  {
+    const fieldset = invest.slice(invest.indexOf("<fieldset"), invest.indexOf("</fieldset>"));
+    assert(
+      fieldset.includes('name="investorCategory"'),
+      "the declaration fieldset was not found on the page",
+    );
+    assert(
+      !/\bchecked\b/.test(fieldset),
+      "the declaration form pre-selects a category — that is an answer submitted for the investor",
+    );
+  }
   assert(
     !invest.includes(offeringName),
     "an offering rendered before the investor had declared anything",

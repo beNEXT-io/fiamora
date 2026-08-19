@@ -217,6 +217,20 @@ Deliberately deferred from the target architecture, with their triggers:
   the source. It belongs before a real provider, because that is when the
   ordering guarantee starts protecting something a regulator would ask about.
 
+- Module-scope server actions — the closure trap's cause-level fix. Inline
+  `"use server"` functions in components are where every capture has happened:
+  a module-scope action *cannot* close over a render value, because the compiler
+  forces explicit arguments — the "read what the closure captures" discipline
+  becomes unnecessary rather than remembered. Deferred because four working call
+  sites exist, the migration touches every form, and #62's symptom sweep (every
+  rendered form carries `$ACTION_ID_…`) holds the line meanwhile. Unlike capture
+  analysis, the cause-level rule is soundly scannable — an inline directive is
+  syntax, not scope — so the migration lands with a mechanical guard, not
+  advice. **Trigger: the #62 sweep fires once** (a fifth capture reached a
+  branch), **or the RSC-payload investigation (issue #61) implicates
+  inline-action closures** — in which case this is the fix, not a refactor, and
+  it lands with that spike.
+
 - Magic-link sign-in — trigger: a real need to sign in on a different device or
   browser from the one that asked. Deferred during SPEC-0001 step 4b in favour
   of Cognito's **native** email one-time code, which needs no Lambda triggers;
