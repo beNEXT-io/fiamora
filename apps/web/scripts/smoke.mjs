@@ -874,6 +874,30 @@ try {
     })
   ).text();
   assert(showsBox(clobbered), "an unrelated flash message destroyed the issued link");
+
+  // THE PLANTED VIOLATION. Moving the shape check out of `issuanceSearchParams`
+  // and into the cookie read is only worth anything if it still refuses — and a
+  // guard nobody has watched refuse is a guard nobody has tested.
+  //
+  // `HttpOnly` stops a SCRIPT reading the cookie; it stops nothing setting one,
+  // so a crafted value is exactly as reachable as the crafted `?link=` the old
+  // check existed to refuse. An absolute URL is the case that matters: rendered
+  // unchecked, the operator's own issuance page would show an off-site address
+  // in the place they have been trained to copy a link from.
+  const phishing = `fiamora_invite_link=${encodeURIComponent("https://evil.example/phish")}`;
+  const crafted = await (
+    await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie: `${cookie}; ${phishing}` } })
+  ).text();
+  assert(
+    !crafted.includes("Copy this now"),
+    "a crafted invite-link cookie rendered the copy box — the shape check is not guarding",
+  );
+  // Asserted on the BOX only, deliberately. The crafted value does appear
+  // elsewhere in the response — Next serialises the request cookie jar into the
+  // RSC flight payload — but that is Next's behaviour with the requester's own
+  // cookies, not this guard's business, and asserting on it would make this test
+  // fail for reasons that have nothing to do with the shape check. What this
+  // proves is the only thing it should: a non-conforming value renders no box.
   log("operator created an invitation; the link is in a cookie, not the URL");
 
   const tenantsBefore = await tenantCount();
