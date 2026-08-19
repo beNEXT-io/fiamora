@@ -5,11 +5,7 @@ import { humanise } from "@/app/_lib/humanise";
 import { readVerificationRef, setVerificationRef } from "@/app/_lib/verification-ref-cookie";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
-import {
-  DEFAULT_INVESTOR_CATEGORY,
-  INVESTOR_CATEGORIES,
-  verificationEnv,
-} from "@/modules/compliance";
+import { INVESTOR_CATEGORIES, verificationEnv } from "@/modules/compliance";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import {
   type VisibleOffering,
@@ -276,14 +272,33 @@ export default async function InvestPage({
           </p>
           <fieldset className="flex flex-col gap-2">
             <legend className="sr-only">Investor category</legend>
+            {/* NOTHING IS PRE-SELECTED, and that is the point.
+
+                `participations.investor_category` says why, about this exact
+                column: "Not defaulted, because a categorisation is an
+                assertion the investor makes — defaulting it would put words in
+                their mouth on the most consequential field they supply."
+
+                A pre-ticked radio does at the UI layer precisely what the
+                schema refuses at the data layer, and it is worse than a
+                display default: it is an ANSWER SUBMITTED ON THE INVESTOR'S
+                BEHALF, on the field that decides what they may be shown.
+
+                It shipped pre-ticked because the operator's compile form was
+                copied wholesale, default included. That form's
+                `DEFAULT_INVESTOR_CATEGORY` is an operating convenience about
+                which categories a RULESET admits — the operator's own policy
+                choice, which they are entitled to have pre-filled. It is not
+                the investor's regulated self-assertion, and importing it here
+                confused the two.
+
+                `required` rather than an empty option, because a radio group
+                has no empty member to select. The browser demanding a choice
+                is this form's version of "a default is only honest when
+                exactly one valid value exists" — and here there are five. */}
             {CATEGORIES.map((c) => (
               <label key={c.value} className="flex items-center gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="investorCategory"
-                  value={c.value}
-                  defaultChecked={c.value === DEFAULT_INVESTOR_CATEGORY}
-                />
+                <input type="radio" name="investorCategory" value={c.value} required />
                 {c.label}
               </label>
             ))}
