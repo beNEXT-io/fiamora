@@ -884,6 +884,116 @@ try {
   );
   log("an invitee signs in and gets no tenant (invariant 1)");
 
+  /* ---- SPEC-0003 step 3: verification, end to end ---------------------- */
+
+  const inviteSession = cookieNamed(joined.cookies, "fiamora_session").split(";")[0];
+  const venueSlug = link.split("/")[2];
+
+  // NOT STARTED: the absence of a case, offered as an action rather than shown
+  // as a status. A person who has joined and can do nothing needs a next step,
+  // not a label.
+  // The hops are driven MANUALLY, not by following redirects, because `fetch`
+  // keeps whatever `cookie` header it was given for the whole chain — so a
+  // cleared cookie would never take effect and the page would bounce back to
+  // the redeem handler for ever. Driving them is also what proves the token is
+  // spent: the last request carries the session alone.
+  const gated = await fetch(`${ORIGIN}/m/${venueSlug}/invest`, {
+    headers: { cookie: `${inviteSession}; ${inviteJar}` },
+    redirect: "manual",
+  });
+  assert(
+    (gated.headers.get("location") ?? "").endsWith("/invest/redeem"),
+    "holding a token, the gated route did not send the invitee to spend it",
+  );
+
+  const redeemed = await fetch(`${ORIGIN}/m/${venueSlug}/invest/redeem`, {
+    headers: { cookie: `${inviteSession}; ${inviteJar}` },
+    redirect: "manual",
+  });
+  const cleared = cookieNamed(redeemed.headers.getSetCookie?.() ?? [], "fiamora_invite");
+  assert(cleared !== undefined, "redemption did not clear the invite cookie");
+  assert(
+    /(Max-Age=0|Expires=Thu, 01 Jan 1970)/i.test(cleared),
+    `the invite cookie was rewritten rather than cleared: ${cleared}`,
+  );
+  assert(
+    !(redeemed.headers.get("location") ?? "").includes("msg="),
+    `redemption refused: ${redeemed.headers.get("location")}`,
+  );
+
+  // Session alone from here — the token is spent and nothing should need it.
+  let invest = await (
+    await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
+  ).text();
+  assert(invest.includes("Start verification"), "the invest page offered no way to start");
+  assert(
+    !invest.includes("Verification is in progress"),
+    "the page claims verification is under way before anything started it",
+  );
+
+  const started = await submitForm(
+    invest,
+    inviteSession,
+    {},
+    `/m/${venueSlug}/invest`,
+    { near: 'name="participationId"' },
+  );
+  const refCookie = cookieNamed(started.cookies, "fiamora_kyc_ref");
+  assert(refCookie !== undefined, "starting verification handed back no reference");
+  const providerRef = decodeURIComponent(refCookie.split(";")[0].split("=")[1] ?? "");
+
+  invest = await (
+    await fetch(`${ORIGIN}/m/${venueSlug}/invest`, {
+      headers: { cookie: `${inviteSession}; ${refCookie.split(";")[0]}` },
+    })
+  ).text();
+  assert(
+    invest.includes("Verification is in progress"),
+    "the case did not move to in-progress after starting",
+  );
+  log("an investor starts their own verification (subject-initiated)");
+
+  // THE WEBHOOK, shaped as our contract and carrying no tenant. It resolves one
+  // case by reference, and that row names the tenant it may write.
+  const hook = await fetch(`${ORIGIN}/api/verification`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ providerRef, outcome: "approved", jurisdiction: "gb" }),
+  });
+  assert(hook.status === 200, `the verification webhook returned ${hook.status}`);
+
+  invest = await (
+    await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
+  ).text();
+  assert(
+    invest.includes("Verification cleared"),
+    "approval did not become standing the investor can see",
+  );
+  log("a simulated webhook clears verification, and standing follows");
+
+  // Redelivery converges rather than duplicating: the case is already decided,
+  // so nothing transitions and no second verdict or event is written.
+  const replayed = await fetch(`${ORIGIN}/api/verification`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ providerRef, outcome: "approved", jurisdiction: "gb" }),
+  });
+  assert(replayed.status === 200, `a redelivered webhook returned ${replayed.status}`);
+  assert(
+    (await countRows("verdicts", "action = 'GRANT_VERIFICATION'")) === 1,
+    "a redelivered webhook wrote a second verdict",
+  );
+  log("a redelivered webhook changes nothing (idempotent)");
+
+  // An unknown reference must disclose nothing — a webhook that distinguishes
+  // "no such case" from anything else is an oracle for guessing references.
+  const guessedRef = await fetch(`${ORIGIN}/api/verification`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ providerRef: "00000000-0000-4000-8000-000000000000", outcome: "approved" }),
+  });
+  assert(guessedRef.status === 404, `an unknown reference returned ${guessedRef.status}, expected 404`);
+
   // The marker WITHOUT the cookie must refuse rather than fall through to the
   // issuer path. This is the silent-tenant failure, and it is the reason the
   // marker exists at all.
@@ -942,6 +1052,20 @@ if (!process.exitCode) console.log("\n✓ smoke passed\n");
  * build.
  */
 /** How many tenants exist. The invariant-1 assertion is a before/after on this. */
+async function countRows(table, where) {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  if (!url) return -1;
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: url });
+  try {
+    await client.connect();
+    const { rows } = await client.query(`select count(*)::int as n from ${table} where ${where}`);
+    return rows[0].n;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
 async function tenantCount() {
   const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) return -1;

@@ -323,3 +323,69 @@ the schema-first step are **withdrawn as collisions** and restated where they be
 as founder decisions (rulings 3, 4) or as design questions this spec answers. The
 `INVESTOR_CATEGORIES` item keeps its substance but drops the word *"disjoint"*, which was
 wrong: `retail` and `professional` are shared.
+
+---
+
+## Step 3 amendments (2026-08-19)
+
+*Recorded rather than silently reinterpreted — the ADR-0016 decision-4 pattern.*
+
+**A1 · `participations.status` is removed, column and all.** It shipped in step 2
+as `invited | active`. Nothing ever wrote `invited` — redemption inserts straight
+at the granted state — and nothing read the column anywhere. A column with one
+reachable value that nothing reads is what ADR-0014 prunes, so the value's
+disposal took the column with it. It returns with operator suspend/reinstate,
+which is what will define what its values mean. **Standing is
+`participations.verified_at`**, which has a writer.
+
+**A2 · `verdicts` lands in step 3, not step 5.** ADR-0013 requires every granting
+transition to be verdict-logged, and step 3 ships the verification grant — so
+under ADR-0014 the table arrives with its first writer. **Step 5 keeps its real
+job: `orders.verdict_id` on the investment path.**
+
+**A3 · Two granting transitions, not three.** `redeemInvitation` performs
+ADR-0013's *invitation accepted* and *membership activated* as one write, so it
+persists one `GRANT_PARTICIPATION`. Recorded as a dated note on ADR-0013 as well,
+because that ADR owns the transition list.
+
+**A4 · Rejection persists a verdict** (`GRANT_VERIFICATION`, `allowed = false`).
+B7's original wording said rejection "grants nothing", which read as "records
+nothing". The case event proves what the provider said; the verdict proves the
+platform withheld the grant on it.
+
+**A5 · `kyc_cases.status` is `open | approved | rejected`.** The pruned scaffold
+guessed five. `not_started` is not a status but the absence of a row, which
+investor-initiated verification makes true; `review` has no writer.
+
+**A6 · Verification is investor-initiated.** Every real vendor flow is
+subject-present, so a stub that auto-opened a case at redemption would teach a
+contract no adapter could honour. B11 therefore has three states, and they read
+off real data: **not started** = no case · **in progress** = a case at `open` ·
+**verified** = `verified_at is not null`.
+
+**A7 · One jurisdiction validator, compliance-owned.** The shape was written by
+hand in three places, and they had already drifted — one trimmed before matching
+and one did not, and nobody could say whether that was intent. A scan now catches
+**every syntactic embodiment**, the HTML `pattern` attribute included: a scan
+that saw only the zod literals would guard the instance rather than the class.
+
+### One defect found by this step's smoke, in step 2's code
+
+**The invest page had been clearing the invite cookie during render**, which Next
+refuses — so the first invitee to arrive holding a token got a 500. Unit tests
+missed it because they call `redeemInvitation` directly; step 2's smoke missed it
+because it asserted the sign-in fork without ever completing the join through the
+page. Redemption now lives in a route handler, where cookie writes are allowed.
+
+### Audit-cadence note
+
+**Bin C is for questions doctrine ANSWERS, never for code doctrine CONDEMNS.** A
+rule is not its own enforcement: #56 changed what a cleanup claim must do; it did
+not change the line that made the claim. Doctrine cited in a demotion has to
+answer the finding's question — doctrine that condemns the finding's code
+**confirms** it instead.
+
+And the general form of what this step kept running into:
+
+> **An invariant that holds by construction is exactly the kind that stops
+> holding quietly.**

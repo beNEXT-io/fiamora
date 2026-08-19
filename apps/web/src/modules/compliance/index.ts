@@ -9,10 +9,17 @@
  * Framework-free (modules/README rule 4): plain TypeScript, zod, and the db
  * executor. No Next, no React — this is Rust-bound.
  */
-import { desc, eq, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { withTenant } from "@/db";
-import { rulesets } from "@/db/schema";
+import { withProviderRef, withTenant, withUser } from "@/db";
+import { kycCases, rulesets, verdicts } from "@/db/schema";
+// Re-exported through this index, never imported past it (modules/README rule 1).
+export {
+  assertVerificationProviderUsable,
+  resetVerificationEnvForTests,
+  verificationEnv,
+} from "./verification-env";
 import type { Money } from "@/modules/ledger";
 import {
   CurrencyNotOfferableError,
@@ -21,7 +28,33 @@ import {
   recordEvent,
 } from "@/modules/ledger";
 
-export type Action = "VIEW_OFFERING" | "INVEST" | "SELL" | "WITHDRAW";
+/**
+ * Actions come in two kinds, and the kind decides the shape of the judgment.
+ *
+ * RULESET-JUDGED actions are measured against a tenant's compiled ruleset, so
+ * they carry a definition and the version that names it. GRANT actions are
+ * measured against the platform's own gating rules — whether an invitation was
+ * still valid, whether verification cleared — and a tenant's ruleset has no
+ * opinion on either. They therefore carry NO ruleset version, and pretending
+ * otherwise (pinning some ambient "current" policy) would put a number in the
+ * audit trail that answers no question anyone will ask.
+ *
+ * The `GRANT_` prefix is load-bearing, not decorative: it is the structural
+ * marker the database CHECK keys on, so the two families stay distinguishable
+ * from the stored row alone.
+ */
+export const GRANT_ACTIONS = ["GRANT_PARTICIPATION", "GRANT_VERIFICATION"] as const;
+export type GrantAction = (typeof GRANT_ACTIONS)[number];
+
+export const RULESET_JUDGED_ACTIONS = ["VIEW_OFFERING", "INVEST", "SELL", "WITHDRAW"] as const;
+export type RulesetJudgedAction = (typeof RULESET_JUDGED_ACTIONS)[number];
+
+export type Action = RulesetJudgedAction | GrantAction;
+
+/** True for actions judged by platform gating rules rather than by a ruleset. */
+export function isGrantAction(action: string): action is GrantAction {
+  return action.startsWith("GRANT_");
+}
 
 export interface EvaluationContext {
   tenantId: string;
@@ -151,6 +184,58 @@ export type InvestorCategory = (typeof INVESTOR_CATEGORIES)[number];
 export const DEFAULT_INVESTOR_CATEGORY: InvestorCategory = "professional";
 
 /**
+ * The one jurisdiction-code validator, owned here for INVESTOR_CATEGORIES'
+ * reason: a jurisdiction a ruleset cannot name is one no investor can be
+ * admitted under, so the shape and the engine that reads it cannot drift.
+ *
+ * IT WAS WRITTEN BY HAND IN THREE PLACES — `platform`'s legal-entity schema,
+ * this module's `allowedJurisdictions`, and the HTML `pattern` attribute on the
+ * legal-entity form. That is past CLAUDE.md workflow rule 9's threshold, and the
+ * copies had already drifted in a way nobody could adjudicate: `platform`
+ * trimmed before matching and `compliance` did not, so a leading space was
+ * accepted by one and refused by the other. Neither behaviour was written down
+ * as intended, which is the whole case for a single source.
+ *
+ * TWO FORMS, BECAUSE THERE ARE GENUINELY TWO. Input is case-insensitive because
+ * people type `gb`; storage is upper-case because that is what the column holds
+ * and what `evaluate` compares. `normaliseJurisdiction` is the only bridge, so
+ * "which case is this string in?" has one answer per side rather than one answer
+ * per call site.
+ *
+ * The DB carries `JURISDICTION_SHAPE_SQL` as a CHECK on every column that stores
+ * one — the ADR-0011 currency treatment, where a column born constrained never
+ * needs a normaliser as its only wall.
+ */
+export const JURISDICTION_PATTERN = "[A-Za-z]{2}";
+const JURISDICTION_INPUT = new RegExp(`^${JURISDICTION_PATTERN}$`);
+
+/** The stored form: ISO 3166-1 alpha-2, upper case. Mirrors the DB CHECK. */
+export const JURISDICTION_SHAPE_SQL = "^[A-Z]{2}$";
+
+/** Trims and upper-cases. The only bridge between the input and stored forms. */
+export function normaliseJurisdiction(value: string): string {
+  return value.trim().toUpperCase();
+}
+
+/**
+ * A zod field for a jurisdiction as a person types it.
+ *
+ * Trims before matching — `platform`'s behaviour, chosen over `compliance`'s
+ * because a trailing space in a pasted country code is a typing artefact, not an
+ * assertion — and emits the stored form, so no caller can forget to normalise.
+ */
+export function jurisdictionField(): z.ZodEffects<z.ZodString, string, string> {
+  return z
+    .string()
+    .trim()
+    .regex(JURISDICTION_INPUT, "must be an ISO 3166-1 alpha-2 code")
+    .transform(normaliseJurisdiction);
+}
+
+/** The jurisdiction a blank form starts on — an operating default, not a rule. */
+export const DEFAULT_JURISDICTION = "GB";
+
+/**
  * A money limit inside a ruleset definition.
  *
  * Minor units as a **string**, not a number: `bigint` has no JSON
@@ -179,9 +264,7 @@ export interface RulesetDefinition {
 const compileRulesetSchema = z.object({
   tenantId: z.string().uuid(),
   actorUserId: z.string().uuid(),
-  allowedJurisdictions: z
-    .array(z.string().regex(/^[A-Za-z]{2}$/, "must be ISO 3166-1 alpha-2"))
-    .min(1),
+  allowedJurisdictions: z.array(jurisdictionField()).min(1),
   investorCategories: z.array(z.enum(INVESTOR_CATEGORIES)).min(1),
   minInvestment: moneyLimitSchema,
   maxInvestment: moneyLimitSchema,
@@ -210,7 +293,9 @@ const compileRulesetSchema = z.object({
  */
 function canonicalise(input: z.infer<typeof compileRulesetSchema>): RulesetDefinition {
   return {
-    allowedJurisdictions: [...new Set(input.allowedJurisdictions.map((j) => j.toUpperCase()))].sort(),
+    // Already upper-cased by `jurisdictionField`; the Set still matters, because
+    // "gb" and "GB" ticked together are one jurisdiction, not two.
+    allowedJurisdictions: [...new Set(input.allowedJurisdictions)].sort(),
     investorCategories: [...new Set(input.investorCategories)].sort(),
     minInvestment: canonicalLimit(input.minInvestment),
     maxInvestment: canonicalLimit(input.maxInvestment),
@@ -599,7 +684,35 @@ export type ReasonCode =
   | "SUBJECT_JURISDICTION_NOT_PERMITTED"
   | "AMOUNT_CURRENCY_MISMATCH"
   | "AMOUNT_BELOW_MINIMUM"
-  | "AMOUNT_ABOVE_MAXIMUM";
+  | "AMOUNT_ABOVE_MAXIMUM"
+  | GrantReasonCode;
+
+/**
+ * Grounds on which a GRANT is withheld.
+ *
+ * Separate from the ruleset-judged codes above because they answer a different
+ * question: those say "this ruleset does not permit you", these say "the
+ * platform's own gating rules withheld the grant". A tenant's compiled ruleset
+ * has no opinion about whether an invitation had expired.
+ *
+ * `platform` OBSERVES these facts; `compliance` decides what they mean and in
+ * what order they are reported. That split is why they are reason codes rather
+ * than booleans on a request object.
+ */
+export type GrantReasonCode =
+  | "INVITATION_EXPIRED"
+  | "INVITATION_EMAIL_MISMATCH"
+  | "INVITATION_VENUE_MISMATCH"
+  | "INVITATION_ALREADY_REDEEMED"
+  | "VERIFICATION_REJECTED";
+
+export const GRANT_REASON_CODES = [
+  "INVITATION_EXPIRED",
+  "INVITATION_EMAIL_MISMATCH",
+  "INVITATION_VENUE_MISMATCH",
+  "INVITATION_ALREADY_REDEEMED",
+  "VERIFICATION_REJECTED",
+] as const;
 
 /**
  * The order reasons are reported in, fixed here rather than emerging from the
@@ -610,6 +723,13 @@ export type ReasonCode =
  * changing without anyone deciding to change it. Sorting alphabetically would
  * be stable too, but it would put `AMOUNT_` before `SUBJECT_` and bury who the
  * investor is beneath how much they offered.
+ *
+ * GRANT CODES ARE APPENDED, NEVER INTERLEAVED. The existing order is a contract:
+ * once verdicts are persisted, a replayed decision must report its reasons in
+ * the order it originally did, and inserting a code in the middle would silently
+ * re-order every historical refusal that carries a later code. Appending cannot.
+ * The discipline starts before it strictly binds — adopting it only once the
+ * first verdict is stored would mean remembering to start.
  */
 const REASON_ORDER: readonly ReasonCode[] = [
   "SUBJECT_CATEGORY_UNDECLARED",
@@ -620,6 +740,7 @@ const REASON_ORDER: readonly ReasonCode[] = [
   "AMOUNT_CURRENCY_MISMATCH",
   "AMOUNT_BELOW_MINIMUM",
   "AMOUNT_ABOVE_MAXIMUM",
+  ...GRANT_REASON_CODES,
 ];
 
 /** What is known about the subject at the moment of evaluation. */
@@ -635,7 +756,7 @@ export interface EvaluationSubject {
 }
 
 export interface EvaluationRequest {
-  action: Action;
+  action: RulesetJudgedAction;
   subject: EvaluationSubject;
   /** Omitted for actions that are not about an amount, e.g. VIEW_OFFERING. */
   amount?: Money;
@@ -643,6 +764,28 @@ export interface EvaluationRequest {
   definition: RulesetDefinition;
   rulesetVersion: string;
 }
+
+/**
+ * A grant, judged against platform gating rules.
+ *
+ * A DISCRIMINATED UNION with `EvaluationRequest`, not one type with optional
+ * fields — so the compiler refuses a grant carrying a `rulesetVersion` and
+ * refuses a ruleset-judged action without one. That is the same constraint the
+ * database CHECK enforces at rest, stated at the seam where it can be caught
+ * before a row is ever written.
+ */
+export interface GrantEvaluationRequest {
+  action: GrantAction;
+  subject: EvaluationSubject;
+  /**
+   * The facts `platform` observed. `compliance` decides what they mean — today
+   * "any ground withholds the grant", which is a platform gating rule and may
+   * grow more nuanced without any caller changing.
+   */
+  grounds?: readonly GrantReasonCode[];
+}
+
+export type AnyEvaluationRequest = EvaluationRequest | GrantEvaluationRequest;
 
 /**
  * The pure result. `Verdict` is the PERSISTED form and carries a `verdictId`;
@@ -653,15 +796,22 @@ export interface EvaluationRequest {
 export interface EvaluationResult {
   allowed: boolean;
   reasons: ReasonCode[];
-  rulesetVersion: string;
+  /**
+   * NULL for a grant, and that is the point: a grant is judged by platform
+   * gating rules, not by a tenant's compiled ruleset, so there is no version to
+   * pin. The database enforces the same biconditional on the stored row.
+   */
+  rulesetVersion: string | null;
 }
 
-const evaluateSchema = z.object({
-  action: z.enum(["VIEW_OFFERING", "INVEST", "SELL", "WITHDRAW"]),
-  subject: z.object({
-    investorCategory: z.string().nullable(),
-    jurisdiction: z.string().nullable(),
-  }),
+const subjectSchema = z.object({
+  investorCategory: z.string().nullable(),
+  jurisdiction: z.string().nullable(),
+});
+
+const rulesetJudgedSchema = z.object({
+  action: z.enum(RULESET_JUDGED_ACTIONS),
+  subject: subjectSchema,
   amount: z.object({ amount: z.bigint(), currency: z.string() }).optional(),
   definition: z.object({
     allowedJurisdictions: z.array(z.string()),
@@ -671,6 +821,22 @@ const evaluateSchema = z.object({
   }),
   rulesetVersion: z.string().min(1),
 });
+
+/**
+ * `.strict()` so a grant carrying a `rulesetVersion` is REFUSED rather than
+ * quietly ignored. Without it the extra key would be stripped, the verdict would
+ * be written with a null version, and the caller's mistaken belief that they had
+ * pinned something would survive unchallenged all the way into the audit trail.
+ */
+const grantSchema = z
+  .object({
+    action: z.enum(GRANT_ACTIONS),
+    subject: subjectSchema,
+    grounds: z.array(z.enum(GRANT_REASON_CODES)).default([]),
+  })
+  .strict();
+
+const evaluateSchema = z.discriminatedUnion("action", [rulesetJudgedSchema, grantSchema]);
 
 /**
  * Judges a subject and an amount against a pinned ruleset. Pure: no database,
@@ -694,6 +860,24 @@ export function evaluate(request: unknown): EvaluationResult {
       parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "),
     );
   }
+  /* --- grants: judged by platform gating rules, never by a ruleset ----- */
+  // Narrowed on the whole request rather than on `action` alone, so `isGrantAction`
+  // stays the one structural test — the same prefix the database CHECK keys on.
+  const isGrant = (
+    value: z.infer<typeof evaluateSchema>,
+  ): value is z.infer<typeof grantSchema> => isGrantAction(value.action);
+
+  if (isGrant(parsed.data)) {
+    const grounds = new Set<ReasonCode>(parsed.data.grounds);
+    return {
+      allowed: grounds.size === 0,
+      // Filtered through the same declared order as every other verdict, so a
+      // grant refusal reports its reasons as deterministically as a ruleset one.
+      reasons: REASON_ORDER.filter((code) => grounds.has(code)),
+      rulesetVersion: null,
+    };
+  }
+
   const { subject, amount, definition, rulesetVersion } = parsed.data;
   const found = new Set<ReasonCode>();
 
@@ -750,4 +934,368 @@ export function evaluate(request: unknown): EvaluationResult {
 /** True when `value` is one of this platform's investor categories. */
 function isKnownCategory(value: string): value is InvestorCategory {
   return (INVESTOR_CATEGORIES as readonly string[]).includes(value);
+}
+
+/* ------------------------------------------------------------------ */
+/* Verification seam — the platform orchestrates, it does not verify   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A CDD case for one person at one operator.
+ *
+ * VENDOR-NEUTRAL BY CONSTRUCTION (B6, invariant 8). No name of any candidate
+ * provider appears in this module or anywhere in `src`, and the contract below
+ * is OURS: `start`, `decide`, and a reference we hash. A vendor adapter maps its
+ * own shapes onto this, which is what makes swapping one a provider change
+ * rather than an interface change (the ADR-0008 seam precedent).
+ *
+ * WHAT IS DELIBERATELY ABSENT is as load-bearing as what is here: no identity
+ * documents, no images, no dates of birth, no addresses. Documents and media
+ * stay with the vendor, always (ADR-0009). A `provider_ref` is a pointer, and a
+ * pointer is not personal data in the sense that matters for retention.
+ */
+export interface VerificationCase {
+  id: string;
+  tenantId: string;
+  userId: string;
+  status: "open" | "approved" | "rejected";
+  jurisdiction: string | null;
+  decidedAt: Date | null;
+}
+
+/** SHA-256 hex of a provider reference. The raw value is never stored. */
+function hashProviderRef(raw: string): string {
+  return createHash("sha256").update(raw).digest("hex");
+}
+
+/** Validates at the module boundary, reporting every issue rather than the first. */
+function parseCompliance<T extends z.ZodTypeAny>(schema: T, request: unknown): z.infer<T> {
+  const parsed = schema.safeParse(request);
+  if (!parsed.success) {
+    throw new InvalidRulesetError(
+      parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "),
+    );
+  }
+  return parsed.data;
+}
+
+const startVerificationSchema = z.object({
+  tenantId: z.string().uuid(),
+  userId: z.string().uuid(),
+  /**
+   * The vendor's case reference. In the stub the caller mints one; with a real
+   * provider it is whatever came back from `create case`. Opaque to us either
+   * way — we hash it and never interpret it.
+   */
+  providerRef: z.string().min(1).max(200),
+});
+
+export interface StartVerificationResult {
+  caseId: string;
+  /** True when an existing OPEN case was returned rather than a new one opened. */
+  existing: boolean;
+}
+
+export interface StartedVerification extends StartVerificationResult {
+  /**
+   * The raw reference, returned ONCE and only when a case was newly opened.
+   *
+   * Only a hash is stored, so this is the single opportunity to hold it — the
+   * same shape as the invitation link, and for the same reason. `null` for an
+   * existing case is not an oversight: the value is genuinely unrecoverable, and
+   * returning something that looked like it would be a lie.
+   *
+   * With a real provider this is the vendor's own case reference and the
+   * platform never needs it again. With the stub it is what drives the simulated
+   * webhook, which is why the demo surfaces it.
+   */
+  providerRef: string | null;
+}
+
+/**
+ * Opens a case, or returns the open one this operator already has.
+ *
+ * GET-OR-CREATE against the partial unique, not "create and hope". B8 says one
+ * open case per `(tenant, user)` serves all of that tenant's venues, so an
+ * investor who starts verification from a second venue must land on the case
+ * they already have — pressing the button twice is not two investigations.
+ *
+ * The race is settled by the database rather than by checking first: two
+ * concurrent starts both attempt the insert, one loses on the partial unique,
+ * and the loser reads back the winner's row. A check-then-insert would leave a
+ * window where both see nothing and both insert.
+ */
+export async function startVerification(request: unknown): Promise<StartVerificationResult> {
+  const input = parseCompliance(startVerificationSchema, request);
+
+  return withTenant(input.tenantId, async (tx) => {
+    const inserted = await tx
+      .insert(kycCases)
+      .values({
+        tenantId: input.tenantId,
+        userId: input.userId,
+        providerRefHash: hashProviderRef(input.providerRef),
+      })
+      .onConflictDoNothing()
+      .returning({ id: kycCases.id });
+
+    const row = inserted[0];
+    if (row) return { caseId: row.id, existing: false };
+
+    const open = await tx
+      .select({ id: kycCases.id })
+      .from(kycCases)
+      .where(and(eq(kycCases.userId, input.userId), eq(kycCases.status, "open")))
+      .limit(1);
+
+    const found = open[0];
+    if (!found) {
+      throw new InvalidRulesetError("verification case could not be opened or read back");
+    }
+    return { caseId: found.id, existing: true };
+  });
+}
+
+/**
+ * The case a provider reference names, read with NO tenant context.
+ *
+ * This is the webhook's only way in, and it is deliberately the narrowest one:
+ * holding a reference admits its one row and nothing else. The row names the
+ * tenant, and the caller opens tenant context from there.
+ */
+export async function readCaseByProviderRef(providerRef: string): Promise<VerificationCase | null> {
+  if (typeof providerRef !== "string" || providerRef.length === 0) return null;
+
+  const rows = await withProviderRef(hashProviderRef(providerRef), (tx) =>
+    tx
+      .select({
+        id: kycCases.id,
+        tenantId: kycCases.tenantId,
+        userId: kycCases.userId,
+        status: kycCases.status,
+        jurisdiction: kycCases.jurisdiction,
+        decidedAt: kycCases.decidedAt,
+      })
+      .from(kycCases)
+      .limit(1),
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * The operator's most recent approved case for this person, if any.
+ *
+ * ORDERED DETERMINISTICALLY rather than relying on there being at most one. The
+ * partial unique bounds the OPEN set, not the closed one, so approvals
+ * accumulate as history — and a read that would return an arbitrary row when
+ * history grows is a read that works until it quietly does not.
+ */
+export async function readApprovedCase(
+  tenantId: string,
+  userId: string,
+): Promise<{ jurisdiction: string | null; decidedAt: Date | null } | null> {
+  const rows = await withTenant(tenantId, (tx) =>
+    tx
+      .select({ jurisdiction: kycCases.jurisdiction, decidedAt: kycCases.decidedAt })
+      .from(kycCases)
+      .where(and(eq(kycCases.userId, userId), eq(kycCases.status, "approved")))
+      .orderBy(desc(kycCases.decidedAt), desc(kycCases.id))
+      .limit(1),
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * The status of this person's most relevant case at one operator, or null.
+ *
+ * READ UNDER `withUser` ALONE — no tenant context. `kyc_cases_self_read` admits
+ * exactly this user's rows, which is the narrowest door that answers "have I
+ * started verification?", and the only one an investor can open: they have no
+ * tenant, so `withTenant` here would mean the server asserting an authority the
+ * caller does not have.
+ *
+ * `tenantId` filters IN the query rather than through a policy, deliberately.
+ * The policy is what makes the read safe; this is what makes it correct — a
+ * person verified at operator X must not read as verified at operator Y (B8's
+ * cross-tenant half).
+ *
+ * An OPEN case wins over a decided one: if this person has re-started after a
+ * rejection, "in progress" is the true answer.
+ */
+export async function readCaseStatusForUser(
+  tenantId: string,
+  userId: string,
+): Promise<"open" | "approved" | "rejected" | null> {
+  const rows = await withUser(userId, (tx) =>
+    tx
+      .select({ status: kycCases.status, decidedAt: kycCases.decidedAt })
+      .from(kycCases)
+      .where(and(eq(kycCases.userId, userId), eq(kycCases.tenantId, tenantId)))
+      .orderBy(desc(kycCases.decidedAt), desc(kycCases.id)),
+  );
+  if (rows.length === 0) return null;
+  if (rows.some((r) => r.status === "open")) return "open";
+  return rows[0]?.status ?? null;
+}
+
+const decideCaseSchema = z.object({
+  tenantId: z.string().uuid(),
+  caseId: z.string().uuid(),
+  outcome: z.enum(["approved", "rejected"]),
+  /** Present on approval; the jurisdiction the provider asserted. */
+  jurisdiction: jurisdictionField().optional(),
+});
+
+/**
+ * Records the provider's decision on a case.
+ *
+ * Only an OPEN case transitions. A redelivered webhook finds the case already
+ * decided and changes nothing, which is what makes the whole outcome path
+ * idempotent without a dedupe table.
+ */
+export async function decideCase(
+  request: unknown,
+): Promise<{ transitioned: boolean; decidedAt: Date; jurisdiction: string | null }> {
+  const input = parseCompliance(decideCaseSchema, request);
+  const decidedAt = new Date();
+
+  return withTenant(input.tenantId, async (tx) => {
+    const updated = await tx
+      .update(kycCases)
+      .set({
+        status: input.outcome,
+        decidedAt,
+        jurisdiction: input.jurisdiction ?? null,
+      })
+      .where(and(eq(kycCases.id, input.caseId), eq(kycCases.status, "open")))
+      .returning({ decidedAt: kycCases.decidedAt, jurisdiction: kycCases.jurisdiction });
+
+    const row = updated[0];
+    if (row) {
+      return {
+        transitioned: true,
+        decidedAt: row.decidedAt ?? decidedAt,
+        jurisdiction: row.jurisdiction,
+      };
+    }
+
+    // Already decided. Report what it was decided as, so a redelivery is a
+    // no-op that still tells the caller the truth rather than an error.
+    const settled = await tx
+      .select({ decidedAt: kycCases.decidedAt, jurisdiction: kycCases.jurisdiction })
+      .from(kycCases)
+      .where(eq(kycCases.id, input.caseId))
+      .limit(1);
+
+    const found = settled[0];
+    if (!found) throw new InvalidRulesetError("no such verification case for this tenant");
+    return {
+      transitioned: false,
+      decidedAt: found.decidedAt ?? decidedAt,
+      jurisdiction: found.jurisdiction,
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Verdict persistence — the audit trail (ADR-0005)                    */
+/* ------------------------------------------------------------------ */
+
+export interface RecordVerdictRequest {
+  tenantId: string;
+  /** The user the decision is about. */
+  subjectId: string;
+  action: Action;
+  allowed: boolean;
+  reasons: readonly string[];
+  /** NULL exactly for grants — the database enforces the biconditional. */
+  rulesetVersion: string | null;
+  /** Full input snapshot, so the decision is replayable. */
+  context: Record<string, unknown>;
+  /**
+   * Idempotency key, unique per tenant. A redelivered webhook must leave ONE
+   * verdict. Strongly recommended for anything a caller might retry.
+   */
+  reference?: string;
+}
+
+export interface RecordVerdictResult {
+  verdictId: string;
+  deduplicated: boolean;
+}
+
+const recordVerdictSchema = z.object({
+  tenantId: z.string().uuid(),
+  subjectId: z.string().uuid(),
+  action: z.enum([...RULESET_JUDGED_ACTIONS, ...GRANT_ACTIONS]),
+  allowed: z.boolean(),
+  reasons: z.array(z.string()),
+  rulesetVersion: z.string().min(1).nullable(),
+  context: z.record(z.unknown()),
+  reference: z.string().min(1).max(200).optional(),
+});
+
+/**
+ * Appends a verdict. INSERT-only by grant; a correction is a new row.
+ *
+ * IT OPENS ITS OWN TRANSACTION, exactly as `recordEvent` does, and for the same
+ * reason: `verdicts` is this module's table, and a caller in `platform` cannot
+ * write it without either reading another module's table (iron rule 5) or
+ * sharing a live handle across a boundary that becomes a gRPC call at
+ * extraction (modules/README rule 3). ADR-0016 decision 4 made exactly this
+ * trade already, and rejected the literal same-transaction check for it.
+ *
+ * SO THE ORDER IS THE SAFETY PROPERTY, and callers must keep it: **record the
+ * verdict BEFORE performing the grant.** Two commits cannot be made atomic
+ * across a module boundary, but they can be arranged so the survivable failure
+ * is the one that happens. A crash between them then leaves a verdict with no
+ * grant — an judgment that was reached and not acted on, which is inert and
+ * self-evidently so — rather than a grant with no verdict, which is standing
+ * nobody can account for. `reference` makes the retry idempotent.
+ *
+ * The biconditional on `ruleset_version` is enforced in SQL, not here: a CHECK
+ * cannot be bypassed by a caller that constructs the row a different way.
+ */
+export async function recordVerdict(request: RecordVerdictRequest): Promise<RecordVerdictResult> {
+  const parsed = recordVerdictSchema.safeParse(request);
+  if (!parsed.success) {
+    throw new InvalidRulesetError(
+      parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "),
+    );
+  }
+  const input = parsed.data;
+
+  return withTenant(input.tenantId, async (tx) => {
+    const inserted = await tx
+      .insert(verdicts)
+      .values({
+        tenantId: input.tenantId,
+        subjectId: input.subjectId,
+        action: input.action,
+        allowed: input.allowed,
+        reasons: [...input.reasons],
+        rulesetVersion: input.rulesetVersion,
+        context: input.context,
+        reference: input.reference ?? null,
+      })
+      .onConflictDoNothing({ target: [verdicts.tenantId, verdicts.reference] })
+      .returning({ id: verdicts.id });
+
+    const row = inserted[0];
+    if (row) return { verdictId: row.id, deduplicated: false };
+
+    if (!input.reference) {
+      throw new InvalidRulesetError("insert appended no verdict and no reference was supplied");
+    }
+
+    const existing = await tx
+      .select({ id: verdicts.id })
+      .from(verdicts)
+      .where(and(eq(verdicts.tenantId, input.tenantId), eq(verdicts.reference, input.reference)))
+      .limit(1);
+
+    const found = existing[0];
+    if (!found) throw new InvalidRulesetError("conflicting verdict could not be read back");
+    return { verdictId: found.id, deduplicated: true };
+  });
 }

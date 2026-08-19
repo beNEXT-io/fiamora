@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
+import { DEFAULT_JURISDICTION, JURISDICTION_PATTERN } from "@/modules/compliance";
 import {
   InvalidRequestError,
   LegalEntityConflictError,
@@ -127,8 +128,11 @@ export function LegalEntitySection({
           name="jurisdiction"
           required
           maxLength={2}
-          pattern="[A-Za-z]{2}"
-          defaultValue="GB"
+          // Derived, never restated. The browser check and the server check are
+          // then the same rule by construction rather than by anyone
+          // remembering to change two places (workflow rule 9).
+          pattern={JURISDICTION_PATTERN}
+          defaultValue={DEFAULT_JURISDICTION}
           className={`${inputClass} w-24 font-mono uppercase`}
         />
         <p className="-mt-1 text-xs text-neutral-500">

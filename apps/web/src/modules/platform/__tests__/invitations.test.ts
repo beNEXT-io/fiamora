@@ -44,12 +44,25 @@ describe("invitations and participations", () => {
   async function reset() {
     const tenants = [[TENANT_ONE, TENANT_TWO]];
     await owner.query(`delete from events where tenant_id = any($1::uuid[])`, tenants);
+    // Step 3's two tables, ahead of everything they reference. `verdicts` names
+    // a tenant and a user, `kyc_cases` the same, so both outlive a naive
+    // tenant delete and block it.
+    await owner.query(`delete from verdicts where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from kyc_cases where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from participations where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from invitations where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from marketplaces where tenant_id = any($1::uuid[])`, tenants);
     // By USER, not by tenant: some tests exercise the issuer path, which
     // provisions tenants of its own — and a membership left behind there blocks
     // the user delete below with a foreign key nobody was looking for.
+    await owner.query(
+      `delete from verdicts where subject_id in
+         (select id from users where email like 'inv-%@example.invalid')`,
+    );
+    await owner.query(
+      `delete from kyc_cases where user_id in
+         (select id from users where email like 'inv-%@example.invalid')`,
+    );
     await owner.query(
       `delete from memberships where user_id in
          (select id from users where email like 'inv-%@example.invalid')`,

@@ -1,6 +1,6 @@
 # ADR-0013 — Offering visibility: default-deny; promotion is a compliance gate
 
-**Status**: accepted · 2026-08-15
+**Status**: accepted · 2026-08-15 · **amended 2026-08-19 — see the note at the end on decision 2's three transitions**
 **Related**: ADR-0004 (tenancy/RLS, fail-closed), ADR-0005 (verdicts), ADR-0009 (deferred-register style), ADR-0012 (two axes — viewing is venue-axis participation), SPEC-0002 step 6 (the question that surfaced this), the licensing roadmap (authorisation timeline).
 
 ## Context
@@ -100,3 +100,48 @@ review, not legal advice.)
   investor slice must build the membership-scoped read path before any
   investor sees anything (no shortcut demo page); and CC holds one more ADR
   as binding context.
+
+---
+
+## Amendment, 2026-08-19 — decision 2's three transitions are two writes
+
+Recorded here rather than only in SPEC-0003, because **this ADR owns the
+transition list**: a reader who has only this document must not go hunting for a
+third verdict kind that rightly does not exist.
+
+Decision 2 names three grants — *invitation accepted, verification cleared,
+membership activated*. Two of them are **one write** in the shipped code.
+`redeemInvitation` creates the participation directly in its granted state;
+there is no `invited → active` transition, because nothing ever wrote the
+intermediate value and nothing read it. Accepting the invitation IS the
+activation. The column that implied otherwise was removed in SPEC-0003 step 3
+under ADR-0014's rule, and returns with the operator's suspend/reinstate
+feature, which is what will define what a participation's status means.
+
+So the verdicts are two, not three:
+
+| Transition | Verdict |
+|---|---|
+| invitation accepted **+** membership activated | one `GRANT_PARTICIPATION` |
+| verification cleared **or refused** | one `GRANT_VERIFICATION` |
+
+The `GRANT_PARTICIPATION` context snapshot carries what acceptance contributed —
+the invitation, its sender, the venue — so the single row answers both names'
+questions from itself rather than requiring a second verdict with identical
+inputs.
+
+**"Membership activated" means the INVESTOR axis**, i.e. what became
+`participations`. Settled on this ADR's own text: its Related header binds it to
+"ADR-0012 (two axes — viewing is venue-axis participation)"; decision 2
+introduces the list as "the grants that make **an investor** eligible to view";
+invariant 3 says "**marketplace** membership", and `memberships` is tenant-scoped
+with no marketplace column, no invitation, no verification and no activation.
+This ADR predates the word `participations` by three days, so "membership" was
+the only noun available. **No staff-axis treatment is implied**, and none is
+proposed.
+
+**Invariant 3 is now met, including for refusals.** A rejection persists a
+`GRANT_VERIFICATION` verdict with `allowed = false`: the case event proves what
+the provider said, and the verdict proves the platform withheld the grant on it.
+Two different facts, and the trail must not have a hole exactly where the story
+is "we refused".

@@ -19,7 +19,19 @@ import {
   tenants,
   users,
 } from "@/db/schema";
-import { INVESTOR_CATEGORIES, resolveForPublish } from "@/modules/compliance";
+import {
+  type GrantReasonCode,
+  INVESTOR_CATEGORIES,
+  decideCase,
+  evaluate,
+  jurisdictionField,
+  readApprovedCase,
+  readCaseByProviderRef,
+  readCaseStatusForUser,
+  recordVerdict,
+  resolveForPublish,
+  startVerification,
+} from "@/modules/compliance";
 import { assertCurrency, isOfferable, parseMoney, recordEvent } from "@/modules/ledger";
 
 export type TenantId = string & { readonly __brand: "TenantId" };
@@ -1185,11 +1197,12 @@ const createLegalEntitySchema = z.object({
   actorUserId: z.string().uuid(),
   legalName: z.string().trim().min(1).max(200),
   entityKind: z.enum(ENTITY_KINDS),
-  /** ISO 3166-1 alpha-2, normalised to upper case before use. */
-  jurisdiction: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z]{2}$/, "must be an ISO 3166-1 alpha-2 code"),
+  /**
+   * ISO 3166-1 alpha-2. The shape and the upper-casing both come from
+   * `compliance`, which owns them — `platform` states no jurisdiction rule of
+   * its own, exactly as it states no investor-category values (B19a).
+   */
+  jurisdiction: jurisdictionField(),
   /** Absent for a natural person, who has no company number. */
   registrationRef: z.string().trim().min(1).max(100).optional(),
 });
@@ -1217,7 +1230,9 @@ export async function createLegalEntity(request: unknown): Promise<CreateLegalEn
   await assertMembership(input.actorUserId, input.tenantId);
 
   const legalName = tidyName(input.legalName);
-  const jurisdiction = input.jurisdiction.toUpperCase();
+  // Already normalised by `jurisdictionField` — the validator emits the stored
+  // form, so no caller can forget to upper-case before the unique key uses it.
+  const jurisdiction = input.jurisdiction;
   const registrationRef = input.registrationRef
     ? canonicalRegistrationRef(input.registrationRef)
     : null;
@@ -1684,6 +1699,8 @@ export interface InvitationSummary {
   status: string;
   expiresAt: Date;
   redeemedBy: string | null;
+  /** Selected because the GRANT_PARTICIPATION verdict's context names it. */
+  invitedBy: string;
 }
 
 /**
@@ -1707,6 +1724,7 @@ export async function readInvitationByToken(token: string): Promise<InvitationSu
         status: invitations.status,
         expiresAt: invitations.expiresAt,
         redeemedBy: invitations.redeemedBy,
+        invitedBy: invitations.invitedBy,
       })
       .from(invitations)
       .limit(1),
@@ -1755,23 +1773,39 @@ export async function redeemInvitation(request: unknown): Promise<RedeemInvitati
   const input = parse(redeemInvitationSchema, request);
 
   const invitation = await readInvitationByToken(input.token);
+  // NOT VERDICT-BEARING, and it cannot be: no invitation resolved, so no tenant
+  // is knowable, so there is nowhere lawful to write. A verdict for a token that
+  // names no tenant would have to guess one, which is the forgery iron rule 2
+  // exists to prevent. A typed refusal is the whole answer.
   if (!invitation) throw new UnknownInvitationError();
+
+  /*
+   * FROM HERE THE TENANT IS KNOWN, so every refusal is evidence (ADR-0005:
+   * refusals are first-class). The grounds are COLLECTED rather than thrown on
+   * sight: the verdict records all of them, while the error reports the first,
+   * which keeps the caller's contract unchanged and still answers "why" in full.
+   */
+  const grounds: GrantReasonCode[] = [];
 
   // Already spent. Refused — UNLESS it was this same user who spent it, in which
   // case this is a double-submit and the honest answer is the participation they
   // already have. Refusing a retry would show an error to someone who succeeded,
   // and the distinction is exactly `redeemed_by`: a DIFFERENT person presenting
   // a used token is the case B2 exists to refuse.
+  //
+  // The same-user branch is idempotency, not evidence, so it contributes NO
+  // ground: nothing was withheld. It is safe because the lookup below is scoped
+  // to `userId`, so the row returned is the presenter's own or there is none.
   if (invitation.status === "redeemed" && invitation.redeemedBy !== input.userId) {
-    throw new InvitationAlreadyRedeemedError();
+    grounds.push("INVITATION_ALREADY_REDEEMED");
   }
 
   // Computed, not stored (B2b): the only writer of a stored `expired` would be a
   // job this slice does not have, so the flag would sit permanently false.
-  if (invitation.expiresAt.getTime() <= Date.now()) throw new InvitationExpiredError();
+  if (invitation.expiresAt.getTime() <= Date.now()) grounds.push("INVITATION_EXPIRED");
 
   // B2a. Compared lower-cased on both sides, as `users.email` is stored.
-  if (invitation.email !== input.email.toLowerCase()) throw new InvitationEmailMismatchError();
+  if (invitation.email !== input.email.toLowerCase()) grounds.push("INVITATION_EMAIL_MISMATCH");
 
   if (input.marketplaceSlug) {
     const venue = await withTenant(invitation.tenantId, (tx) =>
@@ -1781,13 +1815,71 @@ export async function redeemInvitation(request: unknown): Promise<RedeemInvitati
         .where(eq(marketplaces.slug, input.marketplaceSlug as string))
         .limit(1),
     );
-    if (venue[0]?.id !== invitation.marketplaceId) throw new InvitationVenueMismatchError();
+    if (venue[0]?.id !== invitation.marketplaceId) grounds.push("INVITATION_VENUE_MISMATCH");
   }
+
+  /*
+   * THE VERDICT IS WRITTEN BEFORE THE GRANT, and the order is the safety
+   * property. `verdicts` is compliance's table, so it cannot join this module's
+   * transaction without sharing a live handle across a boundary that becomes a
+   * gRPC call at extraction (modules/README rule 3) — the trade ADR-0016
+   * decision 4 already made and recorded.
+   *
+   * Two commits cannot be made atomic across that boundary, but they can be
+   * ordered so the survivable failure is the one that happens: a crash between
+   * them leaves a verdict with no grant, which is a judgment reached and not
+   * acted on — inert, and visibly so. The reverse would leave standing nobody
+   * can account for, which is the case Amendment 2 exists to forbid.
+   */
+  const judgment = evaluate({
+    action: "GRANT_PARTICIPATION",
+    subject: { investorCategory: null, jurisdiction: null },
+    grounds,
+  });
+
+  await recordVerdict({
+    tenantId: invitation.tenantId,
+    subjectId: input.userId,
+    action: "GRANT_PARTICIPATION",
+    allowed: judgment.allowed,
+    reasons: judgment.reasons,
+    rulesetVersion: judgment.rulesetVersion,
+    // What acceptance contributed, so this one row answers both of ADR-0013's
+    // names — who invited, when it was redeemed, which venue — without anyone
+    // having to reconstruct it from a second verdict that does not exist.
+    context: {
+      invitationId: invitation.id,
+      marketplaceId: invitation.marketplaceId,
+      invitedBy: invitation.invitedBy,
+      invitationStatus: invitation.status,
+      expiresAt: invitation.expiresAt.toISOString(),
+    },
+    reference: `grant.participation:${invitation.id}:${input.userId}`,
+  });
+
+  // The first ground reported as its typed error, so the caller's contract is
+  // exactly what it was. The verdict above already holds all of them.
+  if (grounds.includes("INVITATION_ALREADY_REDEEMED")) throw new InvitationAlreadyRedeemedError();
+  if (grounds.includes("INVITATION_EXPIRED")) throw new InvitationExpiredError();
+  if (grounds.includes("INVITATION_EMAIL_MISMATCH")) throw new InvitationEmailMismatchError();
+  if (grounds.includes("INVITATION_VENUE_MISMATCH")) throw new InvitationVenueMismatchError();
+
+  // BORN VERIFIED, when this operator has already cleared this person.
+  //
+  // The late joiner: approved via venue A, then invited to venue B of the same
+  // tenant. B8 says KYC is once per operator and never per venue, so there is no
+  // webhook coming for venue B — the standing has to be applied at birth or it
+  // never arrives, and the invitee would be asked to verify a second time for
+  // the same operator, which B8 says is neither required nor possible.
+  const cleared = await readApprovedCase(invitation.tenantId, input.userId);
 
   const participationId = randomUUID();
   const created = await withTenant(invitation.tenantId, async (tx) => {
     // Already joined this venue? Return that, idempotently — a double-submitted
-    // redemption is a retry, not a second relationship.
+    // redemption is a retry, not a second relationship. Scoped to `userId`, so
+    // what comes back is the presenter's own row or nothing at all: the
+    // idempotent path never hands over a participation on identity it did not
+    // check.
     const existing = await tx
       .select({ id: participations.id })
       .from(participations)
@@ -1806,7 +1898,11 @@ export async function redeemInvitation(request: unknown): Promise<RedeemInvitati
       marketplaceId: invitation.marketplaceId,
       userId: input.userId,
       invitationId: invitation.id,
-      status: "active",
+      // Both fields or neither — never `verified_at` alone. A verified
+      // participation with a null jurisdiction makes `evaluate` report
+      // SUBJECT_JURISDICTION_UNDECLARED about someone who is in fact verified.
+      verifiedAt: cleared?.decidedAt ?? null,
+      jurisdiction: cleared?.jurisdiction ?? null,
     });
 
     // Same transaction as the insert: a participation without its invitation
@@ -1892,4 +1988,241 @@ export async function declareCategorisation(request: unknown): Promise<{ partici
   });
 
   return { participationId: input.participationId };
+}
+
+/* ------------------------------------------------------------------ */
+/* Verification (SPEC-0003 step 3)                                     */
+/* ------------------------------------------------------------------ */
+
+/** Thrown when a webhook names a case that does not exist. Discloses nothing. */
+export class UnknownVerificationCaseError extends Error {
+  readonly name = "UnknownVerificationCaseError";
+  constructor() {
+    super("No verification case for that reference.");
+  }
+}
+
+const startVerificationForParticipantSchema = z.object({
+  participationId: z.string().uuid(),
+  userId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+});
+
+/**
+ * The investor starts their own verification (SPEC-0003 step 3, founder ruling).
+ *
+ * SUBJECT-INITIATED, DELIBERATELY. Every real vendor flow is subject-present and
+ * subject-initiated, so a stub that opened a case automatically at redemption
+ * would teach a contract no adapter could honour — and invariant 8 says a vendor
+ * change must be a provider change, never an interface change. It also keeps CDD
+ * commencing when the subject engages, rather than manufacturing cases for
+ * invitees who never come back, which would be workflow debris with a regulatory
+ * flavour.
+ *
+ * GET-OR-CREATE, so a second venue of the same operator finds the case that
+ * already exists rather than opening a second (B8).
+ */
+export async function startVerificationForParticipant(
+  request: unknown,
+): Promise<{ caseId: string; existing: boolean; providerRef: string | null }> {
+  const input = parse(startVerificationForParticipantSchema, request);
+
+  // The participation is the authority for "this person belongs to this venue".
+  // Scoped to `userId`, so nobody can start verification on another person's
+  // behalf by naming their participation id.
+  const owned = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({ id: participations.id })
+      .from(participations)
+      .where(
+        and(eq(participations.id, input.participationId), eq(participations.userId, input.userId)),
+      )
+      .limit(1),
+  );
+  if (!owned[0]) throw new InvalidRequestError("no such participation for this user");
+
+  // Minted here so it can be RETURNED. Only a hash is stored, so a reference
+  // that is not handed back at this moment is gone — which is correct for a real
+  // provider (it keeps its own) and would make the stub undrivable, including by
+  // the demo and by `pnpm smoke`.
+  const providerRef = randomUUID();
+  const started = await startVerification({
+    tenantId: input.tenantId,
+    userId: input.userId,
+    providerRef,
+  });
+
+  if (!started.existing) {
+    await recordEvent({
+      tenantId: input.tenantId,
+      stream: `kycCase:${started.caseId}`,
+      type: "VerificationStarted",
+      // NO PROVIDER REF. It is a credential the webhook presents, and an event
+      // payload is the one place a credential is guaranteed to be readable
+      // forever by anyone who can read the audit trail.
+      payload: { caseId: started.caseId, userId: input.userId },
+      actorUserId: input.userId,
+      reference: `verification.started:${started.caseId}`,
+    });
+  }
+
+  // Null for an existing case, because it genuinely cannot be recovered — the
+  // stored form is a hash. Returning a fresh one would hand back a reference
+  // that names nothing.
+  return { ...started, providerRef: started.existing ? null : providerRef };
+}
+
+const applyCaseOutcomeSchema = z.object({
+  providerRef: z.string().min(1).max(200),
+  outcome: z.enum(["approved", "rejected"]),
+  jurisdiction: z.string().optional(),
+});
+
+/**
+ * Applies a provider's decision — the webhook's whole job (B7).
+ *
+ * THE ORDER IS THE SAFETY PROPERTY, and it is the same choreography redemption
+ * uses. The reference resolves ONE case with no tenant context; that row names
+ * its tenant; only then is tenant context opened to write. A webhook body is the
+ * least trustworthy input in the system, so there is deliberately no tenant
+ * parameter in it to forge.
+ *
+ * Then: decide, record the verdict, and only afterwards grant standing. A crash
+ * between any two leaves something inert — a decided case nobody acted on, or a
+ * judgment nobody applied — and never standing that no verdict accounts for.
+ * Every step is idempotent, so a redelivery converges rather than duplicating.
+ *
+ * STAMPS EVERY PARTICIPATION of the `(tenant, user)`, not just one. B8 says KYC
+ * is once per operator and serves all of that operator's venues, so a person in
+ * two of this tenant's venues gets standing in both from one approval.
+ */
+export async function applyCaseOutcome(
+  request: unknown,
+): Promise<{ tenantId: string; stamped: number; transitioned: boolean }> {
+  const input = parse(applyCaseOutcomeSchema, request);
+
+  const kycCase = await readCaseByProviderRef(input.providerRef);
+  if (!kycCase) throw new UnknownVerificationCaseError();
+
+  const decided = await decideCase({
+    tenantId: kycCase.tenantId,
+    caseId: kycCase.id,
+    outcome: input.outcome,
+    jurisdiction: input.jurisdiction,
+  });
+
+  const approved = input.outcome === "approved";
+
+  // Judgment in `compliance`; persistence follows it. A refusal is evidence too
+  // (ADR-0005) — the case event proves what the provider said, and this proves
+  // the platform withheld the grant on it. Two different facts, and the trail
+  // must not have a hole exactly where the story is "we refused".
+  const judgment = evaluate({
+    action: "GRANT_VERIFICATION",
+    subject: { investorCategory: null, jurisdiction: decided.jurisdiction },
+    grounds: approved ? [] : (["VERIFICATION_REJECTED"] as const),
+  });
+
+  await recordVerdict({
+    tenantId: kycCase.tenantId,
+    subjectId: kycCase.userId,
+    action: "GRANT_VERIFICATION",
+    allowed: judgment.allowed,
+    reasons: judgment.reasons,
+    rulesetVersion: judgment.rulesetVersion,
+    // No provider ref here either — a verdict context is audit-readable forever.
+    context: { caseId: kycCase.id, outcome: input.outcome, jurisdiction: decided.jurisdiction },
+    reference: `grant.verification:${kycCase.id}`,
+  });
+
+  let stamped = 0;
+  if (approved) {
+    const rows = await withTenant(kycCase.tenantId, (tx) =>
+      tx
+        .update(participations)
+        .set({ verifiedAt: decided.decidedAt, jurisdiction: decided.jurisdiction })
+        .where(eq(participations.userId, kycCase.userId))
+        .returning({ id: participations.id }),
+    );
+    stamped = rows.length;
+  }
+
+  await recordEvent({
+    tenantId: kycCase.tenantId,
+    stream: `kycCase:${kycCase.id}`,
+    type: approved ? "VerificationApproved" : "VerificationRejected",
+    payload: { caseId: kycCase.id, userId: kycCase.userId, jurisdiction: decided.jurisdiction },
+    reference: `verification.${input.outcome}:${kycCase.id}`,
+  });
+
+  return { tenantId: kycCase.tenantId, stamped, transitioned: decided.transitioned };
+}
+
+export interface ParticipantStanding {
+  participationId: string;
+  tenantId: string;
+  /** Non-null once verification cleared — the standing step 4's reads filter on. */
+  verifiedAt: Date | null;
+  /** `null` when no case has been started: absence of a row, not a status. */
+  caseStatus: "open" | "approved" | "rejected" | null;
+}
+
+/**
+ * What one investor's standing at one venue is (B11's three states).
+ *
+ * UNDER `withUser` ALONE, with NO tenant context anywhere — the founder's ruling
+ * 1, and the C1 lesson it comes from: permissive policies OR, so establishing a
+ * broad context and narrowing it with policy lets the broad one win. Narrow the
+ * context instead. An investor has no tenant to establish in the first place
+ * (invariant 1), so any code path here that reached for one would be inventing
+ * authority rather than exercising it.
+ *
+ * Three reads, each through the narrowest door that answers its question: the
+ * venue by public slug, the participation by self-read, the case by self-read.
+ * None of them can see another person's row, and none needs to.
+ */
+export async function readParticipantStanding(
+  userId: string,
+  marketplaceSlug: string,
+): Promise<ParticipantStanding | null> {
+  const slug = z.string().regex(SLUG_PATTERN).safeParse(marketplaceSlug);
+  if (!slug.success) return null;
+
+  const venue = await withPublicSlug(slug.data, (tx) =>
+    tx
+      .select({ id: marketplaces.id })
+      .from(marketplaces)
+      .where(eq(marketplaces.slug, slug.data))
+      .limit(1),
+  );
+  const venueId = venue[0]?.id;
+  if (!venueId) return null;
+
+  const rows = await withUser(userId, (tx) =>
+    tx
+      .select({
+        id: participations.id,
+        tenantId: participations.tenantId,
+        verifiedAt: participations.verifiedAt,
+      })
+      .from(participations)
+      .where(
+        and(eq(participations.marketplaceId, venueId), eq(participations.userId, userId)),
+      )
+      .limit(1),
+  );
+  const participation = rows[0];
+  if (!participation) return null;
+
+  // The case is per OPERATOR, not per venue (B8), so it is read by tenant rather
+  // than by marketplace — the same case serves every venue of this tenant, which
+  // is the whole point of "KYC once per operator, never per venue".
+  const caseStatus = await readCaseStatusForUser(participation.tenantId, userId);
+
+  return {
+    participationId: participation.id,
+    tenantId: participation.tenantId,
+    verifiedAt: participation.verifiedAt,
+    caseStatus,
+  };
 }

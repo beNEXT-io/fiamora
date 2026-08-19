@@ -337,3 +337,50 @@ export class InvalidInvitationTokenError extends Error {
     super(`Invitation token hash must be 64 hex characters (received ${typeof received}).`);
   }
 }
+
+/**
+ * Reads exactly one KYC case, by the hash of the provider reference (SPEC-0003
+ * step 3).
+ *
+ * THE FIFTH CHICKEN-AND-EGG, and structurally the invitation one again. A
+ * verification webhook arrives with no session at all — no user, no membership,
+ * no tenant — and the row that would tell it which tenant is the row it needs
+ * tenant context to read. So the same choreography answers it:
+ *
+ *   1. the caller presents a provider ref; this admits exactly its case row;
+ *   2. that row NAMES its tenant;
+ *   3. only then is `withTenant` opened to write.
+ *
+ * Tenant context is established because the reference proved which tenant, never
+ * from anything the caller said. A webhook body is the least trustworthy input
+ * in the system — anyone can POST one — so a `tenant_id` field in it would be a
+ * forgery surface, and there is deliberately no parameter here to forge.
+ *
+ * It carries the HASH, for `withInvitationToken`'s reason: a GUC is visible in
+ * `pg_stat_activity` and any statement log, and the stored column is a hash too,
+ * so neither a session dump nor a table dump yields a usable reference.
+ *
+ * FOR SELECT only. It cannot write, cannot enumerate, and unset matches nothing.
+ */
+export async function withProviderRef<T>(
+  providerRefHash: string,
+  fn: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>,
+): Promise<T> {
+  if (typeof providerRefHash !== "string" || !/^[0-9a-f]{64}$/.test(providerRefHash)) {
+    throw new InvalidProviderRefError(providerRefHash);
+  }
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.provider_ref_hash', ${providerRefHash}, true)`);
+    return fn(tx);
+  });
+}
+
+/** Thrown when a provider-ref hash is not a SHA-256 hex digest. */
+export class InvalidProviderRefError extends Error {
+  readonly name = "InvalidProviderRefError";
+  constructor(received: unknown) {
+    // Never echoes the value, for `InvalidInvitationTokenError`'s reason.
+    super(`Provider ref hash must be 64 hex characters (received ${typeof received}).`);
+  }
+}

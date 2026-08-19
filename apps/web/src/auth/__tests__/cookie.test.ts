@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inviteCookie } from "@/app/_lib/invite-cookie";
+import { verificationRefCookie } from "@/app/_lib/verification-ref-cookie";
 import { filesMatching } from "@/test/source-scan";
 import { resetAuthEnvForTests } from "../env";
 import { pendingCookie } from "../pending";
@@ -27,6 +28,15 @@ const COOKIES = [
   { base: "fiamora_session", get: () => sessionCookie(), refusal: /session cookies/ },
   { base: "fiamora_pending", get: () => pendingCookie(), refusal: /a pending sign-in cookie/ },
   { base: "fiamora_invite", get: () => inviteCookie(), refusal: /an invitation cookie/ },
+  // The fourth, added by SPEC-0003 step 3 — a ROW, not a new file, which is what
+  // the table was for. It inherited the production guard by construction rather
+  // than by anyone remembering to copy it, which is the whole point of the
+  // helper it goes through.
+  {
+    base: "fiamora_kyc_ref",
+    get: () => verificationRefCookie(),
+    refusal: /a verification reference cookie/,
+  },
 ];
 
 describe("every hardened cookie, as one set", () => {

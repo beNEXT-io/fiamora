@@ -71,7 +71,7 @@ const OWNED: Record<ModuleName, string[]> = {
     "participations",
   ],
   ledger: ["events"],
-  compliance: ["rulesets"],
+  compliance: ["rulesets", "kycCases", "verdicts"],
   chain: [],
 };
 
@@ -115,7 +115,58 @@ function moduleOf(absolutePath: string): ModuleName | null {
   return MODULES.includes(first as ModuleName) ? (first as ModuleName) : null;
 }
 
+/**
+ * The declared layering. A module may import only STRICTLY BELOW its own rank.
+ *
+ * TOTAL OVER THE MODULE SET, including `chain`, which imports nothing today —
+ * and that is exactly why it is ranked now. Left undeclared, the first chain
+ * import would pick a direction in silence and this test would ratify whatever
+ * it happened to be, which is a guard describing the code rather than
+ * constraining it. Ranked in advance, that import lands against a declared edge
+ * and either fits or fails loudly.
+ *
+ * Equal ranks cannot import each other: `compliance` and `chain` are siblings,
+ * and a sibling edge is the shape that becomes a cycle as soon as the other
+ * direction looks convenient.
+ *
+ * Nothing enforced this before step 3. The existing checks police HOW a module
+ * is imported — through its index, not by a relative path — and are indifferent
+ * to WHO imports WHOM, so `compliance → platform` through the public interface
+ * was the legal spelling of a cycle. Step 3 is the slice that made that
+ * reachable (a verification outcome touches both modules), so the guard lands
+ * with the hazard rather than after it.
+ */
+const RANK: Record<ModuleName, number> = {
+  platform: 3,
+  compliance: 2,
+  chain: 2,
+  ledger: 1,
+};
+
 describe("module boundaries (B11)", () => {
+  it("keeps the module graph acyclic, by rank", async () => {
+    const offenders: string[] = [];
+
+    for (const file of await sourceFiles(path.join(SRC, "modules"))) {
+      const importer = moduleOf(file);
+      if (!importer || file.endsWith(SELF)) continue;
+
+      for (const specifier of importSpecifiers(code(await readFile(file, "utf8")))) {
+        const resolved = resolveSpecifier(file, specifier);
+        const imported = resolved ? moduleOf(resolved) : null;
+        if (!imported || imported === importer) continue;
+
+        if (RANK[imported] >= RANK[importer]) {
+          offenders.push(
+            `${path.relative(SRC, file)}: ${importer}(${RANK[importer]}) → ${imported}(${RANK[imported]})`,
+          );
+        }
+      }
+    }
+
+    expect(offenders, "imports that do not go strictly down the declared layering").toEqual([]);
+  });
+
   it("imports other modules only through their index.ts", async () => {
     // `@/modules/ledger` is the public interface; `@/modules/ledger/money` is
     // reaching past it. At extraction time the first becomes an RPC client and

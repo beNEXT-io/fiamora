@@ -7,7 +7,7 @@ boundaries are enforced now so extraction later is mechanical.
 | ------------- | ------------------------- | ---------------------------------------------- |
 | `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings, invitations, participations |
 | `ledger/`     | Financial Core (Rust)     | events                                         |
-| `compliance/` | Compliance Engine (Rust)  | rulesets                                       |
+| `compliance/` | Compliance Engine (Rust)  | rulesets, verdicts, kyc_cases                  |
 | `chain/`      | Custody & Chain Gateway   | (none yet)                                     |
 
 The table lists what EXISTS, not what is planned. ADR-0014 dropped the seven

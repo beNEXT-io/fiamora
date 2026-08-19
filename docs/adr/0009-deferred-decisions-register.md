@@ -173,6 +173,27 @@ Deliberately deferred from the target architecture, with their triggers:
   not an argument to delete it — it is an argument that its frequency should
   match what it observes.
 
+- Versioned platform-policy pin for grant verdicts — trigger: an auditor asks
+  which version of our logic judged a grant.
+
+  `GRANT_*` verdicts carry `ruleset_version = NULL` (ADR-0005's 2026-08-19
+  amendment), because a grant is judged by platform gating rules and not by a
+  tenant's compiled ruleset. The context snapshot and the reason codes carry
+  the evidence today, which is honest and sufficient for replay. What they
+  cannot answer is *which version of the platform's own rules applied* — and
+  that answer is not a constant someone bumps by hand. A version nobody
+  remembers to increment is worse than no version, because it looks like an
+  answer. When the question is real, the pin is derived from something real.
+
+- Operator participant management, second entry — restoring
+  `participations.status`. SPEC-0003 step 3 removed the **column**, not merely
+  a value: nothing wrote `invited`, because redemption creates a participation
+  already granted, and nothing read the column at all — which is what ADR-0014
+  prunes. It returns with suspend/reinstate, the feature that will define what
+  a participation's status *means*. Standing is not a status in the meantime;
+  it is `participations.verified_at`, which has a writer. Trigger: unchanged —
+  the first operator request to remove someone's access.
+
 - Magic-link sign-in — trigger: a real need to sign in on a different device or
   browser from the one that asked. Deferred during SPEC-0001 step 4b in favour
   of Cognito's **native** email one-time code, which needs no Lambda triggers;
