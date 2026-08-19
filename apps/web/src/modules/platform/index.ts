@@ -27,6 +27,7 @@ import {
   jurisdictionField,
   readApprovedCase,
   readCaseByProviderRef,
+  resolveDefinitions,
   readCaseStatusForUser,
   recordVerdict,
   resolveForPublish,
@@ -2213,6 +2214,10 @@ export interface ParticipantStanding {
   verifiedAt: Date | null;
   /** `null` when no case has been started: absence of a row, not a status. */
   caseStatus: "open" | "approved" | "rejected" | null;
+  /** `null` until the investor declares it (B5a) — the declaration gate reads this. */
+  investorCategory: string | null;
+  /** Snapshotted at approval, and an input `evaluate` judges on. */
+  jurisdiction: string | null;
 }
 
 /**
@@ -2252,6 +2257,8 @@ export async function readParticipantStanding(
         id: participations.id,
         tenantId: participations.tenantId,
         verifiedAt: participations.verifiedAt,
+        investorCategory: participations.investorCategory,
+        jurisdiction: participations.jurisdiction,
       })
       .from(participations)
       .where(
@@ -2272,5 +2279,144 @@ export async function readParticipantStanding(
     tenantId: participation.tenantId,
     verifiedAt: participation.verifiedAt,
     caseStatus,
+    investorCategory: participation.investorCategory,
+    jurisdiction: participation.jurisdiction,
   };
+}
+
+export interface VisibleOffering {
+  id: string;
+  name: string;
+  assetName: string;
+  pricePerTokenMinor: bigint;
+  currency: string;
+  tokensOffered: bigint;
+  rulesetVersion: string;
+}
+
+/**
+ * The offerings one participant may see at one venue (SPEC-0003 B11).
+ *
+ * UNDER `withUser` ALONE — no tenant context anywhere in this function, and
+ * `withUser` now refuses to run if any is set. An investor has no tenant
+ * (invariant 1), so a code path here that reached for one would be inventing
+ * authority rather than exercising it.
+ *
+ * THE FILTERING IS THE POLICY'S, NOT THIS FUNCTION'S. There is no `status` check
+ * and no verification check in the SQL below, and their absence is deliberate:
+ * `offerings_participant_read` admits only live, pinned offerings of a venue the
+ * caller is VERIFIED in. Repeating those conditions here would look like
+ * defence in depth and actually be a second copy of the security property, free
+ * to drift from the one that enforces it. If this query is wrong, it returns
+ * too FEW rows; it cannot return too many.
+ *
+ * The asset name comes through `assets_participant_read`, which admits an asset
+ * exactly when an offering the caller can see references it — so the join
+ * cannot widen what the first policy decided.
+ *
+ * Eligibility — whether this participant's category and jurisdiction satisfy the
+ * pinned ruleset — is NOT decided here. That is `compliance`'s judgment, and it
+ * happens on the definitions this function's `rulesetVersion` values name.
+ */
+export async function listVisibleOfferings(
+  userId: string,
+  marketplaceSlug: string,
+): Promise<VisibleOffering[]> {
+  const slug = z.string().regex(SLUG_PATTERN).safeParse(marketplaceSlug);
+  if (!slug.success) return [];
+
+  const venue = await withPublicSlug(slug.data, (tx) =>
+    tx
+      .select({ id: marketplaces.id })
+      .from(marketplaces)
+      .where(eq(marketplaces.slug, slug.data))
+      .limit(1),
+  );
+  const venueId = venue[0]?.id;
+  if (!venueId) return [];
+
+  const rows = await withUser(userId, (tx) =>
+    tx
+      .select({
+        id: offerings.id,
+        name: offerings.name,
+        assetName: assets.name,
+        pricePerTokenMinor: offerings.pricePerTokenMinor,
+        currency: offerings.currency,
+        tokensOffered: offerings.tokensOffered,
+        rulesetVersion: offerings.rulesetVersion,
+      })
+      .from(offerings)
+      .innerJoin(assets, eq(assets.id, offerings.assetId))
+      .where(eq(offerings.marketplaceId, venueId))
+      .orderBy(offerings.name),
+  );
+
+  // `ruleset_version` is nullable on the column, and the policy already refuses
+  // rows without one — this narrows the TYPE rather than the result set, so the
+  // caller never has to decide what an unjudgeable offering means.
+  return rows.flatMap((r) =>
+    r.rulesetVersion ? [{ ...r, rulesetVersion: r.rulesetVersion }] : [],
+  );
+}
+
+/**
+ * The offerings one participant may see AND is eligible for (SPEC-0003 B11,
+ * founder ruling 1).
+ *
+ * TWO LAYERS, DOING TWO DIFFERENT JOBS. The policy decides VISIBILITY — live,
+ * pinned, this venue, verified — and it is the wall. `evaluate` decides
+ * ELIGIBILITY — does this ruleset admit this category and jurisdiction — and it
+ * is a judgment, which is why it lives in `compliance` and not in SQL. Matching
+ * rules-as-data inside a policy predicate would put the thing this whole
+ * architecture exists to keep in one place into the database.
+ *
+ * AN INELIGIBLE OFFERING IS INVISIBLE, NOT GREYED (founder ruling). Nothing is
+ * rendered for it — no card, no name, no count, no "deals you cannot see". A
+ * greyed card is still a financial promotion made to somebody the operator never
+ * assessed for it, and s21 does not care that the button was disabled.
+ *
+ * NOTHING IS PERSISTED HERE. A read writes no verdict — ADR-0013 decision 2:
+ * "Gate at state transitions, not per page render... without a verdict per
+ * SELECT." Verdicts are written when standing CHANGES, which happened in step 3
+ * and happens again when an order is placed.
+ */
+export async function listEligibleOfferings(
+  userId: string,
+  marketplaceSlug: string,
+): Promise<VisibleOffering[]> {
+  const standing = await readParticipantStanding(userId, marketplaceSlug);
+  // No participation, or not verified: the policy would return nothing anyway.
+  // Returning early keeps this function from asking `compliance` to judge an
+  // empty list, and keeps the tenant lookup below off a path that has no reader.
+  if (!standing?.verifiedAt) return [];
+
+  const visible = await listVisibleOfferings(userId, marketplaceSlug);
+  if (visible.length === 0) return [];
+
+  const definitions = await resolveDefinitions(
+    standing.tenantId,
+    visible.map((o) => o.rulesetVersion),
+  );
+
+  const subject = {
+    investorCategory: standing.investorCategory,
+    jurisdiction: standing.jurisdiction,
+    verifiedAt: standing.verifiedAt,
+  };
+
+  return visible.filter((offering) => {
+    const definition = definitions.get(offering.rulesetVersion);
+    // A pin that resolves to nothing cannot be judged, so it is not shown. The
+    // alternative — showing it because we failed to check — is the one outcome
+    // this whole path exists to prevent.
+    if (!definition) return false;
+
+    return evaluate({
+      action: "VIEW_OFFERING",
+      subject,
+      definition,
+      rulesetVersion: offering.rulesetVersion,
+    }).allowed;
+  });
 }

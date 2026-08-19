@@ -176,6 +176,22 @@ describe("security substrate", () => {
         // additions were: the pin is designed to change deliberately and never
         // silently. They return in SPEC-0003 and the chain slice, each with the
         // policy it is born with. Any OTHER difference is still a finding.
+        // SPEC-0003 step 4 adds exactly TWO rows — `assets_participant_read` and
+        // `offerings_participant_read`, both FOR SELECT ('r'), declared here
+        // before the migration was written (B13, the ADR-0014 precedent).
+        //
+        // They are the first policies in this database to reference ANOTHER
+        // table. An investor's visibility is not a fact about an offering row,
+        // it is a fact about the relationship between that row and the reader,
+        // so it cannot be expressed by comparing a column to a GUC. The
+        // subquery runs under the caller's own RLS, so it sees exactly what
+        // `participations_self_read` admits.
+        //
+        // These two are the rows ADR-0013's regulatory weight lands on hardest:
+        // `offerings` becoming readable by anyone other than its operator is
+        // the s21 question in table form. A THIRD row here, or either of these
+        // widening, is a compliance review and not a merge conflict.
+        ["assets", "assets_participant_read", "r"],
         ["assets", "assets_tenant_isolation", "*"],
         ["events", "events_tenant_isolation", "*"],
         // SPEC-0003 step 2 adds exactly four rows: two tenant-isolation policies
@@ -208,6 +224,7 @@ describe("security substrate", () => {
         ["marketplaces", "marketplaces_tenant_isolation", "*"],
         ["memberships", "memberships_self_read", "r"],
         ["memberships", "memberships_tenant_isolation", "*"],
+        ["offerings", "offerings_participant_read", "r"],
         ["offerings", "offerings_tenant_isolation", "*"],
         ["participations", "participations_self_read", "r"],
         ["participations", "participations_tenant_isolation", "*"],
@@ -217,6 +234,53 @@ describe("security substrate", () => {
       ].map(([tbl, polname, polcmd]) => ({ tbl, polname, polcmd }));
 
       expect(rows).toEqual(expected);
+    });
+
+    it("pins the PREDICATE of the two cross-table reads, not just their names", async () => {
+      /*
+       * The inventory above pins (table, name, command). For every other policy
+       * that is enough, because the predicate is one column against one GUC and
+       * the name says which. These two are different: their predicate IS the
+       * security property, and it is long enough to be edited plausibly.
+       *
+       * Without this, someone could drop `verified_at IS NOT NULL` or widen the
+       * asset reach and every test in this file would still pass — the policy
+       * would still be named the same, still be FOR SELECT, still be on the
+       * same table. What investors can see would have changed and nothing would
+       * have noticed.
+       *
+       * Normalised whitespace only. This is deliberately brittle to MEANING and
+       * tolerant of FORMATTING: a reformatting should not fail, and a changed
+       * condition must.
+       */
+      const { rows } = await owner.query<{ polname: string; expr: string }>(
+        `select p.polname, pg_get_expr(p.polqual, p.polrelid) as expr
+           from pg_policy p
+           join pg_class c on c.oid = p.polrelid
+          where c.relnamespace = 'public'::regnamespace
+            and p.polname in ('offerings_participant_read', 'assets_participant_read')
+          order by p.polname`,
+      );
+
+      const normalised = rows.map((r) => ({
+        polname: r.polname,
+        expr: r.expr.replace(/\s+/g, " ").trim(),
+      }));
+
+      expect(normalised).toEqual([
+        {
+          polname: "assets_participant_read",
+          expr:
+            "(EXISTS ( SELECT 1 FROM offerings o WHERE (o.asset_id = assets.id)))",
+        },
+        {
+          polname: "offerings_participant_read",
+          expr:
+            "((status = 'live'::text) AND (ruleset_version IS NOT NULL) AND (EXISTS ( SELECT 1 FROM participations p " +
+            "WHERE ((p.marketplace_id = offerings.marketplace_id) AND (p.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) " +
+            "AND (p.verified_at IS NOT NULL)))))",
+        },
+      ]);
     });
 
     it("keeps every widening policy SELECT-only", async () => {
