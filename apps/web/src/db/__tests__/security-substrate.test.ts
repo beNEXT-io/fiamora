@@ -67,7 +67,7 @@ describe("security substrate", () => {
    * A list rather than three inline strings so re-adding one is a one-line edit
    * that switches every assertion below back on at once.
    */
-  const APPEND_ONLY = ["events"] as const;
+  const APPEND_ONLY = ["events", "verdicts"] as const;
 
   describe("A11: append-only is enforced by grant, not convention", () => {
     for (const table of APPEND_ONLY) {
@@ -188,6 +188,20 @@ describe("security substrate", () => {
         // through tenant context instead.
         ["invitations", "invitations_tenant_isolation", "*"],
         ["invitations", "invitations_token_read", "r"],
+        // SPEC-0003 step 3 adds exactly four more: tenant isolation on both new
+        // tables, plus two narrow reads on `kyc_cases`, each for a caller who by
+        // construction has no tenant. `provider_ref_read` is a verification
+        // webhook, which has no session at all; `self_read` is the investor,
+        // who never has a tenant (invariant 1) and whose step-4 read path stands
+        // on it. Both FOR SELECT ('r'), for 0006's reason.
+        //
+        // `verdicts` gets isolation only. Its append-only posture is a GRANT, not
+        // a policy — SELECT and INSERT, no UPDATE, no DELETE — which is asserted
+        // separately below, because the absence of a privilege is what enforces
+        // iron rule 3.
+        ["kyc_cases", "kyc_cases_provider_ref_read", "r"],
+        ["kyc_cases", "kyc_cases_self_read", "r"],
+        ["kyc_cases", "kyc_cases_tenant_isolation", "*"],
         ["legal_entities", "legal_entities_tenant_isolation", "*"],
         // The two deliberate widenings, both SELECT-only. See 0005 and 0006.
         ["marketplaces", "marketplaces_public_read", "r"],
@@ -199,6 +213,7 @@ describe("security substrate", () => {
         ["participations", "participations_tenant_isolation", "*"],
         ["rulesets", "rulesets_tenant_isolation", "*"],
         ["tenants", "tenants_self_isolation", "*"],
+        ["verdicts", "verdicts_tenant_isolation", "*"],
       ].map(([tbl, polname, polcmd]) => ({ tbl, polname, polcmd }));
 
       expect(rows).toEqual(expected);

@@ -1,15 +1,14 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { clearInviteToken, readInviteToken } from "@/app/_lib/invite-cookie";
+import { readInviteToken } from "@/app/_lib/invite-cookie";
+import { readVerificationRef, setVerificationRef } from "@/app/_lib/verification-ref-cookie";
+import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
+import { verificationEnv } from "@/modules/compliance";
 import {
-  InvitationAlreadyRedeemedError,
-  InvitationEmailMismatchError,
-  InvitationExpiredError,
-  InvitationVenueMismatchError,
-  UnknownInvitationError,
   getPublicMarketplace,
-  redeemInvitation,
+  readParticipantStanding,
+  startVerificationForParticipant,
 } from "@/modules/platform";
 
 /**
@@ -29,7 +28,14 @@ export const dynamic = "force-dynamic";
 
 const searchParamsSchema = z.object({
   msg: z
-    .enum(["invite_unknown", "invite_used", "invite_expired", "invite_wrong_email", "invite_wrong_venue"])
+    .enum([
+      "invite_unknown",
+      "invite_used",
+      "invite_expired",
+      "invite_wrong_email",
+      "invite_wrong_venue",
+      "verification_failed",
+    ])
     .optional(),
 });
 
@@ -37,6 +43,7 @@ const MESSAGES: Record<string, string> = {
   invite_unknown: "That invitation link is not valid.",
   invite_used: "That invitation has already been used.",
   invite_expired: "That invitation has expired. Ask the operator for a new one.",
+  verification_failed: "Verification could not be started. Please try again.",
   invite_wrong_email:
     "That invitation was sent to a different address. Sign in as the invited address.",
   invite_wrong_venue: "That invitation is for a different marketplace.",
@@ -66,37 +73,71 @@ export default async function InvestPage({
     redirect((await readInviteToken()) ? "/sign-in?flow=invite" : "/sign-in");
   }
 
-  const token = await readInviteToken();
-  if (token) {
+  // Holding a token? Spend it in the route handler next door, not here.
+  //
+  // Redemption's last act is clearing the cookie, and a Server Component may not
+  // modify a cookie during render — this page tried to, and returned 500 to any
+  // invitee who actually arrived holding one. Reading a cookie here is fine;
+  // writing one is not, so the write lives where writes are allowed.
+  if (await readInviteToken()) redirect(`/m/${slug}/invest/redeem`);
+
+  const standing = await readParticipantStanding(session.userId, slug);
+  // Signed in, at a real venue, but with no participation here: this person was
+  // never invited to it. Nothing about the venue's contents is disclosed —
+  // ADR-0013's default-deny is the routing, not a condition.
+  if (!standing) redirect("/");
+
+  /**
+   * SUBJECT-INITIATED (founder ruling). A plain form posting a server action, so
+   * it works with scripting off like every other form in this app.
+   *
+   * It reads `participationId` from the FORM rather than closing over
+   * `standing` — closing over a render value binds the action, and Next then
+   * omits the `$ACTION_ID_…` hidden field that `pnpm smoke` selects forms by.
+   * Invisible in a browser, fatal to the harness; it has cost three debugging
+   * rounds in this repo (CLAUDE.md, Framework traps).
+   */
+  async function startVerification(formData: FormData): Promise<void> {
+    "use server";
+    const active = await getSession();
+    if (!active) redirect("/sign-in");
+
+    const participationId = String(formData.get("participationId") ?? "");
+    // The venue comes from the FORM too, for the same reason the participation
+    // does. Closing over `slug` — a render value — is what BINDS the action, and
+    // Next then encodes it without the `$ACTION_ID_…` hidden field. It is the
+    // fourth time this repo has paid for that; CLAUDE.md's Framework traps
+    // section says to read what the closure captures before writing
+    // `"use server"`, which is advice worth taking.
+    const venue = String(formData.get("slug") ?? "");
+    const current = await readParticipantStanding(active.userId, venue);
+    // Re-read rather than trusted: the form field names a participation, and the
+    // only acceptable one is the one this session already holds at this venue.
+    if (!current || current.participationId !== participationId) redirect("/");
+
     try {
-      await redeemInvitation({
-        token,
-        userId: session.userId,
-        email: session.email,
-        marketplaceSlug: slug,
+      const started = await startVerificationForParticipant({
+        participationId: current.participationId,
+        userId: active.userId,
+        tenantId: current.tenantId,
       });
+      // Stub only, and shown once. See verification-ref-cookie.ts for why this
+      // exists at all: with a real provider the reference belongs to the vendor
+      // and never comes back here.
+      if (started.providerRef) await setVerificationRef(started.providerRef);
     } catch (cause) {
-      await clearInviteToken();
-      const code =
-        cause instanceof InvitationAlreadyRedeemedError
-          ? "invite_used"
-          : cause instanceof InvitationExpiredError
-            ? "invite_expired"
-            : cause instanceof InvitationEmailMismatchError
-              ? "invite_wrong_email"
-              : cause instanceof InvitationVenueMismatchError
-                ? "invite_wrong_venue"
-                : cause instanceof UnknownInvitationError
-                  ? "invite_unknown"
-                  : null;
-      if (!code) throw cause;
-      redirect(`/m/${slug}/invest?msg=${code}`);
+      logDriverError("platform", "startVerificationForParticipant", cause);
+      redirect(`/m/${venue}/invest?msg=verification_failed`);
     }
-    // Spent, so it goes. Redirecting rather than rendering here keeps the token
-    // out of the rendered request entirely.
-    await clearInviteToken();
-    redirect(`/m/${slug}/invest`);
+    redirect(`/m/${venue}/invest`);
   }
+
+  // READ, NOT CLEARED — a page render may not write cookies, which is the same
+  // rule that moved redemption into a route handler next door. So this expires
+  // on its short TTL rather than on being read, and the docblock on the cookie
+  // says so rather than claiming a "shown once" this cannot deliver.
+  const isStub = verificationEnv().KYC_PROVIDER === "stub";
+  const simulationRef = isStub ? await readVerificationRef() : null;
 
   return (
     <main className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center gap-4 p-8">
@@ -104,12 +145,45 @@ export default async function InvestPage({
       {msg ? (
         <p className="rounded border border-red-300 p-3 text-sm text-red-700">{MESSAGES[msg]}</p>
       ) : null}
-      {/* Step 3 moves this on; step 4 replaces it with the offering list. It is
-          deliberately not an empty page: a participant who has joined and can
-          see nothing needs to be told they are waiting, not left guessing. */}
-      <p className="text-sm text-neutral-600">
-        Verification is pending. Once it clears, this venue&rsquo;s offerings appear here.
-      </p>
+      {/* THREE STATES, each read off real data rather than assumed (B11).
+          Step 4 replaces the verified branch with the offering list.
+
+          "Not started" is the ABSENCE of a case, not a status value — which is
+          what makes the start button honest: it is offered exactly when there is
+          nothing to show progress on. */}
+      {standing.verifiedAt ? (
+        <p className="text-sm text-neutral-600">
+          Verification cleared. This venue&rsquo;s offerings appear here shortly.
+        </p>
+      ) : standing.caseStatus === "open" ? (
+        <>
+          <p className="text-sm text-neutral-600">
+            Verification is in progress. Once it clears, this venue&rsquo;s offerings appear here.
+          </p>
+          {simulationRef ? (
+            <p className="rounded border border-amber-300 bg-amber-50 p-3 font-mono text-xs">
+              Simulation only — reference <strong>{simulationRef}</strong>. POST it to
+              /api/verification to move this case on. Expires in minutes.
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <form action={startVerification} className="flex flex-col items-start gap-3">
+          <input type="hidden" name="participationId" value={standing.participationId} />
+          <input type="hidden" name="slug" value={slug} />
+          <p className="text-sm text-neutral-600">
+            {standing.caseStatus === "rejected"
+              ? "Verification was not completed. You can start again."
+              : "Before you can see this venue’s offerings, we need to verify your identity."}
+          </p>
+          <button
+            type="submit"
+            className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white"
+          >
+            Start verification
+          </button>
+        </form>
+      )}
     </main>
   );
 }

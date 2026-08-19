@@ -26,6 +26,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   foreignKey,
   char,
   check,
@@ -260,14 +261,19 @@ export const participations = pgTable(
      */
     invitationId: uuid("invitation_id").notNull(),
     /**
-     * `invited | active` only. No `suspended` — nothing here suspends, and the
-     * feature that will is what defines what suspension MEANS (visibility? past
-     * orders? re-verification?). Shipping the value now would imply answers to
-     * all three while providing none.
+     * NO `status` COLUMN — removed in step 3, deliberately.
+     *
+     * It shipped in step 2 as `invited | active`, and neither value earned its
+     * place: redemption inserts straight at `active`, so nothing could ever
+     * write `invited`, and nothing read the column at all. A column with one
+     * reachable value that nothing reads is exactly what ADR-0014 prunes, and
+     * the same reasoning ADR-0009 already used to defer `suspended` applies to
+     * the whole column — the operator's suspend/reinstate feature is what will
+     * define what a participation's status MEANS, so it returns with that.
+     *
+     * Standing is not a status here. It is `verified_at` below, plus the
+     * presence of a `kyc_cases` row, both of which have writers.
      */
-    status: text("status", { enum: ["invited", "active"] })
-      .notNull()
-      .default("invited"),
     /**
      * NULL until declared (B5a). Not defaulted, because a categorisation is an
      * assertion the investor makes — defaulting it would put words in their
@@ -285,8 +291,32 @@ export const participations = pgTable(
      * B19a's scan is what keeps it the only list.
      */
     investorCategory: text("investor_category"),
-    /** ISO 3166-1 alpha-2, snapshotted from verification in step 3. */
+    /**
+     * ISO 3166-1 alpha-2, snapshotted at verification. Shape-constrained in SQL
+     * (`^[A-Z]{2}$`) like every currency column — a column born constrained
+     * never needs a normaliser as its only wall (ADR-0011's precedent).
+     *
+     * Unlike `investor_category` above, the SHAPE is expressible here without
+     * creating a second source of truth: it is a fact about the notation, not a
+     * membership list. Which codes are *permitted* stays in a ruleset.
+     */
     jurisdiction: text("jurisdiction"),
+    /**
+     * THE STANDING. Non-null means verification cleared, and it is what step 4's
+     * read path filters on.
+     *
+     * On the participation rather than derived from `kyc_cases` at read time,
+     * because the case is WORKFLOW, the verdict is EVIDENCE, and the
+     * participation is STANDING — three different questions. Policies read
+     * standing, so it must be one column on the row the policy already sees;
+     * a join through another module's table is not something an RLS policy can
+     * safely do, and it would make visibility depend on compliance's schema.
+     *
+     * Written only beside its jurisdiction snapshot, never alone: a verified
+     * participation with a null jurisdiction would make `evaluate` report
+     * `SUBJECT_JURISDICTION_UNDECLARED` for someone who is in fact verified.
+     */
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -304,7 +334,10 @@ export const participations = pgTable(
       foreignColumns: [invitations.tenantId, invitations.id],
       name: "participations_tenant_invitation_fk",
     }),
-    check("participations_status_check", sql`${t.status} in ('invited', 'active')`),
+    check(
+      "participations_jurisdiction_shape",
+      sql`${t.jurisdiction} is null or ${t.jurisdiction} ~ '^[A-Z]{2}$'`,
+    ),
   ],
 );
 
@@ -665,6 +698,139 @@ export const rulesets = pgTable(
      *  replayed against years later, so it must resolve to exactly one row. */
     uniqueIndex("rulesets_tenant_version_key").on(t.tenantId, t.version),
     check("rulesets_status_check", sql`${t.status} in ('available', 'archived')`),
+  ],
+);
+
+/**
+ * One operator's CDD case for one person (SPEC-0003 B8).
+ *
+ * TENANT-SCOPED, not platform-global. Each regulated operator carries its own
+ * customer-due-diligence obligations and must be able to discharge them: the
+ * platform ORCHESTRATES verification, it does not OWN it. So a second tenant
+ * onboarding the same person opens its own case, and "KYC once per operator,
+ * never per venue" is exactly what the partial unique below expresses — one
+ * OPEN case per `(tenant_id, user_id)`, serving all of that tenant's venues.
+ *
+ * `open | approved | rejected`, and every value has a writer in this slice. The
+ * pruned scaffold guessed five (`not_started`, `in_progress`, `review` besides);
+ * `not_started` is not a status at all but the ABSENCE of a row, which is what
+ * investor-initiated verification makes true, and `review` had no writer.
+ *
+ * PROVIDER REF ONLY — no identity documents, no PII, ever (ADR-0009). The ref is
+ * stored HASHED for the same reason an invitation token is: it is the credential
+ * the webhook presents, so a database read must not yield a working one.
+ */
+export const kycCases = pgTable(
+  "kyc_cases",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    status: text("status", { enum: ["open", "approved", "rejected"] })
+      .notNull()
+      .default("open"),
+    /**
+     * SHA-256 of the vendor's case reference. The webhook presents the raw ref;
+     * the app hashes it and the GUC carries the hash, so the secret never enters
+     * a database session where `pg_stat_activity` or a statement log would hold
+     * it. Same reasoning as `invitations.token_hash`.
+     */
+    providerRefHash: text("provider_ref_hash").notNull(),
+    /**
+     * The jurisdiction the vendor asserted, snapshotted at approval. Shape-
+     * constrained like every other jurisdiction column (clause a: the CHECK
+     * guards the class, not one instance).
+     */
+    jurisdiction: text("jurisdiction"),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("kyc_cases_tenant_idx").on(t.tenantId),
+    unique("kyc_cases_tenant_id_key").on(t.tenantId, t.id),
+    uniqueIndex("kyc_cases_provider_ref_hash_key").on(t.providerRefHash),
+    /**
+     * PARTIAL, so closed cases accumulate as history rather than blocking a
+     * re-run. One open case per person per operator; a rejected case does not
+     * bar a second attempt, which is the difference between a refusal and a ban.
+     */
+    uniqueIndex("kyc_cases_one_open_per_user")
+      .on(t.tenantId, t.userId)
+      .where(sql`status = 'open'`),
+    check("kyc_cases_status_check", sql`${t.status} in ('open', 'approved', 'rejected')`),
+    check(
+      "kyc_cases_jurisdiction_shape",
+      sql`${t.jurisdiction} is null or ${t.jurisdiction} ~ '^[A-Z]{2}$'`,
+    ),
+  ],
+);
+
+/**
+ * Why a gate opened or refused — the audit trail, and a feature (ADR-0005).
+ *
+ * APPEND-ONLY by grant: `SELECT, INSERT` only, UPDATE/DELETE revoked in the
+ * migration. A correction is a new verdict, never an edited one.
+ *
+ * TWO FAMILIES, ONE TABLE, kept apart by a biconditional CHECK:
+ *
+ *   ruleset-judged  VIEW_OFFERING, INVEST, …   ruleset_version NOT NULL
+ *   grants          GRANT_*                    ruleset_version NULL
+ *
+ * A grant is judged by the platform's own gating rules — was the invitation
+ * still valid, did verification clear — and a tenant's compiled ruleset has no
+ * opinion on either. Pinning some ambient "current policy" version would put a
+ * number in the trail that answers no question anyone will ask, so the honest
+ * record is that there was no ruleset. The CHECK keys on the `GRANT_` PREFIX
+ * rather than an enumerated list of action names: the database constrains the
+ * FORM, the registry in `compliance` constrains the MEANING, and a new grant
+ * action must not require a migration to become expressible.
+ */
+export const verdicts = pgTable(
+  "verdicts",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** The user the decision is about. */
+    subjectId: uuid("subject_id")
+      .notNull()
+      .references(() => users.id),
+    action: text("action").notNull(),
+    allowed: boolean("allowed").notNull(),
+    /** Machine-readable reason codes, in `compliance`'s declared order. */
+    reasons: jsonb("reasons").$type<string[]>().notNull(),
+    /** NULL exactly when `action` is a grant — see the CHECK below. */
+    rulesetVersion: text("ruleset_version"),
+    /** The full input snapshot, so the decision can be replayed years later. */
+    context: jsonb("context").$type<Record<string, unknown>>().notNull(),
+    /**
+     * Idempotency key, unique per tenant — the same shape `events.reference`
+     * uses. A redelivered webhook must leave ONE verdict, not two.
+     */
+    reference: text("reference"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("verdicts_tenant_subject_idx").on(t.tenantId, t.subjectId),
+    uniqueIndex("verdicts_tenant_reference_key").on(t.tenantId, t.reference),
+    /**
+     * BOTH DIRECTIONS. `=` rather than an implication: a grant carrying a
+     * ruleset version is refused, and so is a ruleset-judged action missing one.
+     * A one-way CHECK would let the second case through, and a verdict that
+     * cannot say what it was judged against is not evidence of anything.
+     */
+    check(
+      "verdicts_grant_has_no_ruleset",
+      // `\\_`, not `\_`. In a template literal `\_` is not an escape sequence, so
+      // it collapses to a bare `_` before drizzle ever sees it — and `_` is
+      // LIKE's single-character WILDCARD. The constraint then read "GRANT plus
+      // any character", which is not the prefix this file, ADR-0005 and
+      // `isGrantAction`'s `startsWith("GRANT_")` all describe: `GRANTED` would
+      // have been treated as a grant by the database and as an ordinary action
+      // by the code.
+      sql`(${t.action} like 'GRANT\\_%') = (${t.rulesetVersion} is null)`,
+    ),
   ],
 );
 
