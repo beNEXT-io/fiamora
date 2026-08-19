@@ -822,7 +822,14 @@ export const verdicts = pgTable(
      */
     check(
       "verdicts_grant_has_no_ruleset",
-      sql`(${t.action} like 'GRANT\_%') = (${t.rulesetVersion} is null)`,
+      // `\\_`, not `\_`. In a template literal `\_` is not an escape sequence, so
+      // it collapses to a bare `_` before drizzle ever sees it — and `_` is
+      // LIKE's single-character WILDCARD. The constraint then read "GRANT plus
+      // any character", which is not the prefix this file, ADR-0005 and
+      // `isGrantAction`'s `startsWith("GRANT_")` all describe: `GRANTED` would
+      // have been treated as a grant by the database and as an ordinary action
+      // by the code.
+      sql`(${t.action} like 'GRANT\\_%') = (${t.rulesetVersion} is null)`,
     ),
   ],
 );

@@ -23,7 +23,7 @@ CREATE TABLE "verdicts" (
 	"context" jsonb NOT NULL,
 	"reference" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "verdicts_grant_has_no_ruleset" CHECK (("verdicts"."action" like 'GRANT_%') = ("verdicts"."ruleset_version" is null))
+	CONSTRAINT "verdicts_grant_has_no_ruleset" CHECK (("verdicts"."action" like 'GRANT\_%') = ("verdicts"."ruleset_version" is null))
 );
 --> statement-breakpoint
 ALTER TABLE "participations" DROP CONSTRAINT "participations_status_check";--> statement-breakpoint
@@ -37,8 +37,8 @@ CREATE UNIQUE INDEX "kyc_cases_provider_ref_hash_key" ON "kyc_cases" USING btree
 CREATE UNIQUE INDEX "kyc_cases_one_open_per_user" ON "kyc_cases" USING btree ("tenant_id","user_id") WHERE status = 'open';--> statement-breakpoint
 CREATE INDEX "verdicts_tenant_subject_idx" ON "verdicts" USING btree ("tenant_id","subject_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "verdicts_tenant_reference_key" ON "verdicts" USING btree ("tenant_id","reference");--> statement-breakpoint
-ALTER TABLE "participations" ADD CONSTRAINT "participations_jurisdiction_shape" CHECK ("participations"."jurisdiction" is null or "participations"."jurisdiction" ~ '^[A-Z]{2}$');
---> statement-breakpoint
+ALTER TABLE "participations" ADD CONSTRAINT "participations_jurisdiction_shape" CHECK ("participations"."jurisdiction" is null or "participations"."jurisdiction" ~ '^[A-Z]{2}$');--> statement-breakpoint
+
 -- ================================================================
 -- SPEC-0003 step 3 — posture. Born complete (ADR-0014/0015).
 --

@@ -514,6 +514,41 @@ describe("verification", () => {
       }
     });
 
+    it("treats the underscore as a LITERAL, not a wildcard", async () => {
+      // The escape proof, and it has to be an ACCEPTANCE test — which is the
+      // only shape that can detect this. `_` is LIKE's single-character
+      // wildcard, so an unescaped `GRANT_%` matches `GRANTED`, and the CHECK
+      // would then demand a null ruleset_version from an action that is not a
+      // grant at all. Every refusal test still passes under the wrong pattern,
+      // because real grant names contain a real underscore either way.
+      //
+      // `GRANTED` + a ruleset version is therefore ACCEPTED only if Postgres
+      // received `GRANT\_%`. It is rejected under the wildcard, which is what
+      // was actually deployed before this fix, and what makes the database
+      // disagree with `isGrantAction`'s literal `startsWith("GRANT_")`.
+      const client = await owner.connect();
+      try {
+        await client.query("begin");
+        await client.query(
+          `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context)
+           values ($1, $2, 'GRANTED', true, '[]'::jsonb, '2026-08-19.1', '{}'::jsonb)`,
+          [TENANT_X, OPERATOR],
+        );
+      } finally {
+        // Rolled back unconditionally: this attempt SUCCEEDS when the code is
+        // right, so without the rollback a passing run leaves the row behind
+        // (workflow rule 10).
+        await client.query("rollback");
+        client.release();
+      }
+
+      const { rows } = await owner.query<{ n: number }>(
+        `select count(*)::int as n from verdicts where tenant_id = $1`,
+        [TENANT_X],
+      );
+      expect(rows[0]?.n, "the accepted insert must leave nothing behind").toBe(0);
+    });
+
     it("refuses a ruleset-judged action MISSING one", async () => {
       // The direction a one-way CHECK would let through. A verdict that cannot
       // say what it was judged against is not evidence of anything.

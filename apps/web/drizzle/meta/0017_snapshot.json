@@ -1,5 +1,5 @@
 {
-  "id": "c2176f16-d371-46fe-ae20-fde18b8c1a1c",
+  "id": "189a511d-194a-4920-8c9d-d2a6fdc55307",
   "prevId": "c161f6c5-21d8-4652-89b5-7068609dc9fa",
   "version": "7",
   "dialect": "postgresql",
@@ -1697,7 +1697,7 @@
       "checkConstraints": {
         "verdicts_grant_has_no_ruleset": {
           "name": "verdicts_grant_has_no_ruleset",
-          "value": "(\"verdicts\".\"action\" like 'GRANT_%') = (\"verdicts\".\"ruleset_version\" is null)"
+          "value": "(\"verdicts\".\"action\" like 'GRANT\\_%') = (\"verdicts\".\"ruleset_version\" is null)"
         }
       },
       "isRLSEnabled": false
