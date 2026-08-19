@@ -110,6 +110,15 @@ Deliberately deferred from the target architecture, with their triggers:
   periods; and vendor-exit export, so a change of provider is a migration
   rather than a loss.
 
+  Added 2026-08-19, from PR #58's review: **what a provider CHANGING a decision
+  means.** Step 3 converges on the settled outcome — a delivery contradicting a
+  decided case writes nothing — because a stale redelivery must not be treated
+  as authority over an answer the provider already gave. A genuine reversal is a
+  different thing, and it is out of contract here: whether it opens a new case,
+  supersedes the old one, or revokes standing already granted is a question the
+  adapter must answer deliberately rather than inherit from today's
+  convergence.
+
   **Documents and media stay with the vendor, always** — no identity document
   image ever lands in this database, whichever way the questions above are
   answered. Trigger: the vendor adapter slice, or the KYC ADR written at vendor
@@ -193,6 +202,20 @@ Deliberately deferred from the target architecture, with their triggers:
   a participation's status *means*. Standing is not a status in the meantime;
   it is `participations.verified_at`, which has a writer. Trigger: unchanged —
   the first operator request to remove someone's access.
+
+- Verification reconciliation detector — trigger: before the verification path
+  serves a real (non-stub) provider.
+
+  A sweep for verdicts older than some interval with no matching participation
+  stamp, and for stamps with no verdict. Verdict-first ordering means a crash
+  between the two commits leaves a judgment nobody acted on, which is inert and
+  recoverable by redelivery — but "recoverable" is a property of the code, and
+  the tests only prove the code cannot PRODUCE the bad states. Nothing yet
+  proves production data never drifted into one by a route nobody modelled: a
+  restore from backup, a manual fix, a partial migration. A detector is the only
+  thing that can answer that, and it answers it about the data rather than about
+  the source. It belongs before a real provider, because that is when the
+  ordering guarantee starts protecting something a regulator would ask about.
 
 - Magic-link sign-in — trigger: a real need to sign in on a different device or
   browser from the one that asked. Deferred during SPEC-0001 step 4b in favour

@@ -369,6 +369,23 @@ and one did not, and nobody could say whether that was intent. A scan now catche
 **every syntactic embodiment**, the HTML `pattern` attribute included: a scan
 that saw only the zod literals would guard the instance rather than the class.
 
+**A8 · Amendment 2's "one transaction" wording is superseded by founder ruling
+(2026-08-19).** Recorded ownership puts `verdicts` in `compliance`, so a single
+transaction spanning the verdict and the participation stamp would require
+`platform` to write another module's table or share a live handle across a seam
+that becomes a gRPC call at extraction — the two things ADR-0016 decision 4 and
+modules/README rule 3 exist to prevent, and impossible in any case once
+`compliance` is its own service.
+
+The amendment's **substance** — no grant without its verdict — is delivered
+instead as **verdict-first ordering** plus the **unexplained-standing property**:
+the verdict is written before the grant, so a crash between them leaves a
+judgment nobody acted on rather than standing nobody judged, and a test asserts
+directly that no verified participation exists which no verdict accounts for.
+That is the extraction-stable form of the same guarantee. Recorded here so the
+wording correction is findable from the amendment record and not only from a
+code comment.
+
 ### One defect found by this step's smoke, in step 2's code
 
 **The invest page had been clearing the invite cookie during render**, which Next
@@ -376,6 +393,22 @@ refuses — so the first invitee to arrive holding a token got a 500. Unit tests
 missed it because they call `redeemInvitation` directly; step 2's smoke missed it
 because it asserted the sign-in fork without ever completing the join through the
 page. Redemption now lives in a route handler, where cookie writes are allowed.
+
+### A second defect, found in review of PR #58
+
+**`applyCaseOutcome` keyed on the DELIVERED outcome, not the settled one.** A
+case rejected and then redelivered as `"approved"` would have stamped
+`verified_at` on every participation — standing that no allowing verdict
+accounts for, with a null jurisdiction — while the verdict correctly deduped to
+the refusing one. The mirror appended a `VerificationRejected` event to an
+approved case's stream, because the event reference embedded the delivered
+outcome and so missed the append-once guarantee.
+
+`decideCase` knew the settled status on both branches and returned everything
+except it. Everything downstream now keys on the settled status, and a delivery
+that contradicts it converges: no transition, no verdict, no stamp, no event.
+The original idempotency test only ever redelivered the same outcome, which is
+why none of this was visible.
 
 ### Audit-cadence note
 
