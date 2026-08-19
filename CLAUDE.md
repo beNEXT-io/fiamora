@@ -57,6 +57,7 @@ carry everything the code needs to know.
 
 ```bash
 pnpm install          # first run
+pnpm repo:sync        # onto a current main; prune merged branches (rule 14)
 pnpm db:up            # local Postgres 16 via docker compose
 pnpm db:migrate       # apply migrations
 pnpm dev              # http://localhost:3000
@@ -144,6 +145,13 @@ pnpm lint
     lapsed. The last commit carrying the trailer before this week was `3db1493`
     (#25, 14 Aug) — roughly twenty went without it, unnoticed because nothing
     said it was required. #59 resumed the practice; this makes it deliberate.
+14. **`pnpm repo:sync` at the start of every task, before branching — and again
+    whenever the founder reports a merge.** A branch must be cut from a current
+    `origin/main`: local `main` sat behind through three merges running, and a
+    stale `main` does not announce itself — it makes a landed fix look absent,
+    which reads in review as "it didn't land" rather than "you are looking at
+    last week". That false alarm has been raised more than once, and a branch
+    cut from the same stale base pays for it again later as rule 8's conflict.
 
 ## Framework traps (Next.js App Router)
 
