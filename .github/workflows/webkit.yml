@@ -1,37 +1,54 @@
 name: webkit
 
-# Off the per-push path, deliberately.
+# NIGHTLY AND ON DEMAND. Never on a pull request.
 #
 # This check is a MEASUREMENT of Apple's behaviour, not a test of ours: it
 # re-measures that WebKit refuses `Secure` cookies over http, which is the fact
 # `src/auth/cookie.ts` branches on. No change to this repo can make that
-# measurement fail — only a WebKit release can — and it has gone red zero times
-# in 32 runs. Meanwhile the two steps cost 40-313s per run, ~98% of it apt
-# re-downloading 114 MB of identical packages, and on a bad mirror day it was
-# five minutes of a nine-minute job.
+# measurement fail — only a WebKit release can — and it has gone red zero times.
 #
-# So the two risks were separated. The REGRESSION risk — our code stops issuing
-# the hardened cookie — is a property of what the server sends, and it now runs
-# on every PR as `pnpm smoke:https` plus `auth/__tests__/cookie.test.ts`, in
-# seconds and for all three cookies. The DISCOVERY risk — Apple changes the
-# policy and our branch stops being justified — moves on Safari's release
-# cadence, not our commit cadence, so nightly detects it far faster than anyone
-# would act on it.
+# IT USED TO RUN PRE-MERGE BEHIND A PATH FILTER, and the filter is why that
+# stopped. It had come to include `apps/web/src/app/m/**` — the entire investor
+# surface, all five files of it — so a job designed to sit off the critical path
+# ran on effectively every PR of the investor slice. Founder ruling, 2026-08-20:
+# the measurement runs nightly, and PR wall-clock is not spent re-measuring
+# Apple.
 #
-# Paths still trigger it pre-merge: a PR that touches cookies, auth or the
-# routes that set them gets the engine-level proof before it merges.
+# The filter was BOTH TOO BROAD AND TOO NARROW AT ONCE, which is its own
+# argument against routing this decision through paths. Too broad, as above. Too
+# narrow because it named `_lib/invite-cookie.ts` alone: `invite-link-cookie.ts`
+# and `verification-ref-cookie.ts` arrived later, set hardened cookies exactly
+# like it, and were never added. Nobody was going to notice — a path filter
+# fails by staying silent.
+#
+# WHERE THE PRE-MERGE PROOF LIVES NOW. The two risks were already separated. The
+# REGRESSION risk — our code stops issuing the hardened cookie — is a property
+# of what the server sends, and it runs on every CI run in seconds as
+# `pnpm smoke:https` plus `auth/__tests__/cookie.test.ts`, for all cookies
+# rather than the one the filter named. `pnpm smoke:webkit` also stays in the
+# LOCAL pre-PR chain in CLAUDE.md, so the engine-level proof is still taken
+# before a PR is raised — on a laptop, where the wait is the author's own.
+#
+# The DISCOVERY risk — Apple changes the policy and our branch stops being
+# justified — moves on Safari's release cadence, not our commit cadence. Nightly
+# detects it far faster than anyone would act on it.
+#
+# A PR that changes cookie machinery can still fire this before merging, via
+# `workflow_dispatch`. That is deliberately A JUDGMENT CALL AND NOT AUTOMATION:
+# the author knows they touched the cookie surface, and the filter that was
+# supposed to know it for them had been wrong in both directions for weeks.
+#
+# ONE BREADCRUMB, if the nightly's runtime ever comes to matter. The cost is not
+# the browser — that is a 96 MB cache hit in four seconds. It is `--with-deps`
+# pulling 114 MB of apt archives, which is uncached and mirror-dependent: this
+# week the same step measured 35s on a good mirror and 22m02s on a bad one
+# (114 MB at 94.6 kB/s), with a third run cancelled at 35m06s still downloading.
+# Playwright's official container image, pinned to our resolved version, deletes
+# that step outright. Declined for now, because nobody waits on a nightly.
 on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "apps/web/src/auth/**"
-      - "apps/web/src/app/_lib/invite-cookie.ts"
-      - "apps/web/src/app/m/**"
-      - "apps/web/src/app/sign-in/**"
-      - "apps/web/scripts/smoke-webkit.mjs"
-      - ".github/workflows/webkit.yml"
 
 concurrency:
   group: webkit-${{ github.ref }}
