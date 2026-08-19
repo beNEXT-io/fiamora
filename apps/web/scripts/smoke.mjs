@@ -104,6 +104,7 @@ try {
   assert(signIn.ok, `/sign-in returned ${signIn.status}`);
   const signInHtml = await signIn.text();
   assert(signInHtml.includes("sign-in code"), "/sign-in did not render its form");
+  assertActionsUnbound(signInHtml, "/sign-in");
   log("/sign-in renders");
 
   // 2. Ask for a code. Both steps are server actions with no JSON route behind
@@ -170,6 +171,7 @@ try {
   });
   assert(signedIn.status === 200, `/signed-in returned ${signedIn.status} with a session`);
   const signedInHtml = await signedIn.text();
+  assertActionsUnbound(signedInHtml, "/signed-in");
   assert(signedInHtml.includes(email), "/signed-in did not render the signed-in identity");
   // The provisioned tenant slug is the email local-part plus a random suffix.
   assert(
@@ -291,8 +293,14 @@ try {
   const entityName = `Smoke Holdings ${runId} Ltd`;
   const assetName = `Ordinary Shares ${runId}`;
   const offeringName = `Smoke Series A ${runId}`;
-  const readIssuance = async () =>
-    await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+  const readIssuance = async () => {
+    const html = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+    // Swept on EVERY read rather than once at the end: this page grows and
+    // shrinks forms as the chain fills in, and smoke reads it in eight different
+    // states. Putting the sweep here covers all eight for free.
+    assertActionsUnbound(html, issuanceUrl);
+    return html;
+  };
 
   let issuance = await readIssuance();
   assert(issuance.includes("Legal entities"), "the issuance page did not render");
@@ -985,6 +993,7 @@ try {
     await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
   ).text();
   assert(invest.includes("Start verification"), "the invest page offered no way to start");
+  assertActionsUnbound(invest, `/m/${venueSlug}/invest`);
   assert(
     !invest.includes("Verification is in progress"),
     "the page claims verification is under way before anything started it",
@@ -1372,6 +1381,55 @@ function assertCookieShape(setCookie, base) {
       `got "${setCookie.split("=")[0]}"`,
   );
   log(`${base}: ${wantSecure ? "__Host- + Secure" : "relaxed form"}, HttpOnly, Lax, Path=/`);
+}
+
+/**
+ * Every form on the page carries its `$ACTION_ID_…` field — the closure-capture
+ * guard (CLAUDE.md, Framework traps).
+ *
+ * THE TRAP: an inline `"use server"` function that references a value from the
+ * enclosing component's scope becomes a BOUND action, and Next then encodes it
+ * without the hidden `$ACTION_ID_…` input an unbound form carries. It has cost
+ * four debugging rounds, and every one of them started somewhere else entirely,
+ * because a browser shows nothing wrong: the page renders, the button is there,
+ * and only a harness that selects forms by that field notices.
+ *
+ * ASSERTED AT THE SYMPTOM, NOT THE CAUSE, deliberately. The cause is "captures
+ * an identifier resolving to render scope rather than module scope", which is
+ * scope analysis — params, locals, destructuring, shadowing, imports, the object
+ * of a member expression. A regex approximating that either flags the eleven
+ * correct sites until someone deletes it, or misses the twelfth while staying
+ * green. The missing hidden field is the one thing that is unambiguous.
+ *
+ * WHAT IT DOES NOT COVER, stated so nobody reads more into a green run: only
+ * forms present in the states smoke actually visits. A form reachable only from
+ * a state this script never reaches is not swept.
+ */
+function assertActionsUnbound(html, where) {
+  const forms = html.split("<form").slice(1);
+  forms.forEach((rest, i) => {
+    const tag = rest.slice(0, rest.indexOf(">") + 1);
+    const body = rest.slice(0, rest.indexOf("</form>"));
+
+    // ONLY server-action forms. A plain form posting to a route handler — the
+    // sign-out button is one — carries no action id and never should, so
+    // sweeping it would make this guard cry wolf on correct code and get itself
+    // deleted. The two are distinguishable in the rendered HTML, measured
+    // rather than assumed:
+    //
+    //   server action  action="" encType="multipart/form-data" method="POST"
+    //   plain form     action="/api/auth/sign-out" method="post"
+    //
+    // The empty action is the marker. A BOUND action renders it too — that is
+    // exactly the case being caught — while a plain form always names a path.
+    if (!tag.includes('action=""')) return;
+
+    assert(
+      body.includes("$ACTION_ID_"),
+      `form #${i + 1} on ${where} carries no $ACTION_ID_ field — its action is BOUND, ` +
+        "which means it closes over a render value. Resolve that value inside the action.",
+    );
+  });
 }
 
 function cookieNamed(cookies, name) {
