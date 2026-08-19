@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { humanise } from "@/app/_lib/humanise";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
@@ -65,12 +66,6 @@ const LIMIT_SYMBOL = currencyLabel(LIMIT_CURRENCY);
  */
 const DEFAULT_MIN = "500.00";
 const DEFAULT_MAX = "100000.00";
-
-/** `elective_professional` → `Elective professional`. */
-function humanise(value: string): string {
-  const spaced = value.replace(/_/g, " ");
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
-}
 
 const JURISDICTIONS = [
   { code: "GB", label: "United Kingdom" },

@@ -10,7 +10,7 @@
  * executor. No Next, no React — this is Rust-bound.
  */
 import { createHash } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withProviderRef, withTenant, withUser } from "@/db";
 import { kycCases, rulesets, verdicts } from "@/db/schema";
@@ -540,6 +540,63 @@ export async function listRulesets(tenantId: string): Promise<RulesetSummary[]> 
  * Doctrine: close the races that can corrupt; document the races that can only
  * untidy. There is deliberately no test pretending this window is shut.
  */
+/**
+ * The pinned definitions behind a set of versions — the investor read path's
+ * resolver (SPEC-0003 step 4).
+ *
+ * THIS IS THE ONE PLACE THE READ PATH OPENS TENANT CONTEXT, and the reason is
+ * worth the paragraph. B10 requires `rulesets` to return ZERO rows to a
+ * participant: a ruleset is the operator's policy, not the investor's data.
+ * But an offering cannot be judged without the definition it pinned. Both hold,
+ * and the investor's own context cannot satisfy both.
+ *
+ * So the resolution is done by the module that OWNS the table, on the caller's
+ * behalf, and the ORDER is what makes it safe:
+ *
+ *   1. `platform` lists visible offerings under `withUser` ALONE. The policy —
+ *      not the application — decides what exists to be seen.
+ *   2. Those rows carry their pinned versions, and the participation carries the
+ *      tenant. Both are now known from data the investor legitimately read.
+ *   3. Only then does this open tenant context, to look up those exact versions.
+ *
+ * That is NOT C1's mistake. C1 is establishing a broad context in order to
+ * narrow it with policy — where the broad context wins, because permissive
+ * policies OR. Here visibility was already decided at (1) under the narrow
+ * context, and this is a keyed lookup of versions the caller has already been
+ * shown. The investor gains no tenant context and reads no ruleset row.
+ *
+ * NEVER STATUS-FILTERED (ADR-0016). An archived version still resolves, because
+ * an offering pinned to it must stay judgeable — and a verdict replayed years
+ * later must reach the same definition.
+ */
+export async function resolveDefinitions(
+  tenantId: string,
+  versions: readonly string[],
+): Promise<Map<string, RulesetDefinition>> {
+  const input = z
+    .object({ tenantId: z.string().uuid(), versions: z.array(z.string().min(1).max(64)) })
+    .safeParse({ tenantId, versions: [...new Set(versions)] });
+  if (!input.success) {
+    throw new InvalidRulesetError(
+      input.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "),
+    );
+  }
+  if (input.data.versions.length === 0) return new Map();
+
+  const rows = await withTenant(input.data.tenantId, (tx) =>
+    tx
+      .select({ version: rulesets.version, definition: rulesets.definition })
+      .from(rulesets)
+      .where(inArray(rulesets.version, input.data.versions)),
+  );
+
+  // A version that resolves to nothing is simply absent from the map, and the
+  // caller treats absence as "cannot judge, so do not show". Returning a
+  // permissive default here would be the one shape that turns an unresolvable
+  // pin into a visible offering.
+  return new Map(rows.map((r) => [r.version, r.definition as unknown as RulesetDefinition]));
+}
+
 export async function resolveForPublish(
   tenantId: string,
   version: string,
@@ -685,6 +742,7 @@ export type ReasonCode =
   | "AMOUNT_CURRENCY_MISMATCH"
   | "AMOUNT_BELOW_MINIMUM"
   | "AMOUNT_ABOVE_MAXIMUM"
+  | "SUBJECT_NOT_VERIFIED"
   | GrantReasonCode;
 
 /**
@@ -741,6 +799,13 @@ const REASON_ORDER: readonly ReasonCode[] = [
   "AMOUNT_BELOW_MINIMUM",
   "AMOUNT_ABOVE_MAXIMUM",
   ...GRANT_REASON_CODES,
+  // LAST, and it reads oddly beside the invitation grounds — a subject fact
+  // reported after them. That is the append rule holding under pressure rather
+  // than bending: founder ruling, SPEC-0003 step 4. Moving it up to sit with the
+  // other `SUBJECT_` codes would re-order the reasons of every stored verdict
+  // that carries a later code, and a replayed verdict must report what it
+  // originally reported. Aesthetics lose to the contract.
+  "SUBJECT_NOT_VERIFIED",
 ];
 
 /** What is known about the subject at the moment of evaluation. */
@@ -755,9 +820,29 @@ export interface EvaluationSubject {
   jurisdiction: string | null;
 }
 
+/**
+ * A subject a RULESET judges — the same facts, plus whether verification has
+ * cleared.
+ *
+ * The raw timestamp rather than a boolean, and rather than the caller deciding:
+ * `platform` observes `participations.verified_at`, `compliance` decides what it
+ * means. Same split as a grant's `grounds`. It is nullable for the reason the
+ * two fields above are — "has not happened" is a representable state, not an
+ * omission.
+ *
+ * SEPARATE FROM THE GRANT SUBJECT DELIBERATELY. Both branches of the request
+ * union used to share one schema, so adding a required field here would have
+ * broken every existing grant call site — and making it optional instead would
+ * have let a caller omit the fact and get an unverified-passes-silently verdict.
+ * Splitting keeps it required exactly where it is judged.
+ */
+export interface RulesetJudgedSubject extends EvaluationSubject {
+  verifiedAt: Date | null;
+}
+
 export interface EvaluationRequest {
   action: RulesetJudgedAction;
-  subject: EvaluationSubject;
+  subject: RulesetJudgedSubject;
   /** Omitted for actions that are not about an amount, e.g. VIEW_OFFERING. */
   amount?: Money;
   /** The PINNED definition and the version that names it (ADR-0016). */
@@ -809,9 +894,14 @@ const subjectSchema = z.object({
   jurisdiction: z.string().nullable(),
 });
 
+/** The grant subject plus the verification fact. Required, never optional. */
+const rulesetJudgedSubjectSchema = subjectSchema.extend({
+  verifiedAt: z.date().nullable(),
+});
+
 const rulesetJudgedSchema = z.object({
   action: z.enum(RULESET_JUDGED_ACTIONS),
-  subject: subjectSchema,
+  subject: rulesetJudgedSubjectSchema,
   amount: z.object({ amount: z.bigint(), currency: z.string() }).optional(),
   definition: z.object({
     allowedJurisdictions: z.array(z.string()),
@@ -890,6 +980,16 @@ export function evaluate(request: unknown): EvaluationResult {
     found.add("SUBJECT_CATEGORY_UNKNOWN_TO_RULESET");
   } else if (!definition.investorCategories.includes(subject.investorCategory)) {
     found.add("SUBJECT_CATEGORY_NOT_PERMITTED");
+  }
+
+  /* --- verification --------------------------------------------------- */
+  if (subject.verifiedAt === null) {
+    // Defence in depth on the read path, and the gate itself on the invest
+    // path. Step 4's policy already refuses an unverified reader at the
+    // database, so this rarely fires there — but "the policy will catch it" is
+    // a claim about a different layer, and step 6 has no policy between an
+    // investor and an order.
+    found.add("SUBJECT_NOT_VERIFIED");
   }
 
   /* --- jurisdiction --------------------------------------------------- */

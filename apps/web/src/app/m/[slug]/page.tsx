@@ -1,5 +1,6 @@
 import { cache } from "react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getPublicMarketplace } from "@/modules/platform";
 
@@ -83,7 +84,25 @@ export default async function MarketplacePage({ params }: { params: Promise<{ sl
           to browse here — access to an opportunity follows an invitation and identity checks.
         </p>
         <p className="mt-4 text-sm text-neutral-500">
-          If you were invited, use the link you were sent to sign in.
+          {/* THE DOOR: a link, never content (B12).
+
+              It derives from `marketplace.slug`, already on this page, so it
+              adds no read — and this route still touches no session at all.
+              That is what keeps "zero offering-derived bytes under any session"
+              a property of the ROUTING rather than a condition someone has to
+              keep getting right: there is no branch here that could behave
+              differently for a signed-in visitor, because nothing here knows
+              whether there is one.
+
+              Everything behind it is gated: unauthenticated leads to sign-in,
+              no participation leads back to the root, unverified sees a pending
+              state. The link discloses that this venue admits investors, which
+              is what the paragraph above already says in English. */}
+          If you were invited,{" "}
+          <Link href={`/m/${marketplace.slug}/invest`} className="underline">
+            sign in to your investor account
+          </Link>
+          .
         </p>
         <p className="mt-4 font-mono text-xs text-neutral-500">/m/{marketplace.slug}</p>
       </section>

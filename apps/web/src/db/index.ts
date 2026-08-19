@@ -231,9 +231,66 @@ export async function withUser<T>(
   const validUserId = assertUuid(userId, "User id");
 
   return db.transaction(async (tx) => {
+    /*
+     * NEVER ESTABLISH A BROAD CONTEXT IN ORDER TO NARROW IT WITH POLICY.
+     * NARROW THE CONTEXT. (SPEC-0003 C1, founder ruling 1.)
+     *
+     * Permissive policies are OR'd, so a tenant context left set alongside
+     * `app.user_id` does not restrict this read — it WIDENS it, to everything
+     * that tenant can see. The self-read policies this executor exists for
+     * would then be decoration, and the widening would be invisible: more rows
+     * come back, nothing errors, and the page looks right.
+     *
+     * IT CANNOT FIRE TODAY, and that is stated rather than dressed up. Two facts
+     * keep tenant context out of this connection, and both were probed rather
+     * than assumed: `withTenant` sets its GUC transaction-locally, so it cannot
+     * outlive its own transaction; and a nested `db.transaction` takes a
+     * DIFFERENT pooled connection, so it inherits nothing. (An earlier draft of
+     * this comment claimed nesting shared a connection via SAVEPOINT. It does
+     * not — the probe returned an empty setting.)
+     *
+     * It is kept because every one of those facts is a property of the current
+     * driver and pool, not of this function: a session-scoped `set_config`, a
+     * pooling change, a role default, or a move to one connection per request
+     * would each make it reachable. When that happens the failure is a widened
+     * read that returns MORE rows and errors nowhere — so the assertion turns a
+     * silent change in what investors can see into an immediate crash.
+     *
+     * The test proves it fires by setting a session default on the role, which
+     * is what such a connection actually looks like.
+     */
+    const [context] = (
+      await tx.execute(
+        sql`select nullif(current_setting('app.tenant_id', true), '') as tenant_id`,
+      )
+    ).rows as { tenant_id: string | null }[];
+
+    if (context?.tenant_id) {
+      throw new TenantContextLeakError(context.tenant_id);
+    }
+
     await tx.execute(sql`select set_config('app.user_id', ${validUserId}, true)`);
     return fn(tx);
   });
+}
+
+/**
+ * Thrown when `withUser` finds tenant context already established.
+ *
+ * Loud rather than defensive: the read would still have returned rows — more of
+ * them — so silently proceeding is the failure mode this exists to prevent.
+ */
+export class TenantContextLeakError extends Error {
+  readonly name = "TenantContextLeakError";
+  constructor(tenantId: string) {
+    // The tenant id is not a secret and naming it is what makes the error
+    // diagnosable: it says WHICH context leaked in, which is the first question.
+    super(
+      `withUser ran with app.tenant_id already set (${tenantId}). Investor reads run ` +
+        "under withUser ALONE — a tenant context here widens the read instead of " +
+        "narrowing it, because permissive policies are OR'd.",
+    );
+  }
 }
 
 /**

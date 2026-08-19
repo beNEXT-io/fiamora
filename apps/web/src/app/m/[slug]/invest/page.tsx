@@ -1,12 +1,21 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { readInviteToken } from "@/app/_lib/invite-cookie";
+import { humanise } from "@/app/_lib/humanise";
 import { readVerificationRef, setVerificationRef } from "@/app/_lib/verification-ref-cookie";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
-import { verificationEnv } from "@/modules/compliance";
 import {
+  DEFAULT_INVESTOR_CATEGORY,
+  INVESTOR_CATEGORIES,
+  verificationEnv,
+} from "@/modules/compliance";
+import { assertCurrency, formatMoney } from "@/modules/ledger";
+import {
+  type VisibleOffering,
+  declareCategorisation,
   getPublicMarketplace,
+  listEligibleOfferings,
   readParticipantStanding,
   startVerificationForParticipant,
 } from "@/modules/platform";
@@ -44,10 +53,66 @@ const MESSAGES: Record<string, string> = {
   invite_used: "That invitation has already been used.",
   invite_expired: "That invitation has expired. Ask the operator for a new one.",
   verification_failed: "Verification could not be started. Please try again.",
+  declaration_failed: "That declaration could not be recorded. Please try again.",
   invite_wrong_email:
     "That invitation was sent to a different address. Sign in as the invited address.",
   invite_wrong_venue: "That invitation is for a different marketplace.",
 };
+
+/**
+ * Derived from `compliance`'s vocabulary, never restated — the compile form's
+ * precedent exactly. Labels are GENERATED rather than mapped, because a label
+ * map holds the values as keys and would defeat `investor-categories.test.ts`
+ * while looking like it had solved the problem.
+ */
+const CATEGORIES = INVESTOR_CATEGORIES.map((value) => ({ value, label: humanise(value) }));
+
+/**
+ * What an eligible participant sees.
+ *
+ * AN INELIGIBLE OFFERING IS ABSENT, NOT DISABLED (founder ruling). There is no
+ * "2 offerings you cannot see", no greyed card and no count of the filtered
+ * list — because a greyed card is still a financial promotion made to someone
+ * the operator never assessed for it, and s21 does not care that the button was
+ * disabled. The filtering happened before this component was handed anything.
+ *
+ * The empty state says nothing about WHY. "No offerings available to you" is
+ * true whether the venue has none, or has some this participant's ruleset
+ * excludes — and distinguishing those would leak the existence of a deal to
+ * someone not admitted to it.
+ */
+function OfferingList({ offerings }: { offerings: VisibleOffering[] }) {
+  if (offerings.length === 0) {
+    return (
+      <p className="text-sm text-neutral-600">
+        There are no offerings available to you at this venue right now.
+      </p>
+    );
+  }
+
+  return (
+    <ul className="flex flex-col gap-3">
+      {offerings.map((offering) => (
+        <li key={offering.id} className="rounded border border-neutral-300 p-4">
+          <h2 className="font-semibold tracking-tight">{offering.name}</h2>
+          <p className="mt-1 text-sm text-neutral-600">{offering.assetName}</p>
+          <p className="mt-2 text-sm">
+            {/* Through the registry, not straight from the column: the database
+                constrains the SHAPE of a currency code, the registry decides
+                which ones this platform knows how to format (ADR-0011). A code
+                that passed the CHECK and is unknown here should throw rather
+                than render with a guessed exponent. */}
+            {formatMoney({
+              amount: offering.pricePerTokenMinor,
+              currency: assertCurrency(offering.currency),
+            })}{" "}
+            per token · {offering.tokensOffered.toString()} offered
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export default async function InvestPage({
   params,
@@ -132,10 +197,52 @@ export default async function InvestPage({
     redirect(`/m/${venue}/invest`);
   }
 
+  /**
+   * The investor states what they are (B5a's first non-test caller).
+   *
+   * Same shape as `startVerification` above, for the same hard-won reason:
+   * every value comes from the FORM, never from the closure. Closing over a
+   * render value binds the action and Next omits the `$ACTION_ID_…` field —
+   * four rounds of debugging, and #62's sweep now fails smoke on it.
+   */
+  async function declare(formData: FormData): Promise<void> {
+    "use server";
+    const active = await getSession();
+    if (!active) redirect("/sign-in");
+
+    const participationId = String(formData.get("participationId") ?? "");
+    const venue = String(formData.get("slug") ?? "");
+    const category = String(formData.get("investorCategory") ?? "");
+
+    const current = await readParticipantStanding(active.userId, venue);
+    if (!current || current.participationId !== participationId) redirect("/");
+
+    try {
+      await declareCategorisation({
+        participationId: current.participationId,
+        userId: active.userId,
+        tenantId: current.tenantId,
+        investorCategory: category,
+      });
+    } catch (cause) {
+      logDriverError("platform", "declareCategorisation", cause);
+      redirect(`/m/${venue}/invest?msg=declaration_failed`);
+    }
+    redirect(`/m/${venue}/invest`);
+  }
+
   // READ, NOT CLEARED — a page render may not write cookies, which is the same
   // rule that moved redemption into a route handler next door. So this expires
   // on its short TTL rather than on being read, and the docblock on the cookie
   // says so rather than claiming a "shown once" this cannot deliver.
+  // Only when there is something to judge against. An undeclared subject would
+  // be refused by `evaluate` on every offering anyway, so asking is wasted work
+  // and the gate below is the honest answer.
+  const offerings =
+    standing.verifiedAt && standing.investorCategory
+      ? await listEligibleOfferings(session.userId, slug)
+      : [];
+
   const isStub = verificationEnv().KYC_PROVIDER === "stub";
   const simulationRef = isStub ? await readVerificationRef() : null;
 
@@ -151,10 +258,43 @@ export default async function InvestPage({
           "Not started" is the ABSENCE of a case, not a status value — which is
           what makes the start button honest: it is offered exactly when there is
           nothing to show progress on. */}
-      {standing.verifiedAt ? (
-        <p className="text-sm text-neutral-600">
-          Verification cleared. This venue&rsquo;s offerings appear here shortly.
-        </p>
+      {standing.verifiedAt && standing.investorCategory ? (
+        <OfferingList offerings={offerings} />
+      ) : standing.verifiedAt ? (
+        /* THE DECLARATION GATE. Verified, but we do not yet know what they are —
+           and `evaluate` cannot judge an undeclared subject, so there is nothing
+           honest to show. The gate is between verification and the list rather
+           than beside it: a category is an assertion the investor makes, and
+           asking for it after showing the deals would be asking after the
+           promotion had already happened. */
+        <form action={declare} className="flex flex-col items-start gap-3">
+          <input type="hidden" name="participationId" value={standing.participationId} />
+          <input type="hidden" name="slug" value={slug} />
+          <p className="text-sm text-neutral-600">
+            Verification cleared. Before we can show you anything, tell us which kind of
+            investor you are — it decides what you are eligible to see.
+          </p>
+          <fieldset className="flex flex-col gap-2">
+            <legend className="sr-only">Investor category</legend>
+            {CATEGORIES.map((c) => (
+              <label key={c.value} className="flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="investorCategory"
+                  value={c.value}
+                  defaultChecked={c.value === DEFAULT_INVESTOR_CATEGORY}
+                />
+                {c.label}
+              </label>
+            ))}
+          </fieldset>
+          <button
+            type="submit"
+            className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white"
+          >
+            Declare
+          </button>
+        </form>
       ) : standing.caseStatus === "open" ? (
         <>
           <p className="text-sm text-neutral-600">

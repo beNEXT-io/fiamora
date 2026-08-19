@@ -538,6 +538,26 @@ try {
   );
   log("two tranches of one asset, live under different rulesets (ADR-0016)");
 
+  // A third offering that is NEVER published, so step 4 has a real draft to
+  // prove invisible. Without one, the "no draft reaches an investor" assertion
+  // would pass against an empty set and say nothing.
+  const draftName = `${offeringName} unpublished`;
+  await submitForm(
+    issuance,
+    cookie,
+    {
+      assetId: optionValueByLabel(issuance, "assetId", assetName),
+      marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+      name: draftName,
+      pricePerToken: "12.50",
+      tokensOffered: "1000",
+    },
+    issuanceUrl,
+    { near: "Draft offering" },
+  );
+  issuance = await readIssuance();
+  assert(issuance.includes(draftName), "the never-published draft was not created");
+
   // 12c. The library's archive/unarchive actions, driven for real — and the
   //      server console checked, because a page can return 200 while its render
   //      throws. Both halves are needed: without the round trip nothing touches
@@ -591,7 +611,13 @@ try {
   await submitForm(
     await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } })).text(),
     cookie,
-    { name: "Smoke Market Two", slug: secondMarket, ...branding },
+    // NOT "Smoke Market Two". `optionValueByLabel` matches by SUBSTRING, and
+    // "Smoke Market Two" contains "Smoke Market" — so a lookup meaning the
+    // first venue matched this one instead, and `listMarketplaces` orders
+    // newest-first so it won. Every invitation was silently issued to the venue
+    // with no offerings in it, and nothing noticed because the invite flow
+    // works fine at an empty venue.
+    { name: "Overflow Venue", slug: secondMarket, ...branding },
     "/signed-in",
   );
 
@@ -955,6 +981,13 @@ try {
 
   const inviteSession = cookieNamed(joined.cookies, "fiamora_session").split(";")[0];
   const venueSlug = link.split("/")[2];
+  // The invited venue must be the one holding the live offerings, or step 4's
+  // journey renders an empty list and looks correct. Asserted rather than
+  // assumed, because the label lookup that chooses it matches by substring.
+  assert(
+    venueSlug === slug,
+    `the invitation went to ${venueSlug}, not the venue with the offerings (${slug})`,
+  );
 
   // NOT STARTED: the absence of a case, offered as an action rather than shown
   // as a status. A person who has joined and can do nothing needs a next step,
@@ -1038,6 +1071,66 @@ try {
     "approval did not become standing the investor can see",
   );
   log("a simulated webhook clears verification, and standing follows");
+
+  /* ---- SPEC-0003 step 4: declare, then see ----------------------------- */
+
+  // THE DECLARATION GATE. Verified, but undeclared — so there are no offerings
+  // yet, because `evaluate` cannot judge a subject who has not said what they
+  // are. The gate sits between verification and the list deliberately: a
+  // category is an assertion the investor makes, and asking for it after
+  // showing the deals would be asking after the promotion had happened.
+  assert(invest.includes("Declare"), "a verified, undeclared participant saw no declaration form");
+  assert(
+    !invest.includes(offeringName),
+    "an offering rendered before the investor had declared anything",
+  );
+  assertActionsUnbound(invest, `/m/${venueSlug}/invest`);
+
+  const declared = await submitForm(
+    invest,
+    inviteSession,
+    { investorCategory: "professional" },
+    `/m/${venueSlug}/invest`,
+    { near: 'name="investorCategory"' },
+  );
+  assert(
+    !declared.location.includes("msg="),
+    `declaring a category failed: ${declared.location}`,
+  );
+
+  invest = await (
+    await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
+  ).text();
+
+  assert(invest.includes(offeringName), "the venue's live offering did not render");
+  assert(invest.includes("£12.50"), "the offering price did not render through the registry");
+  assert(invest.includes(assetName), "the offering did not name its asset");
+  log("a declared, verified participant sees the venue's live offerings");
+
+  // THE NEGATIVES, each asserted rather than assumed.
+  assert(!invest.includes(draftName), "a DRAFT offering reached a verified investor");
+  assert(!invest.includes(entityName), "a legal entity reached a verified investor");
+
+  // The public route stays absolute UNDER THE VERIFIED SESSION — the case B12
+  // exists for. It is structurally true (that page reads no session at all),
+  // and asserted anyway, because "structurally true" is a claim about today's
+  // code and this is the claim itself.
+  const publicUnderSession = await (
+    await fetch(`${ORIGIN}/m/${venueSlug}`, { headers: { cookie: inviteSession } })
+  ).text();
+  for (const secret of [offeringName, draftName, assetName, entityName, "£12.50"]) {
+    assert(
+      !publicUnderSession.includes(secret),
+      `the public route leaked "${secret}" to a signed-in verified participant`,
+    );
+  }
+  assert(
+    publicUnderSession.includes(`/m/${venueSlug}/invest`),
+    "the public route carries no door to the investor surface",
+  );
+  log("the public route stays brand-only under a verified session, and carries the door");
+
+  assertNoServerErrors(inviteCursor, "driving the invitation, verification and read path");
 
   // Redelivery converges rather than duplicating: the case is already decided,
   // so nothing transitions and no second verdict or event is written.

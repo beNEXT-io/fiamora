@@ -37,10 +37,18 @@ function definition(overrides: Partial<RulesetDefinition> = {}): RulesetDefiniti
   };
 }
 
+/**
+ * Every fixture below is a VERIFIED subject, because that is the state these
+ * tests were written to exercise — a ruleset's own judgment, not the gate in
+ * front of it. `SUBJECT_NOT_VERIFIED` gets its own tests rather than being
+ * folded into every existing assertion.
+ */
+const VERIFIED = new Date("2026-08-19T00:00:00Z");
+
 function request(overrides: Partial<EvaluationRequest> = {}): EvaluationRequest {
   return {
     action: "INVEST",
-    subject: { investorCategory: "professional", jurisdiction: "GB" },
+    subject: { investorCategory: "professional", jurisdiction: "GB", verifiedAt: VERIFIED },
     amount: { amount: 5000n, currency: GBP },
     definition: definition(),
     rulesetVersion: "2026-08-18.1",
@@ -75,7 +83,7 @@ describe("B19 / B5b: the three category outcomes are three distinct codes", () =
    * would read as a lawful exclusion.
    */
   it("undeclared: the investor has not said what they are", () => {
-    const result = evaluate(request({ subject: { investorCategory: null, jurisdiction: "GB" } }));
+    const result = evaluate(request({ subject: { investorCategory: null, jurisdiction: "GB", verifiedAt: VERIFIED } }));
 
     expect(result.allowed).toBe(false);
     expect(result.reasons).toEqual(["SUBJECT_CATEGORY_UNDECLARED"]);
@@ -83,7 +91,7 @@ describe("B19 / B5b: the three category outcomes are three distinct codes", () =
 
   it("not permitted: they said, and this deal excludes it", () => {
     const result = evaluate(
-      request({ subject: { investorCategory: "retail", jurisdiction: "GB" } }),
+      request({ subject: { investorCategory: "retail", jurisdiction: "GB", verifiedAt: VERIFIED } }),
     );
 
     expect(result.allowed).toBe(false);
@@ -97,7 +105,7 @@ describe("B19 / B5b: the three category outcomes are three distinct codes", () =
     // to look. B19a's scan exists to stop this happening; this is what it looks
     // like if it ever does.
     const result = evaluate(
-      request({ subject: { investorCategory: "day_trader", jurisdiction: "GB" } }),
+      request({ subject: { investorCategory: "day_trader", jurisdiction: "GB", verifiedAt: VERIFIED } }),
     );
 
     expect(result.allowed).toBe(false);
@@ -110,7 +118,7 @@ describe("B19 / B5b: the three category outcomes are three distinct codes", () =
     // one still fails.
     const codes = new Set<ReasonCode>();
     for (const category of [null, "retail", "day_trader"]) {
-      const result = evaluate(request({ subject: { investorCategory: category, jurisdiction: "GB" } }));
+      const result = evaluate(request({ subject: { investorCategory: category, jurisdiction: "GB", verifiedAt: VERIFIED } }));
       for (const reason of result.reasons) codes.add(reason);
     }
 
@@ -123,7 +131,7 @@ describe("B19 / B5b: the three category outcomes are three distinct codes", () =
     // compilable ruleset, which is the collision the widening resolves.
     const result = evaluate(
       request({
-        subject: { investorCategory: "high_net_worth", jurisdiction: "GB" },
+        subject: { investorCategory: "high_net_worth", jurisdiction: "GB", verifiedAt: VERIFIED },
         definition: definition({ investorCategories: ["high_net_worth"] }),
       }),
     );
@@ -135,7 +143,7 @@ describe("B19 / B5b: the three category outcomes are three distinct codes", () =
 describe("jurisdiction", () => {
   it("refuses one the ruleset does not allow", () => {
     const result = evaluate(
-      request({ subject: { investorCategory: "professional", jurisdiction: "FR" } }),
+      request({ subject: { investorCategory: "professional", jurisdiction: "FR", verifiedAt: VERIFIED } }),
     );
 
     expect(result.reasons).toEqual(["SUBJECT_JURISDICTION_NOT_PERMITTED"]);
@@ -143,7 +151,7 @@ describe("jurisdiction", () => {
 
   it("refuses an undeclared jurisdiction distinctly", () => {
     const result = evaluate(
-      request({ subject: { investorCategory: "professional", jurisdiction: null } }),
+      request({ subject: { investorCategory: "professional", jurisdiction: null, verifiedAt: VERIFIED } }),
     );
 
     expect(result.reasons).toEqual(["SUBJECT_JURISDICTION_UNDECLARED"]);
@@ -155,7 +163,7 @@ describe("jurisdiction", () => {
     // one. Without this, a lower-cased snapshot would refuse an eligible
     // investor and the reason code would say the wrong thing.
     const result = evaluate(
-      request({ subject: { investorCategory: "professional", jurisdiction: "gb" } }),
+      request({ subject: { investorCategory: "professional", jurisdiction: "gb", verifiedAt: VERIFIED } }),
     );
 
     expect(result.allowed).toBe(true);
@@ -254,7 +262,7 @@ describe("B16: money comparison is registry-driven, in every currency shape", ()
 describe("B14: determinism", () => {
   it("returns identical results for identical input, every time", () => {
     const input = request({
-      subject: { investorCategory: "retail", jurisdiction: "FR" },
+      subject: { investorCategory: "retail", jurisdiction: "FR", verifiedAt: VERIFIED },
       amount: { amount: 1n, currency: GBP },
     });
 
@@ -274,7 +282,7 @@ describe("B14: determinism", () => {
     // next refactor.
     const result = evaluate(
       request({
-        subject: { investorCategory: "retail", jurisdiction: "FR" },
+        subject: { investorCategory: "retail", jurisdiction: "FR", verifiedAt: VERIFIED },
         amount: { amount: 1n, currency: GBP },
       }),
     );
@@ -287,13 +295,68 @@ describe("B14: determinism", () => {
     ]);
   });
 
+  describe("SUBJECT_NOT_VERIFIED (SPEC-0003 step 4)", () => {
+    it("refuses an unverified subject", () => {
+      const result = evaluate(
+        request({
+          subject: { investorCategory: "professional", jurisdiction: "GB", verifiedAt: null },
+        }),
+      );
+
+      expect(result.allowed).toBe(false);
+      expect(result.reasons).toEqual(["SUBJECT_NOT_VERIFIED"]);
+    });
+
+    it("admits a subject whose verification cleared", () => {
+      // The other half, so the check discriminates rather than always refusing.
+      expect(evaluate(request()).allowed).toBe(true);
+    });
+
+    it("is DISTINCT from the category and jurisdiction refusals", () => {
+      // Three different problems needing three different answers: declare
+      // something, be verified, or be in a permitted place. Collapsing any pair
+      // would send someone to fix the wrong thing.
+      const result = evaluate(
+        request({
+          subject: { investorCategory: null, jurisdiction: null, verifiedAt: null },
+        }),
+      );
+
+      expect(new Set(result.reasons).size, "three causes, three codes").toBe(3);
+      expect(result.reasons).toContain("SUBJECT_CATEGORY_UNDECLARED");
+      expect(result.reasons).toContain("SUBJECT_JURISDICTION_UNDECLARED");
+      expect(result.reasons).toContain("SUBJECT_NOT_VERIFIED");
+    });
+
+    it("is reported LAST, which is the append contract holding", () => {
+      // It reads oddly — a subject fact after the amount facts — and that is the
+      // point. `REASON_ORDER` is a replay contract: a stored verdict must report
+      // its reasons in the order it originally did, so a new code goes on the
+      // end even when the tidy place is the middle. Pinned here so "tidying" it
+      // fails a test rather than silently re-ordering history.
+      const result = evaluate(
+        request({
+          subject: { investorCategory: null, jurisdiction: null, verifiedAt: null },
+          amount: { amount: 999999n, currency: GBP },
+        }),
+      );
+
+      expect(result.reasons).toEqual([
+        "SUBJECT_CATEGORY_UNDECLARED",
+        "SUBJECT_JURISDICTION_UNDECLARED",
+        "AMOUNT_ABOVE_MAXIMUM",
+        "SUBJECT_NOT_VERIFIED",
+      ]);
+    });
+  });
+
   it("orders reasons by the declared order, not by the order checks run", () => {
     // Subject facts before amount facts, whichever failed. The array is a
     // property of the RULES rather than of evaluate's internal shape, so
     // reordering the checks cannot reorder the audit record.
     const result = evaluate(
       request({
-        subject: { investorCategory: null, jurisdiction: null },
+        subject: { investorCategory: null, jurisdiction: null, verifiedAt: VERIFIED },
         amount: { amount: 999999n, currency: GBP },
       }),
     );
@@ -307,7 +370,7 @@ describe("B14: determinism", () => {
 
   it("never reports the same reason twice", () => {
     const result = evaluate(
-      request({ subject: { investorCategory: "retail", jurisdiction: "FR" } }),
+      request({ subject: { investorCategory: "retail", jurisdiction: "FR", verifiedAt: VERIFIED } }),
     );
 
     expect(new Set(result.reasons).size).toBe(result.reasons.length);

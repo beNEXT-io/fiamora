@@ -134,6 +134,13 @@
       "when": 1787139953061,
       "tag": "0018_drop_participation_status",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1787156913295,
+      "tag": "0019_investor_read_policies",
+      "breakpoints": true
     }
   ]
 }
