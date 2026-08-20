@@ -977,6 +977,95 @@ try {
   );
   log("an invitee signs in and gets no tenant (invariant 1)");
 
+  // THE JOURNEY, NOT ONLY THE FORK. Invariant 1 above proves no tenant was
+  // handed out; it says nothing about where the person ends up, and for a while
+  // the answer was `/signed-in` — the issuer's surface, with no route back to
+  // the venue. This script never noticed because the next hop below is driven by
+  // an explicit fetch, so the gap only ever existed for someone using a browser.
+  //
+  // Compared against `slug`, which this run created, rather than against
+  // anything the form was handed: an expected value, not a supplied part.
+  assert(
+    joined.location === `/m/${slug}/invest`,
+    `the invited sign-in ended at ${joined.location}, not the venue's invest page`,
+  );
+  log("an invitee lands back at their venue, not on the issuer's surface");
+
+  // AND THE ISSUER'S SURFACE OFFERS THEM NOTHING. A tenant-less visitor used to
+  // be shown the marketplace-creation form, whose submission can only refuse —
+  // an invitation to become an operator, which is invariant 1's failure mode as
+  // UX copy. Reached directly, because that is how a stranded person reaches it.
+  {
+    const inviteSessionCookie = cookieNamed(joined.cookies, "fiamora_session").split(";")[0];
+    const stranded = await fetch(`${ORIGIN}/signed-in`, {
+      headers: { cookie: `${inviteSessionCookie}; ${inviteJar}` },
+    });
+    const strandedBody = await stranded.text();
+    assertNoServerErrors(strandedBody, "/signed-in for a tenant-less visitor");
+    assert(
+      !strandedBody.includes("New marketplace"),
+      "a tenant-less visitor was offered the operator's marketplace form",
+    );
+    assert(
+      !strandedBody.includes('name="slug"'),
+      "the marketplace form's fields rendered for a tenant-less visitor",
+    );
+    // AND THE WAY BACK IS OFFERED. The two assertions above are both negative —
+    // together they are satisfied by a page that shows a stranded person
+    // nothing at all, which is the state this change exists to end. The
+    // recovery link is the one affordance this PR ships for exactly the
+    // population it is about, so it gets a row of its own.
+    assert(
+      strandedBody.includes(`/m/${slug}/invest`),
+      "a stranded visitor holding a hop cookie was offered no way back to the venue",
+    );
+  }
+  log("a tenant-less visitor is offered no issuer affordances");
+
+  // THE PLANTED VIOLATION, same doctrine as the crafted invite-link cookie
+  // above. The venue half of this cookie now STEERS A REDIRECT, and `HttpOnly`
+  // stops a script reading a cookie, not a local actor setting one — so the
+  // pattern in `readInviteHop` is the only thing between a crafted value and a
+  // destination. A guard nobody has watched refuse is a guard nobody has tested.
+  //
+  // Planted OUTSIDE what the fix repairs: this value would sail through a naive
+  // `split(":")`, which is exactly the implementation the pattern replaced. If
+  // the validation is ever loosened to one, this fails.
+  {
+    const craftedJar = `fiamora_invite=${encodeURIComponent("../../evil:tok3n")}`;
+    // `smoke…@example.com` so the sweep's DELETE covers it. The refusal below
+    // precedes `getOrCreateUserFromOidc`, so no user should be created at all —
+    // and an address outside the sweep would turn that "should" into a leak the
+    // day it stops holding (#55).
+    const craftedEmail = `smoke-crafted-${runId}@example.com`;
+    const craftedPage = await (
+      await fetch(`${ORIGIN}/sign-in?flow=invite`, { headers: { cookie: craftedJar } })
+    ).text();
+    const craftedCursor = output.length;
+    const craftedAsk = await submitForm(craftedPage, craftedJar, { email: craftedEmail });
+    const craftedPending = cookieNamed(craftedAsk.cookies, "fiamora_pending").split(";")[0];
+    const craftedCode = await waitForCode(craftedCursor);
+    const craftedCodePage = await (
+      await fetch(`${ORIGIN}${craftedAsk.location}`, {
+        headers: { cookie: `${craftedPending}; ${craftedJar}` },
+      })
+    ).text();
+    const craftedDone = await submitForm(
+      craftedCodePage,
+      `${craftedPending}; ${craftedJar}`,
+      { code: craftedCode },
+    );
+    assert(
+      !craftedDone.location.startsWith("/m/"),
+      `a crafted venue steered the sign-in redirect to ${craftedDone.location}`,
+    );
+    assert(
+      craftedDone.location.includes("error=invite_lost"),
+      `a crafted invite cookie produced ${craftedDone.location}, not the invite_lost refusal`,
+    );
+  }
+  log("a crafted venue in the invite cookie refuses, and steers nothing");
+
   /* ---- SPEC-0003 step 3: verification, end to end ---------------------- */
 
   const inviteSession = cookieNamed(joined.cookies, "fiamora_session").split(";")[0];
