@@ -2,7 +2,7 @@
   "name": "fiamora",
   "private": true,
   "scripts": {
-    "prepare": "git config core.hooksPath .githooks",
+    "prepare": "if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git config core.hooksPath .githooks; else echo 'prepare: SKIPPED wiring git hooks - no answerable work tree (gitleaks still runs in CI)'; fi",
     "repo:sync": "node scripts/repo-sync.mjs",
     "dev": "pnpm --filter web dev",
     "dev:https": "pnpm --filter web dev:https",
