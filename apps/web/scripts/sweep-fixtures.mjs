@@ -72,7 +72,15 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
     // FK order. `participations` names an invitation and an invitation names a
     // marketplace, both by composite same-tenant keys, so venues cannot go
     // first. Tables absent from a given script's flow simply delete nothing.
-    for (const table of ["events", "verdicts", "kyc_cases", "participations", "invitations",
+    // SPEC-0003 step 5 put THREE tables in front of the rest, and getting that
+    // order wrong is not a quiet failure — it is a loud one wearing someone
+    // else's clothes. `orders` references `offerings`, `participations` AND
+    // `verdicts`, so leaving it out made the delete of all three fail, the sweep
+    // abort, and the NEXT run report "compiling a ruleset redirected to
+    // ruleset_exists" — a message about rulesets, caused by orders, three tables
+    // away. Children first, always.
+    for (const table of ["ledger_entries", "ledger_accounts", "orders",
+                         "events", "verdicts", "kyc_cases", "participations", "invitations",
                          "offerings", "assets", "legal_entities", "rulesets", "marketplaces"]) {
       await run(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenantIds]);
     }
