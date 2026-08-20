@@ -91,6 +91,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
+      # THE CONTAINER MUST BE ALLOWED TO READ THE REPOSITORY IT JUST CHECKED OUT.
+      #
+      # Two uids meet here. The runner creates the workspace as 1001; this job's
+      # container runs as root. Git refuses repository discovery on a worktree
+      # owned by someone else — `detected dubious ownership` — so every git
+      # command below it behaves as though there is no repository at all.
+      #
+      # `actions/checkout` does add this exception, and it does not survive:
+      # it writes to a TEMPORARY global config (its own words), which is a file
+      # named by `GIT_CONFIG_GLOBAL` for the duration of that action. By the time
+      # a `run:` step executes, that variable is unset and `$HOME/.gitconfig`
+      # does not exist. Probed rather than assumed — see the PR.
+      #
+      # WHAT MADE THIS COST A ROUND is that the failure named the wrong cause.
+      # The first thing to touch git is `pnpm install`'s root `prepare`, which
+      # runs `git config core.hooksPath`; a config write with no repository says
+      # `fatal: not in a git directory`, never mentioning ownership. Only
+      # `git rev-parse` in the same shell reports what is actually wrong.
+      - name: Let this container read the repository it checked out
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
