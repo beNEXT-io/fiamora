@@ -69,8 +69,22 @@ const OWNED: Record<ModuleName, string[]> = {
     "offerings",
     "invitations",
     "participations",
+    // SPEC-0003 step 5. An order is a product event — who committed to what, at
+    // which venue, and what was decided — so it belongs to `platform`. What it
+    // COSTS belongs to `ledger`, and the two are joined by nothing but an
+    // opaque string in `ledger_accounts.external_ref`, which `ledger` never
+    // resolves.
+    "orders",
   ],
-  ledger: ["events"],
+  /**
+   * SPEC-0003 step 5. `ledger_entries` joins `events` in the append-only
+   * family; `ledger_accounts` is the identity those entries move between.
+   * Neither references a `platform` table, and that is the boundary rather
+   * than an omission — this is the module scheduled to become a Rust service,
+   * and a foreign key into another service's storage is a join that cannot
+   * survive the move.
+   */
+  ledger: ["events", "ledgerAccounts", "ledgerEntries"],
   compliance: ["rulesets", "kycCases", "verdicts"],
   chain: [],
 };

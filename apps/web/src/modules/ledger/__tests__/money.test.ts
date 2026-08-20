@@ -9,9 +9,13 @@ import {
   formatMoney,
   isOfferable,
   minorUnitExponent,
+  MixedCurrencyError,
+  assertRepresentable,
   moneyFromMinorUnits,
+  multiplyMoney,
   offerableCurrencies,
   parseMoney,
+  sumMoney,
   toDecimalString,
 } from "../index";
 
@@ -369,5 +373,103 @@ describe("formatMoney / toDecimalString (B10)", () => {
     expect(() => parseMoney("-100", JPY)).toThrow(InvalidAmountError);
     expect(toDecimalString({ amount: -1n, currency: KWD })).toBe("-0.001");
     expect(() => parseMoney("-0.001", KWD)).toThrow(InvalidAmountError);
+  });
+});
+
+/**
+ * SPEC-0003 step 5. The first arithmetic this module has ever done, and the
+ * first ceiling that applies to an amount nobody typed.
+ */
+describe("arithmetic (SPEC-0003 step 5)", () => {
+  const gbp = (minor: bigint): Money => moneyFromMinorUnits(minor, "GBP");
+
+  describe("multiplyMoney", () => {
+    it("multiplies exactly, with no float anywhere in the path", () => {
+      // 0.29 is the canonical float trap: parseFloat("0.29") * 100 is
+      // 28.999999999999996. Here it is 29n, and 29n * 7n is exact.
+      expect(multiplyMoney(parseMoney("0.29", "GBP"), 7n)).toEqual(gbp(203n));
+    });
+
+    it("refuses a count whose product leaves the representable range", () => {
+      // 2^53 + 1 pence is 9x10^15, well past GBP's 10^14 ceiling. Written first
+      // as an assertion that bigint survives beyond double precision — which it
+      // does, but the ceiling refuses the amount before that can matter, and a
+      // test asserting the wrong reason is worse than no test.
+      expect(() => multiplyMoney(gbp(1n), 9007199254740993n)).toThrow(InvalidAmountError);
+    });
+
+    it("keeps every representable amount inside double precision", () => {
+      // A consequence of the ceiling worth pinning, because nothing states it
+      // anywhere else: the largest representable amount is 10^15 - 1 (KWD, the
+      // widest exponent), and 2^53 - 1 is about 9x10^15. So no amount this
+      // module will construct can lose precision if it ever meets a Number —
+      // the bigint discipline is what keeps arithmetic exact, and the ceiling
+      // is what keeps the boundary safe as well.
+      const widest = 999_999_999_999_999n;
+      expect(widest).toBeLessThan(BigInt(Number.MAX_SAFE_INTEGER));
+      expect(() => assertRepresentable(widest, assertCurrency("KWD"))).not.toThrow();
+    });
+
+    it("refuses a count that is not positive", () => {
+      expect(() => multiplyMoney(gbp(100n), 0n)).toThrow(InvalidAmountError);
+      expect(() => multiplyMoney(gbp(100n), -1n)).toThrow(InvalidAmountError);
+    });
+
+    it("keeps the unit's currency", () => {
+      expect(multiplyMoney(moneyFromMinorUnits(500n, "JPY"), 3n).currency).toBe("JPY");
+    });
+  });
+
+  describe("sumMoney", () => {
+    it("adds within one currency", () => {
+      expect(sumMoney([gbp(100n), gbp(250n), gbp(1n)])).toEqual(gbp(351n));
+    });
+
+    it("REFUSES a mixed group rather than coercing it", () => {
+      // There is no exchange rate in this system. Inventing one silently is how
+      // a ledger stops meaning anything (iron rule 1).
+      expect(() => sumMoney([gbp(100n), moneyFromMinorUnits(100n, "USD")])).toThrow(
+        MixedCurrencyError,
+      );
+    });
+
+    it("refuses an empty list, because the sum of nothing has no currency", () => {
+      expect(() => sumMoney([])).toThrow(InvalidAmountError);
+    });
+  });
+
+  describe("assertRepresentable — one ceiling, parsed and computed alike", () => {
+    /**
+     * The bound is on the MAJOR part, so the minor-unit ceiling moves with the
+     * currency's exponent. Twelve integer digits is 10^14 pence, 10^12 yen,
+     * 10^15 fils — one idea, not three numbers.
+     */
+    it.each([
+      // WRITTEN OUT, not computed. Deriving these with `10n ** BigInt(12 +
+      // exponent)` would restate the implementation's own expression, so the
+      // test would agree with a wrong formula as readily as a right one — and
+      // ADR-0011's boundary guard refuses a hardcoded power of ten in any case,
+      // which is the same objection wearing a different hat.
+      ["GBP", 100_000_000_000_000n],
+      ["JPY", 1_000_000_000_000n],
+      ["KWD", 1_000_000_000_000_000n],
+    ])("bounds %s at its own scale", (currency, ceiling) => {
+      const code = assertCurrency(currency);
+      expect(() => assertRepresentable(ceiling - 1n, code)).not.toThrow();
+      expect(() => assertRepresentable(ceiling, code)).toThrow(InvalidAmountError);
+    });
+
+    it("catches a COMPUTED amount that no grammar ever saw", () => {
+      // The reachable case, and the reason this function exists: a billion
+      // tokens at ten thousand pounds each is 10^16 pence against a 10^14
+      // ceiling. Before the ceiling moved out of the parse grammar this
+      // produced a Money that formats as an amount the same module refuses to
+      // parse back.
+      expect(() => multiplyMoney(gbp(1_000_000n), 1_000_000_000n)).toThrow(InvalidAmountError);
+    });
+
+    it("applies to parsed amounts through the same function", () => {
+      expect(() => parseMoney("1000000000000000", "GBP")).toThrow(InvalidAmountError);
+    });
   });
 });
