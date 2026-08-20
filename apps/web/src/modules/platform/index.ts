@@ -34,6 +34,7 @@ import {
   resolveForPublish,
   startVerification,
 } from "@/modules/compliance";
+import type { Money } from "@/modules/ledger";
 import {
   assertCurrency,
   isOfferable,
@@ -2452,6 +2453,23 @@ export class OfferingNotOpenError extends Error {
   }
 }
 
+/**
+ * The same idempotency key came back with different terms.
+ *
+ * Not a merge and not a second order: a key identifies ONE intent, and the
+ * request that reuses it while changing the numbers is asking which of two
+ * answers to believe. There is no answer that is not a guess, and both guesses
+ * write a figure nobody agreed to.
+ */
+export class OrderTermsMismatchError extends Error {
+  readonly name = "OrderTermsMismatchError";
+  readonly orderId: string;
+  constructor(orderId: string, agreed: bigint, requested: bigint) {
+    super(`Order ${orderId} was placed for ${agreed} tokens; this retry asks for ${requested}.`);
+    this.orderId = orderId;
+  }
+}
+
 /** The caller has no verified participation at the venue they are investing in. */
 export class NoStandingError extends Error {
   readonly name = "NoStandingError";
@@ -2480,6 +2498,69 @@ const submitOrderSchema = z.object({
   /** Bounded here and by a CHECK, which agree. See `orders.client_ref`. */
   clientRef: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
 });
+
+/**
+ * The posting an accepted order makes. Shared by the first pass and the resume,
+ * so a healed order settles through exactly the code the original would have.
+ */
+async function postConsideration(
+  standing: ParticipantStanding,
+  offeringId: string,
+  orderId: string,
+  consideration: Money,
+): Promise<void> {
+  await post({
+    tenantId: standing.tenantId,
+    reference: `order.accepted:${orderId}`,
+    kind: "order.accepted",
+    legs: [
+      {
+        account: { kind: "participant_commitment", externalRef: standing.participationId },
+        direction: "debit",
+        money: consideration,
+      },
+      {
+        account: { kind: "offering_subscription", externalRef: offeringId },
+        direction: "credit",
+        money: consideration,
+      },
+    ],
+  });
+}
+
+/** The order's audit line. Shared by the first pass and the resume, as above. */
+async function recordDecided(input: {
+  tenantId: string;
+  orderId: string;
+  offeringId: string;
+  status: SubmitOrderResult["status"];
+  tokens: bigint;
+  consideration: Money;
+  verdictId: string | null;
+  actorUserId: string;
+  reasons: readonly string[] | null;
+}): Promise<void> {
+  await recordEvent({
+    tenantId: input.tenantId,
+    stream: `order:${input.orderId}`,
+    type:
+      input.status === "accepted"
+        ? "OrderAccepted"
+        : input.status === "refused"
+          ? "OrderRefused"
+          : "OrderUnfilled",
+    payload: {
+      offeringId: input.offeringId,
+      tokens: input.tokens.toString(),
+      amountMinor: input.consideration.amount.toString(),
+      currency: input.consideration.currency,
+      verdictId: input.verdictId,
+      reasons: input.reasons,
+    },
+    actorUserId: input.actorUserId,
+    reference: `order.decided:${input.orderId}`,
+  });
+}
 
 /**
  * An investor commits to part of an offering (SPEC-0003 step 5).
@@ -2553,7 +2634,9 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
 
   const unitPrice = moneyFromMinorUnits(offering.pricePerTokenMinor, offering.currency);
   // Refuses above the representable ceiling, typed, so the form can say so.
-  const consideration = multiplyMoney(unitPrice, tokens);
+  // Evaluated here to reject an impossible amount before a row is written; a
+  // resume recomputes it from the ROW's terms below.
+  multiplyMoney(unitPrice, tokens);
 
   // 2 — the order exists before anything is decided about it (C4).
   const birth = await withTenant(standing.tenantId, async (tx) => {
@@ -2582,7 +2665,19 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
     // must not buy twice, and telling the person "that failed" when it did not
     // is how they press it a third time.
     const rows = await tx
-      .select({ id: orders.id, status: orders.status })
+      // The RESUME reads the TERMS, not only the outcome. A retry runs the rest
+      // of this function again, and running it on the REQUEST's numbers while the
+      // row keeps what was agreed at birth is how the ledger comes to hold an
+      // amount its own order contradicts: same form, first submit dies after the
+      // verdict, the person edits the tokens field and taps again.
+      .select({
+        id: orders.id,
+        status: orders.status,
+        tokens: orders.tokens,
+        pricePerTokenMinor: orders.pricePerTokenMinor,
+        currency: orders.currency,
+        verdictId: orders.verdictId,
+      })
       .from(orders)
       .where(
         and(
@@ -2598,13 +2693,58 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
     return { id: existingRow.id, existing: existingRow };
   });
 
+  // A KEY MEANS ONE SET OF TERMS. Reusing it with different ones is a misused
+  // key, not a merge — there is no answer to "which tokens did they mean" that
+  // is not a guess, and both guesses write a number nobody agreed to. Typed, so
+  // the surface can say so rather than report a fault.
+  if (birth.existing && birth.existing.tokens !== tokens) {
+    throw new OrderTermsMismatchError(birth.id, birth.existing.tokens, tokens);
+  }
+
+  // FROM THE ROW ON A RESUME, NEVER THE OFFERING. The offering's price may have
+  // moved since; the row exists precisely to record what was agreed, and a
+  // resumed posting settles the original bargain rather than today's.
+  const consideration = birth.existing
+    ? multiplyMoney(
+        moneyFromMinorUnits(birth.existing.pricePerTokenMinor, birth.existing.currency),
+        tokens,
+      )
+    : multiplyMoney(unitPrice, tokens);
+
   if (birth.existing && birth.existing.status !== "submitted") {
-    return {
+    /*
+     * TERMINAL, AND POSSIBLY UNFINISHED — so this heals rather than merely
+     * reporting (the #58 precedent).
+     *
+     * `post` and `recordEvent` come AFTER the transition, in their own
+     * transactions, so a crash between any two of them leaves a decided order
+     * whose money or whose audit line never landed. This function's docblock
+     * promises that state is "completable by retry", and returning here without
+     * re-firing them made that promise false: the double-tap that reaches this
+     * branch IS the retry meant to complete it.
+     *
+     * Both are idempotent on their references, so the common case — everything
+     * already landed — costs two no-op round trips and writes nothing.
+     */
+    const healed = birth.existing.status as SubmitOrderResult["status"];
+    if (healed === "accepted") {
+      await postConsideration(standing, offering.id, birth.id, consideration);
+    }
+    await recordDecided({
+      tenantId: standing.tenantId,
       orderId: birth.id,
-      status: birth.existing.status as SubmitOrderResult["status"],
-      reasons: [],
-      deduplicated: true,
-    };
+      offeringId: offering.id,
+      status: healed,
+      tokens,
+      consideration,
+      verdictId: birth.existing.verdictId,
+      actorUserId: input.userId,
+      // NULL on a healed event, and honest rather than lossy: the verdict named
+      // above is the authority on why, and re-deriving reasons here would mean
+      // `platform` reading `compliance`'s table (iron rule 5).
+      reasons: null,
+    });
+    return { orderId: birth.id, status: healed, reasons: [], deduplicated: true };
   }
 
   // 3 — evaluate. Pure, and given the pinned definition, never a live lookup.
@@ -2627,6 +2767,17 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
   // 4 — the verdict, BEFORE any order state moves (B17). A crash here leaves a
   // judgment nobody acted on, which is inert; the reverse leaves an order
   // nobody can account for.
+  //
+  // A COUPLING TO NAME BEFORE IT CAN BITE. On a resume this call DEDUPES to the
+  // original verdict, while `outcome` above was recomputed from scratch. Today
+  // they cannot disagree: there is no decision-reversal mechanism, no
+  // verification expiry, definitions are pinned and immutable (ADR-0016), and
+  // the terms are now taken from the row rather than the request. Remove any one
+  // of those and they can — and the transition would then stamp a verdict that
+  // does not explain the outcome beside it, which is the one thing a verdict
+  // exists to do. Whoever lands decision-reversal or verification lapse owns
+  // this line; ADR-0009 carries the obligation so it is inherited rather than
+  // rediscovered.
   const { verdictId } = await recordVerdict({
     tenantId: standing.tenantId,
     subjectId: input.userId,
@@ -2686,45 +2837,20 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
 
   // 6 — money moves only for an accepted order.
   if (status === "accepted") {
-    await post({
-      tenantId: standing.tenantId,
-      reference: `order.accepted:${birth.id}`,
-      kind: "order.accepted",
-      legs: [
-        {
-          account: { kind: "participant_commitment", externalRef: standing.participationId },
-          direction: "debit",
-          money: consideration,
-        },
-        {
-          account: { kind: "offering_subscription", externalRef: offering.id },
-          direction: "credit",
-          money: consideration,
-        },
-      ],
-    });
+    await postConsideration(standing, offering.id, birth.id, consideration);
   }
 
   // 7 — the event, last, and idempotent like everything else on this path.
-  await recordEvent({
+  await recordDecided({
     tenantId: standing.tenantId,
-    stream: `order:${birth.id}`,
-    type:
-      status === "accepted"
-        ? "OrderAccepted"
-        : status === "refused"
-          ? "OrderRefused"
-          : "OrderUnfilled",
-    payload: {
-      offeringId: offering.id,
-      tokens: tokens.toString(),
-      amountMinor: consideration.amount.toString(),
-      currency: consideration.currency,
-      verdictId,
-      reasons: outcome.reasons,
-    },
+    orderId: birth.id,
+    offeringId: offering.id,
+    status,
+    tokens,
+    consideration,
+    verdictId,
     actorUserId: input.userId,
-    reference: `order.decided:${birth.id}`,
+    reasons: outcome.reasons,
   });
 
   return { orderId: birth.id, status, reasons: outcome.reasons, deduplicated: false };

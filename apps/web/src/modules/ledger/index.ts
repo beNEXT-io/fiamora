@@ -363,6 +363,23 @@ export async function post(request: PostRequest): Promise<PostResult> {
 
     if (inserted.length === values.length) return { groupId, deduplicated: false };
 
+    /*
+     * ALL OR NOTHING, AND ANYTHING ELSE IS A REFUSAL.
+     *
+     * A partial conflict is unreachable: the per-leg references derive from one
+     * posting reference, so either both exist or neither does, and both legs
+     * insert inside this transaction. But the code path existed, and it fell
+     * through to the dedupe read-back below — which would have COMMITTED the one
+     * leg it had just inserted and reported a successful posting. An impossible
+     * state reached by a route that quietly balances the books wrong is worse
+     * than the impossible state itself.
+     */
+    if (inserted.length !== 0) {
+      throw new UnbalancedPostingError(
+        `partial conflict on reference ${input.reference}: ${inserted.length} of ${values.length} legs inserted`,
+      );
+    }
+
     // Dedupe read-back, mirroring `recordEvent`'s: a conflict means this
     // posting already landed, so return the group it landed as rather than the
     // one this call invented. A PARTIAL conflict would mean a half-posting

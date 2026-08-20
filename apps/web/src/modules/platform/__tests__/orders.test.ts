@@ -5,6 +5,7 @@ import { archiveRuleset, compileRuleset, evaluate, resolveDefinitions } from "@/
 import { moneyFromMinorUnits } from "@/modules/ledger";
 import {
   OfferingNotOpenError,
+  OrderTermsMismatchError,
   createAsset,
   createLegalEntity,
   createOffering,
@@ -373,6 +374,102 @@ describe("submitOrder", () => {
       await invest(offeringId, "10", "ref-two");
       const orders = await rowsOf(`select 1 from orders where tenant_id = $1`, [TENANT]);
       expect(orders).toHaveLength(2);
+    });
+  });
+
+  /**
+   * THE RESUME PATH — what a retry does when the first attempt did not finish.
+   *
+   * A crash is simulated by planting the row that crash would have left, rather
+   * than by killing a process: the state under test is the ROW, and a test that
+   * has to race a signal to produce it proves less and flakes more.
+   */
+  describe("resuming an unfinished order", () => {
+    it("REFUSES a retry that changes the terms", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      const first = await invest(offeringId, "10", "ref-terms");
+
+      // Same key, different tokens — the person edited the field and tapped
+      // again. There is no answer to "which did they mean" that is not a guess.
+      await expect(invest(offeringId, "11", "ref-terms")).rejects.toThrow(
+        OrderTermsMismatchError,
+      );
+
+      const [order] = await rowsOf<{ tokens: string }>(
+        `select tokens::text from orders where id = $1`,
+        [first.orderId],
+      );
+      expect(order?.tokens).toBe("10");
+    });
+
+    it("settles on the ROW's price, not the offering's current one", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+
+      // A submitted order that died after its verdict: agreed at £1.00/token.
+      await owner.query(
+        `insert into orders
+           (tenant_id, participation_id, offering_id, status, tokens, price_per_token_minor, currency, client_ref)
+         values ($1,$2,$3,'submitted',10,100,'GBP','ref-repriced')`,
+        [TENANT, PARTICIPATION, offeringId],
+      );
+      // ...and the operator repriced afterwards. The resume must settle the
+      // bargain that was struck, not today's number.
+      await owner.query(`update offerings set price_per_token_minor = 900 where id = $1`, [
+        offeringId,
+      ]);
+
+      const resumed = await invest(offeringId, "10", "ref-repriced");
+      expect(resumed.status).toBe("accepted");
+
+      const [entry] = await rowsOf<{ amount_minor: string }>(
+        `select amount_minor::text from ledger_entries where tenant_id = $1 limit 1`,
+        [TENANT],
+      );
+      // 10 x 100p = 1000p, the agreed price. 10 x 900p would be 9000p.
+      expect(entry?.amount_minor).toBe("1000");
+    });
+
+    it("HEALS an accepted order whose posting never landed", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+
+      // The state a crash between the transition and the posting leaves: the
+      // order is decided and carries its verdict, and no money has moved.
+      const [verdict] = await rowsOf<{ id: string }>(
+        `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context)
+         values ($1,$2,'INVEST',true,'[]'::jsonb,'v1','{}'::jsonb) returning id`,
+        [TENANT, INVESTOR],
+      );
+      const [planted] = await rowsOf<{ id: string }>(
+        `insert into orders
+           (tenant_id, participation_id, offering_id, verdict_id, status, tokens,
+            price_per_token_minor, currency, client_ref, decided_at)
+         values ($1,$2,$3,$4,'accepted',10,100,'GBP','ref-heal', now()) returning id`,
+        [TENANT, PARTICIPATION, offeringId, verdict!.id],
+      );
+      expect(await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).toHaveLength(0);
+
+      // The retry that reaches the dedupe branch IS the retry the docblock
+      // promises completes it. Returning without re-firing made that false.
+      const healed = await invest(offeringId, "10", "ref-heal");
+      expect(healed.orderId).toBe(planted!.id);
+      expect(healed.status).toBe("accepted");
+      expect(healed.deduplicated).toBe(true);
+
+      expect(await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).toHaveLength(2);
+      const events = await rowsOf<{ type: string }>(
+        `select type from events where stream = $1`,
+        [`order:${planted!.id}`],
+      );
+      expect(events.map((e) => e.type)).toEqual(["OrderAccepted"]);
+
+      // And a SECOND retry writes nothing at all — the heal is idempotent, or
+      // it is just a slower way to double-post.
+      await invest(offeringId, "10", "ref-heal");
+      expect(await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).toHaveLength(2);
+      expect(await rowsOf(`select 1 from events where stream = $1`, [`order:${planted!.id}`])).toHaveLength(1);
     });
   });
 
