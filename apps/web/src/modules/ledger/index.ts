@@ -13,7 +13,7 @@
  *  - Events are INSERT-only. Corrections are reversing entries, not updates.
  */
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { withTenant } from "@/db";
 import { events, ledgerAccounts, ledgerEntries } from "@/db/schema";
@@ -430,6 +430,108 @@ export async function balances(tenantId: string, accountId: string): Promise<Mon
     return [...totals].map(([currency, amount]) => ({
       amount,
       currency: assertCurrency(currency),
+    }));
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Readers — SPEC-0003 step 6. Nothing here writes.                    */
+/* ------------------------------------------------------------------ */
+
+export interface PostingLegView {
+  accountKind: string;
+  externalRef: string;
+  direction: "debit" | "credit";
+  money: Money;
+}
+
+/**
+ * Both legs of one posting, for the operator's evidence screen.
+ *
+ * NOT `balances()`, and the difference is the whole reason this exists.
+ * `balances` answers "what is the net position of one account, per currency" —
+ * a different key, a different cardinality and a different return type. Making
+ * one function serve both would mean a second signature and a union return,
+ * which is two functions wearing one name. `balances` keeps its contract and
+ * keeps having no consumer, which is honest: it was written for a portfolio view
+ * that does not exist yet.
+ *
+ * Keyed on the POSTING reference rather than the group id, because the caller
+ * knows the reference it asked `post` for and would otherwise have to store a
+ * group id to find its own posting again.
+ */
+export async function readPostingGroup(
+  tenantId: string,
+  reference: string,
+): Promise<PostingLegView[]> {
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        accountKind: ledgerAccounts.kind,
+        externalRef: ledgerAccounts.externalRef,
+        direction: ledgerEntries.direction,
+        amount: ledgerEntries.amountMinor,
+        currency: ledgerEntries.currency,
+      })
+      .from(ledgerEntries)
+      .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, ledgerEntries.accountId))
+      .where(
+        and(
+          eq(ledgerEntries.tenantId, tenantId),
+          // Both legs derive their reference from one posting reference, so this
+          // is the group without needing the group id (see `post`).
+          inArray(ledgerEntries.reference, [`${reference}#debit`, `${reference}#credit`]),
+        ),
+      )
+      .orderBy(ledgerEntries.direction);
+
+    return rows.map((row) => ({
+      accountKind: row.accountKind,
+      externalRef: row.externalRef,
+      direction: row.direction,
+      money: { amount: row.amount, currency: assertCurrency(row.currency) },
+    }));
+  });
+}
+
+export interface EventView {
+  id: string;
+  type: string;
+  payload: Record<string, unknown>;
+  createdAt: Date;
+}
+
+/**
+ * One aggregate's events, oldest first — the order they happened in.
+ *
+ * IT LIVES HERE BECAUSE `events` IS `ledger`'s TABLE (modules/README rule 2,
+ * and `module-boundaries.test.ts` enforces it). The audit screen composes this
+ * with `platform`'s order and `compliance`'s verdict rather than routing all
+ * three through one module, which would have meant that module reading tables it
+ * does not own to render a page.
+ *
+ * The RAW stream, deliberately, not a curated timeline. A curated one is a
+ * second telling of the truth that has to be maintained beside the first, and an
+ * order's stream is three rows — the curation would be more code than content.
+ */
+export async function readStream(tenantId: string, stream: string): Promise<EventView[]> {
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        id: events.id,
+        type: events.type,
+        payload: events.payload,
+        createdAt: events.createdAt,
+      })
+      .from(events)
+      .where(and(eq(events.tenantId, tenantId), eq(events.stream, stream)))
+      .orderBy(events.createdAt);
+
+    return rows.map((row) => ({
+      id: row.id,
+      type: row.type,
+      payload: row.payload as Record<string, unknown>,
+      createdAt: row.createdAt,
     }));
   });
 }
