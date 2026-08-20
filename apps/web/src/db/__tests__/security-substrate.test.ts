@@ -67,7 +67,12 @@ describe("security substrate", () => {
    * A list rather than three inline strings so re-adding one is a one-line edit
    * that switches every assertion below back on at once.
    */
-  const APPEND_ONLY = ["events", "verdicts"] as const;
+  /**
+   * SPEC-0003 step 5 adds `ledger_entries`, and it belongs in this family
+   * rather than merely beside it: a ledger line that can be edited is a running
+   * total somebody can adjust, not evidence. A correction is a reversing group.
+   */
+  const APPEND_ONLY = ["events", "verdicts", "ledger_entries"] as const;
 
   describe("A11: append-only is enforced by grant, not convention", () => {
     for (const table of APPEND_ONLY) {
@@ -218,6 +223,24 @@ describe("security substrate", () => {
         ["kyc_cases", "kyc_cases_provider_ref_read", "r"],
         ["kyc_cases", "kyc_cases_self_read", "r"],
         ["kyc_cases", "kyc_cases_tenant_isolation", "*"],
+        // SPEC-0003 step 5 adds exactly THREE rows, all plain tenant isolation and
+        // no narrow read among them — declared before the migration was written
+        // (B13's discipline, ADR-0014's precedent).
+        //
+        // The ABSENCE is the interesting half. An investor never holds tenant
+        // context, so `orders` looks like it wants a self-read keyed on
+        // `app.user_id` — and it must not have one this slice. The write runs under
+        // `withTenant(standing.tenantId)`, the tenant derived from the session's
+        // participation and never from a form, so no user-keyed policy is needed to
+        // perform it. The investor's own view of their orders is step 6's audit
+        // surface and arrives with its own SELECT-only policy. A FOR ALL policy
+        // keyed on a user GUC is what migration 0006 exists to have removed once.
+        //
+        // `ledger_entries` gets isolation only, like `verdicts`: its append-only
+        // posture is a GRANT, asserted separately below, because the ABSENCE of a
+        // privilege is what enforces iron rule 3.
+        ["ledger_accounts", "ledger_accounts_tenant_isolation", "*"],
+        ["ledger_entries", "ledger_entries_tenant_isolation", "*"],
         ["legal_entities", "legal_entities_tenant_isolation", "*"],
         // The two deliberate widenings, both SELECT-only. See 0005 and 0006.
         ["marketplaces", "marketplaces_public_read", "r"],
@@ -226,6 +249,7 @@ describe("security substrate", () => {
         ["memberships", "memberships_tenant_isolation", "*"],
         ["offerings", "offerings_participant_read", "r"],
         ["offerings", "offerings_tenant_isolation", "*"],
+        ["orders", "orders_tenant_isolation", "*"],
         ["participations", "participations_self_read", "r"],
         ["participations", "participations_tenant_isolation", "*"],
         ["rulesets", "rulesets_tenant_isolation", "*"],
@@ -438,8 +462,21 @@ describe("security substrate", () => {
       expect(rows.map((r) => r.def)).toEqual([
         "assets: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
         "invitations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
+        "ledger_entries: FOREIGN KEY (tenant_id, account_id) REFERENCES ledger_accounts(tenant_id, id)",
         "offerings: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
         "offerings: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
+        // SPEC-0003 step 5 adds four: three from `orders`, one inside `ledger`.
+        //
+        // `orders -> verdicts` is the one worth a sentence. Its `verdict_id` is
+        // NULLABLE, and Postgres's default MATCH SIMPLE skips a composite check
+        // whenever any referenced column is NULL — so this edge is unenforced for
+        // exactly one state, `submitted`, which is C4's birth state and has no
+        // verdict to point at yet. The gap is load-bearing rather than accidental:
+        // every row that HAS a verdict has a same-tenant one, and the biconditional
+        // CHECK on the table is what stops a decided row sitting in the gap.
+        "orders: FOREIGN KEY (tenant_id, offering_id) REFERENCES offerings(tenant_id, id)",
+        "orders: FOREIGN KEY (tenant_id, participation_id) REFERENCES participations(tenant_id, id)",
+        "orders: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
         "participations: FOREIGN KEY (tenant_id, invitation_id) REFERENCES invitations(tenant_id, id)",
         "participations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
       ]);

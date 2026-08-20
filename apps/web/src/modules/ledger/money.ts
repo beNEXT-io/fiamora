@@ -67,6 +67,47 @@ const OFFERABLE: ReadonlySet<CurrencyCode> = new Set<CurrencyCode>(["GBP"]);
 /** Beyond this, an amount is a data-entry accident rather than a price. */
 const MAX_INTEGER_DIGITS = 12;
 
+/**
+ * The ceiling, as a count of MINOR units for a given currency.
+ *
+ * `MAX_INTEGER_DIGITS` bounds the MAJOR part, so the minor-unit ceiling depends
+ * on the currency's exponent: twelve integer digits of GBP is 10^14 pence, of
+ * JPY 10^12 yen, of KWD 10^15 fils. Deriving it keeps the bound one idea rather
+ * than three numbers.
+ */
+function ceilingFor(currency: CurrencyCode): bigint {
+  return 10n ** BigInt(MAX_INTEGER_DIGITS + CURRENCIES[currency].exponent);
+}
+
+/**
+ * THE ONE PLACE AN AMOUNT'S MAGNITUDE IS JUDGED.
+ *
+ * It exists because the bound used to live only in `parseMoney`'s grammar — a
+ * regex over a STRING — so anything that arrived as a bigint bypassed it
+ * entirely. `moneyFromMinorUnits` checked the currency and nothing else, which
+ * was harmless while every amount in the system had been typed by a person, and
+ * stopped being harmless the moment one was COMPUTED: tokens × price is
+ * reachable at 10^9 × 10^6 = 10^15, comfortably past a 10^12 ceiling, and would
+ * have produced a `Money` that formats as an amount the same module refuses to
+ * parse back.
+ *
+ * So the grammar no longer bounds the integer digits — it constrains decimal
+ * places, which is a question about the CURRENCY — and this function bounds the
+ * value, which is a question about the AMOUNT. One constant, one enforcement,
+ * and a computed amount cannot take a route around it.
+ */
+export function assertRepresentable(amount: bigint, currency: CurrencyCode): void {
+  if (amount < 0n) {
+    throw new InvalidAmountError(currency, "negative amounts are not representable");
+  }
+  if (amount >= ceilingFor(currency)) {
+    throw new InvalidAmountError(
+      currency,
+      `exceeds ${MAX_INTEGER_DIGITS} digits before the decimal point`,
+    );
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Errors — typed, and carrying no raw user input                      */
 /* ------------------------------------------------------------------ */
@@ -91,6 +132,26 @@ export class InvalidAmountError extends Error {
   constructor(currency: string, reason: string) {
     super(`Invalid ${currency} amount: ${reason}`);
     this.currency = currency;
+  }
+}
+
+/**
+ * Two currencies met where one was required.
+ *
+ * `ledger`'s own, not `compliance`'s `CurrencyMismatchError`. The two describe
+ * the same mistake in different places, and importing that one here would make
+ * the module scheduled to become a Rust service depend on the module scheduled
+ * to become a different Rust service (iron rule 5). A duplicated four-line class
+ * is the cheaper of the two prices.
+ */
+export class MixedCurrencyError extends Error {
+  readonly name = "MixedCurrencyError";
+  readonly expected: string;
+  readonly found: string;
+  constructor(expected: string, found: string) {
+    super(`Cannot combine ${found} with ${expected}: amounts sum only within one currency.`);
+    this.expected = expected;
+    this.found = found;
   }
 }
 
@@ -198,17 +259,29 @@ export function moneyFromMinorUnits(amount: bigint, currency: string): Money {
  * a rounding question, it is a malformed amount.
  */
 function grammar(exponent: number): RegExp {
+  // Unbounded integer digits ON PURPOSE — see `assertRepresentable`, which
+  // `parseMoney` calls once the bigint exists. The grammar's job is the decimal
+  // places, which the currency decides; the magnitude is judged in one place for
+  // parsed and computed amounts alike.
   return exponent === 0
-    ? new RegExp(`^\\d{1,${MAX_INTEGER_DIGITS}}$`)
-    : new RegExp(`^\\d{1,${MAX_INTEGER_DIGITS}}(\\.\\d{1,${exponent}})?$`);
+    ? new RegExp(`^\\d+$`)
+    : new RegExp(`^\\d+(\\.\\d{1,${exponent}})?$`);
 }
 
+/**
+ * What the GRAMMAR wants — no longer what the ceiling wants.
+ *
+ * It used to promise "up to 12 digits", which was true while the regex counted
+ * them. It does not any more: magnitude is `assertRepresentable`'s question and
+ * it raises its own message. Leaving the old wording here would have told
+ * someone who typed too many digits that their input was malformed, when what
+ * it actually was is too large — the same wrong-cause misdirection that cost a
+ * CI round on `git config core.hooksPath`.
+ */
 function expectation(exponent: number): string {
-  if (exponent === 0) {
-    return `expected up to ${MAX_INTEGER_DIGITS} digits and no decimal point`;
-  }
+  if (exponent === 0) return "expected digits and no decimal point";
   const places = exponent === 1 ? "place" : "places";
-  return `expected up to ${MAX_INTEGER_DIGITS} digits with at most ${exponent} decimal ${places}`;
+  return `expected digits with at most ${exponent} decimal ${places}`;
 }
 
 /**
@@ -244,7 +317,11 @@ export function parseMoney(input: string, currency: string): Money {
   const [whole, fraction = ""] = trimmed.split(".");
   // Right-pad, never round: the grammar already capped the fraction at this
   // currency's exponent, so there is nothing left here to round away.
-  return { amount: BigInt(`${whole}${fraction.padEnd(exponent, "0")}`), currency: code };
+  const amount = BigInt(`${whole}${fraction.padEnd(exponent, "0")}`);
+  // The magnitude check the grammar no longer does. Same function the computed
+  // path calls, so a typed amount and a calculated one are bounded identically.
+  assertRepresentable(amount, code);
+  return { amount, currency: code };
 }
 
 /* ------------------------------------------------------------------ */
@@ -328,4 +405,54 @@ export function formatMoney(money: Money): string {
   const grouped = fraction === undefined ? group(whole) : `${group(whole)}.${fraction}`;
 
   return symbol ? `${sign}${symbol}${grouped}` : `${sign}${code} ${grouped}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Arithmetic — bigint end to end, and nothing here rounds             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A unit price times a whole count of units.
+ *
+ * NOTHING ROUNDS HERE, and that is why this is not a rounding-policy decision.
+ * Both operands are integers — minor units and a token count — so the product
+ * is exact. Iron rule 1's "one rounding policy, in `ledger`" is about division
+ * and percentages, which this slice has none of; saying so plainly is better
+ * than leaving a reader to wonder which policy applied.
+ *
+ * `count` is a plain bigint rather than a `Money`, deliberately. Money times
+ * money is not money — it has no meaning and no unit — and typing it that way
+ * makes the meaningless expression unwritable rather than merely unlikely.
+ */
+export function multiplyMoney(unit: Money, count: bigint): Money {
+  if (count <= 0n) {
+    throw new InvalidAmountError(unit.currency, "a count must be a positive whole number");
+  }
+  const amount = unit.amount * count;
+  assertRepresentable(amount, unit.currency);
+  return { amount, currency: unit.currency };
+}
+
+/**
+ * Adds amounts that are all in one currency.
+ *
+ * THE CURRENCY IS LOAD-BEARING, NOT DECORATION (iron rule 1): a group mixing
+ * currencies is REFUSED, never coerced, because there is no exchange rate in
+ * this system and inventing one silently is how a ledger stops meaning
+ * anything. An empty list is refused too — the sum of nothing has no currency,
+ * so returning a zero would require guessing one.
+ */
+export function sumMoney(amounts: readonly Money[]): Money {
+  const first = amounts[0];
+  if (!first) throw new InvalidAmountError("???", "cannot sum an empty list of amounts");
+
+  let total = 0n;
+  for (const money of amounts) {
+    if (money.currency !== first.currency) {
+      throw new MixedCurrencyError(first.currency, money.currency);
+    }
+    total += money.amount;
+  }
+  assertRepresentable(total, first.currency);
+  return { amount: total, currency: first.currency };
 }

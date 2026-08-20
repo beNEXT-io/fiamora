@@ -12,11 +12,13 @@
  *    within a single currency — mixed-currency groups are rejected (ADR-0011).
  *  - Events are INSERT-only. Corrections are reversing entries, not updates.
  */
+import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { withTenant } from "@/db";
-import { events } from "@/db/schema";
+import { events, ledgerAccounts, ledgerEntries } from "@/db/schema";
 import type { Money } from "./money";
+import { MixedCurrencyError, assertCurrency, assertRepresentable } from "./money";
 
 /* ------------------------------------------------------------------ */
 /* Money — the public surface (implementation in ./money)              */
@@ -26,20 +28,43 @@ export type { CurrencyCode, Money } from "./money";
 export {
   CurrencyNotOfferableError,
   InvalidAmountError,
+  MixedCurrencyError,
   UnknownCurrencyError,
   assertCurrency,
+  assertRepresentable,
   currencyLabel,
   formatMoney,
   isOfferable,
   minorUnitExponent,
   moneyFromMinorUnits,
+  multiplyMoney,
   offerableCurrencies,
   parseMoney,
+  sumMoney,
   toDecimalString,
 } from "./money";
 
+/**
+ * Which account a leg moves, named by IDENTITY rather than by id.
+ *
+ * `accountId: string` is what this interface said before, and it stopped being
+ * writable the moment `post` took responsibility for creating accounts: a
+ * caller cannot hold the id of a row that does not exist yet. The identity is
+ * the tuple the unique constraint is built on, so naming it here and upserting
+ * inside `post` are the same decision seen from two sides.
+ *
+ * `externalRef` is opaque to this module. It points at something in `platform`
+ * — an offering, a participation — and `ledger` deliberately cannot resolve it
+ * (iron rule 5): the module that becomes a separate service must not hold a
+ * join into another service's storage.
+ */
+export interface AccountRef {
+  kind: "offering_subscription" | "participant_commitment";
+  externalRef: string;
+}
+
 export interface PostingLeg {
-  accountId: string;
+  account: AccountRef;
   direction: "debit" | "credit";
   money: Money;
 }
@@ -48,9 +73,15 @@ export interface PostRequest {
   tenantId: string;
   /** idempotency key — repeat posts with the same key are no-ops */
   reference: string;
-  kind: string; // e.g. "order.payment.recorded"
+  kind: string; // e.g. "order.accepted"
   legs: PostingLeg[];
-  metadata?: Record<string, string>;
+}
+
+export interface PostResult {
+  /** Ties this posting's legs together. */
+  groupId: string;
+  /** True when a posting with this reference already existed. */
+  deduplicated: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -165,6 +196,240 @@ export async function recordEvent(request: RecordEventRequest): Promise<RecordEv
   });
 }
 
-// Implemented in the first ledger slice:
-// export async function post(req: PostRequest): Promise<{ entryId: string }>
-// export async function balances(tenantId: string, accountId: string): Promise<Money[]>
+/* ------------------------------------------------------------------ */
+/* post — the double-entry writer                                      */
+/* ------------------------------------------------------------------ */
+
+/** Thrown when a posting is not a posting: unbalanced, mixed, or malformed. */
+export class UnbalancedPostingError extends Error {
+  readonly name = "UnbalancedPostingError";
+  constructor(reason: string) {
+    super(`Refusing to post: ${reason}`);
+  }
+}
+
+const accountRefSchema = z.object({
+  kind: z.enum(["offering_subscription", "participant_commitment"]),
+  externalRef: z.string().min(1).max(200),
+});
+
+const postSchema = z.object({
+  tenantId: z.string().uuid(),
+  reference: z.string().min(1).max(180),
+  kind: z.string().min(1).max(200),
+  legs: z
+    .array(
+      z.object({
+        account: accountRefSchema,
+        direction: z.enum(["debit", "credit"]),
+        money: z.object({ amount: z.bigint(), currency: z.string() }),
+      }),
+    )
+    .min(2),
+});
+
+/**
+ * Writes one balanced group of entries, or writes nothing at all.
+ *
+ * BALANCE IS CHECKED HERE BECAUSE IT CANNOT BE CHECKED IN THE SCHEMA. "Debits
+ * equal credits" is a property of a GROUP, and a cross-row sum cannot be a row
+ * constraint — the same shape as the supply invariant `publishOffering` holds
+ * with a lock rather than a CHECK. So this function is the enforcement, and
+ * `ledger_entries`' comment says so rather than letting a reader assume the
+ * database is holding a line it is not.
+ *
+ * ONE LEG PER DIRECTION, enforced. Per-leg idempotency keys are derived as
+ * `<reference>#debit` and `<reference>#credit` (founder ruling, Q3) because the
+ * unique is per ROW: a single key across two legs could only ever admit one of
+ * them. That derivation is only sound while a direction appears once, so the
+ * refusal below is what keeps the naming honest rather than a limitation
+ * apologised for in a comment.
+ *
+ * ITS OWN TRANSACTION, like `recordEvent` and `recordVerdict` and for the same
+ * reason (modules/README rule 3). Both legs land inside it, so a half-posting
+ * is not a state this table can reach.
+ *
+ * THE CALLER ORDERS IT AFTER THE THING IT ACCOUNTS FOR (founder ruling, Q6).
+ * An accepted order whose posting has not landed is a recorded sale awaiting
+ * its money movement — visible, and completable by retrying this call, which
+ * `reference` makes a no-op if it already succeeded. The reverse is money in
+ * the books for a sale that does not exist, which is the class this ordering
+ * exists to make unreachable.
+ */
+export async function post(request: PostRequest): Promise<PostResult> {
+  const parsed = postSchema.safeParse(request);
+  if (!parsed.success) {
+    throw new InvalidEventError(
+      parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "),
+    );
+  }
+  const input = parsed.data;
+
+  const debits = input.legs.filter((l) => l.direction === "debit");
+  const credits = input.legs.filter((l) => l.direction === "credit");
+  if (debits.length !== 1 || credits.length !== 1) {
+    throw new UnbalancedPostingError(
+      `a posting is exactly one debit and one credit; got ${debits.length} and ${credits.length}`,
+    );
+  }
+
+  // Currency first, then equality. A mixed group is refused rather than
+  // coerced — there is no rate in this system, and inventing one silently is
+  // how a ledger stops meaning anything (iron rule 1).
+  const currency = assertCurrency(input.legs[0]!.money.currency);
+  for (const leg of input.legs) {
+    if (assertCurrency(leg.money.currency) !== currency) {
+      throw new MixedCurrencyError(currency, leg.money.currency);
+    }
+  }
+  const debit = debits[0]!;
+  const credit = credits[0]!;
+  if (debit.money.amount !== credit.money.amount) {
+    throw new UnbalancedPostingError(
+      `debits and credits must be equal; got ${debit.money.amount} and ${credit.money.amount}`,
+    );
+  }
+  assertRepresentable(debit.money.amount, currency);
+
+  const legReference = (direction: "debit" | "credit") => `${input.reference}#${direction}`;
+
+  return withTenant(input.tenantId, async (tx) => {
+    // Accounts are UPSERTED on their identity tuple, so a retry finds the same
+    // account rather than a second one. A mistyped `externalRef` therefore
+    // opens a phantom account instead of erroring — which is why the
+    // canonical-flow test asserts the account population is exactly the
+    // expected tuple set, and a phantom fails that census loudly.
+    const accountIdFor = async (ref: AccountRef): Promise<string> => {
+      await tx
+        .insert(ledgerAccounts)
+        .values({
+          tenantId: input.tenantId,
+          kind: ref.kind,
+          externalRef: ref.externalRef,
+          currency,
+        })
+        .onConflictDoNothing({
+          target: [
+            ledgerAccounts.tenantId,
+            ledgerAccounts.kind,
+            ledgerAccounts.externalRef,
+            ledgerAccounts.currency,
+          ],
+        });
+
+      const found = await tx
+        .select({ id: ledgerAccounts.id })
+        .from(ledgerAccounts)
+        .where(
+          and(
+            eq(ledgerAccounts.tenantId, input.tenantId),
+            eq(ledgerAccounts.kind, ref.kind),
+            eq(ledgerAccounts.externalRef, ref.externalRef),
+            eq(ledgerAccounts.currency, currency),
+          ),
+        )
+        .limit(1);
+
+      const account = found[0];
+      if (!account) throw new InvalidEventError("ledger account could not be read back");
+      return account.id;
+    };
+
+    const groupId = randomUUID();
+    const rows = [
+      { leg: debit, direction: "debit" as const },
+      { leg: credit, direction: "credit" as const },
+    ];
+
+    const values = [];
+    for (const { leg, direction } of rows) {
+      values.push({
+        tenantId: input.tenantId,
+        groupId,
+        accountId: await accountIdFor(leg.account),
+        direction,
+        amountMinor: leg.money.amount,
+        currency,
+        reference: legReference(direction),
+        kind: input.kind,
+      });
+    }
+
+    const inserted = await tx
+      .insert(ledgerEntries)
+      .values(values)
+      .onConflictDoNothing({ target: [ledgerEntries.tenantId, ledgerEntries.reference] })
+      .returning({ groupId: ledgerEntries.groupId });
+
+    if (inserted.length === values.length) return { groupId, deduplicated: false };
+
+    /*
+     * ALL OR NOTHING, AND ANYTHING ELSE IS A REFUSAL.
+     *
+     * A partial conflict is unreachable: the per-leg references derive from one
+     * posting reference, so either both exist or neither does, and both legs
+     * insert inside this transaction. But the code path existed, and it fell
+     * through to the dedupe read-back below — which would have COMMITTED the one
+     * leg it had just inserted and reported a successful posting. An impossible
+     * state reached by a route that quietly balances the books wrong is worse
+     * than the impossible state itself.
+     */
+    if (inserted.length !== 0) {
+      throw new UnbalancedPostingError(
+        `partial conflict on reference ${input.reference}: ${inserted.length} of ${values.length} legs inserted`,
+      );
+    }
+
+    // Dedupe read-back, mirroring `recordEvent`'s: a conflict means this
+    // posting already landed, so return the group it landed as rather than the
+    // one this call invented. A PARTIAL conflict would mean a half-posting
+    // existed, which the single transaction above makes unreachable — so the
+    // read finds both legs or the invariant is already broken elsewhere.
+    const existing = await tx
+      .select({ groupId: ledgerEntries.groupId })
+      .from(ledgerEntries)
+      .where(
+        and(
+          eq(ledgerEntries.tenantId, input.tenantId),
+          eq(ledgerEntries.reference, legReference("debit")),
+        ),
+      )
+      .limit(1);
+
+    const found = existing[0];
+    if (!found) throw new InvalidEventError("conflicting posting could not be read back");
+    return { groupId: found.groupId, deduplicated: true };
+  });
+}
+
+/**
+ * What an account holds, per currency.
+ *
+ * Debits positive, credits negative, which is the convention this ledger reads
+ * back with — an account's balance is what has been added minus what has been
+ * taken. No consumer yet beyond its own test; it exists because a ledger you
+ * cannot read is a write-only log, and the first person to need a number should
+ * not have to invent the aggregation.
+ */
+export async function balances(tenantId: string, accountId: string): Promise<Money[]> {
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        currency: ledgerEntries.currency,
+        direction: ledgerEntries.direction,
+        amount: ledgerEntries.amountMinor,
+      })
+      .from(ledgerEntries)
+      .where(and(eq(ledgerEntries.tenantId, tenantId), eq(ledgerEntries.accountId, accountId)));
+
+    const totals = new Map<string, bigint>();
+    for (const row of rows) {
+      const signed = row.direction === "debit" ? row.amount : -row.amount;
+      totals.set(row.currency, (totals.get(row.currency) ?? 0n) + signed);
+    }
+    return [...totals].map(([currency, amount]) => ({
+      amount,
+      currency: assertCurrency(currency),
+    }));
+  });
+}

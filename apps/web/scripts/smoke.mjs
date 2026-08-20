@@ -1218,6 +1218,52 @@ try {
   assert(invest.includes(assetName), "the offering did not name its asset");
   log("a declared, verified participant sees the venue's live offerings");
 
+  /* ---- SPEC-0003 step 5: the button, and where it sends the person -------- */
+
+  // THIS STEP SHIPS A BUTTON, so this asserts where pressing it leads. With the
+  // participant read policy deferred to step 6, the redirect banner is the ONLY
+  // witness an investor gets to what happened to their order — nothing on any
+  // page they can reach says it, so an unpinned banner is an unobservable
+  // outcome. B26's full journey (a refusal under a stricter ruleset, twice,
+  // cleanly) stays with step 6/7.
+  //
+  // Driven through the REAL form: the hidden `slug`, `offeringId` and
+  // `clientRef` come from the markup, so a form that stopped carrying any of
+  // them fails here rather than in a browser. That is the harness rule this
+  // repo learned the hard way — a test that supplies the form's own parts is
+  // asserting against itself.
+  const invested = await submitForm(
+    invest,
+    inviteSession,
+    // 40 tokens at £12.50 is £500.00 — the venue ruleset's minimum EXACTLY.
+    // Chosen deliberately over a comfortable middle: it is the boundary a `>`
+    // written where `>=` belongs would refuse, and a smoke that only ever
+    // invests well inside the band would never notice.
+    { tokens: "40" },
+    `/m/${venueSlug}/invest`,
+    // By the text INSIDE the form, not by position: the declaration form
+    // disappears once a category is declared and the offering list takes its
+    // place, so an index here would submit whatever happened to be first the
+    // day the page grew another form. The offering name cannot be the anchor —
+    // it sits in the heading ABOVE the form, and this matcher wants text the
+    // form contains.
+    { near: "Tokens" },
+  );
+  assert(
+    invested.location === `/m/${venueSlug}/invest?msg=order_accepted`,
+    `investing did not land on the accepted banner: ${invested.location}`,
+  );
+
+  invest = await (
+    await fetch(`${ORIGIN}${invested.location}`, { headers: { cookie: inviteSession } })
+  ).text();
+  assert(
+    invest.includes("Your investment was accepted."),
+    "the accepted order produced no banner the investor can see",
+  );
+  assertNoServerErrors(invest, `/m/${venueSlug}/invest after investing`);
+  log("an investor places an order and is told what happened to it");
+
   // THE NEGATIVES, each asserted rather than assumed.
   assert(!invest.includes(draftName), "a DRAFT offering reached a verified investor");
   assert(!invest.includes(entityName), "a legal entity reached a verified investor");

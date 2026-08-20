@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { readInviteToken } from "@/app/_lib/invite-cookie";
@@ -6,12 +7,13 @@ import { readVerificationRef, setVerificationRef } from "@/app/_lib/verification
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import { INVESTOR_CATEGORIES, verificationEnv } from "@/modules/compliance";
-import { assertCurrency, formatMoney } from "@/modules/ledger";
+import { InvalidAmountError, assertCurrency, formatMoney } from "@/modules/ledger";
 import {
   type VisibleOffering,
   declareCategorisation,
   getPublicMarketplace,
   listEligibleOfferings,
+  submitOrder,
   readParticipantStanding,
   startVerificationForParticipant,
 } from "@/modules/platform";
@@ -40,6 +42,14 @@ const searchParamsSchema = z.object({
       "invite_wrong_email",
       "invite_wrong_venue",
       "verification_failed",
+      // SPEC-0003 step 5. With the participant read policy deferred to step 6,
+      // this banner is the ONLY witness an investor gets to what happened to
+      // their order — which is why smoke pins it rather than trusting it.
+      "order_accepted",
+      "order_refused",
+      "order_unfilled",
+      "order_amount",
+      "order_failed",
     ])
     .optional(),
 });
@@ -53,6 +63,17 @@ const MESSAGES: Record<string, string> = {
   invite_wrong_email:
     "That invitation was sent to a different address. Sign in as the invited address.",
   invite_wrong_venue: "That invitation is for a different marketplace.",
+  order_accepted: "Your investment was accepted.",
+  // Says WHAT happened, never WHY. The reason codes live on the verdict row,
+  // and step 6's audit surface is where they are shown to someone entitled to
+  // read them. A refusal that explains itself on the investor's own screen is a
+  // disclosure about the person standing in front of it.
+  order_refused: "You are not eligible for that offering.",
+  // The distinction `unfilled` exists to preserve: telling an eligible investor
+  // they were refused would state something untrue about them.
+  order_unfilled: "That offering was fully subscribed before your order was placed.",
+  order_amount: "That amount is too large to process. Try a smaller number of tokens.",
+  order_failed: "That order could not be placed. Please try again.",
 };
 
 /**
@@ -77,7 +98,15 @@ const CATEGORIES = INVESTOR_CATEGORIES.map((value) => ({ value, label: humanise(
  * excludes — and distinguishing those would leak the existence of a deal to
  * someone not admitted to it.
  */
-function OfferingList({ offerings }: { offerings: VisibleOffering[] }) {
+function OfferingList({
+  offerings,
+  slug,
+  action,
+}: {
+  offerings: VisibleOffering[];
+  slug: string;
+  action: (formData: FormData) => Promise<void>;
+}) {
   if (offerings.length === 0) {
     return (
       <p className="text-sm text-neutral-600">
@@ -104,6 +133,36 @@ function OfferingList({ offerings }: { offerings: VisibleOffering[] }) {
             })}{" "}
             per token · {offering.tokensOffered.toString()} offered
           </p>
+
+          {/* The venue and the offering travel in the FORM, not the closure.
+              See `placeOrder` — this file would otherwise be paying for the
+              same binding mistake a fifth time.
+
+              `clientRef` is the idempotency key (B23), minted per RENDER. A
+              double-tap on a slow connection resubmits the same hidden value
+              and buys once; reloading the page mints a fresh one, which is a
+              new intent and legitimately a second order. It cannot be derived
+              inside the action — an action that invents a key on every call
+              has no way to recognise its own retry. */}
+          <form action={action} className="mt-3 flex flex-wrap items-end gap-2">
+            <input type="hidden" name="slug" value={slug} />
+            <input type="hidden" name="offeringId" value={offering.id} />
+            <input type="hidden" name="clientRef" value={randomUUID()} />
+            <label htmlFor={`tokens-${offering.id}`} className="text-sm text-neutral-600">
+              Tokens
+              <input
+                id={`tokens-${offering.id}`}
+                name="tokens"
+                required
+                inputMode="numeric"
+                pattern="[1-9][0-9]*"
+                className="ml-2 w-28 rounded border border-neutral-300 p-2"
+              />
+            </label>
+            <button type="submit" className="rounded bg-neutral-900 p-2 text-sm text-white">
+              Invest
+            </button>
+          </form>
         </li>
       ))}
     </ul>
@@ -227,6 +286,57 @@ export default async function InvestPage({
     redirect(`/m/${venue}/invest`);
   }
 
+  /**
+   * The investor commits (SPEC-0003 step 5).
+   *
+   * EVERY VALUE FROM THE FORM, for the fifth time in this file's history and the
+   * same hard-won reason: closing over a render value BINDS the action, Next
+   * then omits the `$ACTION_ID_…` hidden field, and `pnpm smoke` — which selects
+   * forms by exactly that field — stops seeing the form. The offering id is in
+   * the form for this reason and no other; it is re-validated inside
+   * `submitOrder` against the participation's own venue, so a forged one buys
+   * nothing.
+   *
+   * THE REFUSAL DECISION HAPPENS BEFORE THE `try`. `redirect()` works by
+   * throwing, so a redirect raised inside a try block is caught by its own catch
+   * and rewritten into whatever generic message that catch reports — a designed
+   * refusal turned into a shrug, which is exactly what happened to the
+   * invite-lost path in #52.
+   */
+  async function placeOrder(formData: FormData): Promise<void> {
+    "use server";
+    const active = await getSession();
+    if (!active) redirect("/sign-in");
+
+    const venue = String(formData.get("slug") ?? "");
+    const offeringId = String(formData.get("offeringId") ?? "");
+    const tokens = String(formData.get("tokens") ?? "");
+    const clientRef = String(formData.get("clientRef") ?? "");
+
+    let outcome: Awaited<ReturnType<typeof submitOrder>>;
+    try {
+      outcome = await submitOrder({
+        userId: active.userId,
+        marketplaceSlug: venue,
+        offeringId,
+        tokens,
+        clientRef,
+      });
+    } catch (cause) {
+      // The one refusal a person can act on: an amount past what this system can
+      // represent. Typed, so it can be told apart from a fault and shown as
+      // advice rather than as "something went wrong" (founder ruling, Q9).
+      if (cause instanceof InvalidAmountError) {
+        redirect(`/m/${venue}/invest?msg=order_amount`);
+      }
+      logDriverError("platform", "submitOrder", cause);
+      redirect(`/m/${venue}/invest?msg=order_failed`);
+    }
+
+    redirect(`/m/${venue}/invest?msg=order_${outcome.status}`);
+  }
+
+
   // READ, NOT CLEARED — a page render may not write cookies, which is the same
   // rule that moved redemption into a route handler next door. So this expires
   // on its short TTL rather than on being read, and the docblock on the cookie
@@ -255,7 +365,7 @@ export default async function InvestPage({
           what makes the start button honest: it is offered exactly when there is
           nothing to show progress on. */}
       {standing.verifiedAt && standing.investorCategory ? (
-        <OfferingList offerings={offerings} />
+        <OfferingList offerings={offerings} slug={slug} action={placeOrder} />
       ) : standing.verifiedAt ? (
         /* THE DECLARATION GATE. Verified, but we do not yet know what they are —
            and `evaluate` cannot judge an undeclared subject, so there is nothing

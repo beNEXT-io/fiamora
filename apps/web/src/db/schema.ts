@@ -324,6 +324,8 @@ export const participations = pgTable(
     index("participations_user_idx").on(t.userId),
     /** One relationship per person per venue. */
     unique("participations_venue_user_key").on(t.tenantId, t.marketplaceId, t.userId),
+    /** Composite-FK target for `orders` — see the note on `offerings`. */
+    unique("participations_tenant_id_key").on(t.tenantId, t.id),
     foreignKey({
       columns: [t.tenantId, t.marketplaceId],
       foreignColumns: [marketplaces.tenantId, marketplaces.id],
@@ -588,10 +590,130 @@ export const offerings = pgTable(
       foreignColumns: [marketplaces.tenantId, marketplaces.id],
       name: "offerings_tenant_marketplace_fk",
     }),
+    /**
+     * The target `orders` needs to point at same-tenant (SPEC-0003 step 5).
+     * A composite FK requires a unique on exactly the columns it references,
+     * and this table never had one — nor did `participations` or `verdicts`,
+     * the other two edges the order carries.
+     */
+    unique("offerings_tenant_id_key").on(t.tenantId, t.id),
     check("offerings_price_positive", sql`${t.pricePerTokenMinor} > 0`),
     check("offerings_tokens_offered_positive", sql`${t.tokensOffered} > 0`),
     /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
     check("offerings_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+  ],
+);
+
+/**
+ * An investor's intent to take part of an offering, and what was decided about
+ * it (SPEC-0003 step 5).
+ *
+ * FOUR STATUSES, AND THE FOURTH IS THE POINT.
+ *
+ *   submitted  the birth state — written BEFORE evaluate, so a decision always
+ *              has a row to land on (C4). The only status with no verdict.
+ *   accepted   eligible, and the book had room. The only status that moves
+ *              money: `ledger.post` runs here and nowhere else.
+ *   refused    compliance said no. One meaning, and it is the one on the
+ *              regulator's slide.
+ *   unfilled   compliance said YES and the book was full. It carries its
+ *              ALLOWED verdict, which is why it cannot be folded into
+ *              `refused`: collapsing them would make "refused" mean both "you
+ *              were not eligible" and "you were eligible but late", and the
+ *              first is a regulatory statement about a person.
+ *
+ * TOKENS LIVE HERE, NOT IN THE LEDGER (founder ruling 4). The ledger records
+ * monetary consideration only; a token count is not money and no posting leg
+ * carries one.
+ *
+ * PRICE AND CURRENCY ARE COPIED, NOT JOINED. An offering's price may move; an
+ * order records what was agreed when it was agreed. Reading it back through a
+ * join would rewrite history every time the operator repriced.
+ */
+export const orders = pgTable(
+  "orders",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    participationId: uuid("participation_id")
+      .notNull()
+      .references(() => participations.id),
+    offeringId: uuid("offering_id")
+      .notNull()
+      .references(() => offerings.id),
+    /**
+     * NULL exactly while `submitted` — see the biconditional below.
+     *
+     * A COMPOSITE FK OVER A NULLABLE COLUMN IS UNENFORCED WHILE NULL, and that
+     * gap is load-bearing rather than accidental: it is precisely C4's birth
+     * state, where there is no verdict to point at yet. Postgres's default
+     * MATCH SIMPLE skips the check when any referenced column is NULL, so the
+     * edge is enforced for every row that has a verdict and silent for the one
+     * state that must not.
+     */
+    verdictId: uuid("verdict_id"),
+    status: text("status", { enum: ["submitted", "accepted", "refused", "unfilled"] })
+      .notNull()
+      .default("submitted"),
+    tokens: bigint("tokens", { mode: "bigint" }).notNull(),
+    pricePerTokenMinor: bigint("price_per_token_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    /**
+     * The caller's idempotency key (B23). Client-supplied, so it is bounded in
+     * shape as well as length: an unbounded string heading for a unique index
+     * is an abuse surface, and the CHECK below agrees with the zod schema at
+     * the module boundary rather than trusting it.
+     */
+    clientRef: text("client_ref").notNull(),
+    createdAt: createdAt(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("orders_tenant_offering_idx").on(t.tenantId, t.offeringId),
+    index("orders_tenant_participation_idx").on(t.tenantId, t.participationId),
+    /**
+     * B23's key. The same key twice returns the existing order and its outcome
+     * — `redeemInvitation`'s idempotent shape, not an error — so a double-tap
+     * on a slow form cannot buy twice. A DIFFERENT key for the same
+     * participation and offering is a second, legitimate investment.
+     */
+    unique("orders_client_ref_key").on(t.tenantId, t.participationId, t.offeringId, t.clientRef),
+    foreignKey({
+      columns: [t.tenantId, t.offeringId],
+      foreignColumns: [offerings.tenantId, offerings.id],
+      name: "orders_tenant_offering_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.participationId],
+      foreignColumns: [participations.tenantId, participations.id],
+      name: "orders_tenant_participation_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.verdictId],
+      foreignColumns: [verdicts.tenantId, verdicts.id],
+      name: "orders_tenant_verdict_fk",
+    }),
+    /**
+     * BOTH DIRECTIONS, on `verdicts_grant_has_no_ruleset`'s precedent — and the
+     * precedent is the point. An implication (`status = 'submitted' OR
+     * verdict_id IS NOT NULL`) would permit a SUBMITTED row CARRYING a verdict,
+     * a state the sequence never produces and nothing downstream expects. A
+     * biconditional refuses it, so "decided" and "has evidence" cannot come
+     * apart in either direction.
+     */
+    check(
+      "orders_verdict_iff_decided",
+      sql`(${t.status} = 'submitted') = (${t.verdictId} is null)`,
+    ),
+    check(
+      "orders_status_check",
+      sql`${t.status} in ('submitted', 'accepted', 'refused', 'unfilled')`,
+    ),
+    check("orders_tokens_positive", sql`${t.tokens} > 0`),
+    check("orders_price_positive", sql`${t.pricePerTokenMinor} > 0`),
+    /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
+    check("orders_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    check("orders_client_ref_shape", sql`${t.clientRef} ~ '^[A-Za-z0-9_-]{1,64}$'`),
   ],
 );
 
@@ -652,6 +774,111 @@ export const events = pgTable(
  * policy on these three tables is a test failure. That pin now carries
  * regulatory weight, not just hygiene.
  */
+
+/**
+ * The accounts a posting moves money between (SPEC-0003 step 5).
+ *
+ * `external_ref` IS AN OPAQUE STRING, NOT A FOREIGN KEY, and that is a boundary
+ * rather than laziness. `ledger` may not reference `platform`'s tables (iron
+ * rule 5) — it is the module scheduled to become a Rust service, and a column
+ * pointing into another service's storage is a join that cannot survive the
+ * move. The caller says which thing an account is for; the ledger records it
+ * without ever resolving it.
+ *
+ * TWO KINDS, NAMING NO TOKEN (founder ruling 4). `offering_subscription` is
+ * what the offering has taken in; `participant_commitment` is what the investor
+ * has committed. Both are money. Neither name implies a unit of anything else,
+ * because an account kind that mentioned tokens would be the first place a
+ * token count leaked into a ledger that must only hold currency.
+ */
+export const ledgerAccounts = pgTable(
+  "ledger_accounts",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    kind: text("kind", { enum: ["offering_subscription", "participant_commitment"] }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    externalRef: text("external_ref").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("ledger_accounts_tenant_idx").on(t.tenantId),
+    /**
+     * What `post` upserts on. Currency is part of the key because one thing may
+     * legitimately have accounts in more than one currency, and merging them
+     * would be exactly the mixed-currency sum iron rule 1 forbids.
+     */
+    unique("ledger_accounts_identity_key").on(t.tenantId, t.kind, t.externalRef, t.currency),
+    /** Composite-FK target for `ledger_entries` — same-tenant, not merely referential. */
+    unique("ledger_accounts_tenant_id_key").on(t.tenantId, t.id),
+    check(
+      "ledger_accounts_kind_check",
+      sql`${t.kind} in ('offering_subscription', 'participant_commitment')`,
+    ),
+    /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
+    check("ledger_accounts_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+  ],
+);
+
+/**
+ * Double-entry lines. One row per leg; a `group_id` ties the legs of one
+ * posting together (SPEC-0003 step 5).
+ *
+ * APPEND-ONLY by grant, joining `events` and `verdicts`: `SELECT, INSERT` only,
+ * UPDATE and DELETE revoked in the migration. A correction is a reversing
+ * group, never an edited line (iron rule 3).
+ *
+ * BALANCE IS NOT A CHECK, AND THIS FILE WILL NOT PRETEND OTHERWISE. "Debits
+ * equal credits" is a property of a GROUP, and a cross-row sum cannot be a row
+ * constraint — the same shape as the supply invariant `publishOffering` holds
+ * with a lock. It is enforced in `ledger.post` before a single row is written,
+ * and proven by test. Stating which invariants the database holds and which the
+ * code holds is the difference between a reader who can trust the schema and
+ * one who assumes too much of it.
+ *
+ * SIGN LIVES IN `direction`, NEVER IN THE AMOUNT. A negative credit and a
+ * positive debit are the same thing written two ways, and a table that permits
+ * both will eventually hold both.
+ */
+export const ledgerEntries = pgTable(
+  "ledger_entries",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** Shared by every leg of one posting. Not unique — that is the point. */
+    groupId: uuid("group_id").notNull(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => ledgerAccounts.id),
+    direction: text("direction", { enum: ["debit", "credit"] }).notNull(),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    /**
+     * PER-LEG idempotency key, derived deterministically from the posting's own
+     * reference (`<reference>#debit`, `<reference>#credit`). The unique is per
+     * row, so one key for a two-legged posting could only ever admit one leg;
+     * deriving them keeps a retry of the whole posting a no-op on both.
+     */
+    reference: text("reference").notNull(),
+    /** What the posting was, e.g. `order.accepted`. */
+    kind: text("kind").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("ledger_entries_tenant_group_idx").on(t.tenantId, t.groupId),
+    index("ledger_entries_tenant_account_idx").on(t.tenantId, t.accountId),
+    uniqueIndex("ledger_entries_tenant_reference_key").on(t.tenantId, t.reference),
+    foreignKey({
+      columns: [t.tenantId, t.accountId],
+      foreignColumns: [ledgerAccounts.tenantId, ledgerAccounts.id],
+      name: "ledger_entries_tenant_account_fk",
+    }),
+    check("ledger_entries_direction_check", sql`${t.direction} in ('debit', 'credit')`),
+    check("ledger_entries_amount_positive", sql`${t.amountMinor} > 0`),
+    /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
+    check("ledger_entries_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+  ],
+);
 
 /* ------------------------------------------------------------------ */
 /* compliance module (future Compliance Engine)                        */
@@ -814,6 +1041,8 @@ export const verdicts = pgTable(
   (t) => [
     index("verdicts_tenant_subject_idx").on(t.tenantId, t.subjectId),
     uniqueIndex("verdicts_tenant_reference_key").on(t.tenantId, t.reference),
+    /** Composite-FK target for `orders.verdict_id` — see the note on `offerings`. */
+    unique("verdicts_tenant_id_key").on(t.tenantId, t.id),
     /**
      * BOTH DIRECTIONS. `=` rather than an implication: a grant carrying a
      * ruleset version is refused, and so is a ruleset-judged action missing one.
