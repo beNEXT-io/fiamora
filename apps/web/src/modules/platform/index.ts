@@ -16,6 +16,7 @@ import {
   marketplaces,
   memberships,
   offerings,
+  orders,
   tenants,
   users,
 } from "@/db/schema";
@@ -33,7 +34,15 @@ import {
   resolveForPublish,
   startVerification,
 } from "@/modules/compliance";
-import { assertCurrency, isOfferable, parseMoney, recordEvent } from "@/modules/ledger";
+import {
+  assertCurrency,
+  isOfferable,
+  moneyFromMinorUnits,
+  multiplyMoney,
+  parseMoney,
+  post,
+  recordEvent,
+} from "@/modules/ledger";
 
 export type TenantId = string & { readonly __brand: "TenantId" };
 
@@ -2210,6 +2219,12 @@ export async function applyCaseOutcome(request: unknown): Promise<AppliedCaseOut
 export interface ParticipantStanding {
   participationId: string;
   tenantId: string;
+  /**
+   * The venue this standing is at. Carried so a caller can prove an offering
+   * belongs HERE rather than merely to the same tenant — an operator may run
+   * several marketplaces, and a participation admits its holder to exactly one.
+   */
+  marketplaceId: string;
   /** Non-null once verification cleared — the standing step 4's reads filter on. */
   verifiedAt: Date | null;
   /** `null` when no case has been started: absence of a row, not a status. */
@@ -2256,6 +2271,7 @@ export async function readParticipantStanding(
       .select({
         id: participations.id,
         tenantId: participations.tenantId,
+        marketplaceId: participations.marketplaceId,
         verifiedAt: participations.verifiedAt,
         investorCategory: participations.investorCategory,
         jurisdiction: participations.jurisdiction,
@@ -2277,6 +2293,7 @@ export async function readParticipantStanding(
   return {
     participationId: participation.id,
     tenantId: participation.tenantId,
+    marketplaceId: participation.marketplaceId,
     verifiedAt: participation.verifiedAt,
     caseStatus,
     investorCategory: participation.investorCategory,
@@ -2419,4 +2436,296 @@ export async function listEligibleOfferings(
       rulesetVersion: offering.rulesetVersion,
     }).allowed;
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* SPEC-0003 step 5 — invest                                           */
+/* ------------------------------------------------------------------ */
+
+/** The offering exists but is not open to investment right now. */
+export class OfferingNotOpenError extends Error {
+  readonly name = "OfferingNotOpenError";
+  readonly offeringId: string;
+  constructor(offeringId: string) {
+    super(`Offering ${offeringId} is not open for investment.`);
+    this.offeringId = offeringId;
+  }
+}
+
+/** The caller has no verified participation at the venue they are investing in. */
+export class NoStandingError extends Error {
+  readonly name = "NoStandingError";
+}
+
+export interface SubmitOrderResult {
+  orderId: string;
+  status: "accepted" | "refused" | "unfilled";
+  /** `compliance`'s ordered reason codes. Empty when allowed and filled. */
+  reasons: string[];
+  /** True when this key had already been used, so nothing new was written. */
+  deduplicated: boolean;
+}
+
+const submitOrderSchema = z.object({
+  userId: z.string().uuid(),
+  marketplaceSlug: z.string().min(1).max(64),
+  offeringId: z.string().uuid(),
+  /**
+   * A string of digits, converted with `BigInt` — never `Number`, never
+   * `parseInt`. Iron rule 1 is about money, and a token count is not money, but
+   * the same failure applies: `Number("9007199254740993")` is quietly wrong, and
+   * a count that silently changes on its way in is worse than one refused.
+   */
+  tokens: z.string().regex(/^[1-9]\d{0,17}$/, "must be a whole number of tokens"),
+  /** Bounded here and by a CHECK, which agree. See `orders.client_ref`. */
+  clientRef: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+});
+
+/**
+ * An investor commits to part of an offering (SPEC-0003 step 5).
+ *
+ * THE SEQUENCE IS THE DESIGN, and it spans three modules and therefore three
+ * transactions. None of them can be joined: a live database handle cannot cross
+ * a boundary that becomes a gRPC call (modules/README rule 3), so the ordering
+ * is the safety property rather than atomicity.
+ *
+ *   1. read standing FRESH          ← never trusted from the render
+ *   2. insert the order, submitted  ← a decision must have a row to land on
+ *   3. evaluate                     ← pure; no persistence
+ *   4. record the verdict           ← REFUSALS INCLUDED (B17, invariant 4)
+ *   5. transition, under the lock   ← accepted | refused | unfilled
+ *   6. post to the ledger           ← ACCEPTED ONLY
+ *   7. append the event
+ *
+ * STEP 1 IS NOT PARANOIA. The read path filtered what was SHOWN, and time has
+ * passed since. The pinned ruleset is immutable (ADR-0016) but the subject is
+ * not: verification can lapse and a category can be re-declared between seeing
+ * a deal and taking it. The offering's own status is re-read again in step 5,
+ * inside the transaction that locks it, because that is the only read of it
+ * that cannot be stale.
+ *
+ * STEP 5 CAN REFUSE SOMETHING COMPLIANCE ALLOWED, and that is why `unfilled`
+ * exists. Eligible-but-the-book-was-full is not a regulatory statement about a
+ * person, and folding it into `refused` would make the demo's closing slide say
+ * something about an investor that is not true of them.
+ *
+ * ORDER BEFORE POST (founder ruling, Q6). An accepted order whose posting has
+ * not landed is a recorded sale awaiting its money movement — visible, and
+ * completable by retry, since `post` is idempotent on its reference. A posting
+ * with no order is money in the books for a sale that did not happen.
+ */
+export async function submitOrder(request: unknown): Promise<SubmitOrderResult> {
+  const input = parse(submitOrderSchema, request);
+  const tokens = BigInt(input.tokens);
+
+  // 1 — standing, read now rather than trusted from whatever the page showed.
+  const standing = await readParticipantStanding(input.userId, input.marketplaceSlug);
+  if (!standing?.verifiedAt) throw new NoStandingError("no verified participation at this venue");
+
+  const offering = await withTenant(standing.tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        id: offerings.id,
+        marketplaceId: offerings.marketplaceId,
+        status: offerings.status,
+        rulesetVersion: offerings.rulesetVersion,
+        pricePerTokenMinor: offerings.pricePerTokenMinor,
+        currency: offerings.currency,
+      })
+      .from(offerings)
+      .where(eq(offerings.id, input.offeringId))
+      .limit(1);
+    return rows[0];
+  });
+
+  if (!offering) throw new UnknownOfferingError(input.offeringId);
+  // The visibility rule, re-applied. Reading under tenant context bypasses the
+  // participant policy that governs the read path, so the conditions that
+  // policy encodes are restated here rather than assumed to have been checked
+  // by whoever rendered the page.
+  if (
+    offering.status !== "live" ||
+    !offering.rulesetVersion ||
+    offering.marketplaceId !== standing.marketplaceId
+  ) {
+    throw new OfferingNotOpenError(input.offeringId);
+  }
+
+  const unitPrice = moneyFromMinorUnits(offering.pricePerTokenMinor, offering.currency);
+  // Refuses above the representable ceiling, typed, so the form can say so.
+  const consideration = multiplyMoney(unitPrice, tokens);
+
+  // 2 — the order exists before anything is decided about it (C4).
+  const birth = await withTenant(standing.tenantId, async (tx) => {
+    const inserted = await tx
+      .insert(orders)
+      .values({
+        tenantId: standing.tenantId,
+        participationId: standing.participationId,
+        offeringId: offering.id,
+        status: "submitted",
+        tokens,
+        pricePerTokenMinor: offering.pricePerTokenMinor,
+        currency: offering.currency,
+        clientRef: input.clientRef,
+      })
+      .onConflictDoNothing({
+        target: [orders.tenantId, orders.participationId, orders.offeringId, orders.clientRef],
+      })
+      .returning({ id: orders.id });
+
+    const fresh = inserted[0];
+    if (fresh) return { id: fresh.id, existing: null as null | typeof existingRow };
+
+    // B23: the same key twice returns the existing order and its outcome —
+    // `redeemInvitation`'s shape, not an error. A double-tap on a slow form
+    // must not buy twice, and telling the person "that failed" when it did not
+    // is how they press it a third time.
+    const rows = await tx
+      .select({ id: orders.id, status: orders.status })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.tenantId, standing.tenantId),
+          eq(orders.participationId, standing.participationId),
+          eq(orders.offeringId, offering.id),
+          eq(orders.clientRef, input.clientRef),
+        ),
+      )
+      .limit(1);
+    const existingRow = rows[0];
+    if (!existingRow) throw new InvalidRequestError("conflicting order could not be read back");
+    return { id: existingRow.id, existing: existingRow };
+  });
+
+  if (birth.existing && birth.existing.status !== "submitted") {
+    return {
+      orderId: birth.id,
+      status: birth.existing.status as SubmitOrderResult["status"],
+      reasons: [],
+      deduplicated: true,
+    };
+  }
+
+  // 3 — evaluate. Pure, and given the pinned definition, never a live lookup.
+  const definitions = await resolveDefinitions(standing.tenantId, [offering.rulesetVersion]);
+  const definition = definitions.get(offering.rulesetVersion);
+  if (!definition) throw new OfferingNotOpenError(offering.id);
+
+  const outcome = evaluate({
+    action: "INVEST",
+    subject: {
+      investorCategory: standing.investorCategory,
+      jurisdiction: standing.jurisdiction,
+      verifiedAt: standing.verifiedAt,
+    },
+    amount: consideration,
+    definition,
+    rulesetVersion: offering.rulesetVersion,
+  });
+
+  // 4 — the verdict, BEFORE any order state moves (B17). A crash here leaves a
+  // judgment nobody acted on, which is inert; the reverse leaves an order
+  // nobody can account for.
+  const { verdictId } = await recordVerdict({
+    tenantId: standing.tenantId,
+    subjectId: input.userId,
+    action: "INVEST",
+    allowed: outcome.allowed,
+    reasons: outcome.reasons,
+    rulesetVersion: outcome.rulesetVersion,
+    context: {
+      offeringId: offering.id,
+      tokens: tokens.toString(),
+      amountMinor: consideration.amount.toString(),
+      currency: consideration.currency,
+      investorCategory: standing.investorCategory,
+      jurisdiction: standing.jurisdiction,
+      verifiedAt: standing.verifiedAt.toISOString(),
+    },
+    reference: `order.evaluated:${birth.id}`,
+  });
+
+  // 5 — the transition. The lock is the invariant; the arithmetic is only its
+  // arithmetic (`publishOffering`'s words, one level down: that locks an asset
+  // and sums offerings, this locks an offering and sums accepted orders).
+  const status = await withTenant(standing.tenantId, async (tx) => {
+    if (!outcome.allowed) {
+      await tx
+        .update(orders)
+        .set({ status: "refused", verdictId, decidedAt: new Date() })
+        .where(eq(orders.id, birth.id));
+      return "refused" as const;
+    }
+
+    const locked = await tx
+      .select({ tokensOffered: offerings.tokensOffered, status: offerings.status })
+      .from(offerings)
+      .where(eq(offerings.id, offering.id))
+      .for("update")
+      .limit(1);
+
+    const current = locked[0];
+    if (!current || current.status !== "live") throw new OfferingNotOpenError(offering.id);
+
+    const takenRows = await tx
+      .select({ total: sql<string>`coalesce(sum(${orders.tokens}), 0)` })
+      .from(orders)
+      .where(and(eq(orders.offeringId, offering.id), eq(orders.status, "accepted")));
+
+    const taken = BigInt(takenRows[0]?.total ?? "0");
+    const fits = taken + tokens <= current.tokensOffered;
+
+    await tx
+      .update(orders)
+      .set({ status: fits ? "accepted" : "unfilled", verdictId, decidedAt: new Date() })
+      .where(eq(orders.id, birth.id));
+
+    return fits ? ("accepted" as const) : ("unfilled" as const);
+  });
+
+  // 6 — money moves only for an accepted order.
+  if (status === "accepted") {
+    await post({
+      tenantId: standing.tenantId,
+      reference: `order.accepted:${birth.id}`,
+      kind: "order.accepted",
+      legs: [
+        {
+          account: { kind: "participant_commitment", externalRef: standing.participationId },
+          direction: "debit",
+          money: consideration,
+        },
+        {
+          account: { kind: "offering_subscription", externalRef: offering.id },
+          direction: "credit",
+          money: consideration,
+        },
+      ],
+    });
+  }
+
+  // 7 — the event, last, and idempotent like everything else on this path.
+  await recordEvent({
+    tenantId: standing.tenantId,
+    stream: `order:${birth.id}`,
+    type:
+      status === "accepted"
+        ? "OrderAccepted"
+        : status === "refused"
+          ? "OrderRefused"
+          : "OrderUnfilled",
+    payload: {
+      offeringId: offering.id,
+      tokens: tokens.toString(),
+      amountMinor: consideration.amount.toString(),
+      currency: consideration.currency,
+      verdictId,
+      reasons: outcome.reasons,
+    },
+    actorUserId: input.userId,
+    reference: `order.decided:${birth.id}`,
+  });
+
+  return { orderId: birth.id, status, reasons: outcome.reasons, deduplicated: false };
 }

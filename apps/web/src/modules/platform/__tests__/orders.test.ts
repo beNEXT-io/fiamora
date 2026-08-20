@@ -1,0 +1,507 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Pool } from "pg";
+import { ownerPool } from "@/db/__tests__/helpers";
+import { archiveRuleset, compileRuleset, evaluate, resolveDefinitions } from "@/modules/compliance";
+import { moneyFromMinorUnits } from "@/modules/ledger";
+import {
+  OfferingNotOpenError,
+  createAsset,
+  createLegalEntity,
+  createOffering,
+  publishOffering,
+  submitOrder,
+} from "../index";
+
+/**
+ * SPEC-0003 step 5 — invest. The first money path in this system.
+ *
+ * Three modules and three transactions meet here, and none of them can be
+ * joined (modules/README rule 3). What holds it together is ORDERING, so most
+ * of what these tests pin is sequence rather than state: a verdict before a
+ * transition, a transition before a posting, and a lock around the one sum no
+ * constraint can express.
+ */
+const TENANT = "7777aaaa-7777-4777-8777-777777777777";
+const ACTOR = "7777bbbb-7777-4777-8777-777777777777";
+const INVESTOR = "7777cccc-7777-4777-8777-777777777777";
+const MARKET = "7777dddd-7777-4777-8777-777777777777";
+const INVITATION = "7777eeee-7777-4777-8777-777777777777";
+const PARTICIPATION = "7777ffff-7777-4777-8777-777777777777";
+const SLUG = "orders-venue";
+
+describe("submitOrder", () => {
+  let owner: Pool;
+  beforeAll(() => {
+    owner = ownerPool();
+  });
+  afterAll(async () => {
+    await owner.end();
+  });
+
+  async function reset() {
+    const t = [[TENANT]];
+    for (const table of [
+      "ledger_entries",
+      "ledger_accounts",
+      "orders",
+      "verdicts",
+      "events",
+      "participations",
+      "invitations",
+      "offerings",
+      "assets",
+      "legal_entities",
+      "rulesets",
+      "marketplaces",
+    ]) {
+      await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, t);
+    }
+    await owner.query(`delete from memberships where user_id = any($1::uuid[])`, [
+      [ACTOR, INVESTOR],
+    ]);
+    await owner.query(`delete from tenants where id = any($1::uuid[])`, t);
+    await owner.query(`delete from users where id = any($1::uuid[])`, [[ACTOR, INVESTOR]]);
+  }
+
+  beforeEach(async () => {
+    await reset();
+    await owner.query(`insert into tenants (id, name, slug) values ($1,'Orders Co','orders-co')`, [
+      TENANT,
+    ]);
+    await owner.query(
+      `insert into users (id, email) values ($1,'orders-actor@example.com'), ($2,'orders-investor@example.com')`,
+      [ACTOR, INVESTOR],
+    );
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1,$2,'owner')`, [
+      TENANT,
+      ACTOR,
+    ]);
+    await owner.query(
+      `insert into marketplaces (id, tenant_id, name, slug) values ($1,$2,'Orders Venue',$3)`,
+      [MARKET, TENANT, SLUG],
+    );
+    await owner.query(
+      `insert into invitations (id, tenant_id, marketplace_id, email, token_hash, invited_by, expires_at)
+       values ($1,$2,$3,'orders-investor@example.com','hash-orders',$4, now() + interval '7 days')`,
+      [INVITATION, TENANT, MARKET, ACTOR],
+    );
+  });
+  afterEach(reset);
+
+  /** A verified participant, declared into `category` and sitting in `jurisdiction`. */
+  async function aParticipant(category = "professional", jurisdiction = "GB") {
+    await owner.query(
+      `insert into participations
+         (id, tenant_id, marketplace_id, user_id, invitation_id, investor_category, jurisdiction, verified_at)
+       values ($1,$2,$3,$4,$5,$6,$7, now())`,
+      [PARTICIPATION, TENANT, MARKET, INVESTOR, INVITATION, category, jurisdiction],
+    );
+  }
+
+  async function aRuleset(categories: string[] = ["professional"]): Promise<string> {
+    const { version } = await compileRuleset({
+      tenantId: TENANT,
+      actorUserId: ACTOR,
+      allowedJurisdictions: ["GB"],
+      investorCategories: categories,
+      minInvestment: { minor: "1", currency: "GBP" },
+      maxInvestment: { minor: "100000000", currency: "GBP" },
+    });
+    return version;
+  }
+
+  /** A live offering of `tokens` tokens at £1.00 each. */
+  async function aLiveOffering(tokens: bigint, rulesetVersion: string): Promise<string> {
+    const { legalEntityId } = await createLegalEntity({
+      tenantId: TENANT,
+      actorUserId: ACTOR,
+      legalName: "Orders Holdings Ltd",
+      entityKind: "company",
+      jurisdiction: "GB",
+      registrationRef: "ORD12345",
+    });
+    const { assetId } = await createAsset({
+      tenantId: TENANT,
+      actorUserId: ACTOR,
+      legalEntityId,
+      name: "Ordinary Shares",
+      instrumentType: "equity_share",
+      totalSupply: tokens * 10n,
+    });
+    const { offeringId } = await createOffering({
+      tenantId: TENANT,
+      actorUserId: ACTOR,
+      marketplaceId: MARKET,
+      assetId,
+      name: "Tranche A",
+      tokensOffered: tokens,
+      pricePerToken: "1.00",
+    });
+    await publishOffering({
+      tenantId: TENANT,
+      actorUserId: ACTOR,
+      offeringId,
+      rulesetVersion,
+    });
+    return offeringId;
+  }
+
+  const invest = (offeringId: string, tokens: string, clientRef: string) =>
+    submitOrder({
+      userId: INVESTOR,
+      marketplaceSlug: SLUG,
+      offeringId,
+      tokens,
+      clientRef,
+    });
+
+  async function rowsOf<T extends object>(sql: string, params: unknown[] = []): Promise<T[]> {
+    const { rows } = await owner.query<T>(sql, params);
+    return rows;
+  }
+
+  describe("the accepted path", () => {
+    it("records an order, its verdict, one balanced ledger group, and an event", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+
+      const result = await invest(offeringId, "10", "ref-accept");
+      expect(result.status).toBe("accepted");
+      expect(result.deduplicated).toBe(false);
+
+      const [order] = await rowsOf<{ status: string; verdict_id: string; tokens: string }>(
+        `select status, verdict_id, tokens::text from orders where id = $1`,
+        [result.orderId],
+      );
+      expect(order?.status).toBe("accepted");
+      expect(order?.verdict_id).not.toBeNull();
+      expect(order?.tokens).toBe("10");
+
+      const [verdict] = await rowsOf<{ allowed: boolean; action: string }>(
+        `select allowed, action from verdicts where id = $1`,
+        [order!.verdict_id],
+      );
+      expect(verdict).toEqual({ allowed: true, action: "INVEST" });
+
+      // £1.00 x 10 = 1000 pence, as one balanced group.
+      const entries = await rowsOf<{ direction: string; amount_minor: string; group_id: string }>(
+        `select direction, amount_minor::text, group_id from ledger_entries
+          where tenant_id = $1 order by direction`,
+        [TENANT],
+      );
+      expect(entries).toHaveLength(2);
+      expect(new Set(entries.map((e) => e.group_id)).size).toBe(1);
+      expect(entries.every((e) => e.amount_minor === "1000")).toBe(true);
+
+      const events = await rowsOf<{ type: string }>(
+        `select type from events where tenant_id = $1 and stream = $2`,
+        [TENANT, `order:${result.orderId}`],
+      );
+      expect(events.map((e) => e.type)).toEqual(["OrderAccepted"]);
+    });
+  });
+
+  /**
+   * B17's ordering needs no separate mutation, and that is worth stating rather
+   * than leaving as a gap in the table.
+   *
+   * "Record the verdict before the transition" is enforced by CONSTRUCTION here,
+   * twice over: the transition sets `verdict_id`, so there is nothing to write
+   * until the verdict exists; and the biconditional CHECK refuses any decided
+   * row without one, so the two-step dodge — transition first, stamp the verdict
+   * after — cannot commit its intermediate state either. The mutation that would
+   * test the ordering is the one M1a already runs.
+   */
+  describe("B17: every evaluate persists a verdict — refusals included", () => {
+    it("refuses an ineligible investor, and the refusal has a verdict row", async () => {
+      // The ruleset admits professionals; this investor declared retail.
+      const offeringId = await aLiveOffering(100n, await aRuleset(["professional"]));
+      await aParticipant("retail");
+
+      const result = await invest(offeringId, "5", "ref-refuse");
+      expect(result.status).toBe("refused");
+      expect(result.reasons.length).toBeGreaterThan(0);
+
+      const [order] = await rowsOf<{ status: string; verdict_id: string | null }>(
+        `select status, verdict_id from orders where id = $1`,
+        [result.orderId],
+      );
+      expect(order?.status).toBe("refused");
+      // The whole point of B17: a refusal is evidence, so it carries one.
+      expect(order?.verdict_id).not.toBeNull();
+
+      const [verdict] = await rowsOf<{ allowed: boolean }>(
+        `select allowed from verdicts where id = $1`,
+        [order!.verdict_id],
+      );
+      expect(verdict?.allowed).toBe(false);
+    });
+
+    it("moves no money for a refusal", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset(["professional"]));
+      await aParticipant("retail");
+      await invest(offeringId, "5", "ref-refuse-money");
+
+      const entries = await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT]);
+      expect(entries).toHaveLength(0);
+    });
+  });
+
+  describe("unfilled: eligible, but the book was full", () => {
+    it("carries an ALLOWED verdict and moves no money", async () => {
+      const offeringId = await aLiveOffering(10n, await aRuleset());
+      await aParticipant();
+
+      await invest(offeringId, "10", "ref-fills-it");
+      const second = await invest(offeringId, "1", "ref-too-late");
+
+      expect(second.status).toBe("unfilled");
+
+      const [order] = await rowsOf<{ verdict_id: string }>(
+        `select verdict_id from orders where id = $1`,
+        [second.orderId],
+      );
+      const [verdict] = await rowsOf<{ allowed: boolean }>(
+        `select allowed from verdicts where id = $1`,
+        [order!.verdict_id],
+      );
+      // The distinction `unfilled` exists to preserve: this person WAS
+      // eligible. Folding this into `refused` would say something untrue about
+      // them on the regulator's slide.
+      expect(verdict?.allowed).toBe(true);
+
+      // Only the first order moved money.
+      const groups = await rowsOf<{ n: string }>(
+        `select count(distinct group_id)::text as n from ledger_entries where tenant_id = $1`,
+        [TENANT],
+      );
+      expect(groups[0]?.n).toBe("1");
+    });
+  });
+
+  describe("B21: the supply invariant is held by a lock, not a constraint", () => {
+    /**
+     * The four-racer, one level down from `publishOffering`'s (offerings.test.ts).
+     *
+     * Four investments race for one offering's tokens, each wanting 60 of 100.
+     * Without `FOR UPDATE` all four read the same sum of accepted orders, all
+     * four pass, and all four commit — an oversell no constraint catches,
+     * because a cross-row SUM cannot be a CHECK.
+     *
+     * Four rather than two: without the lock the failure depends on the
+     * transactions actually overlapping, and more concurrent writers make that
+     * reliable rather than occasional.
+     */
+    it("serialises concurrent investments, so exactly one wins", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+
+      // A BARRIER, because `Promise.all` alone did not race anything.
+      //
+      // Written first the obvious way — four `submitOrder` calls in
+      // `Promise.all`, mirroring the publish four-racer — and the mutation that
+      // deletes `.for("update")` still passed. That test was proving nothing:
+      // each `submitOrder` makes about five round trips before the critical
+      // section, so the four arrive staggered and serialise by accident. The
+      // publish version works because `publishOffering` is short.
+      //
+      // So the offering row is locked from OUTSIDE first. With the lock in
+      // place the racers queue on it and each re-reads a sum that now includes
+      // the winner. Without it they never block, all four read zero while this
+      // transaction is still holding, and all four accept — an oversell. The
+      // barrier makes both directions deterministic instead of hoping four
+      // coroutines happen to overlap.
+      const gate = await owner.connect();
+      let outcomes: Awaited<ReturnType<typeof invest>>[];
+      try {
+        await gate.query("begin");
+        await gate.query(`select id from offerings where id = $1 for update`, [offeringId]);
+
+        const racing = ["r1", "r2", "r3", "r4"].map((ref) => invest(offeringId, "60", ref));
+        // Long enough for every racer to reach the lock and block on it.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await gate.query("rollback");
+        outcomes = await Promise.all(racing);
+      } finally {
+        gate.release();
+      }
+
+      expect(outcomes.filter((o) => o.status === "accepted")).toHaveLength(1);
+      expect(outcomes.filter((o) => o.status === "unfilled")).toHaveLength(3);
+
+      // The claim that actually matters: the offering is not oversold.
+      const [taken] = await rowsOf<{ total: string }>(
+        `select coalesce(sum(tokens), 0)::text as total from orders
+          where offering_id = $1 and status = 'accepted'`,
+        [offeringId],
+      );
+      expect(BigInt(taken!.total)).toBeLessThanOrEqual(100n);
+    });
+
+    it("accepts an investment that fills the book exactly", async () => {
+      // The boundary the comparison decides. `<` instead of `<=` refuses this,
+      // which is a whole tranche nobody can buy.
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      expect((await invest(offeringId, "100", "ref-exact")).status).toBe("accepted");
+    });
+  });
+
+  describe("B23: idempotent on the caller's key", () => {
+    it("returns the existing order and its outcome for a repeated key", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+
+      const first = await invest(offeringId, "10", "ref-same");
+      const second = await invest(offeringId, "10", "ref-same");
+
+      expect(second.orderId).toBe(first.orderId);
+      expect(second.status).toBe("accepted");
+      expect(second.deduplicated).toBe(true);
+
+      const orders = await rowsOf(`select 1 from orders where tenant_id = $1`, [TENANT]);
+      expect(orders).toHaveLength(1);
+      // And no second posting: a double-tap on a slow form must not buy twice.
+      const entries = await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT]);
+      expect(entries).toHaveLength(2);
+    });
+
+    it("treats a DIFFERENT key as a second, legitimate investment", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      await invest(offeringId, "10", "ref-one");
+      await invest(offeringId, "10", "ref-two");
+      const orders = await rowsOf(`select 1 from orders where tenant_id = $1`, [TENANT]);
+      expect(orders).toHaveLength(2);
+    });
+  });
+
+  describe("what it refuses structurally, before any verdict exists", () => {
+    it("refuses an offering that is not live", async () => {
+      const rulesetVersion = await aRuleset();
+      const offeringId = await aLiveOffering(100n, rulesetVersion);
+      await aParticipant();
+      await owner.query(`update offerings set status = 'paused' where id = $1`, [offeringId]);
+
+      await expect(invest(offeringId, "5", "ref-paused")).rejects.toThrow(OfferingNotOpenError);
+      // Structural refusals are not compliance decisions, so they leave no
+      // verdict and no order — there is nothing to be evidence OF.
+      expect(await rowsOf(`select 1 from orders where tenant_id = $1`, [TENANT])).toHaveLength(0);
+      expect(await rowsOf(`select 1 from verdicts where tenant_id = $1`, [TENANT])).toHaveLength(0);
+    });
+  });
+
+  /**
+   * C4 + amendment 1. These are CONSTRAINT proofs, so the refusal IS the
+   * assertion and the attempt has to be made — the case CLAUDE.md rule 3 does
+   * not cover. Which makes rule 10 apply instead: each runs inside a
+   * transaction that always rolls back, because if the CHECK ever regresses the
+   * attempt SUCCEEDS, and a stray row then blocks the constraint from being
+   * restored. That has cost twice already (ADR-0015's tenant FK, ADR-0016's
+   * status CHECK).
+   */
+  describe("C4: the verdict biconditional", () => {
+    async function attempt(sql: string, params: unknown[]): Promise<string | null> {
+      const client = await owner.connect();
+      try {
+        await client.query("begin");
+        await client.query(sql, params);
+        return null;
+      } catch (cause) {
+        return (cause as Error).message;
+      } finally {
+        // ALWAYS. Not in the success path, not conditionally — a rollback that
+        // depends on the outcome is a rollback that will not happen the day the
+        // outcome changes.
+        await client.query("rollback");
+        client.release();
+      }
+    }
+
+    async function seedOrder(): Promise<{ orderId: string; verdictId: string }> {
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      const result = await invest(offeringId, "10", "ref-check");
+      const [row] = await rowsOf<{ verdict_id: string }>(
+        `select verdict_id from orders where id = $1`,
+        [result.orderId],
+      );
+      return { orderId: result.orderId, verdictId: row!.verdict_id };
+    }
+
+    it("REFUSES an accepted order whose verdict is removed", async () => {
+      const { orderId } = await seedOrder();
+      const error = await attempt(`update orders set verdict_id = null where id = $1`, [orderId]);
+      expect(error).toMatch(/orders_verdict_iff_decided/);
+      expect(await rowsOf(`select 1 from orders where verdict_id is null`)).toHaveLength(0);
+    });
+
+    it("REFUSES a submitted order that carries a verdict — the direction an implication would allow", async () => {
+      // The mirror case, and the reason this is `=` rather than `OR`. A one-way
+      // CHECK would permit a submitted row holding a verdict: a decision with
+      // nothing decided, which nothing downstream expects and no code produces.
+      const { orderId, verdictId } = await seedOrder();
+      const error = await attempt(
+        `update orders set status = 'submitted', verdict_id = $2 where id = $1`,
+        [orderId, verdictId],
+      );
+      expect(error).toMatch(/orders_verdict_iff_decided/);
+      expect(
+        await rowsOf(`select 1 from orders where status = 'submitted' and verdict_id is not null`),
+      ).toHaveLength(0);
+    });
+
+    it("REFUSES a client_ref outside the bounded shape", async () => {
+      const { orderId } = await seedOrder();
+      const error = await attempt(`update orders set client_ref = $2 where id = $1`, [
+        orderId,
+        "a".repeat(65),
+      ]);
+      expect(error).toMatch(/orders_client_ref_shape/);
+    });
+  });
+
+  describe("B15: a verdict replays against the version it names", () => {
+    it("reproduces the decision even after that ruleset is ARCHIVED", async () => {
+      const rulesetVersion = await aRuleset(["professional"]);
+      const offeringId = await aLiveOffering(100n, rulesetVersion);
+      await aParticipant("retail");
+
+      const result = await invest(offeringId, "5", "ref-replay");
+      const [order] = await rowsOf<{ verdict_id: string }>(
+        `select verdict_id from orders where id = $1`,
+        [result.orderId],
+      );
+      const [stored] = await rowsOf<{
+        allowed: boolean;
+        reasons: string[];
+        ruleset_version: string;
+        context: Record<string, string>;
+      }>(`select allowed, reasons, ruleset_version, context from verdicts where id = $1`, [
+        order!.verdict_id,
+      ]);
+
+      // The ruleset stops being selectable for new offerings...
+      await archiveRuleset({ tenantId: TENANT, actorUserId: ACTOR, version: rulesetVersion });
+
+      // ...and resolution is never status-filtered (ADR-0016), so the evidence
+      // still replays. A verdict that cannot be reproduced once its ruleset is
+      // retired is not evidence of anything.
+      const definitions = await resolveDefinitions(TENANT, [stored!.ruleset_version]);
+      const replayed = evaluate({
+        action: "INVEST",
+        subject: {
+          investorCategory: stored!.context.investorCategory ?? null,
+          jurisdiction: stored!.context.jurisdiction ?? null,
+          verifiedAt: new Date(stored!.context.verifiedAt!),
+        },
+        amount: moneyFromMinorUnits(BigInt(stored!.context.amountMinor!), stored!.context.currency!),
+        definition: definitions.get(stored!.ruleset_version)!,
+        rulesetVersion: stored!.ruleset_version,
+      });
+
+      expect(replayed.allowed).toBe(stored!.allowed);
+      expect(replayed.reasons).toEqual(stored!.reasons);
+    });
+  });
+});
