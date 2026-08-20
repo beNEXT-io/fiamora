@@ -216,7 +216,7 @@ That leaves `participations.status` = `invited \| active` and `invitations.statu
   policies, named in the test comment — ADR-0013 gives that list regulatory weight, so
   the delta is declared before the migration is written (the ADR-0014 precedent).
 
-**Evaluation (step 5)**
+**Evaluation (step 5 — built with `evaluate`, step 1)**
 
 - **B14** `compliance.evaluate` is deterministic: the same context and ruleset produce
   the same `allowed` and the same **ordered** reason codes, every time.
@@ -228,9 +228,17 @@ That leaves `participations.status` = `invited \| active` and `invitations.statu
   refused rather than coerced (ADR-0011).
 - **B17** Every evaluate persists a verdict — **refusals included** — before any order
   state is written (invariant 4).
-- **B18** Participation activation persists a `VIEW_OFFERING`-class verdict; the read
-  path filters on that persisted standing, not on participation status alone (ruling 3,
-  ADR-0013 decision 2).
+- **B18** ~~Participation activation persists a `VIEW_OFFERING`-class verdict; the read
+  path filters on that persisted standing, not on participation status alone.~~
+  **AMENDED, founder ruling 2026-08-20 (step 5).** Reads judge on pinned definitions at
+  read time and persist nothing — the principle argued and settled in #63 — and a verdict
+  row per render would be evidence spam rather than evidence. **Verdict persistence
+  belongs to ACTIONS**: `INVEST`'s B17 row is where standing becomes evidence, and it
+  carries the same subject facts an activation verdict would have. B18's intent —
+  standing that can be explained after the fact — is served by that row plus the data
+  property in B20. What the read path filters on is `participations.verified_at` and a
+  live evaluation, which is what step 4 shipped and what this amendment makes the spec
+  say.
 - **B19a** No file outside `compliance` declares an investor-category list: a source
   scan asserts the literal values appear only in `compliance`, so the participation
   schema and the compile form can only be importing them (the structural half of C2).
@@ -238,7 +246,7 @@ That leaves `participations.status` = `invited \| active` and `invitations.statu
   *"category unknown to this ruleset's vocabulary"*, so a vocabulary regression surfaces
   as a bug rather than as a plausible refusal on the demo's closing slide.
 
-**Investment (step 6)**
+**Investment (step 5)**
 
 - **B20** An admitted investment becomes an `accepted` order with `verdict_id` non-null;
   a refused one becomes a `refused` order with `verdict_id` non-null. `submitted` is the
@@ -287,10 +295,16 @@ That leaves `participations.status` = `invited \| active` and `invitations.statu
 3. **Verification seam + stub + webhook simulation.** B6–B8. Table: `kyc_cases`.
 4. **Read path.** B9–B13. New SELECT policies; `/m/<slug>/invest`; the public route's
    door.
-5. **Verdict persistence + the activation verdict.** B15, B17, B18. Table: `verdicts`.
-6. **Invest.** B20–B23. Tables: `orders`, `ledger_accounts`, `ledger_entries`.
-7. **Audit surface + beats 4–5 + extended smoke.** B26, demo script ticked.
-8. **Closeout.** PR-body flag sweep (CLAUDE.md workflow rule 6, *closeout sweeps every PR body*), B-criteria final check, `/review`.
+5. **Invest, including verdict persistence.** B15, B17, B20–B23. Tables: `orders`,
+   `ledger_accounts`, `ledger_entries`.
+
+   *Renumbered by founder ruling 2026-08-20 (Q8). This document had eight steps
+   where the spine has seven, because verdict persistence and invest were listed
+   separately — and they cannot be separated: a verdict with no action to attach to
+   is the evidence spam B18's amendment rejects. Merging them makes the two
+   documents agree and keeps every B-reference resolving.*
+6. **Audit surface + beats 4–5 + extended smoke.** B26, demo script ticked.
+7. **Closeout.** PR-body flag sweep (CLAUDE.md workflow rule 6, *closeout sweeps every PR body*), B-criteria final check, `/review`.
 
 ## Non-goals
 

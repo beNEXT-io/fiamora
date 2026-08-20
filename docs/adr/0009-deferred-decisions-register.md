@@ -217,6 +217,27 @@ Deliberately deferred from the target architecture, with their triggers:
   the source. It belongs before a real provider, because that is when the
   ordering guarantee starts protecting something a regulator would ask about.
 
+- Order/posting reconciliation detector — trigger: before the ledger backs
+  anything a person can withdraw, and in any case before the Cognito deploy
+  slice.
+
+  `submitOrder` writes the order and then posts to the ledger, across two
+  transactions that cannot be joined (modules/README rule 3). The ordering is
+  chosen so the survivable failure is the one that happens: an accepted order
+  whose posting has not landed is a recorded sale awaiting its money movement,
+  completable by retrying a call that is idempotent on its reference. The
+  reverse — a balanced group with no order — is money in the books for a sale
+  that did not occur, and the ordering makes it unreachable.
+
+  What the tests prove is that the CODE cannot produce the bad state. Nothing
+  proves production data never drifted into one by a route nobody modelled: a
+  restore from backup, a manual fix, a partial migration. A sweep for accepted
+  orders with no ledger group, and for groups whose `external_ref` names no
+  order, is the only thing that answers that — and it answers it about the data
+  rather than about the source. Sibling to the verification detector above, and
+  for the same reason: "recoverable" is a property of the code until something
+  checks the rows.
+
 - Module-scope server actions — the closure trap's cause-level fix. Inline
   `"use server"` functions in components are where every capture has happened:
   a module-scope action *cannot* close over a render value, because the compiler
