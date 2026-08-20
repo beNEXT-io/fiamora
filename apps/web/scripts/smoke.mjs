@@ -1010,6 +1010,15 @@ try {
       !strandedBody.includes('name="slug"'),
       "the marketplace form's fields rendered for a tenant-less visitor",
     );
+    // AND THE WAY BACK IS OFFERED. The two assertions above are both negative —
+    // together they are satisfied by a page that shows a stranded person
+    // nothing at all, which is the state this change exists to end. The
+    // recovery link is the one affordance this PR ships for exactly the
+    // population it is about, so it gets a row of its own.
+    assert(
+      strandedBody.includes(`/m/${slug}/invest`),
+      "a stranded visitor holding a hop cookie was offered no way back to the venue",
+    );
   }
   log("a tenant-less visitor is offered no issuer affordances");
 

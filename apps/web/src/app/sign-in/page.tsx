@@ -235,7 +235,7 @@ export default async function SignInPage({
     // arrival, so this hands the journey straight back to where it was.
     //
     // The slug came through `readInviteHop`'s pattern, so it cannot carry a path
-    // or a scheme; the encode below is belt to that braces, and matches the join
+    // or a scheme; the encode below is belt to those braces, and matches the join
     // route that wrote it.
     redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : "/signed-in");
   }

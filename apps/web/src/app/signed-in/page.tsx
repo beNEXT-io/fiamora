@@ -158,7 +158,7 @@ export default async function SignedInPage({
           the same argument the other way round — s21 does not care whether a
           button was disabled — and it cuts both ways. */}
       {!tenant ? (
-        <NoTenantState hop={hop} />
+        <NoTenantState slug={hop?.slug ?? null} />
       ) : (
         <>
           <h2 className="mt-4 text-lg font-semibold tracking-tight">Marketplaces</h2>
@@ -277,20 +277,30 @@ export default async function SignedInPage({
  * NO OFFER TO BECOME AN OPERATOR. There is no "create a tenant" affordance and
  * there should not be: provisioning happens at sign-in, on the fork, and a
  * second route into it is a second place invariant 1 could be got wrong.
+ *
+ * IT TAKES THE SLUG, NOT THE HOP, and the difference is not tidiness. The hop
+ * carries the invitation token, which `invite-cookie.ts` says plainly must never
+ * reach a prop. Declaring the parameter as `{ slug: string }` did not prevent
+ * that: excess-property checking fires only on object LITERALS, so passing the
+ * whole hop through a structurally-compatible type compiles silently. Nothing
+ * serialises while both ends are server components — and the day one of these
+ * grows a `"use client"` for a spinner or a hover state, the token enters the
+ * flight payload (#61's channel) with no compiler complaint anywhere. What is
+ * not passed cannot leak, which is a guarantee rather than a habit.
  */
-function NoTenantState({ hop }: { hop: { slug: string } | null }) {
+function NoTenantState({ slug }: { slug: string | null }) {
   return (
     <>
       <p className="mt-4 text-sm text-neutral-600">
         You are signed in. This account does not operate a marketplace, so there is nothing to
         administer here.
       </p>
-      {hop ? (
+      {slug ? (
         <Link
-          href={`/m/${hop.slug}/invest`}
+          href={`/m/${slug}/invest`}
           className="rounded border border-neutral-300 p-3 text-sm underline underline-offset-4"
         >
-          Continue to /m/{hop.slug}
+          Continue to /m/{slug}
         </Link>
       ) : null}
     </>
