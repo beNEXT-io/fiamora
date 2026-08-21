@@ -15,56 +15,114 @@ import { z } from "zod";
  * unvalidated key reaches `Object.prototype`, so `?error=__proto__` returned a
  * non-string, React refused to render it, and the page 500'd.
  */
+/**
+ * TONE TRAVELS WITH THE MESSAGE, and it used to travel in a `GOOD` set beside it.
+ *
+ * That set was correct and it was the wrong shape: a second hand-maintained list
+ * of the same codes, right until someone adds the twenty-eighth banner and does
+ * not think to visit it. The failure is silent and one-directional — a success
+ * forgotten from the set is delivered in the RED ERROR BOX, which is exactly the
+ * defect the investor page carried for `order_accepted`. There is nowhere to put
+ * a message here without a tone now, so there is nothing left to forget.
+ */
 export const BANNERS = {
   // Legal entities
-  entity_conflict:
-    "That registration already names a different company. Check the number, or use the existing entity.",
-  entity_invalid:
-    "Check the form: a legal name is required, and the jurisdiction is a two-letter code such as GB.",
-  entity_created: "Legal entity recorded.",
-  entity_exists: "You already have that entity — nothing changed.",
+  entity_conflict: {
+    tone: "refusal",
+    text: "That registration already names a different company. Check the number, or use the existing entity.",
+  },
+  entity_invalid: {
+    tone: "refusal",
+    text: "Check the form: a legal name is required, and the jurisdiction is a two-letter code such as GB.",
+  },
+  entity_created: { tone: "plain", text: "Legal entity recorded." },
+  entity_exists: { tone: "plain", text: "You already have that entity — nothing changed." },
 
   // Assets
-  asset_name_taken:
-    "That issuer already has a different asset class by that name. Rename it, or edit the existing one.",
-  asset_invalid: "Check the form: a name is required and the total supply must be a whole number above zero.",
-  asset_unknown_entity: "That issuer no longer exists.",
-  asset_created: "Asset class recorded.",
-  asset_exists: "You already have that asset class — nothing changed.",
+  asset_name_taken: {
+    tone: "refusal",
+    text: "That issuer already has a different asset class by that name. Rename it, or edit the existing one.",
+  },
+  asset_invalid: {
+    tone: "refusal",
+    text: "Check the form: a name is required and the total supply must be a whole number above zero.",
+  },
+  asset_unknown_entity: { tone: "refusal", text: "That issuer no longer exists." },
+  asset_created: { tone: "plain", text: "Asset class recorded." },
+  asset_exists: { tone: "plain", text: "You already have that asset class — nothing changed." },
 
   // Rulesets
-  ruleset_invalid:
-    "Check the form: choose at least one jurisdiction and one investor category, and the minimum must not exceed the maximum.",
-  ruleset_currency:
-    "Investment limits must both be in pounds — this platform settles in GBP only.",
-  ruleset_compiled: "Ruleset compiled and added to the library. Select it when you publish.",
-  ruleset_exists: "Those exact choices already had a version — nothing changed.",
-  ruleset_archived: "Ruleset archived. Offerings already pinned to it are unaffected.",
-  ruleset_unarchived: "Ruleset back on the shelf and selectable again.",
-  ruleset_unknown: "That ruleset version no longer exists.",
+  ruleset_invalid: {
+    tone: "refusal",
+    text: "Check the form: choose at least one jurisdiction and one investor category, and the minimum must not exceed the maximum.",
+  },
+  ruleset_currency: {
+    tone: "refusal",
+    text: "Investment limits must both be in pounds — this platform settles in GBP only.",
+  },
+  ruleset_compiled: {
+    tone: "plain",
+    text: "Ruleset compiled and added to the library. Select it when you publish.",
+  },
+  ruleset_exists: {
+    tone: "plain",
+    text: "Those exact choices already had a version — nothing changed.",
+  },
+  ruleset_archived: {
+    tone: "plain",
+    text: "Ruleset archived. Offerings already pinned to it are unaffected.",
+  },
+  ruleset_unarchived: { tone: "plain", text: "Ruleset back on the shelf and selectable again." },
+  ruleset_unknown: { tone: "refusal", text: "That ruleset version no longer exists." },
 
   // Offerings
-  offering_invalid:
-    "Check the form: a name is required, the price is in pounds such as 12.50, and tokens offered must be a whole number above zero.",
-  offering_unknown_ruleset: "That ruleset version does not exist for this tenant.",
-  offering_ruleset_archived:
-    "That ruleset was archived before this offering could publish — pick another, or unarchive it.",
-  offering_no_ruleset:
-    "Choose the ruleset this offering is judged against — a live offering permanently records the rules it was published under.",
-  offering_supply:
-    "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",
-  offering_unknown_asset: "That asset no longer exists.",
-  offering_unknown_marketplace: "That marketplace no longer exists.",
-  offering_created: "Offering drafted. Publish it when the terms are right.",
-  offering_published: "Offering is live.",
+  offering_invalid: {
+    tone: "refusal",
+    text: "Check the form: a name is required, the price is in pounds such as 12.50, and tokens offered must be a whole number above zero.",
+  },
+  offering_unknown_ruleset: {
+    tone: "refusal",
+    text: "That ruleset version does not exist for this tenant.",
+  },
+  offering_ruleset_archived: {
+    tone: "refusal",
+    text: "That ruleset was archived before this offering could publish — pick another, or unarchive it.",
+  },
+  offering_no_ruleset: {
+    tone: "refusal",
+    text: "Choose the ruleset this offering is judged against — a live offering permanently records the rules it was published under.",
+  },
+  offering_supply: {
+    tone: "refusal",
+    text: "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",
+  },
+  offering_unknown_asset: { tone: "refusal", text: "That asset no longer exists." },
+  offering_unknown_marketplace: { tone: "refusal", text: "That marketplace no longer exists." },
+  offering_created: {
+    tone: "plain",
+    text: "Offering drafted. Publish it when the terms are right.",
+  },
+  offering_published: { tone: "plain", text: "Offering is live." },
 
   // Whole-page
-  invite_created: "Invitation created. Copy the link below — it is shown once.",
-  invite_invalid: "Check the form: an email address and a marketplace are both required.",
-  invite_unknown_marketplace: "That marketplace no longer exists.",
+  invite_created: {
+    tone: "plain",
+    text: "Invitation created. Copy the link below — it is shown once.",
+  },
+  invite_invalid: {
+    tone: "refusal",
+    text: "Check the form: an email address and a marketplace are both required.",
+  },
+  invite_unknown_marketplace: { tone: "refusal", text: "That marketplace no longer exists." },
 
-  no_tenant: "No tenant found for this user — provisioning did not complete.",
-  failed: "Something went wrong. Try again.",
+  no_tenant: {
+
+    tone: "refusal",
+
+    text: "No tenant found for this user — provisioning did not complete.",
+
+  },
+  failed: { tone: "refusal", text: "Something went wrong. Try again." },
 } as const;
 
 export type BannerCode = keyof typeof BANNERS;
@@ -89,33 +147,18 @@ export function bannerFor(msg: BannerCode | undefined, prefix: string): BannerCo
   return msg && msg.startsWith(prefix) ? msg : undefined;
 }
 
-/** Codes that read as success rather than failure; styled accordingly. */
-const GOOD = new Set<string>([
-  "entity_created",
-  "entity_exists",
-  "asset_created",
-  "asset_exists",
-  "ruleset_compiled",
-  "ruleset_exists",
-  "ruleset_archived",
-  "ruleset_unarchived",
-  "offering_created",
-  "offering_published",
-  "invite_created",
-]);
-
 export function Banner({ code }: { code: BannerCode | undefined }) {
   if (!code) return null;
-  const good = GOOD.has(code);
+  const { tone, text } = BANNERS[code];
   return (
     <p
       className={
-        good
+        tone === "plain"
           ? "rounded border border-neutral-300 p-3 text-sm"
           : "rounded border border-red-300 p-3 text-sm text-red-700"
       }
     >
-      {BANNERS[code]}
+      {text}
     </p>
   );
 }
