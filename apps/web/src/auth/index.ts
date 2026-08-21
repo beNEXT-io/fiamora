@@ -5,7 +5,7 @@ import { pendingCookie, readPendingSignIn, sealPendingSignIn } from "./pending";
 import { createCognitoProvider } from "./providers/cognito";
 import { createStubProvider } from "./providers/stub";
 import { InvalidSignInCodeError, type IdentityProvider, type VerifiedIdentity } from "./seam";
-import { readSession, renewSession, sessionCookie, type Session } from "./session";
+import { readSession, sessionCookie, type Session } from "./session";
 
 /**
  * The auth module's public surface. Route handlers, server components and
@@ -68,24 +68,6 @@ export function resetIdentityProviderForTests(): void {
 export async function getSession(): Promise<Session | null> {
   const store = await cookies();
   return readSession(store.get(sessionCookie().name)?.value);
-}
-
-/**
- * Reads the session and, if it is more than halfway through its life, writes a
- * renewed cookie. Only callable where cookies are writable — route handlers and
- * server actions, not server components.
- */
-export async function getSessionAndRenew(): Promise<Session | null> {
-  const store = await cookies();
-  const cookie = sessionCookie();
-  const session = await readSession(store.get(cookie.name)?.value);
-  if (!session) return null;
-
-  const renewed = await renewSession(session);
-  if (renewed) {
-    store.set(cookie.name, renewed.value, { ...cookie.options, maxAge: renewed.maxAge });
-  }
-  return session;
 }
 
 /** Clears the session cookie. */

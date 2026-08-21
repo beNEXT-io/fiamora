@@ -124,6 +124,48 @@ describe("rolling renewal", () => {
     expect(session === null || (await renewSession(session, { now: past12Hours }))).toBeFalsy();
   });
 
+  it("LEAVES A YOUNG SESSION ALONE — the half-life rule the docblock claimed", async () => {
+    /*
+     * The sentence "returns a fresh cookie value when the session is more than
+     * halfway through its life" shipped in #11 over code that re-sealed on
+     * EVERY call. Nothing noticed, because nothing called it: a docblock and an
+     * implementation cannot disagree in public if neither ever runs.
+     *
+     * It matters now that middleware runs this on every request — without the
+     * rule, every response carries a `Set-Cookie` and every request pays for a
+     * JWE encryption.
+     */
+    const issuedAt = Date.now();
+    const { value } = await createSession(identity, { now: issuedAt });
+    const session = await readSession(value, { now: issuedAt });
+
+    // One second old.
+    expect(await renewSession(session!, { now: issuedAt + 1000 })).toBeNull();
+    // 29 minutes — still inside the first half of a 60-minute life.
+    expect(await renewSession(session!, { now: issuedAt + 29 * 60 * 1000 })).toBeNull();
+    // 31 minutes — past it.
+    expect(await renewSession(session!, { now: issuedAt + 31 * 60 * 1000 })).not.toBeNull();
+  });
+
+  it("measures age from the token's own iat, so a RE-sealed session starts over", async () => {
+    // Age is read back from `iat` rather than tracked beside the token. A
+    // session renewed at 40 minutes is one second old immediately afterwards,
+    // not forty minutes old — which is what stops a renewed cookie renewing
+    // again on the very next request.
+    const issuedAt = Date.now();
+    const { value } = await createSession(identity, { now: issuedAt });
+    const first = await readSession(value, { now: issuedAt });
+
+    const at40 = issuedAt + 40 * 60 * 1000;
+    const renewed = await renewSession(first!, { now: at40 });
+    const second = await readSession(renewed!.value, { now: at40 });
+
+    expect(second!.issuedAt, "the re-sealed token carries the new iat").toBe(
+      Math.floor(at40 / 1000),
+    );
+    expect(await renewSession(second!, { now: at40 + 1000 })).toBeNull();
+  });
+
   it("refuses to renew once the ceiling has passed", async () => {
     const issuedAt = Date.now();
     const { value } = await createSession(identity, { now: issuedAt });
