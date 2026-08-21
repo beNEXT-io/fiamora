@@ -3,6 +3,16 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { SRC, code, filesMatching } from "@/test/source-scan";
 
+/*
+ * ⚠ This guard reads the source through `code()` in `@/test/source-scan`, which
+ * has a KNOWN OPEN HOLE tracked in issue #74: a string containing the two
+ * characters that open a block comment shields the rest of that region from
+ * every scan here. No file in the tree currently trips it (bounded by the grep
+ * in #74), and the parser-based replacement lands before the guard-integrity
+ * re-review. Disclosed rather than carried quietly — a known hole a docblock
+ * stopped mentioning is how this one was found.
+ */
+
 const SELF = "verification-seam.test.ts";
 const self = (file: string) => file.endsWith(SELF);
 

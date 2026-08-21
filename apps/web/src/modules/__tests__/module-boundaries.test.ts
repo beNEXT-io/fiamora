@@ -3,6 +3,16 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { SRC, code, filesMatching, sourceFiles } from "@/test/source-scan";
 
+/*
+ * ⚠ This guard reads the source through `code()` in `@/test/source-scan`, which
+ * has a KNOWN OPEN HOLE tracked in issue #74: a string containing the two
+ * characters that open a block comment shields the rest of that region from
+ * every scan here. No file in the tree currently trips it (bounded by the grep
+ * in #74), and the parser-based replacement lands before the guard-integrity
+ * re-review. Disclosed rather than carried quietly — a known hole a docblock
+ * stopped mentioning is how this one was found.
+ */
+
 /**
  * SPEC-0002 B11 — the module boundaries, asserted rather than reviewed.
  *
@@ -106,8 +116,14 @@ function importSpecifiers(contents: string): string[] {
 
 /** Absolute path a specifier resolves to: `@/x` → src/x, `./y` → sibling. */
 function resolveSpecifier(fromFile: string, specifier: string): string | null {
-  if (specifier.startsWith("@/")) return path.join(SRC, specifier.slice(2));
-  if (specifier.startsWith(".")) return path.resolve(path.dirname(fromFile), specifier);
+  // EXTENSION STRIPPED FIRST. The comparison below is against an extensionless
+  // path, and `moduleResolution: "bundler"` resolves every spelling to the same
+  // file — so Phase A defeated this rule with two characters, `@/db/schema.js`,
+  // which `tsc --noEmit` accepted and an independent resolver actually imported
+  // while this file reported eleven tests passing.
+  const bare = specifier.replace(/\.(m|c)?[jt]sx?$/, "");
+  if (bare.startsWith("@/")) return path.join(SRC, bare.slice(2));
+  if (bare.startsWith(".")) return path.resolve(path.dirname(fromFile), bare);
   return null;
 }
 
@@ -158,6 +174,61 @@ const RANK: Record<ModuleName, number> = {
 };
 
 describe("module boundaries (B11)", () => {
+  /**
+   * THREE CHANNELS THAT REACH A TABLE WITHOUT AN IMPORT, banned rather than
+   * analysed. Each was disclosed in this file's own docblock as a hole needing
+   * "real module-graph analysis"; each has zero uses today, and a channel with
+   * no legitimate use is cheapest closed by prohibition.
+   *
+   * THE FIRST LEGITIMATE NEED REOPENS THIS DECISION, deliberately. There is no
+   * allowlist, because an empty prohibition that fails loud is not a list
+   * somebody maintains — it is a refusal argued at the door, on purpose, the
+   * first time a module genuinely needs one of these.
+   *
+   * Verified unused before banning rather than assumed: `db.query.` has no live
+   * call site anywhere; dynamic `import()` has fifteen, all in
+   * `instrumentation.ts` (the edge-runtime workaround) and test module-resets,
+   * none under `src/modules`; and no dynamic import anywhere names the schema.
+   */
+  it("reaches no table through db.query, a dynamic import, or a dynamic schema import", async () => {
+    const offenders: string[] = [];
+
+    // MODULE SOURCE, not their tests — `moduleSources`' own scope, and for its
+    // own reason: "a test may reach anywhere". Verified before scoping it that
+    // way rather than assumed: the three dynamic imports inside module tests
+    // pull `@/db/__tests__/helpers` and `node:crypto`, which are scaffolding,
+    // not table access.
+    for (const moduleName of MODULES) {
+      for (const file of await moduleSources(moduleName)) {
+        const contents = code(await readFile(file, "utf8"));
+        // `db` is built with the WHOLE schema attached, so `db.query.offerings`
+        // reaches another module's table with no import statement at all.
+        if (/\bdb\s*\.\s*query\s*\./.test(contents)) {
+          offenders.push(`${path.relative(SRC, file)}: db.query`);
+        }
+        // Inside module source a dynamic import is a static import the scan
+        // cannot see. Outside one it is legitimate — `instrumentation.ts` needs
+        // it for the edge-runtime workaround — which is why this is scoped.
+        if (/\bimport\s*\(/.test(contents)) {
+          offenders.push(`${path.relative(SRC, file)}: dynamic import()`);
+        }
+      }
+    }
+
+    // Tree-wide: a page or a script importing the schema dynamically evades the
+    // ownership rule from outside the directory it polices.
+    for (const file of await sourceFiles(SRC)) {
+      const contents = code(await readFile(file, "utf8"));
+      for (const m of contents.matchAll(/\bimport\s*\(\s*["']([^"']+)["']/g)) {
+        if (isSchemaSpecifier(file, m[1] ?? "")) {
+          offenders.push(`${path.relative(SRC, file)}: dynamic import of the schema`);
+        }
+      }
+    }
+
+    expect(offenders, "table access through a channel no import scan can see").toEqual([]);
+  });
+
   it("keeps the module graph acyclic, by rank", async () => {
     const offenders: string[] = [];
 

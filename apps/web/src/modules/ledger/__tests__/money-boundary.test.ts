@@ -2,6 +2,16 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { SRC, filesMatching } from "@/test/source-scan";
 
+/*
+ * ⚠ This guard reads the source through `code()` in `@/test/source-scan`, which
+ * has a KNOWN OPEN HOLE tracked in issue #74: a string containing the two
+ * characters that open a block comment shields the rest of that region from
+ * every scan here. No file in the tree currently trips it (bounded by the grep
+ * in #74), and the parser-based replacement lands before the guard-integrity
+ * re-review. Disclosed rather than carried quietly — a known hole a docblock
+ * stopped mentioning is how this one was found.
+ */
+
 /**
  * ADR-0011 §1: "no literal ×100, /100, or 'two decimal places' exists anywhere
  * outside the currency registry."
@@ -54,7 +64,7 @@ describe("money boundary", () => {
     // *not* exempting the registry, because the registry derives its quantifier
     // from the exponent too — `\d{1,${exponent}}` has no literal to match, so it
     // needs no exemption, and asserting that is a stronger statement.
-    const offenders = await filesMatching(/\\d\{1,\d\}/, { excluding: self });
+    const offenders = await filesMatching(/\\d\{1,\d\}/, { tracked: true, excluding: self });
 
     expect(offenders, "files hardcoding a fractional-digit count in a regex").toEqual([]);
   });
@@ -87,9 +97,21 @@ describe("money boundary", () => {
     // expiry timestamp, which is not money. Naming it keeps the scan honest
     // everywhere else — and if a second file ever needs excusing, that is a
     // prompt to think about why, not a line to add without reading.
+      //
+      // THE SECOND EXCUSE ARRIVED, AND IT BECAME A RULE RATHER THAN A LIST —
+      // which is what the paragraph above asked for. Widening this scan to the
+      // whole tracked repository (it reached only `src` before, so the harness
+      // driving every money form was invisible to it) surfaced two more
+      // `Number(` sites: both parse a PORT from the environment, and one does
+      // arithmetic on it, so neither can simply drop the coercion.
+      //
+      // `Number(process.env…)` is excluded BY SHAPE, not by filename, because
+      // money never arrives from the environment here — no price, no limit, no
+      // amount is read from a variable. A third port needs no edit; a `Number(`
+      // on anything else still fails, in any file.
     const offenders = await filesMatching(
-      /\bparseFloat\b|\btoFixed\b|\bNumber\s*\(|\bMath\.round\b/,
-      { excluding: (file) => self(file) || file === SESSION_EXPIRY },
+      /\bparseFloat\b|\btoFixed\b|\bNumber\s*\((?!\s*process\.env)|\bMath\.round\b/,
+      { tracked: true, excluding: (file) => self(file) || file === SESSION_EXPIRY },
     );
 
     expect(offenders, "files reaching for float arithmetic").toEqual([]);
@@ -100,7 +122,7 @@ describe("money boundary", () => {
     // with no exclusions at all: `Number(` has an honest non-money use, and
     // `toFixed` has none anywhere in this codebase. Its appearance in any file,
     // auth included, means an amount became a float on the way to the screen.
-    const offenders = await filesMatching(/\btoFixed\b/, { excluding: self });
+    const offenders = await filesMatching(/\btoFixed\b/, { tracked: true, excluding: self });
 
     expect(offenders, "files formatting with toFixed").toEqual([]);
   });
