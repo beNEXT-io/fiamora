@@ -65,6 +65,32 @@ const emailSchema = z.string().email().max(320);
  */
 const codeSchema = z.string().regex(/^[0-9]{4,10}$/);
 
+/**
+ * The marker that says which sign-in this is — as ONE component, not four
+ * hand-copied ternaries.
+ *
+ * It shipped on two of this page's four forms. The two it missed were the
+ * ESCAPE HATCHES: resend a code, use a different address. So an invitee whose
+ * code went to spam, or who mistyped their address, completed sign-in on the
+ * issuer path and was handed their own tenant — invariant 1 failing silently,
+ * reachable by anyone unlucky with their inbox. Three sprinkles and a fourth
+ * would have been the same bug waiting for the fifth form (rule 9).
+ *
+ * IT CARRIES NO AUTHORITY and is not a secret. It says which of three
+ * situations this is, so the ambiguous one can fail closed rather than be
+ * guessed — which is what makes it safe in a hidden field, and a hidden field
+ * is what keeps every action on this page UNBOUND.
+ *
+ * THIS COMPONENT IS NOT THE GUARANTEE. JSX cannot make a missing hidden input
+ * unrepresentable, so a fifth form can still forget it. `assertFlowMarkerPresent`
+ * in `smoke.mjs` is the guarantee, and it reads the RENDERED page rather than
+ * this file — a scan for `<FlowMarker` would only ever agree with the source it
+ * was scanning.
+ */
+function FlowMarker({ flow }: { flow?: "invite" }) {
+  return flow ? <input type="hidden" name="flow" value={flow} /> : null;
+}
+
 export default async function SignInPage({
   searchParams,
 }: {
@@ -106,8 +132,11 @@ export default async function SignInPage({
     // the two forms and hand them the ISSUER path at completion — the
     // silent-tenant failure, arriving through a redirect nobody thought about.
     //
-    // Read from the closure rather than a hidden field: both actions are defined
-    // Read from the form, NOT from the enclosing render scope.
+    // READ FROM THE FORM, not from the enclosing render scope. (This paragraph
+    // opened with a stale line saying the exact opposite — "read from the
+    // closure rather than a hidden field" — left behind when the fix landed. A
+    // comment that contradicts itself two lines apart is how a reader learns the
+    // wrong lesson from correct code, and this file is the one that teaches it.)
     //
     // Closing over a render value turns a server action into a BOUND one, and
     // Next then encodes it differently: the `$ACTION_ID_…` hidden field the
@@ -122,14 +151,32 @@ export default async function SignInPage({
     redirect(`/sign-in?sent=1${carried}`);
   }
 
-  async function useDifferentAddress() {
+  async function useDifferentAddress(formData: FormData) {
     "use server";
 
     // The way out of a dead end. Without this, someone whose code never arrives
     // — spam-trapped, wrong address, mistyped — has no route back to the email
     // form except clearing a cookie by hand or waiting ten minutes.
     await abandonSignIn();
-    redirect("/sign-in");
+
+    // AND THE MARKER SURVIVES IT, which it did not. The escape hatch was a
+    // trapdoor: an invitee who took it restarted with no `flow`, completed
+    // sign-in on the ISSUER path, and was provisioned their own tenant. The
+    // resend form dropped the marker the same way, but by a different mechanism
+    // — a form missing an input, against a redirect losing a query parameter —
+    // which is why the two are guarded separately.
+    //
+    // A LITERAL, never the value that arrived. The comparison decides; the
+    // destination is written out in full. Nothing from a form body is
+    // interpolated into a `Location` here, and this page is not the place to
+    // start that habit — `requestCode` does exactly the same thing twelve lines
+    // up, with the same literal.
+    //
+    // READ FROM THE FORM, not the enclosing scope, for the reason `requestCode`
+    // spells out: closing over a render value BINDS the action, and Next then
+    // omits the `$ACTION_ID_…` field that every form selector depends on.
+    const invited = String(formData.get("flow") ?? "") === "invite";
+    redirect(invited ? "/sign-in?flow=invite" : "/sign-in");
   }
 
   async function submitCode(formData: FormData) {
@@ -269,7 +316,7 @@ export default async function SignInPage({
       {pending ? (
         <>
           <form action={submitCode} className="flex flex-col gap-3">
-            {flow ? <input type="hidden" name="flow" value={flow} /> : null}
+            <FlowMarker flow={flow} />
             <label htmlFor="code" className="text-sm text-neutral-600">
               Code sent to <span className="font-mono text-xs">{pending.email}</span>
             </label>
@@ -290,7 +337,8 @@ export default async function SignInPage({
 
           <div className="flex gap-4">
             <form action={requestCode}>
-                  {/* Re-sending needs the address again, and it is not a secret to
+              <FlowMarker flow={flow} />
+              {/* Re-sending needs the address again, and it is not a secret to
                   the person who just typed it. */}
               <input type="hidden" name="email" value={pending.email} />
               <button
@@ -302,6 +350,7 @@ export default async function SignInPage({
             </form>
 
             <form action={useDifferentAddress}>
+              <FlowMarker flow={flow} />
               <button
                 type="submit"
                 className="text-sm text-neutral-600 underline underline-offset-4"
@@ -313,7 +362,7 @@ export default async function SignInPage({
         </>
       ) : (
         <form action={requestCode} className="flex flex-col gap-3">
-          {flow ? <input type="hidden" name="flow" value={flow} /> : null}
+          <FlowMarker flow={flow} />
           <label htmlFor="email" className="text-sm text-neutral-600">
             Email address
           </label>
