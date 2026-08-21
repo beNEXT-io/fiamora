@@ -4,7 +4,7 @@ import { withUser } from "@/db";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { orders } from "@/db/schema";
 import { readVerdict } from "@/modules/compliance";
-import { readPostingGroup, readStream } from "@/modules/ledger";
+import { InvalidAmountError, readPostingGroup, readStream } from "@/modules/ledger";
 import { listOrdersForOffering, listOwnOrders, readOrderForOperator } from "../index";
 
 /**
@@ -175,6 +175,31 @@ describe("audit surface", () => {
 
     expect(seen).toEqual([orderIds[INVESTOR_A]]);
     expect(seen).not.toContain(orderIds[INVESTOR_B]);
+  });
+
+  /**
+   * The ceiling as TAMPER EVIDENCE, which is the claim `considerationOf`'s
+   * comment makes and would otherwise be making unaided.
+   *
+   * These products were judged at submission, so on a read path there is nothing
+   * left to refuse a person for. A failure here means a stored row no longer
+   * multiplies to something this system can represent — a row that changed after
+   * it was judged, or a column that moved underneath it. Rendering it anyway
+   * would put a number on a screen that the same module refuses to parse back,
+   * which is the one thing an audit surface must not do.
+   *
+   * Planted directly, because no journey can produce it: `submitOrder` computes
+   * the same product through the same function before writing the row.
+   */
+  it("REFUSES to render an order whose stored terms no longer multiply", async () => {
+    await seed();
+    // 10^8 tokens at 10^7 minor units is 10^15, past GBP's 10^14 ceiling.
+    await owner.query(
+      `update orders set tokens = 100000000, price_per_token_minor = 10000000
+        where participation_id = '8888f200-8888-4888-8888-888888888888'`,
+    );
+
+    await expect(listOwnOrders(INVESTOR_A, SLUG_A)).rejects.toThrow(InvalidAmountError);
   });
 
   it("returns nothing to someone with no participation at the venue", async () => {

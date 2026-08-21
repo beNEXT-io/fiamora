@@ -2870,6 +2870,39 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
  */
 export const ORDER_PAGE_SIZE = 50;
 
+/**
+ * What an order came to, from what the order itself recorded.
+ *
+ * THROUGH `ledger`, LIKE EVERY OTHER AMOUNT, and this function exists because
+ * the three readers below did it inline first — `row.tokens *
+ * row.pricePerTokenMinor`, three times, in `platform`. Iron rule 1 puts money
+ * arithmetic in `ledger`, and `multiplyMoney` was written for Q9's reason
+ * specifically: so that a COMPUTED amount cannot route around
+ * `assertRepresentable` the way one built by hand does. Three hand-built
+ * products routed around it.
+ *
+ * THE CEILING IS TAMPER EVIDENCE HERE, NOT A GATE, and that distinction is why
+ * re-asserting it on a read path is not redundant. These products were already
+ * judged at submission, when the order was written — so on the way back out
+ * there is nothing left to refuse a person for. What a failure means here is
+ * that a stored row no longer multiplies to something this system can represent,
+ * which is not a user error at all: it is a row that changed after it was
+ * judged, or a column that changed underneath it.
+ *
+ * A row whose product cannot exist must refuse LOUDLY rather than render
+ * politely. Formatting it anyway would put a number on an audit screen that the
+ * same module would refuse to parse back — which is the one thing an audit
+ * screen must never do.
+ */
+function considerationOf(row: {
+  tokens: bigint;
+  pricePerTokenMinor: bigint;
+  currency: string;
+}): bigint {
+  return multiplyMoney(moneyFromMinorUnits(row.pricePerTokenMinor, row.currency), row.tokens)
+    .amount;
+}
+
 export interface OwnOrder {
   id: string;
   status: "submitted" | "accepted" | "refused" | "unfilled";
@@ -2934,7 +2967,7 @@ export async function listOwnOrders(
         id: row.id,
         status: row.status,
         tokens: row.tokens,
-        amountMinor: row.tokens * row.pricePerTokenMinor,
+        amountMinor: considerationOf(row),
         currency: row.currency,
         createdAt: row.createdAt,
       })),
@@ -2988,7 +3021,7 @@ export async function listOrdersForOffering(
         id: row.id,
         status: row.status,
         tokens: row.tokens,
-        amountMinor: row.tokens * row.pricePerTokenMinor,
+        amountMinor: considerationOf(row),
         currency: row.currency,
         createdAt: row.createdAt,
         verdictId: row.verdictId,
@@ -3036,7 +3069,7 @@ export async function readOrderForOperator(
     if (!row) return null;
     return {
       ...row,
-      amountMinor: row.tokens * row.pricePerTokenMinor,
+      amountMinor: considerationOf(row),
     };
   });
 }
