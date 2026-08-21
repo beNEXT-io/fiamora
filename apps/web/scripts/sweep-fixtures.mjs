@@ -49,8 +49,29 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
   const client = new Client({ connectionString: url });
   let swept = 0;
 
+  /*
+   * CONNECTING IS THE ONLY THING THAT MAY FAIL QUIETLY, and it is outside the
+   * try for exactly that reason.
+   *
+   * The distinction is real — an unreachable database is the harness having a
+   * bad day, and failing a run for it would make the suite flaky about
+   * something that is not under test. What was wrong was where the line sat.
+   * Everything below this point is a QUERY, and a query that fails is the
+   * database refusing something this script asked for.
+   *
+   * Structural rather than by error code: nothing here inspects a SQLSTATE to
+   * decide what kind of failure it just had, because that is a second thing to
+   * get subtly wrong and it would be wrong silently.
+   */
   try {
     await client.connect();
+  } catch (error) {
+    console.warn(`  (sweep skipped: ${error instanceof Error ? error.message : error})`);
+    await client.end().catch(() => {});
+    return true;
+  }
+
+  try {
     const mine = `select id from users where email like $1`;
 
     // Captured BEFORE the memberships go, and by id rather than by a name or
@@ -119,11 +140,28 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
     log(`swept ${swept}, 0 remain`);
     return true;
   } catch (error) {
-    // A warning, not a failure: an unreachable database is the harness having a
-    // bad day. A LEAK is the thing under test being untrue, and that is handled
-    // above, before this can swallow it.
-    console.warn(`  (sweep skipped: ${error instanceof Error ? error.message : error})`);
-    return true;
+    /*
+     * A QUERY FAILED, SO THE SWEEP FAILED. It used to return `true` here.
+     *
+     * That comment claimed a leak "is handled above, before this can swallow
+     * it" — and it is not, because the leak check lives INSIDE this try. A
+     * DELETE blocked by a foreign key threw before the count ever ran, this
+     * catch reported success, and `smoke` printed its green banner with rows
+     * still in the database.
+     *
+     * It is not hypothetical: #71 walked this path. `orders` was added to the
+     * schema and not to the delete order, all three of its parents failed to
+     * delete, the sweep aborted here, and the NEXT run reported a problem about
+     * rulesets — three tables from the cause. The ordering was fixed; this was
+     * not, so every green run before now carried an asterisk.
+     */
+    console.error(
+      `\n✗ FIXTURE SWEEP FAILED: swept ${swept}, and then the sweep itself errored: ${
+        error instanceof Error ? error.message : error
+      }\n`,
+    );
+    process.exitCode = 1;
+    return false;
   } finally {
     await client.end().catch(() => {});
   }
