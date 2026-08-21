@@ -36,48 +36,99 @@ import {
  */
 export const dynamic = "force-dynamic";
 
-const searchParamsSchema = z.object({
-  msg: z
-    .enum([
-      "invite_unknown",
-      "invite_used",
-      "invite_expired",
-      "invite_wrong_email",
-      "invite_wrong_venue",
-      "verification_failed",
-      // SPEC-0003 step 5. With the participant read policy deferred to step 6,
-      // this banner is the ONLY witness an investor gets to what happened to
-      // their order — which is why smoke pins it rather than trusting it.
-      "order_accepted",
-      "order_refused",
-      "order_unfilled",
-      "order_amount",
-      "order_failed",
-    ])
-    .optional(),
-});
-
-const MESSAGES: Record<string, string> = {
-  invite_unknown: "That invitation link is not valid.",
-  invite_used: "That invitation has already been used.",
-  invite_expired: "That invitation has expired. Ask the operator for a new one.",
-  verification_failed: "Verification could not be started. Please try again.",
-  declaration_failed: "That declaration could not be recorded. Please try again.",
-  invite_wrong_email:
-    "That invitation was sent to a different address. Sign in as the invited address.",
-  invite_wrong_venue: "That invitation is for a different marketplace.",
-  order_accepted: "Your investment was accepted.",
+/**
+ * WHAT THIS PAGE CAN SAY, and the tone it says it in — one declaration, because
+ * they were three and they disagreed.
+ *
+ * `declaration_failed` was in the message map and NOT in the zod enum. The enum
+ * rejects the whole object on one bad member, so a failed categorisation parsed
+ * to `{}`, `msg` came out `undefined`, and the banner rendered nothing at all:
+ * the investor's write failed and the screen said so in no way whatsoever. Two
+ * lists, hand-maintained twelve lines apart, and the twelfth entry is the one
+ * that drifted (CLAUDE.md rule 15).
+ *
+ * THE ENUM IS NOW DERIVED FROM THE MAP, so they cannot disagree again — not
+ * detected disagreeing, unable to. The enum still exists and must: indexing a
+ * plain object with an unvalidated key reaches `Object.prototype`, which is how
+ * `?error=__proto__` once made a sibling page return 500.
+ *
+ * TONE TRAVELS WITH THE MESSAGE rather than in a set beside it. `order_accepted`
+ * — "Your investment was accepted" — was delivered in the red error box,
+ * because one style was applied to every code. The obvious fix is a `GOOD` set
+ * listing the happy codes, which is the same two-lists shape that produced the
+ * bug above: it is right until the twelfth code, and nothing makes anyone touch
+ * it. A tone on the entry cannot be forgotten, because there is nowhere to put
+ * a message that does not have one.
+ */
+const MESSAGES = {
+  invite_unknown: { tone: "refusal", text: "That invitation link is not valid." },
+  invite_used: { tone: "refusal", text: "That invitation has already been used." },
+  invite_expired: {
+    tone: "refusal",
+    text: "That invitation has expired. Ask the operator for a new one.",
+  },
+  invite_wrong_email: {
+    tone: "refusal",
+    text: "That invitation was sent to a different address. Sign in as the invited address.",
+  },
+  invite_wrong_venue: { tone: "refusal", text: "That invitation is for a different marketplace." },
+  verification_failed: {
+    tone: "refusal",
+    text: "Verification could not be started. Please try again.",
+  },
+  declaration_failed: {
+    tone: "refusal",
+    text: "That declaration could not be recorded. Please try again.",
+  },
+  order_accepted: { tone: "plain", text: "Your investment was accepted." },
   // Says WHAT happened, never WHY. The reason codes live on the verdict row,
   // and step 6's audit surface is where they are shown to someone entitled to
   // read them. A refusal that explains itself on the investor's own screen is a
   // disclosure about the person standing in front of it.
-  order_refused: "You are not eligible for that offering.",
-  // The distinction `unfilled` exists to preserve: telling an eligible investor
-  // they were refused would state something untrue about them.
-  order_unfilled: "That offering was fully subscribed before your order was placed.",
-  order_amount: "That amount is too large to process. Try a smaller number of tokens.",
-  order_failed: "That order could not be placed. Please try again.",
-};
+  order_refused: { tone: "refusal", text: "You are not eligible for that offering." },
+  // PLAIN, not a refusal, and the tone is the whole distinction `unfilled`
+  // exists to preserve. Nothing here is the investor's fault and nothing about
+  // them was judged — the offering simply filled first. Red says otherwise, and
+  // to the one person who would read it as a verdict about themselves.
+  order_unfilled: {
+    tone: "plain",
+    text: "That offering was fully subscribed before your order was placed.",
+  },
+  order_amount: {
+    tone: "refusal",
+    text: "That amount is too large to process. Try a smaller number of tokens.",
+  },
+  order_failed: { tone: "refusal", text: "That order could not be placed. Please try again." },
+} as const;
+
+type MessageCode = keyof typeof MESSAGES;
+
+const searchParamsSchema = z.object({
+  msg: z.enum(Object.keys(MESSAGES) as [MessageCode, ...MessageCode[]]).optional(),
+});
+
+/**
+ * One banner, one place the tone is applied.
+ *
+ * Exported so `smoke` has a stable thing to assert against and so the styling
+ * cannot be hand-copied to a second site with the branch left out — which is
+ * exactly how the three `__Host-` cookie derivations drifted (rule 9).
+ */
+export function InvestorBanner({ code }: { code: MessageCode | undefined }) {
+  if (!code) return null;
+  const { tone, text } = MESSAGES[code];
+  return (
+    <p
+      className={
+        tone === "plain"
+          ? "rounded border border-neutral-300 p-3 text-sm"
+          : "rounded border border-red-300 p-3 text-sm text-red-700"
+      }
+    >
+      {text}
+    </p>
+  );
+}
 
 /**
  * Derived from `compliance`'s vocabulary, never restated — the compile form's
@@ -266,10 +317,49 @@ export default async function InvestPage({
   if (await readInviteToken()) redirect(`/m/${slug}/invest/redeem`);
 
   const standing = await readParticipantStanding(session.userId, slug);
-  // Signed in, at a real venue, but with no participation here: this person was
-  // never invited to it. Nothing about the venue's contents is disclosed —
-  // ADR-0013's default-deny is the routing, not a condition.
-  if (!standing) redirect("/");
+  if (!standing) {
+    /*
+     * A REFUSED INVITATION IS THE ONE THING WORTH SAYING HERE, and this gate
+     * threw all five of them away.
+     *
+     * `redeem/route.ts` types five refusals — used, expired, wrong email, wrong
+     * venue, unknown — and redirects here carrying the code. Every one of them
+     * fails BEFORE the participation is inserted, so `standing` is null and the
+     * next line sent the person to `/` and, from there, to the issuer's surface
+     * reading "This account does not operate a marketplace". Nothing about the
+     * invitation. And redemption has already spent the cookie, so the link they
+     * were holding is gone too: five carefully typed refusals, delivered as a
+     * shrug about something else.
+     *
+     * INSIDE THE BRANCH, NOT ABOVE IT. Hoisting the message above the gate
+     * looks tidier and breaks the case that works today — an EXISTING
+     * participant arriving with a bad second invitation has standing, and must
+     * still see their offerings and order history with the refusal on top,
+     * rather than being diverted to a bare notice.
+     *
+     * DISCLOSES NOTHING NEW. Every code here is a fact about the invitation the
+     * holder presented, which they already have; none of them says whether this
+     * venue exists, who is in it, or what it contains. ADR-0013's default-deny
+     * is the routing below, and it is untouched.
+     */
+    if (msg?.startsWith("invite_")) {
+      return (
+        <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-4 p-8">
+          <h1 className="text-2xl font-semibold tracking-tight">{marketplace.name}</h1>
+          <InvestorBanner code={msg} />
+          <p className="text-sm text-neutral-600">
+            Ask the operator for a new invitation, then open the link they send you.
+          </p>
+        </main>
+      );
+    }
+
+    // Signed in, at a real venue, but with no participation here and nothing to
+    // explain: this person was never invited to it. Nothing about the venue's
+    // contents is disclosed — ADR-0013's default-deny is the routing, not a
+    // condition.
+    redirect("/");
+  }
 
   /**
    * SUBJECT-INITIATED (founder ruling). A plain form posting a server action, so
@@ -428,9 +518,7 @@ export default async function InvestPage({
   return (
     <main className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center gap-4 p-8">
       <h1 className="text-2xl font-semibold tracking-tight">{marketplace.name}</h1>
-      {msg ? (
-        <p className="rounded border border-red-300 p-3 text-sm text-red-700">{MESSAGES[msg]}</p>
-      ) : null}
+      <InvestorBanner code={msg} />
       {/* THREE STATES, each read off real data rather than assumed (B11).
           Step 4 replaces the verified branch with the offering list.
 
