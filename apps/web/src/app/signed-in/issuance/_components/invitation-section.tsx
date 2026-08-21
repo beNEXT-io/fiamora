@@ -58,10 +58,30 @@ export function InvitationSection({
     const owned = await getTenantForUser(actor.userId);
     if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
 
-    let token: string;
-    let slug: string;
+    /*
+     * TWO TRIES AROUND ONE DECISION, and the shape is the fix.
+     *
+     * `redirect()` is control flow BY EXCEPTION. All of this used to sit in one
+     * try, so the refusal below threw a `NEXT_REDIRECT` that the catch caught,
+     * matched against neither typed arm, and rewrote into
+     * `?msg=failed` — while logging the framework's own control-flow exception
+     * as a driver fault. An operator who picked a marketplace that had just been
+     * deleted was told "Something went wrong. Try again." about a form they had
+     * filled in correctly, and the server console blamed the database.
+     *
+     * The rule this file now follows: FALLIBLE WORK INSIDE A TRY, EVERY
+     * `redirect()` OUTSIDE ONE. The lookup can fail, so it has a try; the
+     * creation can fail, so it has a try; deciding whether the venue exists
+     * cannot fail, so it sits between them where nothing can catch it.
+     *
+     * NOT FIXED BY RETHROWING ON `isRedirectError`. That would keep the redirect
+     * inside the catch's reach and teach this site to recognise the framework's
+     * internal exception — a hand-maintained copy of Next's control flow, at
+     * every site that ever needs it. Removing the exposure is smaller and does
+     * not rot when Next renames a digest.
+     */
+    let venues: MarketplaceSummary[];
     try {
-      const marketplaceId = String(formData.get("marketplaceId") ?? "");
       // Looked up rather than read from the `marketplaces` prop.
       //
       // Closing over a render value turns a server action into a BOUND one, and
@@ -69,11 +89,20 @@ export function InvitationSection({
       // unbound form carries. Invisible in a browser; fatal to anything that
       // selects a form by that field, which is how `pnpm smoke` drives every
       // form in this app. It cost three debugging rounds here.
-      const venues = await listMarketplaces(owned.id);
-      const venue = venues.find((m) => m.id === marketplaceId);
-      if (!venue) redirect("/signed-in/issuance?msg=invite_unknown_marketplace");
-      slug = venue.slug;
+      venues = await listMarketplaces(owned.id);
+    } catch (cause) {
+      logDriverError("platform", "listMarketplaces", cause);
+      redirect("/signed-in/issuance?msg=failed");
+    }
 
+    const marketplaceId = String(formData.get("marketplaceId") ?? "");
+    const venue = venues.find((m) => m.id === marketplaceId);
+    // THE REFUSAL, decided where nothing can catch it.
+    if (!venue) redirect("/signed-in/issuance?msg=invite_unknown_marketplace");
+    const slug = venue.slug;
+
+    let token: string;
+    try {
       const created = await createInvitation({
         tenantId: owned.id,
         actorUserId: actor.userId,
@@ -82,6 +111,10 @@ export function InvitationSection({
       });
       token = created.token;
     } catch (cause) {
+      // KEPT, although the check above now short-circuits the ordinary path.
+      // `createInvitation` can still raise this in a race — the venue deleted
+      // between the list and the create — and a race handler is not dead code
+      // just because the happy path stopped reaching it.
       if (cause instanceof UnknownMarketplaceError) {
         redirect("/signed-in/issuance?msg=invite_unknown_marketplace");
       }

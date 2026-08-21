@@ -897,6 +897,47 @@ try {
     `creating an invitation redirected to ${invited.location}`,
   );
 
+  // 18a. THE REFUSAL SURVIVES ITS OWN TRY.
+  //
+  //      `redirect()` in Next is control flow BY EXCEPTION. The
+  //      unknown-marketplace refusal was raised inside a try whose catch is wide
+  //      enough to see it, so the NEXT_REDIRECT matched neither typed arm and
+  //      fell through to the generic handler: a designed refusal delivered as
+  //      "Something went wrong", and the framework's own control-flow exception
+  //      logged as a driver fault.
+  //
+  //      A WELL-FORMED UUID NAMING NO MARKETPLACE. Not one of the form's own
+  //      parts — `submitForm` carries those from the markup — so choosing a
+  //      `<select>` value is user input, which is exactly what this refusal is
+  //      about.
+  const unknownVenueCursor = output.length;
+  const unknownVenue = await submitForm(
+    await readIssuance(),
+    cookie,
+    { email: `smoke-unknown-venue-${runId}@example.com`, marketplaceId: randomUUID() },
+    issuanceUrl,
+    { near: 'id="inviteEmail"' },
+  );
+  assert(
+    unknownVenue.location.includes("msg=invite_unknown_marketplace"),
+    `an unknown marketplace produced ${unknownVenue.location}, not its own refusal`,
+  );
+  // SAID SEPARATELY, because the failure mode is a SUBSTITUTED banner rather
+  // than a missing one. "not invite_created" passes today, with the operator
+  // reading "Something went wrong" about a form they filled in correctly.
+  assert(
+    !unknownVenue.location.includes("msg=failed"),
+    "the unknown-marketplace refusal was rewritten as a generic failure",
+  );
+  // AND THE SECOND HALF, which `assertNoServerErrors` structurally cannot see:
+  // `logDriverError` emits no `⨯` and no `Error:`, so a NEXT_REDIRECT logged as
+  // a driver fault passes that net silently.
+  assert(
+    !output.slice(unknownVenueCursor).includes("[platform] createInvitation failed"),
+    "a designed refusal was logged as a driver error — the catch swallowed a redirect",
+  );
+  log("an unknown marketplace gets its own refusal, and is logged as nobody's fault");
+
   // Pinned as a NEGATIVE, like the join redirect's. The link used to ride back
   // in `?link=`, which put a live invitation token in the operator's history,
   // access log and every subsequent `Referer` — so what matters is not that the
