@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { HARDENED_COOKIES } from "@/app/_lib/hardened-cookies";
+import { clearCookie } from "@/auth/cookie";
 
 /**
  * BFF: sign out. POST rather than GET so a link or image tag on another site
@@ -31,8 +32,7 @@ export async function POST(request: Request) {
    * request happened to send.
    */
   for (const cookie of HARDENED_COOKIES) {
-    const { name, options } = cookie();
-    response.cookies.set(name, "", { ...options, maxAge: 0 });
+    clearCookie(response.cookies, cookie());
   }
   return response;
 }

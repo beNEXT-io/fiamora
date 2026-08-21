@@ -116,14 +116,14 @@ export async function readInviteToken(): Promise<string | null> {
   return (await readInviteHop())?.token ?? null;
 }
 
-/**
- * Clears it. Called once redemption has completed — successfully or not.
+/*
+ * `clearInviteToken` was here, and nothing ever called it. Its docblock said
+ * "Called once redemption has completed — successfully or not", which was the
+ * design and never the code: redemption clears the cookie on its own
+ * `NextResponse`, because a route handler must, and this store-based version
+ * could not have worked there even if something had reached for it.
  *
- * A spent or refused token left in the browser is a credential nobody needs,
- * and the next sign-in would carry it into a flow it has nothing to do with.
+ * Deleted rather than wired up. The clearing that matters is in
+ * `invest/redeem/route.ts` and in sign-out, both through `clearCookie`, and both
+ * asserted by `pnpm smoke`.
  */
-export async function clearInviteToken(): Promise<void> {
-  const cookie = inviteCookie();
-  const store = await cookies();
-  store.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
-}

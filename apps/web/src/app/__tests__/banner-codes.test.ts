@@ -106,13 +106,11 @@ describe("banner codes", () => {
 
     const declared = new Set<string>();
     const emitted = new Map<string, string>();
-    let interpolated = 0;
 
     for (const file of files) {
       const body = await bodyOf(file);
       for (const [, key] of body.matchAll(DECLARED)) declared.add(key as string);
       for (const [, key] of body.matchAll(EMITTED)) emitted.set(key as string, file);
-      interpolated += [...body.matchAll(INTERPOLATED)].length;
     }
 
     // A floor, so a scan that silently stopped matching reads as broken rather

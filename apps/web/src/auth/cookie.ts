@@ -110,3 +110,45 @@ export function hardenedCookie(
     },
   };
 }
+
+/**
+ * Anything that can write a cookie: the request-scoped store from
+ * `next/headers`, or a `NextResponse`'s own jar.
+ *
+ * Structural rather than a union of the two Next types, because the only thing
+ * `clearCookie` needs is the one method — and naming the framework's types here
+ * would make this file care which of them a caller happens to hold.
+ */
+export interface CookieWriter {
+  set(name: string, value: string, options: Record<string, unknown>): unknown;
+}
+
+/**
+ * Expires a cookie, wherever it is being written.
+ *
+ * The idiom — name, empty value, `maxAge: 0`, and *the cookie's own options* —
+ * was hand-copied at six sites. Two of those were dead exports, deleted with
+ * this; the rest now call here.
+ *
+ * SPREADING THE OPTIONS IS THE PART WORTH CENTRALISING, and the part a copy
+ * gets wrong. A clear must match the original cookie's `path` and `secure`, or
+ * the browser treats it as a different cookie and expires nothing while
+ * appearing to succeed. `hardenedCookie` decides those attributes and they vary
+ * by origin, so a site that spelled out `{ path: "/", maxAge: 0 }` by hand would
+ * work over https and silently fail over http.
+ *
+ * IT DOES NOT DECIDE *WHICH* COOKIE. Each caller passes its own, because they
+ * mean different things: sign-out clears every credential, redemption clears the
+ * invitation it just spent, and abandoning a sign-in clears the attempt while
+ * deliberately leaving an invitee's hop in place.
+ */
+export function clearCookie(
+  jar: CookieWriter,
+  // `object`, not `Record<string, unknown>`: an interface has no implicit index
+  // signature, so the typed `PendingCookieOptions` and `HardenedCookieOptions`
+  // would be rejected by the stricter spelling while being exactly what callers
+  // hold.
+  cookie: { name: string; options: object },
+): void {
+  jar.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
+}
