@@ -203,28 +203,27 @@ export const DEFAULT_INVESTOR_CATEGORY: InvestorCategory = "professional";
  * "which case is this string in?" has one answer per side rather than one answer
  * per call site.
  *
- * WHAT THE DATABASE ACTUALLY HOLDS, corrected. This paragraph used to claim the
- * DB carries the shape "as a CHECK on every column that stores one" — the
- * ADR-0011 currency treatment. It does not, and did not when that was written:
+ * THE DATABASE CARRIES THE SHAPE ON ALL THREE COLUMNS that store a jurisdiction
+ * — `kyc_cases`, `participations` and `legal_entities` — which is the ADR-0011
+ * currency treatment, where a column born constrained never needs a normaliser
+ * as its only wall.
  *
- *     kyc_cases.jurisdiction        kyc_cases_jurisdiction_shape
- *     participations.jurisdiction   participations_jurisdiction_shape
- *     legal_entities.jurisdiction   NO SHAPE CHECK
+ * That sentence has been true only since migration 0024. It was written long
+ * before, and `legal_entities` had no CHECK the whole time: two of three, with
+ * the third guarded solely by `jurisdictionField()` at its one writer. Nothing
+ * was ever mis-stored, because every shipped path went through that validator —
+ * which is exactly why nothing noticed for so long.
  *
- * Two of three. `legal_entities` is guarded only by `jurisdictionField()` at its
- * one writer, which is the "normaliser as its only wall" the sentence claimed to
- * have outgrown. Nothing is currently mis-stored — every shipped path goes
- * through that validator — so this is a doctrine gap rather than a data one.
+ * WHAT KEEPS IT TRUE is not this paragraph. `security-substrate.test.ts` runs a
+ * census over every jurisdiction-named column in the live catalogue and fails on
+ * any without a shape CHECK — including one carrying a mere presence
+ * constraint, which is the near-miss that would otherwise pass.
  *
- * BOOKED, NOT FIXED HERE: the missing CHECK, and the drift guard over
- * jurisdiction-named columns that would have caught the claim being false. Both
- * are migrations, and this is a deletion sweep.
- *
- * `JURISDICTION_SHAPE_SQL` used to live below, exported, describing that CHECK
- * for nobody: `git grep` found its own declaration and the false sentence above,
- * and no consumer anywhere. `schema.ts` cannot import it — the dependency runs
- * the other way — so it could never have been the single source it implied.
- * Deleted with the claim it existed to support.
+ * There used to be an exported `JURISDICTION_SHAPE_SQL` here, meant to be the
+ * single source for those CHECKs. It had no consumer and could not have had
+ * one: `schema.ts` cannot import from `compliance`, because the dependency runs
+ * the other way. Deleted in #83; the three CHECKs are hand-written, and the
+ * census is what makes them agree.
  */
 export const JURISDICTION_PATTERN = "[A-Za-z]{2}";
 const JURISDICTION_INPUT = new RegExp(`^${JURISDICTION_PATTERN}$`);

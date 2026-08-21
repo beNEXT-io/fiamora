@@ -24,6 +24,72 @@ describe("security substrate", () => {
     await owner.end();
   });
 
+  /**
+   * Runs `body` against a dedicated connection inside `begin … rollback`.
+   *
+   * The rollback is in `finally`, so it happens whether the body refused as
+   * expected, succeeded when it should not have, or threw for some third
+   * reason. A test that only rolls back on the happy path rolls back exactly
+   * when it did not need to.
+   */
+  async function rolledBack<T>(body: (tx: PoolClient) => Promise<T>): Promise<T> {
+    const client = await owner.connect();
+    try {
+      await client.query("begin");
+      return await body(client);
+    } finally {
+      await client.query("rollback").catch(() => {});
+      client.release();
+    }
+  }
+
+  /** Tenant → marketplace → user → invitation, the chain a participation needs. */
+  async function seed(client: PoolClient, tag: string) {
+    const t = await client.query<{ id: string }>(
+      `insert into tenants (name, slug) values ($1, $1) returning id`,
+      [`a8-${tag}`],
+    );
+    const tenantId = (t.rows[0] as { id: string }).id;
+    const m = await client.query<{ id: string }>(
+      `insert into marketplaces (tenant_id, name, slug) values ($1, $2, $2) returning id`,
+      [tenantId, `a8-${tag}`],
+    );
+    const u = await client.query<{ id: string }>(
+      `insert into users (email) values ($1) returning id`,
+      [`a8-${tag}@example.invalid`],
+    );
+    const userId = (u.rows[0] as { id: string }).id;
+    const i = await client.query<{ id: string }>(
+      `insert into invitations (tenant_id, marketplace_id, email, token_hash, expires_at, invited_by)
+       values ($1, $2, $3, $4, now() + interval '1 day', $5) returning id`,
+      [tenantId, (m.rows[0] as { id: string }).id, `a8-${tag}@example.invalid`, `a8-${tag}`, userId],
+    );
+    return {
+      tenantId,
+      marketplaceId: (m.rows[0] as { id: string }).id,
+      userId,
+      invitationId: (i.rows[0] as { id: string }).id,
+    };
+  }
+
+  /** `seed`, plus the legal entity and asset an offering must point at. */
+  async function seedOffering(client: PoolClient, tag: string) {
+    const base = await seed(client, tag);
+    const e = await client.query<{ id: string }>(
+      `insert into legal_entities (tenant_id, legal_name, entity_kind, jurisdiction)
+       values ($1, $2, 'company', 'GB') returning id`,
+      [base.tenantId, `a8-${tag} Ltd`],
+    );
+    const a = await client.query<{ id: string }>(
+      `insert into assets (tenant_id, legal_entity_id, name, instrument_type, total_supply)
+       values ($1, $2, $3, 'equity_share', 1000000) returning id`,
+      [base.tenantId, (e.rows[0] as { id: string }).id, `a8-${tag} Shares`],
+    );
+    return { ...base, assetId: (a.rows[0] as { id: string }).id };
+  }
+
+
+
   describe("A15/A16: the runtime role is not privileged", () => {
     it("is neither a superuser nor granted BYPASSRLS", async () => {
       const { rows } = await app.query(
@@ -785,54 +851,6 @@ describe("security substrate", () => {
    * leave zero rows, and `leavesNothing` below asserts exactly that.
    */
   describe("A8: no verified standing without a jurisdiction", () => {
-    /**
-     * Runs `body` against a dedicated connection inside `begin … rollback`.
-     *
-     * The rollback is in `finally`, so it happens whether the body refused as
-     * expected, succeeded when it should not have, or threw for some third
-     * reason. A test that only rolls back on the happy path rolls back exactly
-     * when it did not need to.
-     */
-    async function rolledBack<T>(body: (tx: PoolClient) => Promise<T>): Promise<T> {
-      const client = await owner.connect();
-      try {
-        await client.query("begin");
-        return await body(client);
-      } finally {
-        await client.query("rollback").catch(() => {});
-        client.release();
-      }
-    }
-
-    /** Tenant → marketplace → user → invitation, the chain a participation needs. */
-    async function seed(client: PoolClient, tag: string) {
-      const t = await client.query<{ id: string }>(
-        `insert into tenants (name, slug) values ($1, $1) returning id`,
-        [`a8-${tag}`],
-      );
-      const tenantId = (t.rows[0] as { id: string }).id;
-      const m = await client.query<{ id: string }>(
-        `insert into marketplaces (tenant_id, name, slug) values ($1, $2, $2) returning id`,
-        [tenantId, `a8-${tag}`],
-      );
-      const u = await client.query<{ id: string }>(
-        `insert into users (email) values ($1) returning id`,
-        [`a8-${tag}@example.invalid`],
-      );
-      const userId = (u.rows[0] as { id: string }).id;
-      const i = await client.query<{ id: string }>(
-        `insert into invitations (tenant_id, marketplace_id, email, token_hash, expires_at, invited_by)
-         values ($1, $2, $3, $4, now() + interval '1 day', $5) returning id`,
-        [tenantId, (m.rows[0] as { id: string }).id, `a8-${tag}@example.invalid`, `a8-${tag}`, userId],
-      );
-      return {
-        tenantId,
-        marketplaceId: (m.rows[0] as { id: string }).id,
-        userId,
-        invitationId: (i.rows[0] as { id: string }).id,
-      };
-    }
-
     const insertParticipation = `insert into participations
         (tenant_id, marketplace_id, user_id, invitation_id, jurisdiction, verified_at)
       values ($1, $2, $3, $4, $5, $6)`;
@@ -986,7 +1004,9 @@ describe("security substrate", () => {
        * constraint from being restored afterwards.
        *
        * Matched on the `a8-` fixture prefix, which nothing else in this
-       * repository uses.
+       * repository uses. Two arms were added with the domain proofs below,
+       * so the census names every table these fixtures write to rather than
+       * inferring it from the tenant they hang off.
        */
       const { rows } = await owner.query<{ table_name: string; n: number }>(
         `select 'tenants' as table_name, count(*)::int as n from tenants where slug like 'a8-%'
@@ -998,9 +1018,142 @@ describe("security substrate", () => {
          union all
          select 'kyc_cases', count(*)::int from kyc_cases k
            join tenants t on t.id = k.tenant_id where t.slug like 'a8-%'
+         union all
+         select 'legal_entities', count(*)::int from legal_entities l
+           join tenants t on t.id = l.tenant_id where t.slug like 'a8-%'
+         union all
+         select 'offerings', count(*)::int from offerings o
+           join tenants t on t.id = o.tenant_id where t.slug like 'a8-%'
          order by 1`,
       );
       expect(rows.filter((r) => r.n !== 0), "fixture rows surviving a rolled-back proof").toEqual([]);
+    });
+  });
+
+  /*
+   * THE TWO BELTS — domains the database did not hold, and the code did.
+   *
+   * Both were unreachable through the app: `legal_entities.jurisdiction` is
+   * validated by `jurisdictionField()` at its one writer, and `offerings.status`
+   * is only ever written as a literal by its module. Closed anyway, and the
+   * reason is the same one `users` taught: "the module is the only writer" is an
+   * assumption, and an import tool, a seed script or a restore makes it false
+   * without anything noticing.
+   *
+   * Rule 10 throughout — every attempt inside `begin … rollback`, and the census
+   * below proves it.
+   */
+  describe("the declared domains, enforced by the database", () => {
+    it("REFUSES a legal entity whose jurisdiction is not two upper-case letters", async () => {
+      // Two comments claimed the DB carried this shape on every column storing a
+      // jurisdiction. It carried it on two of three, and this was the third.
+      await rolledBack(async (tx) => {
+        const f = await seed(tx, "entity-shape");
+        await expect(
+          tx.query(
+            `insert into legal_entities (tenant_id, legal_name, entity_kind, jurisdiction)
+             values ($1, 'Bad Jurisdiction Ltd', 'company', $2)`,
+            [f.tenantId, "gb"],
+          ),
+        ).rejects.toThrow(/legal_entities_jurisdiction_shape/);
+      });
+    });
+
+    it("admits the stored form, so the constraint is not simply refusing everything", async () => {
+      // The positive half. Without it a CHECK of `false` passes the test above.
+      await rolledBack(async (tx) => {
+        const f = await seed(tx, "entity-ok");
+        await expect(
+          tx.query(
+            `insert into legal_entities (tenant_id, legal_name, entity_kind, jurisdiction)
+             values ($1, 'Good Jurisdiction Ltd', 'company', 'GB')`,
+            [f.tenantId],
+          ),
+        ).resolves.toBeDefined();
+      });
+    });
+
+    it("REFUSES an offering status outside the declared domain", async () => {
+      /*
+       * The one with a mechanism. `listVisibleOfferings` sums allocation over
+       * `inArray(offerings.status, [...PUBLISHED_STATUSES])`, so a status outside
+       * the union raises nothing — it drops out of the filter, the offering stops
+       * counting toward the total, and Σ tokens_offered can exceed total_supply.
+       * ADR-0012 invariant 1, defeated by a value nobody declared.
+       */
+      await rolledBack(async (tx) => {
+        const f = await seedOffering(tx, "status-bad");
+        await expect(
+          tx.query(
+            `insert into offerings
+               (tenant_id, marketplace_id, asset_id, name, price_per_token_minor, tokens_offered, status)
+             values ($1, $2, $3, 'Bad Status', 1000, 10, 'cancelled')`,
+            [f.tenantId, f.marketplaceId, f.assetId],
+          ),
+        ).rejects.toThrow(/offerings_status_check/);
+      });
+    });
+
+    it("ADMITS a draft, which the published-set filter deliberately excludes", async () => {
+      /*
+       * THE SHARP ONE. `PUBLISHED_STATUSES` is `live|paused|completed` — what the
+       * SUM selects. The DOMAIN is what the column may hold, and `draft` is a
+       * legitimate value the sum excludes on purpose.
+       *
+       * Pinning the narrower set here would have refused every draft ever
+       * written, and every other test in this describe would have stayed green.
+       * Same asymmetry as #78's implication-versus-biconditional, in the same
+       * expensive direction: an over-tight constraint refuses correct data.
+       */
+      await rolledBack(async (tx) => {
+        const f = await seedOffering(tx, "status-draft");
+        await expect(
+          tx.query(
+            `insert into offerings
+               (tenant_id, marketplace_id, asset_id, name, price_per_token_minor, tokens_offered, status)
+             values ($1, $2, $3, 'A Draft', 1000, 10, 'draft')`,
+            [f.tenantId, f.marketplaceId, f.assetId],
+          ),
+        ).resolves.toBeDefined();
+      });
+    });
+
+    it("leaves no jurisdiction column without a shape check", async () => {
+      /*
+       * The census, and it is what keeps the three honest now that the exported
+       * constant is gone (#83). It could never have been their single source
+       * anyway — `schema.ts` cannot import from `compliance`, the dependency runs
+       * the other way — so this asks the live catalogue instead of a shared
+       * string, which is the whole of rule 15.
+       *
+       * A THIN ARM on the currency census twenty lines up: same query, two
+       * substitutions.
+       *
+       * ITS LIMIT, STATED. `like '%[A-Z]{2}%'` is substring containment, so it
+       * pins the CLASS rather than the exact regex, and it only sees columns
+       * NAMED jurisdiction. It does not mistake #78's presence constraints for
+       * shape ones — neither `participations_verified_with_jurisdiction` nor
+       * `kyc_cases_approved_has_jurisdiction` contains that substring — and
+       * `[A-Z]{3}` does not contain `[A-Z]{2}`, so a currency check cannot
+       * satisfy it either.
+       */
+      const { rows } = await owner.query<{ column: string }>(
+        `select c.relname || '.' || a.attname as column
+           from pg_class c
+           join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+          where c.relnamespace = 'public'::regnamespace
+            and c.relkind = 'r'
+            and a.attname like '%jurisdiction%'
+            and not exists (
+              select 1 from pg_constraint con
+               where con.conrelid = c.oid
+                 and con.contype = 'c'
+                 and a.attnum = any(con.conkey)
+                 and pg_get_constraintdef(con.oid) like '%[A-Z]{2}%'
+            )
+          order by 1`,
+      );
+      expect(rows.map((r) => r.column), "jurisdiction columns with no shape CHECK").toEqual([]);
     });
   });
 

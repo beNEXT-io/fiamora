@@ -169,6 +169,13 @@
       "when": 1787331333986,
       "tag": "0023_users_revoke_writes",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1787348822475,
+      "tag": "0024_jurisdiction_and_status_domains",
+      "breakpoints": true
     }
   ]
 }

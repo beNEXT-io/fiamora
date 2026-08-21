@@ -104,7 +104,16 @@ describe("one jurisdiction validator", () => {
         // stored, the module constrains what is accepted, and neither is a copy
         // of the other. Excluded explicitly rather than by a pattern that
         // happens to miss it.
-        file === path.join("db", "schema.ts"),
+        file === path.join("db", "schema.ts") ||
+        // A THIRD KIND of exception, and it is not a restatement. The
+        // jurisdiction CENSUS names the shape to FIND it: it sweeps
+        // `pg_constraint` for every jurisdiction-named column lacking a CHECK
+        // whose definition contains this substring, so the literal is its search
+        // term. A census that cannot name what it looks for cannot look for it.
+        // The two exclusions above express the rule in another notation; this
+        // one expresses nothing, and is what keeps the three hand-written CHECKs
+        // honest now that the exported constant is gone (#83).
+        file === path.join("db", "__tests__", "security-substrate.test.ts"),
     });
 
     expect(offenders, "files restating the jurisdiction shape").toEqual([]);

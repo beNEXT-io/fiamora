@@ -435,6 +435,26 @@ export const legalEntities = pgTable(
       "legal_entities_verification_status_check",
       sql`${t.verificationStatus} in ('unverified','in_progress','verified','rejected')`,
     ),
+    /**
+     * The third jurisdiction column, and the one that had no shape.
+     *
+     * Two comments claimed the database carried this on EVERY column storing a
+     * jurisdiction. It carried it on two of three, and this was the third —
+     * guarded only by `jurisdictionField()` at its one writer, which is the
+     * "normaliser as its only wall" those comments claimed to have outgrown.
+     *
+     * NO `is null or` ARM, unlike its two siblings: this column is `notNull()`
+     * and they are nullable. Copying their predicate verbatim would have added
+     * a branch that can never be taken — which reads as if a null were expected
+     * here, and is the kind of thing a later reader trusts.
+     *
+     * HAND-WRITTEN, like both siblings. There was an exported constant meant to
+     * be their single source; it had no consumer and could not have had one,
+     * because `schema.ts` cannot import from `compliance` — the dependency runs
+     * the other way. It is gone (#83). What keeps the three honest is the census
+     * below, which asks the live catalogue rather than a shared string.
+     */
+    check("legal_entities_jurisdiction_shape", sql`${t.jurisdiction} ~ '^[A-Z]{2}$'`),
   ],
 );
 
@@ -627,6 +647,31 @@ export const offerings = pgTable(
     check("offerings_tokens_offered_positive", sql`${t.tokensOffered} > 0`),
     /** Shape, not membership — see CURRENCY COLUMNS at the top of this file. */
     check("offerings_currency_shape", sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    /**
+     * THE FULL DECLARED DOMAIN, and the domain is load-bearing rather than
+     * decorative here.
+     *
+     * `listVisibleOfferings` sums allocation over
+     * `inArray(offerings.status, [...PUBLISHED_STATUSES])`. A status outside the
+     * union does not raise anything — it simply falls out of that filter, so the
+     * offering stops counting toward the total and Σ`tokens_offered` can exceed
+     * `total_supply`. ADR-0012 invariant 1, defeated by a value nobody declared.
+     *
+     * ALL FOUR, NOT `PUBLISHED_STATUSES`. The three published ones are what the
+     * SUM selects; the domain is what the COLUMN may hold, and `draft` is a
+     * legitimate value the sum deliberately excludes. Pinning the narrower set
+     * here would refuse every draft ever written — the mirror-image error, and
+     * the expensive direction, exactly as `kyc_cases` versus `participations`
+     * (#78).
+     *
+     * `cancelled` is deliberately absent: ADR-0012 fixes the domain at four and
+     * `platform/index.ts` records why there is no fifth.
+     *
+     * Not reachable through the module today, which writes literals. That is the
+     * assumption this closes while it is cheap — the same one `users` was
+     * carrying when it held UPDATE and DELETE nothing issued (#78).
+     */
+    check("offerings_status_check", sql`${t.status} in ('draft','live','paused','completed')`),
   ],
 );
 
@@ -993,12 +1038,14 @@ export const kycCases = pgTable(
     providerRefHash: text("provider_ref_hash").notNull(),
     /**
      * The jurisdiction the vendor asserted, snapshotted at approval.
-     * Shape-constrained below.
+     * Shape-constrained below, like its siblings on `participations` and
+     * `legal_entities`.
      *
-     * This used to read "like every other jurisdiction column", which was false:
-     * `legal_entities.jurisdiction` carries no shape CHECK, so the class the
-     * sentence appealed to has three members and two constraints. The gap is
-     * booked; the claim is corrected here rather than left to be believed.
+     * "Like its siblings" is a true sentence as of migration 0024 and was not
+     * before it: `legal_entities.jurisdiction` had no shape CHECK, so the class
+     * this comment appealed to had three members and two constraints. What
+     * makes the claim checkable rather than believed is the jurisdiction census
+     * in `security-substrate.test.ts`, not the comment.
      */
     jurisdiction: text("jurisdiction"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
