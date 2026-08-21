@@ -1,3 +1,4 @@
+import { clearCookie } from "@/auth/cookie";
 import { type NextRequest, NextResponse } from "next/server";
 import { inviteCookie, readInviteToken } from "@/app/_lib/invite-cookie";
 import { getSession } from "@/auth";
@@ -47,7 +48,7 @@ export async function GET(
     // Cleared on EVERY outcome, success or refusal. A token that has been
     // judged is spent whichever way the judgment went; leaving a refused one in
     // place would re-run the same refusal on every subsequent page view.
-    response.cookies.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
+    clearCookie(response.cookies, cookie);
     return response;
   };
 

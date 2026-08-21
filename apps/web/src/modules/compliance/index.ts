@@ -203,15 +203,31 @@ export const DEFAULT_INVESTOR_CATEGORY: InvestorCategory = "professional";
  * "which case is this string in?" has one answer per side rather than one answer
  * per call site.
  *
- * The DB carries `JURISDICTION_SHAPE_SQL` as a CHECK on every column that stores
- * one — the ADR-0011 currency treatment, where a column born constrained never
- * needs a normaliser as its only wall.
+ * WHAT THE DATABASE ACTUALLY HOLDS, corrected. This paragraph used to claim the
+ * DB carries the shape "as a CHECK on every column that stores one" — the
+ * ADR-0011 currency treatment. It does not, and did not when that was written:
+ *
+ *     kyc_cases.jurisdiction        kyc_cases_jurisdiction_shape
+ *     participations.jurisdiction   participations_jurisdiction_shape
+ *     legal_entities.jurisdiction   NO SHAPE CHECK
+ *
+ * Two of three. `legal_entities` is guarded only by `jurisdictionField()` at its
+ * one writer, which is the "normaliser as its only wall" the sentence claimed to
+ * have outgrown. Nothing is currently mis-stored — every shipped path goes
+ * through that validator — so this is a doctrine gap rather than a data one.
+ *
+ * BOOKED, NOT FIXED HERE: the missing CHECK, and the drift guard over
+ * jurisdiction-named columns that would have caught the claim being false. Both
+ * are migrations, and this is a deletion sweep.
+ *
+ * `JURISDICTION_SHAPE_SQL` used to live below, exported, describing that CHECK
+ * for nobody: `git grep` found its own declaration and the false sentence above,
+ * and no consumer anywhere. `schema.ts` cannot import it — the dependency runs
+ * the other way — so it could never have been the single source it implied.
+ * Deleted with the claim it existed to support.
  */
 export const JURISDICTION_PATTERN = "[A-Za-z]{2}";
 const JURISDICTION_INPUT = new RegExp(`^${JURISDICTION_PATTERN}$`);
-
-/** The stored form: ISO 3166-1 alpha-2, upper case. Mirrors the DB CHECK. */
-export const JURISDICTION_SHAPE_SQL = "^[A-Z]{2}$";
 
 /** Trims and upper-cases. The only bridge between the input and stored forms. */
 export function normaliseJurisdiction(value: string): string {
