@@ -152,6 +152,20 @@ pnpm lint
     which reads in review as "it didn't land" rather than "you are looking at
     last week". That false alarm has been raised more than once, and a branch
     cut from the same stale base pays for it again later as rule 8's conflict.
+15. **A guard checks the live system, never a hand-maintained mirror of it — and
+    every guard is mutation-tested in the PR that introduces it, proven to go
+    red.** The catalogue, the filesystem, the resolver, the rendered page: ask
+    the thing itself. Both halves failed together, four times, in one review.
+    `security-substrate` judged policy widening by whether a predicate contained
+    the characters `tenant_id`, and never read `polwithcheck` at all — so a
+    policy that let one tenant insert another's row passed. `module-boundaries`
+    compared a path it built by hand, so `@/db/schema.js` walked through while
+    `tsc` resolved it happily. `money-boundary` scanned a hardcoded `src`, and
+    the harness that drives every money form sat outside it. Each of them passed
+    while the property it named was FALSE, and each was mirror-shaped: one
+    written list checked against another. A guard nobody has watched fail is a
+    guard nobody has tested — and one that reads a mirror will agree with the
+    mirror forever.
 
 ## Framework traps (Next.js App Router)
 
