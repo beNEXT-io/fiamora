@@ -20,7 +20,7 @@ importers:
         specifier: ^6.2.8
         version: 6.2.8
       next:
-        specifier: ^15.4.0
+        specifier: ^15.5.0
         version: 15.5.23(@playwright/test@1.62.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       pg:
         specifier: ^8.13.0

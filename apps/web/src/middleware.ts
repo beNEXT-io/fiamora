@@ -20,6 +20,13 @@ import { readSession, renewSession, sessionCookie } from "@/auth/session";
  * session is created or destroyed, never the ones where it needs extending.
  * Middleware is the only thing that sees an ordinary page view.
  *
+ * IT IMPORTS `@/auth/session`, NOT the `@/auth` barrel, and that is forced
+ * rather than careless: the barrel deliberately exports `getSession`, which
+ * reads through `next/headers` — an API middleware does not have. `readSession`
+ * and `renewSession` are not on the barrel at all. Middleware works from the
+ * request's own cookie jar and writes to the response's, which is a different
+ * surface from the one every page uses, and the import says so.
+ *
  * THE NODE RUNTIME, deliberately. `session.ts` derives its key with
  * `node:crypto`'s `createHash`, which the edge runtime does not provide.
  * Reaching for `crypto.subtle` instead would make key derivation ASYNCHRONOUS
