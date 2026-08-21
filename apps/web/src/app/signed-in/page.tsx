@@ -36,6 +36,8 @@ const BANNERS = {
   failed: "Something went wrong. Try again with the same address.",
 } as const;
 
+type BannerCode = keyof typeof BANNERS;
+
 /**
  * Query params are request input, so they are parsed like any other boundary.
  *
@@ -46,7 +48,9 @@ const BANNERS = {
  * string[]`, which the previous signature quietly mis-declared.
  */
 const searchParamsSchema = z.object({
-  error: z.enum(["slug_taken", "slug_exists", "invalid", "no_tenant", "failed"]).optional(),
+  // DERIVED FROM THE MAP above, never listed again — see `sign-in/page.tsx`
+  // for what the second list cost when the two drifted.
+  error: z.enum(Object.keys(BANNERS) as [BannerCode, ...BannerCode[]]).optional(),
   created: z.literal("1").optional(),
 });
 
