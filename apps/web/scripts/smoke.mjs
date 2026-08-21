@@ -77,6 +77,21 @@ const fail = (message) => {
 };
 
 let output = "";
+
+/**
+ * Every cookie this run has SEEN the app set, recorded as it goes.
+ *
+ * The sign-out check at the end asserts against this rather than against a list
+ * of names written in this file. A second copy of the app's cookie names would
+ * agree with itself forever — and "sign-out knows about a subset of the cookies"
+ * is precisely the defect being repaired, so repeating its shape in the harness
+ * would be the same mistake in a different file.
+ *
+ * Populated inside `cookieNamed` because every place this script inspects a
+ * Set-Cookie list goes through it, and the whole list passes by even when only
+ * one name is being asked for.
+ */
+const issuedCookies = new Set();
 const server = spawn(
   "pnpm",
   ["exec", "next", MODE, ...(HTTPS ? ["--experimental-https"] : []), "-p", String(PORT)],
@@ -1066,6 +1081,106 @@ try {
   }
   log("a crafted venue in the invite cookie refuses, and steers nothing");
 
+  // 18b. THE ESCAPE HATCHES CARRY THE MARKER — and two of them did not.
+  //
+  //      Everything above drives the HAPPY invite path: the code arrives, it is
+  //      typed, the fork works. The two forms an invitee reaches when something
+  //      goes wrong were never driven at all, and both dropped the marker. An
+  //      invitee whose code went to spam, or who mistyped their address, then
+  //      completed sign-in as an ISSUER and was handed their own tenant.
+  //
+  //      TWO MECHANISMS, so two guards. The resend form was MISSING AN INPUT;
+  //      the abandon action LOST A QUERY PARAMETER in its redirect. The form
+  //      sweep structurally cannot see the second, and a single check claiming
+  //      both would be a guard that looks like coverage and is not.
+  {
+    const hatchIssuance = await readIssuance();
+    const hatchEmail = `smoke-hatch-${runId}@example.com`;
+    const hatchInvite = await submitForm(
+      hatchIssuance,
+      cookie,
+      {
+        email: hatchEmail,
+        marketplaceId: optionValueByLabel(hatchIssuance, "marketplaceId", "Smoke Market"),
+      },
+      issuanceUrl,
+      { near: 'id="inviteEmail"' },
+    );
+    const hatchLinkJar = cookieNamed(hatchInvite.cookies, "fiamora_invite_link").split(";")[0];
+    const hatchLink = decodeURIComponent(hatchLinkJar.slice(hatchLinkJar.indexOf("=") + 1));
+
+    const hatchLanded = await fetch(`${ORIGIN}${hatchLink}`, { redirect: "manual" });
+    const hatchJar = cookieNamed(hatchLanded.headers.getSetCookie(), "fiamora_invite").split(";")[0];
+    const hatchTenants = await tenantCount();
+
+    // No `flow` field is ever passed below. It must come from the page's own
+    // markup, or this whole block asserts against itself.
+    const emailPage = await (await fetch(`${ORIGIN}/sign-in?flow=invite`)).text();
+    assertFlowMarkerPresent(emailPage, "/sign-in?flow=invite");
+
+    let cursor = output.length;
+    const hatchAsked = await submitForm(emailPage, hatchJar, { email: hatchEmail });
+    let hatchPending = cookieNamed(hatchAsked.cookies, "fiamora_pending").split(";")[0];
+    await waitForCode(cursor);
+
+    const codePage = await (
+      await fetch(`${ORIGIN}${hatchAsked.location}`, {
+        headers: { cookie: `${hatchPending}; ${hatchJar}` },
+      })
+    ).text();
+    assertFlowMarkerPresent(codePage, hatchAsked.location);
+
+    // HATCH ONE — resend. Form #1 of the code screen's three, in document order.
+    cursor = output.length;
+    const resent = await submitForm(codePage, `${hatchPending}; ${hatchJar}`, {}, "/sign-in", 1);
+    assert(
+      resent.location.includes("flow=invite"),
+      `resending a code dropped the invite marker: ${resent.location}`,
+    );
+    await waitForCode(cursor);
+
+    // HATCH TWO — use a different address. Form #2, and it lost the marker in
+    // its REDIRECT rather than its markup, which is why it needs its own
+    // assertion. Compared against the whole string: `endsWith("/sign-in")` was
+    // the old check and it passes for a redirect that drops everything.
+    const resentPage = await (
+      await fetch(`${ORIGIN}${resent.location}`, {
+        headers: { cookie: `${hatchPending}; ${hatchJar}` },
+      })
+    ).text();
+    assertFlowMarkerPresent(resentPage, resent.location);
+    const restarted = await submitForm(resentPage, `${hatchPending}; ${hatchJar}`, {}, "/sign-in", 2);
+    assert(
+      restarted.location === "/sign-in?flow=invite",
+      `abandoning an invited sign-in went to ${restarted.location}, losing the marker`,
+    );
+
+    // AND THE JOURNEY FINISHES WHERE IT SHOULD. Both hatches taken, then the
+    // sign-in completed for real — because "the marker survived" is a claim
+    // about a query string, and invariant 1 is a claim about the database.
+    cursor = output.length;
+    const restartPage = await (await fetch(`${ORIGIN}${restarted.location}`)).text();
+    assertFlowMarkerPresent(restartPage, restarted.location);
+    const reAsked = await submitForm(restartPage, hatchJar, { email: hatchEmail });
+    hatchPending = cookieNamed(reAsked.cookies, "fiamora_pending").split(";")[0];
+    const hatchCode = await waitForCode(cursor);
+    const finalPage = await (
+      await fetch(`${ORIGIN}${reAsked.location}`, {
+        headers: { cookie: `${hatchPending}; ${hatchJar}` },
+      })
+    ).text();
+    const hatchDone = await submitForm(finalPage, `${hatchPending}; ${hatchJar}`, { code: hatchCode });
+    assert(
+      hatchDone.location === `/m/${slug}/invest`,
+      `an invitee who took both escape hatches ended at ${hatchDone.location}`,
+    );
+    assert(
+      (await tenantCount()) === hatchTenants,
+      "an invitee who resent a code and restarted was provisioned a TENANT — invariant 1",
+    );
+  }
+  log("both sign-in escape hatches carry the marker, and still end at no tenant");
+
   /* ---- SPEC-0003 step 3: verification, end to end ---------------------- */
 
   const inviteSession = cookieNamed(joined.cookies, "fiamora_session").split(";")[0];
@@ -1486,6 +1601,52 @@ try {
   );
   log("a lost invite cookie fails closed, never into the issuer path");
 
+  // 20. SIGNING OUT CLEARS EVERY CREDENTIAL, and it cleared two of five.
+  //
+  //     Never driven before — the button was rendered and asserted to exist, and
+  //     nothing had ever pressed it. It cleared the session and the pending
+  //     attempt and left three credentials in the browser: the invitation hop,
+  //     the verification reference, and the ISSUED INVITATION LINK, which holds
+  //     a live token in the operator's browser. On a shared machine "sign out"
+  //     left the next person at it holding something that admits its bearer to
+  //     a venue.
+  //
+  //     LAST IN THE RUN, deliberately: by here this script has exercised every
+  //     cookie the app issues, and the assertion is against what it actually
+  //     SAW being set rather than a list of names written in this file. A second
+  //     copy of the app's cookie names is exactly the shape of the defect —
+  //     a subset that agrees with itself.
+  const signedOut = await fetch(`${ORIGIN}/api/auth/sign-out`, {
+    method: "POST",
+    headers: { cookie },
+    redirect: "manual",
+  });
+  assert(signedOut.status === 303, `signing out returned ${signedOut.status}, expected 303`);
+  assert(
+    (signedOut.headers.get("location") ?? "").endsWith("/sign-in"),
+    `signing out went to ${signedOut.headers.get("location")}`,
+  );
+
+  const clearedAtSignOut = new Set(
+    signedOut.headers
+      .getSetCookie()
+      .filter((line) => /max-age=0/i.test(line))
+      .map((line) => line.split("=")[0].replace(/^__Host-/, "")),
+  );
+  // A floor on this SCRIPT's coverage, not a copy of the app's list: without it
+  // the check below passes vacuously the day a refactor stops smoke seeing any
+  // cookie at all, and reports success for having observed nothing.
+  assert(
+    issuedCookies.size >= 5,
+    `this run only ever saw ${issuedCookies.size} cookies set — the sign-out check would be vacuous`,
+  );
+  const survivors = [...issuedCookies].filter((name) => !clearedAtSignOut.has(name));
+  assert(
+    survivors.length === 0,
+    `signing out left ${survivors.join(", ")} in the browser — a credential outlives its session`,
+  );
+  log(`signing out clears every credential this run issued (${clearedAtSignOut.size} cookies)`);
+
   // Deliberately NOT printed here. The sweep in `finally` can now fail the run,
   // and a "✓ passed" banner above a "✗ SWEEP FAILED" line is a log that
   // contradicts itself — a reader stops at the first verdict they see.
@@ -1856,7 +2017,54 @@ function assertActionsUnbound(html, where) {
   });
 }
 
+/**
+ * Every server-action form on a `flow`-carrying sign-in page carries the marker.
+ *
+ * `/sign-in` has four forms. The marker shipped on two of them — the email form
+ * and the code form — and was missing from the two an invitee reaches when
+ * something goes WRONG: resend a code, use a different address. So an invitee
+ * whose code went to spam completed sign-in on the issuer path and was
+ * provisioned their own tenant. Invariant 1 failing silently, reachable by
+ * anyone unlucky with their inbox.
+ *
+ * ONE COMPONENT IS NOT THE GUARANTEE. `FlowMarker` stops the ternary being
+ * hand-copied a fourth time, but JSX cannot make a missing hidden input
+ * unrepresentable — a fifth form can still forget it. This is the guarantee, and
+ * it reads the RENDERED page: a source scan for `<FlowMarker` would only ever
+ * agree with the file it was scanning.
+ *
+ * SERVER-ACTION FORMS ONLY, on `assertActionsUnbound`'s measurement — a plain
+ * form posting to a route handler renders `action="/path"` and carries no marker
+ * because it needs none.
+ *
+ * It sees a form missing an input. It CANNOT see a redirect that drops the
+ * query parameter, which is how the second hole failed — that one is pinned
+ * separately, on its `Location`.
+ */
+function assertFlowMarkerPresent(html, where) {
+  const forms = html.split("<form").slice(1);
+  let checked = 0;
+  forms.forEach((rest, i) => {
+    const tag = rest.slice(0, rest.indexOf(">") + 1);
+    const body = rest.slice(0, rest.indexOf("</form>"));
+    if (!tag.includes('action=""')) return;
+    checked += 1;
+    assert(
+      /name="flow"/.test(body),
+      `form #${i + 1} on ${where} carries no flow marker — an invitee who uses it ` +
+        "completes sign-in on the ISSUER path and is provisioned a tenant (invariant 1).",
+    );
+  });
+  // Otherwise a page that rendered no forms at all — a refusal, a redirect, a
+  // typo in the URL — would pass this silently.
+  assert(checked > 0, `no server-action form on ${where} to check for the flow marker`);
+}
+
 function cookieNamed(cookies, name) {
+  for (const line of cookies) {
+    const base = line.split("=")[0].replace(/^__Host-/, "");
+    if (base.startsWith("fiamora_")) issuedCookies.add(base);
+  }
   return cookies.find((line) => line.startsWith(name) || line.startsWith(`__Host-${name}`));
 }
 
