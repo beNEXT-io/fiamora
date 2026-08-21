@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { filesMatching } from "@/test/source-scan";
 import { INVESTOR_CATEGORIES } from "@/modules/compliance";
 
+/*
+ * ⚠ This guard reads the source through `code()` in `@/test/source-scan`, which
+ * has a KNOWN OPEN HOLE tracked in issue #74: a string containing the two
+ * characters that open a block comment shields the rest of that region from
+ * every scan here. No file in the tree currently trips it (bounded by the grep
+ * in #74), and the parser-based replacement lands before the guard-integrity
+ * re-review. Disclosed rather than carried quietly — a known hole a docblock
+ * stopped mentioning is how this one was found.
+ */
+
 /**
  * SPEC-0003 B19a — the investor-category vocabulary lives in exactly one place.
  *

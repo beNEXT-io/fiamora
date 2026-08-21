@@ -134,218 +134,335 @@ describe("security substrate", () => {
       expect(rows.map((r) => r.relname), "tables with a tenant_id but no RLS policy").toEqual([]);
     });
 
-    it("pins the exact policy inventory on tenant-scoped tables", async () => {
-      // "At least one policy" is not enough, and this branch is why: migration
-      // 0005 adds the first policy on a tenant-scoped table that is NOT keyed on
-      // tenant_id, and the count-based guard above cannot tell
-      // `USING (slug = …)` from `USING (true)`.
-      //
-      // So the inventory is pinned. Adding, widening or renaming any policy on
-      // a tenant-scoped table fails here and forces a deliberate edit — which
-      // is the point. `polcmd` is '*' for ALL and 'r' for SELECT; anything that
-      // widens should be 'r'.
-      const { rows } = await owner.query<{ tbl: string; polname: string; polcmd: string }>(
-        `select c.relname as tbl, p.polname, p.polcmd
-           from pg_class c
-           join pg_policy p on p.polrelid = c.oid
-          where c.relnamespace = 'public'::regnamespace
-            and c.relkind = 'r'
-            and (
-              c.relname = 'tenants'
-              or exists (
-                select 1 from pg_attribute a
-                 where a.attrelid = c.oid and a.attname = 'tenant_id' and a.attnum > 0
-              )
-            )
-          order by c.relname, p.polname`,
-      );
-
-      const expected = [
-        // SPEC-0002 step 2 / ADR-0012 added exactly two rows here: `assets` and
-        // `legal_entities`. That delta was declared in the spec before the
-        // migration was written, precisely so that updating this list stayed a
-        // deliberate act rather than a reflex. Any OTHER difference is a
-        // finding, not a test to update.
-        //
-        // THIS LIST NOW CARRIES REGULATORY WEIGHT, not just hygiene (ADR-0013).
-        // `legal_entities`, `assets` and `offerings` must never gain an
-        // anonymous-read policy: showing deals to anonymous visitors is a
-        // financial promotion under s21 FSMA. A row appearing here for one of
-        // those three tables is a compliance question, not a merge conflict —
-        // it is reviewed against ADR-0013 before this list is touched.
-        //
-        // ADR-0014 removed exactly seven rows: chain_assets, chain_transactions,
-        // kyc_cases, ledger_accounts, ledger_entries, orders and verdicts — the
-        // tables nothing wrote to, dropped in migration 0012. Declared in the
-        // ADR before the migration was written, for the same reason the two
-        // additions were: the pin is designed to change deliberately and never
-        // silently. They return in SPEC-0003 and the chain slice, each with the
-        // policy it is born with. Any OTHER difference is still a finding.
-        // SPEC-0003 step 4 adds exactly TWO rows — `assets_participant_read` and
-        // `offerings_participant_read`, both FOR SELECT ('r'), declared here
-        // before the migration was written (B13, the ADR-0014 precedent).
-        //
-        // They are the first policies in this database to reference ANOTHER
-        // table. An investor's visibility is not a fact about an offering row,
-        // it is a fact about the relationship between that row and the reader,
-        // so it cannot be expressed by comparing a column to a GUC. The
-        // subquery runs under the caller's own RLS, so it sees exactly what
-        // `participations_self_read` admits.
-        //
-        // These two are the rows ADR-0013's regulatory weight lands on hardest:
-        // `offerings` becoming readable by anyone other than its operator is
-        // the s21 question in table form. A THIRD row here, or either of these
-        // widening, is a compliance review and not a merge conflict.
-        ["assets", "assets_participant_read", "r"],
-        ["assets", "assets_tenant_isolation", "*"],
-        ["events", "events_tenant_isolation", "*"],
-        // SPEC-0003 step 2 adds exactly four rows: two tenant-isolation policies
-        // and two narrow reads. The narrow ones are the point — an invitee has
-        // no tenant, no membership and no participation, so `invitations_token_read`
-        // is the only way they can see the row that names their venue, and
-        // `participations_self_read` is what step 4's offering path stands on.
-        // Both are FOR SELECT ('r'): 0006's lesson is that a FOR ALL policy keyed
-        // on a user GUC lets that GUC authorise a DELETE. Every write goes
-        // through tenant context instead.
-        ["invitations", "invitations_tenant_isolation", "*"],
-        ["invitations", "invitations_token_read", "r"],
-        // SPEC-0003 step 3 adds exactly four more: tenant isolation on both new
-        // tables, plus two narrow reads on `kyc_cases`, each for a caller who by
-        // construction has no tenant. `provider_ref_read` is a verification
-        // webhook, which has no session at all; `self_read` is the investor,
-        // who never has a tenant (invariant 1) and whose step-4 read path stands
-        // on it. Both FOR SELECT ('r'), for 0006's reason.
-        //
-        // `verdicts` gets isolation only. Its append-only posture is a GRANT, not
-        // a policy — SELECT and INSERT, no UPDATE, no DELETE — which is asserted
-        // separately below, because the absence of a privilege is what enforces
-        // iron rule 3.
-        ["kyc_cases", "kyc_cases_provider_ref_read", "r"],
-        ["kyc_cases", "kyc_cases_self_read", "r"],
-        ["kyc_cases", "kyc_cases_tenant_isolation", "*"],
-        // SPEC-0003 step 5 adds exactly THREE rows, all plain tenant isolation and
-        // no narrow read among them — declared before the migration was written
-        // (B13's discipline, ADR-0014's precedent).
-        //
-        // The ABSENCE is the interesting half. An investor never holds tenant
-        // context, so `orders` looks like it wants a self-read keyed on
-        // `app.user_id` — and it must not have one this slice. The write runs under
-        // `withTenant(standing.tenantId)`, the tenant derived from the session's
-        // participation and never from a form, so no user-keyed policy is needed to
-        // perform it. The investor's own view of their orders is step 6's audit
-        // surface and arrives with its own SELECT-only policy. A FOR ALL policy
-        // keyed on a user GUC is what migration 0006 exists to have removed once.
-        //
-        // `ledger_entries` gets isolation only, like `verdicts`: its append-only
-        // posture is a GRANT, asserted separately below, because the ABSENCE of a
-        // privilege is what enforces iron rule 3.
-        ["ledger_accounts", "ledger_accounts_tenant_isolation", "*"],
-        ["ledger_entries", "ledger_entries_tenant_isolation", "*"],
-        ["legal_entities", "legal_entities_tenant_isolation", "*"],
-        // The two deliberate widenings, both SELECT-only. See 0005 and 0006.
-        ["marketplaces", "marketplaces_public_read", "r"],
-        ["marketplaces", "marketplaces_tenant_isolation", "*"],
-        ["memberships", "memberships_self_read", "r"],
-        ["memberships", "memberships_tenant_isolation", "*"],
-        ["offerings", "offerings_participant_read", "r"],
-        ["offerings", "offerings_tenant_isolation", "*"],
-        // SPEC-0003 step 6 adds exactly ONE row, and it is a widening read.
-        //
-        // Note what step 6 did NOT need, because a reader who cannot see it
-        // stated will go looking for the migration that grants it: the
-        // OPERATOR's audit surface reads `orders`, `verdicts`, `events`,
-        // `ledger_entries` and `ledger_accounts`, every one of which already
-        // carries tenant isolation and a SELECT grant. An operator holds tenant
-        // context, so those policies already admit exactly their tenant's rows.
-        // Zero new policies there, zero new grants anywhere.
-        ["orders", "orders_participant_read", "r"],
-        ["orders", "orders_tenant_isolation", "*"],
-        ["participations", "participations_self_read", "r"],
-        ["participations", "participations_tenant_isolation", "*"],
-        ["rulesets", "rulesets_tenant_isolation", "*"],
-        ["tenants", "tenants_self_isolation", "*"],
-        ["verdicts", "verdicts_tenant_isolation", "*"],
-      ].map(([tbl, polname, polcmd]) => ({ tbl, polname, polcmd }));
-
-      expect(rows).toEqual(expected);
-    });
-
-    it("pins the PREDICATE of the three cross-table reads, not just their names", async () => {
-      /*
-       * The inventory above pins (table, name, command). For every other policy
-       * that is enough, because the predicate is one column against one GUC and
-       * the name says which. These two are different: their predicate IS the
-       * security property, and it is long enough to be edited plausibly.
-       *
-       * Without this, someone could drop `verified_at IS NOT NULL` or widen the
-       * asset reach and every test in this file would still pass — the policy
-       * would still be named the same, still be FOR SELECT, still be on the
-       * same table. What investors can see would have changed and nothing would
-       * have noticed.
-       *
-       * Normalised whitespace only. This is deliberately brittle to MEANING and
-       * tolerant of FORMATTING: a reformatting should not fail, and a changed
-       * condition must.
-       */
-      const { rows } = await owner.query<{ polname: string; expr: string }>(
-        `select p.polname, pg_get_expr(p.polqual, p.polrelid) as expr
+    /**
+     * THE WHOLE CATALOGUE, EVERY COLUMN THAT DECIDES BEHAVIOUR.
+     *
+     * This replaces three partial guards, and the reason is what Phase A's
+     * fresh-context review did to them:
+     *
+     *  - the inventory pinned (table, name, command) only, so a policy could be
+     *    re-scoped to another role or flipped to RESTRICTIVE and stay green;
+     *  - the predicate pin covered THREE policies by name, leaving twenty-one
+     *    whose meaning was pinned by nothing but their own title;
+     *  - `polwithcheck` appeared in NO test in the repository, so mutating
+     *    `assets_tenant_isolation`'s WITH CHECK to `(true)` let a tenant-A
+     *    session insert a tenant-B row — invisible to both tenants afterwards,
+     *    which is the invisible-row class ADR-0015 exists to prevent, reached
+     *    through RLS instead of through a missing foreign key — and every guard
+     *    in this file stayed green.
+     *
+     * So the pin is exhaustive rather than curated. `polqual` and `polwithcheck`
+     * are what a policy DOES; `polroles` is who it does it to; `polpermissive`
+     * decides whether it grants or restricts. A pin missing any of them is a pin
+     * that agrees with a policy it has not read.
+     *
+     * Whitespace is normalised, so reformatting is free and a changed condition
+     * is not. Expect this list to be edited by every migration that touches a
+     * policy — that is the cost, and it is the same cost the census already
+     * charges for adding a table.
+     */
+    it("pins every policy in the catalogue, in full", async () => {
+      const { rows } = await owner.query<{
+        tbl: string;
+        polname: string;
+        cmd: string;
+        permissive: boolean;
+        roles: string;
+        using_expr: string;
+        check_expr: string;
+      }>(
+        `select c.relname as tbl, p.polname, p.polcmd::text as cmd,
+                p.polpermissive as permissive,
+                coalesce((select string_agg(r.rolname, ',' order by r.rolname)
+                            from pg_roles r where r.oid = any(p.polroles)), 'PUBLIC') as roles,
+                regexp_replace(coalesce(pg_get_expr(p.polqual, p.polrelid), ''), '\\s+', ' ', 'g') as using_expr,
+                regexp_replace(coalesce(pg_get_expr(p.polwithcheck, p.polrelid), ''), '\\s+', ' ', 'g') as check_expr
            from pg_policy p
            join pg_class c on c.oid = p.polrelid
           where c.relnamespace = 'public'::regnamespace
-            and p.polname in ('offerings_participant_read', 'assets_participant_read',
-                              'orders_participant_read')
-          order by p.polname`,
+          order by c.relname, p.polname`,
       );
 
-      const normalised = rows.map((r) => ({
-        polname: r.polname,
-        expr: r.expr.replace(/\s+/g, " ").trim(),
-      }));
-
-      expect(normalised).toEqual([
-        {
-          polname: "assets_participant_read",
-          expr:
-            "(EXISTS ( SELECT 1 FROM offerings o WHERE (o.asset_id = assets.id)))",
-        },
-        {
-          polname: "offerings_participant_read",
-          expr:
-            "((status = 'live'::text) AND (ruleset_version IS NOT NULL) AND (EXISTS ( SELECT 1 FROM participations p " +
-            "WHERE ((p.marketplace_id = offerings.marketplace_id) AND (p.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) " +
-            "AND (p.verified_at IS NOT NULL)))))",
-        },
-        {
-          // SPEC-0003 step 6. Reaches across to `participations` exactly as the
-          // offerings policy does, and carries NO `verified_at` clause — that
-          // policy answers "may this person be SHOWN a deal", this one answers
-          // "is this their own record". Dropping the `p.id` join, or widening
-          // `p.user_id`, would let one investor read another's orders while
-          // every other test in this file still passed.
-          polname: "orders_participant_read",
-          expr:
-            "(EXISTS ( SELECT 1 FROM participations p " +
-            "WHERE ((p.id = orders.participation_id) AND " +
-            "(p.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))))",
-        },
+      expect(
+        rows.map((r) => ({
+          tbl: r.tbl,
+          polname: r.polname,
+          cmd: r.cmd,
+          permissive: r.permissive,
+          roles: r.roles,
+          usingExpr: r.using_expr,
+          checkExpr: r.check_expr,
+        })),
+      ).toEqual([
+      {
+        tbl: "assets",
+        polname: "assets_participant_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(EXISTS ( SELECT 1 FROM offerings o WHERE (o.asset_id = assets.id)))",
+        checkExpr: "",
+      },
+      {
+        tbl: "assets",
+        polname: "assets_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "events",
+        polname: "events_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "invitations",
+        polname: "invitations_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "invitations",
+        polname: "invitations_token_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(token_hash = NULLIF(current_setting('app.invitation_token_hash'::text, true), ''::text))",
+        checkExpr: "",
+      },
+      {
+        tbl: "kyc_cases",
+        polname: "kyc_cases_provider_ref_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(provider_ref_hash = NULLIF(current_setting('app.provider_ref_hash'::text, true), ''::text))",
+        checkExpr: "",
+      },
+      {
+        tbl: "kyc_cases",
+        polname: "kyc_cases_self_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+        checkExpr: "",
+      },
+      {
+        tbl: "kyc_cases",
+        polname: "kyc_cases_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "ledger_accounts",
+        polname: "ledger_accounts_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "ledger_entries",
+        polname: "ledger_entries_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "legal_entities",
+        polname: "legal_entities_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "marketplaces",
+        polname: "marketplaces_public_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(slug = NULLIF(current_setting('app.public_slug'::text, true), ''::text))",
+        checkExpr: "",
+      },
+      {
+        tbl: "marketplaces",
+        polname: "marketplaces_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "memberships",
+        polname: "memberships_self_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+        checkExpr: "",
+      },
+      {
+        tbl: "memberships",
+        polname: "memberships_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "offerings",
+        polname: "offerings_participant_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "((status = 'live'::text) AND (ruleset_version IS NOT NULL) AND (EXISTS ( SELECT 1 FROM participations p WHERE ((p.marketplace_id = offerings.marketplace_id) AND (p.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) AND (p.verified_at IS NOT NULL)))))",
+        checkExpr: "",
+      },
+      {
+        tbl: "offerings",
+        polname: "offerings_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "orders",
+        polname: "orders_participant_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(EXISTS ( SELECT 1 FROM participations p WHERE ((p.id = orders.participation_id) AND (p.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))))",
+        checkExpr: "",
+      },
+      {
+        tbl: "orders",
+        polname: "orders_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "participations",
+        polname: "participations_self_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+        checkExpr: "",
+      },
+      {
+        tbl: "participations",
+        polname: "participations_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "rulesets",
+        polname: "rulesets_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "tenants",
+        polname: "tenants_self_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "verdicts",
+        polname: "verdicts_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
       ]);
     });
 
-    it("keeps every widening policy SELECT-only", async () => {
-      // The rule behind the inventory above, stated so it survives a rename:
-      // a policy that does not scope by tenant_id must not govern writes.
-      // USING covers DELETE, and DELETE has no WITH CHECK — that is the 0004
-      // defect, fixed in 0006.
-      const { rows } = await owner.query<{ tbl: string; polname: string; polcmd: string }>(
-        `select c.relname as tbl, p.polname, p.polcmd
-           from pg_class c
-           join pg_policy p on p.polrelid = c.oid
+    /**
+     * A policy that does not scope by tenant WIDENS access, and a widening
+     * policy must be SELECT-only. Migration 0006 exists because a `FOR ALL`
+     * policy keyed on a user GUC let that GUC authorise a DELETE: `USING`
+     * governs DELETE and there is no `WITH CHECK` to fall back on.
+     *
+     * KEYED ON AN ALLOWLIST, NOT ON A SUBSTRING. The old version filtered with
+     * `pg_get_expr(...) not like '%tenant_id%'`, which exempted any policy that
+     * merely MENTIONED the column. Phase A demonstrated the gap: rewriting
+     * `rulesets_tenant_isolation` to `USING (tenant_id = <guc> OR tenant_id IS
+     * NOT NULL)` collapsed isolation completely — a tenant reading another
+     * tenant's compiled eligibility policy, and reading it with no context at
+     * all — while this guard stayed green, because the string was still there.
+     *
+     * The allowlist is the set of policies deliberately permitted to widen. A
+     * policy that widens and is not on it fails, which is the case the substring
+     * version could not express.
+     */
+    const DELIBERATE_WIDENINGS = [
+      "assets_participant_read",
+      "invitations_token_read",
+      "kyc_cases_provider_ref_read",
+      "kyc_cases_self_read",
+      "marketplaces_public_read",
+      "memberships_self_read",
+      "offerings_participant_read",
+      "orders_participant_read",
+      "participations_self_read",
+    ] as const;
+
+    it("permits exactly the widenings on the allowlist, and keeps them SELECT-only", async () => {
+      const { rows } = await owner.query<{ polname: string; cmd: string }>(
+        `select p.polname, p.polcmd::text as cmd
+           from pg_policy p
+           join pg_class c on c.oid = p.polrelid
           where c.relnamespace = 'public'::regnamespace
-            and pg_get_expr(p.polqual, p.polrelid) not like '%tenant_id%'
             and c.relname <> 'tenants'
-            and p.polcmd <> 'r'`,
+            and pg_get_expr(p.polqual, p.polrelid) not like '%app.tenant_id%'
+          order by p.polname`,
       );
-      expect(rows, "policies that widen access but also govern INSERT/UPDATE/DELETE").toEqual([]);
+
+      expect(
+        rows.map((r) => r.polname),
+        "policies widening access beyond tenant scope",
+      ).toEqual([...DELIBERATE_WIDENINGS]);
+
+      expect(
+        rows.filter((r) => r.cmd !== "r").map((r) => r.polname),
+        "widening policies that also govern INSERT/UPDATE/DELETE",
+      ).toEqual([]);
     });
 
     it("protects tenants itself, which has no tenant_id column", async () => {
