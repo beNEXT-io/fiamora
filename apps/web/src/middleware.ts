@@ -34,25 +34,42 @@ import { readSession, renewSession, sessionCookie } from "@/auth/session";
  * thing that guards every session, made to satisfy a runtime this app does not
  * deploy to (ADR-0007: standalone output, a container or Lambda).
  *
- * SIGN-OUT IS EXCLUDED, and this is a correctness matter rather than an
- * optimisation. Middleware runs BEFORE the route handler and its `Set-Cookie`
- * headers travel on the same response. On `POST /api/auth/sign-out` that means
- * one header renewing the session and another clearing it, with no guaranteed
- * order between them — a sign-out that works or does not depending on how two
- * headers happen to be merged. The request that ends a session is not a request
- * that should extend it.
+ * THE SESSION-LIFECYCLE ROUTES ARE EXCLUDED AS A CLASS, and this is
+ * correctness rather than tidiness. Middleware runs BEFORE the route handler or
+ * action, and its `Set-Cookie` travels on the SAME response — so on any request
+ * that itself writes `fiamora_session`, one header renews the old session and
+ * another writes the new state, with no guaranteed order between them. The
+ * result is a session that is right or wrong depending on how two headers happen
+ * to get merged.
+ *
+ * The class is: THE REQUEST THAT ENDS A SESSION AND THE REQUEST THAT CREATES ONE
+ * MUST NOT EXTEND THE OLD ONE. Two routes satisfy that today —
+ * `POST /api/auth/sign-out` and `POST /sign-in` — and they are excluded for the
+ * one reason rather than as two special cases, so a third writer is a question
+ * about this rule instead of a bug nobody connected to it.
+ *
+ * SIGN-IN IS THE WORSE HALF, and it is reachable. A shared browser holding an
+ * operator's live session is exactly the scenario #76 closed at sign-out: an
+ * invitee completing sign-in on that machine posts a request carrying the
+ * operator's cookie, middleware renews it, and the action writes the invitee's.
+ * If the renewal wins the merge the invitee is signed in AS THE OPERATOR — a
+ * tenant's whole surface, handed over by header ordering.
+ *
+ * A sign-out that fails leaves a credential behind. A sign-in that fails hands
+ * one over.
  */
 export const config = {
   runtime: "nodejs",
   /*
-   * Everything except Next's own static output and the sign-out route.
+   * Everything except Next's own static output and the two session-lifecycle
+   * routes above.
    *
    * The negative lookahead is the documented Next matcher idiom. It is written
    * as one pattern rather than a list of positive routes on purpose: a positive
    * list is a hand-maintained mirror of the route tree (rule 15), and the page
    * added next week would silently stop renewing.
    */
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/auth/sign-out).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|sign-in|api/auth/sign-out).*)"],
 };
 
 export async function middleware(request: NextRequest): Promise<NextResponse> {

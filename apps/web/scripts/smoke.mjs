@@ -1684,6 +1684,54 @@ try {
     );
   }
   log("rolling renewal is wired, and the request that ends a session does not extend it");
+  // 19c. EXACTLY ONE WRITER PER SESSION-LIFECYCLE RESPONSE.
+  //
+  //      The class, pinned rather than the two instances. Middleware runs before
+  //      the action and its `Set-Cookie` rides the same response, so any request
+  //      that itself writes `fiamora_session` can carry two headers with no
+  //      guaranteed order — and which one the browser keeps decides the session.
+  //
+  //      SIGN-IN IS THE HALF THAT MATTERS, and it is the one nothing had ever
+  //      probed. Every sign-in above starts from an empty jar. A SHARED BROWSER
+  //      does not: it holds the last person's live session, which is the exact
+  //      scenario #76 closed at sign-out. So this drives the completing POST
+  //      with an operator's session already in the jar — if renewal wins the
+  //      merge, the person signing in gets the operator's tenant.
+  //
+  //      Asserted as a COUNT rather than against the two known routes, so a
+  //      third double-writer arriving from anywhere fails here too.
+  {
+    const collideEmail = `smoke-collide-${runId}@example.com`;
+    const collideCursor = output.length;
+    const collideForm = await (await fetch(`${ORIGIN}/sign-in`)).text();
+    const collideAsked = await submitForm(collideForm, "", { email: collideEmail });
+    const collidePending = cookieNamed(collideAsked.cookies, "fiamora_pending").split(";")[0];
+    const collideCode = await waitForCode(collideCursor);
+    const collideCodePage = await (
+      await fetch(`${ORIGIN}/sign-in?sent=1`, { headers: { cookie: collidePending } })
+    ).text();
+
+    // THE JAR CARRIES A LIVE SESSION — the operator's, still valid — alongside
+    // this person's pending attempt. That is the shared machine.
+    const completed = await submitForm(collideCodePage, `${collidePending}; ${cookie}`, {
+      code: collideCode,
+    });
+    const written = completed.cookies.filter(
+      (line) => cookieNamed([line], "fiamora_session") !== undefined,
+    );
+    assert(
+      written.length === 1,
+      `completing sign-in emitted ${written.length} session cookies — a renewal of the ` +
+        "PREVIOUS session is racing the new one, and the loser decides who is signed in",
+    );
+    // And the one that was written is the new session, not a re-issue of the old.
+    assert(
+      written[0].split(";")[0] !== cookie,
+      "the single session cookie on completion is the previous session, re-issued",
+    );
+  }
+  log("completing a sign-in on a browser holding another session writes exactly one");
+
 
   // 20. SIGNING OUT CLEARS EVERY CREDENTIAL, and it cleared two of five.
   //
