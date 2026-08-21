@@ -34,21 +34,32 @@ import { cookies } from "next/headers";
  * the link it existed to receive.
  */
 
-const searchParamsSchema = z.object({
-  // Parsed, not indexed — an unvalidated query param reaching an object lookup
-  // is what made /signed-in 500 on `?error=__proto__`.
-  error: z.enum(["invalid_code", "failed", "invite_lost"]).optional(),
-  /** Non-secret marker: which of three sign-in situations this is. */
-  flow: z.literal("invite").optional(),
-  sent: z.literal("1").optional(),
-});
-
 const BANNERS = {
   invalid_code: "That sign-in code is not valid. Request a new one.",
   invite_lost:
     "That invitation could not be matched to this sign-in. Open your invitation link again.",
   failed: "Something went wrong signing you in. Request a new code.",
 } as const;
+
+type BannerCode = keyof typeof BANNERS;
+
+const searchParamsSchema = z.object({
+  /*
+   * DERIVED FROM THE MAP, never listed again. Parsed rather than indexed,
+   * because an unvalidated query param reaching an object lookup reaches
+   * `Object.prototype` — that is what made `/signed-in` 500 on
+   * `?error=__proto__`, and the enum is what stops it.
+   *
+   * Written out by hand it was a second list of the same codes twelve lines
+   * from the first, which is how the investor page lost `declaration_failed`:
+   * the code was in the map, absent from the enum, and one bad member makes
+   * zod reject the WHOLE object — so the banner silently rendered nothing.
+   */
+  error: z.enum(Object.keys(BANNERS) as [BannerCode, ...BannerCode[]]).optional(),
+  /** Non-secret marker: which of three sign-in situations this is. */
+  flow: z.literal("invite").optional(),
+  sent: z.literal("1").optional(),
+});
 
 /** Bounded: this value is sealed into a cookie, and cookies have a size limit. */
 const emailSchema = z.string().email().max(320);

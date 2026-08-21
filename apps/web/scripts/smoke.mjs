@@ -1387,6 +1387,22 @@ try {
     invest.includes("Your investment was accepted."),
     "the accepted order produced no banner the investor can see",
   );
+  // AND IT IS NOT DELIVERED IN THE ERROR BOX. The line above has asserted the
+  // copy since step 5 and never the styling, so "Your investment was accepted"
+  // was announced in red-on-red for two slices with a green smoke run over it.
+  //
+  // ELEMENT-SCOPED, not page-wide: this same page legitimately shows a red
+  // banner for `order_refused` a few beats down, so `!includes("border-red-300")`
+  // would be asserting something false about the surface rather than about this
+  // message.
+  {
+    const banner = invest.match(/<p class="([^"]*)"[^>]*>Your investment was accepted\.<\/p>/);
+    assert(banner !== null, "the accepted banner is not a <p> — this check can no longer see it");
+    assert(
+      !banner[1].includes("red"),
+      `an accepted investment was announced in the error box: class="${banner[1]}"`,
+    );
+  }
   assertNoServerErrors(invest, `/m/${venueSlug}/invest after investing`);
   // Read back rather than parsed out of the markup: the ids are not on the page
   // (deliberately — the investor surface shows four plain fields), and guessing
@@ -1684,6 +1700,96 @@ try {
     );
   }
   log("rolling renewal is wired, and the request that ends a session does not extend it");
+  // 19d. A REFUSED INVITATION SAYS SO — five typed refusals, delivered.
+  //
+  //      `redeem/route.ts` builds five codes and redirects here carrying one.
+  //      Every one of them fails BEFORE the participation exists, so the
+  //      standing gate on the invest page sent the person to `/` and onward to
+  //      the issuer's surface reading "This account does not operate a
+  //      marketplace" — nothing about the invitation, and the cookie already
+  //      spent, so the link was gone too.
+  //
+  //      ASSERTED ON THE DELIVERED HTML, not on a Location header, which is
+  //      precisely why this survived: the redirect always looked right. The
+  //      body is where the refusal either appears or does not.
+  //
+  //      Wrong-email is the cheapest of the five to reach: invite one address,
+  //      sign in as another. `redeemInvitation` is email-bound (B2a), so the
+  //      refusal is the designed one rather than a contrivance.
+  {
+    const invitedAddress = `smoke-refused-invitee-${runId}@example.com`;
+    const wrongAddress = `smoke-refused-other-${runId}@example.com`;
+
+    const refusalIssuance = await readIssuance();
+    const refusalInvite = await submitForm(
+      refusalIssuance,
+      cookie,
+      {
+        email: invitedAddress,
+        marketplaceId: optionValueByLabel(refusalIssuance, "marketplaceId", "Smoke Market"),
+      },
+      issuanceUrl,
+      { near: 'id="inviteEmail"' },
+    );
+    const refusalLinkJar = cookieNamed(refusalInvite.cookies, "fiamora_invite_link").split(";")[0];
+    const refusalLink = decodeURIComponent(
+      refusalLinkJar.slice(refusalLinkJar.indexOf("=") + 1),
+    );
+
+    // The WRONG person follows the link.
+    const landed = await fetch(`${ORIGIN}${refusalLink}`, { redirect: "manual" });
+    const refusalJar = cookieNamed(landed.headers.getSetCookie(), "fiamora_invite").split(";")[0];
+
+    const refusalCursor = output.length;
+    const refusalSignIn = await (await fetch(`${ORIGIN}/sign-in?flow=invite`)).text();
+    const refusalAsked = await submitForm(refusalSignIn, refusalJar, { email: wrongAddress });
+    const refusalPending = cookieNamed(refusalAsked.cookies, "fiamora_pending").split(";")[0];
+    const refusalCode = await waitForCode(refusalCursor);
+    const refusalCodePage = await (
+      await fetch(`${ORIGIN}${refusalAsked.location}`, {
+        headers: { cookie: `${refusalPending}; ${refusalJar}` },
+      })
+    ).text();
+    const refusalDone = await submitForm(refusalCodePage, `${refusalPending}; ${refusalJar}`, {
+      code: refusalCode,
+    });
+    const refusalSession = cookieNamed(refusalDone.cookies, "fiamora_session").split(";")[0];
+
+    // THE HOPS ARE DRIVEN BY HAND, session-only on the last one. `fetch` replays
+    // whatever cookie header it was given across a followed chain, so
+    // `redirect: "follow"` re-presents the invite token, bounces back into
+    // /invest/redeem and loops to the redirect cap — red before AND after the
+    // fix, proving nothing. Same reason the redemption beat above drives its
+    // hops manually.
+    const spend = await fetch(`${ORIGIN}/m/${slug}/invest/redeem`, {
+      headers: { cookie: `${refusalSession}; ${refusalJar}` },
+      redirect: "manual",
+    });
+    const refusalTarget = spend.headers.get("location") ?? "";
+    assert(
+      refusalTarget.includes("msg=invite_wrong_email"),
+      `redemption by the wrong address produced ${refusalTarget}`,
+    );
+
+    const refusalBody = await (
+      await fetch(`${ORIGIN}${refusalTarget.replace(ORIGIN, "")}`, {
+        headers: { cookie: refusalSession },
+      })
+    ).text();
+    assertNoServerErrors(refusalCursor, "the refused-invitation page");
+    // ON THE CONTENT. "Not /signed-in" would be satisfied by a mutation that
+    // redirected to /sign-in while still swallowing the message.
+    assert(
+      refusalBody.includes("That invitation was sent to a different address"),
+      "a refused invitee was told nothing about the invitation",
+    );
+    assert(
+      !refusalBody.includes("does not operate a marketplace"),
+      "a refused invitee was sent to the issuer's surface instead of being told why",
+    );
+  }
+  log("a refused invitation says which refusal it was, on the page the invitee lands on");
+
   // 19c. EXACTLY ONE WRITER PER SESSION-LIFECYCLE RESPONSE.
   //
   //      The class, pinned rather than the two instances. Middleware runs before
