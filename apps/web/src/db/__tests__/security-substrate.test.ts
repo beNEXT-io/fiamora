@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { appPool, ownerPool } from "./helpers";
 
 /**
@@ -474,14 +474,132 @@ describe("security substrate", () => {
       expect(rows[0].relforcerowsecurity).toBe(true);
     });
 
-    it("documents users as the one deliberate exception", async () => {
-      // users is the global identity table: sign-in looks a user up by email
-      // before any tenant context exists, so a tenant-scoped policy would break
-      // authentication (A1). If this ever changes, it must be a decision.
-      const { rows } = await owner.query(
-        `select relrowsecurity from pg_class where oid = 'public.users'::regclass`,
-      );
-      expect(rows[0].relrowsecurity).toBe(false);
+    /*
+     * `users`, and the three claims this test's NAME has always made while
+     * asserting one of them.
+     *
+     * It read `relrowsecurity` on `users`, found `false`, and passed — which
+     * says the exception exists, not that it is the only one and not that it is
+     * safe. Both of the unstated halves turned out to matter:
+     *
+     *   - `users` held SELECT, INSERT, UPDATE and DELETE. The reasoning in 0001
+     *     for leaving RLS off is about SELECT and only SELECT; the write grants
+     *     came along because every other table got the same line. On a table
+     *     with no row security, UPDATE is an account-takeover primitive —
+     *     repoint an `oidc_subject` and the next sign-in for that identity
+     *     lands in someone else's account, across every tenant, with no policy
+     *     anywhere to prevent it.
+     *   - Nothing said `users` was the ONLY table without RLS. A second one
+     *     could join the schema, and the generic drift guard above would not
+     *     see it: that guard only asks about tables carrying a `tenant_id`
+     *     column, and a table without one is exactly the shape that escapes it.
+     */
+    describe("users: the one deliberate exception, and all three claims about it", () => {
+      it("holds SELECT and INSERT, and nothing else", async () => {
+        // Asserted, never attempted (workflow rule 3): an attempt-based test
+        // for a privilege SUCCEEDS when the privilege regresses, and leaves
+        // behind the very row it was meant to prove impossible.
+        const { rows } = await app.query(
+          `select
+             has_table_privilege(current_user, 'users', 'SELECT')     as sel,
+             has_table_privilege(current_user, 'users', 'INSERT')     as ins,
+             has_table_privilege(current_user, 'users', 'UPDATE')     as upd,
+             has_table_privilege(current_user, 'users', 'DELETE')     as del,
+             has_table_privilege(current_user, 'users', 'TRUNCATE')   as trunc,
+             has_table_privilege(current_user, 'users', 'REFERENCES') as refs`,
+        );
+        expect(rows[0]).toEqual({
+          sel: true,
+          ins: true,
+          // The whole point of migration 0023. Sign-in inserts with ON CONFLICT
+          // DO NOTHING and reads back — INSERT, never UPDATE — and no code path
+          // in this repository deletes a user. Every fixture sweep that does
+          // runs as the OWNER.
+          upd: false,
+          del: false,
+          trunc: false,
+          refs: false,
+        });
+      });
+
+      it("has no row security, deliberately", async () => {
+        // Still right, and still for the reason 0001 gives: sign-in must find a
+        // user by email BEFORE any tenant context exists, so a tenant-scoped
+        // policy here returns zero rows and breaks authentication. If this ever
+        // changes it must be a decision, which is what this line makes it.
+        const { rows } = await owner.query(
+          `select relrowsecurity from pg_class where oid = 'public.users'::regclass`,
+        );
+        expect(rows[0].relrowsecurity).toBe(false);
+      });
+
+      it("is the ONLY table in public without row security", async () => {
+        /*
+         * THE CLAIM THE NAME MADE AND NOTHING PROVED.
+         *
+         * Asked of the live catalogue rather than of a list: a table added
+         * tomorrow is in this answer the moment it exists, whether or not
+         * anyone remembered this file.
+         *
+         * `relkind in ('r','p')` covers ordinary tables AND partitioned ones. A
+         * partitioned table is where a "table" can exist with its policies
+         * living somewhere other than where you look for them, and a leaf with
+         * RLS off is genuinely readable outside its parent's policy — so a leaf
+         * appearing here is a true positive, not noise.
+         *
+         * `not (relrowsecurity and relforcerowsecurity)` — BOTH, matching the
+         * drift guard above rather than asking the weaker question. ENABLE
+         * without FORCE leaves the table owner reading every row, and this
+         * cluster's owner is `rolsuper`/`rolbypassrls`: a table in that state is
+         * protected against the runtime role and open to the migration one, and
+         * a guard that asked only about `relrowsecurity` would call it
+         * protected. This test sits ten lines from a sibling that already asks
+         * the stronger question; asking the weaker one here would have been the
+         * two-lists failure in miniature.
+         *
+         * `__drizzle_migrations` does not appear because it lives in the
+         * `drizzle` schema, not `public`.
+         */
+        const { rows } = await owner.query<{ relname: string }>(
+          `select c.relname
+             from pg_class c
+            where c.relnamespace = 'public'::regnamespace
+              and c.relkind in ('r', 'p')
+              and not (c.relrowsecurity and c.relforcerowsecurity)
+            order by 1`,
+        );
+
+        expect(
+          rows.map((r) => r.relname),
+          "tables in public without ENABLE + FORCE row security",
+        ).toEqual(["users"]);
+      });
+
+      it("and public holds no view a table could hide behind", async () => {
+        /*
+         * THE LIMIT OF THE TEST ABOVE, CLOSED RATHER THAN DISCLAIMED.
+         *
+         * A view cannot carry RLS at all — `ALTER MATERIALIZED VIEW … ENABLE ROW
+         * LEVEL SECURITY` is refused outright — and a plain view runs with its
+         * OWNER's privileges unless `security_invoker` is set. The owner here is
+         * `rolbypassrls`. So a view over a policied table would read every
+         * tenant's rows, and the catalogue query above cannot see it: it asks
+         * only about `relkind in ('r','p')`.
+         *
+         * `public` has none today. This asserts that, so the day one is added
+         * the decision is forced here rather than discovered later — which is
+         * the whole difference between a guard and a docblock.
+         */
+        const { rows } = await owner.query<{ relname: string; relkind: string }>(
+          `select c.relname, c.relkind::text
+             from pg_class c
+            where c.relnamespace = 'public'::regnamespace
+              and c.relkind in ('v', 'm')
+            order by 1`,
+        );
+
+        expect(rows.map((r) => `${r.relkind}:${r.relname}`), "views in public").toEqual([]);
+      });
     });
   });
 
@@ -651,6 +769,239 @@ describe("security substrate", () => {
      * with a "skip if nothing is seeded" guard: a test that quietly passes when
      * its fixture is missing is the same false green this sweep keeps finding.
      */
+  });
+
+  /*
+   * A8 — VERIFIED STANDING CANNOT EXIST WITHOUT THE JURISDICTION IT WAS GRANTED
+   * IN. Two constraints, two DIFFERENT SHAPES, and the difference is the point.
+   *
+   * EVERY PROOF HERE RUNS INSIDE A TRANSACTION THAT ALWAYS ROLLS BACK
+   * (workflow rule 10). These are the case rule 3 does not cover: a privilege
+   * test can assert the privilege instead of attempting the act, but a
+   * constraint's REFUSAL *is* the assertion, so the attempt has to be made — and
+   * when the constraint regresses that attempt SUCCEEDS and leaves the row
+   * behind. Twice now such a row then blocked the constraint from being
+   * restored, turning a two-second check into a hunt. Re-running these must
+   * leave zero rows, and `leavesNothing` below asserts exactly that.
+   */
+  describe("A8: no verified standing without a jurisdiction", () => {
+    /**
+     * Runs `body` against a dedicated connection inside `begin … rollback`.
+     *
+     * The rollback is in `finally`, so it happens whether the body refused as
+     * expected, succeeded when it should not have, or threw for some third
+     * reason. A test that only rolls back on the happy path rolls back exactly
+     * when it did not need to.
+     */
+    async function rolledBack<T>(body: (tx: PoolClient) => Promise<T>): Promise<T> {
+      const client = await owner.connect();
+      try {
+        await client.query("begin");
+        return await body(client);
+      } finally {
+        await client.query("rollback").catch(() => {});
+        client.release();
+      }
+    }
+
+    /** Tenant → marketplace → user → invitation, the chain a participation needs. */
+    async function seed(client: PoolClient, tag: string) {
+      const t = await client.query<{ id: string }>(
+        `insert into tenants (name, slug) values ($1, $1) returning id`,
+        [`a8-${tag}`],
+      );
+      const tenantId = (t.rows[0] as { id: string }).id;
+      const m = await client.query<{ id: string }>(
+        `insert into marketplaces (tenant_id, name, slug) values ($1, $2, $2) returning id`,
+        [tenantId, `a8-${tag}`],
+      );
+      const u = await client.query<{ id: string }>(
+        `insert into users (email) values ($1) returning id`,
+        [`a8-${tag}@example.invalid`],
+      );
+      const userId = (u.rows[0] as { id: string }).id;
+      const i = await client.query<{ id: string }>(
+        `insert into invitations (tenant_id, marketplace_id, email, token_hash, expires_at, invited_by)
+         values ($1, $2, $3, $4, now() + interval '1 day', $5) returning id`,
+        [tenantId, (m.rows[0] as { id: string }).id, `a8-${tag}@example.invalid`, `a8-${tag}`, userId],
+      );
+      return {
+        tenantId,
+        marketplaceId: (m.rows[0] as { id: string }).id,
+        userId,
+        invitationId: (i.rows[0] as { id: string }).id,
+      };
+    }
+
+    const insertParticipation = `insert into participations
+        (tenant_id, marketplace_id, user_id, invitation_id, jurisdiction, verified_at)
+      values ($1, $2, $3, $4, $5, $6)`;
+
+    describe("participations: a BICONDITIONAL — both fields or neither", () => {
+      it("refuses standing with no jurisdiction", async () => {
+        // The row that makes `evaluate` report SUBJECT_JURISDICTION_UNDECLARED
+        // for someone who IS verified: a refusal that reads as the investor's
+        // fault, for a row the platform got wrong.
+        await rolledBack(async (tx) => {
+          const f = await seed(tx, "verified-only");
+          await expect(
+            tx.query(insertParticipation, [
+              f.tenantId,
+              f.marketplaceId,
+              f.userId,
+              f.invitationId,
+              null,
+              new Date(),
+            ]),
+          ).rejects.toThrow(/participations_verified_with_jurisdiction/);
+        });
+      });
+
+      it("refuses a jurisdiction with no standing", async () => {
+        // The other direction, and it is what makes this a biconditional rather
+        // than the implication `kyc_cases` gets. A jurisdiction on an unverified
+        // participation is a country nobody asserted — snapshotted from nothing.
+        await rolledBack(async (tx) => {
+          const f = await seed(tx, "jurisdiction-only");
+          await expect(
+            tx.query(insertParticipation, [
+              f.tenantId,
+              f.marketplaceId,
+              f.userId,
+              f.invitationId,
+              "GB",
+              null,
+            ]),
+          ).rejects.toThrow(/participations_verified_with_jurisdiction/);
+        });
+      });
+
+      it("admits both-null (joined, unverified) and both-set (verified)", async () => {
+        // The POSITIVE half, and it is not decoration: a constraint that refuses
+        // everything also passes both tests above. These two states are the ones
+        // redemption and `applyCaseOutcome` actually write.
+        await rolledBack(async (tx) => {
+          const f = await seed(tx, "both");
+          await expect(
+            tx.query(insertParticipation, [
+              f.tenantId,
+              f.marketplaceId,
+              f.userId,
+              f.invitationId,
+              null,
+              null,
+            ]),
+          ).resolves.toBeDefined();
+        });
+
+        await rolledBack(async (tx) => {
+          const f = await seed(tx, "both-set");
+          await expect(
+            tx.query(insertParticipation, [
+              f.tenantId,
+              f.marketplaceId,
+              f.userId,
+              f.invitationId,
+              "GB",
+              new Date(),
+            ]),
+          ).resolves.toBeDefined();
+        });
+      });
+    });
+
+    describe("kyc_cases: an IMPLICATION — approved implies a jurisdiction, and no more", () => {
+      const insertCase = `insert into kyc_cases
+          (tenant_id, user_id, provider_ref_hash, status, jurisdiction, decided_at)
+        values ($1, $2, $3, $4, $5, $6)`;
+
+      it("refuses an approved case with no jurisdiction", async () => {
+        await rolledBack(async (tx) => {
+          const f = await seed(tx, "approved-bare");
+          await expect(
+            tx.query(insertCase, [
+              f.tenantId,
+              f.userId,
+              "a8-approved-bare",
+              "approved",
+              null,
+              new Date(),
+            ]),
+          ).rejects.toThrow(/kyc_cases_approved_has_jurisdiction/);
+        });
+      });
+
+      it("ADMITS a rejected case carrying a jurisdiction", async () => {
+        /*
+         * THE ASYMMETRY, AND THE SHARPEST TEST IN THIS FILE.
+         *
+         * The provider answered the question and then refused the person. That
+         * answer is evidence worth keeping, and `decideCase` writes
+         * `input.jurisdiction ?? null` on EITHER outcome — so this is a state
+         * the shipped code reaches, not a hypothetical.
+         *
+         * Without this line, someone "tightening" the implication into a
+         * biconditional — `(status = 'approved') = (jurisdiction is not null)`,
+         * which reads tidier and matches the participations constraint twelve
+         * lines up — would start refusing correct rows at a webhook, in
+         * production, to a caller that responds by retrying harder. Every other
+         * test in this describe would stay green.
+         *
+         * #71 shipped prose saying "biconditional" over SQL that was half of
+         * one. This is the mirror-image error, and it is the more expensive
+         * direction: an over-loose constraint admits a bad row, an over-tight
+         * one refuses a good one.
+         */
+        await rolledBack(async (tx) => {
+          const f = await seed(tx, "rejected-with-jurisdiction");
+          await expect(
+            tx.query(insertCase, [
+              f.tenantId,
+              f.userId,
+              "a8-rejected-with-jurisdiction",
+              "rejected",
+              "GB",
+              new Date(),
+            ]),
+          ).resolves.toBeDefined();
+        });
+      });
+
+      it("admits an open case with no jurisdiction, which is how every case starts", async () => {
+        await rolledBack(async (tx) => {
+          const f = await seed(tx, "open");
+          await expect(
+            tx.query(insertCase, [f.tenantId, f.userId, "a8-open", "open", null, null]),
+          ).resolves.toBeDefined();
+        });
+      });
+    });
+
+    it("leaves NOTHING behind — the rule-10 assertion, not a hope", async () => {
+      /*
+       * Every attempt above ran inside `begin … rollback`, so re-running this
+       * file must leave zero rows. Asserted rather than assumed, because the
+       * failure mode is silent: a constraint that regresses makes the refusal
+       * tests SUCCEED at writing, and the row they leave is what blocks the
+       * constraint from being restored afterwards.
+       *
+       * Matched on the `a8-` fixture prefix, which nothing else in this
+       * repository uses.
+       */
+      const { rows } = await owner.query<{ table_name: string; n: number }>(
+        `select 'tenants' as table_name, count(*)::int as n from tenants where slug like 'a8-%'
+         union all
+         select 'users', count(*)::int from users where email like 'a8-%@example.invalid'
+         union all
+         select 'participations', count(*)::int from participations p
+           join tenants t on t.id = p.tenant_id where t.slug like 'a8-%'
+         union all
+         select 'kyc_cases', count(*)::int from kyc_cases k
+           join tenants t on t.id = k.tenant_id where t.slug like 'a8-%'
+         order by 1`,
+      );
+      expect(rows.filter((r) => r.n !== 0), "fixture rows surviving a rolled-back proof").toEqual([]);
+    });
   });
 
   describe("B12: the issuance tables enter the substrate with full posture", () => {

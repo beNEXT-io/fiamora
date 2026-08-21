@@ -340,6 +340,32 @@ export const participations = pgTable(
       "participations_jurisdiction_shape",
       sql`${t.jurisdiction} is null or ${t.jurisdiction} ~ '^[A-Z]{2}$'`,
     ),
+    /**
+     * A BICONDITIONAL: both fields, or neither. Standing and the jurisdiction it
+     * was granted in are ONE fact, and this is what makes them inseparable in
+     * the only place that cannot be bypassed.
+     *
+     * The column comment above already said "written only beside its
+     * jurisdiction snapshot, never alone" — which was a description of the one
+     * writer that happens to exist, not a property of the table. `evaluate` would
+     * report SUBJECT_JURISDICTION_UNDECLARED for someone who is in fact
+     * verified: a refusal that reads as the investor's fault, for a row the
+     * platform got wrong.
+     *
+     * BICONDITIONAL, WHERE `kyc_cases` GETS AN IMPLICATION, and the asymmetry is
+     * deliberate — see `kyc_cases_approved_has_jurisdiction`. A case is a
+     * workflow record and may carry the provider's answer whatever the decision
+     * was; a participation is STANDING, and standing without its jurisdiction is
+     * not a weaker fact but an unusable one.
+     *
+     * THE DAY THIS BECOMES WRONG is the day jurisdiction is self-declared before
+     * verification rather than snapshotted at it. That is a real possible design
+     * and this constraint is where it gets decided, rather than discovered.
+     */
+    check(
+      "participations_verified_with_jurisdiction",
+      sql`(${t.verifiedAt} is null) = (${t.jurisdiction} is null)`,
+    ),
   ],
 );
 
@@ -990,6 +1016,33 @@ export const kycCases = pgTable(
     check(
       "kyc_cases_jurisdiction_shape",
       sql`${t.jurisdiction} is null or ${t.jurisdiction} ~ '^[A-Z]{2}$'`,
+    ),
+    /**
+     * AN IMPLICATION, AND NEVER A BICONDITIONAL. Approved implies a
+     * jurisdiction; it does NOT say a jurisdiction implies approved.
+     *
+     * A REJECTED case may legitimately carry the jurisdiction the provider
+     * returned — the provider answered the question and then refused the person,
+     * and that answer is evidence worth keeping. `decideCase` writes
+     * `input.jurisdiction ?? null` on either outcome, so this is a state the
+     * shipped code reaches, not a hypothetical. A biconditional here would
+     * refuse those rows.
+     *
+     * THE MIRROR-IMAGE ERROR IS THE EXPENSIVE ONE, and it is why the shape is
+     * named in both directions. #71 shipped prose saying "biconditional" over
+     * SQL that was half of one — an over-loose constraint, which admits a bad
+     * row. Writing a biconditional where an implication is meant is the reverse:
+     * it REFUSES correct data, at a webhook, in production, to a caller that will
+     * retry harder.
+     *
+     * The zod refinement on `applyCaseOutcomeSchema` says the same thing in
+     * words so the webhook gets a typed 400 instead of a driver error. This is
+     * the wall — it holds for any caller that gets past the boundary, and for
+     * every row already in the table.
+     */
+    check(
+      "kyc_cases_approved_has_jurisdiction",
+      sql`${t.status} <> 'approved' or ${t.jurisdiction} is not null`,
     ),
   ],
 );

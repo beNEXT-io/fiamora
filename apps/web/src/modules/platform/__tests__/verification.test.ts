@@ -9,6 +9,7 @@ import {
   readParticipantStanding,
   redeemInvitation,
   startVerificationForParticipant,
+  InvalidRequestError,
 } from "../index";
 import { ownerPool } from "@/db/__tests__/helpers";
 
@@ -400,9 +401,68 @@ describe("verification", () => {
     });
 
     it("refuses a reference that names no case, disclosing nothing", async () => {
-      await expect(applyCaseOutcome({ providerRef: "not-a-real-ref", outcome: "approved" })).rejects.toThrow(
-        UnknownVerificationCaseError,
+      // A WELL-FORMED body, deliberately. A8 made an approval without a
+      // jurisdiction a boundary refusal, so the original call now fails at
+      // `parse` — before `readCaseByProviderRef` runs — and this would have gone
+      // on passing while testing the schema instead of the lookup. The refusal
+      // under test is the UNKNOWN REFERENCE, so everything else about the
+      // request has to be valid.
+      await expect(
+        applyCaseOutcome({ providerRef: "not-a-real-ref", outcome: "approved", jurisdiction: "GB" }),
+      ).rejects.toThrow(UnknownVerificationCaseError);
+    });
+
+    it("REFUSES an approval that names no jurisdiction, and moves nothing", async () => {
+      /*
+       * The zod half of A8. Standing is granted IN a jurisdiction and `evaluate`
+       * judges on it, so an approval that omits one would stamp a participation
+       * that then reports SUBJECT_JURISDICTION_UNDECLARED for someone who is in
+       * fact verified — the platform's own error, read as the investor's.
+       *
+       * A REAL REFERENCE, deliberately. With a made-up one this would pass
+       * whether the refinement existed or not, because the lookup refuses first.
+       * The case here genuinely resolves, so only the boundary can be what
+       * refuses.
+       */
+      const a = await aParticipant();
+      const ref = await aCase(a.userId, a.participationId);
+
+      // A BEFORE/AFTER, not a count of zero: starting a case legitimately
+      // records its own verdict, so "no verdicts" would be asserting the fixture
+      // away rather than the refusal.
+      const verdictsBefore = await verdictCount();
+
+      /*
+       * THE ASSERTION NAMES THE BOUNDARY'S OWN WORDS, and the first version of
+       * this test did not. It matched `/jurisdiction/i`, which the DATABASE
+       * satisfies just as well: strip the refinement entirely and the call still
+       * rejects — with `violates check constraint
+       * "kyc_cases_approved_has_jurisdiction"`, a string that contains
+       * "jurisdiction". The test went green with the thing it existed to prove
+       * removed, which is the whole failure this slice is about, reproduced in a
+       * test written the same day the rule against it was.
+       *
+       * Two claims instead: the TYPE, because a boundary refusal is an
+       * `InvalidRequestError` while the wall is a driver error; and the exact
+       * sentence, which no constraint name can produce.
+       */
+      await expect(
+        applyCaseOutcome({ providerRef: ref, outcome: "approved" }),
+      ).rejects.toThrow(InvalidRequestError);
+      await expect(applyCaseOutcome({ providerRef: ref, outcome: "approved" })).rejects.toThrow(
+        /must carry the jurisdiction it was approved in/,
       );
+
+      // NOTHING MOVED, which is the half that matters. The case is still open,
+      // so the provider's next delivery — carrying the jurisdiction — still
+      // transitions it. A refusal that half-applied would be worse than none.
+      const { rows } = await owner.query<{ status: string }>(
+        `select status from kyc_cases where tenant_id = $1`,
+        [TENANT_X],
+      );
+      expect(rows.map((r) => r.status)).toEqual(["open"]);
+      expect(await verdictCount(), "a refused approval recorded a verdict").toBe(verdictsBefore);
+      expect(await verifiedAt(a.participationId), "a refused approval granted standing").toBeNull();
     });
   });
 
@@ -622,6 +682,14 @@ describe("verification", () => {
   });
 
   /** `verified_at` for one participation, read as the owner. */
+  async function verdictCount(): Promise<number> {
+    const { rows } = await owner.query<{ n: number }>(
+      `select count(*)::int as n from verdicts where tenant_id = $1`,
+      [TENANT_X],
+    );
+    return rows[0]?.n ?? -1;
+  }
+
   async function verifiedAt(participationId: string): Promise<Date | null> {
     const { rows } = await owner.query<{ verified_at: Date | null }>(
       `select verified_at from participations where id = $1`,

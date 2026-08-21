@@ -136,12 +136,21 @@ describe("the investor read path", () => {
     await app.end();
   });
 
-  /** A participation at venue A, verified unless told otherwise. */
+  /**
+   * A participation at venue A, verified unless told otherwise.
+   *
+   * THE JURISDICTION TRACKS THE STANDING, and it did not: this helper pinned
+   * `'GB'` unconditionally while `verified_at` varied, so the unverified fixture
+   * was a participation carrying a country nobody had asserted — snapshotted
+   * from nothing. Harmless as a fixture, and wrong as a picture of the system:
+   * A8's biconditional now refuses that row, and the refusal is what found this.
+   */
   async function participate(verified: boolean, category = "professional") {
+    const verifiedAt = verified ? new Date() : null;
     await owner.query(
       `insert into participations (tenant_id,marketplace_id,user_id,invitation_id,verified_at,investor_category,jurisdiction)
-       values ($1,$2,$3,$4,$5,$6,'GB')`,
-      [TENANT_A, VENUE_A, INVESTOR, INVITE_A, verified ? new Date() : null, category],
+       values ($1,$2,$3,$4,$5,$6,$7)`,
+      [TENANT_A, VENUE_A, INVESTOR, INVITE_A, verifiedAt, category, verified ? "GB" : null],
     );
   }
 
