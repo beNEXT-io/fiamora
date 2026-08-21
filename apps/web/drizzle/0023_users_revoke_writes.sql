@@ -1,0 +1,55 @@
+-- SPEC-0003 remediation (Phase A, A2) — `users` loses the writes it never used.
+--
+-- Custom, because drizzle expresses no grants — same reason 0001 owns the whole
+-- security posture and `schema.ts` stays tables-only.
+--
+-- ---------------------------------------------------------------------------
+-- WHAT WAS WRONG
+--
+-- `users` is the global identity table. It is not tenant-scoped, so 0001 left it
+-- without RLS deliberately and said so: sign-in must find a user by email BEFORE
+-- any tenant context exists, and a tenant-scoped policy there returns zero rows
+-- and breaks authentication.
+--
+-- That reasoning is still right, and it was only ever about SELECT. The grant
+-- underneath it was `SELECT, INSERT, UPDATE, DELETE` — the same line every other
+-- table got — so the runtime role could rewrite any person's `oidc_subject` and
+-- `oidc_issuer`. That is an account-takeover primitive: point an identity at a
+-- different row and the next sign-in for that identity lands in someone else's
+-- account, across every tenant at once, with RLS never involved because `users`
+-- has none.
+--
+-- Nothing in the application ever issued either statement.
+-- `getOrCreateUserFromOidc` inserts with `ON CONFLICT DO NOTHING`, which needs
+-- INSERT and not UPDATE, and reads back on conflict. Every fixture cleanup that
+-- deletes a user — the test suites and `sweep-fixtures.mjs` — runs on the OWNER
+-- connection, so none of them is affected by this.
+--
+-- ---------------------------------------------------------------------------
+-- WHY NOT RLS HERE (Shape A, rejected — recorded so it is not relitigated
+-- ignorantly)
+--
+-- The obvious alternative was a policy admitting only the row being signed in:
+-- put the address in `app.signin_email` and key a policy on it. It was rejected
+-- because it CREATES A REAL LEAK to mitigate a latent one. A GUC's value appears
+-- in `pg_stat_activity` and in statement logs — that is exactly why `kyc_cases`
+-- stores a HASH of the provider reference and `invitations` a hash of the token.
+-- Putting a person's email address into a database session would put PII in the
+-- one place this schema has twice gone out of its way to keep secrets out of,
+-- and it would do so on every sign-in, to close an enumeration risk with no live
+-- vector: `users` is reachable only through server code that never selects
+-- across it.
+--
+-- The enumeration question is not dismissed, it is REGISTERED — against the
+-- ADR-0010 role-separation slice, where a read-only sign-in role can settle it
+-- properly instead of a policy bolted onto a table whose read must stay
+-- context-free.
+--
+-- So `users` keeps no row security, and that is now ASSERTED rather than
+-- described: `security-substrate.test.ts` pins that it holds SELECT and INSERT
+-- and nothing else, that it has no row security, and — the claim that test's
+-- name has always made and never proved — that it is the ONLY table in `public`
+-- of which that is true.
+-- ---------------------------------------------------------------------------
+
+REVOKE UPDATE, DELETE ON users FROM fiamora_app;

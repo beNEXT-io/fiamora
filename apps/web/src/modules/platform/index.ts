@@ -2083,11 +2083,41 @@ export async function startVerificationForParticipant(
   return { ...started, providerRef: started.existing ? null : providerRef };
 }
 
-const applyCaseOutcomeSchema = z.object({
-  providerRef: z.string().min(1).max(200),
-  outcome: z.enum(["approved", "rejected"]),
-  jurisdiction: z.string().optional(),
-});
+const applyCaseOutcomeSchema = z
+  .object({
+    providerRef: z.string().min(1).max(200),
+    outcome: z.enum(["approved", "rejected"]),
+    // THROUGH `compliance`'s validator, not a bare string. It was
+    // `z.string().optional()`, which the refinement below is satisfied by: `""`
+    // is not `undefined`, so an approval carrying an EMPTY jurisdiction passed
+    // this boundary and was refused two layers down by `decideCaseSchema` and
+    // then by the column's shape CHECK. The wall held; the docblock did not —
+    // it says the typed refusal lives here, and for a malformed value it did
+    // not. One shared validator rather than a second spelling of `^[A-Z]{2}$`
+    // (ADR-0011's rule, and workflow rule 9's).
+    jurisdiction: jurisdictionField().optional(),
+  })
+  /**
+   * AN APPROVAL MUST SAY WHERE. Standing is granted in a jurisdiction, and
+   * `evaluate` judges on it — so an approval that omits it stamps a
+   * participation that then reports SUBJECT_JURISDICTION_UNDECLARED for someone
+   * who is in fact verified.
+   *
+   * REFUSED, NOT DEFAULTED. There is no sensible fallback: guessing GB would put
+   * a country in a regulated record on a provider's behalf, and the provider is
+   * the only party entitled to assert it.
+   *
+   * ONE PLACE, DELIBERATELY. `decideCaseSchema` in `compliance` is NOT given the
+   * same refinement — a third copy of one rule is workflow rule 9, and copies
+   * drift in whichever direction someone last edited. This is the outer boundary,
+   * where the refusal can be TYPED and become a 400 rather than a driver error;
+   * `kyc_cases_approved_has_jurisdiction` is the wall, and it holds for any
+   * caller that never passes through here at all.
+   */
+  .refine((request) => request.outcome !== "approved" || request.jurisdiction !== undefined, {
+    message: "an approved outcome must carry the jurisdiction it was approved in",
+    path: ["jurisdiction"],
+  });
 
 export interface AppliedCaseOutcome {
   tenantId: string;

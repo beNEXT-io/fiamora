@@ -155,6 +155,20 @@
       "when": 1787240583389,
       "tag": "0021_orders_participant_read",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1787331333073,
+      "tag": "0022_jurisdiction_with_standing",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1787331333986,
+      "tag": "0023_users_revoke_writes",
+      "breakpoints": true
     }
   ]
 }

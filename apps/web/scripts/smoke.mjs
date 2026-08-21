@@ -1571,10 +1571,20 @@ try {
 
   // An unknown reference must disclose nothing — a webhook that distinguishes
   // "no such case" from anything else is an oracle for guessing references.
+  //
+  // A WELL-FORMED BODY, and the jurisdiction is not decoration. A8 made an
+  // approval without one a boundary refusal, which happens BEFORE the case
+  // lookup — so without this the probe would get a 400 and this line would be
+  // asserting the schema rather than the disclosure. The refusal under test is
+  // the unknown REFERENCE, so everything else about the request has to be valid.
   const guessedRef = await fetch(`${ORIGIN}/api/verification`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ providerRef: "00000000-0000-4000-8000-000000000000", outcome: "approved" }),
+    body: JSON.stringify({
+      providerRef: "00000000-0000-4000-8000-000000000000",
+      outcome: "approved",
+      jurisdiction: "gb",
+    }),
   });
   assert(guessedRef.status === 404, `an unknown reference returned ${guessedRef.status}, expected 404`);
 

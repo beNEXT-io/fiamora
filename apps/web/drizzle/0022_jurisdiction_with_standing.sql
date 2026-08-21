@@ -1,0 +1,2 @@
+ALTER TABLE "kyc_cases" ADD CONSTRAINT "kyc_cases_approved_has_jurisdiction" CHECK ("kyc_cases"."status" <> 'approved' or "kyc_cases"."jurisdiction" is not null);--> statement-breakpoint
+ALTER TABLE "participations" ADD CONSTRAINT "participations_verified_with_jurisdiction" CHECK (("participations"."verified_at" is null) = ("participations"."jurisdiction" is null));
