@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { InvalidAmountError } from "@/modules/ledger";
 import type { Pool } from "pg";
 import {
   CurrencyMismatchError,
@@ -219,11 +220,51 @@ describe("ruleset compilation", () => {
       ).rejects.toThrow(InvalidRulesetError);
     });
 
-    it("keeps limits as minor-unit strings, above 2^53", async () => {
-      // A JSON number would have silently lost the last digit here.
-      const huge = "9007199254740993";
-      await compileRuleset(choices({ maxInvestment: { minor: huge, currency: "GBP" } }));
-      expect((await rulesetRows())[0].definition.maxInvestment.minor).toBe(huge);
+    it("keeps limits as minor-unit strings, exactly as given", async () => {
+      /*
+       * THIS TEST USED TO USE 9007199254740993 — one above 2^53, where a JSON
+       * number silently loses the last digit. It cannot any more, and the
+       * reason is the fix rather than a limitation: `canonicalLimit` now sends
+       * every limit through `ledger`'s `assertRepresentable`, and no currency in
+       * the registry has a ceiling that reaches 2^53. The magnitude the old
+       * value guarded against is UNREACHABLE, so a test asserting it is a test
+       * asserting the fix twice.
+       *
+       * WHAT SURVIVES IS THE ENCODING CONTRACT, pinned at a legal value: the
+       * string goes in, the same string comes back out of jsonb, byte for byte.
+       *
+       * Being exact about what that no longer proves. At a representable
+       * magnitude a JSON number round-trips losslessly, so this cannot catch
+       * precision loss — it catches an ENCODING CHANGE, which is the regression
+       * that would have to happen first. If the ceiling is ever raised or a
+       * wider currency added, limits go back above 2^53 and the precision claim
+       * becomes testable again; the docblock on `moneyLimitSchema` names that
+       * dependency.
+       */
+      const legal = "999999999999";
+      await compileRuleset(choices({ maxInvestment: { minor: legal, currency: "GBP" } }));
+
+      const stored = (await rulesetRows())[0].definition.maxInvestment;
+      expect(stored.minor).toBe(legal);
+      expect(typeof stored.minor, "minor units encoded as a JSON number").toBe("string");
+    });
+
+    it("REFUSES a limit this platform cannot represent", async () => {
+      /*
+       * The seam A9 found: the grammar above accepts twenty digits and `ledger`
+       * refuses past twelve for GBP, so a ruleset could carry a maximum that
+       * could never bind — a control that reads as set and is not.
+       *
+       * Not reachable through the operator's form, whose amounts already pass
+       * through `parseMoney`. Closed anyway: "the UI is the only writer" is the
+       * assumption class this remediation exists to stop leaning on.
+       */
+      await expect(
+        compileRuleset(choices({ maxInvestment: { minor: "9".repeat(20), currency: "GBP" } })),
+      ).rejects.toThrow(InvalidAmountError);
+
+      // And nothing was written on the way to refusing.
+      expect(await rulesetRows()).toHaveLength(0);
     });
   });
 

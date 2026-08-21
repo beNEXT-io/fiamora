@@ -24,6 +24,7 @@ import type { Money } from "@/modules/ledger";
 import {
   CurrencyNotOfferableError,
   assertCurrency,
+  assertRepresentable,
   isOfferable,
   recordEvent,
 } from "@/modules/ledger";
@@ -239,10 +240,18 @@ export const DEFAULT_JURISDICTION = "GB";
  * A money limit inside a ruleset definition.
  *
  * Minor units as a **string**, not a number: `bigint` has no JSON
- * representation, and a JSON number silently loses precision above 2^53 — which
- * a maximum-investment limit reaches sooner than it looks. Iron rule #1 says
- * money is bigint minor units plus a currency code everywhere, and "everywhere"
- * includes the inside of a jsonb column.
+ * representation, and a JSON number silently loses precision above 2^53 — a
+ * magnitude the representability ceiling in `canonicalLimit` now makes
+ * unreachable. Iron rule #1 says money is bigint minor units plus a currency
+ * code everywhere, and "everywhere" includes the inside of a jsonb column.
+ *
+ * THE STRING IS KEPT ANYWAY, and the reason is worth stating because it is no
+ * longer the obvious one. The ceiling is a POLICY — `MAX_INTEGER_DIGITS` in the
+ * currency registry — not a law of this encoding. A future ceiling, or a
+ * currency with a wider one, would put limits back above 2^53, and a number
+ * encoding would start losing digits silently at that moment rather than
+ * failing. Two decisions depend on each other here; this says which is which,
+ * where the older wording described one in ignorance of the other.
  */
 const moneyLimitSchema = z.object({
   minor: z.string().regex(/^\d{1,20}$/, "must be integer minor units"),
@@ -314,8 +323,30 @@ function canonicalise(input: z.infer<typeof compileRulesetSchema>): RulesetDefin
  *
  * `assertCurrency` does the same job for the code, folding "gbp" to "GBP".
  */
+/**
+ * The one place a limit's magnitude is judged, and it judges it in `ledger`.
+ *
+ * The grammar above accepts twenty digits; `ledger` refuses anything past
+ * twelve integer digits for GBP. So a ruleset could carry a maximum this
+ * platform cannot represent — a limit that reads as set and could never bind.
+ *
+ * NOT REACHABLE THROUGH THE APP TODAY, and closed anyway. The only writer is
+ * the operator's ruleset form, whose amounts go through `parseMoney`, which
+ * already calls `assertRepresentable`. "The UI is the only writer" is exactly
+ * the assumption this remediation exists to stop leaning on: an import tool, a
+ * seed script or an API that writes a limit without that form in front of it
+ * makes the seam live, and nothing here would have noticed.
+ *
+ * THE JUDGMENT STAYS IN `ledger`, called through its public surface rather than
+ * restated here. A second magnitude rule in `compliance` would be the second
+ * money grammar this file already had — iron rule 1 says there is one, and it
+ * is not in this module.
+ */
 function canonicalLimit(limit: { minor: string; currency: string }): MoneyLimit {
-  return { minor: BigInt(limit.minor).toString(), currency: assertCurrency(limit.currency) };
+  const currency = assertCurrency(limit.currency);
+  const minor = BigInt(limit.minor);
+  assertRepresentable(minor, currency);
+  return { minor: minor.toString(), currency };
 }
 
 /**
