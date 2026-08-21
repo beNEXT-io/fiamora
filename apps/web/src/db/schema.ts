@@ -992,9 +992,13 @@ export const kycCases = pgTable(
      */
     providerRefHash: text("provider_ref_hash").notNull(),
     /**
-     * The jurisdiction the vendor asserted, snapshotted at approval. Shape-
-     * constrained like every other jurisdiction column (clause a: the CHECK
-     * guards the class, not one instance).
+     * The jurisdiction the vendor asserted, snapshotted at approval.
+     * Shape-constrained below.
+     *
+     * This used to read "like every other jurisdiction column", which was false:
+     * `legal_entities.jurisdiction` carries no shape CHECK, so the class the
+     * sentence appealed to has three members and two constraints. The gap is
+     * booked; the claim is corrected here rather than left to be believed.
      */
     jurisdiction: text("jurisdiction"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),

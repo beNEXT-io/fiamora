@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
+import { clearCookie } from "./cookie";
 import { authEnv } from "./env";
 import { pendingCookie, readPendingSignIn, sealPendingSignIn } from "./pending";
 import { createCognitoProvider } from "./providers/cognito";
@@ -70,13 +71,6 @@ export async function getSession(): Promise<Session | null> {
   return readSession(store.get(sessionCookie().name)?.value);
 }
 
-/** Clears the session cookie. */
-export async function destroySession(): Promise<void> {
-  const store = await cookies();
-  const cookie = sessionCookie();
-  store.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
-}
-
 /**
  * Starts sign-in and stores the attempt. Only callable where cookies are
  * writable — server actions and route handlers.
@@ -117,7 +111,7 @@ export async function startSignIn(email: string): Promise<void> {
 export async function abandonSignIn(): Promise<void> {
   const store = await cookies();
   const cookie = pendingCookie();
-  store.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
+  clearCookie(store, cookie);
 }
 
 /**
@@ -160,7 +154,7 @@ export async function completeSignIn(code: string): Promise<VerifiedIdentity> {
   const cookie = pendingCookie();
   const pending = await readPendingSignIn(store.get(cookie.name)?.value);
 
-  store.set(cookie.name, "", { ...cookie.options, maxAge: 0 });
+  clearCookie(store, cookie);
   if (!pending) throw new InvalidSignInCodeError();
 
   return identityProvider().completeSignIn({
