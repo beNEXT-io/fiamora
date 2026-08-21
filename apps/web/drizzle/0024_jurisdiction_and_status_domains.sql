@@ -1,0 +1,2 @@
+ALTER TABLE "legal_entities" ADD CONSTRAINT "legal_entities_jurisdiction_shape" CHECK ("legal_entities"."jurisdiction" ~ '^[A-Z]{2}$');--> statement-breakpoint
+ALTER TABLE "offerings" ADD CONSTRAINT "offerings_status_check" CHECK ("offerings"."status" in ('draft','live','paused','completed'));
