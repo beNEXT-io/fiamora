@@ -66,6 +66,14 @@ export interface Session {
   issuer: string;
   /** Epoch seconds when rolling renewal stops extending this session. */
   absoluteExpiry: number;
+  /**
+   * Epoch seconds this cookie was last sealed — the JWT's own `iat`.
+   *
+   * Not stored as a claim of ours: `seal` already sets `iat`, so reading it
+   * back is asking the token what it is rather than writing a second copy of
+   * the same fact beside it and hoping they agree.
+   */
+  issuedAt: number;
 }
 
 function key(): Uint8Array {
@@ -122,6 +130,7 @@ export async function readSession(
       email: String(payload.email ?? ""),
       issuer: String(payload.iss ?? ""),
       absoluteExpiry: Number(payload.absoluteExpiry ?? 0),
+      issuedAt: Number(payload.iat ?? 0),
     };
 
     if (!session.userId || !session.subject || !session.email) return null;
@@ -137,11 +146,34 @@ export async function readSession(
 }
 
 /**
+ * How much of a session must have elapsed before a request re-issues it.
+ *
+ * Half, which is what this function's docblock has claimed since #11 while the
+ * code re-sealed on EVERY call. That went unnoticed for the same reason the
+ * whole feature did — nothing called it, so the gap between the sentence and
+ * the code had no way to show.
+ *
+ * It is not a micro-optimisation. Now that middleware runs this on every
+ * request, re-sealing each time means a JWE encryption per request and a
+ * `Set-Cookie` on every response, including ones a proxy or CDN might otherwise
+ * be free to treat as identical.
+ */
+function renewAfterSeconds(): number {
+  return authEnv().AUTH_SESSION_RENEW_AFTER_SECONDS ?? SESSION_TTL_SECONDS / 2;
+}
+
+/**
  * Rolling renewal. Returns a fresh cookie value when the session is more than
  * halfway through its life, or null when it should be left alone.
  *
  * Renewal never pushes `exp` past `absoluteExpiry`, so an attacker holding a
  * stolen cookie cannot keep it alive indefinitely by making requests.
+ *
+ * AGE IS READ FROM THE TOKEN, not inferred from the ceiling. `issuedAt` is the
+ * `iat` this session was last sealed with, so "halfway through its life" is a
+ * fact the cookie carries rather than an arithmetic guess about when it was
+ * minted — and it is what lets a test BACKDATE a real session instead of
+ * mocking the clock around it.
  */
 export async function renewSession(
   session: Session,
@@ -150,6 +182,13 @@ export async function renewSession(
   const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
   const remaining = session.absoluteExpiry - nowSeconds;
   if (remaining <= 0) return null;
+
+  // Younger than half its TTL: leave it alone. `issuedAt` of 0 means a token
+  // sealed before `iat` was carried through, which renews rather than being
+  // refused — the conservative direction, since the alternative signs someone
+  // out for holding an older cookie.
+  const age = session.issuedAt > 0 ? nowSeconds - session.issuedAt : Number.POSITIVE_INFINITY;
+  if (age < renewAfterSeconds()) return null;
 
   const maxAge = Math.min(SESSION_TTL_SECONDS, remaining);
   return { value: await seal(session, nowSeconds), maxAge };
@@ -162,7 +201,13 @@ export async function renewSession(
  */
 const SESSION_AUDIENCE = "fiamora:session";
 
-async function seal(session: Session, nowSeconds: number): Promise<string> {
+/**
+ * `Omit<Session, "issuedAt">` rather than `Session`, and the type is the point:
+ * `seal` PRODUCES `iat` from `nowSeconds`. Accepting an `issuedAt` it would
+ * then ignore is an invitation to pass a stale one and wonder why renewal
+ * stopped working.
+ */
+async function seal(session: Omit<Session, "issuedAt">, nowSeconds: number): Promise<string> {
   const expiry = Math.min(nowSeconds + SESSION_TTL_SECONDS, session.absoluteExpiry);
 
   return new EncryptJWT({

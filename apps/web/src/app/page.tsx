@@ -18,9 +18,11 @@ import { getSession } from "@/auth";
  * root has nothing of its own to say yet, and the honest thing for it to do is
  * send people where they were going.
  *
- * `getSession` rather than `getSessionAndRenew`: this is a redirect, not
- * activity worth extending a session for, and renewing on an unauthenticated
- * bounce would write a cookie on a route that never renders anything.
+ * IT DOES NOT RENEW, and no longer needs a sentence explaining which helper it
+ * declined to call. Renewal moved to middleware, which is the only context that
+ * sees an ordinary page view AND can write a cookie — this page is a Server
+ * Component and could never have done it. The helper this paragraph used to
+ * name had no caller anywhere and is gone.
  */
 export default async function Home() {
   const session = await getSession();

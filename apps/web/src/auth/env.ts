@@ -24,6 +24,27 @@ const authEnvSchema = z.object({
    * links, because there are none: sign-in is a code typed into our own form.
    */
   AUTH_URL: z.string().url().default("http://localhost:3000"),
+
+  /**
+   * How much of a session must have elapsed before a request re-issues it, in
+   * seconds. Default: half the 60-minute session life.
+   *
+   * A REAL KNOB, not a test hook, and the distinction matters because it is
+   * reachable in production. Renewal now runs in middleware on every matched
+   * request; the threshold is what stops that meaning a JWE encryption and a
+   * `Set-Cookie` per request. A deployment behind a cache may want it higher; a
+   * deployment that wants sessions to track activity closely may want it lower.
+   *
+   * ZERO IS PERMITTED AND MEANS "EVERY REQUEST", which is what makes the wiring
+   * testable through the front door. `pnpm smoke` sets it to 0 and then asserts
+   * that an ordinary page view really does come back with a renewed cookie —
+   * the claim A6 found nothing was making. The DEFAULT is proven separately, by
+   * the half-life unit tests, because a harness that moves the threshold cannot
+   * also be what proves where the threshold is.
+   *
+   * Coerced, because everything in `process.env` is a string.
+   */
+  AUTH_SESSION_RENEW_AFTER_SECONDS: z.coerce.number().int().min(0).max(60 * 60).optional(),
 });
 
 /**

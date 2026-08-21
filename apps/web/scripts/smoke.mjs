@@ -96,7 +96,18 @@ const server = spawn(
   "pnpm",
   ["exec", "next", MODE, ...(HTTPS ? ["--experimental-https"] : []), "-p", String(PORT)],
   {
-    env: { ...process.env, AUTH_URL: ORIGIN, AUTH_PROVIDER: "stub" },
+    // RENEW ON EVERY REQUEST, so the wiring is observable in a run that lasts
+    // seconds rather than the thirty minutes the default threshold needs. What
+    // is under test is whether Next INVOKES the middleware and whether the
+    // cookie it writes reaches the client — not where the threshold sits, which
+    // the half-life unit tests own. A harness that moved the threshold could not
+    // honestly also be what proves it.
+    env: {
+      ...process.env,
+      AUTH_URL: ORIGIN,
+      AUTH_PROVIDER: "stub",
+      AUTH_SESSION_RENEW_AFTER_SECONDS: "0",
+    },
     stdio: ["ignore", "pipe", "pipe"],
   },
 );
@@ -1610,6 +1621,69 @@ try {
     "the refused invite sign-in still provisioned a tenant — it must fail CLOSED",
   );
   log("a lost invite cookie fails closed, never into the issuer path");
+
+  // 19b. ROLLING RENEWAL IS ACTUALLY WIRED — the claim nothing was making.
+  //
+  //      `renewSession` shipped in #11 with unit tests proving it extends a
+  //      session correctly, and NO CALLER. A person working continuously was
+  //      signed out at 61 minutes with eleven hours of ceiling left, and every
+  //      test stayed green: the tests proved the function, and nothing proved
+  //      that anything ran it.
+  //
+  //      So this asserts the half a unit test structurally cannot — that Next
+  //      INVOKES the middleware on an ordinary page view and that the cookie it
+  //      writes comes back down the wire. The server runs with
+  //      AUTH_SESSION_RENEW_AFTER_SECONDS=0 so a run lasting seconds can see it;
+  //      WHERE the threshold sits is the unit tests' claim, not this one.
+  {
+    const beforeRenewal = await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } });
+    const renewedCookie = cookieNamed(beforeRenewal.headers.getSetCookie(), "fiamora_session");
+    assert(
+      renewedCookie !== undefined,
+      "an ordinary signed-in page view re-issued no session cookie — renewal has no caller",
+    );
+    // A LIVE cookie, not a clear. Asserted because `Max-Age=0` is also a
+    // `Set-Cookie` for this name, and a middleware bug that cleared the session
+    // on every request would satisfy the line above perfectly.
+    assert(
+      /Max-Age=(\d+)/i.test(renewedCookie) && !/Max-Age=0(;|$)/i.test(renewedCookie),
+      `renewal issued a cookie with no live Max-Age: ${renewedCookie}`,
+    );
+    // And it is a DIFFERENT value: a re-issued cookie whose payload never
+    // changed would extend nothing, because `exp` lives inside the token.
+    assert(
+      renewedCookie.split(";")[0] !== cookie,
+      "the re-issued session cookie is byte-identical — nothing was actually renewed",
+    );
+    // The renewed one still works, which is the point of renewing it.
+    const withRenewed = await fetch(`${ORIGIN}/signed-in`, {
+      headers: { cookie: renewedCookie.split(";")[0] },
+    });
+    assert(withRenewed.status === 200, `the renewed session cookie was refused: ${withRenewed.status}`);
+
+    // AND SIGN-OUT IS EXCLUDED FROM THE MATCHER, which is a correctness matter
+    // rather than an optimisation. Middleware runs before the route handler and
+    // its Set-Cookie travels on the same response, so an unexcluded sign-out
+    // carries one header renewing the session and another clearing it, with no
+    // guaranteed order between them.
+    const signOutProbe = await fetch(`${ORIGIN}/api/auth/sign-out`, {
+      method: "POST",
+      headers: { cookie },
+      redirect: "manual",
+    });
+    const onSignOut = signOutProbe.headers
+      .getSetCookie()
+      .filter((line) => cookieNamed([line], "fiamora_session") !== undefined);
+    assert(
+      onSignOut.length === 1,
+      `sign-out emitted ${onSignOut.length} session cookies — middleware is renewing the request that ends the session`,
+    );
+    assert(
+      /Max-Age=0(;|$)/i.test(onSignOut[0]),
+      `the one session cookie on sign-out is not a clear: ${onSignOut[0]}`,
+    );
+  }
+  log("rolling renewal is wired, and the request that ends a session does not extend it");
 
   // 20. SIGNING OUT CLEARS EVERY CREDENTIAL, and it cleared two of five.
   //
