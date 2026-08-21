@@ -249,6 +249,16 @@ describe("security substrate", () => {
         ["memberships", "memberships_tenant_isolation", "*"],
         ["offerings", "offerings_participant_read", "r"],
         ["offerings", "offerings_tenant_isolation", "*"],
+        // SPEC-0003 step 6 adds exactly ONE row, and it is a widening read.
+        //
+        // Note what step 6 did NOT need, because a reader who cannot see it
+        // stated will go looking for the migration that grants it: the
+        // OPERATOR's audit surface reads `orders`, `verdicts`, `events`,
+        // `ledger_entries` and `ledger_accounts`, every one of which already
+        // carries tenant isolation and a SELECT grant. An operator holds tenant
+        // context, so those policies already admit exactly their tenant's rows.
+        // Zero new policies there, zero new grants anywhere.
+        ["orders", "orders_participant_read", "r"],
         ["orders", "orders_tenant_isolation", "*"],
         ["participations", "participations_self_read", "r"],
         ["participations", "participations_tenant_isolation", "*"],
@@ -260,7 +270,7 @@ describe("security substrate", () => {
       expect(rows).toEqual(expected);
     });
 
-    it("pins the PREDICATE of the two cross-table reads, not just their names", async () => {
+    it("pins the PREDICATE of the three cross-table reads, not just their names", async () => {
       /*
        * The inventory above pins (table, name, command). For every other policy
        * that is enough, because the predicate is one column against one GUC and
@@ -282,7 +292,8 @@ describe("security substrate", () => {
            from pg_policy p
            join pg_class c on c.oid = p.polrelid
           where c.relnamespace = 'public'::regnamespace
-            and p.polname in ('offerings_participant_read', 'assets_participant_read')
+            and p.polname in ('offerings_participant_read', 'assets_participant_read',
+                              'orders_participant_read')
           order by p.polname`,
       );
 
@@ -303,6 +314,19 @@ describe("security substrate", () => {
             "((status = 'live'::text) AND (ruleset_version IS NOT NULL) AND (EXISTS ( SELECT 1 FROM participations p " +
             "WHERE ((p.marketplace_id = offerings.marketplace_id) AND (p.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) " +
             "AND (p.verified_at IS NOT NULL)))))",
+        },
+        {
+          // SPEC-0003 step 6. Reaches across to `participations` exactly as the
+          // offerings policy does, and carries NO `verified_at` clause — that
+          // policy answers "may this person be SHOWN a deal", this one answers
+          // "is this their own record". Dropping the `p.id` join, or widening
+          // `p.user_id`, would let one investor read another's orders while
+          // every other test in this file still passed.
+          polname: "orders_participant_read",
+          expr:
+            "(EXISTS ( SELECT 1 FROM participations p " +
+            "WHERE ((p.id = orders.participation_id) AND " +
+            "(p.user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid))))",
         },
       ]);
     });

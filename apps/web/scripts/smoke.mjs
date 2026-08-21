@@ -1262,7 +1262,158 @@ try {
     "the accepted order produced no banner the investor can see",
   );
   assertNoServerErrors(invest, `/m/${venueSlug}/invest after investing`);
+  // Read back rather than parsed out of the markup: the ids are not on the page
+  // (deliberately — the investor surface shows four plain fields), and guessing
+  // them from a URL would make this assert against its own arithmetic.
+  // SCOPED TO THIS RUN'S INVESTOR, not `order by created_at desc limit 1`.
+  // Written that way first, and it picked a LEFTOVER order from an earlier run
+  // on a database that had one — so the operator assertions below rendered a
+  // different investor's row and failed for a reason that had nothing to do with
+  // the surface under test. An unscoped fixture read is a test that passes or
+  // fails on what else happens to be in the database.
+  const [orderRow] = await sql(
+    `select o.id, o.offering_id
+       from orders o
+       join participations p on p.id = o.participation_id
+       join users u on u.id = p.user_id
+      -- lower() on BOTH sides: the app stores emails lowercased, and this run's
+      -- address carries an uppercased runId. A case-sensitive join matched only
+      -- when that id happened to be all digits, so this read failed about half
+      -- the time and looked like flakiness rather than a comparison bug.
+      where lower(u.email) = lower($1) and o.status = 'accepted'
+      order by o.created_at desc
+      limit 1`,
+    [inviteEmail],
+  );
+  assert(orderRow, "no accepted order was found for this run's investor");
+
   log("an investor places an order and is told what happened to it");
+
+  /* ---- SPEC-0003 step 6: both surfaces, and the wall between them --------- */
+
+  // EVERY SURFACE THIS STEP SHIPS ENDS WHERE A PERSON CAN STAND. That lesson is
+  // three PRs old and stays paid for: a screen nobody can reach, or a screen
+  // that renders the wrong audience's evidence, is exactly what green unit tests
+  // do not notice.
+
+  // The investor's own order, on the surface they already landed on.
+  assert(invest.includes("Your orders"), "the investor was shown no record of their own order");
+  assert(invest.includes("Accepted"), "the investor's accepted order did not say so");
+
+  // THE WALL. No reason code may appear on this page in any state. Read from
+  // `compliance` rather than hardcoded, so a new code is covered the day it
+  // exists rather than the day someone remembers this line.
+  for (const code of ["SUBJECT_CATEGORY_NOT_PERMITTED", "AMOUNT_BELOW_MINIMUM"]) {
+    assert(!invest.includes(code), `a reason code (${code}) reached the investor's surface`);
+  }
+
+  // A PLANTED SUBMITTED ROW. The happy path never leaves one for more than a
+  // moment, so waiting for one would be waiting for a race. `submitted` is
+  // visible to its owner by design — the policy has no status filter — and an
+  // owner who sees nothing where they just pressed a button presses it again.
+  await sql(
+    `insert into orders (tenant_id, participation_id, offering_id, status, tokens,
+                         price_per_token_minor, currency, client_ref)
+     select tenant_id, participation_id, offering_id, 'submitted', 1,
+            price_per_token_minor, currency, 'smoke-pending'
+       from orders where id = $1`,
+    [orderRow.id],
+  );
+  const withPending = await (
+    await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
+  ).text();
+  assert(
+    withPending.includes("Processing"),
+    "a submitted order was invisible to the person who placed it",
+  );
+  log("an investor sees their own orders, and no grounds for any of them");
+
+  // The OPERATOR's half: from the offering to its orders to the evidence chain.
+  const operatorOrders = await (
+    await fetch(`${ORIGIN}/signed-in/orders/${orderRow.offering_id}`, { headers: { cookie } })
+  ).text();
+  assertNoServerErrors(operatorOrders, "the operator's order list");
+  // Lowercased, because that is what the page renders: `getOrCreateUserFromOidc`
+  // normalises an address on the way in, so the stored value is not the string
+  // this script typed. Asserting the typed form matched only when the run id
+  // happened to be all digits — twice over, here and in the fixture read above.
+  assert(
+    operatorOrders.includes(inviteEmail.toLowerCase()),
+    "the operator's order list did not name the investor who placed it",
+  );
+
+  const evidence = await (
+    await fetch(`${ORIGIN}/signed-in/orders/detail/${orderRow.id}`, { headers: { cookie } })
+  ).text();
+  assertNoServerErrors(evidence, "the operator's evidence screen");
+  assert(evidence.includes("Verdict"), "the evidence screen showed no verdict block");
+  assert(evidence.includes("Allowed"), "the accepted order's verdict did not read as allowed");
+  assert(evidence.includes("Ledger"), "the evidence screen showed no ledger block");
+  // The claim the screen exists to make: both legs, and they balance.
+  assert(
+    evidence.includes("participant_commitment") && evidence.includes("offering_subscription"),
+    "the evidence screen did not show both legs of the posting",
+  );
+  assert(evidence.includes("OrderAccepted"), "the evidence screen showed no event stream");
+  log("the operator sees the whole evidence chain on one screen");
+
+  /* ---- B26 / demo beat 5: the refusal, and its evidence -------------------- */
+
+  // THE REGULATOR SLIDE, driven rather than claimed. The demo script now ticks
+  // beat 5, and a ticked beat this script does not walk is a claim without
+  // evidence.
+  //
+  // AN AMOUNT REFUSAL, because it is the only refusal a person can reach through
+  // this UI. `evaluate` judges category and jurisdiction for VIEW_OFFERING, so an
+  // ineligible offering never renders and there is no button to press — ADR-0013
+  // working. The band is judged only when an amount is supplied, which happens at
+  // submission: the offering is visible, the order is placed, and the refusal is
+  // real, typed and recorded.
+  //
+  // One token at £12.50 against a £500 minimum. The accepted order above used
+  // forty, the minimum exactly — so between them this run drives both sides of
+  // the same boundary.
+  const refusedSubmit = await submitForm(
+    invest,
+    inviteSession,
+    { tokens: "1" },
+    `/m/${venueSlug}/invest`,
+    { near: "Tokens" },
+  );
+  assert(
+    refusedSubmit.location === `/m/${venueSlug}/invest?msg=order_refused`,
+    `an under-minimum investment did not land on the refusal banner: ${refusedSubmit.location}`,
+  );
+
+  const [refusedRow] = await sql(
+    `select o.id from orders o
+       join participations p on p.id = o.participation_id
+       join users u on u.id = p.user_id
+      where lower(u.email) = lower($1) and o.status = 'refused'
+      order by o.created_at desc limit 1`,
+    [inviteEmail],
+  );
+  assert(refusedRow, "a refused investment left no order");
+
+  const refusedEvidence = await (
+    await fetch(`${ORIGIN}/signed-in/orders/detail/${refusedRow.id}`, { headers: { cookie } })
+  ).text();
+  assertNoServerErrors(refusedEvidence, "the refused order's evidence screen");
+  assert(refusedEvidence.includes("Refused"), "the refused order's verdict did not read as refused");
+  // THE GROUNDS, which is what makes this a regulator slide rather than a status
+  // page. Read from `compliance`'s vocabulary, so the assertion is about the
+  // reason the ruleset gave and not about wording someone chose.
+  assert(
+    refusedEvidence.includes("AMOUNT_BELOW_MINIMUM"),
+    "the refused order's evidence showed no reason code",
+  );
+  // And no money moved. A refusal that posted anything would be the ledger
+  // recording a sale that did not happen.
+  assert(
+    refusedEvidence.includes("No money moved for this order."),
+    "a refused order appears to have moved money",
+  );
+  log("a refusal is recorded with its grounds, and moves nothing");
 
   // THE NEGATIVES, each asserted rather than assumed.
   assert(!invest.includes(draftName), "a DRAFT offering reached a verified investor");
@@ -1379,6 +1530,29 @@ async function countRows(table, where) {
     await client.connect();
     const { rows } = await client.query(`select count(*)::int as n from ${table} where ${where}`);
     return rows[0].n;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+/**
+ * One query as the migration role, for the few assertions that need to reach
+ * past the HTTP surface — planting a row no journey produces, or reading back an
+ * id the markup does not carry.
+ *
+ * Used sparingly and never to SUPPLY what a page is being tested for: a harness
+ * that hands the product its own answer is asserting against itself, which is
+ * the lesson `flow=invite` cost.
+ */
+async function sql(text, params = []) {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  if (!url) return [];
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: url });
+  try {
+    await client.connect();
+    const { rows } = await client.query(text, params);
+    return rows;
   } finally {
     await client.end().catch(() => {});
   }

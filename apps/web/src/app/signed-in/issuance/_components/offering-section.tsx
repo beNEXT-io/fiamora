@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
@@ -233,6 +234,19 @@ export function OfferingSection({
                 <span className="font-mono text-xs text-neutral-500">
                   ruleset {offering.rulesetVersion}
                 </span>
+              ) : null}
+              {/* THE WAY IN TO THE AUDIT SURFACE (SPEC-0003 step 6), and only
+                  for a live offering: a draft has no orders, so a link there
+                  leads to a not-found and teaches the operator that the feature
+                  is broken. The way in to beat 3 is on the signed-in page for
+                  the same reason — a screen nobody can reach is not a screen. */}
+              {offering.status !== "draft" ? (
+                <Link
+                  href={`/signed-in/orders/${offering.id}`}
+                  className="text-xs underline underline-offset-4"
+                >
+                  Orders
+                </Link>
               ) : null}
               {offering.status === "draft" ? (
                 <form action={publish} className="ml-auto flex items-center gap-2">

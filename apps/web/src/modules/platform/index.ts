@@ -2855,3 +2855,221 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
 
   return { orderId: birth.id, status, reasons: outcome.reasons, deduplicated: false };
 }
+
+/* ------------------------------------------------------------------ */
+/* SPEC-0003 step 6 — reads for the two audit surfaces                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * How many rows either surface will show.
+ *
+ * The query asks for one MORE than this, so a truncated list can say so. A list
+ * that quietly stops at fifty is a list that lies about what happened, and on an
+ * audit surface that is the whole failure: the operator reads "these are the
+ * orders" and it is not true.
+ */
+export const ORDER_PAGE_SIZE = 50;
+
+/**
+ * What an order came to, from what the order itself recorded.
+ *
+ * THROUGH `ledger`, LIKE EVERY OTHER AMOUNT, and this function exists because
+ * the three readers below did it inline first — `row.tokens *
+ * row.pricePerTokenMinor`, three times, in `platform`. Iron rule 1 puts money
+ * arithmetic in `ledger`, and `multiplyMoney` was written for Q9's reason
+ * specifically: so that a COMPUTED amount cannot route around
+ * `assertRepresentable` the way one built by hand does. Three hand-built
+ * products routed around it.
+ *
+ * THE CEILING IS TAMPER EVIDENCE HERE, NOT A GATE, and that distinction is why
+ * re-asserting it on a read path is not redundant. These products were already
+ * judged at submission, when the order was written — so on the way back out
+ * there is nothing left to refuse a person for. What a failure means here is
+ * that a stored row no longer multiplies to something this system can represent,
+ * which is not a user error at all: it is a row that changed after it was
+ * judged, or a column that changed underneath it.
+ *
+ * A row whose product cannot exist must refuse LOUDLY rather than render
+ * politely. Formatting it anyway would put a number on an audit screen that the
+ * same module would refuse to parse back — which is the one thing an audit
+ * screen must never do.
+ */
+function considerationOf(row: {
+  tokens: bigint;
+  pricePerTokenMinor: bigint;
+  currency: string;
+}): bigint {
+  return multiplyMoney(moneyFromMinorUnits(row.pricePerTokenMinor, row.currency), row.tokens)
+    .amount;
+}
+
+export interface OwnOrder {
+  id: string;
+  status: "submitted" | "accepted" | "refused" | "unfilled";
+  tokens: bigint;
+  amountMinor: bigint;
+  currency: string;
+  createdAt: Date;
+}
+
+export interface OrderPage<T> {
+  rows: T[];
+  /** True when more exist than were returned. The surface must say so. */
+  truncated: boolean;
+}
+
+/**
+ * An investor's own orders, at one venue (SPEC-0003 step 6, ruling 1).
+ *
+ * UNDER `withUser` ALONE, with no tenant context anywhere — `orders_participant_read`
+ * is what admits these rows, and it reaches `participations` under the caller's
+ * own RLS. Establishing tenant context here would WIDEN the read to the whole
+ * tenant, because permissive policies OR (C1, founder ruling 1), and the widening
+ * would be invisible: more rows come back and nothing errors.
+ *
+ * IT RETURNS NO REASON CODES, NO VERDICT AND NO RULESET, and that is the wall
+ * this step is built around rather than an omission. What happened to their
+ * order is theirs; WHY is the operator's evidence. The banner at submission
+ * already told them the outcome — and grounds on this surface would let someone
+ * infer why an offering they cannot see was withheld, which is ADR-0013 failing
+ * from the inside out.
+ *
+ * The amount is computed from what the ORDER holds, never from the offering: the
+ * offering may have repriced, and this is a record of what was agreed. It is
+ * also why the offering's NAME is absent — `offerings_participant_read` requires
+ * `status = 'live'`, so a paused offering would render a blank, and these four
+ * fields are the four the row can always answer.
+ */
+export async function listOwnOrders(
+  userId: string,
+  marketplaceSlug: string,
+): Promise<OrderPage<OwnOrder>> {
+  const standing = await readParticipantStanding(userId, marketplaceSlug);
+  if (!standing) return { rows: [], truncated: false };
+
+  return withUser(userId, async (tx) => {
+    const rows = await tx
+      .select({
+        id: orders.id,
+        status: orders.status,
+        tokens: orders.tokens,
+        pricePerTokenMinor: orders.pricePerTokenMinor,
+        currency: orders.currency,
+        createdAt: orders.createdAt,
+      })
+      .from(orders)
+      .where(eq(orders.participationId, standing.participationId))
+      .orderBy(desc(orders.createdAt))
+      .limit(ORDER_PAGE_SIZE + 1);
+
+    return {
+      rows: rows.slice(0, ORDER_PAGE_SIZE).map((row) => ({
+        id: row.id,
+        status: row.status,
+        tokens: row.tokens,
+        amountMinor: considerationOf(row),
+        currency: row.currency,
+        createdAt: row.createdAt,
+      })),
+      truncated: rows.length > ORDER_PAGE_SIZE,
+    };
+  });
+}
+
+export interface OperatorOrder extends OwnOrder {
+  verdictId: string | null;
+  decidedAt: Date | null;
+  investorEmail: string;
+}
+
+/**
+ * One offering's orders, for its operator (SPEC-0003 step 6).
+ *
+ * TENANT FROM THE SESSION, NEVER FROM THE PATH. The caller passes a tenant it
+ * derived from `getTenantForUser`, and the offering id in the URL is a lookup
+ * key with no authority: an id belonging to another tenant simply reads empty
+ * under `orders_tenant_isolation`, and the page renders a not-found. There is
+ * no extra check to write because there is no way to express the attack — the
+ * policy already answered it.
+ */
+export async function listOrdersForOffering(
+  tenantId: string,
+  offeringId: string,
+): Promise<OrderPage<OperatorOrder>> {
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        id: orders.id,
+        status: orders.status,
+        tokens: orders.tokens,
+        pricePerTokenMinor: orders.pricePerTokenMinor,
+        currency: orders.currency,
+        createdAt: orders.createdAt,
+        verdictId: orders.verdictId,
+        decidedAt: orders.decidedAt,
+        investorEmail: users.email,
+      })
+      .from(orders)
+      .innerJoin(participations, eq(participations.id, orders.participationId))
+      .innerJoin(users, eq(users.id, participations.userId))
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.offeringId, offeringId)))
+      .orderBy(desc(orders.createdAt))
+      .limit(ORDER_PAGE_SIZE + 1);
+
+    return {
+      rows: rows.slice(0, ORDER_PAGE_SIZE).map((row) => ({
+        id: row.id,
+        status: row.status,
+        tokens: row.tokens,
+        amountMinor: considerationOf(row),
+        currency: row.currency,
+        createdAt: row.createdAt,
+        verdictId: row.verdictId,
+        decidedAt: row.decidedAt,
+        investorEmail: row.investorEmail,
+      })),
+      truncated: rows.length > ORDER_PAGE_SIZE,
+    };
+  });
+}
+
+export interface OrderDetail extends OperatorOrder {
+  offeringId: string;
+  offeringName: string;
+}
+
+/** One order and the offering it belongs to. Null when it is not this tenant's. */
+export async function readOrderForOperator(
+  tenantId: string,
+  orderId: string,
+): Promise<OrderDetail | null> {
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        id: orders.id,
+        status: orders.status,
+        tokens: orders.tokens,
+        pricePerTokenMinor: orders.pricePerTokenMinor,
+        currency: orders.currency,
+        createdAt: orders.createdAt,
+        verdictId: orders.verdictId,
+        decidedAt: orders.decidedAt,
+        investorEmail: users.email,
+        offeringId: orders.offeringId,
+        offeringName: offerings.name,
+      })
+      .from(orders)
+      .innerJoin(participations, eq(participations.id, orders.participationId))
+      .innerJoin(users, eq(users.id, participations.userId))
+      .innerJoin(offerings, eq(offerings.id, orders.offeringId))
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
+      .limit(1);
+
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      ...row,
+      amountMinor: considerationOf(row),
+    };
+  });
+}

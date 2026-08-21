@@ -12,7 +12,10 @@ import {
   type VisibleOffering,
   declareCategorisation,
   getPublicMarketplace,
+  type OrderPage,
+  type OwnOrder,
   listEligibleOfferings,
+  listOwnOrders,
   submitOrder,
   readParticipantStanding,
   startVerificationForParticipant,
@@ -83,6 +86,67 @@ const MESSAGES: Record<string, string> = {
  * while looking like it had solved the problem.
  */
 const CATEGORIES = INVESTOR_CATEGORIES.map((value) => ({ value, label: humanise(value) }));
+
+/**
+ * FOUR WORDS, and no fifth thing (SPEC-0003 step 6, founder ruling 1).
+ *
+ * An investor learns WHAT happened to their own order. WHY is the operator's
+ * evidence, and it stays there: no reason codes, no ruleset version, no verdict.
+ * The banner at submission already told them the outcome, and grounds on this
+ * surface would let someone infer why an offering they cannot see was withheld —
+ * ADR-0013's default-deny failing from the inside out.
+ *
+ * "Processing" exists because the policy has no status filter. A `submitted` row
+ * IS visible to its owner by design: a decision that has not landed is still
+ * their order, and an owner who sees nothing where they just pressed a button
+ * presses it again. The happy path never leaves one for more than a moment,
+ * which is exactly why smoke plants one rather than waiting for one.
+ */
+const ORDER_WORDS: Record<string, string> = {
+  submitted: "Processing",
+  accepted: "Accepted",
+  refused: "Not eligible",
+  unfilled: "Fully subscribed",
+};
+
+function OwnOrders({ page }: { page: OrderPage<OwnOrder> }) {
+  if (page.rows.length === 0) return null;
+
+  return (
+    <section className="mt-6 flex flex-col gap-2">
+      <h2 className="text-lg font-semibold tracking-tight">Your orders</h2>
+      <ul className="flex flex-col gap-2 text-sm">
+        {page.rows.map((order) => (
+          <li
+            key={order.id}
+            className="flex flex-wrap items-baseline justify-between gap-2 rounded border border-neutral-300 p-3"
+          >
+            <span className="font-medium">{ORDER_WORDS[order.status] ?? order.status}</span>
+            <span className="text-neutral-600">
+              {order.tokens.toString()} tokens ·{" "}
+              {/* Through the registry, like every other amount on this page. */}
+              {formatMoney({
+                amount: order.amountMinor,
+                currency: assertCurrency(order.currency),
+              })}
+            </span>
+            <time dateTime={order.createdAt.toISOString()} className="font-mono text-xs text-neutral-500">
+              {order.createdAt.toISOString().slice(0, 10)}
+            </time>
+          </li>
+        ))}
+      </ul>
+      {/* NO SILENT CAPS. A list that quietly stops is a list that lies about what
+          happened, and on a record of someone's own money that is the whole
+          failure. */}
+      {page.truncated ? (
+        <p className="text-xs text-neutral-500">
+          Showing your {page.rows.length} most recent orders.
+        </p>
+      ) : null}
+    </section>
+  );
+}
 
 /**
  * What an eligible participant sees.
@@ -349,6 +413,15 @@ export default async function InvestPage({
       ? await listEligibleOfferings(session.userId, slug)
       : [];
 
+  // Their own orders, and only ever their own — `orders_participant_read` is
+  // what admits these rows, under `withUser` with no tenant context anywhere.
+  // Asked only once there is a declared, verified participation, because that is
+  // the only state in which an order can exist.
+  const ownOrders =
+    standing.verifiedAt && standing.investorCategory
+      ? await listOwnOrders(session.userId, slug)
+      : { rows: [], truncated: false };
+
   const isStub = verificationEnv().KYC_PROVIDER === "stub";
   const simulationRef = isStub ? await readVerificationRef() : null;
 
@@ -365,7 +438,10 @@ export default async function InvestPage({
           what makes the start button honest: it is offered exactly when there is
           nothing to show progress on. */}
       {standing.verifiedAt && standing.investorCategory ? (
-        <OfferingList offerings={offerings} slug={slug} action={placeOrder} />
+        <>
+          <OfferingList offerings={offerings} slug={slug} action={placeOrder} />
+          <OwnOrders page={ownOrders} />
+        </>
       ) : standing.verifiedAt ? (
         /* THE DECLARATION GATE. Verified, but we do not yet know what they are —
            and `evaluate` cannot judge an undeclared subject, so there is nothing

@@ -1424,3 +1424,50 @@ export async function recordVerdict(request: RecordVerdictRequest): Promise<Reco
     return { verdictId: found.id, deduplicated: true };
   });
 }
+
+export interface VerdictView {
+  id: string;
+  action: string;
+  allowed: boolean;
+  reasons: string[];
+  rulesetVersion: string | null;
+  reference: string | null;
+  createdAt: Date;
+}
+
+/**
+ * One verdict, for the operator's evidence screen (SPEC-0003 step 6).
+ *
+ * READ-ONLY, and under tenant context — so it can only ever return a verdict
+ * belonging to the tenant asking. There is deliberately no participant-facing
+ * counterpart: reason codes are the OPERATOR's evidence, not the investor's
+ * notification, and an investor who could read the grounds could learn why an
+ * offering was withheld, which is ADR-0013's doctrine failing from the other
+ * side.
+ *
+ * `context` is NOT returned. It is the replay input and can hold whatever a
+ * future subject carries; a screen that renders it would be a screen that shows
+ * whatever gets added to it next, which is not a decision this function should
+ * make on a page's behalf.
+ */
+export async function readVerdict(tenantId: string, verdictId: string): Promise<VerdictView | null> {
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        id: verdicts.id,
+        action: verdicts.action,
+        allowed: verdicts.allowed,
+        reasons: verdicts.reasons,
+        rulesetVersion: verdicts.rulesetVersion,
+        reference: verdicts.reference,
+        createdAt: verdicts.createdAt,
+      })
+      .from(verdicts)
+      .where(and(eq(verdicts.tenantId, tenantId), eq(verdicts.id, verdictId)))
+      .limit(1);
+
+    const row = rows[0];
+    if (!row) return null;
+    return { ...row, reasons: [...row.reasons] };
+  });
+}
