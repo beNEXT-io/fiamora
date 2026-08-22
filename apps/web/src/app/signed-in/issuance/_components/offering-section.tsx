@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { logDriverError } from "@/app/_lib/log";
+import { logServerError } from "@/log";
 import { getSession } from "@/auth";
 import {
   InvalidAmountError,
@@ -166,7 +167,7 @@ export function OfferingSection({
         // narrows a *driver* error down to name/code/constraint, which for a
         // typed error would discard the only three facts worth having. Currency
         // codes are identifiers, not amounts, so there is nothing to withhold.
-        console.error("[platform] publishOffering refused a currency mismatch", {
+        logServerError("platform", "publishOffering refused a currency mismatch", {
           assetId: cause.assetId,
           offeringCurrency: cause.offeringCurrency,
           denominationCurrency: cause.denominationCurrency,

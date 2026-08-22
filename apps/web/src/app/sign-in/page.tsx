@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { readInviteHop } from "@/app/_lib/invite-cookie";
+import { logServerError } from "@/log";
 import { PendingSignInTooLargeError } from "@/auth/pending";
 import {
   InvalidSignInCodeError,
@@ -127,7 +128,7 @@ export default async function SignInPage({
       try {
         await startSignIn(email.data);
       } catch (cause) {
-        console.error("[auth] startSignIn failed", cause instanceof Error ? cause.name : "unknown");
+        logServerError("auth", "startSignIn failed", cause instanceof Error ? cause.name : "unknown");
         // The one failure that must NOT look like success: no attempt was
         // stored, so sending them to the code form would be the infinite loop
         // the size guard exists to prevent. This failure is ours, not theirs,
@@ -203,7 +204,7 @@ export default async function SignInPage({
       identity = await completeSignIn(code.data);
     } catch (cause) {
       if (!(cause instanceof InvalidSignInCodeError)) {
-        console.error("[auth] completeSignIn failed", cause instanceof Error ? cause.name : "unknown");
+        logServerError("auth", "completeSignIn failed", cause instanceof Error ? cause.name : "unknown");
       }
       redirect("/sign-in?error=invalid_code");
     }
@@ -281,7 +282,7 @@ export default async function SignInPage({
     } catch (cause) {
       // The code was valid, so this is our failure, not theirs. Say so rather
       // than blaming the code they just typed correctly.
-      console.error("[auth] provisioning after sign-in failed", cause);
+      logServerError("auth", "provisioning after sign-in failed", cause);
       redirect("/sign-in?error=failed");
     }
 

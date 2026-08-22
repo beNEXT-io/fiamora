@@ -1,3 +1,5 @@
+import { logServerError } from "@/log";
+
 /**
  * Server-action error logging — one narrowing, in one place.
  *
@@ -24,8 +26,14 @@
  *
  * `name`, `code` and `constraint` are diagnosis without disclosure — they say
  * which rule the database refused and never what was handed to it.
+ *
+ * The narrowing stays here; the REPORTING goes through `logServerError`, which
+ * marks the line so `pnpm smoke` can see it. This function's output was the
+ * exact line the old net missed — `[platform] createAsset failed { … }` carries
+ * neither `⨯` nor `Error:`, so the app's most common error path was invisible to
+ * the harness watching for errors (#82).
  */
 export function logDriverError(module: string, operation: string, cause: unknown): void {
   const { name, code, constraint } = cause as Record<string, unknown>;
-  console.error(`[${module}] ${operation} failed`, { name, code, constraint });
+  logServerError(module, `${operation} failed`, { name, code, constraint });
 }
