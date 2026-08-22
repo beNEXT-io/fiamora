@@ -1,5 +1,6 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { Pool } from "pg";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { TenantContextLeakError, db, withUser } from "@/db";
 import { appPool, ownerPool } from "@/db/__tests__/helpers";
@@ -169,57 +170,55 @@ describe("the investor read path", () => {
   describe("B9: investor reads run under withUser ALONE", () => {
     it("REFUSES to run with tenant context already established", async () => {
       /*
-       * Simulated at the ROLE, because that is the only way to produce the
-       * condition today — and the fact that it is hard to produce is worth
-       * knowing rather than glossing.
+       * Produced IN-SESSION, on a connection this test owns.
        *
        * `withTenant` sets its GUC transaction-locally, so it cannot survive its
        * own transaction; and a nested `db.transaction` takes a DIFFERENT pooled
-       * connection, so it does not inherit one either (probed, not assumed).
-       * A session default on the role is what a connection arriving with tenant
-       * context already set actually looks like.
+       * connection, so it does not inherit one either (probed, not assumed). So
+       * the condition has to be built deliberately: a pool of exactly one
+       * connection, that connection carrying `app.tenant_id` at SESSION scope,
+       * and `withUser` pointed at it for the length of the assertion.
+       *
+       * This replaces an earlier version that produced the same condition by
+       * setting a role-level session default at the cluster. That worked, and it
+       * leaked: role settings live in `pg_db_role_setting`, outside any
+       * transaction and outside the process, so anything that stopped its
+       * `finally` completing — a killed worker, a bail, an interrupt — left the
+       * whole suite reading as one tenant, across later runs, until something
+       * reset it. Measured at 131 failures in 674 on a throwaway cluster. Its
+       * disinfection burst was a second problem: a hand-picked count of
+       * connections checked against the driver's UNPINNED default pool size,
+       * which is the mirror shape iron-rule 15 forbids. The verbatim statement
+       * and the measurement are in this PR's body, which is the evidence layer.
+       *
+       * A session-scoped setting on a pool we own cannot do any of that: the
+       * pool is closed in a `finally`, and if the process dies the socket dies
+       * with it. There is no cluster state to reset, so there is no `finally` to
+       * skip.
+       *
+       * THE TRADE, STATED: the assertion runs against a different pool instance
+       * than production's, routed in by spying `db.transaction`. It is safe
+       * because the drift direction fails LOUD — if `withUser` ever stops
+       * routing through `db.transaction`, the spy intercepts nothing, no context
+       * is planted, the guard has nothing to catch, and this test FAILS. A dead
+       * spy cannot make it silently pass.
        */
-      await owner.query(`alter role fiamora_app set app.tenant_id = '${TENANT_A}'`);
+      const scopedPool = new Pool({ connectionString: process.env.APP_DATABASE_URL, max: 1 });
+      const transaction = vi.spyOn(db, "transaction");
       try {
-        // A fresh pool, so the setting is picked up rather than depending on
-        // whether an idle connection predates it.
-        const probe = appPool();
-        try {
-          await expect(
-            probe.query(`select 1`).then(() => withUser(INVESTOR, async () => "unreachable")),
-          ).rejects.toThrow(TenantContextLeakError);
-        } finally {
-          await probe.end();
-        }
-      } finally {
-        // Always reset: leaving a tenant default on the app role would make
-        // every later test in the suite read as that tenant.
-        await owner.query(`alter role fiamora_app reset app.tenant_id`);
-        // AND drop every connection opened while it was set. A session default
-        // is applied when a connection STARTS, so resetting the role does not
-        // disinfect a pooled connection that already picked it up — it would
-        // ride into the next test and quietly widen its reads. Found by this
-        // test polluting the three that ran after it.
-        // DISINFECTED, NOT TERMINATED.
-        //
-        // A session default is applied when a connection STARTS, so resetting
-        // the role does not clean a pooled connection that already picked it up
-        // — it rides into the next test and widens its reads. The obvious fix,
-        // `pg_terminate_backend`, was tried twice and is wrong both times: it
-        // made a concurrency test in another file time out intermittently, and
-        // then it failed CI outright, because killing a pooled socket raises an
-        // asynchronous `57P01` that surfaces as an unhandled rejection long
-        // after this test has passed. Every test still passed; the run still
-        // failed.
-        //
-        // So the GUC is cleared in place instead. The burst is wider than the
-        // pool so every connection is handed out and cleaned, and nothing is
-        // destroyed, which means nothing can error later.
-        await Promise.all(
-          Array.from({ length: 16 }, () =>
-            db.execute(sql`select set_config('app.tenant_id', '', false)`),
-          ),
+        const scoped = drizzle(scopedPool);
+        // max: 1, so this lands on the only connection the pool will ever hand
+        // out — including to the transaction below.
+        await scoped.execute(sql`select set_config('app.tenant_id', ${TENANT_A}, false)`);
+        transaction.mockImplementation(((fn: Parameters<typeof scoped.transaction>[0]) =>
+          scoped.transaction(fn)) as unknown as typeof db.transaction);
+
+        await expect(withUser(INVESTOR, async () => "unreachable")).rejects.toThrow(
+          TenantContextLeakError,
         );
+      } finally {
+        transaction.mockRestore();
+        await scopedPool.end();
       }
     });
 
