@@ -1,0 +1,9 @@
+[package]
+name = "seed"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# PUBLIC, GPL-3.0. Pinned to a commit once the build is proven.
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "main", features = ["std", "backend_bp", "serde"] }

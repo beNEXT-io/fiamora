@@ -1,0 +1,12 @@
+{
+  "name": "chain-spike-ts",
+  "private": true,
+  "type": "module",
+  "description": "SPIKE-0001 throwaway chain drivers. Outside the pnpm workspace on purpose.",
+  "scripts": {
+    "meta": "node dump-metadata.mjs"
+  },
+  "dependencies": {
+    "@polkadot/api": "^16.5.6"
+  }
+}
