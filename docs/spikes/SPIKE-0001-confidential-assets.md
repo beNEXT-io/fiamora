@@ -230,6 +230,65 @@ will be early on that path against a real chain.
 
 ---
 
+## Q6 — timings, and the one that shapes the design
+
+Measured on this machine (Apple Silicon, `cargo bench --bench leg_decrypt`,
+release profile with `lto = "fat"`), decrypting one settlement leg:
+
+| Amount (minor units) | Decrypt time |
+|---|---|
+| 0 – 100,000,000 (10⁸) | **0.001 s** (flat) |
+| 10⁹ | 0.002 s |
+| 10¹⁰ | 0.019 s |
+| 10¹¹ | 0.032 s |
+| 10¹² | 0.218 s |
+| 10¹³ | **1.942 s** |
+| 2⁴⁰ | 0.226 s |
+| 2⁴¹ | 0.434 s |
+| 2⁴² | 0.849 s |
+| 2⁴³ | 1.750 s |
+| 2⁴⁴ | 3.436 s |
+| 2⁴⁵ | **6.800 s** — the bench stops itself here, "exceeded threshold of 4.0 secs" |
+
+Criterion's own sampling of the flat region: **≈655 µs** per decryption,
+consistent across amounts from 100 to 100,000.
+
+**Decryption cost doubles with every bit of the amount above roughly 2³⁰.** This
+is discrete-log recovery — the protocol docs say as much: *"amount and (when
+encrypted) asset-id are chosen to be small enough that recovering the scalar from
+a group element is feasible for authorized parties."* The cost is √n in the
+amount, and the crate ships a `large_baby_steps` feature (on by default) that
+trades memory for speed on exactly this.
+
+### Why this is a design input, not trivia
+
+**Fiamora, as auditor and mediator, decrypts every leg.** So the asset's
+`decimals` choice directly sets the platform's per-leg CPU cost, superlinearly.
+With the testnet convention of `decimals = 6`:
+
+| Instrument value | Minor units | Mediator cost per leg |
+|---|---|---|
+| £1,000 | 10⁹ | 2 ms |
+| £1,000,000 | 10¹² | 0.22 s |
+| £10,000,000 | 10¹³ | **1.9 s** |
+
+At `decimals = 2`, that £10M leg costs 2 ms instead of 1.9 s.
+
+**Two things follow for SPEC-0004.** Choose the chain asset's `decimals` as small
+as the instrument honestly allows — the mediator pays for magnitude on every
+single leg, forever. And keep that decision **separate from the ledger's currency
+registry** (iron rule 1): the chain's `decimals: u8` is a token-granularity
+choice driven by decryption cost, not a currency's minor-unit scale, and
+conflating them would import a performance constraint into the money model.
+
+The pallet's own `maxTotalSupply` of 2⁴⁸−1 sits well past the point where a
+single decryption takes minutes.
+
+*(Not yet measured: proof generation time, and end-to-end settlement wall clock.
+Those need the chain.)*
+
+---
+
 ## Q10 — what contradicts the frame
 
 Four independent surveys — the crate, the developer docs, the reference UI, and
