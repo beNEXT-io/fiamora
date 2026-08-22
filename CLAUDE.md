@@ -60,11 +60,31 @@ pnpm install          # first run
 pnpm repo:sync        # onto a current main; prune merged branches (rule 14)
 pnpm db:up            # local Postgres 16 via docker compose
 pnpm db:migrate       # apply migrations
+pnpm db:replay        # drop and replay from 0000 (refuses a non-local target)
 pnpm dev              # http://localhost:3000
 pnpm test             # vitest
 pnpm typecheck        # tsc --noEmit
 pnpm lint
+pnpm chain            # THE verification chain — see below
 ```
+
+**`pnpm chain` is the verification chain**, and it is one object rather than a
+remembered sequence: `clean` → `db:replay` (from `0000`) → `typecheck` → `lint`
+→ `test` → `smoke` → `smoke:https` → `smoke:webkit`, stopping at the first
+non-zero exit. Evidence claims are made about *chains* — "three consecutive
+chains at exit 0" — so there has to be something to run three times. It starts by
+removing `.next`: a per-PR local `pnpm smoke` may keep its incremental cache for
+speed, the chain may not, because a corrupted cache has already produced a
+failure that had nothing to do with the code (#82).
+
+**It is destructive, deliberately.** `db:replay` DROPS the local database's
+`public` and `drizzle` schemas and rebuilds them from `0000` — every local row
+goes, which is the point (evidence about a database that accumulated state is
+evidence about the accumulation). Run `pnpm test` or `pnpm smoke` for an ordinary
+check; run `pnpm chain` when the claim is about a chain. It also needs WebKit
+installed for its last step (`pnpm exec playwright install webkit`), without
+which the chain fails at `smoke:webkit` for a missing dependency rather than a
+regression.
 
 ## Workflow (how we build)
 
@@ -109,9 +129,9 @@ pnpm lint
    `git rebase --onto <new-base> <old-parent>`, never manual resolution, which
    re-applies or drops work by hand. **Done means**: the branch's diff against
    the new base shows only this PR's own files; the parent's landed content is
-   spot-verified present in the base; and the full verification chain has run
-   against the new base. Hit three times — PR #43, PR #50, and the #46
-   near-miss.
+   spot-verified present in the base; and the full verification chain —
+   `pnpm chain` — has run against the new base. Hit three times — PR #43,
+   PR #50, and the #46 near-miss.
 9. **A fix applied by hand in more than two places is automatically a flagged
    item**, whether or not it is finished. Three copies means the fourth gets
    missed, and the copies that matter are the ones nobody remembered.

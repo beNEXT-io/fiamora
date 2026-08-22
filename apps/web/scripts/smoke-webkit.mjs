@@ -45,6 +45,12 @@ if (existsSync(".env")) process.loadEnvFile(".env");
 const PORT = Number(process.env.SMOKE_WEBKIT_PORT ?? 3310);
 const ORIGIN = `https://localhost:${PORT}`;
 const CERT_DIR = path.resolve(import.meta.dirname, "..", "certificates");
+// Next generates a self-signed localhost certificate for --experimental-https,
+// so nothing in this process can chain it to a real root. Needed by the readiness
+// gate, which asks the serving surface over TLS. Scoped to a harness talking to
+// its own child on localhost — the same allowance, for the same reason, that
+// `smoke.mjs` makes. WebKit is told separately via `ignoreHTTPSErrors`.
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 
 let output = "";
 let browser;
@@ -256,6 +262,49 @@ async function cleanUp() {
 }
 
 
+/**
+ * Blocks until the server is STABLY SERVING, or fails loud. Same gate as
+ * `smoke.mjs`, and here it replaces something weaker in kind.
+ *
+ * The previous version scraped the server's own log for `Ready in`. That is a
+ * mirror: it believes what the process SAYS about itself instead of asking the
+ * serving surface whether it answers. It also could not distinguish "compiled"
+ * from "accepting connections", which is the exact gap `fetch failed` fell
+ * through in #81.
+ *
+ * Three consecutive answers, one probe interval apart, `Connection: close` so the
+ * gate leaves no probe socket behind for the first real request to inherit. The
+ * claim is precisely "stably serving across three probe intervals" — nothing
+ * stronger. The dev-server residual is the same one `smoke.mjs` records.
+ */
+const READY_PROBES = 3;
+const PROBE_INTERVAL_MS = 500;
+const BOOT_TIMEOUT_MS = 120_000;
+
+async function waitForBoot() {
+  const started = Date.now();
+  const deadline = started + BOOT_TIMEOUT_MS;
+  let consecutive = 0;
+
+  while (Date.now() < deadline) {
+    if (server.exitCode !== null) throw new Error(`server exited with code ${server.exitCode}`);
+    try {
+      await fetch(`${ORIGIN}/sign-in`, { headers: { connection: "close" } });
+      if (++consecutive >= READY_PROBES) return;
+    } catch {
+      consecutive = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, PROBE_INTERVAL_MS));
+  }
+
+  const elapsed = Date.now() - started;
+  throw new Error(
+    `server did not serve ${READY_PROBES} consecutive probes within ${BOOT_TIMEOUT_MS}ms ` +
+      `(gave up after ${elapsed}ms, ${consecutive} consecutive at the end). ` +
+      `Last of its own output:\n${output.trimEnd().split("\n").slice(-12).join("\n")}`,
+  );
+}
+
 async function main() {
   server = spawn("pnpm", ["exec", "next", "dev", "--experimental-https", "-p", String(PORT)], {
     cwd: path.resolve(import.meta.dirname, ".."),
@@ -265,11 +314,7 @@ async function main() {
   server.stderr.on("data", (d) => (output += d.toString()));
 
   log(`booting \`next dev --experimental-https\` on ${ORIGIN}`);
-  for (let i = 0; i < 120; i += 1) {
-    if (/Ready in/.test(output)) break;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    if (i === 119) throw new Error(`server never became ready:\n${output}`);
-  }
+  await waitForBoot();
 
   browser = await webkit.launch();
   log(`WebKit ${browser.version()}`);
