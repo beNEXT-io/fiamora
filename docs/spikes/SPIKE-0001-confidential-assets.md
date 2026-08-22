@@ -230,6 +230,96 @@ will be early on that path against a real chain.
 
 ---
 
+## The SCALE joint — verified, and the architecture holds
+
+The single risk everything rested on: `polymesh-dart` builds the proof,
+`polymesh-api`'s generated type is what the extrinsic takes, and nobody had
+checked that one decodes as the other. Measured:
+
+```
+dart proof  : 195 bytes, self-verifies
+DECODE      : OK — polymesh-api accepted polymesh-dart's bytes
+re-encode   : 195 bytes
+byte-identical round trip: true
+```
+
+The generated type is
+`polymesh_api::polymesh::types::polymesh_dart::bp::keys::AccountRegistrationProof`
+— the chain client's type tree mirrors the crate's own module path, because the
+chain's types *are* the crate's types.
+
+Both crates also **build together**, exit 0 — the `sp-*` version collision the
+surveys feared does not occur, because `polymesh-dart` pulls its forked `sp-io`
+only under a non-default feature.
+
+**The Rust-native architecture is therefore confirmed, not assumed.**
+
+### The chain client, chosen
+
+`polymesh-api` 3.14 (Apache-2.0) over raw `subxt`: it ships generated bindings
+for `pallet_confidential_assets` rather than requiring us to codegen and maintain
+them, and `polymesh_v8` is a default feature.
+
+One drift to know: the bundled metadata is spec **8000010**; live testnet is
+**8001000**. The crate has a `download_metadata` feature that codegens against a
+live node URL, which is the right setting for a service that must track the
+chain.
+
+### Dependency pinning
+
+`polymesh-dart` is pinned by **rev `175cbcfce1c40023126124ed0a91223faa225f07`**,
+not by branch. `main` moves, and a floating rev makes every byte count and timing
+in this report unreproducible. Upgrades are deliberate from here.
+
+---
+
+## Q3 — key material, measured
+
+| Item | Value |
+|---|---|
+| `init_params()` | 2,171,059 bytes, **3.24 s** — cached to disk, never regenerated per run |
+| Account public key | **32 bytes** SCALE |
+| Encryption public key | **32 bytes** SCALE |
+| `AccountPublicKeys` (pair) | **64 bytes** |
+| `AccountRegistrationProof` (1 account) | **195 bytes**, generated in **2.5 ms** |
+| Determinism | same seed + path → identical keys (asserted) |
+| Identity binding | proof verifies against its own identity, fails against another (both asserted) |
+
+### A reproducible defect in the path a platform would reach for first
+
+`MasterSeed::derive_account_keys(path)` produces keys whose registration proof
+**does not verify**, while `AccountKeys::rand` and `AccountKeys::from_seed` both
+do:
+
+```
+  isolating by key source:
+    AccountKeys::rand        -> verifies
+    AccountKeys::from_seed   -> verifies
+    MasterSeed::derive m/0   -> FAILS: ProofVerificationError("Signature key proof verification failed")
+    same identity            -> true
+    different identity       -> false
+```
+
+Identity binding is correct in every case, so the proof machinery is sound and
+the derivation is not.
+
+**Suspected cause, from reading the source — labelled as suspected, not proven.**
+`derive_account_keys` destructures `((acct_sk, acct_pk), (enc_sk, enc_pk))` from a
+call whose generators are passed **`(enc_key_gen, sig_key_gen)`** — encryption
+first. If `derive_keys` returns in argument order, the two keypairs are swapped,
+which is exactly the symptom. It could not be tested from outside: `AccountKeys.enc`
+is an `EncryptionKeyPair` and `.acct` an `AccountKeyPair`, so a caller cannot
+exchange them — and worth noting for the bug report, both wrap scalars on the
+**same curve**, so a swapped assignment inside the crate would not be caught by
+the type system either.
+
+**Why this matters beyond the spike**: hierarchical derivation from one master
+seed is precisely the shape a platform holding many confidential accounts would
+adopt. **Workaround in use here**: `AccountKeys::from_seed` per account, which
+verifies. **Routed to the CA team** — see parked questions.
+
+---
+
 ## Q6 — timings, and the one that shapes the design
 
 Measured on this machine (Apple Silicon, `cargo bench --bench leg_decrypt`,
