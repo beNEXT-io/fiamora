@@ -524,9 +524,52 @@ as `Identity.cdd_register_did` by a permissioned registrar. The new DID carries
 **no** `CustomerDueDiligence` claim and `identity_getDidStatus` returns
 `"Active"`. SS58 prefix 42, token decimals 6.
 
-*(Not yet run — recorded from the deployed demo bundle. An older endpoint at
-`urjfdjjfff.devnet-onboard.polymesh.dev` still appears in a stale `.env.example`;
-prefer the one above.)*
+### Run, and verified on chain rather than from the HTTP reply
+
+Three throwaway sr25519 signers were generated locally (mnemonics written to a
+`0600` gitignored `.env`, never echoed), then onboarded one at a time:
+
+```
+$ curl -s -X POST -H 'content-type: application/json' \
+    -d '{"targetAccount":"5GU5mGBydNV5EfCsD2U14Fjd6coKhdUv8XEj1oGFCcZYcexK"}' \
+    https://pnlytqkx.testnet-onboarding.polymesh.live
+{"success":true,"did":"0x56121724b1981ec1a2e093839294dc2556478d804e20dcf43d23de3770992deb",
+ "targetAccount":"5GU5mGBydNV5EfCsD2U14Fjd6coKhdUv8XEj1oGFCcZYcexK"}
+HTTP 200
+```
+
+Then asked the chain, because an HTTP 200 is not evidence:
+
+```
+chain: Polymesh Testnet  |  token: POLYX (6 dp)
+
+issuer    5GU5mGBydNV5EfCsD2U14Fjd6coKhdUv8XEj1oGFCcZYcexK
+  keyRecords : {"primaryKey":"0x56121724…992deb"}
+  free POLYX : 100000000000 (100,000)
+  CDD claims : 0 found for this DID
+
+investor  5D743Tz1PTcLYMBQS1eJhtSWcKNRS2gibwG6D2Ci1vBRUqFk
+  keyRecords : {"primaryKey":"0x4f444e6e…9ccea0"}
+  free POLYX : 100000000000 (100,000)
+  CDD claims : 0 found for this DID
+
+platform  5E1w9hEhF3j7Ru31XwtxuWUfRemKF3YxL3sxQZWPT48eWW5s
+  keyRecords : {"primaryKey":"0xea209119…4f7652"}
+  free POLYX : 100000000000 (100,000)
+  CDD claims : 0 found for this DID
+```
+
+**Measured, not merely reported: a v8 testnet DID carries zero CDD claims.** The
+onboarding service issues an identity and 100,000 POLYX; it issues no
+`CustomerDueDiligence`. Anything downstream that treats "has a DID" as "is
+KYC'd" is reading the pre-v8 model — which is why, per Q10(c), the mediator's
+signature is the only gate the chain enforces.
+
+One pause of ~65 s between accounts avoided the rate limit; no 429 was hit.
+
+*(An older endpoint at `urjfdjjfff.devnet-onboard.polymesh.dev` still appears in
+a stale `.env.example` upstream; the one above came from the deployed bundle and
+is the one that works.)*
 
 ---
 
