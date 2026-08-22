@@ -275,4 +275,17 @@ Deliberately deferred from the target architecture, with their triggers:
   already models "start, then complete with an opaque continuation", so reviving
   this is a provider change, not an interface change.
 
+- The verification chain flips to `--start` — `pnpm chain` boots `next dev` at
+  every smoke, so the artifact it verifies is not the artifact that ships. The
+  readiness gate added by #77 PR A is MITIGATED-not-killed for exactly this
+  reason: under a dev server a first-compile restart is harness noise, while
+  under a production build the same answer-then-drop would be the app failing,
+  and the chain should go red on it. Booked rather than built because the
+  production-mode smoke does not work yet (issue #60 — `--start` returns 500 on
+  `/sign-in`, pre-existing), so flipping the chain today would only make it red
+  for a reason unrelated to determinism. **Trigger: the deploy slice**, whose
+  inheritance list this joins beside the production-mode smoke and CSP —
+  building `next build` and running the smokes in start mode is one change once
+  #60 is fixed, not a rewrite.
+
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.

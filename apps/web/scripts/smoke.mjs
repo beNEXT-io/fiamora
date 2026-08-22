@@ -69,6 +69,11 @@ const ORIGIN = `${HTTPS ? "https" : "http"}://localhost:${PORT}`;
 // talking to its own child on localhost.
 if (HTTPS) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 const BOOT_TIMEOUT_MS = 120_000;
+// Declared here rather than beside `waitForBoot`: the gate is CALLED from
+// top-level code far above that definition, and a `const` is in its temporal
+// dead zone until its own line runs.
+const READY_PROBES = 3;
+const PROBE_INTERVAL_MS = 500;
 
 const log = (message) => console.log(`  ${message}`);
 const fail = (message) => {
@@ -2056,19 +2061,66 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+/**
+ * Blocks until the server is STABLY SERVING, or fails loud.
+ *
+ * A GATE, NOT A DELAY, AND NOT A RETRY. The distinction this slice is built on:
+ * polling a readiness surface before the run begins is a gate; re-running an
+ * assertion until it goes green is a lie. Nothing below retries an assertion,
+ * and nothing sleeps for a fixed guess at how long a boot takes.
+ *
+ * WHY THREE PROBES AND NOT ONE. There was already a gate here, and it was not
+ * enough: it returned on the FIRST answer, which proves "it replied once", not
+ * "it is serving". #81's chain saw `pnpm smoke` exit 1 with `fetch failed`
+ * immediately after boot — a connection-level failure, raised after the old gate
+ * had already returned — and two consecutive re-runs passed clean. A server that
+ * answers one probe and then drops the socket satisfied the old guarantee.
+ *
+ * So the claim this makes is exactly: STABLY SERVING ACROSS THREE PROBE
+ * INTERVALS. Not "ready", which would be a stronger claim than three probes can
+ * support.
+ *
+ * `Connection: close` on every probe so the gate asks for a socket it does not
+ * leave behind. The probes exist to answer a question, not to warm a pool, and
+ * a probe socket the first real request might inherit is a way for the gate's
+ * own success to become the next call's failure. Measured: the header is sent
+ * and arrives (the server sees `close`, not `keep-alive`). NOT measured, and so
+ * not claimed: whether the driver would otherwise have reused it here — asking
+ * for `close` removes the question rather than answering it.
+ *
+ * RESIDUAL, STATED RATHER THAN CLAIMED AWAY: the chain boots `next dev` (MODE is
+ * `start` only under `--start`, which no chain script passes). A dev server may
+ * legitimately restart itself on first compile, so this MITIGATES the race
+ * rather than killing it. If `fetch failed` recurs across the three chains, this
+ * reopens. Under a production build the same symptom would be the APP dropping a
+ * connection after three stable probes, which is something the chain SHOULD go
+ * red on — that path arrives with the deploy slice (#60).
+ */
 async function waitForBoot() {
-  const deadline = Date.now() + BOOT_TIMEOUT_MS;
+  const started = Date.now();
+  const deadline = started + BOOT_TIMEOUT_MS;
+  let consecutive = 0;
+
   while (Date.now() < deadline) {
     if (server.exitCode !== null) throw new Error(`server exited with code ${server.exitCode}`);
     try {
-      const response = await fetch(`${ORIGIN}/sign-in`);
       // Any HTTP answer means it is listening; status is checked by the caller.
-      if (response) return;
+      await fetch(`${ORIGIN}/sign-in`, { headers: { connection: "close" } });
+      if (++consecutive >= READY_PROBES) return;
     } catch {
-      await sleep(500);
+      // One refusal resets the count: three CONSECUTIVE answers is the claim,
+      // and a server that flaps has not made it.
+      consecutive = 0;
     }
+    await sleep(PROBE_INTERVAL_MS);
   }
-  throw new Error(`server did not become ready within ${BOOT_TIMEOUT_MS}ms`);
+
+  const elapsed = Date.now() - started;
+  throw new Error(
+    `server did not serve ${READY_PROBES} consecutive probes within ${BOOT_TIMEOUT_MS}ms ` +
+      `(gave up after ${elapsed}ms, ${consecutive} consecutive at the end). ` +
+      `Last of its own output:\n${output.trimEnd().split("\n").slice(-12).join("\n")}`,
+  );
 }
 
 /**
