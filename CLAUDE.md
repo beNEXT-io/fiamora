@@ -77,6 +77,15 @@ removing `.next`: a per-PR local `pnpm smoke` may keep its incremental cache for
 speed, the chain may not, because a corrupted cache has already produced a
 failure that had nothing to do with the code (#82).
 
+**It is destructive, deliberately.** `db:replay` DROPS the local database's
+`public` and `drizzle` schemas and rebuilds them from `0000` — every local row
+goes, which is the point (evidence about a database that accumulated state is
+evidence about the accumulation). Run `pnpm test` or `pnpm smoke` for an ordinary
+check; run `pnpm chain` when the claim is about a chain. It also needs WebKit
+installed for its last step (`pnpm exec playwright install webkit`), without
+which the chain fails at `smoke:webkit` for a missing dependency rather than a
+regression.
+
 ## Workflow (how we build)
 
 1. **Spec first**: `/spec <slice>` drafts `docs/specs/SPEC-NNNN-*.md`; the

@@ -52,6 +52,12 @@ if (!url) {
  *
  * `--force` exists because a deliberate operator on a throwaway cloud cluster is
  * a real case; making them type it is the point.
+ *
+ * WHAT IT IS NOT. This reads the URL's hostname, so it is a guard against a
+ * stale environment variable — not a proof about the destination. A port-forward
+ * or SSH tunnel listening on localhost passes it while pointing anywhere at all.
+ * Stated because a rail described as if it were a proof is worse than no rail:
+ * it invites exactly the trust it cannot carry.
  */
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", ""]);
 const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
