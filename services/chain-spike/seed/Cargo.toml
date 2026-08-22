@@ -4,6 +4,24 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
+[[bin]]
+name = "fiamora-dart"
+path = "src/main.rs"
+
 [dependencies]
-# PUBLIC, GPL-3.0. Pinned to a commit once the build is proven.
-polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "main", features = ["std", "backend_bp", "serde"] }
+# PUBLIC, GPL-3.0. PINNED BY REV, not by branch: `main` moves, and a floating
+# rev makes every timing and byte-count in the report unreproducible. Upgrades
+# are deliberate from here.
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "175cbcfce1c40023126124ed0a91223faa225f07", features = ["std", "backend_bp", "serde"] }
+
+# The chain half. Apache-2.0, published by Polymesh's own maintainer, and
+# `polymesh_v8` is a DEFAULT feature — chosen over raw subxt because it ships
+# generated bindings for pallet_confidential_assets rather than requiring us to
+# codegen and maintain them.
+polymesh-api = "3.14"
+
+codec = { package = "parity-scale-codec", version = "3", features = ["derive"] }
+hex = "0.4"
+anyhow = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+rand = "0.8"
