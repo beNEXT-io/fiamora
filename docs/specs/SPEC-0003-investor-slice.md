@@ -1,6 +1,8 @@
 # SPEC-0003 — The investor slice: invitation, identity, verification, visibility, verdict
 
-**Status**: expanded from the approved spine · awaiting founder approval · no code until approved
+**Status**: **Complete** · 2026-08-22 · closed out in `SPEC-0003-closeout.md`,
+which carries the criteria-to-evidence table, the corrections of record, and the
+milestone chain the completion rests on. Tagged `spec-0003-complete`.
 **Related**: the spine (`SPEC-0003-investor-slice-spine.md`, with its correction block),
 ADR-0005 (verdict shape), ADR-0008 (auth seam; Cognito decided and shipped), ADR-0011
 (money/currency), ADR-0012 (the two axes), ADR-0013 (visibility), ADR-0014/0015 (born
