@@ -230,6 +230,215 @@ will be early on that path against a real chain.
 
 ---
 
+## Q10 — what contradicts the frame
+
+Four independent surveys — the crate, the developer docs, the reference UI, and
+the live chain — reached the same three walls from different directions. That
+convergence is itself part of the finding. Stated plainly, and not absorbed.
+
+### (a) "The chain is the register of TOKEN HOLDINGS" is false here
+
+There is no balance storage item in the confidential-assets pallet — not
+plaintext, not encrypted. Value exists only as 32-byte curve-tree commitments
+plus a nullifier set, and commitments are **unlinkable by design**: every
+transition burns a nullifier and appends a freshly re-randomised commitment. You
+cannot enumerate "all holders of asset X" or "all assets of account Y" even
+holding every key.
+
+So the register of holdings is **Fiamora's own database**, reconstructed from
+decrypted legs and replayed transitions. The chain is a settlement-finality and
+integrity oracle, not a register you can read.
+
+**This relocates the frame rather than killing it** — but `chain` stops being a
+thin RPC wrapper and becomes a projection maintainer with a first-class
+durability and backup requirement. That is a materially larger module than
+ADR-0002 describes, and in phase 2 it carries custody-grade data-loss
+consequences: the reference UI states outright that it cannot rebuild state from
+the chain. One softening note, unverified: registration randomness is PRF-derived
+from the account secret plus (identity, asset id, counter), and the docs claim
+this makes state *"recoverable by ledger scanning"* — so recovery may be possible
+in principle and merely unimplemented. **Worth a founder question.**
+
+### (b) Mediator + auditor + claim issuer is three roles, and they may not fit
+
+- **Auditor** = a bare `EncryptionPublicKey`. Passive; no on-chain action.
+- **Mediator** = a *pair* `(AccountPublicKey, EncryptionPublicKey)`. Active;
+  generates and submits a ZK affirmation per leg; addressed on-leg by
+  `key_index: u8`.
+- **Trusted claim issuer** = an `IdentityId` on pallets the confidential pallet
+  never consults.
+
+Nothing on chain links the three. The docs say a mediator *"possesses all auditor
+capabilities"*, so holding both is redundant — and possibly unaffordable, because
+`MaxAssetEncryptionKeys = 2` is documented as *"(mediators + auditors)"*. If that
+cap is combined, **Fiamora-as-both consumes an asset's entire key budget
+forever**, leaving no seat for a regulator, transfer agent, or counterparty
+compliance function.
+
+And both seats are fixed at `create_asset` with **no update extrinsic**: no
+rotation, no adding a regulator later, no removing Fiamora if a tenant leaves, no
+recovery if a key is lost. (The *plaintext* asset pallet has
+`add_mandatory_mediators`/`remove_mandatory_mediators` and is freely mutable; the
+confidential side does not.) This is the same puzzle as the unreachable
+`AssetUpdated` event recorded under Q4 — mutation looks planned but is not
+shipped.
+
+### (c) Per-tenant KYC standing — the mechanism holds; three premises do not
+
+The founder's mechanism is *"per-tenant KYC standing survives the chain's global
+identity BECAUSE the mediator enforces the tenant's standing at settlement
+time."* The mechanism survives. Its premises need correcting:
+
+- **Chain identity is singular, global, and baked into the cryptography** — not
+  attached beside it. `AccountRegistrationProof` binds keys to `identity: &[u8]`,
+  and `hash_identity()` folds the DID into the account state commitment. Two
+  tenants onboarding the same beneficial owner either share one DID (and are
+  correlatable) or hold two DIDs (and standing genuinely does not transfer).
+  There is no third option.
+- **The claim layer has gone quiet.** `Identity.ClaimAdded` has fired zero times
+  since block 25,000,000 — the v8 cutover. New DIDs carry no
+  `CustomerDueDiligence` claim. Anything reading "has a DID" as "is KYC'd" is
+  reading the pre-v8 model.
+- **The confidential pallet has zero ComplianceManager integration** — no claims,
+  conditions, venues, portfolios or trusted issuers, and not one
+  compliance-related error variant. "compliance.evaluate() and then the chain
+  enforces it" does not hold. The chain enforces exactly one thing: the
+  mediator's signature.
+
+**The frame survives in its strongest reading, and gets more demanding.** Because
+the mediator vote is the *only* gate, Fiamora's off-chain per-tenant standing is
+not an additional layer — it is the entirety of the enforcement, re-expressed as
+a signature. **Iron rule 4 becomes more load-bearing here, not less**: the
+persisted verdict is the only thing standing between an ineligible investor and a
+settled trade.
+
+Three consequences for SPEC-0004:
+
+1. **Mediator scope is per-asset and global.** One key gates every settlement of
+   that asset for every holder on the network — including counterparties Fiamora
+   never onboarded and has no KYC basis to judge. There is no way to say
+   "mediate only legs where one side is our tenant".
+2. **Per-tenant mediator keys do not scale.** At most 2 mediators per asset means
+   at most 2 tenants per asset. A single shared Fiamora mediator key is the only
+   workable shape — which makes Fiamora's mediator identity global rather than
+   per-tenant.
+3. **The mediator is not a pre-trade gate.** Affirmations are unordered and the
+   sender is typically debited before the mediator looks. It gates the settlement
+   *completing*, not value leaving an account.
+
+### (d) "From the outset" is a founder ruling, not an engineering answer
+
+The pallet is testnet-only and absent from the mainnet runtime. The vendor states
+it *"remains pre-release and awaits security audit completion before production
+use"* and that one should *"expect the interface to continue changing"*. Lifetime
+usage on testnet: 46 confidential extrinsics, 3 assets, 4 settlements, last
+activity roughly 11 days stale — and the runtime has already upgraded past the
+specVersion those runs executed under.
+
+Compatible with phase 0a's non-custodial testnet scope. Not compatible with a
+product commitment.
+
+### (e) Minting is not confidential
+
+`AssetMinted` carries amount and total supply in the clear. `AssetCreated`
+publishes name, symbol, decimals, metadata **and the full auditor/mediator key
+sets**. Issuance and total supply are public; only holdings and transfers are
+private. Anyone modelling "the cap table is private" should read this twice.
+
+### (f) An iron-rule-1 landmine in the reference code
+
+`confidential-assets-ui`'s `toSmallestUnit()` does `parseFloat(decimalAmount)`
+then `Math.floor(amount * Math.pow(10, decimals))` — on the live send path. That
+is exactly the pattern iron rule 1 forbids. Do not port it, and keep the asset's
+`decimals: u8` away from the ledger's currency registry.
+
+### What does NOT contradict the frame
+
+*"Our ledger is the register of MONEY, and orders are the join between them"* is
+untouched — and strengthened. The chain refuses to be a readable register of
+anything, so the join necessarily happens in Fiamora.
+
+---
+
+## Q8 — testnet onboarding
+
+v8 severed KYC from identity, so "whatever CDD/onboarding testnet requires" turns
+out to be: **get a DID.** That is all.
+
+```
+POST https://pnlytqkx.testnet-onboarding.polymesh.live
+     {"targetAccount":"<SS58>"}
+```
+
+Returns a DID, seeds POLYX, and rate-limits with HTTP 429. On chain it surfaces
+as `Identity.cdd_register_did` by a permissioned registrar. The new DID carries
+**no** `CustomerDueDiligence` claim and `identity_getDidStatus` returns
+`"Active"`. SS58 prefix 42, token decimals 6.
+
+*(Not yet run — recorded from the deployed demo bundle. An older endpoint at
+`urjfdjjfff.devnet-onboard.polymesh.dev` still appears in a stale `.env.example`;
+prefer the one above.)*
+
+---
+
+## The Rust chain client exists — the feared gap is closed
+
+Three of four surveys expected "there may be no mature Rust Polymesh client".
+There is one:
+
+**`polymesh-api` v3.14.0**, crates.io, **Apache-2.0**, published 2026-05-19 by
+Polymesh's own maintainer. Default features are
+`["std", "polymesh_v8", "rpc", "serde", "v14"]` — v8 by default, not opt-in. It
+codegens the runtime API from bundled metadata that **contains
+`pallet_confidential_assets`**, with every extrinsic and proof type. A
+`download_metadata` feature codegens against a live node URL, so it can track
+testnet's actual specVersion rather than the bundled one. Transport is
+`jsonrpsee`; signing is `subxt-signer`.
+
+So the service is one binary with two dependencies:
+
+| Concern | Crate | Licence |
+|---|---|---|
+| Proofs, keys, leg decryption, client-side state | `polymesh-dart` (git, pinned) | **GPL-3.0** |
+| Extrinsics, storage reads, events, signing | `polymesh-api` 3.14 | Apache-2.0 |
+| Durable state + curve-tree mirror | Postgres via `sqlx` (the crate ships `sqlx` impls) | — |
+
+**The one joint everything rests on is unverified**: `polymesh-dart`'s proof
+types `.encode()`d, then `Decode`d into `polymesh-api`'s generated types. Reading
+says it works — `BoundedVec` encodes identically to `Vec`, and the `DartLimits`
+generic changes decode-time validation rather than bytes. **Inferred, not
+measured.** It is a one-hour offline experiment and it is the next thing to run.
+
+### Two more costs worth naming now
+
+- **No orchestration layer ships.** The pleasant API in the repo — `DartUser`,
+  `DartChainState`, `issuer.mint_asset(...)`, `decrypt_leg` — is ~2,520 lines of
+  **test harness** in `tests/common/mod.rs`, not library code. What ships is the
+  raw `CurveTreeLookup` / `CurveTreeBackend` / `AsyncCurveTreeBackend` traits.
+  The mirror, the state store and the leaf-index commit loop are ours to write.
+  **This is the largest hidden cost in the slice.**
+- **An unlicensed transitive dependency.** `PolymeshAssociation/curve-trees`
+  (branch `polymesh`) has **no LICENSE file and no detected licence**;
+  `bulletproofs/Cargo.toml` says MIT while `relations`, `ark-ec-divisors` and
+  `ark-dlog-gadget` declare **no licence field at all**. It is unavoidable — it
+  arrives through the `[patch.crates-io]` block. The other forks
+  (`crypto`, `arkworks-algebra`) are Apache-2.0.
+
+---
+
+## Two questions for the Confidential Assets team
+
+Both are answers rather than experiments, and both change the product more than
+any code in this spike will:
+
+1. **The licence of `curve-trees` and its sub-crates**, and whether a non-GPL
+   client path is planned or possible.
+2. **Whether mutable auditors/mediators are on the roadmap** — the defined but
+   unreachable `AssetUpdated` event suggests they are. Immutable seats mean no
+   key rotation, no adding a regulator later, and no recovery from key loss.
+
+---
+
 ## Still open
 
 Q3 (key serialisation round-trip), Q6 (timings), Q8 (testnet onboarding), Q10
