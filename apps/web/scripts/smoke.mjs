@@ -34,6 +34,12 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
+// THE APP'S OWN FILE, not a copy of its contents. `src/log.ts` reads this same
+// JSON, so the marker the application stamps and the marker this harness hunts
+// for are one string in one place. Spelling it here as a literal would be two
+// copies of one fact, and two copies agree with each other forever — the mirror
+// shape iron rule 15 forbids.
+import serverError from "../src/server-error.json" with { type: "json" };
 
 // The app under test loads .env for itself; this script does not, so without
 // this its cleanup silently found no MIGRATION_DATABASE_URL and skipped —
@@ -69,6 +75,13 @@ const ORIGIN = `${HTTPS ? "https" : "http"}://localhost:${PORT}`;
 // talking to its own child on localhost.
 if (HTTPS) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 const BOOT_TIMEOUT_MS = 120_000;
+// Declared up here, not beside `assertNoServerErrors`: that function is called
+// from top-level code far above its definition, and a `const` is in its temporal
+// dead zone until its own line runs. (The readiness gate's constants learned this
+// the same way, one PR ago.)
+const ERROR_MARKERS = new RegExp(
+  [serverError.sentinel, "⨯", "unhandledRejection", "Functions cannot be passed"].join("|"),
+);
 // Declared here rather than beside `waitForBoot`: the gate is CALLED from
 // top-level code far above that definition, and a `const` is in its temporal
 // dead zone until its own line runs.
@@ -2032,7 +2045,7 @@ async function cleanUp() {
 
 
 /**
- * Fails if the server logged a render-time error since `from`.
+ * Fails if the server logged an error since `from`.
  *
  * A page can return 200 while its render throws: React catches the failure,
  * serves what it has, and writes the error to the server console. Every
@@ -2041,14 +2054,38 @@ async function cleanUp() {
  * Client Components" on every load — a broken archive button that no status
  * code and no string match could see.
  *
- * Deliberately broad: any `⨯`, unhandled rejection, or serialisation refusal is
- * a defect, and naming only the one we hit would catch only the one we hit.
+ * DERIVED, NOT CHECKED. This used to recognise an error by substring luck, and
+ * a bare `Error:` was doing most of the work. That guess was wrong in both
+ * directions at once:
+ *
+ *   MISSED — `logDriverError` prints `[platform] createAsset failed { … }`,
+ *   which contains neither `⨯` nor `Error:`. The app's most common error path
+ *   was invisible to the net built to watch it.
+ *
+ *   MATCHED — `<w> [webpack.cache.PackFileCacheStrategy] Restoring failed …
+ *   Error: incorrect header check`. A cache warning, not a server error, and it
+ *   reddened a whole run.
+ *
+ * Both are #82. Now the application DECLARES its errors instead: every one goes
+ * through `logServerError`, which stamps the sentinel read from
+ * `src/server-error.json` — the same file this script imports, so there is one
+ * string and not two.
+ *
+ * The remaining entries are the FRAMEWORK's own error markers, for failures
+ * that never reach our code to be logged by it. There is deliberately no
+ * exclusion list beside them: a `<w>` cache warning is ignored because it
+ * carries no marker, not because anybody enumerated warnings. Noise needs no
+ * entry anywhere, which is what keeps this from rotting into a list someone
+ * maintains.
+ *
+ * `Functions cannot be passed` is kept rather than folded into `⨯`: it is the
+ * original incident, and whether Next always prefixes that class with `⨯` is
+ * not something this PR verified. Keeping it costs a term; dropping it on an
+ * unverified assumption could cost the coverage it was added for.
  */
 function assertNoServerErrors(from, context) {
   const since = output.slice(from);
-  const lines = since
-    .split("\n")
-    .filter((l) => /⨯|unhandledRejection|Functions cannot be passed|Error:/.test(l));
+  const lines = since.split("\n").filter((l) => ERROR_MARKERS.test(l));
   assert(
     lines.length === 0,
     `the server logged ${lines.length} error line(s) while ${context}:\n${lines

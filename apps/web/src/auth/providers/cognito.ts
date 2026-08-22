@@ -8,6 +8,7 @@ import {
   RespondToAuthChallengeCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { logServerError } from "@/log";
 import { cognitoEnv, type CognitoEnv } from "../env";
 import {
   InvalidSignInCodeError,
@@ -237,7 +238,7 @@ export function createCognitoProvider(options: CognitoProviderOptions = {}): Ide
         // client secret or a Cognito outage tells every user their code is
         // wrong and leaves no trace anywhere. The name alone carries no
         // continuation, which is why the error object itself is not logged.
-        console.error("[auth] cognito rejected the challenge response", errorName(cause));
+        logServerError("auth", "cognito rejected the challenge response", errorName(cause));
         throw new InvalidSignInCodeError();
       }
 

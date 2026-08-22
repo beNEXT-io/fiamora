@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
+import { logServerError } from "@/log";
 import { clearCookie } from "./cookie";
 import { authEnv } from "./env";
 import { pendingCookie, readPendingSignIn, sealPendingSignIn } from "./pending";
@@ -88,7 +89,7 @@ export async function startSignIn(email: string): Promise<void> {
   try {
     ({ continuation } = await identityProvider().startSignIn({ email }));
   } catch (cause) {
-    console.error("[auth] startSignIn failed", summarise(cause));
+    logServerError("auth", "startSignIn failed", summarise(cause));
     continuation = randomBytes(32).toString("base64url");
   }
 
