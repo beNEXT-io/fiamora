@@ -1,7 +1,7 @@
 # ADR-0020 — The verdict runs twice: mediation is the enforcement
 
-**Status**: accepted · 2026-08-23 — except decision 4, **proposed, awaiting
-founder ruling** (SPEC-0004 ruling R2)
+**Status**: accepted · 2026-08-23 — decision 4 **confirmed by founder ruling,
+2026-08-23** (SPEC-0004 ruling R2); the ADR is now accepted in full
 **Related**: ADR-0005 (verdict doctrine — promoted, not changed), ADR-0017
 (the submitter this gates), ADR-0019 (the one mediator key), SPIKE-0001
 Q10(c) (the measured basis)
@@ -41,7 +41,7 @@ account.
    never a policy question.
 3. **One global Fiamora mediator key** (ADR-0019 Tier-0). Mediator identity
    is platform infrastructure, not a per-tenant artefact.
-4. **Proposed (R2, awaiting founder ruling)**: settlements involving
+4. **Confirmed by founder ruling, 2026-08-23 (R2)**: settlements involving
    counterparties with no Fiamora standing are **refused by default** — the
    mediator affirms only legs whose parties resolve to participations with
    the required standing under the asset's tenant. And because a refusal
