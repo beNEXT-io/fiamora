@@ -764,11 +764,12 @@ So the service is one binary with two dependencies:
 | Extrinsics, storage reads, events, signing | `polymesh-api` 3.14 | Apache-2.0 |
 | Durable state + curve-tree mirror | Postgres via `sqlx` (the crate ships `sqlx` impls) | — |
 
-**The one joint everything rests on is unverified**: `polymesh-dart`'s proof
-types `.encode()`d, then `Decode`d into `polymesh-api`'s generated types. Reading
-says it works — `BoundedVec` encodes identically to `Vec`, and the `DartLimits`
-generic changes decode-time validation rather than bytes. **Inferred, not
-measured.** It is a one-hour offline experiment and it is the next thing to run.
+**The one joint everything rests on** — `polymesh-dart`'s proof types
+`.encode()`d, then `Decode`d into `polymesh-api`'s generated types — was this
+survey's highest-named risk. It is verified above, byte-identically, on the first
+attempt (see "The SCALE joint"). What reading predicted, measurement confirmed:
+`BoundedVec` encodes identically to `Vec`, and the `DartLimits` generic changes
+decode-time validation rather than bytes.
 
 ### Two more costs worth naming now
 
@@ -828,11 +829,11 @@ in principle and merely unimplemented. **Worth a founder question.**
   never consults.
 
 Nothing on chain links the three. The docs say a mediator *"possesses all auditor
-capabilities"*, so holding both is redundant — and possibly unaffordable, because
-`MaxAssetEncryptionKeys = 2` is documented as *"(mediators + auditors)"*. If that
-cap is combined, **Fiamora-as-both consumes an asset's entire key budget
-forever**, leaving no seat for a regulator, transfer agent, or counterparty
-compliance function.
+capabilities"*, so holding both is natural rather than doubled-up — and the slot
+arithmetic, feared combined, was closed by measurement on asset 3 (see slot
+economics above): the mediator entry maps to an index into `encKeys`, one key
+serves both roles at the cost of one slot, and a regulator or BYO-auditor seat
+survives. What remains live in this item is the mutability half.
 
 And both seats are fixed at `create_asset` with **no update extrinsic**: no
 rotation, no adding a regulator later, no removing Fiamora if a tenant leaves, no
