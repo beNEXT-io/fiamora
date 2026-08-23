@@ -77,6 +77,10 @@ removing `.next`: a per-PR local `pnpm smoke` may keep its incremental cache for
 speed, the chain may not, because a corrupted cache has already produced a
 failure that had nothing to do with the code (#82).
 
+**Stop any running dev server before `pnpm chain`.** `clean` deletes `.next`
+out from under a live server, which then fails in ways that have nothing to do
+with the code.
+
 **It is destructive, deliberately.** `db:replay` DROPS the local database's
 `public` and `drizzle` schemas and rebuilds them from `0000` — every local row
 goes, which is the point (evidence about a database that accumulated state is
