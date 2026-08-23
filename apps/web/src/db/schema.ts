@@ -27,12 +27,15 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  customType,
   foreignKey,
   char,
   check,
   index,
+  integer,
   jsonb,
   pgTable,
+  smallint,
   text,
   timestamp,
   unique,
@@ -63,6 +66,20 @@ const createdAt = () =>
  * defers resolution, so the ordering is a style choice rather than a
  * constraint.
  */
+/**
+ * Raw bytes, for chain material that IS bytes (SPEC-0004).
+ *
+ * Account and encryption public keys are 32-byte compressed curve points and
+ * extrinsic hashes are 32 bytes; storing them as hex text would be a second
+ * encoding to keep consistent, and two spellings of one key compare as two
+ * keys. Every column using this carries an `octet_length` CHECK at birth, for
+ * the reason the currency shape-CHECK exists: malformed-at-rest should be
+ * unrepresentable.
+ */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType: () => "bytea",
+});
+
 const tenantId = () =>
   uuid("tenant_id")
     .notNull()
@@ -749,6 +766,17 @@ export const orders = pgTable(
      * participation and offering is a second, legitimate investment.
      */
     unique("orders_client_ref_key").on(t.tenantId, t.participationId, t.offeringId, t.clientRef),
+    /**
+     * Composite-FK target for `chain_settlements` (SPEC-0004 C17).
+     *
+     * Added when `orders` became a composite-FK target for the FIRST time —
+     * every other target in this file (`participations`, `verdicts`, `assets`,
+     * `legal_entities`, `kyc_cases`, `ledger_accounts`) carries the same
+     * `*_tenant_id_key` for the same reason. Logically redundant beside the
+     * primary key on `id`; structurally required, because Postgres will not
+     * accept a two-column foreign key without a two-column unique to point at.
+     */
+    unique("orders_tenant_id_key").on(t.tenantId, t.id),
     foreignKey({
       columns: [t.tenantId, t.offeringId],
       foreignColumns: [offerings.tenantId, offerings.id],
@@ -1184,3 +1212,448 @@ export const verdicts = pgTable(
  * is ADR-0012, and it is re-decided with the writer in front of us rather than
  * guessed a year early.
  */
+
+/* ==================================================================== *
+ * SPEC-0004 — the chain slice (C15–C23)
+ *
+ * Seven tables, born complete (ADR-0014/0015). Chain facts are GLOBAL —
+ * an asset id, a settlement ref and an account key mean the same thing to
+ * every holder on the network. These rows are tenant-scoped DOMAIN MIRRORS
+ * of them, so RLS applies here exactly as it does everywhere else, and the
+ * global fact never becomes a route around tenancy.
+ *
+ * The chain service's own database role, its grant matrix and every policy
+ * live in the migration beside these definitions — drizzle expresses none of
+ * ENABLE/FORCE, grants or policies (see 0001).
+ * ==================================================================== */
+
+/**
+ * A domain asset's chain counterpart (C15).
+ *
+ * `id` IS THE STABLE ID, and it is load-bearing rather than a habit: it is
+ * minted before any chain contact and is the generator's input for the neutral
+ * on-chain code (SPEC-0004's code-generator doctrine). Because the row and its
+ * code exist before the first extrinsic, a burst interrupted halfway RESUMES
+ * with the same code instead of minting a second asset (C10).
+ *
+ * `on_chain_asset_id` is null until `AssetCreated` confirms — the u32 is the
+ * chain's identity for this asset, and we do not invent it locally.
+ */
+export const chainAssets = pgTable(
+  "chain_assets",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    assetId: uuid("asset_id").notNull(),
+    /** The chain's `u32`. Null until `AssetCreated`; the identity thereafter. */
+    onChainAssetId: bigint("on_chain_asset_id", { mode: "number" }),
+    /** The generated neutral code. Opaque by construction — see the generator. */
+    code: text("code").notNull(),
+    /**
+     * ZERO, and the CHECK pins it. On-chain amounts are TOKEN COUNTS, not money
+     * (SPEC-0004's decimals doctrine): leg decryption cost is the square root of
+     * the amount, Fiamora decrypts every leg as auditor and mediator, so
+     * magnitude is a platform cost paid forever. Never conflated with the
+     * ledger's currency registry — that is iron rule 1's scale, this is a
+     * decryption-cost choice.
+     */
+    decimals: smallint("decimals").notNull().default(0),
+    /**
+     * The belt on the domain ceiling. The domain refuses above 100,000,000 with
+     * a typed error; this CHECK catches any writer that bypasses it. Both cite
+     * SPEC-0004's ceiling doctrine as the one home, which is what stops the two
+     * drifting apart.
+     */
+    supply: bigint("supply", { mode: "bigint" }).notNull(),
+    burstState: text("burst_state", {
+      enum: ["pending", "registering", "creating", "minting", "complete", "failed"],
+    })
+      .notNull()
+      .default("pending"),
+    createdAt: createdAt(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("chain_assets_tenant_idx").on(t.tenantId),
+    /** One domain asset has at most one chain asset (C11). */
+    unique("chain_assets_asset_key").on(t.assetId),
+    unique("chain_assets_code_key").on(t.code),
+    /** Composite-FK target for legs, holdings and settlements. */
+    unique("chain_assets_tenant_id_key").on(t.tenantId, t.id),
+    foreignKey({
+      columns: [t.tenantId, t.assetId],
+      foreignColumns: [assets.tenantId, assets.id],
+      name: "chain_assets_tenant_asset_fk",
+    }),
+    /** Null while unconfirmed; unique once the chain has spoken. */
+    uniqueIndex("chain_assets_on_chain_id_key")
+      .on(t.onChainAssetId)
+      .where(sql`${t.onChainAssetId} is not null`),
+    check("chain_assets_decimals_zero", sql`${t.decimals} = 0`),
+    check(
+      "chain_assets_supply_within_ceiling",
+      sql`${t.supply} > 0 and ${t.supply} <= 100000000`,
+    ),
+    check(
+      "chain_assets_burst_state_check",
+      sql`${t.burstState} in ('pending', 'registering', 'creating', 'minting', 'complete', 'failed')`,
+    ),
+  ],
+);
+
+/**
+ * The issuer's confidential account, anchored to the LEGAL ENTITY (C16).
+ *
+ * TWO ACCOUNT TABLES, and the split is the ruling rather than an accident. The
+ * issuer account belongs to a legal entity; the investor account belongs to a
+ * participation. Their common columns below are NOMINALLY IDENTICAL — same
+ * names, same types, same constraints — so the two read as one concept wearing
+ * two anchors.
+ *
+ * THERE IS NO UNION VIEW, deliberately. A caller that wants both asks both.
+ * That keeps every foreign key composite and same-tenant with no nullable arms
+ * (ADR-0015), and it keeps the two lifecycles legible: an issuer account is
+ * provisioned at tokenization, an investor account at first settlement-bound
+ * allocation.
+ *
+ * PUBLIC KEYS ONLY. No seed, no secret, no key material of any kind — those
+ * live in the chain service and never reach this database (C8).
+ */
+export const chainIssuerAccounts = pgTable(
+  "chain_issuer_accounts",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    legalEntityId: uuid("legal_entity_id").notNull(),
+    accountPublicKey: bytea("account_public_key").notNull(),
+    encryptionPublicKey: bytea("encryption_public_key").notNull(),
+    /**
+     * The HKDF label, never the seed. Kept STRUCTURED rather than opaque
+     * (ruled 2026-08-23): the anchor is already a column beside it, so opacity
+     * would cost recovery legibility and buy nothing.
+     */
+    derivationLabel: text("derivation_label").notNull(),
+    registeredAt: timestamp("registered_at", { withTimezone: true }),
+    registrationExtrinsic: bytea("registration_extrinsic"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chain_issuer_accounts_tenant_idx").on(t.tenantId),
+    unique("chain_issuer_accounts_entity_key").on(t.legalEntityId),
+    unique("chain_issuer_accounts_account_key").on(t.accountPublicKey),
+    foreignKey({
+      columns: [t.tenantId, t.legalEntityId],
+      foreignColumns: [legalEntities.tenantId, legalEntities.id],
+      name: "chain_issuer_accounts_tenant_entity_fk",
+    }),
+    check(
+      "chain_issuer_accounts_account_key_width",
+      sql`octet_length(${t.accountPublicKey}) = 32`,
+    ),
+    check(
+      "chain_issuer_accounts_enc_key_width",
+      sql`octet_length(${t.encryptionPublicKey}) = 32`,
+    ),
+  ],
+);
+
+/**
+ * The investor's confidential account, anchored to the PARTICIPATION (C7, C16).
+ *
+ * ONE ACCOUNT PER PARTICIPATION. The benefit is honestly bounded and stated
+ * rather than implied: registration events link accounts to DIDs and chain
+ * identity is singular (SPIKE-0001 Q10(c)), so per-participation granularity
+ * buys BLAST-RADIUS CONTAINMENT and clean domain mirroring — not anonymity.
+ *
+ * Columns below are nominally identical to `chain_issuer_accounts`; only the
+ * anchor differs. See that table for why there is no union view.
+ */
+export const chainInvestorAccounts = pgTable(
+  "chain_investor_accounts",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    participationId: uuid("participation_id").notNull(),
+    accountPublicKey: bytea("account_public_key").notNull(),
+    encryptionPublicKey: bytea("encryption_public_key").notNull(),
+    derivationLabel: text("derivation_label").notNull(),
+    registeredAt: timestamp("registered_at", { withTimezone: true }),
+    registrationExtrinsic: bytea("registration_extrinsic"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chain_investor_accounts_tenant_idx").on(t.tenantId),
+    unique("chain_investor_accounts_participation_key").on(t.participationId),
+    unique("chain_investor_accounts_account_key").on(t.accountPublicKey),
+    foreignKey({
+      columns: [t.tenantId, t.participationId],
+      foreignColumns: [participations.tenantId, participations.id],
+      name: "chain_investor_accounts_tenant_participation_fk",
+    }),
+    check(
+      "chain_investor_accounts_account_key_width",
+      sql`octet_length(${t.accountPublicKey}) = 32`,
+    ),
+    check(
+      "chain_investor_accounts_enc_key_width",
+      sql`octet_length(${t.encryptionPublicKey}) = 32`,
+    ),
+  ],
+);
+
+/**
+ * The chain-side counterpart of a token transfer (C17).
+ *
+ * ORIGIN IS A DISCRIMINATOR, NOT A NULLABLE INFERENCE. Mediator scope is
+ * per-asset and GLOBAL: anyone holding one of our assets can raise a settlement
+ * our key gates, so the watcher follows the ASSET, not our own orders (C36a).
+ * Rather than let a null `order_id` silently mean "external", provenance is
+ * declared — and the biconditional CHECK below makes the two statements one
+ * fact that cannot drift apart.
+ *
+ * ONE TABLE, ONE STATE MACHINE. What differs between a settlement we raised and
+ * one a stranger raised is where it came from, not what shape it has or how it
+ * is walked.
+ *
+ * THERE IS NO `stalled` COLUMN, deliberately (C45). Stalledness is a statement
+ * about OUR PROCESSING, not about the chain — it is derived from the job
+ * dimension and alarmed, never stored as a settlement status.
+ */
+export const chainSettlements = pgTable(
+  "chain_settlements",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    origin: text("origin", { enum: ["platform", "external"] }).notNull(),
+    /** Null exactly when `origin = 'external'` — see the biconditional. */
+    orderId: uuid("order_id"),
+    /** The chain's 32-byte ref. Null until `SettlementCreated`. */
+    settlementRef: bytea("settlement_ref"),
+    /**
+     * `Executed` IS NOT `settled`. The chain's four states collapse to four
+     * domain ones, and the collapse is where the honesty lives: chain `Pending`
+     * AND chain `Executed` both map to `pending`, because `Executed` means every
+     * affirmation is in — not that the asset moved. `settled` waits for
+     * `ReceiverClaimed` to carry it to `Finalized` (C38).
+     */
+    domainState: text("domain_state", {
+      enum: ["pending", "settled", "rejected", "reverted"],
+    })
+      .notNull()
+      .default("pending"),
+    /** The settlement-time verdict (C35) — the second run of the verdict. */
+    verdictId: uuid("verdict_id"),
+    createdAt: createdAt(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+    rejectedAt: timestamp("rejected_at", { withTimezone: true }),
+    revertedAt: timestamp("reverted_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("chain_settlements_tenant_idx").on(t.tenantId),
+    index("chain_settlements_state_idx").on(t.domainState),
+    /** Composite-FK target for legs and holdings. */
+    unique("chain_settlements_tenant_id_key").on(t.tenantId, t.id),
+    /** One settlement per order (C32) — and null orders do not collide. */
+    uniqueIndex("chain_settlements_order_key")
+      .on(t.orderId)
+      .where(sql`${t.orderId} is not null`),
+    uniqueIndex("chain_settlements_ref_key")
+      .on(t.settlementRef)
+      .where(sql`${t.settlementRef} is not null`),
+    foreignKey({
+      columns: [t.tenantId, t.orderId],
+      foreignColumns: [orders.tenantId, orders.id],
+      name: "chain_settlements_tenant_order_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.verdictId],
+      foreignColumns: [verdicts.tenantId, verdicts.id],
+      name: "chain_settlements_tenant_verdict_fk",
+    }),
+    check("chain_settlements_origin_check", sql`${t.origin} in ('platform', 'external')`),
+    check(
+      "chain_settlements_domain_state_check",
+      sql`${t.domainState} in ('pending', 'settled', 'rejected', 'reverted')`,
+    ),
+    /**
+     * THE BICONDITIONAL: `origin = 'platform'` if and only if `order_id` is
+     * present. Written as an equivalence rather than two implications so
+     * neither half can be satisfied alone — a platform settlement with no
+     * order, and an external settlement carrying one, are both unrepresentable.
+     */
+    check(
+      "chain_settlements_origin_order_biconditional",
+      sql`(${t.origin} = 'platform') = (${t.orderId} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * A settlement's legs (C18).
+ *
+ * PLURAL BY CONSTRUCTION, SINGLE-LEG BY DOMAIN RULE. The chain permits ten legs
+ * per settlement; every flow in this slice uses one, and the domain refuses more
+ * with a typed error (C33). The constraint lives in the DOMAIN, not in these
+ * column shapes — a one-leg assumption baked into the schema would have to be
+ * migrated out the first time an atomic swap is wanted.
+ */
+export const chainSettlementLegs = pgTable(
+  "chain_settlement_legs",
+  {
+    tenantId: tenantId(),
+    settlementId: uuid("settlement_id").notNull(),
+    legId: smallint("leg_id").notNull(),
+    senderAccountKey: bytea("sender_account_key").notNull(),
+    receiverAccountKey: bytea("receiver_account_key").notNull(),
+    /** A TOKEN COUNT, not money. `decimals = 0` — see `chain_assets`. */
+    amount: bigint("amount", { mode: "bigint" }).notNull(),
+    senderStatus: text("sender_status", {
+      enum: ["pending", "affirmed", "rejected", "finalized"],
+    })
+      .notNull()
+      .default("pending"),
+    receiverStatus: text("receiver_status", {
+      enum: ["pending", "affirmed", "rejected", "finalized"],
+    })
+      .notNull()
+      .default("pending"),
+    mediatorStatus: text("mediator_status", {
+      enum: ["pending", "affirmed", "rejected", "finalized"],
+    })
+      .notNull()
+      .default("pending"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    revertedAt: timestamp("reverted_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chain_settlement_legs_tenant_idx").on(t.tenantId),
+    unique("chain_settlement_legs_pk").on(t.settlementId, t.legId),
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "chain_settlement_legs_tenant_settlement_fk",
+    }),
+    check("chain_settlement_legs_amount_positive", sql`${t.amount} > 0`),
+    check(
+      "chain_settlement_legs_sender_status_check",
+      sql`${t.senderStatus} in ('pending', 'affirmed', 'rejected', 'finalized')`,
+    ),
+    check(
+      "chain_settlement_legs_receiver_status_check",
+      sql`${t.receiverStatus} in ('pending', 'affirmed', 'rejected', 'finalized')`,
+    ),
+    check(
+      "chain_settlement_legs_mediator_status_check",
+      sql`${t.mediatorStatus} in ('pending', 'affirmed', 'rejected', 'finalized')`,
+    ),
+    check(
+      "chain_settlement_legs_sender_key_width",
+      sql`octet_length(${t.senderAccountKey}) = 32`,
+    ),
+    check(
+      "chain_settlement_legs_receiver_key_width",
+      sql`octet_length(${t.receiverAccountKey}) = 32`,
+    ),
+  ],
+);
+
+/**
+ * The register of holdings (C19, ADR-0018).
+ *
+ * APPEND-ONLY, and it earns the same posture `events` and `verdicts` have: the
+ * chain has NO balance storage — value exists there only as unlinkable
+ * commitments — so you cannot enumerate holders even holding every key. This
+ * table is therefore the register, not a cache of one, and losing it loses the
+ * KNOWLEDGE of who holds what while the value sits safe but illegible on chain.
+ * Hence custody-grade durability, and hence backup proven by restore (C46).
+ *
+ * Current holdings are a DERIVED READ — a sum over this stream — never a stored
+ * balance. Corrections are compensating rows, never an UPDATE (iron rule 3).
+ */
+export const chainHoldingsEvents = pgTable(
+  "chain_holdings_events",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    chainAssetId: uuid("chain_asset_id").notNull(),
+    accountPublicKey: bytea("account_public_key").notNull(),
+    /** Signed token count. Negative rows are the sender's side of a transfer. */
+    delta: bigint("delta", { mode: "bigint" }).notNull(),
+    /** Null for the mint — issuance is not a settlement. */
+    settlementId: uuid("settlement_id"),
+    blockNumber: bigint("block_number", { mode: "bigint" }).notNull(),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chain_holdings_events_tenant_idx").on(t.tenantId),
+    index("chain_holdings_events_account_idx").on(t.chainAssetId, t.accountPublicKey),
+    foreignKey({
+      columns: [t.tenantId, t.chainAssetId],
+      foreignColumns: [chainAssets.tenantId, chainAssets.id],
+      name: "chain_holdings_events_tenant_asset_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "chain_holdings_events_tenant_settlement_fk",
+    }),
+    check(
+      "chain_holdings_events_account_key_width",
+      sql`octet_length(${t.accountPublicKey}) = 32`,
+    ),
+    check("chain_holdings_events_delta_nonzero", sql`${t.delta} <> 0`),
+  ],
+);
+
+/**
+ * The outbox (C20).
+ *
+ * THE JOB STORES INTENT, NEVER A BUILT PROOF (C29). Proofs are generated AT
+ * submission because curve-tree roots expire — 24 h for the asset tree, 48 h for
+ * the account tree — so a queued proof is a proof that will fail. Retry is
+ * rebuild-and-resubmit, idempotent on the domain reference.
+ *
+ * `(kind, domain_ref)` IS THE IDEMPOTENCY KEY, and there is deliberately no
+ * caller-supplied key to get wrong: the domain reference IS the key, so a repeat
+ * is structurally the same command rather than a second one that happens to look
+ * alike (C24).
+ *
+ * `attempts` and `last_attempt_at` are what STALLEDNESS is derived from (C45) —
+ * which is why there is no stalled column here either.
+ */
+export const chainJobs = pgTable(
+  "chain_jobs",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    kind: text("kind", {
+      enum: ["tokenize", "provision_investor_account", "settle", "mediate", "claim", "revert"],
+    }).notNull(),
+    domainRef: text("domain_ref").notNull(),
+    state: text("state", { enum: ["queued", "running", "done", "failed"] })
+      .notNull()
+      .default("queued"),
+    attempts: integer("attempts").notNull().default(0),
+    lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    /** A typed refusal code or a fault sentinel — never a raw driver message. */
+    lastError: text("last_error"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chain_jobs_tenant_idx").on(t.tenantId),
+    index("chain_jobs_state_idx").on(t.state, t.nextAttemptAt),
+    unique("chain_jobs_idempotency_key").on(t.kind, t.domainRef),
+    check(
+      "chain_jobs_kind_check",
+      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert')`,
+    ),
+    check(
+      "chain_jobs_state_check",
+      sql`${t.state} in ('queued', 'running', 'done', 'failed')`,
+    ),
+    check("chain_jobs_attempts_nonnegative", sql`${t.attempts} >= 0`),
+  ],
+);
