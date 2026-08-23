@@ -279,6 +279,69 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        tbl: "chain_assets",
+        polname: "chain_assets_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "chain_holdings_events",
+        polname: "chain_holdings_events_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "chain_investor_accounts",
+        polname: "chain_investor_accounts_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "chain_issuer_accounts",
+        polname: "chain_issuer_accounts_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "chain_jobs",
+        polname: "chain_jobs_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "chain_settlement_legs",
+        polname: "chain_settlement_legs_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        tbl: "chain_settlements",
+        polname: "chain_settlements_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         tbl: "events",
         polname: "events_tenant_isolation",
         cmd: "*",
@@ -786,6 +849,31 @@ describe("security substrate", () => {
       );
       expect(rows.map((r) => r.def)).toEqual([
         "assets: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
+        // SPEC-0004 PR 1 adds eight, and every tenant-scoped edge the chain
+        // slice draws is composite — there is no single-column parent reference
+        // among them. The `orders` edge is the reason this PR also added
+        // `orders_tenant_id_key`: `orders` carried no unique (tenant_id, id) to
+        // point at, so the same-tenant edge SPEC-0004 C17 requires could not have
+        // been declared at all. Reported as a finding, not fixed silently.
+        //
+        // THREE OF THE EIGHT ARE NULLABLE, each for a ruled reason, and each
+        // therefore lives in the MATCH SIMPLE gap described above:
+        //   `chain_settlements.order_id`  — null exactly when origin='external'
+        //     (an inbound settlement Fiamora did not raise), which the
+        //     origin/order biconditional CHECK is what enforces, not this FK.
+        //   `chain_settlements.verdict_id` — null until the settlement-time
+        //     verdict exists, the same birth-state gap `orders` has.
+        //   `chain_holdings_events.settlement_id` — null for a holdings movement
+        //     with no settlement behind it (the issuer's own mint).
+        // In each case a row that HAS the parent has a same-tenant one.
+        "chain_assets: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
+        "chain_holdings_events: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
+        "chain_holdings_events: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
+        "chain_investor_accounts: FOREIGN KEY (tenant_id, participation_id) REFERENCES participations(tenant_id, id)",
+        "chain_issuer_accounts: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
+        "chain_settlement_legs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
+        "chain_settlements: FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
+        "chain_settlements: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
         "invitations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
         "ledger_entries: FOREIGN KEY (tenant_id, account_id) REFERENCES ledger_accounts(tenant_id, id)",
         "offerings: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
@@ -1197,5 +1285,275 @@ describe("security substrate", () => {
         expect(rows[0].relforcerowsecurity, "FORCE ROW LEVEL SECURITY").toBe(true);
       });
     }
+  });
+
+  /**
+   * SPEC-0004 C21/C23 — the chain service's role, and the two-writer boundary.
+   *
+   * ADR-0010 separated migration from runtime because one credential that can do
+   * everything is one compromise away from doing everything. SPEC-0004 applies
+   * that a second time: the chain service is a SEPARATE PROCESS holding chain
+   * keys (ADR-0017/0019), so it gets its own role rather than `fiamora_app`'s —
+   * which would have handed a key-bearing sidecar every table in SPEC-0003.
+   *
+   * THE GUARD READS THE LIVE CATALOGUE, NEVER A MIRROR (iron rule 15). It asks
+   * `information_schema.role_table_grants` for the WHOLE matrix — every grant
+   * either role holds on any `chain_*` table, plus every grant the chain role
+   * holds anywhere else — and compares that one answer against the ruled shape.
+   * It is not a list of tables checked against a list of tables: the query's
+   * FROM clause is the database, and a table added tomorrow appears in the
+   * result whether or not anybody remembered to name it here.
+   *
+   * That shape matters for the failure this guard exists to catch. A widening is
+   * almost never "someone edited the expected list"; it is a `GRANT` in a
+   * migration nobody re-read. Enumerating from the catalogue means the new grant
+   * shows up as an extra row, and an extra row is a failure.
+   */
+  describe("SPEC-0004 C21/C23: the chain service's role holds exactly its ruled grants", () => {
+    /**
+     * The ruled matrix, and every asymmetry in it is a decision.
+     *
+     *   `fiamora_app` — SELECT and nothing else, on all seven. The app renders
+     *   the chain panel and the investor's holdings line; the watcher is the
+     *   only writer of a chain-derived fact (C23), and this is where that stops
+     *   being a convention and becomes a privilege.
+     *
+     *   `fiamora_chain` — SELECT+INSERT+UPDATE on the six reconciliation
+     *   tables, and SELECT+INSERT only on `chain_holdings_events`, which is
+     *   append-only (C19) under the same posture iron rule 3 gives `events` and
+     *   `verdicts`: a correction is a compensating row, never an UPDATE of the
+     *   row that was wrong.
+     *
+     * Neither role holds DELETE, TRUNCATE or REFERENCES anywhere here. TRUNCATE
+     * bypasses RLS outright and REFERENCES lets a role wire constraints onto the
+     * table; neither belongs to a request handler or to a sidecar.
+     */
+    const RECONCILIATION = [
+      "chain_assets",
+      "chain_investor_accounts",
+      "chain_issuer_accounts",
+      "chain_jobs",
+      "chain_settlement_legs",
+      "chain_settlements",
+    ] as const;
+    const APPEND_ONLY_PROJECTION = "chain_holdings_events";
+
+    it("holds exactly the ruled matrix on the chain tables, and the app holds SELECT alone", async () => {
+      const { rows } = await owner.query<{
+        grantee: string;
+        table_name: string;
+        privs: string;
+      }>(
+        `select g.grantee, g.table_name,
+                string_agg(g.privilege_type, ',' order by g.privilege_type) as privs
+           from information_schema.role_table_grants g
+           join pg_class c on c.oid = ('public.' || g.table_name)::regclass
+          where g.table_schema = 'public'
+            and c.relnamespace = 'public'::regnamespace
+            and c.relkind = 'r'
+            and g.table_name like 'chain\\_%'
+            and g.grantee in ('fiamora_app', 'fiamora_chain')
+          group by g.grantee, g.table_name
+          order by g.grantee, g.table_name`,
+      );
+
+      const expected = [
+        ...[...RECONCILIATION, APPEND_ONLY_PROJECTION]
+          .slice()
+          .sort()
+          .map((t) => ({ grantee: "fiamora_app", table_name: t, privs: "SELECT" })),
+        ...[...RECONCILIATION, APPEND_ONLY_PROJECTION]
+          .slice()
+          .sort()
+          .map((t) => ({
+            grantee: "fiamora_chain",
+            table_name: t,
+            privs: t === APPEND_ONLY_PROJECTION ? "INSERT,SELECT" : "INSERT,SELECT,UPDATE",
+          })),
+      ];
+
+      expect(rows, "the live grant matrix on the chain tables").toEqual(expected);
+    });
+
+    /**
+     * C23's other half, and the reason the role exists at all.
+     *
+     * Stated as its own assertion rather than folded into the matrix above,
+     * because the two fail for different reasons and a reader deserves to know
+     * which. The matrix regresses when a chain grant widens; THIS regresses when
+     * somebody reaches for `fiamora_chain` to make a query against `orders` or
+     * `verdicts` work — the exact convenience the separate role was created to
+     * refuse. Enumerated from the catalogue, so a table SPEC-0003 gains next
+     * month is covered without an edit here.
+     */
+    it("holds no grant at all on any table outside the chain slice", async () => {
+      const { rows } = await owner.query<{ table_name: string; privilege_type: string }>(
+        `select g.table_name, g.privilege_type
+           from information_schema.role_table_grants g
+          where g.table_schema = 'public'
+            and g.grantee = 'fiamora_chain'
+            and g.table_name not like 'chain\\_%'
+          order by g.table_name, g.privilege_type`,
+      );
+      expect(
+        rows.map((r) => `${r.table_name}:${r.privilege_type}`),
+        "grants held by fiamora_chain outside the chain slice",
+      ).toEqual([]);
+    });
+
+    /**
+     * The chain tables are new, so the census guard above already covers them
+     * generically. Stated per table anyway, for the same reason B12 states it:
+     * a generic failure says "some table regressed", and a named one says which.
+     */
+    for (const table of [...RECONCILIATION, APPEND_ONLY_PROJECTION]) {
+      it(`${table}: RLS is enabled AND forced`, async () => {
+        const { rows } = await owner.query(
+          `select relrowsecurity, relforcerowsecurity from pg_class
+            where oid = ('public.' || $1)::regclass`,
+          [table],
+        );
+        expect(rows[0].relrowsecurity, "ENABLE ROW LEVEL SECURITY").toBe(true);
+        expect(rows[0].relforcerowsecurity, "FORCE ROW LEVEL SECURITY").toBe(true);
+      });
+    }
+
+    /**
+     * The role is subject to the policies, not exempt from them.
+     *
+     * `NOBYPASSRLS` is the whole point of giving the sidecar a role instead of a
+     * superuser connection, and `rolsuper` implies bypass regardless of the
+     * flag — so both are asserted. Mutation-free: this reads `pg_roles`, it does
+     * not attempt a cross-tenant read to see what happens.
+     */
+    it("is neither a superuser nor granted BYPASSRLS", async () => {
+      const { rows } = await owner.query(
+        `select rolsuper, rolbypassrls, rolcreatedb, rolcreaterole
+           from pg_roles where rolname = 'fiamora_chain'`,
+      );
+      expect(rows, "the fiamora_chain role must exist").toHaveLength(1);
+      expect(rows[0]).toEqual({
+        rolsuper: false,
+        rolbypassrls: false,
+        rolcreatedb: false,
+        rolcreaterole: false,
+      });
+    });
+
+    /**
+     * Owning a table bypasses RLS without FORCE, and this migration sets FORCE —
+     * but ownership would also carry an implicit right to ALTER the policies
+     * away, which no runtime role should hold. Asked of the catalogue.
+     */
+    it("owns none of the tables it writes", async () => {
+      const { rows } = await owner.query<{ relname: string }>(
+        `select c.relname from pg_class c
+           join pg_roles r on r.oid = c.relowner
+          where c.relnamespace = 'public'::regnamespace
+            and c.relkind = 'r'
+            and r.rolname = 'fiamora_chain'
+          order by 1`,
+      );
+      expect(rows.map((r) => r.relname), "tables owned by fiamora_chain").toEqual([]);
+    });
+  });
+
+  /**
+   * SPEC-0004 C17 — the origin/order biconditional, proved by attempt.
+   *
+   * `chain_settlements.origin` says who raised the settlement, and the whole
+   * point of the column is that an EXTERNAL settlement — one a stranger raised
+   * against one of our assets (C36a) — has no order behind it, because Fiamora
+   * did not raise it. So `order_id` is nullable, and a nullable column is where
+   * a modelling claim goes to die quietly: nothing stops a `platform` row with
+   * no order, and nothing stops an `external` row that points at one.
+   *
+   * Both would be silent. A platform settlement with no order is a settlement
+   * whose verdict trail begins nowhere; an external settlement carrying an order
+   * is our own order relabelled as a stranger's, which is the provenance the
+   * refusal arc reads to decide whether to drive a revert.
+   *
+   * WHY ATTEMPTED RATHER THAN ASSERTED. Workflow rule 3 keeps *privilege* tests
+   * mutation-free by asking `has_table_privilege` instead of trying the act.
+   * A CHECK constraint is the case rule 3 does not cover: the refusal IS the
+   * assertion, so the attempt has to be made — and rule 10 is what that costs.
+   * Every attempt below runs inside `rolledBack`, and the last test re-runs the
+   * whole set and counts the rows left behind. It must be ZERO. Twice before, a
+   * regressed constraint let the attempt SUCCEED and the surviving row then
+   * blocked the constraint from being restored (ADR-0015's tenant FK,
+   * ADR-0016's status CHECK), turning a two-second check into a hunt.
+   */
+  describe("SPEC-0004 C17: origin and order_id are a BICONDITIONAL, not a convention", () => {
+    /** A tenant, its entity/asset chain, and one accepted order to point at. */
+    async function seedSettlementParents(client: PoolClient, tag: string) {
+      const base = await seedOffering(client, tag);
+      const o = await client.query<{ id: string }>(
+        `insert into offerings (tenant_id, marketplace_id, asset_id, name, tokens_offered, price_per_token_minor, currency, status)
+         values ($1, $2, $3, $4, 1000, 100, 'GBP', 'draft') returning id`,
+        [base.tenantId, base.marketplaceId, base.assetId, `c17-${tag}`],
+      );
+      const p = await client.query<{ id: string }>(
+        `insert into participations (tenant_id, marketplace_id, user_id, invitation_id)
+         values ($1, $2, $3, $4) returning id`,
+        [base.tenantId, base.marketplaceId, base.userId, base.invitationId],
+      );
+      const ord = await client.query<{ id: string }>(
+        `insert into orders (tenant_id, offering_id, participation_id, tokens, price_per_token_minor, currency, client_ref)
+         values ($1, $2, $3, 1, 100, 'GBP', $4) returning id`,
+        [base.tenantId, (o.rows[0] as { id: string }).id, (p.rows[0] as { id: string }).id, `c17-${tag}`],
+      );
+      return { tenantId: base.tenantId, orderId: (ord.rows[0] as { id: string }).id };
+    }
+
+    const insert = (client: PoolClient, tenantId: string, origin: string, orderId: string | null) =>
+      client.query(
+        `insert into chain_settlements (tenant_id, origin, order_id) values ($1, $2, $3)`,
+        [tenantId, origin, orderId],
+      );
+
+    it("REFUSES a platform settlement with no order behind it", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await seedSettlementParents(client, "plat-null");
+        await expect(insert(client, tenantId, "platform", null)).rejects.toThrow(
+          /chain_settlements_origin_order_biconditional/,
+        );
+      });
+    });
+
+    it("REFUSES an external settlement that claims one of our orders", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId, orderId } = await seedSettlementParents(client, "ext-order");
+        await expect(insert(client, tenantId, "external", orderId)).rejects.toThrow(
+          /chain_settlements_origin_order_biconditional/,
+        );
+      });
+    });
+
+    it("ADMITS both legal shapes, so the constraint is not simply refusing everything", async () => {
+      // The half a refusal-only test cannot state. A CHECK of `false` passes
+      // both tests above and makes the table useless.
+      await rolledBack(async (client) => {
+        const { tenantId, orderId } = await seedSettlementParents(client, "both");
+        await expect(insert(client, tenantId, "platform", orderId)).resolves.toBeDefined();
+        await expect(insert(client, tenantId, "external", null)).resolves.toBeDefined();
+      });
+    });
+
+    it("leaves NOTHING behind — the rule-10 assertion, not a hope", async () => {
+      const before = await owner.query<{ n: string }>(`select count(*) as n from chain_settlements`);
+
+      await rolledBack(async (client) => {
+        const { tenantId, orderId } = await seedSettlementParents(client, "sweep");
+        await insert(client, tenantId, "platform", null).catch(() => {});
+        await insert(client, tenantId, "external", orderId).catch(() => {});
+        await insert(client, tenantId, "platform", orderId).catch(() => {});
+      });
+
+      const after = await owner.query<{ n: string }>(`select count(*) as n from chain_settlements`);
+      expect(
+        after.rows[0]!.n,
+        "chain_settlements rows surviving the attempt tests — a regressed CHECK leaves the row that blocks its own repair",
+      ).toBe(before.rows[0]!.n);
+    });
   });
 });

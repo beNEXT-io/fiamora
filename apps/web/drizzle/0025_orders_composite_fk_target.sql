@@ -1,0 +1,1 @@
+ALTER TABLE "orders" ADD CONSTRAINT "orders_tenant_id_key" UNIQUE("tenant_id","id");

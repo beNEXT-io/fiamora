@@ -24,3 +24,17 @@ playwright-report/
 
 # spike observer keys — protection must outlive the spike branch
 services/chain-spike/.local/
+
+# services/chain — the sidecar's custody material (SPEC-0004 C4/C8).
+#
+# `.env` above already matches at any depth, and this block is deliberately NOT
+# relying on that. The sidecar is the ONE process that holds key bytes, so the
+# rule protecting it should be legible where someone reviewing custody will look
+# for it, rather than inferred from a pattern four screens up that was written
+# about a Next.js app. It also covers the shapes `.env` does not: derived
+# keystores, exported backups, and the scratch directory a ceremony writes into.
+services/chain/.env
+services/chain/.local/
+services/chain/**/*.key
+services/chain/**/*.keystore
+services/chain/**/*-backup.json
