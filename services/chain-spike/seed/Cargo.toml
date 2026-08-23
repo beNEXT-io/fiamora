@@ -18,10 +18,17 @@ polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", 
 # `polymesh_v8` is a DEFAULT feature — chosen over raw subxt because it ships
 # generated bindings for pallet_confidential_assets rather than requiring us to
 # codegen and maintain them.
-polymesh-api = "3.14"
+# `download_metadata` codegens against a LIVE node instead of the bundled spec.
+# The bundled metadata is 8000010; testnet runs 8001000, and signing against the
+# stale one fails with BadProof ("Invalid proof provided") — a signature error,
+# not a ZK one. Requires POLYMESH_NODE_URL at BUILD time.
+polymesh-api = { version = "3.14", features = ["download_metadata"] }
 
 codec = { package = "parity-scale-codec", version = "3", features = ["derive"] }
 hex = "0.4"
 anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 rand = "0.8"
+hkdf = "0.12"
+sha2 = "0.10"
+dotenvy = "0.15"

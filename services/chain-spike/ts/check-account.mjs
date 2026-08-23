@@ -1,0 +1,10 @@
+import { ApiPromise, WsProvider } from "@polkadot/api";
+const api = await ApiPromise.create({ provider: new WsProvider("wss://testnet-rpc.polymesh.live"), noInitWarn: true });
+const ACCT = "0xe95c4a66628612b686ac3d50ba3ced6e39bd5c7fd3ef5d6fd29885e042545c28";
+const ISSUER_DID = "0x56121724b1981ec1a2e093839294dc2556478d804e20dcf43d23de3770992deb";
+console.log("confidential account -> did :", (await api.query.confidentialAssets.accountDid(ACCT)).toHuman());
+console.log("account -> encryption key   :", (await api.query.confidentialAssets.accountEncryptionKey(ACCT)).toHuman());
+const mine = await api.query.confidentialAssets.didAccounts.entries(ISSUER_DID);
+console.log("issuer DID -> accounts      :", mine.length, "entries");
+for (const [k, v] of mine) console.log("   ", k.toHuman(), v.toHuman());
+await api.disconnect();

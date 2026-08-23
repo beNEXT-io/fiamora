@@ -379,6 +379,78 @@ Those need the chain.)*
 
 ---
 
+## THE LOOP — blocked at step 02, and the blocker is environmental
+
+Steps 01 and 02's off-chain half are done. Step 02's **chain** half is blocked by
+something outside our code, and it is recorded here rather than fought (charter:
+a named blocker is a spike result).
+
+### What works
+
+```
+$ node submit-reg.mjs proofs.env enc
+signer: 5GU5mGBydNV5EfCsD2U14Fjd6coKhdUv8XEj1oGFCcZYcexK
+submitting registerEncryptionKeys…
+  in block 0x4f31e246b01a1287…
+  event: confidentialAssets.EncryptionKeyRegistered
+  event: system.ExtrinsicSuccess
+```
+
+**The first confidential-asset write to testnet succeeded.** The whole path is
+proven end to end: HKDF derivation → `polymesh-dart` proof → SCALE encode →
+extrinsic → signed → included → event emitted.
+
+### What does not
+
+`registerAccounts` fails, every time:
+
+```
+  DISPATCH ERROR: confidentialAssets.InvalidProof
+  docs: Invalid proof provided.
+```
+
+The proof verifies locally (`proof.verify(&identity)` → `true`) and the chain
+rejects it. Eliminated by experiment, each costing a real extrinsic and fee:
+
+| Hypothesis | Result |
+|---|---|
+| Stale bundled metadata (spec 8000010 vs live 8001000) | **Real, and fixed** — it caused `BadProof` (a *signature* error). `polymesh-api`'s `download_metadata` feature, codegenning against the live node, resolves it. Different error afterwards. |
+| Locally-generated DART parameters differ from the chain's | **No** — measured byte-identical for the chain blob's full length; the chain's copy is simply 328 bytes shorter, missing the trailing structure `load_params` expects (which is why `load_params` rejects the chain's own cache). |
+| Wrong limits generic — `()` vs the chain's `PolymeshLimits` | **No** — `PolymeshLimits` is exported by the crate; rebuilding the proof with it changes the encoding from 195 to 202 bytes and the error is unchanged. |
+| Encryption key must be registered first | **No, and the opposite** — `registerAccounts` registers **both** the account and its encryption key; `registerEncryptionKeys` is only for auditor/mediator keys that never hold assets. Registering separately first yields `EncryptionKeyAlreadyRegistered`. |
+
+### The likely cause, evidenced but not proven
+
+The pallet does not verify proofs inline. `register_accounts` calls
+`submit_and_wait(VerifyDartAssetRequest::AccountRegistration { did, proof })` —
+verification is delegated to an **off-chain worker**. The pallet carries a
+`NoCurrentWorkerSession` error variant, and:
+
+```
+currentWorkerSessionId = null
+```
+
+**There is no active verifier worker session on testnet.**
+
+That is consistent with everything observed: `registerEncryptionKeys` succeeds
+(it does not need the worker), `registerAccounts` fails, and lifetime testnet
+usage stands at 46 confidential extrinsics with activity roughly eleven days
+stale.
+
+**Stated honestly**: the dispatch error is `InvalidProof`, not
+`NoCurrentWorkerSession`, so the causal chain is a well-evidenced hypothesis
+rather than a proven one. It is the only hypothesis left standing after the four
+above were eliminated by experiment.
+
+### What this means for the spike
+
+Steps 03–07 cannot run against testnet while the verifier worker is down —
+every one of them submits a proof through the same path. **Routed to the
+founder's CA channel** rather than ground against. The remaining loop is
+written and ready to run the moment a worker session exists.
+
+---
+
 ## Q10 — what contradicts the frame
 
 Four independent surveys — the crate, the developer docs, the reference UI, and

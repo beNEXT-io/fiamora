@@ -7,6 +7,8 @@
     "meta": "node dump-metadata.mjs"
   },
   "dependencies": {
-    "@polkadot/api": "^16.5.6"
+    "@polkadot/api": "^16.5.6",
+    "@polkadot/keyring": "^14.0.3",
+    "@polkadot/util-crypto": "^14.0.3"
   }
 }
