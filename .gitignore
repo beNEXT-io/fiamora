@@ -21,3 +21,6 @@ apps/web/certificates/
 # Playwright's own artefacts from the WebKit check.
 test-results/
 playwright-report/
+
+# spike observer keys — protection must outlive the spike branch
+services/chain-spike/.local/
