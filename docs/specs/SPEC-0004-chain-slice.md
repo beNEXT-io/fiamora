@@ -143,6 +143,27 @@ themselves carry meaning, and it means the code exists before the first
 extrinsic, so a half-finished burst resumes with the same code rather than
 minting a second one.
 
+### The closed-holder invariant
+
+**The holder set is closed under the gate.** Walk it:
+
+- Fiamora is the **sole mediator of every asset from its birth** — the seat is
+  set at `createAsset` and cannot be changed (no update extrinsic).
+- Every settlement of that asset requires the mediator's signature to complete.
+- R2 **default-refuses** any leg whose parties do not resolve to participations
+  with the required standing.
+
+Therefore **no non-participant can ever acquire a balance on one of our
+assets**. Every sender who holds anything to encumber is a participant whose
+keys we hold under R1 — **lapsed participants included**, since standing can
+lapse but the keys we derived do not disappear.
+
+The invariant is what makes C40's obligation executable rather than aspirational:
+it is not that we promise to revert for everyone, it is that the gate has already
+guaranteed everyone with a balance is someone we can revert for. It rests on the
+seats being immutable (ADR-0019 §3) — if mediator mutability ever ships
+(ADR-0009 item 5), this invariant is re-derived, not assumed.
+
 ### The disclosure boundary, stated once for reuse
 
 **Public**: asset existence, code, supply, issuance amounts, key sets, activity
@@ -265,12 +286,19 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   updated row. Corrections are new compensating events.
 - **C20 — `chain_jobs` is born complete**, carrying attempt history rather than
   a single mutable status.
-- **C21 — The chain service has its own database role.** Following ADR-0010: a
-  role distinct from `fiamora_app`, with grants **only** on the chain and
-  projection tables, INSERT-only where the table is append-only, and no grant at
-  all on SPEC-0003's tables. The exact grant matrix is pinned by a drift guard
-  that reads `information_schema` — the live catalogue, not a written list
-  (iron rule 15).
+- **C21 — The chain service has its own database role, and the grant matrix is
+  ruled.** Following ADR-0010, and settled rather than inferred:
+  - The **owner role owns** the tables (migrations run as owner, as everywhere).
+  - **`fiamora_app` gets SELECT** on the projection and the reconciliation
+    tables — it renders the panel and the investor holdings line — and nothing
+    more.
+  - **The chain service role gets INSERT**, plus **UPDATE only on
+    non-append-only reconciliation rows**. It holds no UPDATE on
+    `chain_holdings_events` (append-only, C19) and **no grant at all** on
+    SPEC-0003's tables.
+
+  The matrix is pinned by a drift guard that reads `information_schema` — the
+  live catalogue, not a written list (iron rule 15).
 - **C22 — RLS on every new table.** Chain facts are global; their rows are
   tenant-scoped domain mirrors, so `ENABLE` **and** `FORCE` row level security
   on every one, each with a policy keyed on its own tenant column and comparing
@@ -326,7 +354,7 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   asset, 48 h account, updates at least 10 minutes apart) and **refuses to
   submit** a proof built against a root that has expired or will expire before
   submission, rather than discovering it in a dispatch error. Root age is a
-  rendered field (C46).
+  rendered field (C48).
 
 ### Settlement and mediation (ADR-0020; R2 ruled)
 
@@ -337,21 +365,36 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   that would create more is refused with `MultiLegNotSupported`. The schema
   (C18) models legs plurally so the future swap is a domain change rather than a
   migration; the **constraint is in the domain, not in the column shapes**.
-- **C34 — The mediator affirms only against a persisted verdict.** No verdict
+- **C34 — The mediator affirms only against a persisted verdict [A2].** No verdict
   row → no signature, structurally: the submitter takes a `verdictRef` and
   reads it, and there is no code path that constructs a mediator affirmation
   without one. The mutation: remove the verdict row and watch the affirmation
-  refuse.
+  refuse. **Cites A2**: the mediator judges only what it can decrypt, so the
+  verdict's settlement-time inputs are bounded by the vantage table C53 measures.
 - **C35 — The settlement-time verdict is persisted like any other.** Same
   engine, same shape, same append-only table, linked to the settlement — the
   verdict runs twice (ADR-0020 §1), and the second run is evidence in exactly
   the way the first is.
-- **C36 — Counterparties without standing are refused by default (R2).** The
+- **C36 — Counterparties without standing are refused by default (R2) [A2].** The
   mediator affirms a leg only when **both** parties resolve to participations
   holding the required standing under the asset's tenant. A leg whose
   counterparty is a stranger — someone who found the asset on chain and has no
   Fiamora participation — is refused with `CounterpartyWithoutStanding`, and the
-  refusal is itself a persisted verdict with its grounds.
+  refusal is itself a persisted verdict with its grounds. **Cites A2**: resolving
+  a leg's parties depends on what the mediator vantage exposes at affirmation
+  time, which C53 measures.
+- **C36a — External settlements get the full R2 path, and are rejected
+  explicitly.** Mediator scope is per-asset and **global**: anyone holding one of
+  our assets can raise a settlement our key gates. The watcher therefore
+  **follows the asset, not our own orders** — every `SettlementCreated` touching
+  one of our chain asset ids, whoever raised it.
+
+  An external settlement is evaluated exactly as a platform one: standing
+  resolved, verdict persisted, and — absent standing — refused. **The rejection
+  is submitted on-chain promptly and explicitly.** Ignoring an external
+  settlement would be a *passive* refusal that leaves the raiser's lock
+  unsignalled; a prompt on-chain reject is what frees their own revert (C40).
+
 - **C37 — The platform drives the receiver claim.** After `Executed`, the
   service submits `receiverClaim` on the investor's behalf and, where the
   protocol requires it, the sender's counter update. Investors never perform
@@ -368,12 +411,23 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
 
 ### The refusal arc (R2 ruled)
 
-- **C40 — Every Fiamora rejection drives the sender's revert.** A refusal that
-  leaves a balance locked is not a refusal. When the mediator rejects, the
-  service enqueues and drives `senderRevertAffirmation` until it lands — and the
-  obligation holds **even when the refused sender is a stranger** who has no
-  relationship with Fiamora, because the encumbrance is a consequence of our
-  refusal.
+- **C40 — The platform drives the revert for every sender whose keys it holds
+  — which, by the closed-holder invariant, is every sender with a balance on our
+  assets.** A refusal that leaves a balance locked is not a refusal. When the
+  mediator rejects, the service enqueues and drives `senderRevertAffirmation`
+  until it lands.
+
+  The obligation is **scoped to what the mechanism permits**:
+  `senderRevertAffirmation` takes a proof built from the sender's own keys, and
+  no obligation conjures a proof we cannot build. That scope is not a gap,
+  because the closed-holder invariant closes it — a sender with a balance is a
+  participant, and we hold participants' keys.
+
+  **A keyless-to-us sender's settlement is explicitly rejected** (C36), and its
+  revert is that sender's own. What their rejection encumbers is only what they
+  actually held — which, by the invariant, is nothing on our assets. The reject
+  is issued promptly and on-chain precisely so their own revert is unblocked;
+  see C36a.
 - **C41 — The refusal arc is captured as evidence [A1].** M2 records the
   sender's balance and encumbrance at three points — before the reject, after
   the reject, and after the revert lands — and files the arc beside the spike
@@ -393,7 +447,7 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
 - **C44 — The replica refuses to operate on a root mismatch.** It recomputes its
   root from its own leaves and compares it to the root the chain published; on
   disagreement it refuses to prove and marks itself unhealthy. Staleness fails
-  loud, and the refusal is a state the panel renders (C46). This is the
+  loud, and the refusal is a state the panel renders (C48). This is the
   protocol-required, mechanically-synchronised replica — **not** the
   hand-maintained mirror iron rule 15 forbids, because nothing in it is
   maintained by a human and drift is detected by the system.
@@ -523,17 +577,26 @@ identical; only the anchor differs.
 
 No seed, no secret, no key material of any kind: public keys only.
 
+`derivation_label` is kept **structured** (e.g. `investor/<participation-id>`)
+rather than opaque — ruled, 2026-08-23. The anchor is already a column beside it,
+so opacity would cost recovery legibility and buy nothing.
+
 ### `chain_settlements`
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | uuid pk | |
 | `tenant_id` | uuid not null | |
-| `order_id` | uuid not null | composite FK → `orders(tenant_id, id)`; `unique(order_id)` (C32) |
+| `origin` | text not null | `platform \| external` — CHECK-pinned |
+| `order_id` | uuid | composite FK → `orders(tenant_id, id)`; `unique(order_id)` where not null (C32) |
 | `settlement_ref` | bytea | 32 bytes; null until `SettlementCreated`; unique where not null |
 | `domain_state` | text not null | `pending \| settled \| rejected \| reverted` — CHECK pins the domain |
 | `verdict_id` | uuid | FK → `verdicts(id)`; the settlement-time verdict (C35) |
 | `created_at`, `settled_at`, `rejected_at`, `reverted_at` | timestamptz | |
+
+**The biconditional CHECK**: `origin = 'platform'` **⟺** `order_id IS NOT NULL`.
+One table and one state machine for both provenances — what differs is where the
+settlement came from, not what shape it has or how it is walked (C36a).
 
 **No stalled column** — stalledness is derived (C45).
 
@@ -658,7 +721,8 @@ finding, never dropped.
 | `AccountAssetRegistered` | account ↔ asset registration | ready to hold |
 | `AssetCreated` | `chain_assets.on_chain_asset_id`, burst → `creating` done | asset exists |
 | `AssetMinted` | projection `delta = +amount`; burst → `complete` | issuer holds supply |
-| `SettlementCreated` | `settlement_ref`, legs seeded | `pending` |
+| `SettlementCreated` **(ours)** | `settlement_ref`, legs seeded, `origin = platform` | `pending` |
+| `SettlementCreated` **(external, on our asset)** | row created with `origin = external`, `order_id` null, legs seeded | `pending` → R2 evaluation (C36a) |
 | `SenderAffirmed` | leg `sender_status = affirmed` | `pending` |
 | `ReceiverAffirmed` | leg `receiver_status = affirmed` | `pending` |
 | `MediatorAffirmed` | leg `mediator_status = affirmed` | `pending` |
@@ -706,6 +770,10 @@ One panel on the asset detail, operator-only (rule 12). Reads only our database
 - per-leg: sender/receiver/mediator affirmation status, claim, revert
 - the mediator affirmation's **verdict link** (C50)
 - extrinsic links per step; for rejections, the revert's progress
+- **external attempts**, shown to the asset's operator as
+  *"unauthorized settlement attempted — refused"*, with the settlement ref, the
+  refusal's verdict link, and the reject extrinsic (C36a). An operator should
+  learn that someone tried, and that we said no.
 
 **Service health**
 - watcher heartbeat · job queue depth · failing jobs · oldest queued job
@@ -758,9 +826,12 @@ one is an incomplete plan.
 
 ### M1 — the issuance walkthrough
 
-**PR 1 — Schema: the six tables, born complete, with the service role**
-Criteria: C15–C23. Tables, constraints, RLS, the chain service's database role
-and its grant matrix, the drift guard reading `information_schema`.
+**PR 1 — Schema: the tables, born complete, with the service role**
+**Owns** C15–C23 (creates them, including `chain_settlement_legs` C18 and the
+append-only projection C19; later PRs *exercise* them). Tables, constraints, the
+`origin` discriminator and its biconditional CHECK, RLS, the chain service's
+database role and its ruled grant matrix, the drift guard reading
+`information_schema`.
 **Founder checkpoint** — run `pnpm db:replay && pnpm test`. *Expected*: green,
 and the new guard's mutation quoted red in the PR body. Then, in `psql`, run the
 grant query the guard uses. *Expected*: the chain role holds INSERT-only on
@@ -781,7 +852,8 @@ status **true**, and both root ages. Then stop the node in the config and re-run
 *Expected*: it refuses loudly rather than proceeding.
 
 **PR 4 — Tokenization: the burst, submitter and watcher**
-Criteria: C6, C9–C14, C29–C31, C43 (burst rows), C60.
+Criteria: C6, C9–C14, C29–C31, C43 (burst rows), **C56 (burst transitions)**,
+C60.
 **Founder checkpoint** — tokenize an asset from the asset screen with a supply of
 1,000. *Expected*: within a minute the burst completes; open the subscan link
 printed for `AssetCreated` and confirm the asset id shown in the app matches the
@@ -808,20 +880,27 @@ decrypts to exactly the supply you tokenized.
 ### M2 — settlement, both endings
 
 **PR 7 — Investor accounts and settlement creation**
-Criteria: C7, C32, C33, C18.
+Criteria: C7, C32, C33; **exercises** C18 (PR 1 owns it).
 **Founder checkpoint** — invite, verify and invest as an investor. *Expected*:
 the chain stays silent through invitation and verification (check subscan for
 the platform signer), then exactly one account registration and one
 `SettlementCreated` appear after the order is accepted. The panel shows the
 settlement as **pending**.
 
-**PR 8 — Mediation and the claim**
-Criteria: C34–C39, C36 cites **A2**, C43 (settlement rows), C45.
+**PR 8 — Mediation, external settlements, and the claim**
+Criteria: C34–C39 (C34 and C36 cite **A2**), **C36a** — the watcher follows the
+asset, external settlements walk the full R2 path and are rejected explicitly —
+C43 (settlement rows), **C56 complete (settlement transitions)**, C45.
+This PR absorbs the external-settlement scope; it stays one PR because the
+external path is the same state machine reached by a different provenance, and
+splitting it would separate a rule from the case it exists for.
 **Founder checkpoint** — watch the settlement through to completion in the panel.
 *Expected*: mediator affirmation appears **with a link to its verdict**; the
 state passes through `Executed` **still showing pending**; and only after
 `ReceiverClaimed` does it read **settled**. The investor's screen says "tokens
-delivered" in plain words with no codes.
+delivered" in plain words with no codes. Then check the panel's external section.
+*Expected*: empty, and labelled — an operator should be able to see that nothing
+external has been attempted, not merely see nothing.
 
 **PR 9 — The refusal arc [A1 discharge]**
 Criteria: C40–C42, C45 (stuck-revert symmetry).
@@ -833,6 +912,18 @@ released only at the third. **This is where A1 is discharged**; if the third
 reading does not show release, that is a finding and the ADR-0020 §4 obligation
 is reopened, not papered over.
 
+**PR 9a — The external probe (timeboxed: half a day)**
+A fresh non-participant identity attempts a settlement against one of our assets.
+Criteria: C36a exercised against a real stranger rather than a fixture.
+**Founder checkpoint** — read the probe's recorded outcome. *Expected*, in
+either of two shapes, both of which are results: the attempt is **constructed and
+we reject it explicitly on-chain**, with the panel showing "unauthorized
+settlement attempted — refused" and a subscan link to our reject; **or** the
+protocol makes the attempt **unconstructible**, in which case that is the
+**closed-holder invariant's best evidence** and is recorded as the finding.
+**Timebox is half a day**; past it, whatever was learned is written down and the
+probe stops — a named blocker is a result.
+
 **PR 10 — The vantage table [A2 discharge] and the Q6 re-measure**
 Criteria: C53, plus ADR-0009 item 8.
 **Founder checkpoint** — read the filed vantage table beside the spike report.
@@ -842,7 +933,7 @@ curve on the pinned rev. *Expected*: the flat zone's edge is materially where th
 `main` measurement put it; if it is not, the supply ceiling returns for a ruling.
 
 **PR 11 — Investor holdings, projection durability, and M2 acceptance**
-Criteria: C19, C46, C47, C52.
+Criteria: C46, C47, C52; **exercises** C19 (PR 1 owns it).
 **Founder checkpoint** — read the investor's holdings line. *Expected*: it shows
 the delivered token count, derived from the projection. Then run the backup and
 **restore** procedure the PR documents. *Expected*: the restored projection's
@@ -852,89 +943,82 @@ derived holdings equal the pre-backup values, printed side by side.
 
 ## QUESTIONS
 
-Written while the bodies were, and left as questions rather than fixed.
+Five questions were raised at CP2. **All five are now ruled** (founder,
+2026-08-23); they are kept here with their rulings rather than deleted, because
+the reasoning is what a later reader needs.
 
-### Q1 — R2's revert obligation may be unexecutable for a stranger, and this is the one that worries me
+### Q1 — the revert obligation's scope — **RULED: narrow it, and state the invariant**
 
-C40 says the platform drives the sender's revert after **every** Fiamora
-rejection, "even when the refused sender is a stranger". Writing the body
-surfaced a mechanical problem the ruling's language does not anticipate.
+The mechanical problem was real: `senderRevertAffirmation` takes a proof built
+from the sender's own keys, and for a stranger we hold none.
 
-`senderRevertAffirmation` takes a **proof**, and that proof is constructed from
-the **sender's own keys**. For our own participants we hold those keys (R1,
-platform-first custody) and can drive the revert. **For a stranger we hold
-nothing**, and no amount of obligation makes a proof we cannot construct.
+**Ruled**: resolve to the narrow obligation, and close the gap with the
+**closed-holder invariant** (stated in the doctrines above) rather than a
+promise. C40 is rewritten accordingly — we drive the revert for every sender
+whose keys we hold, which by the invariant is every sender with a balance on our
+assets; a keyless-to-us sender is rejected explicitly and their revert is their
+own, encumbering only what they actually held.
 
-Three ways out, none of which I should pick alone:
+Verification is retained rather than assumed: three confirmations are with the
+Confidential Assets team (register item 13). **A1's bounding stands** — PR 9
+discharges only the case where we hold the sender's keys, which the invariant
+says is the only case that can carry a balance.
 
-1. **Confirm with the CA team** whether a mediator can submit a revert on the
-   sender's behalf, or whether the pallet offers any mediator-side unlock. If it
-   does, C40 stands as ruled.
-2. **Scope the obligation to senders whose keys we hold**, and state plainly in
-   the spec and the ADR that a stranger who transacts our asset and is refused
-   must revert themselves — with the encumbrance and its release documented as
-   *their* action, not ours.
-3. **Prevent the situation** rather than clean up after it — but affirmations
-   are unordered and the sender is typically debited before the mediator looks
-   (ADR-0020 §5), so there is no pre-trade point at which Fiamora can intervene.
+### Q2 — settlements we did not create — **RULED: expand, the watcher follows the asset**
 
-I lean (1) then (2): ask, and if the answer is no, narrow the obligation
-honestly rather than carrying a promise the mechanism cannot keep. **This also
-means A1's discharge in PR 9 covers only the case where we hold the sender's
-keys** — the stranger case cannot be exercised at all without a second party.
+**Ruled**: the watcher follows every `SettlementCreated` touching our chain asset
+ids, whoever raised it. Schema takes an **origin discriminator** (`platform |
+external`, CHECK-pinned) with a **biconditional CHECK** — `origin = 'platform'`
+⟺ `order_id IS NOT NULL` — rather than a bare nullable column, so provenance is
+declared rather than inferred from a null. One table, one state machine (C36a).
 
-### Q2 — The mediator sees settlements we did not create
+External settlements walk the **full R2 path**: standing evaluated, verdict
+persisted, default-refuse, and **rejected explicitly on-chain** — because
+ignoring is a passive refusal that leaves the raiser's lock unsignalled, and a
+prompt reject is what frees their own revert. The panel shows the attempt to the
+asset's operator. M2 gains a timeboxed external probe (PR 9a).
 
-Mediator assignment is **per-asset and global** (ADR-0020). Anyone who holds our
-asset can create a settlement, and our mediator key gates it. So the watcher
-cannot only follow settlements Fiamora created — it must notice
-`SettlementCreated` for **any** settlement on our assets, or R2's default-refuse
-never fires for the case it exists for.
+### Q3 — table ownership and grants — **RULED, and moved into C21**
 
-That expands the watcher's scope beyond what the spine's language implies
-(settlements raised from our accepted orders). C43's table handles it, and
-`chain_settlements.order_id` would be **null** for a third-party settlement —
-which the shape above does not currently allow. Confirm the expansion and I will
-make `order_id` nullable with a CHECK that a null order implies a third-party
-settlement; or rule that third-party settlements are out of scope for this slice
-and R2 applies only to settlements we raise.
+Owner owns; `fiamora_app` gets SELECT on the projection and reconciliation
+tables; the chain service gets INSERT plus UPDATE only on non-append-only
+reconciliation rows. This no longer lives in QUESTIONS — it is C21's body, where
+the drift guard pins it.
 
-### Q3 — Who owns the new tables, and does the app role read the projection?
+### Q4 — `derivation_label` opacity — **RULED: keep structured labels**
 
-Migrations run as the owner role (ADR-0010), so the owner owns the tables and
-both `fiamora_app` and the chain service role get grants. The app needs
-**SELECT** on the projection and the reconciliation tables to render the panel
-and the investor holdings line; the chain service needs INSERT (and UPDATE on
-non-append-only reconciliation rows). That is what C21's matrix pins. Stated
-here because it is a posture worth ruling explicitly rather than inferring from
-the guard.
+The anchor is already a column beside the label, so opacity would cost recovery
+legibility and buy nothing. Accepted, noted at the table.
 
-### Q4 — `derivation_label` is stored; confirm that is wanted
+### Q5 — the split legs table versus the spine's sketch — **recorded**
 
-The account tables store the HKDF **label** (not the seed) so an account can be
-re-derived from the master during recovery. It is not secret, but it is
-structure: a label like `investor/<participation-id>` reveals the account's
-anchor to anyone with database read. Given the anchor is already a column, this
-leaks nothing new — but if the labels should be opaque instead, that is a
-one-line change now and a migration later.
+Ratified at CP1. Recorded here so the divergence from the spine's sketch is
+visible in the spec that implements it — the spine stays unedited because it is
+history.
 
-### Q5 — The spine's single settlements table, versus the split
+### A note on the supply CHECK, no change
 
-Noted at CP1 (Q8) and ratified: legs are their own table. Recording it here so
-the divergence from the spine's sketch is visible in the spec that implements
-it, per "the spine stays unedited — it is history".
-
----
+`chain_assets.supply` carries a CHECK at `<= 100000000` **and** the domain
+refuses above the ceiling. That is the A9 belt-and-braces pattern applied
+on-chain-adjacent: the domain gives the typed refusal, the schema is the belt
+that catches any writer bypassing it. Both cite the doctrine section as the
+ceiling's one home, which is what keeps the two from drifting apart.
 
 ## Register additions (ADR-0009)
 
 The spine's twelve entries stand. This expansion adds:
 
-13. **Stranger-revert mechanism** (Q1) — whether a mediator can submit a revert
-    on a sender's behalf. Trigger: the CA team's answer; blocks C40's full
-    scope.
-14. **Third-party settlement scope** (Q2) — whether R2 applies to settlements
-    Fiamora did not raise. Trigger: founder ruling before PR 8.
+13. **Three protocol confirmations with the Confidential Assets team** —
+    verification for the closed-holder invariant, not a blocker:
+    (a) whether a **sender affirmation is possible without a balance**, and
+    whether **zero-amount legs** are constructible;
+    (b) whether **`mintAsset` can credit a non-issuer account**;
+    (c) whether a **sender can revert while the settlement is still `Pending`**.
+    Trigger: the team's answers. Each answer either strengthens the invariant or
+    names the case that breaks it.
+14. **Third-party settlement scope** — **CLOSED, ruled 2026-08-23**: the watcher
+    follows the asset; external settlements walk the full R2 path and are
+    rejected explicitly (C36a).
 15. **Multi-leg settlements** — the schema is plural, the domain is single-leg
     (C33). Trigger: the first product need for an atomic swap.
 16. **Projection recovery by ledger scanning** — upstream claims state is
