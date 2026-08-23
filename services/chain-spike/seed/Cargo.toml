@@ -9,10 +9,17 @@ name = "fiamora-dart"
 path = "src/main.rs"
 
 [dependencies]
-# PUBLIC, GPL-3.0. PINNED BY REV, not by branch: `main` moves, and a floating
-# rev makes every timing and byte-count in the report unreproducible. Upgrades
-# are deliberate from here.
-polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "175cbcfce1c40023126124ed0a91223faa225f07", features = ["std", "backend_bp", "serde"] }
+# PUBLIC, GPL-3.0.
+#
+# THE PROVER PINS TO THE VERIFIER. The deployed testnet verifier matches branch
+# `dart-v0.1.0`, confirmed by the Confidential Assets team, so that is what we
+# build against — pinned by SHA rather than branch name, because a branch moves
+# and a moving prover against a fixed verifier is the bug we already paid for.
+#
+# dart-v0.1.0 head = bbfb31e3b1eda… ("Dart v0.1.0", 2026-05-27)
+# Previously pinned to main @ 175cbcfce1c4, which produced InvalidProof against
+# the deployed verifier.
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "bbfb31e3b1edacb860ba87d5862437b67aac391a", features = ["std", "backend_bp", "serde"] }
 
 # The chain half. Apache-2.0, published by Polymesh's own maintainer, and
 # `polymesh_v8` is a DEFAULT feature — chosen over raw subxt because it ships
@@ -29,6 +36,7 @@ hex = "0.4"
 anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 rand = "0.8"
+rand_chacha = "0.3"
 hkdf = "0.12"
 sha2 = "0.10"
 dotenvy = "0.15"

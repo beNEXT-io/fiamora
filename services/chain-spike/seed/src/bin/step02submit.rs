@@ -8,7 +8,7 @@ use codec::{Decode, Encode};
 use hkdf::Hkdf;
 use polymesh_api::client::{sp_core, PairSigner};
 use polymesh_api::Api;
-use polymesh_dart::{AccountKeys, AccountRegistrationProof, EncryptionKeyRegistrationProof};
+use polymesh_dart::{AccountKeys, AccountRegistrationProof, EncryptionKeyRegistrationProof, PolymeshLimits};
 use sha2::Sha256;
 
 type ChainAcctProof =
@@ -68,15 +68,15 @@ async fn main() -> Result<()> {
     let master = std::env::var("SPIKE_MASTER_SECRET")
         .unwrap_or_else(|_| "spike-0001-master-throwaway".into());
 
-    let issuer_did = did("0x56121724b1981ec1a2e093839294dc2556478d804e20dcf43d23de3770992deb");
-    let issuer_keys = account_from_master(&master, "issuer/0")?;
+    let issuer_did = did(std::env::var("SPIKE_DID").unwrap_or_else(|_| "0x56121724b1981ec1a2e093839294dc2556478d804e20dcf43d23de3770992deb".into()).as_str());
+    let issuer_keys = account_from_master(&master, &std::env::var("SPIKE_LABEL").unwrap_or_else(|_| "issuer/0".into()))?;
 
-    let mnemonic = std::env::var("SPIKE_ISSUER_MNEMONIC").context("SPIKE_ISSUER_MNEMONIC not set")?;
+    let mnemonic = std::env::var(std::env::var("SPIKE_SIGNER").unwrap_or_else(|_| "SPIKE_ISSUER_MNEMONIC".into())).context("mnemonic not set")?;
     let mut signer: PairSigner<sp_core::sr25519::Pair> =
         PairSigner::from_string(&mnemonic, None).context("signer from mnemonic")?;
 
     // Built HERE, at submission, not earlier.
-    let proof = AccountRegistrationProof::<()>::new(&mut rng, &[issuer_keys.clone()], &issuer_did)
+    let proof = AccountRegistrationProof::<PolymeshLimits>::new(&mut rng, &[issuer_keys.clone()], &issuer_did)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let bytes = proof.encode();
     let chain_proof = ChainAcctProof::decode(&mut &bytes[..]).context("decode into chain type")?;
@@ -92,17 +92,16 @@ async fn main() -> Result<()> {
         .context("submit register_accounts")?;
 
     println!("submitted. waiting for inclusion…");
-    let ok = res.ok().await;
-    match ok {
-        Ok(()) => {
-            println!("  extrinsic OK");
-            if let Some(evs) = res.events().await? {
-                println!("  events: {evs:#?}");
-            }
-        }
-        Err(e) => println!("  extrinsic FAILED: {e:?}"),
+    if let Some(bh) = res.wait_in_block().await? {
+        println!("  in block  : 0x{}", hex::encode(bh.0));
+        println!("  follow    : https://polymesh-testnet.subscan.io/block/0x{}", hex::encode(bh.0));
     }
-    let _ = EncryptionKeyRegistrationProof::<()>::new(&mut rng, &[issuer_keys.enc.clone()], &issuer_did);
+    match res.events().await {
+        Ok(Some(evs)) => println!("  events: {evs:#?}"),
+        Ok(None) => println!("  included, no events decoded"),
+        Err(e) => println!("  result read failed: {e:?}"),
+    }
+    let _ = EncryptionKeyRegistrationProof::<PolymeshLimits>::new(&mut rng, &[issuer_keys.enc.clone()], &issuer_did);
     let _: Option<ChainEncProof> = None;
     Ok(())
 }

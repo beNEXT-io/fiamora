@@ -4,34 +4,33 @@
 resolver = "2"
 members = ["seed"]
 
-# REPLICATED FROM polymesh-dart's OWN Cargo.toml, and that is a finding rather
-# than a convenience.
+# REPLICATED FROM polymesh-dart's OWN Cargo.toml AT THE PINNED REV, and both
+# halves of that sentence are findings.
 #
-# Cargo applies `[patch.crates-io]` ONLY from the top-level workspace manifest.
-# A git dependency's own patch section is ignored — so depending on
-# polymesh-dart without this block fails to resolve `ark-dlog-gadget`, which
-# exists only in PolymeshAssociation's fork and not on crates.io.
+# Cargo applies `[patch.crates-io]` ONLY from the top-level workspace manifest, so
+# a git dependency's own patch section is ignored — without this block,
+# `ark-dlog-gadget` does not resolve at all.
 #
-# The consequence for any Fiamora service that links this crate: it inherits
-# this entire pinned set of forked repositories (arkworks-algebra, curve-trees,
-# crypto) into its own manifest, and must keep them in step with upstream by
-# hand. Recorded for Q1.
+# And the block is version-specific. This one is taken from `dart-v0.1.0`, where
+# every fork is pinned to branch `dart-v0.1.0` and `ark-host-msm-impl` is absent.
+# Using main's block against the v0.1.0 crate fails with 29 compile errors inside
+# `polymesh-dart-bp`. THE FORK SET IS VERSIONED WITH THE DART BRANCH — pinning the
+# prover to the verifier means pinning all of it, not just the one crate.
 [patch.crates-io]
-bulletproofs = { git = "https://github.com/PolymeshAssociation/curve-trees", branch = "polymesh" }
-curve_tree_relations = { package = "relations", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "polymesh" }
-ark-ec-divisors = { package = "ark-ec-divisors", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "polymesh" }
-ark-dlog-gadget = { package = "ark-dlog-gadget", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "polymesh" }
-dock_crypto_utils = { git = "https://github.com/PolymeshAssociation/crypto", branch = "main" }
-schnorr_pok = { git = "https://github.com/PolymeshAssociation/crypto", branch = "main" }
-ark-serialize = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-ec = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-host-msm = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-host-msm-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-ff = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-pallas = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-vesta = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-helios = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-selene = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-wei25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-curve25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
-ark-ed25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "polymesh-master" }
+bulletproofs = { git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v0.1.0" }
+curve_tree_relations = { package = "relations", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v0.1.0" }
+ark-ec-divisors = { package = "ark-ec-divisors", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v0.1.0" }
+ark-dlog-gadget = { package = "ark-dlog-gadget", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v0.1.0" }
+dock_crypto_utils = { git = "https://github.com/PolymeshAssociation/crypto", branch = "dart-v0.1.0" }
+schnorr_pok = { git = "https://github.com/PolymeshAssociation/crypto", branch = "dart-v0.1.0" }
+ark-serialize = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-ec = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-host-msm = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-ff = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-pallas = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-vesta = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-helios = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-selene = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-wei25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-curve25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-ed25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }

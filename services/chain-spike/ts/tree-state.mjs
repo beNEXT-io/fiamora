@@ -1,0 +1,15 @@
+import { ApiPromise, WsProvider } from "@polkadot/api";
+const api = await ApiPromise.create({ provider: new WsProvider("wss://testnet-rpc.polymesh.live"), noInitWarn: true });
+const q = api.query.confidentialAssets;
+console.log("accountCurveTreeHeight      :", (await q.accountCurveTreeHeight()).toString());
+console.log("nextAccountLeafIndex        :", (await q.nextAccountLeafIndex()).toString());
+console.log("lastCommittedAccountLeafIndex:", (await q.lastCommittedAccountLeafIndex()).toString());
+console.log("accountCurveTreeCurrentRoot :", JSON.stringify((await q.accountCurveTreeCurrentRoot()).toJSON())?.slice(0,120));
+console.log("accountCurveTreeLastUpdate  :", (await q.accountCurveTreeLastUpdate()).toString());
+const leaves = await q.accountLeaves.entries();
+console.log("accountLeaves count         :", leaves.length);
+const inner = await q.accountInnerNodes.entries();
+console.log("accountInnerNodes count     :", inner.length);
+const roots = await q.accountCurveTreeRoots.entries();
+console.log("accountCurveTreeRoots count :", roots.length);
+await api.disconnect();
