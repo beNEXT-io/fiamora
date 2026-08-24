@@ -5,6 +5,7 @@ import { readInviteToken } from "@/app/_lib/invite-cookie";
 import { humanise } from "@/app/_lib/humanise";
 import { readVerificationRef, setVerificationRef } from "@/app/_lib/verification-ref-cookie";
 import { logDriverError } from "@/app/_lib/log";
+import { logRefusal } from "@/log";
 import { getSession } from "@/auth";
 import { INVESTOR_CATEGORIES, verificationEnv } from "@/modules/compliance";
 import { InvalidAmountError, assertCurrency, formatMoney } from "@/modules/ledger";
@@ -16,7 +17,11 @@ import {
   type OwnOrder,
   listEligibleOfferings,
   listOwnOrders,
+  NoStandingError,
+  OfferingNotOpenError,
+  OrderTermsMismatchError,
   submitOrder,
+  UnknownOfferingError,
   readParticipantStanding,
   startVerificationForParticipant,
 } from "@/modules/platform";
@@ -389,6 +394,32 @@ export default async function InvestPage({
       if (cause instanceof InvalidAmountError) {
         redirect(`/m/${venue}/invest?msg=order_amount`);
       }
+      // THE TYPED REFUSALS, ENUMERATED (issue #92, defect 2). Every one of these
+      // is `submitOrder` DECIDING no — no verified standing at this venue, no
+      // such offering, the offering is not open, the same client reference
+      // already carries different terms. None is a system failure, so none is
+      // logged through the sentinel and none renders in fault tone.
+      //
+      // Enumerated rather than caught as a base class, because `platform`'s
+      // errors have no common refusal ancestor to catch — and inventing one
+      // across twenty exported types is a refactor this fix does not need.
+      if (
+        cause instanceof NoStandingError ||
+        cause instanceof UnknownOfferingError ||
+        cause instanceof OfferingNotOpenError ||
+        cause instanceof OrderTermsMismatchError
+      ) {
+        logRefusal("platform", "submitOrder refused", {
+          name: cause instanceof Error ? cause.name : "unknown",
+        });
+        redirect(`/m/${venue}/invest?msg=order_not_submitted`);
+      }
+      // WHAT IS DELIBERATELY NOT IN THAT LIST: `InvalidRequestError`. It carries
+      // BOTH classes inside `platform` — a malformed `tokens` value is a
+      // refusal, and "conflicting order could not be read back" is a genuine
+      // fault raised under the same type. Routing it to the refusal arm would
+      // sort a dead read into refusal copy, so it stays here, classified as it
+      // is today. Splitting that type is issue #98, not this diff.
       logDriverError("platform", "submitOrder", cause);
       redirect(`/m/${venue}/invest?msg=order_failed`);
     }

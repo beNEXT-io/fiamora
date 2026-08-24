@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { logDriverError } from "@/app/_lib/log";
-import { logServerError } from "@/log";
+import { logRefusal } from "@/log";
 import { getSession } from "@/auth";
 import {
   InvalidAmountError,
@@ -167,12 +167,25 @@ export function OfferingSection({
         // narrows a *driver* error down to name/code/constraint, which for a
         // typed error would discard the only three facts worth having. Currency
         // codes are identifiers, not amounts, so there is nothing to withhold.
-        logServerError("platform", "publishOffering refused a currency mismatch", {
+        //
+        // THROUGH `logRefusal`, NOT `logServerError` (issue #92, defect 1). This
+        // is a DECISION — ADR-0012 invariant 4, refused rather than converted
+        // because phase 0a has no FX to convert with. `logServerError` stamps
+        // the sentinel `pnpm smoke` fails a run on, so a rule working correctly
+        // was reporting itself as a server bug.
+        logRefusal("platform", "publishOffering refused a currency mismatch", {
           assetId: cause.assetId,
           offeringCurrency: cause.offeringCurrency,
           denominationCurrency: cause.denominationCurrency,
         });
-        redirect("/signed-in/issuance?msg=failed");
+        // AND ITS OWN BANNER, because `failed` is now fault-class. The earlier
+        // reasoning — that a banner nobody can reach is an "unimplemented
+        // feature" smell — was sound while `failed` was the only generic
+        // available. It stopped being sound the moment `failed` declared itself
+        // a fault: pointing a refusal at it renders a decision as a system
+        // wobble, which is the same conflation in the opposite direction.
+        // Unreachable-and-correctly-classified beats reachable-and-miscast.
+        redirect("/signed-in/issuance?msg=offering_currency_mismatch");
       }
       logDriverError("platform", "publishOffering", cause);
       redirect("/signed-in/issuance?msg=failed");

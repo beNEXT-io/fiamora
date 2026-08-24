@@ -25,6 +25,22 @@ import { z } from "zod";
  * defect the investor page carried for `order_accepted`. There is nowhere to put
  * a message here without a tone now, so there is nothing left to forget.
  */
+/**
+ * THE THREE CLASSES A MESSAGE CAN BE, and tone follows class rather than the
+ * reverse (issue #92, house doctrine from SPEC-0004 C27).
+ *
+ *   `plain`   — it worked, or nothing is wrong. Neutral.
+ *   `refusal` — the system DECIDED no. Expected, calm, actionable, and it
+ *               carries no server-error sentinel because nothing went wrong.
+ *   `fault`   — the system COULD NOT DECIDE. Trouble on our side, and the log
+ *               line that accompanies it does carry the sentinel.
+ *
+ * There were two. `fault` is new, and its absence is why "Something went wrong"
+ * had to declare itself a refusal — a vocabulary missing a class forces its
+ * members to misdeclare, and then the misdeclaration reads as intentional.
+ */
+export type Tone = "plain" | "refusal" | "fault";
+
 export const BANNERS = {
   // Legal entities
   entity_conflict: {
@@ -122,7 +138,24 @@ export const BANNERS = {
     text: "No tenant found for this user — provisioning did not complete.",
 
   },
-  failed: { tone: "refusal", text: "Something went wrong. Try again." },
+  // FAULT, not refusal (issue #92). "Something went wrong" is the definition of
+  // a non-decision — the system did not conclude anything about the request. It
+  // wore refusal tone because refusal was the only non-plain tone that existed,
+  // which is how a vocabulary missing a class forces its members to misdeclare.
+  failed: { tone: "fault", text: "Something went wrong on our side. Try again." },
+  // A DECISION, and its own banner (issue #92, defect 1). ADR-0012 invariant 4:
+  // an offering may not be priced in a currency its asset is not denominated in,
+  // and phase 0a has no FX to convert with — so it is refused, not converted.
+  //
+  // Currently unreachable: this page has no denomination picker, every asset is
+  // GBP-denominated, and `OFFERABLE` holds GBP alone. It gets richer wording
+  // when the picker lands (ADR-0012's deferred entry). The alternative was to
+  // keep pointing it at `failed`, which is now fault-class — rendering a rule
+  // working correctly as a system wobble.
+  offering_currency_mismatch: {
+    tone: "refusal",
+    text: "That offering's currency does not match the asset's denomination. Price it in the asset's currency.",
+  },
 } as const;
 
 export type BannerCode = keyof typeof BANNERS;
@@ -147,17 +180,29 @@ export function bannerFor(msg: BannerCode | undefined, prefix: string): BannerCo
   return msg && msg.startsWith(prefix) ? msg : undefined;
 }
 
+/**
+ * The three classes, and the styling each carries.
+ *
+ * EXHAUSTIVE, AND THAT IS THE POINT (issue #92). This was a binary ternary —
+ * `plain` or else the red box — so `refusal` was never named: it was simply
+ * everything that was not `plain`. Adding a third value to such a shape does
+ * nothing visible, because the new value silently takes the `else` branch and a
+ * fault renders as a refusal. The bug survives the fix and the tests stay green.
+ *
+ * A total record cannot do that: a tone with no entry is a type error, not a
+ * fallthrough. The `satisfies` clause is what makes the compiler check it.
+ */
+const TONE_STYLES = {
+  plain: "rounded border border-neutral-300 p-3 text-sm",
+  refusal: "rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800",
+  fault: "rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700",
+} satisfies Record<Tone, string>;
+
 export function Banner({ code }: { code: BannerCode | undefined }) {
   if (!code) return null;
   const { tone, text } = BANNERS[code];
   return (
-    <p
-      className={
-        tone === "plain"
-          ? "rounded border border-neutral-300 p-3 text-sm"
-          : "rounded border border-red-300 p-3 text-sm text-red-700"
-      }
-    >
+    <p className={TONE_STYLES[tone]} data-tone={tone}>
       {text}
     </p>
   );
