@@ -46,7 +46,16 @@ export class MockSidecar implements Sidecar {
     // because a fixture carrying "mock" would not survive comparison with a
     // real capture, and the point of the fixtures is that they eventually do.
     dartRev: "bbfb31e3b1edacb860ba87d5862437b67aac391a",
-    runtimeSpecVersion: 7_000_005,
+    // Polymesh 8.x, which is the era `polymesh-api` 3.14 speaks and the era
+    // testnet actually runs (8001000, read from the node in PR 3).
+    //
+    // THIS WAS `7_000_005` AND THAT WAS WRONG — a runtime two majors adrift,
+    // describing a chain nobody runs. Nothing caught it while the mock was the
+    // only witness; PR 3's real capture is what gave the contract a second
+    // opinion, which is exactly what C55 says fixtures are for. Not the live
+    // value, deliberately: a fixture cannot chase a chain that upgrades, so the
+    // contract pins the ERA and the shape, not the number.
+    runtimeSpecVersion: 8_001_000,
     replicaRootAgeSeconds: 0,
     degraded: null,
   };

@@ -4,11 +4,62 @@ The one process in this system that holds key bytes (SPEC-0004 C8) and the only
 one that talks to Polymesh. ADR-0017 places it here; SPEC-0004 is the plan of
 record for what it does.
 
-**PR 1 creates the directory, its configuration contract and its database role —
-not the service.** The Rust binary arrives in PR 3. What is here now is the part
-that has to exist *before* any key is generated: a documented `.env.example`, a
-`.env` that git cannot see, and a posture guard that reads the filesystem rather
-than trusting this paragraph.
+**PR 3 built the service. It reads, and it signs nothing.** It derives keys,
+syncs the curve-tree replica, and refuses when its replica's root disagrees with
+the root the chain published. There is no submitter, no extrinsic and no
+signature anywhere in the crate — that is PR 4.
+
+```
+services/chain/
+├── Cargo.toml          the workspace, and the [patch.crates-io] block (C59)
+├── rust-toolchain.toml pinned, for the same reason the DART rev is
+├── gateway/            the crate: config, keys, replica, chain client
+├── .env.example        the contract: every key, empty values
+└── .env                the values, 0600, gitignored by name — NEVER committed
+```
+
+## Running it
+
+```bash
+cargo run --bin chain-gateway -- config-check       # offline; validates and exits
+cargo run --bin chain-gateway -- chain-info         # the PR 3 founder checkpoint
+cargo run --bin chain-gateway -- emit-health-json   # a C55 capture of the real shape
+```
+
+`chain-info` prints the version pair, builds the replica, states whether its root
+matches the published one, and reports both root ages against their windows. Point
+`CHAIN_NODE_WS` at a dead endpoint and it refuses in about two seconds with the
+endpoint named — loudly, rather than hanging.
+
+## The build recipe is the doctrine
+
+**The prover pins to the verifier by SHA, with that revision's own patch block
+(C59).** `polymesh-dart` is pinned to `bbfb31e3b1eda…` — branch `dart-v0.1.0`,
+which is what the deployed testnet verifier runs — and the workspace root carries
+that revision's `[patch.crates-io]` block verbatim. **Both halves are required**:
+cargo applies `[patch.crates-io]` only from the top-level manifest, so without it
+`ark-dlog-gadget` does not resolve at all; and the block is versioned with the
+DART branch, so `main`'s block against the `v0.1.0` crate fails with 29 compile
+errors. Building against the wrong revision produces `InvalidProof`; building with
+the wrong patch block does not compile.
+
+**Metadata.** `polymesh-api` 3.14 can codegen its bindings from a live node
+(`--features live-metadata`, requiring `POLYMESH_NODE_URL`) or use the bundled
+spec. The bundled one is 8000010 and testnet runs 8001000; signing against the
+stale one fails with `BadProof` — *"Invalid proof provided"*, which reads as a
+zero-knowledge failure and is a **signature** error. The default is bundled,
+because `download_metadata` dials a node inside a proc macro at compile time and
+bakes the result into an artefact cargo never invalidates — two bad properties for
+a deterministic build. **PR 3 signs nothing, so that is safe here**, and
+`chain-info` prints which metadata a given binary carries so the question is
+never assumed. After a runtime upgrade: `cargo clean -p polymesh-api`.
+
+## Testing
+
+The deterministic gate is **network-free** (C54). Every test in the crate is a
+unit test or replays committed bytes; the replica's live behaviour is proven by
+`chain-info`, by hand. `cargo test` also runs the `compile_fail` doctests that
+carry C3 — a claim only the compiler can make, and only a doctest can watch fail.
 
 ## Testnet only, and mechanically so
 
@@ -57,6 +108,8 @@ up as an extra row rather than as nothing at all.
 |---|---|---|
 | `.env.example` | yes | the contract: every key, empty values |
 | `.env` | **never** | the values, `0600`, gitignored by name |
+| `Cargo.lock` | yes | this is an application, so the resolved graph ships — and `build.rs` reads the DART revision out of it rather than from a hand-typed constant |
+| `target/` | no | build output, gigabytes, machine-specific |
 | `README.md` | yes | this |
 
 `.env` is matched by an explicit `services/chain/` block in the root

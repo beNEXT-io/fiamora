@@ -36,6 +36,14 @@ import { MockSidecar } from "../testing/mock-sidecar";
 
 const FIXTURES = path.join(import.meta.dirname, "fixtures");
 
+/** Spelled once, because the census failure has to explain what to do next. */
+const CENSUS_MESSAGE =
+  "the provenance census, per interaction. `health` is discharged — two independent " +
+  "witnesses. The `submit.*` interactions have one, because PR 3's sidecar signs " +
+  "nothing and has no submission to capture. When PR 4 captures one, THIS TEST SHOULD " +
+  "FAIL, and the fix is to add the interaction to the parity assertion below — never " +
+  "to widen this expectation.";
+
 /**
  * THE DECLARED SHAPES, written from `sidecar.ts` rather than from the mock.
  *
@@ -131,7 +139,11 @@ describe("SPEC-0004 C55: the seam's contract, against the mock", () => {
     // moved without the other, which is exactly the drift C55 is about — even
     // though both witnesses are currently the mock.
     const live = await captureContract(new MockSidecar(), "mock");
-    const onDisk = await readCaptures();
+    // SCOPED TO THE MOCK'S OWN CAPTURES. Since PR 3 the directory also holds
+    // sidecar-provenance files, which this run did not produce and must not be
+    // compared against the mock's output — that comparison is parity, below,
+    // and it is a different question with different rules.
+    const onDisk = (await readCaptures()).filter((c) => c.provenance === "mock");
 
     // Compared as SORTED SETS. The capture SEQUENCE is meaningful — `repeat`
     // must follow `first` or it is not a repeat — but a directory has no order,
@@ -140,7 +152,7 @@ describe("SPEC-0004 C55: the seam's contract, against the mock", () => {
     // test, which reads the deduplication flags; this one is about coverage.
     expect(
       onDisk.map((c) => c.interaction).sort(),
-      "fixtures on disk vs interactions the capture produces",
+      "mock fixtures on disk vs interactions the capture produces",
     ).toEqual(live.map((c) => c.interaction).sort());
 
     for (const capture of live) {
@@ -151,30 +163,118 @@ describe("SPEC-0004 C55: the seam's contract, against the mock", () => {
   });
 
   /**
-   * THE FORCING FUNCTION — C55's undischarged half, made impossible to forget.
+   * THE FORCING FUNCTION, ONE NOTCH ALONG — and it did fire.
    *
-   * This asserts the CURRENT state exactly: every capture is mock-provenance and
-   * there are zero sidecar captures. It is green today because that is true, and
-   * it goes red the moment PR 3 captures from the real process — at which point
-   * the only honest way to make it green is to write the parity assertion that
-   * compares the two provenances.
+   * PR 2 left this asserting that every capture was mock-provenance, so it would
+   * go red the day a real sidecar capture landed. PR 3 built the sidecar,
+   * captured `health` from it, and this test failed with its own instructions in
+   * the message. That is the mechanism working, not a regression.
    *
-   * Deliberately not `it.todo` or `it.skip`. A skipped test reports as skipped
-   * forever and nothing ever makes it run; this one fails exactly when the
-   * deferral becomes dischargeable.
+   * It is not deleted now that it has fired — it is RE-AIMED. The census is
+   * per-INTERACTION, so `health` requires both witnesses and the three `submit`
+   * interactions still require exactly one. PR 4 brings submission; the day it
+   * captures a `submit` from the real process, this goes red again and the fix
+   * is again to widen the parity below rather than the expectation here.
+   *
+   * Asserting the absence rather than tolerating it is the whole point. A test
+   * that merely permitted sidecar captures would be silent about the three
+   * interactions that still have only one witness.
    */
-  it("has no real-sidecar captures yet — C55's second half is DEFERRED to PR 3", async () => {
+  it("has both witnesses for every interaction the sidecar can answer", async () => {
     const captures = await readCaptures();
-    const provenances = [...new Set(captures.map((c) => c.provenance))].sort();
+    const byInteraction = new Map<string, string[]>();
+    for (const c of captures) {
+      byInteraction.set(
+        c.interaction,
+        [...(byInteraction.get(c.interaction) ?? []), c.provenance].sort(),
+      );
+    }
 
-    expect(captures.length, "there must be captures at all").toBeGreaterThan(0);
-    expect(
-      provenances,
-      "C55 is fully discharged only when a 'sidecar' provenance appears — when it " +
-        "does, this test SHOULD fail, and the fix is to write the mock-vs-sidecar " +
-        "parity assertion rather than to widen this expectation",
-    ).toEqual(["mock"]);
+    expect(Object.fromEntries([...byInteraction].sort()), CENSUS_MESSAGE).toEqual({
+      // C55 DISCHARGED for this interaction: the mock and the real process are
+      // two independent witnesses, so the mock can no longer agree with itself.
+      health: ["mock", "sidecar"],
+      // STILL ONE WITNESS, and that is correct rather than tolerated: PR 3's
+      // service reads and signs nothing, so it has no `submit` to capture. A
+      // Rust stub written to produce one would be a capture from a mock of our
+      // own service — precisely what C55 forbids.
+      "submit.first": ["mock"],
+      "submit.other-kind": ["mock"],
+      "submit.repeat": ["mock"],
+    });
   });
+
+  /**
+   * C55's SECOND DIRECTION, finally real — the mock measured against the process.
+   *
+   * "so the mock cannot drift into agreeing with itself." Until PR 3 there was
+   * nothing to compare it to. Now there is, and the comparison has to be honest
+   * about which fields CAN agree:
+   *
+   *   `dartRev` is value equality, and it is the important one. Both sides claim
+   *   the revision the deployed verifier runs (C59). If the mock's pin and the
+   *   binary's lockfile ever diverge, every test written against the mock is
+   *   testing a constellation nothing runs.
+   *
+   *   `runtimeSpecVersion` and `replicaRootAgeSeconds` are live values — the
+   *   chain's, and a clock's. Asserting equality would be asserting that the
+   *   fixture was captured this second. Their SHAPE is what the contract pins.
+   *
+   *   `reachable` and `degraded` are the healthy case both sides represent.
+   */
+  it("agrees with the real sidecar where agreement is meaningful", async () => {
+    const captures = await readCaptures();
+    const mock = captures.find((c) => c.interaction === "health" && c.provenance === "mock");
+    const sidecar = captures.find((c) => c.interaction === "health" && c.provenance === "sidecar");
+
+    expect(mock, "a mock health capture").toBeDefined();
+    expect(sidecar, "a sidecar health capture").toBeDefined();
+
+    // Both must satisfy the SAME declared schema — the contract, stated
+    // independently of either witness.
+    const mockHealth = HEALTH.parse(mock?.response);
+    const sidecarHealth = HEALTH.parse(sidecar?.response);
+
+    // Same field set, exactly. An extra field on one side is drift even when
+    // every shared field agrees.
+    expect(Object.keys(sidecarHealth).sort(), "the sidecar's field set").toEqual(
+      Object.keys(mockHealth).sort(),
+    );
+
+    // THE ONE VALUE THAT MUST MATCH (C59).
+    expect(
+      sidecarHealth.dartRev,
+      "the mock's pinned DART rev must be the one the sidecar actually built against — " +
+        "the sidecar reads it from Cargo.lock, so a disagreement means the mock is stale",
+    ).toBe(mockHealth.dartRev);
+
+    expect(sidecarHealth.reachable).toBe(mockHealth.reachable);
+    expect(sidecarHealth.degraded).toBe(mockHealth.degraded);
+  });
+
+  /**
+   * The mock's runtime version has to be a version the chain could report.
+   *
+   * FOUND BY BUILDING THE REAL THING. The mock shipped `7_000_005`, and testnet
+   * runs `8001000` — a different major runtime era. Nothing caught it, because
+   * until PR 3 nothing else had an opinion. It is not asserted as equality (the
+   * chain upgrades and a fixture cannot chase it), but a mock two majors adrift
+   * would let a version-pair test pass while describing a chain nobody runs.
+   */
+  it("keeps the mock's runtime version in the era the pinned client speaks", async () => {
+    const captures = await readCaptures();
+    const mock = captures.find((c) => c.interaction === "health" && c.provenance === "mock");
+    const sidecar = captures.find((c) => c.interaction === "health" && c.provenance === "sidecar");
+
+    const mockMajor = Math.floor(HEALTH.parse(mock?.response).runtimeSpecVersion / 1_000_000);
+    const chainMajor = Math.floor(HEALTH.parse(sidecar?.response).runtimeSpecVersion / 1_000_000);
+
+    expect(
+      mockMajor,
+      "polymesh-api 3.14 speaks Polymesh 8.x; a mock outside that era describes no chain",
+    ).toBe(chainMajor);
+  });
+
 });
 
 /**

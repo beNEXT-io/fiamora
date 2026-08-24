@@ -1,0 +1,54 @@
+//! `chain-gateway` — the Custody & Chain Gateway's command line.
+//!
+//! PR 3 ships one command, `chain-info`, and it is the founder checkpoint: it
+//! reports the version pair (C59/C60), builds the replica, and states whether
+//! its root matches the one the chain published (C44) with both root ages
+//! against their windows (C31).
+//!
+//! IT SIGNS NOTHING. There is no submitter in this binary and no code path that
+//! could produce one — submission is PR 4.
+use anyhow::Result;
+
+fn main() -> Result<()> {
+    let command = std::env::args().nth(1).unwrap_or_else(|| "help".into());
+
+    match command.as_str() {
+        "chain-info" => chain_info(),
+        "config-check" => config_check(),
+        "emit-health-json" => fiamora_chain_gateway::chain::emit_health_json(),
+        other => {
+            eprintln!("unknown command {other:?}\n");
+            eprintln!(
+                "  chain-info     version pair, replica root match, root ages (needs a node)"
+            );
+            eprintln!("  config-check   validate configuration and exit (offline)");
+            eprintln!("  emit-health-json  the seam's SidecarHealth shape, for C55 capture");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Validates configuration and exits. OFFLINE — no node, no keys derived.
+///
+/// The cheapest way to see the C4 refusal: point `CHAIN_NETWORK` at mainnet with
+/// the single-master flag on and run this. It refuses without touching anything.
+fn config_check() -> Result<()> {
+    let config = fiamora_chain_gateway::config::Config::from_env()?;
+    println!("network      : {}", config.network);
+    println!("node         : {}", config.node_ws);
+    println!("single master: {}", config.allow_single_master_seed);
+    println!(
+        "dart rev     : {}",
+        fiamora_chain_gateway::version::DART_REV
+    );
+    println!(
+        "metadata     : {}",
+        fiamora_chain_gateway::version::METADATA_SOURCE
+    );
+    println!("\n✓ configuration accepted");
+    Ok(())
+}
+
+fn chain_info() -> Result<()> {
+    fiamora_chain_gateway::chain::chain_info()
+}
