@@ -69,6 +69,29 @@ pub struct VendoredMetadata {
 /// else's record.
 const RECORD: &str = include_str!("../metadata/polymesh.meta.json");
 
+/// THE TRIPWIRE — and it is load-bearing, not decoration.
+///
+/// `codegen_api(metadata_file = …)` opens the blob during macro expansion, and
+/// cargo has **no idea it did**. There is no `rerun-if-changed` for a proc
+/// macro's file reads, so a refreshed artifact would be compiled against the
+/// OLD bindings and report the NEW version — the exact "unknowingly stale" this
+/// whole doctrine exists to prevent, reintroduced by the fix for it.
+///
+/// `include_bytes!` is a real dependency edge that cargo does track. Its value
+/// is never read; its existence is the point.
+///
+/// MEASURED, not assumed: flipping one byte of the blob without this leaves
+/// cargo reporting `Finished` and rebuilding nothing.
+const _METADATA_TRIPWIRE: &[u8] = include_bytes!("../metadata/polymesh.meta");
+
+/// The vendored blob's size, from the blob itself.
+///
+/// This is what makes the committed record checkable rather than merely
+/// present: the record CLAIMS a byte count, the blob HAS one, and a test
+/// compares them. A hand-edited record — or a blob swapped without refreshing
+/// its record — fails rather than being believed.
+const VENDORED_BYTES: usize = _METADATA_TRIPWIRE.len();
+
 impl VendoredMetadata {
     pub fn load() -> Result<Self> {
         serde_json::from_str(RECORD).context("metadata/polymesh.meta.json is not readable")
@@ -157,6 +180,20 @@ mod tests {
         assert!(
             v.bytes > 100_000,
             "a metadata blob under 100kB is not a Polymesh runtime"
+        );
+    }
+
+    #[test]
+    fn the_record_describes_the_blob_beside_it() {
+        // The record and the blob are written by one command and must stay one
+        // fact. Without this, a hand-edited record would be believed — and the
+        // preflight would compare the live chain against a version the bindings
+        // were never generated from.
+        assert_eq!(
+            vendored().bytes,
+            VENDORED_BYTES,
+            "metadata/polymesh.meta.json claims a byte count the blob does not have — \
+             re-run `chain-gateway vendor-metadata` and commit BOTH files"
         );
     }
 
