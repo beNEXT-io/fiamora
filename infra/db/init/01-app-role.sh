@@ -8,8 +8,15 @@
 # environment setup: this script locally, an ALTER ROLE step in CI, a secrets
 # manager when deployed.
 #
-# APP_DB_PASSWORD is supplied by docker-compose.yml and is local-only, in the
-# same class as POSTGRES_PASSWORD next to it. It is not a real credential.
+# APP_DB_PASSWORD and CHAIN_DB_PASSWORD are supplied by docker-compose.yml and
+# are local-only, in the same class as POSTGRES_PASSWORD next to it. Neither is
+# a real credential.
+#
+# TWO ROLES NOW (SPEC-0004 C21). `fiamora_chain` is the sidecar's, created by
+# migration 0026 — also without a password, for the same reason. The sidecar is
+# a separate process holding chain keys, so it holds its own credential rather
+# than the app's: handing it `fiamora_app`'s would give a key-bearing process
+# every table in SPEC-0003.
 set -euo pipefail
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
@@ -20,6 +27,17 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
 	      PASSWORD '${APP_DB_PASSWORD}';
 	  ELSE
 	    ALTER ROLE fiamora_app PASSWORD '${APP_DB_PASSWORD}';
+	  END IF;
+	END
+	\$\$;
+
+	DO \$\$
+	BEGIN
+	  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fiamora_chain') THEN
+	    CREATE ROLE fiamora_chain LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT
+	      PASSWORD '${CHAIN_DB_PASSWORD}';
+	  ELSE
+	    ALTER ROLE fiamora_chain PASSWORD '${CHAIN_DB_PASSWORD}';
 	  END IF;
 	END
 	\$\$;

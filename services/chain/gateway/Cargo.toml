@@ -76,12 +76,23 @@ log = "0.4"
 # ── Everything else ─────────────────────────────────────────────────────────
 codec = { package = "parity-scale-codec", version = "3", features = ["derive"] }
 hkdf = "0.12"
+hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
 anyhow = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 dotenvy = "0.15"
+# ALREADY IN THE LOCKFILE — `polymesh-dart` pulls sqlx transitively, so making it
+# a direct dependency moves no version and cannot disturb the eighteen-fork patch
+# block, which is the most expensive thing this crate guards.
+#
+# The RUNTIME query forms only (`sqlx::query`, `query_as`), never the `query!`
+# macros: those need a live database at BUILD time, which is the same
+# anti-property `download_metadata` had and the same reason CI would go red.
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "uuid", "chrono", "macros"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 rand = "0.8"
