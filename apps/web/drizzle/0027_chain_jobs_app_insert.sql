@@ -1,0 +1,35 @@
+-- ================================================================
+-- SPEC-0004 PR 2 — the app enqueues. One grant, and only one.
+--
+-- FOUND BY PR 2, CAUSED BY PR 1. C25 says "every command enqueues a job and
+-- returns a job reference", and the seam could not: migration 0026 granted
+-- `fiamora_app` SELECT and nothing else on all seven chain tables, so the
+-- INSERT that C25 requires failed on privilege.
+--
+-- PR 1 over-applied C21. That criterion's SELECT-only clause names "the
+-- projection and the reconciliation tables — it renders the panel and the
+-- investor holdings line". `chain_jobs` is neither. It is the OUTBOX, and the
+-- rows in it are app-authored INTENT, not chain-derived facts — which is
+-- precisely why it sat outside that clause and why 0026 applying the clause
+-- uniformly was the mistake.
+--
+-- WHY THE OUTBOX HAS TO BE WRITTEN BY THE PRODUCER. The pattern's whole value
+-- is that intent is recorded durably in the producer's own transaction. C25's
+-- "tokenize succeeds with the sidecar dead" is that pattern's acceptance test.
+-- The alternative considered and refused — the seam calls the sidecar and the
+-- sidecar writes the row — fails it by construction: a command needing the
+-- sidecar up in order to enqueue makes the outbox a pass-through rather than a
+-- queue, and drags PR 3's wire protocol into PR 2.
+--
+-- C23 IS UNTOUCHED. "The watcher is the only writer of chain-derived rows"
+-- still holds exactly: this grant is INSERT alone. The state machine
+-- `queued -> running -> done | failed` is UPDATE, which stays the service's, and
+-- DELETE remains granted to nobody at all.
+--
+-- NARROW ON PURPOSE. `chain_jobs` only. The service creates the `chain_assets`
+-- row when it first processes the job — the stable id and the neutral code are
+-- minted before any chain contact, which is what makes the burst resumable
+-- (C10) — so no other grant moves. If implementation surfaces another
+-- writer-need it comes back as its own question, not as a pre-emptive grant.
+-- ================================================================
+GRANT INSERT ON chain_jobs TO fiamora_app;

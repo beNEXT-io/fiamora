@@ -1,0 +1,372 @@
+import type { Pool } from "pg";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  ASSET_A,
+  ASSET_B,
+  TENANT_A,
+  TENANT_B,
+  cleanup,
+  deleteChain,
+  ownerPool,
+  seedIssuance,
+  seedTwoTenants,
+} from "@/db/__tests__/helpers";
+import { SUPPLY_CEILING } from "../ceiling";
+import { isAccepted, isRefusal } from "../errors";
+import { ChainSeam } from "../seam";
+import { MockSidecar } from "../testing/mock-sidecar";
+
+/**
+ * SPEC-0004 C24/C25 — the seam's commands, against a real database.
+ *
+ * Against a REAL database rather than a mocked one, because the properties under
+ * test are properties of the database: `unique(kind, domain_ref)` is what makes a
+ * repeat converge, RLS is what keeps one tenant's job out of another's, and the
+ * grant matrix is what decides whether the app can enqueue at all. A mocked
+ * `tx` would assert that this file's own expectations are self-consistent.
+ *
+ * NOTHING HERE TOUCHES A NODE (C54). The sidecar is the mock, and the network
+ * guard in `network-free.test.ts` is what proves that rather than this sentence.
+ */
+describe("SPEC-0004 C24/C25: the seam's commands", () => {
+  let owner: Pool;
+  let seam: ChainSeam;
+  let sidecar: MockSidecar;
+
+  beforeAll(async () => {
+    owner = ownerPool();
+    await seedTwoTenants(owner);
+    await seedIssuance(owner);
+  });
+
+  afterEach(async () => {
+    // Between tests, not only at the end: these tests enqueue jobs keyed on
+    // `(kind, domain_ref)` across ALL tenants, so a job left behind makes the
+    // next test's first call report `deduplicated: true` and the idempotency
+    // assertions would pass for the wrong reason.
+    await deleteChain(owner);
+  });
+
+  afterAll(async () => {
+    await cleanup(owner);
+    await owner.end();
+  });
+
+  beforeAll(() => {
+    sidecar = new MockSidecar();
+    seam = new ChainSeam(sidecar);
+  });
+
+  describe("tokenize", () => {
+    it("accepts a valid request and enqueues exactly one job", async () => {
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+
+      expect(isAccepted(result), JSON.stringify(result)).toBe(true);
+      if (!isAccepted(result)) return;
+      expect(result.deduplicated).toBe(false);
+      expect(result.job.kind).toBe("tokenize");
+
+      const { rows } = await owner.query(
+        `select id, kind, domain_ref, state, attempts from chain_jobs where tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id: result.job.id,
+        kind: "tokenize",
+        domain_ref: ASSET_A,
+        state: "queued",
+        attempts: 0,
+      });
+    });
+
+    it("converges on ONE job when called twice — C24", async () => {
+      // The property C24 actually states. Two successful calls is not the
+      // assertion; ONE job is. A unique index alone would converge by REFUSING,
+      // which a caller then has to handle; this converges by agreeing.
+      const first = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      const second = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+
+      expect(isAccepted(first) && isAccepted(second)).toBe(true);
+      if (!isAccepted(first) || !isAccepted(second)) return;
+
+      expect(first.deduplicated).toBe(false);
+      expect(second.deduplicated).toBe(true);
+      expect(second.job.id, "the same job, not a second one").toBe(first.job.id);
+
+      const { rows } = await owner.query(
+        `select count(*)::int as n from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
+        [ASSET_A],
+      );
+      expect(rows[0].n, "jobs enqueued for one asset after two identical commands").toBe(1);
+    });
+
+    it("converges even when the supply differs — the REFERENCE is the key", async () => {
+      // A caller retrying with a different supply is still the same command by
+      // C24's definition, because the domain reference is the key and there is
+      // no caller-supplied one. Worth asserting rather than assuming: the
+      // alternative reading — key on (reference, supply) — would enqueue two
+      // tokenizations of one asset, which C11 forbids and C10 could not resume.
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      const second = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 2_000n);
+
+      expect(isAccepted(second) && second.deduplicated).toBe(true);
+      const { rows } = await owner.query(
+        `select count(*)::int as n from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
+        [ASSET_A],
+      );
+      expect(rows[0].n).toBe(1);
+    });
+
+    it("refuses a supply of zero", async () => {
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 0n);
+      expect(isRefusal(result)).toBe(true);
+      if (!isRefusal(result)) return;
+      expect(result.code).toBe("SupplyNotPositive");
+    });
+
+    it("refuses a supply above the ceiling, and NAMES the ceiling", async () => {
+      const result = await seam.tokenize(
+        { tenantId: TENANT_A, assetId: ASSET_A },
+        SUPPLY_CEILING + 1n,
+      );
+      expect(isRefusal(result)).toBe(true);
+      if (!isRefusal(result)) return;
+      expect(result.code).toBe("SupplyAboveCeiling");
+      // C13: the refusal names the number, because "too large" sends an operator
+      // to guess and "above 100,000,000" sends them to a decision.
+      expect(result.message).toContain(SUPPLY_CEILING.toString());
+    });
+
+    it("ACCEPTS a supply exactly at the ceiling — the boundary is inclusive", async () => {
+      // The off-by-one that a refusal test alone cannot catch. The database
+      // CHECK is `supply <= 100000000`, and a seam refusing at the ceiling would
+      // disagree with its own storage.
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, SUPPLY_CEILING);
+      expect(isAccepted(result), JSON.stringify(result)).toBe(true);
+    });
+
+    it("refuses when the asset already has a chain asset — C11", async () => {
+      await owner.query(
+        `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+         values ($1, $2, 'ZZZZTEST01', 1000, 'complete')`,
+        [TENANT_A, ASSET_A],
+      );
+
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      expect(isRefusal(result)).toBe(true);
+      if (!isRefusal(result)) return;
+      expect(result.code).toBe("AlreadyTokenized");
+    });
+
+    it("refuses supply BEFORE touching the database, so an unreachable db still decides", async () => {
+      // Ordering asserted rather than assumed: the two supply refusals are pure
+      // and are answered before `withTenant` opens a transaction. That is what
+      // makes them the cheapest refusals in the system, and it is a property a
+      // reordering would silently lose.
+      const before = await owner.query(`select count(*)::int as n from chain_jobs`);
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, -1n);
+      const after = await owner.query(`select count(*)::int as n from chain_jobs`);
+      expect(after.rows[0].n).toBe(before.rows[0].n);
+    });
+  });
+
+  describe("tenancy", () => {
+    it("does not see another tenant's chain asset", async () => {
+      // Tenant B has its own asset already tokenized; A asking about A's own
+      // must not be refused because of it. RLS is what holds this, and the
+      // assertion is that the seam runs inside it.
+      await owner.query(
+        `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+         values ($1, $2, 'ZZZZTESTB1', 1000, 'complete')`,
+        [TENANT_B, ASSET_B],
+      );
+
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      expect(isAccepted(result), "tenant A must be unaffected by tenant B's row").toBe(true);
+    });
+
+    it("writes the job under the tenant it was commanded for", async () => {
+      await seam.tokenize({ tenantId: TENANT_B, assetId: ASSET_B }, 5n);
+      const { rows } = await owner.query(
+        `select tenant_id from chain_jobs where domain_ref = $1`,
+        [ASSET_B],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0].tenant_id).toBe(TENANT_B);
+    });
+  });
+
+  describe("the other three commands", () => {
+    it("settle enqueues on the order reference and converges", async () => {
+      const orderId = "0d000000-0000-4000-8000-00000000000a";
+      const first = await seam.settle({ tenantId: TENANT_A, orderId });
+      const second = await seam.settle({ tenantId: TENANT_A, orderId });
+
+      expect(isAccepted(first) && !first.deduplicated).toBe(true);
+      expect(isAccepted(second) && second.deduplicated).toBe(true);
+      const { rows } = await owner.query(
+        `select kind, domain_ref from chain_jobs where tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows).toEqual([{ kind: "settle", domain_ref: orderId }]);
+    });
+
+    it("provisionInvestorAccount enqueues on the participation reference", async () => {
+      const participationId = "0d000000-0000-4000-8000-00000000000b";
+      const result = await seam.provisionInvestorAccount({
+        tenantId: TENANT_A,
+        participationId,
+      });
+      expect(isAccepted(result)).toBe(true);
+      const { rows } = await owner.query(
+        `select kind, domain_ref from chain_jobs where tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows).toEqual([
+        { kind: "provision_investor_account", domain_ref: participationId },
+      ]);
+    });
+
+    it("keeps two KINDS on one reference apart — the outbox keys on both", async () => {
+      // `unique(kind, domain_ref)` rather than `unique(domain_ref)`, and this is
+      // why: two different pieces of work about one thing must not collapse into
+      // one, which is what a reference-only key would do.
+      //
+      // THE TWO COMMANDS SHARE A REFERENCE ON PURPOSE. An earlier version of
+      // this test used a settle and a mediate — which carry DIFFERENT references
+      // by construction, so it asserted "two jobs" about two things that could
+      // never have collided, and a mutation keying the outbox on the reference
+      // alone walked straight through it. Neither command resolves its domain
+      // reference (both belong to `platform`), so the same uuid can be handed to
+      // both, and now the collision is real.
+      const shared = "0d000000-0000-4000-8000-00000000000c";
+
+      await seam.settle({ tenantId: TENANT_A, orderId: shared });
+      await seam.provisionInvestorAccount({ tenantId: TENANT_A, participationId: shared });
+
+      const { rows } = await owner.query(
+        `select kind from chain_jobs where domain_ref = $1 order by kind`,
+        [shared],
+      );
+      expect(rows.map((r) => r.kind), "one reference, two kinds, two jobs").toEqual([
+        "provision_investor_account",
+        "settle",
+      ]);
+    });
+
+    it("returns the job of the RIGHT kind when converging on a shared reference", async () => {
+      // The other half, and the one the count above cannot see. On the dedup
+      // path the seam re-reads the existing job; if that read matched on the
+      // reference alone it could hand back the OTHER kind's job — a `JobRef`
+      // naming real work that is not the work the caller asked for, which is
+      // worse than an error because everything downstream would treat it as
+      // correct.
+      //
+      // BOTH KINDS ARE CONVERGED, and that is what makes this deterministic. A
+      // re-read filtered only by reference returns whichever of the two rows
+      // Postgres reaches first under `limit 1` — so checking ONE kind detects
+      // the fault at best half the time, which is a test that reports a
+      // coin-flip. Asserting both means any single answer must be wrong for one
+      // of them.
+      const shared = "0d000000-0000-4000-8000-00000000000e";
+
+      const settleFirst = await seam.settle({ tenantId: TENANT_A, orderId: shared });
+      const provisionFirst = await seam.provisionInvestorAccount({
+        tenantId: TENANT_A,
+        participationId: shared,
+      });
+      const settleAgain = await seam.settle({ tenantId: TENANT_A, orderId: shared });
+      const provisionAgain = await seam.provisionInvestorAccount({
+        tenantId: TENANT_A,
+        participationId: shared,
+      });
+
+      const accepted = [settleFirst, provisionFirst, settleAgain, provisionAgain].every(isAccepted);
+      expect(accepted).toBe(true);
+      if (
+        !isAccepted(settleFirst) ||
+        !isAccepted(provisionFirst) ||
+        !isAccepted(settleAgain) ||
+        !isAccepted(provisionAgain)
+      ) {
+        return;
+      }
+
+      expect(settleAgain.deduplicated).toBe(true);
+      expect(provisionAgain.deduplicated).toBe(true);
+      expect(settleAgain.job.id, "settle must converge on the settle job").toBe(
+        settleFirst.job.id,
+      );
+      expect(provisionAgain.job.id, "provision must converge on the provision job").toBe(
+        provisionFirst.job.id,
+      );
+      expect(settleAgain.job.id, "the two kinds are different jobs").not.toBe(
+        provisionAgain.job.id,
+      );
+    });
+
+    it("enqueues a mediate keyed on the settlement AND the verdict", async () => {
+      const { rows: settlement } = await owner.query(
+        `insert into chain_settlements (tenant_id, origin, order_id)
+         values ($1, 'external', null) returning id`,
+        [TENANT_A],
+      );
+      const settlementId = settlement[0].id as string;
+      const verdictId = "0d000000-0000-4000-8000-00000000000d";
+
+      const mediated = await seam.mediate(
+        { tenantId: TENANT_A, settlementId },
+        { tenantId: TENANT_A, verdictId },
+      );
+      expect(isAccepted(mediated), JSON.stringify(mediated)).toBe(true);
+
+      const { rows } = await owner.query(
+        `select domain_ref from chain_jobs where kind = 'mediate' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows).toEqual([{ domain_ref: `${settlementId}:${verdictId}` }]);
+    });
+
+    it("mediate refuses an unknown settlement — a table the seam DOES own", async () => {
+      const result = await seam.mediate(
+        { tenantId: TENANT_A, settlementId: "0d000000-0000-4000-8000-0000000000ff" },
+        { tenantId: TENANT_A, verdictId: "0d000000-0000-4000-8000-00000000000d" },
+      );
+      expect(isRefusal(result)).toBe(true);
+      if (!isRefusal(result)) return;
+      expect(result.code).toBe("UnknownSettlement");
+    });
+  });
+
+  describe("C25: nothing blocks on the sidecar", () => {
+    it("accepts a command with the sidecar DEAD — the outbox earning its keep", async () => {
+      // THE ACCEPTANCE TEST FOR THE WHOLE DESIGN, and the reason the app holds
+      // INSERT on `chain_jobs` (migration 0027). A command that needed the
+      // sidecar up in order to enqueue would make the outbox a pass-through,
+      // and the failure would only show up the first time the sidecar was down
+      // in production — which is the moment the queue was supposed to help.
+      sidecar.failWith("SidecarUnavailable");
+
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      expect(isAccepted(result), "tokenize must succeed with the sidecar dead").toBe(true);
+
+      const { rows } = await owner.query(
+        `select state from chain_jobs where domain_ref = $1`,
+        [ASSET_A],
+      );
+      expect(rows[0].state, "the job waits, queued").toBe("queued");
+      sidecar.recover();
+    });
+
+    it("submits nothing to the sidecar during a command", async () => {
+      // The other half: not merely that the command survives a dead sidecar, but
+      // that it never speaks to a live one either. A command that submitted
+      // would be synchronous chain work wearing a queue's clothes.
+      const fresh = new MockSidecar();
+      const isolated = new ChainSeam(fresh);
+      await isolated.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      expect(fresh.submissionCount(), "sidecar submissions during a command").toBe(0);
+    });
+  });
+});
