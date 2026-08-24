@@ -57,3 +57,36 @@ export function logServerError(module: string, operation: string, detail?: unkno
   if (detail === undefined) console.error(line);
   else console.error(line, detail);
 }
+
+/**
+ * Reports a DECISION the system made. Deliberately unmarked.
+ *
+ * THE OTHER VOICE, and the reason this function exists rather than a comment
+ * asking people not to use the one above.
+ *
+ * `logServerError` marks a line the app did not expect to print, and `pnpm
+ * smoke` FAILS A RUN on that marker. A typed domain refusal is the opposite of
+ * unexpected: an offering whose currency does not match its asset's
+ * denomination is a rule working, and the system has an answer for it. Stamping
+ * it with the alarm says a bug occurred where a policy was enforced — and the
+ * cost is not only cosmetic, because it makes the net's own signal ambiguous.
+ * A net that fires on correct behaviour is a net people learn to discount.
+ *
+ * SPEC-0004 C27 states the discipline the chain seam enforces by type: a
+ * refusal says *we decided*, a fault says *we could not decide*. This module is
+ * where SPEC-0003's older, untyped vocabulary gets the same two voices — the
+ * marker is the whole difference, so the choice of function IS the
+ * classification.
+ *
+ * It still LOGS. Nothing about a refusal is secret from the operator, and
+ * diagnosis is exactly why the typed error carried its fields in the first
+ * place; what changes is that the line no longer claims to be a fault.
+ */
+export function logRefusal(module: string, decision: string, detail?: unknown): void {
+  // No sentinel. That absence is the entire content of this function, so it is
+  // asserted at runtime rather than left to review — see
+  // `src/app/__tests__/error-vocabulary.test.ts`.
+  const line = `[${module}] ${decision}`;
+  if (detail === undefined) console.info(line);
+  else console.info(line, detail);
+}

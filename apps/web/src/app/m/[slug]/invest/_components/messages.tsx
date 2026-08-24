@@ -30,7 +30,17 @@ import { z } from "zod";
  * it. A tone on the entry cannot be forgotten, because there is nowhere to put
  * a message that does not have one.
  */
-const MESSAGES = {
+/**
+ * The three message classes. Imported rather than re-declared — one definition
+ * of what a class IS, shared by both surfaces, so the investor page and the
+ * issuance page cannot drift into disagreeing about what `fault` means.
+ */
+import type { Tone } from "@/app/signed-in/issuance/_components/shared";
+
+// EXPORTED so the error-vocabulary guard can read the live map rather than a
+// copy of it (issue #92). The zod enum below is already derived from it; the
+// guard is the third reader and, like the other two, must not be handed a list.
+export const MESSAGES = {
   invite_unknown: { tone: "refusal", text: "That invitation link is not valid." },
   invite_used: { tone: "refusal", text: "That invitation has already been used." },
   invite_expired: {
@@ -42,13 +52,19 @@ const MESSAGES = {
     text: "That invitation was sent to a different address. Sign in as the invited address.",
   },
   invite_wrong_venue: { tone: "refusal", text: "That invitation is for a different marketplace." },
+  // FAULT (issue #92), for the same reason and by the same evidence: the only
+  // path here runs through `logDriverError`. "Could not be started" was already
+  // fault language; only the tone disagreed.
   verification_failed: {
-    tone: "refusal",
-    text: "Verification could not be started. Please try again.",
+    tone: "fault",
+    text: "We could not start verification on our side. Try again in a moment.",
   },
+  // FAULT (issue #92). Reached only after `logDriverError` — by the emitter's
+  // own declaration this is the system failing, not a decision. It wore refusal
+  // tone for the same reason `order_failed` did: there was no fault tone to wear.
   declaration_failed: {
-    tone: "refusal",
-    text: "That declaration could not be recorded. Please try again.",
+    tone: "fault",
+    text: "We could not record that on our side. Try again in a moment.",
   },
   order_accepted: { tone: "plain", text: "Your investment was accepted." },
   // Says WHAT happened, never WHY. The reason codes live on the verdict row,
@@ -68,7 +84,35 @@ const MESSAGES = {
     tone: "refusal",
     text: "That amount is too large to process. Try a smaller number of tokens.",
   },
-  order_failed: { tone: "refusal", text: "That order could not be placed. Please try again." },
+  // SPLIT BY CLASS (issue #92, defect 2). One code carried both meanings: every
+  // typed refusal `submitOrder` raises — no verified standing, unknown offering,
+  // offering not open, terms mismatch — AND every driver fault landed here,
+  // wearing one sentence and refusal tone.
+  //
+  // "Please try again" is fault language: it tells someone the system stumbled.
+  // Attached to a decided no it invites a retry, and a retry of a decision is a
+  // loop. Attached to a fault it is correct — so the sentence was right for half
+  // the cases it served and wrong for the other half, which is what one code for
+  // two classes always produces.
+  // NAMED `order_not_submitted`, NOT `order_refused` — that code already exists
+  // twelve lines up and means something else entirely: the VERDICT refused an
+  // order that was accepted for evaluation. This one never got that far. Two
+  // refusals, two moments, two codes; collapsing them would tell an investor
+  // they were judged ineligible when the offering had simply closed.
+  order_not_submitted: {
+    tone: "refusal",
+    text: "That order was not submitted. Check the offering is still open and your verification is complete.",
+  },
+  // NOTE WHAT THIS DOES NOT SAY. It does not claim nothing happened: an order row
+  // is inserted as `submitted` BEFORE evaluation, so a fault after that point
+  // leaves a row behind. "Nothing was placed" would be a lie told to exactly the
+  // person about to retry. It names no order and no state, which is the same
+  // discipline SPEC-0004's fault type keeps — a fault has no opinion about the
+  // deal, because it never got far enough to form one.
+  order_failed: {
+    tone: "fault",
+    text: "Something went wrong on our side. Try again in a moment.",
+  },
 } as const;
 
 type MessageCode = keyof typeof MESSAGES;
@@ -84,17 +128,29 @@ export const searchParamsSchema = z.object({
  * cannot be hand-copied to a second site with the branch left out — which is
  * exactly how the three `__Host-` cookie derivations drifted (rule 9).
  */
+/**
+ * The three classes, exhaustively — the same total record the issuance banner
+ * uses, and for the same reason (issue #92).
+ *
+ * A binary ternary silently renders any new tone as the `else` branch, so adding
+ * `fault` to the map would have changed nothing on screen: the fix would land,
+ * the tests would pass, and a fault would still appear in the refusal box. A
+ * total record turns that into a compile error.
+ *
+ * `satisfies Record<Tone, string>` rather than a type annotation, so the keys
+ * stay literal for indexing while the compiler still demands all three.
+ */
+const TONE_STYLES = {
+  plain: "rounded border border-neutral-300 p-3 text-sm",
+  refusal: "rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800",
+  fault: "rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700",
+} satisfies Record<Tone, string>;
+
 export function InvestorBanner({ code }: { code: MessageCode | undefined }) {
   if (!code) return null;
   const { tone, text } = MESSAGES[code];
   return (
-    <p
-      className={
-        tone === "plain"
-          ? "rounded border border-neutral-300 p-3 text-sm"
-          : "rounded border border-red-300 p-3 text-sm text-red-700"
-      }
-    >
+    <p className={TONE_STYLES[tone]} data-tone={tone}>
       {text}
     </p>
   );
