@@ -1,0 +1,7 @@
+# PINNED, for the same reason the DART revision is (C59): a toolchain that moves
+# under a fixed dependency set is a build that breaks for reasons nobody
+# changed. The fork set in the workspace patch block is arkworks-era code and is
+# not indifferent to compiler version.
+[toolchain]
+channel = "1.97.1"
+components = ["rustfmt", "clippy"]

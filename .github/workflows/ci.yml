@@ -12,6 +12,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ═══════════════════════════════════════════════════════════════════════
+  # The Custody & Chain Gateway (SPEC-0004 PR 3). A separate job, in parallel
+  # with the TypeScript one, because they share nothing and a Rust cold build
+  # has no business delaying `pnpm test`.
+  #
+  # OFFLINE, DELIBERATELY (C54). No node, no `download_metadata`, no service
+  # container. Every test in the crate is a unit test or replays a committed
+  # fixture; the replica's live behaviour is proven by `chain-info`, run by
+  # hand, and never by a gate test opening a socket.
+  #
+  # `cargo build` DOES reach the network — the fork set is eighteen git
+  # dependencies (see services/chain/Cargo.toml's patch block) — but that is
+  # dependency resolution, not a test dialling a chain.
+  # ═══════════════════════════════════════════════════════════════════════
+  chain-gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/chain
+    steps:
+      - uses: actions/checkout@v7
+      # The toolchain is pinned in services/chain/rust-toolchain.toml and rustup
+      # honours it, so there is no version to state twice here — the same
+      # argument as pnpm/action-setup reading `packageManager`.
+      - name: Show the pinned toolchain
+        run: rustc --version && cargo --version
+      # AFTER the toolchain, because the cache key includes the rustc version.
+      #
+      # Swatinem/rust-cache rather than actions/cache: it cleans before saving
+      # (dropping unused deps and stale artifacts), which a naive `path: target`
+      # cache does not — that one grows until it blows the 10 GB limit and
+      # evicts everything else. It matters here more than usual: the fork set is
+      # ~200 crates cold.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/chain
+          # Restore on every branch, save only from main. A PR cannot poison the
+          # cache for everyone else, which is the standard fork-safe shape.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      # Includes the `compile_fail` doctests that carry C3 — the two key classes
+      # cannot be passed to each other's constructors, which is a claim only the
+      # compiler can make and only a doctest can watch fail.
+      - run: cargo test
+
   build-test:
     runs-on: ubuntu-latest
     # RLS cannot be exercised against a mock, and cannot be exercised as a

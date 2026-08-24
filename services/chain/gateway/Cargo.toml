@@ -1,0 +1,87 @@
+[package]
+name = "fiamora-chain-gateway"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Fiamora's Custody & Chain Gateway — prover, replica, and key derivation. Reads only."
+
+[[bin]]
+name = "chain-gateway"
+path = "src/main.rs"
+
+[dependencies]
+# ── The prover ──────────────────────────────────────────────────────────────
+#
+# PUBLIC, GPL-3.0 — which is why this is a separate process and not a library
+# linked into `apps/web`. The obligation attaches on distribution; the boundary
+# is the socket, and nothing in `apps/web` imports from here.
+#
+# PINNED BY SHA, NOT BY BRANCH (C59). The deployed testnet verifier matches
+# branch `dart-v0.1.0`, confirmed with the Confidential Assets team on 23 Aug —
+# so that is what we build against, by its commit rather than its branch name,
+# because a branch moves and a moving prover against a fixed verifier is the bug
+# SPIKE-0001 already paid for. Pinning to main @ 175cbcfce1c4 produced
+# `InvalidProof` against the deployed verifier, and four hypotheses were
+# eliminated before version skew turned out to be the answer.
+#
+# dart-v0.1.0 head = bbfb31e3b1edacb860ba87d5862437b67aac391a ("Dart v0.1.0")
+#
+# The workspace root's `[patch.crates-io]` block is the other half of this pin
+# and is not optional — see the comment there.
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "bbfb31e3b1edacb860ba87d5862437b67aac391a", features = [
+  "std",
+  "backend_bp",
+  "serde",
+] }
+
+# ── The chain ───────────────────────────────────────────────────────────────
+#
+# Apache-2.0. Chosen over raw subxt because it ships generated bindings for
+# `pallet_confidential_assets` rather than requiring us to codegen and maintain
+# them ourselves.
+#
+# `download_metadata` CODEGENS AGAINST A LIVE NODE (C60) instead of the bundled
+# spec, and that is a correctness requirement rather than a preference: the
+# bundled metadata is 8000010 while testnet runs 8001000, and signing against
+# the stale one fails with `BadProof` — "Invalid proof provided". That message
+# reads as a zero-knowledge failure and is nothing of the kind; it is a
+# SIGNATURE error, and misreading it costs a day. Requires `POLYMESH_NODE_URL`
+# at BUILD time.
+polymesh-api = { version = "3.14" }
+
+# ── Everything else ─────────────────────────────────────────────────────────
+codec = { package = "parity-scale-codec", version = "3", features = ["derive"] }
+hkdf = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+anyhow = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+dotenvy = "0.15"
+rand = "0.8"
+
+[features]
+default = []
+
+# CODEGEN THE METADATA FROM A LIVE NODE — C60.
+#
+# OFF BY DEFAULT, and the reason is a property of the feature rather than a
+# preference. `download_metadata` dials `POLYMESH_NODE_URL` inside a PROC MACRO
+# at COMPILE time and bakes the result into polymesh-api's rlib with no file
+# input — so cargo can never invalidate it, and a CI build carrying it would
+# depend on testnet liveness while caching a result that outlives a runtime
+# upgrade. Two bad properties for a deterministic gate.
+#
+# PR 3 SIGNS NOTHING, which is what makes the default safe: the `BadProof` that
+# stale metadata causes is a SIGNATURE error, and there are no signatures here.
+# The moment PR 4 signs, this feature stops being optional — and
+# `version::METADATA_SOURCE` is what reports which one a given binary has, so
+# the question is answerable rather than assumed.
+#
+#     cargo build --features live-metadata     # requires POLYMESH_NODE_URL
+#     cargo clean -p polymesh-api              # the invalidation cargo will not do
+live-metadata = ["polymesh-api/download_metadata"]
+
+[dev-dependencies]
+# Fixture-driven tests only. NOTHING in the gate opens a socket (C54).
+serde_json = "1"

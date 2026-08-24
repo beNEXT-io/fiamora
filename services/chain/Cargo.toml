@@ -1,0 +1,53 @@
+# THE CUSTODY & CHAIN GATEWAY — SPEC-0004, ADR-0017.
+#
+# A separate process because `polymesh-dart` is GPL-3.0 and the boundary is a
+# process boundary (see README.md). PR 3 builds it, derives keys, syncs the
+# replica and refuses on a root mismatch. IT SIGNS NOTHING — submission is PR 4.
+[workspace]
+resolver = "2"
+members = ["gateway"]
+
+# ═══════════════════════════════════════════════════════════════════════════
+# THE PATCH BLOCK — C59, and the single most expensive thing SPIKE-0001 learned.
+#
+# "The prover pins to the verifier by SHA, with that rev's patch block. The pin
+# is the constellation, not the crate."
+#
+# TWO FACTS, both paid for:
+#
+#   1. Cargo applies `[patch.crates-io]` ONLY from the TOP-LEVEL workspace
+#      manifest. A git dependency's own patch section is ignored entirely — so
+#      without this block copied here, `ark-dlog-gadget` does not resolve at all
+#      and the build fails before it starts.
+#
+#   2. THE BLOCK IS VERSIONED WITH THE DART BRANCH. This one is transcribed from
+#      `dart-v0.1.0`, where every fork is pinned to branch `dart-v0.1.0` and
+#      `ark-host-msm-impl` is absent. Using main's block against the v0.1.0
+#      crate fails with 29 compile errors inside `polymesh-dart-bp`.
+#
+# So "pin the prover to the verifier" means pinning ALL OF IT — eighteen forks
+# and the crate — not just the one line that names `polymesh-dart`. Building
+# against the wrong revision produces `InvalidProof` at runtime; building with
+# the wrong patch block does not compile. The second failure is the kind one.
+#
+# TRANSCRIBED FROM A PUBLIC SOURCE: polymesh-dart's own Cargo.toml at the pinned
+# revision, on GitHub. Nothing here comes from any non-public repository.
+# ═══════════════════════════════════════════════════════════════════════════
+[patch.crates-io]
+bulletproofs = { git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v0.1.0" }
+curve_tree_relations = { package = "relations", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v0.1.0" }
+ark-ec-divisors = { package = "ark-ec-divisors", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v0.1.0" }
+ark-dlog-gadget = { package = "ark-dlog-gadget", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v0.1.0" }
+dock_crypto_utils = { git = "https://github.com/PolymeshAssociation/crypto", branch = "dart-v0.1.0" }
+schnorr_pok = { git = "https://github.com/PolymeshAssociation/crypto", branch = "dart-v0.1.0" }
+ark-serialize = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-ec = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-host-msm = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-ff = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-pallas = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-vesta = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-helios = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-selene = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-wei25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-curve25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }
+ark-ed25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v0.1.0" }

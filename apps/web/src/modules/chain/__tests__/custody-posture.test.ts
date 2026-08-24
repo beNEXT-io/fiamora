@@ -105,6 +105,22 @@ describe("SPEC-0004 C4/C8: the chain sidecar's custody posture", () => {
     // carrying, which is the question that matters if a file was added before
     // the rule was. A file already tracked stays tracked no matter what
     // `.gitignore` says afterwards, so the two checks are not the same check.
+    //
+    // A DENYLIST OF SECRET SHAPES, NOT AN ALLOWLIST OF PERMITTED FILES — and
+    // that is a correction PR 3 forced rather than a loosening it wanted.
+    //
+    // This first read `!/\.env\.example$|README\.md$/`, i.e. "nothing but those
+    // two files may be tracked". That was true while `services/chain` held only
+    // a contract and a README, and it stopped being true the moment the Rust
+    // service arrived: `Cargo.toml`, `src/*.rs` and the fixtures are all
+    // legitimately tracked, and under the old predicate every one of them was a
+    // "chain secret".
+    //
+    // The property was never "only two files are tracked". It is "NO SECRET is
+    // tracked", and that is what is asserted now — by shape, so a file nobody
+    // anticipated is covered if it looks like key material and permitted if it
+    // does not. Widening the allowlist instead (to `/\.env/`, say) would have
+    // admitted `.env` itself and quietly retired the guard.
     const tracked = execFileSync("git", ["ls-files", "-z", "--", "services/chain"], {
       cwd: REPO_ROOT,
       encoding: "utf8",
@@ -112,10 +128,20 @@ describe("SPEC-0004 C4/C8: the chain sidecar's custody posture", () => {
       .split("\0")
       .filter(Boolean);
 
+    // The same shapes the root `.gitignore` block covers, asked of the index
+    // rather than of the ignore rules — the two are different questions, and a
+    // file added with `-f` answers them differently.
+    const SECRET_SHAPES = /(^|\/)\.env$|\.key$|\.keystore$|-backup\.json$|(^|\/)\.local\//;
+
     expect(
-      tracked.filter((f) => !/\.env\.example$|README\.md$/.test(f)),
-      "tracked files under services/chain beyond the contract and the README",
+      tracked.filter((f) => SECRET_SHAPES.test(f)),
+      "secret-shaped files tracked under services/chain",
     ).toEqual([]);
+
+    // And the guard is not vacuous: the service's own files ARE tracked, so a
+    // predicate that matched nothing because the directory was empty would fail
+    // here. A scan over zero files passes every filter.
+    expect(tracked.length, "services/chain must have tracked files at all").toBeGreaterThan(2);
   });
 
   it("declares whether custody is provisioned here, rather than leaving it implied", () => {
