@@ -54,25 +54,28 @@ async function seamSources(): Promise<string[]> {
 }
 
 describe("SPEC-0004 C26: no float crosses the seam", () => {
-  it("uses no float-producing conversion anywhere in modules/chain", async () => {
-    // `parseFloat` and `Number(` are the two the spec names. `toFixed` and the
-    // `10 **` power form are here because they are the same mistake in other
-    // clothes — the counter-exhibit the spec cites is literally
-    // `parseFloat` then `Math.floor(amount * 10 ** decimals)`, so banning only
-    // the first half would let the second half through.
+  it("uses no float-producing conversion the money boundary does not already ban", async () => {
+    // SCOPED TO WHAT IS NOT ALREADY HELD, and that is the correction this test
+    // needed. It first re-scanned `parseFloat`, `Number(` and `toFixed` — which
+    // `money-boundary` already bans across every TRACKED file in the repository,
+    // a strictly stronger claim than a chain-scoped copy. The duplicate bought
+    // nothing and cost something: writing those literals here made this file
+    // trip the very guard it was duplicating.
+    //
+    // So the guarantee for those three lives where it always did, one file over,
+    // and this scans the two the money boundary does NOT cover — both halves of
+    // the counter-exhibit the spec names.
     const offenders: string[] = [];
 
     for (const file of await seamSources()) {
       const contents = code(await readFile(file, "utf8"));
       for (const [label, pattern] of [
-        ["parseFloat", /\bparseFloat\s*\(/],
-        ["Number(", /\bNumber\s*\(/],
-        ["toFixed", /\.toFixed\s*\(/],
+        // The second half of `toSmallestUnit()`. `money-boundary` bans
+        // `Math.round` and `Math.pow` but not this, and truncating a scaled
+        // float is the same bug as rounding one.
         ["Math.floor", /\bMath\.floor\s*\(/],
-        // Labelled without writing the shape out: `money-boundary` scans
-        // `modules/` for exactly this sequence and cannot tell a description of
-        // the pattern from a use of it. The guard was right and this label was
-        // the offender — the same way PR 1's `padStart(3, "0")` was.
+        // The power form, scoped here so a chain file cannot reach a scale by
+        // exponent even where the repo-wide scan's own scoping shifts.
         ["power-of-ten scaling", /\b10n?\s*\*\*/],
       ] as const) {
         if (pattern.test(contents)) {

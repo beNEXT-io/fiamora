@@ -319,9 +319,15 @@ export class ChainSeam {
       };
     });
 
-    const oldestQueuedAgeSeconds = queue.oldestQueuedAt
-      ? Math.max(0, Math.round((Date.now() - queue.oldestQueuedAt.getTime()) / 1000))
-      : null;
+    // Whole seconds by TRUNCATION, in integer arithmetic, and both halves are
+    // deliberate. An age of 1.9s is "1 second old", not 2 — rounding a duration
+    // up reports a queue as older than it is. And the repo-wide money boundary
+    // bans `Math.round` outright: it cannot tell a duration from an amount, and
+    // an exemption for this line would be a hole for the next one. There is
+    // nothing here that needs it.
+    const ageMs = queue.oldestQueuedAt ? Date.now() - queue.oldestQueuedAt.getTime() : null;
+    const oldestQueuedAgeSeconds =
+      ageMs === null ? null : ageMs <= 0 ? 0 : (ageMs - (ageMs % 1000)) / 1000;
 
     try {
       const health = await this.sidecar.health();
