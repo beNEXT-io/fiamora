@@ -1313,10 +1313,13 @@ describe("security substrate", () => {
     /**
      * The ruled matrix, and every asymmetry in it is a decision.
      *
-     *   `fiamora_app` — SELECT and nothing else, on all seven. The app renders
-     *   the chain panel and the investor's holdings line; the watcher is the
-     *   only writer of a chain-derived fact (C23), and this is where that stops
-     *   being a convention and becomes a privilege.
+     *   `fiamora_app` — SELECT on all seven, plus INSERT on `chain_jobs` and
+     *   nothing more. The app renders the chain panel and the investor's
+     *   holdings line, and it ENQUEUES (C25); the watcher is the only writer of
+     *   a chain-derived fact (C23), and this is where that stops being a
+     *   convention and becomes a privilege. The outbox is not a chain-derived
+     *   fact — it is what the app asked for — which is why the one write it
+     *   holds is there and why it is INSERT and not UPDATE.
      *
      *   `fiamora_chain` — SELECT+INSERT+UPDATE on the six reconciliation
      *   tables, and SELECT+INSERT only on `chain_holdings_events`, which is
@@ -1337,6 +1340,8 @@ describe("security substrate", () => {
       "chain_settlements",
     ] as const;
     const APPEND_ONLY_PROJECTION = "chain_holdings_events";
+    /** The outbox — the one table the app writes to, and only by INSERT. */
+    const OUTBOX = "chain_jobs";
 
     it("holds exactly the ruled matrix on the chain tables, and the app holds SELECT alone", async () => {
       const { rows } = await owner.query<{
@@ -1361,7 +1366,21 @@ describe("security substrate", () => {
         ...[...RECONCILIATION, APPEND_ONLY_PROJECTION]
           .slice()
           .sort()
-          .map((t) => ({ grantee: "fiamora_app", table_name: t, privs: "SELECT" })),
+          .map((t) => ({
+            grantee: "fiamora_app",
+            table_name: t,
+            // THE OUTBOX IS THE ONE EXCEPTION, and it is a ruling rather than a
+            // convenience (SPEC-0004 PR 2, migration 0027). C25 requires the app
+            // to enqueue; C21's SELECT-only clause names "the projection and the
+            // reconciliation tables", which `chain_jobs` is neither — it holds
+            // app-authored intent, not a chain-derived fact.
+            //
+            // INSERT ALONE. `queued -> running -> done | failed` is UPDATE and
+            // stays the service's, so C23 is untouched; DELETE is granted to
+            // nobody. If this row ever reads INSERT,SELECT,UPDATE the outbox has
+            // acquired a second writer of its state machine.
+            privs: t === OUTBOX ? "INSERT,SELECT" : "SELECT",
+          })),
         ...[...RECONCILIATION, APPEND_ONLY_PROJECTION]
           .slice()
           .sort()

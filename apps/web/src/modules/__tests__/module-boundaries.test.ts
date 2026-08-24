@@ -96,7 +96,24 @@ const OWNED: Record<ModuleName, string[]> = {
    */
   ledger: ["events", "ledgerAccounts", "ledgerEntries"],
   compliance: ["rulesets", "kycCases", "verdicts"],
-  chain: [],
+  /**
+   * SPEC-0004 PR 1 created these seven; PR 2 is the first code to read them, and
+   * claiming them here is part of that.
+   *
+   * WHY THE EMPTY LIST WAS NOT SAFE. `chain: []` passed for a day with the
+   * tables already in the database, because nothing imported them yet — a guard
+   * agreeing with a module that had not started. The first import is what turns
+   * an ownership map from a description into a constraint, and this is it.
+   */
+  chain: [
+    "chainAssets",
+    "chainIssuerAccounts",
+    "chainInvestorAccounts",
+    "chainSettlements",
+    "chainSettlementLegs",
+    "chainHoldingsEvents",
+    "chainJobs",
+  ],
 };
 
 const SELF = "module-boundaries.test.ts";

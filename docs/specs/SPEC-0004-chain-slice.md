@@ -290,8 +290,21 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   ruled.** Following ADR-0010, and settled rather than inferred:
   - The **owner role owns** the tables (migrations run as owner, as everywhere).
   - **`fiamora_app` gets SELECT** on the projection and the reconciliation
-    tables — it renders the panel and the investor holdings line — and nothing
-    more.
+    tables — it renders the panel and the investor holdings line — **plus
+    INSERT on `chain_jobs`, and nothing more**.
+
+    *Amended by PR 2 (2026-08-24), and the original wording was wrong.* This
+    clause first read "and nothing more" with no exception, and PR 1 applied it
+    uniformly to all seven tables — at which point C25's "every command enqueues
+    a job" became impossible: the seam's INSERT failed on privilege. The
+    exception is `chain_jobs` because `chain_jobs` is the **outbox**, and the
+    rows in it are app-authored **intent** rather than chain-derived facts. That
+    is exactly why it belongs to neither category this clause names. The outbox
+    pattern's whole value is that the producer records intent durably in its own
+    transaction, and "tokenize succeeds with the sidecar dead" is that pattern's
+    acceptance test. **INSERT alone**: `queued → running → done | failed` is
+    UPDATE and remains the service's, so C23 is untouched, and DELETE is granted
+    to nobody.
   - **The chain service role gets INSERT**, plus **UPDATE only on
     non-append-only reconciliation rows**. It holds no UPDATE on
     `chain_holdings_events` (append-only, C19) and **no grant at all** on

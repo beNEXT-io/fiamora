@@ -1,32 +1,74 @@
 /**
- * CHAIN MODULE — future Custody & Chain Gateway service.
- * The ONLY module that talks to a blockchain or holds signing material.
- * Phase 0a: Polymesh TESTNET via the official TS SDK, demo signing key from
- * env (testnet only). Real key custody (HSM + policy engine) is phase 2 —
- * ADR-0009/D3.
+ * CHAIN MODULE — future Custody & Chain Gateway service (ADR-0002, ADR-0017).
  *
- * The interface below is chain-agnostic on purpose (ADR-0006): a DSS-substrate
- * or other-chain adapter must be able to implement it without the callers
- * changing.
+ * The only module that talks to a blockchain or holds signing material — and in
+ * this process it does neither, because both live behind the seam in a separate
+ * Rust process at `services/chain` (the GPL-3.0 boundary; see that directory's
+ * README). What is here is the seam: four commands that write intent, four
+ * reads that answer from Postgres, and a typed taxonomy that keeps a decision
+ * distinguishable from a failure to decide.
+ *
+ * WHAT REPLACED WHAT. This file previously held a pre-SPEC-0004 `ChainAdapter`
+ * with `createAsset`/`settle`, a `ticker` and a human-readable `reference`.
+ * SPEC-0004 supersedes all three: the command set is different, the on-chain
+ * code is opaque by doctrine (C12) rather than a ticker, and settlement is
+ * asynchronous through an outbox rather than a call that returns a `txHash`.
+ * Both interfaces would have been two contracts for one seam, and the older one
+ * described a design the spec rejected — so it is gone rather than deprecated.
+ *
+ * PUBLIC INTERFACE ONLY (modules/README rule 1). Everything below is what other
+ * modules and the app may use; nothing imports past this file.
  */
 
-export interface ChainAdapter {
-  createAsset(req: {
-    tenantId: string;
-    ticker: string;
-    name: string;
-    totalSupply: bigint;
-  }): Promise<{ assetId: string; txHash: string }>;
+export { ChainSeam } from "./seam";
 
-  settle(req: {
-    tenantId: string;
-    assetId: string;
-    from: string;
-    to: string;
-    amount: bigint;
-    reference: string; // idempotency + ledger linkage
-  }): Promise<{ txHash: string }>;
-}
+export {
+  FAULT_SENTINEL,
+  FAULT_CODES,
+  REFUSAL_CODES,
+  JOB_KINDS,
+  fault,
+  refuse,
+  isAccepted,
+  isFault,
+  isRefusal,
+  toJobError,
+} from "./errors";
 
-// Implemented in the issuance slice as PolymeshTestnetAdapter.
-export {};
+export type {
+  Accepted,
+  CommandResult,
+  Fault,
+  FaultCode,
+  JobKind,
+  JobRef,
+  Refusal,
+  RefusalCode,
+  TaxonomyResult,
+} from "./errors";
+
+export { SUPPLY_CEILING } from "./ceiling";
+
+export type {
+  AssetRef,
+  OrderRef,
+  ParticipationRef,
+  SettlementRef,
+  VerdictRef,
+} from "./refs";
+
+export { SidecarTransportError } from "./sidecar";
+export type {
+  Sidecar,
+  SidecarHealth,
+  SubmitRequest,
+  SubmitResponse,
+} from "./sidecar";
+
+export type {
+  ChainAssetView,
+  HoldingPosition,
+  HoldingsView,
+  ServiceHealth,
+  SettlementView,
+} from "./views";

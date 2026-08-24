@@ -15,7 +15,8 @@
     "db:studio": "drizzle-kit studio",
     "smoke": "node scripts/smoke.mjs",
     "smoke:https": "node scripts/smoke.mjs --https",
-    "smoke:webkit": "node scripts/smoke-webkit.mjs"
+    "smoke:webkit": "node scripts/smoke-webkit.mjs",
+    "chain:capture": "CHAIN_CAPTURE=1 vitest run src/modules/chain/__tests__/contract.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-cognito-identity-provider": "^3.1110.0",

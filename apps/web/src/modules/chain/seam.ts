@@ -1,0 +1,418 @@
+import { and, asc, eq, sql } from "drizzle-orm";
+import { withTenant } from "@/db";
+import {
+  chainAssets,
+  chainHoldingsEvents,
+  chainInvestorAccounts,
+  chainJobs,
+  chainSettlements,
+} from "@/db/schema";
+import { SUPPLY_CEILING } from "./ceiling";
+import type { Accepted, CommandResult, JobKind, Refusal } from "./errors";
+import { fault, refuse } from "./errors";
+import type { AssetRef, OrderRef, ParticipationRef, SettlementRef, VerdictRef } from "./refs";
+import { domainRefOf } from "./refs";
+import type { Sidecar } from "./sidecar";
+import { SidecarTransportError } from "./sidecar";
+import type {
+  ChainAssetView,
+  HoldingPosition,
+  HoldingsView,
+  ServiceHealth,
+  SettlementView,
+} from "./views";
+
+/**
+ * THE SEAM — SPEC-0004 C24–C28, ADR-0017.
+ *
+ * Four commands and four reads. Everything the rest of this application knows
+ * about the chain goes through here, and nothing here knows anything about a
+ * chain: the commands write intent to a table and the reads answer from
+ * Postgres. The one outbound call in the file is `serviceHealth`, whose entire
+ * job is to report whether the sidecar is answering.
+ *
+ * COMMANDS ENQUEUE AND RETURN (C25). No command awaits a node, a proof, or a
+ * block. `tokenize` succeeds with the sidecar dead and the job sits `queued`
+ * until the process comes back — which is what an outbox is for, and is the
+ * acceptance test the alternative design fails. The app holds INSERT on
+ * `chain_jobs` and on nothing else for exactly this reason (migration 0027).
+ *
+ * THE DOMAIN REFERENCE IS THE IDEMPOTENCY KEY (C24). There is no caller-supplied
+ * key, so a retry cannot invent a fresh one and enqueue a second copy. Two
+ * mechanisms hold it, and both are needed: `unique(kind, domain_ref)` in the
+ * database makes a duplicate impossible, and `on conflict do nothing` plus a
+ * re-read makes the second call SUCCEED with the first call's job rather than
+ * erroring. A unique index alone converges by refusing, which is convergence a
+ * caller has to handle; this converges by agreeing.
+ *
+ * IT DOES NOT RESOLVE `platform`'s REFERENCES, and that is a boundary rather
+ * than a gap. `chain` is rank 2 and `platform` rank 3, so an import would go UP
+ * the declared layering; and modules/README rule 2 forbids reading another
+ * module's tables in either direction. The precedent already in this codebase is
+ * `ledger_accounts.external_ref` — "an opaque string, which `ledger` records and
+ * never resolves". An `AssetRef` is opaque here in exactly that way.
+ *
+ * SO `UnknownAsset` IS NOT DECIDED HERE. It is decided by `platform`, which owns
+ * the row and is already holding it when it orchestrates the call, using the
+ * `refuse()` factory this module exports — one taxonomy, decided where the fact
+ * lives. The refusals below are the ones `chain` can answer from its OWN tables:
+ * `AlreadyTokenized`, the two supply refusals, and `UnknownSettlement`.
+ *
+ * WHAT THAT COSTS, stated rather than discovered: a caller that skips
+ * `platform`'s check and hands in a reference to nothing gets an `Accepted` and
+ * a queued job that fails when the service tries to create a row whose composite
+ * FK to `assets(tenant_id, id)` refuses it. That is a typed failure at
+ * processing rather than a silent one, and it is the ordinary cost of an outbox
+ * — but it is a real difference from refusing at the door, so it is written down.
+ *
+ * THE SEAM HOLDS NO POLICY (C28). It imports nothing from `compliance` — not
+ * even a type — and it never asks an eligibility question. `mediate` takes a
+ * `VerdictRef` and passes it; it does not read the verdict, because reading it
+ * would be the first step towards having an opinion about it. A source scan
+ * asserts this, and the module graph's rank rule already forbids the import
+ * outright.
+ *
+ * NO FLOATS CROSS IT (C26). Token counts are `bigint` end to end.
+ *
+ * WHY A CLASS RATHER THAN FREE FUNCTIONS. The sidecar is injected, because the
+ * deterministic gate substitutes the mock (C54) and PR 3 substitutes the real
+ * process. A module-level singleton would make that substitution a global
+ * mutation, which is the shape that leaks between test files.
+ */
+export class ChainSeam {
+  constructor(private readonly sidecar: Sidecar) {}
+
+  // ── Commands ────────────────────────────────────────────────────────────
+
+  /**
+   * C24/C25 — ask for an asset to be tokenized.
+   *
+   * Refuses `UnknownAsset` (no such asset in this tenant), `AlreadyTokenized`
+   * (C11), `SupplyNotPositive`, and `SupplyAboveCeiling` naming the ceiling
+   * (C13). Otherwise enqueues and returns.
+   *
+   * IT DOES NOT CREATE THE `chain_assets` ROW. The service does that when it
+   * first processes the job, minting the stable id and the neutral code before
+   * any chain contact — which is what makes an interrupted burst resumable
+   * rather than restartable (C10). The app holds no INSERT there, and that is
+   * the ruling, not an omission.
+   */
+  async tokenize(ref: AssetRef, supply: bigint): Promise<CommandResult> {
+    // Ordered so the refusal names the most fundamental problem first: a
+    // ceiling complaint about a supply of zero would answer the wrong question.
+    if (supply <= 0n) {
+      return refuse("SupplyNotPositive", `supply must be positive, got ${supply}`);
+    }
+
+    if (supply > SUPPLY_CEILING) {
+      // The refusal NAMES THE CEILING (C13), because "too large" sends an
+      // operator to guess and "above 100,000,000" sends them to a decision.
+      return refuse(
+        "SupplyAboveCeiling",
+        `supply ${supply} is above the ceiling of ${SUPPLY_CEILING} tokens per asset`,
+      );
+    }
+
+    return withTenant(ref.tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: chainAssets.id })
+        .from(chainAssets)
+        .where(eq(chainAssets.assetId, ref.assetId))
+        .limit(1);
+
+      if (existing) {
+        return refuse("AlreadyTokenized", `asset ${ref.assetId} already has a chain asset`);
+      }
+
+      return this.enqueue(tx, ref.tenantId, "tokenize", domainRefOf(ref));
+    });
+  }
+
+  /**
+   * C7/C24 — ask for an investor's confidential account to be provisioned.
+   *
+   * One account per participation. A repeat converges on the queued job; a
+   * participation that already HAS an account still converges, because the
+   * unique index on `chain_investor_accounts.participation_id` is what makes a
+   * second account impossible and the job is idempotent besides.
+   */
+  async provisionInvestorAccount(ref: ParticipationRef): Promise<CommandResult> {
+    return withTenant(ref.tenantId, async (tx) =>
+      this.enqueue(tx, ref.tenantId, "provision_investor_account", domainRefOf(ref)),
+    );
+  }
+
+  /**
+   * C24/C32 — ask for an accepted order to be settled on-chain.
+   *
+   * "An accepted order raises exactly one settlement, idempotent on the order
+   * reference" (C32). PR 2 supplies the idempotent enqueue; PR 8 supplies the
+   * settlement itself.
+   */
+  async settle(ref: OrderRef): Promise<CommandResult> {
+    return withTenant(ref.tenantId, async (tx) =>
+      this.enqueue(tx, ref.tenantId, "settle", domainRefOf(ref)),
+    );
+  }
+
+  /**
+   * C24/C33 — ask the mediator to affirm a settlement against a persisted verdict.
+   *
+   * THE VERDICT REFERENCE IS PASSED, NOT READ (C28). This method does not open
+   * the verdict, does not check what it decided, and has no opinion about
+   * whether it permits the settlement. C33's structural rule — no verdict row,
+   * no signature — is enforced by the settlement's own FK to `verdicts` and by
+   * the service that signs, not by an eligibility question asked here. The one
+   * thing checked is that the settlement exists in this tenant.
+   */
+  async mediate(ref: SettlementRef, verdict: VerdictRef): Promise<CommandResult> {
+    return withTenant(ref.tenantId, async (tx) => {
+      const [settlement] = await tx
+        .select({ id: chainSettlements.id })
+        .from(chainSettlements)
+        .where(eq(chainSettlements.id, ref.settlementId))
+        .limit(1);
+
+      if (!settlement) {
+        // `chain_settlements` is this module's OWN table, so unlike the domain
+        // references above this one can be, and is, checked here.
+        return refuse("UnknownSettlement", `no settlement ${ref.settlementId} in this tenant`);
+      }
+
+      // The verdict reference travels in the job's domain_ref alongside the
+      // settlement so the service can find both without asking the seam again.
+      // Composed rather than nested: `unique(kind, domain_ref)` then makes
+      // "mediate this settlement with this verdict" the idempotency key, which
+      // is what C24 means by the reference BEING the key.
+      const ref_ = `${domainRefOf(ref)}:${verdict.verdictId}`;
+      return this.enqueue(tx, ref.tenantId, "mediate", ref_);
+    });
+  }
+
+  // ── Reads — Postgres only ───────────────────────────────────────────────
+
+  /** C24/C10's read side: the chain identity of a domain asset, or null. */
+  async chainAssetFor(ref: AssetRef): Promise<ChainAssetView | null> {
+    return withTenant(ref.tenantId, async (tx) => {
+      const [row] = await tx
+        .select({
+          id: chainAssets.id,
+          code: chainAssets.code,
+          onChainAssetId: chainAssets.onChainAssetId,
+          supply: chainAssets.supply,
+          decimals: chainAssets.decimals,
+          burstState: chainAssets.burstState,
+          completedAt: chainAssets.completedAt,
+        })
+        .from(chainAssets)
+        .where(eq(chainAssets.assetId, ref.assetId))
+        .limit(1);
+
+      return row ?? null;
+    });
+  }
+
+  /** What became of an order on-chain, or null if nothing has been raised. */
+  async settlementFor(ref: OrderRef): Promise<SettlementView | null> {
+    return withTenant(ref.tenantId, async (tx) => {
+      const [row] = await tx
+        .select({
+          id: chainSettlements.id,
+          origin: chainSettlements.origin,
+          domainState: chainSettlements.domainState,
+          verdictId: chainSettlements.verdictId,
+          createdAt: chainSettlements.createdAt,
+          settledAt: chainSettlements.settledAt,
+          rejectedAt: chainSettlements.rejectedAt,
+          revertedAt: chainSettlements.revertedAt,
+        })
+        .from(chainSettlements)
+        .where(eq(chainSettlements.orderId, ref.orderId))
+        .limit(1);
+
+      return row ?? null;
+    });
+  }
+
+  /**
+   * C19 — holdings DERIVED from the append-only projection, never stored.
+   *
+   * `sum(delta)` over the events, grouped by chain asset.
+   *
+   * IT JOINS THROUGH THE ACCOUNT, and that is the projection's shape rather
+   * than an indirection worth removing. `chain_holdings_events` is keyed on
+   * `account_public_key`, because the chain's holdings are facts about ACCOUNTS
+   * — the watcher writes what it observed on-chain and the chain has never
+   * heard of a participation. `chain_investor_accounts` is what maps one to the
+   * other, and it is the one place that mapping exists.
+   *
+   * So a participation with no provisioned account yields no positions, which
+   * is correct and not an empty result standing in for an error: it has no
+   * account, therefore it holds nothing.
+   *
+   * An account that received and sent everything back appears with `tokens: 0n`
+   * and a non-zero `eventCount`, deliberately distinguishable from one that
+   * never held anything and does not appear at all.
+   */
+  async holdingsFor(ref: ParticipationRef): Promise<HoldingsView> {
+    const positions = await withTenant(ref.tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          chainAssetId: chainHoldingsEvents.chainAssetId,
+          code: chainAssets.code,
+          // `sum` over bigint returns numeric, which the driver hands back as a
+          // string — parsed with BigInt, never Number. A token count above
+          // 2^53 would be silently wrong through Number, and the ceiling is
+          // 10^8 today only because a product rule says so.
+          tokens: sql<string>`coalesce(sum(${chainHoldingsEvents.delta}), 0)`,
+          eventCount: sql<string>`count(*)`,
+        })
+        .from(chainHoldingsEvents)
+        .innerJoin(chainAssets, eq(chainAssets.id, chainHoldingsEvents.chainAssetId))
+        .innerJoin(
+          chainInvestorAccounts,
+          eq(chainInvestorAccounts.accountPublicKey, chainHoldingsEvents.accountPublicKey),
+        )
+        .where(eq(chainInvestorAccounts.participationId, ref.participationId))
+        .groupBy(chainHoldingsEvents.chainAssetId, chainAssets.code);
+
+      return rows.map(
+        (r): HoldingPosition => ({
+          chainAssetId: r.chainAssetId,
+          code: r.code,
+          tokens: BigInt(r.tokens),
+          eventCount: Number.parseInt(r.eventCount, 10),
+        }),
+      );
+    });
+
+    return { participationId: ref.participationId, positions };
+  }
+
+  /**
+   * The system row — queue facts from Postgres, sidecar facts from the sidecar.
+   *
+   * THE ONE PLACE A FAULT REACHES A CALLER. The queue numbers are reported even
+   * when the sidecar is unreachable, because "40 queued and the sidecar is down"
+   * is the sentence an operator needs and either half alone is not.
+   */
+  async serviceHealth(tenantId: string): Promise<ServiceHealth> {
+    const queue = await withTenant(tenantId, async (tx) => {
+      const [counts] = await tx
+        .select({
+          queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
+          failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed')`,
+        })
+        .from(chainJobs);
+
+      const [oldest] = await tx
+        .select({ createdAt: chainJobs.createdAt })
+        .from(chainJobs)
+        .where(eq(chainJobs.state, "queued"))
+        .orderBy(asc(chainJobs.createdAt))
+        .limit(1);
+
+      return {
+        queued: Number.parseInt(counts?.queued ?? "0", 10),
+        failed: Number.parseInt(counts?.failed ?? "0", 10),
+        oldestQueuedAt: oldest?.createdAt ?? null,
+      };
+    });
+
+    // Whole seconds by TRUNCATION, in integer arithmetic, and both halves are
+    // deliberate. An age of 1.9s is "1 second old", not 2 — rounding a duration
+    // up reports a queue as older than it is. And the repo-wide money boundary
+    // bans `Math.round` outright: it cannot tell a duration from an amount, and
+    // an exemption for this line would be a hole for the next one. There is
+    // nothing here that needs it.
+    const ageMs = queue.oldestQueuedAt ? Date.now() - queue.oldestQueuedAt.getTime() : null;
+    const oldestQueuedAgeSeconds =
+      ageMs === null ? null : ageMs <= 0 ? 0 : (ageMs - (ageMs % 1000)) / 1000;
+
+    try {
+      const health = await this.sidecar.health();
+      return {
+        queued: queue.queued,
+        failed: queue.failed,
+        oldestQueuedAgeSeconds,
+        dartRev: health.dartRev,
+        runtimeSpecVersion: health.runtimeSpecVersion,
+        replicaRootAgeSeconds: health.replicaRootAgeSeconds,
+        // A sidecar that answers can still know it cannot serve — a stale
+        // replica reports itself rather than waiting to fail at submission.
+        fault: health.degraded
+          ? fault(health.degraded, `sidecar reports itself degraded: ${health.degraded}`)
+          : null,
+      };
+    } catch (cause) {
+      // ONLY `SidecarTransportError` IS TURNED INTO A FAULT. Anything else is a
+      // bug in this process rather than a statement about the sidecar, and
+      // swallowing it here would report our own defect as the sidecar being
+      // down — sending an operator to restart a process that is fine.
+      if (!(cause instanceof SidecarTransportError)) throw cause;
+
+      return {
+        queued: queue.queued,
+        failed: queue.failed,
+        oldestQueuedAgeSeconds,
+        dartRev: null,
+        runtimeSpecVersion: null,
+        replicaRootAgeSeconds: null,
+        fault: fault(cause.faultCode, cause.message),
+      };
+    }
+  }
+
+  // ── The enqueue, in one place ───────────────────────────────────────────
+
+  /**
+   * Writes intent, idempotently, and returns the job either way.
+   *
+   * TWO MECHANISMS, BOTH NEEDED. `on conflict do nothing` means the second call
+   * inserts nothing; the re-read means it still returns the FIRST call's job
+   * with `deduplicated: true`. Without the re-read a repeat would return
+   * nothing and a caller would have to treat convergence as an error, which is
+   * convergence in name only.
+   *
+   * `returning` on a do-nothing conflict yields zero rows — that is Postgres's
+   * documented behaviour and it is the whole reason the second query exists,
+   * not a defensive extra.
+   */
+  private async enqueue(
+    tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+    tenantId: string,
+    kind: JobKind,
+    domainRef: string,
+  ): Promise<Accepted> {
+    const [inserted] = await tx
+      .insert(chainJobs)
+      .values({ tenantId, kind, domainRef })
+      .onConflictDoNothing({ target: [chainJobs.kind, chainJobs.domainRef] })
+      .returning({ id: chainJobs.id });
+
+    if (inserted) {
+      return { outcome: "accepted", job: { id: inserted.id, kind }, deduplicated: false };
+    }
+
+    const [existing] = await tx
+      .select({ id: chainJobs.id })
+      .from(chainJobs)
+      .where(and(eq(chainJobs.kind, kind), eq(chainJobs.domainRef, domainRef)))
+      .limit(1);
+
+    if (!existing) {
+      // Unreachable barring a concurrent DELETE, which no role holds. Thrown
+      // rather than faked into a plausible-looking job: a JobRef naming nothing
+      // is worse than a loud failure, because everything downstream would treat
+      // it as real work.
+      throw new Error(
+        `chain seam: ${kind} for ${domainRef} neither inserted nor found`,
+      );
+    }
+
+    return { outcome: "accepted", job: { id: existing.id, kind }, deduplicated: true };
+  }
+}
+
+/** Re-exported so callers need not know which file a refusal came from. */
+export type { Refusal };

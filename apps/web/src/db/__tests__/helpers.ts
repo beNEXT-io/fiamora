@@ -60,6 +60,8 @@ export const ASSET_B = "a2222222-2222-4222-8222-222222222222";
  * Kept separate from `seedTwoTenants` rather than folded into it: 300-odd tests
  * call that one, and none of them need issuance rows.
  */
+export { deleteChain };
+
 export async function seedIssuance(owner: Pool): Promise<void> {
   await deleteIssuance(owner);
   await owner.query(
@@ -76,10 +78,45 @@ export async function seedIssuance(owner: Pool): Promise<void> {
   );
 }
 
-/** FK order: offerings → assets → legal_entities. (`chain_assets` led this
- *  chain until ADR-0014 dropped it; it returns with the chain slice.) */
+/**
+ * The chain slice's rows, deleted before anything they reference.
+ *
+ * SPEC-0004 PR 1 gave `chain_assets` a composite FK to `assets(tenant_id, id)`,
+ * so a single chain row left behind blocks `deleteIssuance` and every test after
+ * it — the failure arriving in whichever suite happened to run next, naming a
+ * constraint nobody was working on.
+ *
+ * DELETED BY TENANT, NOT BY ID, and that is CLAUDE.md rule 3 rather than
+ * laziness: "the check has to be BROADER than the delete, or it can only ever
+ * catch a failed DELETE, never a too-narrow one". A sweep keyed on the specific
+ * uuids a test happens to plant sweeps exactly those and silently accumulates
+ * everything else — which is how eight users piled up while the script logged
+ * that it had cleaned up after itself.
+ *
+ * Ordered child-before-parent: the projection and the legs reference
+ * settlements, settlements reference orders, accounts reference participations
+ * and entities, and everything chain-side references `chain_assets`.
+ */
+async function deleteChain(owner: Pool): Promise<void> {
+  const tenants = [[TENANT_A, TENANT_B]];
+  for (const table of [
+    "chain_holdings_events",
+    "chain_settlement_legs",
+    "chain_settlements",
+    "chain_jobs",
+    "chain_investor_accounts",
+    "chain_issuer_accounts",
+    "chain_assets",
+  ]) {
+    await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, tenants);
+  }
+}
+
+/** FK order: chain_* → offerings → orders → assets → legal_entities. */
 async function deleteIssuance(owner: Pool): Promise<void> {
   const tenants = [[TENANT_A, TENANT_B]];
+  await deleteChain(owner);
+  await owner.query(`delete from orders where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from offerings where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from assets where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from legal_entities where tenant_id = any($1::uuid[])`, tenants);
