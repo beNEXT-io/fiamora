@@ -288,4 +288,18 @@ Deliberately deferred from the target architecture, with their triggers:
   building `next build` and running the smokes in start mode is one change once
   #60 is fixed, not a rewrite.
 
+- Postgres backing for the curve-tree replica — ADR-0017 decision 2 specified it;
+  SPEC-0004 PR 3 built the tracer's replica **in memory** and the amendment of
+  2026-08-24 ruled that acceptable. The reasoning is that the replica is
+  *rederivable* — every leaf comes from chain storage — so its safety property is
+  the root-equality check (SPEC-0004 C44), not durability, and custody-grade
+  durability is the **projection's** duty (ADR-0018), not the replica's.
+  Persistence buys a faster start and introduces a failure mode memory does not
+  have: a stored tree that is confidently wrong across restarts. **Trigger:
+  account-tree resync at startup becomes slow enough to matter** — the tracer
+  rebuilds 40 leaves in under a second, and the cost is linear in a tree that
+  only grows — **or a requirement appears to start without a reachable node**, at
+  which point rebuilding from chain state is not available and the replica must
+  come from somewhere.
+
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.

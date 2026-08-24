@@ -77,6 +77,36 @@ strings, never floats.
   to fire for this module; arriving as Rust from birth avoids building a TS
   throwaway first.
 - The build recipe is part of the decision: pin the crate by SHA, copy that
-  rev's patch block, codegen metadata from the live node. An upgrade is a
+  rev's patch block, and pin the metadata beside them. An upgrade is a
   deliberate PR that re-runs the acceptance walkthrough, never a floating
   branch.
+
+## Amendments
+
+### Replica backing is in-memory for the tracer — ruled 2026-08-24
+
+Decision 2 above says the replica is **Postgres-backed**. For the tracer it is
+**in memory**, rebuilt at startup, and that is a ruling rather than a shortcut.
+
+**The replica is rederivable state.** Every leaf in it comes from chain storage,
+so nothing is lost by losing it — a restart re-reads and rebuilds. Durability
+buys a faster start, not a safer one.
+
+**Its safety property is root equality, not persistence.** What makes a replica
+trustworthy is that it recomputes its root and compares it to the root the chain
+published, refusing to operate on disagreement (SPEC-0004 C44). A *persisted*
+replica that skipped that check would be less safe than a memory one that
+performs it — and persistence introduces a failure mode memory does not have: a
+stored tree that is confidently wrong across restarts.
+
+**Custody-grade durability stays with the PROJECTION, and that duty is
+unchanged.** ADR-0018 makes the projection the register of holdings; it is the
+thing that cannot be rederived from the chain alone, because it carries our own
+interpretation of what we observed. Conflating the two duties — treating the
+replica as if it carried the projection's obligation — is what this amendment
+prevents.
+
+Postgres backing moves to the register (ADR-0009) with its trigger, so it
+returns when there is a reason rather than because decision 2 once said so.
+
+*Recorded by SPEC-0004 PR 3, where the tracer's replica was built.*

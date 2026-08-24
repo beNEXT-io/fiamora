@@ -529,13 +529,43 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   revision's own `[patch.crates-io]` block copied into the workspace root.
   Building against the wrong revision produces `InvalidProof`; building with the
   wrong patch block fails to compile.
-- **C60 — Metadata is codegen'd from the live node, and the version pair is
+- **C60 — Metadata is never *unknowingly* stale, and the version pair is
   rendered.** Bundled metadata drift surfaces as `BadProof` — a *signature*
   error, easily misread as a proof problem. The runtime specVersion and the
   pinned DART rev are shown in the panel (C48) so the pair is visible.
   **Version preflight** (read the chain's DART version, refuse to prove on
-  mismatch) activates when Polymesh PR #1964 lands — registered, not built now
+  mismatch) gains a third witness when Polymesh PR #1964 lands — registered
   (ADR-0009 item 10).
+
+  *Amended by PR 3 (2026-08-24), and the original wording asked for the wrong
+  mechanism.* This criterion read "**metadata is codegen'd from the live node**",
+  which named a compile-time act: `polymesh-api`'s `download_metadata` dials
+  `POLYMESH_NODE_URL` **inside a proc macro while compiling** and bakes the
+  result into an rlib **with no file input**. Two properties follow, and both are
+  bad. Every build then depends on a node being reachable — so CI goes red when
+  testnet hiccups, for reasons no commit caused. And cargo has nothing to
+  invalidate on, so the baked metadata **survives a runtime upgrade**: the build
+  is stale and reports itself fresh, which is worse than being bundled, because
+  bundled at least announces what it is.
+
+  So the goal was right and the mechanism was not. The goal is **never
+  unknowingly stale**, and the doctrine is three parts:
+
+  1. The metadata is a **vendored, committed artifact**, pinned beside the DART
+     revision — the constellation gains a member (C59).
+  2. Codegen runs **from the vendored blob**. No proc-macro network dial, so the
+     build is fully deterministic and reproducible offline.
+  3. The service performs a **runtime preflight** and refuses submission with the
+     existing `VersionMismatch` fault on live-vs-vendored skew. Staleness is
+     caught where it can be answered — against a running chain — rather than
+     frozen into an artifact at compile time.
+
+  **Mandatory before PR 4's first submission**, and PR 3's state is accepted
+  meanwhile on the ground that nothing signs: PR 3 reads only, so the `BadProof`
+  stale metadata causes is structurally unreachable, and the binary **reports
+  which metadata it carries** (`version::METADATA_SOURCE`, printed by
+  `chain-info`) rather than leaving it to be assumed. Unknowing is the thing
+  ruled out; bundled-and-declared is not unknowing.
 
 ---
 
@@ -697,6 +727,7 @@ serviceHealth()              -> ServiceHealth         // replica, watcher, queue
 | Code | Meaning |
 |---|---|
 | `UnknownAsset` | no such domain asset in this tenant |
+| `UnknownSettlement` | no such settlement in this tenant |
 | `AlreadyTokenized` | the asset already has a chain asset |
 | `SupplyAboveCeiling` | above 100,000,000 (names the ceiling) |
 | `SupplyNotPositive` | zero or negative |
@@ -704,6 +735,20 @@ serviceHealth()              -> ServiceHealth         // replica, watcher, queue
 | `CounterpartyWithoutStanding` | R2's default refusal (C36) |
 | `MultiLegNotSupported` | more than one leg requested (C33) |
 | `NoIssuerAccount` / `NoInvestorAccount` | provisioning has not run |
+
+*`UnknownSettlement` added by PR 3 (2026-08-24) — **carried from PR 2, and it
+should have landed there**. PR 2 introduced the code in `errors.ts`, flagged it
+in its body as not being in this table, and asked for a ruling; the rider
+orphaned when #93 merged, which is exactly the failure workflow rule 6 names — a
+merged PR description is not a tracked home. Recording it here is the home.*
+
+*Why it is its own code rather than folded into `UnknownAsset`: they are
+different facts with different owners. `UnknownAsset` is about an `assets` row,
+which `platform` owns and the seam may not read — `chain` is rank 2 and
+`platform` rank 3, so the seam refuses it only when `platform` constructs the
+refusal on its behalf. `UnknownSettlement` is about `chain_settlements`, which
+the seam owns and checks itself. One code meaning both would leave an operator
+unable to tell which system to go and look in.*
 
 **Faults** — the system failing to answer, each carrying the **fault sentinel**:
 
