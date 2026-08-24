@@ -300,6 +300,8 @@ Deliberately deferred from the target architecture, with their triggers:
   rebuilds 40 leaves in under a second, and the cost is linear in a tree that
   only grows — **or a requirement appears to start without a reachable node**, at
   which point rebuilding from chain state is not available and the replica must
-  come from somewhere.
+  come from somewhere. **Until then**: in-memory, resynced at start, root-checked
+  before use — where the state lives, how it is rebuilt, and what gates its use,
+  which is the safety argument in the order it holds.
 
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.
