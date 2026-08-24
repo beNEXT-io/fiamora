@@ -52,8 +52,8 @@ pub use polymesh_api_client::{ChainApi, Client};
 
 pub mod chain;
 pub mod code;
-pub mod db;
 pub mod config;
+pub mod db;
 pub mod keys;
 pub mod metadata;
 pub mod replica;

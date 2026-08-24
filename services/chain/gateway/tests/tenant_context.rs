@@ -21,7 +21,9 @@ use sqlx::Row;
 fn database_url() -> Option<String> {
     dotenvy::from_path("../.env").ok();
     dotenvy::from_path(".env").ok();
-    std::env::var("CHAIN_DATABASE_URL").ok().filter(|u| !u.trim().is_empty())
+    std::env::var("CHAIN_DATABASE_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
 }
 
 /// A tenant that exists, so the FKs are satisfied. Created and removed by the
@@ -36,7 +38,9 @@ async fn a_query_without_tenant_context_sees_nothing() {
         eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
-    let db = ChainDb::connect(&url).await.expect("connect as fiamora_chain");
+    let db = ChainDb::connect(&url)
+        .await
+        .expect("connect as fiamora_chain");
 
     // Straight at the pool, no context. This is what a careless call site does,
     // and the point is that it is not an error — it is an empty answer.
@@ -59,7 +63,9 @@ async fn with_tenant_sets_the_context_the_policies_read() {
         eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
-    let db = ChainDb::connect(&url).await.expect("connect as fiamora_chain");
+    let db = ChainDb::connect(&url)
+        .await
+        .expect("connect as fiamora_chain");
 
     let seen: String = db
         .with_tenant(TENANT, |tx| {
@@ -94,7 +100,9 @@ async fn the_context_does_not_leak_to_the_next_borrower() {
         eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
-    let db = ChainDb::connect(&url).await.expect("connect as fiamora_chain");
+    let db = ChainDb::connect(&url)
+        .await
+        .expect("connect as fiamora_chain");
 
     db.with_tenant(TENANT, |tx| {
         Box::pin(async move {
