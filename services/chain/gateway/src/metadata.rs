@@ -90,11 +90,27 @@ const _METADATA_TRIPWIRE: &[u8] = include_bytes!("../metadata/polymesh.meta");
 /// present: the record CLAIMS a byte count, the blob HAS one, and a test
 /// compares them. A hand-edited record — or a blob swapped without refreshing
 /// its record — fails rather than being believed.
-const VENDORED_BYTES: usize = _METADATA_TRIPWIRE.len();
+pub const VENDORED_BYTES: usize = _METADATA_TRIPWIRE.len();
 
 impl VendoredMetadata {
     pub fn load() -> Result<Self> {
-        serde_json::from_str(RECORD).context("metadata/polymesh.meta.json is not readable")
+        let record: Self =
+            serde_json::from_str(RECORD).context("metadata/polymesh.meta.json is not readable")?;
+
+        // THE RECORD MUST DESCRIBE THE BLOB BESIDE IT, checked here rather than
+        // only in a test — because this runs in the deployed binary and a test
+        // does not. The two files are written together by `vendor-metadata`, so
+        // a disagreement means one was edited by hand or swapped alone, and the
+        // preflight would then be comparing the live chain against a version the
+        // bindings were never generated from.
+        anyhow::ensure!(
+            record.bytes == VENDORED_BYTES,
+            "metadata/polymesh.meta.json claims {} bytes; the blob has {}. \
+             Re-run `chain-gateway vendor-metadata` and commit BOTH files.",
+            record.bytes,
+            VENDORED_BYTES
+        );
+        Ok(record)
     }
 }
 
@@ -185,16 +201,9 @@ mod tests {
 
     #[test]
     fn the_record_describes_the_blob_beside_it() {
-        // The record and the blob are written by one command and must stay one
-        // fact. Without this, a hand-edited record would be believed — and the
-        // preflight would compare the live chain against a version the bindings
-        // were never generated from.
-        assert_eq!(
-            vendored().bytes,
-            VENDORED_BYTES,
-            "metadata/polymesh.meta.json claims a byte count the blob does not have — \
-             re-run `chain-gateway vendor-metadata` and commit BOTH files"
-        );
+        // `load()` enforces this, so the test is that `load()` succeeds at all —
+        // and it runs against the committed pair, which is the pair that ships.
+        assert_eq!(vendored().bytes, VENDORED_BYTES);
     }
 
     #[test]
