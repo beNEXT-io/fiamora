@@ -305,7 +305,7 @@ pub async fn record_chain_supply(
     tenant_id: Uuid,
     chain_asset_id: Uuid,
     total_supply: i64,
-    max_seats: i16,
+    max_seats: Option<i16>,
 ) -> Result<()> {
     db.with_tenant(tenant_id, move |tx| {
         Box::pin(async move {

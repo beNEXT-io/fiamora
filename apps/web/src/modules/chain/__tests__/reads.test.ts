@@ -192,14 +192,41 @@ describe("SPEC-0004: the seam's reads", () => {
       expect(health.oldestQueuedAgeSeconds).toBeGreaterThanOrEqual(0);
     });
 
-    it("says NOT RECORDED rather than inventing what it cannot know (#108)", async () => {
-      // The version pair, the replica's root-match and ages, and the watcher
-      // heartbeat are all "what the service last saw", and the service has
-      // nowhere to write any of it. `null` means not recorded — never healthy,
-      // never zero. One field rather than four nulls, so a reader cannot think
-      // three of them worked.
+    it("reports NULL when no worker has ever written a report (#108)", async () => {
+      // NOT RECORDED and STOPPED are different facts. This is the first: no row
+      // at all, which the panel renders as "no worker has ever reported".
+      //
+      // The row is CONTROLLED HERE rather than assumed absent — a `serve`
+      // running on the developer's machine writes a heartbeat every five
+      // seconds, and it repopulates the table straight after `db:replay`. A test
+      // that assumed an empty table would pass or fail depending on whether
+      // somebody had a terminal open, which is not a property of the code.
+      await owner.query(`delete from chain_service_status`);
       const health = await seam.serviceHealth(TENANT_A);
-      expect(health.observed, "unrecorded observation must be null, not a shape of zeros").toBeNull();
+      expect(health.observed, "no report at all must read as null").toBeNull();
+    });
+
+    it("reports what the service wrote, once it has written it (#108)", async () => {
+      // The other half, and the one that would otherwise be assumed: the fields
+      // populate from the row, with no shape change from the null case.
+      await owner.query(
+        `insert into chain_service_status
+           (instance, runtime_spec_version, dart_rev, last_synced_block,
+            root_matches, account_root_age_seconds, asset_root_age_seconds, heartbeat_at)
+         values ('test', 8001000, 'bbfb31e3', 25581035, true, 190, 214, now())
+         on conflict (instance) do update set heartbeat_at = now()`,
+      );
+
+      const health = await seam.serviceHealth(TENANT_A);
+      expect(health.observed?.runtimeSpecVersion).toBe(8001000);
+      expect(health.observed?.dartRev).toBe("bbfb31e3");
+      expect(health.observed?.rootMatches).toBe(true);
+      expect(health.observed?.accountRootAgeSeconds).toBe(190);
+      // The heartbeat is what staleness is measured from, so it must be a real
+      // Date rather than a string the panel would have to parse.
+      expect(health.observed?.heartbeatAt).toBeInstanceOf(Date);
+
+      await owner.query(`delete from chain_service_status`);
     });
 
     it("reports an empty queue as empty, not as missing", async () => {
@@ -314,15 +341,31 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
     ).toBeNull();
   });
 
-  it("reports the service's observation as NULL, not as a shape of zeros (C48a)", async () => {
+  it("carries the service's observation onto the panel when one exists (#108)", async () => {
     await owner.query(
       `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
        values ($1, $2, 'ZZPANEL003', 1000, 'complete')`,
       [TENANT_A, ASSET_A],
     );
-    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
-    expect(panel?.health.observed).toBeNull();
+    await owner.query(`delete from chain_service_status`);
+
+    // With no report, the panel says so.
+    const before = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    expect(before?.health.observed).toBeNull();
     // The queue half is real and must not be nulled along with it.
-    expect(typeof panel?.health.queued).toBe("number");
+    expect(typeof before?.health.queued).toBe("number");
+
+    // With one, the same shape carries data — C48a's "no shape change".
+    await owner.query(
+      `insert into chain_service_status (instance, runtime_spec_version, heartbeat_at)
+       values ('test', 8001000, now())`,
+    );
+    const after = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    expect(after?.health.observed?.runtimeSpecVersion).toBe(8001000);
+    // Fields the worker has not reported stay null rather than becoming zero —
+    // a live worker that cannot reach the node has a pulse and no chain facts.
+    expect(after?.health.observed?.rootMatches).toBeNull();
+
+    await owner.query(`delete from chain_service_status`);
   });
 });
