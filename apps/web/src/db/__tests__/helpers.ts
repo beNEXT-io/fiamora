@@ -106,6 +106,7 @@ async function deleteChain(owner: Pool): Promise<void> {
     // in a suite that had nothing to do with evidence. A cleanup that does not
     // know about a table is a cleanup that blocks every test after it.
     "chain_evidence",
+    "chain_asset_seats",
     "chain_holdings_events",
     "chain_settlement_legs",
     "chain_settlements",

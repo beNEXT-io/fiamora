@@ -279,6 +279,15 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        tbl: "chain_asset_seats",
+        polname: "chain_asset_seats_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         tbl: "chain_assets",
         polname: "chain_assets_tenant_isolation",
         cmd: "*",
@@ -352,6 +361,33 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // NOT TENANT-SCOPED, and the two policies are the shape that follows.
+        // `chain_service_status` carries no tenant column because nothing in it
+        // is a tenant's fact — the runtime version, the curve-tree roots and the
+        // worker's liveness are identical for every tenant. RLS is still on
+        // (C22); it simply has no tenant to key on, so the policies are
+        // role-scoped: the app reads, the service maintains.
+        //
+        // If `chain_service_status_app_read` ever reads `cmd: "*"`, the app has
+        // gained the ability to write a self-report it did not observe.
+        tbl: "chain_service_status",
+        polname: "chain_service_status_app_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "true",
+        checkExpr: "",
+      },
+      {
+        tbl: "chain_service_status",
+        polname: "chain_service_status_service_write",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "true",
       },
       {
         tbl: "chain_settlement_legs",
@@ -596,6 +632,10 @@ describe("security substrate", () => {
       // cross-tenant, action is tenant-scoped. SELECT-only, which is what keeps
       // it inside this list's own second assertion.
       "chain_jobs_service_drain",
+      // #108's service self-report. Both of its policies widen, because the
+      // table has no tenant column to narrow on — see the census entry above.
+      "chain_service_status_app_read",
+      "chain_service_status_service_write",
       "invitations_token_read",
       "kyc_cases_provider_ref_read",
       "kyc_cases_self_read",
@@ -622,9 +662,43 @@ describe("security substrate", () => {
         "policies widening access beyond tenant scope",
       ).toEqual([...DELIBERATE_WIDENINGS]);
 
+      // SELECT-ONLY, ON TABLES THAT HAVE A TENANT TO SCOPE TO.
+      //
+      // The rule comes from migration 0006: a `FOR ALL` policy keyed on a user
+      // GUC let that GUC authorise a DELETE, because `USING` governs DELETE and
+      // there is no `WITH CHECK` to fall back on. That hazard is specifically
+      // about tenant- or user-scoped data reached through a widening.
+      //
+      // `chain_service_status` has NO tenant column, so there is no isolation
+      // for a widening to escape — the table is global by construction, and its
+      // service-write policy is how a global self-report is maintained at all.
+      // Narrowed here rather than exempted by name, so a future non-tenant table
+      // is covered by the same reasoning instead of a growing list.
+      const tenantScoped = new Set(
+        (
+          await owner.query<{ relname: string }>(
+            `select c.relname from pg_class c
+              where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+                and exists (select 1 from pg_attribute a
+                             where a.attrelid = c.oid and a.attname = 'tenant_id' and a.attnum > 0)`,
+          )
+        ).rows.map((r) => r.relname),
+      );
+
+      const writeWidenings = (
+        await owner.query<{ polname: string; relname: string; cmd: string }>(
+          `select p.polname, c.relname, p.polcmd::text as cmd
+             from pg_policy p join pg_class c on c.oid = p.polrelid
+            where c.relnamespace = 'public'::regnamespace
+              and c.relname <> 'tenants'
+              and pg_get_expr(p.polqual, p.polrelid) not like '%app.tenant_id%'
+              and p.polcmd::text <> 'r'`,
+        )
+      ).rows.filter((r) => tenantScoped.has(r.relname));
+
       expect(
-        rows.filter((r) => r.cmd !== "r").map((r) => r.polname),
-        "widening policies that also govern INSERT/UPDATE/DELETE",
+        writeWidenings.map((r) => `${r.relname}.${r.polname}`),
+        "widening policies on TENANT-SCOPED tables that also govern INSERT/UPDATE/DELETE",
       ).toEqual([]);
     });
 
@@ -900,6 +974,7 @@ describe("security substrate", () => {
         //   `chain_holdings_events.settlement_id` — null for a holdings movement
         //     with no settlement behind it (the issuer's own mint).
         // In each case a row that HAS the parent has a same-tenant one.
+        "chain_asset_seats: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_assets: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
         "chain_evidence: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_evidence: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
@@ -1368,6 +1443,7 @@ describe("security substrate", () => {
      * table; neither belongs to a request handler or to a sidecar.
      */
     const RECONCILIATION = [
+      "chain_asset_seats",
       "chain_assets",
       "chain_investor_accounts",
       "chain_issuer_accounts",
@@ -1383,6 +1459,13 @@ describe("security substrate", () => {
     const APPEND_ONLY = ["chain_evidence", "chain_holdings_events"] as const;
     /** The outbox — the one table the app writes to, and only by INSERT. */
     const OUTBOX = "chain_jobs";
+    /**
+     * The service's self-report (#108). Grouped with the reconciliation tables
+     * for grants — SELECT for the app, write for the service — but it is not one
+     * of them: it has no tenant column, and it is overwritten rather than
+     * accumulated. See the migration's header for why that class differs.
+     */
+    const SELF_REPORT = "chain_service_status";
 
     it("holds exactly the ruled matrix on the chain tables, and the app holds SELECT alone", async () => {
       const { rows } = await owner.query<{
@@ -1404,7 +1487,7 @@ describe("security substrate", () => {
       );
 
       const expected = [
-        ...[...RECONCILIATION, ...APPEND_ONLY]
+        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT]
           .slice()
           .sort()
           .map((t) => ({
@@ -1422,7 +1505,7 @@ describe("security substrate", () => {
             // acquired a second writer of its state machine.
             privs: t === OUTBOX ? "INSERT,SELECT" : "SELECT",
           })),
-        ...[...RECONCILIATION, ...APPEND_ONLY]
+        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT]
           .slice()
           .sort()
           .map((t) => ({
@@ -1468,7 +1551,7 @@ describe("security substrate", () => {
      * generically. Stated per table anyway, for the same reason B12 states it:
      * a generic failure says "some table regressed", and a named one says which.
      */
-    for (const table of [...RECONCILIATION, ...APPEND_ONLY]) {
+    for (const table of [...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT]) {
       it(`${table}: RLS is enabled AND forced`, async () => {
         const { rows } = await owner.query(
           `select relrowsecurity, relforcerowsecurity from pg_class

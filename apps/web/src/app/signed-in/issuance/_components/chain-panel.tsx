@@ -26,7 +26,8 @@ import type { ChainPanelView } from "@/modules/chain";
  * especially on a surface whose whole purpose is to be believed.
  */
 export function ChainPanel({ panel }: { panel: ChainPanelView }) {
-  const { identity, evidence, issuerKeys, health } = panel;
+  const { identity, evidence, issuerKeys, seats, maxSeats, health } = panel;
+  const observed = health.observed;
 
   return (
     <div className="mt-2 flex flex-col gap-4 rounded border border-neutral-300 bg-neutral-50 p-4">
@@ -35,26 +36,53 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
         <Field label="Code" value={identity.code} mono />
         <Field label="Decimals" value={identity.decimals.toString()} mono />
         <Field label="Burst" value={identity.burstState} />
-        {/* THE VERSION PAIR has no home (#108) — the service knows the runtime
-            specVersion and the pinned DART rev and cannot write either down.
-            Named rather than omitted, so a reader learns the pair is expected
-            here rather than wondering whether it exists. */}
-        <NotRecorded
-          label="Version pair"
-          why="the service knows the runtime specVersion and the pinned DART rev; nothing stores them (#108)"
-        />
+        {/* THE VERSION PAIR (C59/C60), from the service's own self-report. Both
+            halves or neither: a runtime without the revision it was proved
+            against answers half the question a mismatch asks. */}
+        {observed?.runtimeSpecVersion != null && observed.dartRev ? (
+          <Field
+            label="Version pair"
+            value={`spec ${observed.runtimeSpecVersion} · dart ${observed.dartRev.slice(0, 8)}`}
+            mono
+          />
+        ) : (
+          <NotRecorded label="Version pair" why="the service has not reported one yet" />
+        )}
       </Block>
 
       <Block title="Supply, twice">
         <Field label="Domain" value={`${panel.domainSupply.toLocaleString("en-GB")} tokens`} mono />
-        {/* THE COMPARISON THAT CANNOT YET BE MADE, and saying so is the honest
-            move. `chain_assets.supply` is the figure the operator REQUESTED, so
-            rendering it here would produce an agreement indicator that agrees
-            with itself — an audit that cannot fail. */}
-        <NotRecorded
-          label="Chain-reported"
-          why="chain_assets.supply is the requested figure, not a chain read — comparing it to the domain's would agree with itself (#108)"
-        />
+        {/* THE SECOND SOURCE — read back from the chain, never derived from what
+            was requested. That is what lets the comparison below FAIL, which is
+            the only thing that makes it worth showing. */}
+        {panel.chainReportedSupply === null ? (
+          <NotRecorded
+            label="Chain-reported"
+            why="not yet read back from the chain — the mint may not have been observed"
+          />
+        ) : (
+          <>
+            <Field
+              label="Chain-reported"
+              value={`${panel.chainReportedSupply.toLocaleString("en-GB")} tokens`}
+              mono
+            />
+            {/* A FINDING, NOT A STYLE. The panel is an audit, so disagreement is
+                the outcome it exists to surface — stated in words, because a red
+                dot is something a reader can talk themselves out of. */}
+            {panel.chainReportedSupply === panel.domainSupply ? (
+              <Field label="Agreement" value="the domain and the chain agree" />
+            ) : (
+              <div className="flex items-baseline gap-2">
+                <span className="w-40 shrink-0 text-xs text-neutral-500">Agreement</span>
+                <span className="text-xs font-semibold text-red-700">
+                  DISAGREEMENT — the chain reports a different supply from the domain. This is a
+                  finding: investigate before relying on either number.
+                </span>
+              </div>
+            )}
+          </>
+        )}
       </Block>
 
       <Block title="The burst, as evidence">
@@ -100,13 +128,35 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
         ) : (
           <p className="text-xs text-neutral-600">No confidential account registered yet.</p>
         )}
-        {/* The platform's Tier-0 key is named as mediator AND auditor at
-            key_index 0 — publicly, on chain — and is stored nowhere here, so
-            neither seat nor the free second one can be shown (#108). */}
-        <NotRecorded
-          label="Mediator / auditor seats"
-          why="the platform's Tier-0 key is on chain at key_index 0 and is not stored here, so the reserved second seat cannot be shown free (#108)"
-        />
+        {/* THE SEATS THE CHAIN ENFORCES, read back rather than copied from what
+            we submitted — so a disagreement between what we asked for and what
+            the ledger holds would be visible here. */}
+        {seats.length === 0 ? (
+          <NotRecorded label="Seats" why="not yet read back from the chain" />
+        ) : (
+          <>
+            {seats.map((seat) => (
+              <Field
+                key={seat.seatIndex}
+                label={`Seat ${seat.seatIndex}`}
+                value={`${roleOf(seat)} · ${truncate(seat.encryptionKey)}`}
+                mono
+              />
+            ))}
+            {/* FREE SEATS ARE A COUNT, not a belief. `maxSeats` is what the chain
+                permits; one key commonly holds both roles at index 0, costing one
+                slot rather than two, which is why this subtracts occupied SLOTS
+                and not roles. */}
+            <Field
+              label="Free seats"
+              value={
+                maxSeats === null
+                  ? "unknown — the chain's limit has not been read"
+                  : `${maxSeats - seats.length} of ${maxSeats} free (bring-your-own auditor or regulator)`
+              }
+            />
+          </>
+        )}
       </Block>
 
       <Block title="Service health">
@@ -121,17 +171,41 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
           }
           mono
         />
-        {/* THE FACT THAT DISTINGUISHES "IDLE" FROM "STOPPED". An empty queue
-            with a live worker and an empty queue with a dead one look identical
-            without a heartbeat, and the second is why an operator is here. */}
-        <NotRecorded
-          label="Watcher heartbeat"
-          why="nothing records whether the worker is alive — an empty queue and a stopped worker look identical without it (#108)"
-        />
-        <NotRecorded
-          label="Replica honesty"
-          why="last synced block, root-match and both root ages are computed by the service and written nowhere (#108)"
-        />
+        {/* THREE STATES, DISTINCTLY — C48a's rule carried over: staleness is
+            stated, never dressed as health. Fresh, stale ("last seen Ns ago"),
+            and none are different facts, and the middle one is the one an
+            operator is usually here to find. */}
+        <Heartbeat at={observed?.heartbeatAt ?? null} />
+
+        {observed?.rootMatches === null || observed === null ? (
+          <NotRecorded label="Replica" why="the service has not reported on its replica yet" />
+        ) : (
+          <>
+            <Field
+              label="Replica root"
+              value={
+                observed.rootMatches
+                  ? "matches the chain's published root"
+                  : "DOES NOT MATCH — the service refuses to prove (C44)"
+              }
+            />
+            <Field
+              label="Last synced block"
+              value={observed.lastSyncedBlock?.toString() ?? "not reported"}
+              mono
+            />
+            <RootAge
+              label="Account root age"
+              seconds={observed.accountRootAgeSeconds}
+              windowSeconds={48 * 3600}
+            />
+            <RootAge
+              label="Asset root age"
+              seconds={observed.assetRootAgeSeconds}
+              windowSeconds={24 * 3600}
+            />
+          </>
+        )}
       </Block>
 
       {/* PER-SETTLEMENT IS M2, and its absence is stated rather than greyed. A
@@ -145,6 +219,69 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
       </Block>
     </div>
   );
+}
+
+/**
+ * The worker's pulse, in the three states it can be in.
+ *
+ * STALENESS IS THE SIGNAL. The heartbeat is rewritten every drain cycle, so a
+ * stopped worker does not remove the row — it stops advancing it. That is
+ * deliberate: an absent row and a stale one mean different things (never
+ * started; stopped), and collapsing them would hide the one that happens in
+ * production.
+ *
+ * The threshold is generous relative to the 5s cycle. A worker mid-burst can be
+ * busy for a minute without being unhealthy, and an alarm that cries wolf during
+ * normal work is an alarm people learn to ignore.
+ */
+function Heartbeat({ at }: { at: Date | null }) {
+  if (!at) {
+    return (
+      <NotRecorded label="Worker heartbeat" why="no worker has ever reported — is `chain-gateway serve` running?" />
+    );
+  }
+  const ageSeconds = Math.max(0, Math.floor((Date.now() - at.getTime()) / 1000));
+  const stale = ageSeconds > 120;
+  return (
+    <div className="flex items-baseline gap-2">
+      <span className="w-40 shrink-0 text-xs text-neutral-500">Worker heartbeat</span>
+      <span className={stale ? "text-xs font-semibold text-red-700" : "text-xs"}>
+        {stale
+          ? `STALE — last seen ${ageSeconds}s ago. The worker is not draining.`
+          : `alive — last seen ${ageSeconds}s ago`}
+      </span>
+    </div>
+  );
+}
+
+/** A curve-tree root's age against its perishability window (C31). */
+function RootAge({
+  label,
+  seconds,
+  windowSeconds,
+}: {
+  label: string;
+  seconds: number | null;
+  windowSeconds: number;
+}) {
+  if (seconds === null) return <NotRecorded label={label} why="not reported" />;
+  const expired = seconds > windowSeconds;
+  return (
+    <div className="flex items-baseline gap-2">
+      <span className="w-40 shrink-0 text-xs text-neutral-500">{label}</span>
+      <span className={expired ? "font-mono text-xs font-semibold text-red-700" : "font-mono text-xs"}>
+        {expired
+          ? `${seconds}s — EXPIRED, past its ${windowSeconds}s window`
+          : `${seconds}s of ${windowSeconds}s`}
+      </span>
+    </div>
+  );
+}
+
+/** What a seat does. One key commonly does both. */
+function roleOf(seat: { isMediator: boolean; isAuditor: boolean }): string {
+  if (seat.isMediator && seat.isAuditor) return "mediator + auditor";
+  return seat.isMediator ? "mediator" : "auditor";
 }
 
 function Block({ title, children }: { title: string; children: React.ReactNode }) {

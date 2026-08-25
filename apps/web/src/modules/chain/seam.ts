@@ -1,12 +1,14 @@
 import { and, asc, eq, sql } from "drizzle-orm";
-import { withTenant } from "@/db";
+import { db, withTenant } from "@/db";
 import {
   chainAssets,
+  chainAssetSeats,
   chainEvidence,
   chainIssuerAccounts,
   chainHoldingsEvents,
   chainInvestorAccounts,
   chainJobs,
+  chainServiceStatus,
   chainSettlements,
 } from "@/db/schema";
 import { SUPPLY_CEILING } from "./ceiling";
@@ -21,6 +23,8 @@ import type {
   HoldingPosition,
   HoldingsView,
   ServiceHealth,
+  SeatView,
+  ServiceObservation,
   SettlementView,
 } from "./views";
 
@@ -223,6 +227,8 @@ export class ChainSeam {
           code: chainAssets.code,
           onChainAssetId: chainAssets.onChainAssetId,
           supply: chainAssets.supply,
+          chainTotalSupply: chainAssets.chainTotalSupply,
+          maxSeats: chainAssets.maxSeats,
           decimals: chainAssets.decimals,
           burstState: chainAssets.burstState,
           completedAt: chainAssets.completedAt,
@@ -245,7 +251,7 @@ export class ChainSeam {
     const identity = await this.chainAssetFor(ref);
     if (!identity) return null;
 
-    const [evidence, issuerKeys, health] = await Promise.all([
+    const [evidence, issuerKeys, seats, health] = await Promise.all([
       withTenant(ref.tenantId, async (tx) => {
         const rows = await tx
           .select({
@@ -289,16 +295,43 @@ export class ChainSeam {
             }
           : null;
       }),
+      withTenant(ref.tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            seatIndex: chainAssetSeats.seatIndex,
+            accountKey: chainAssetSeats.accountKey,
+            encryptionKey: chainAssetSeats.encryptionKey,
+            isMediator: chainAssetSeats.isMediator,
+            isAuditor: chainAssetSeats.isAuditor,
+          })
+          .from(chainAssetSeats)
+          .where(eq(chainAssetSeats.chainAssetId, identity.id))
+          .orderBy(asc(chainAssetSeats.seatIndex));
+
+        return rows.map(
+          (r): SeatView => ({
+            seatIndex: r.seatIndex,
+            accountKey: r.accountKey ? `0x${r.accountKey.toString("hex")}` : null,
+            encryptionKey: `0x${r.encryptionKey.toString("hex")}`,
+            isMediator: r.isMediator,
+            isAuditor: r.isAuditor,
+          }),
+        );
+      }),
       this.serviceHealth(ref.tenantId),
     ]);
 
     return {
       identity,
       domainSupply,
-      // NOT RECORDED (#108). See `ChainPanelView.chainReportedSupply`.
-      chainReportedSupply: null,
+      // THE CHAIN'S OWN NUMBER (#108) — read back after the mint, never derived
+      // from what was requested. Null until the readback has run, which the
+      // panel renders as "not yet confirmed" rather than as agreement.
+      chainReportedSupply: identity.chainTotalSupply,
       evidence,
       issuerKeys,
+      seats,
+      maxSeats: identity.maxSeats,
       health,
     };
   }
@@ -312,6 +345,8 @@ export class ChainSeam {
           code: chainAssets.code,
           onChainAssetId: chainAssets.onChainAssetId,
           supply: chainAssets.supply,
+          chainTotalSupply: chainAssets.chainTotalSupply,
+          maxSeats: chainAssets.maxSeats,
           decimals: chainAssets.decimals,
           burstState: chainAssets.burstState,
           completedAt: chainAssets.completedAt,
@@ -443,11 +478,47 @@ export class ChainSeam {
       queued: queue.queued,
       failed: queue.failed,
       oldestQueuedAgeSeconds,
-      // NOT RECORDED, not unhealthy (issue #108). The service computes all of
-      // this — `chain-info` prints it — and has nowhere to write it, and the
-      // panel may not dial (C48). Null is the honest answer and the panel says
-      // so in those words rather than rendering a zero.
-      observed: null,
+      observed: await this.observation(),
+    };
+  }
+
+  /**
+   * What the service last reported about itself — #108, and it now has a home.
+   *
+   * UNTENANTED, because none of it is a tenant's fact: the runtime version, the
+   * curve-tree roots and the worker's pulse are identical for every tenant. The
+   * table has no tenant column and a role-scoped policy instead, so this read is
+   * outside `withTenant` deliberately rather than by omission.
+   *
+   * `null` still means **not recorded** — no worker has ever written a row — and
+   * the panel says so in those words. A worker that has stopped is a different
+   * thing: the row is there and its heartbeat is old, which is the state
+   * staleness exists to make visible.
+   */
+  private async observation(): Promise<ServiceObservation | null> {
+    const [row] = await db
+      .select({
+        runtimeSpecVersion: chainServiceStatus.runtimeSpecVersion,
+        dartRev: chainServiceStatus.dartRev,
+        lastSyncedBlock: chainServiceStatus.lastSyncedBlock,
+        rootMatches: chainServiceStatus.rootMatches,
+        accountRootAgeSeconds: chainServiceStatus.accountRootAgeSeconds,
+        assetRootAgeSeconds: chainServiceStatus.assetRootAgeSeconds,
+        heartbeatAt: chainServiceStatus.heartbeatAt,
+      })
+      .from(chainServiceStatus)
+      .limit(1);
+
+    if (!row) return null;
+
+    return {
+      runtimeSpecVersion: row.runtimeSpecVersion,
+      dartRev: row.dartRev,
+      lastSyncedBlock: row.lastSyncedBlock,
+      rootMatches: row.rootMatches,
+      accountRootAgeSeconds: row.accountRootAgeSeconds,
+      assetRootAgeSeconds: row.assetRootAgeSeconds,
+      heartbeatAt: row.heartbeatAt,
     };
   }
 

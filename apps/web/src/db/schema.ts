@@ -1265,6 +1265,29 @@ export const chainAssets = pgTable(
      * drifting apart.
      */
     supply: bigint("supply", { mode: "bigint" }).notNull(),
+    /**
+     * What the CHAIN says the total supply is — read back, never derived.
+     *
+     * THE SECOND COLUMN EXISTS TO DISAGREE WITH THE FIRST (C47, #108). `supply`
+     * above is the figure the operator requested; this is what the ledger
+     * reports afterwards. Rendering the first in both places would have produced
+     * an agreement indicator that agrees with itself, and an audit that cannot
+     * fail is not an audit.
+     *
+     * Null until `AssetMinted` has been observed and the readback has run —
+     * "not yet confirmed", which the panel says in those words rather than
+     * showing a hopeful match.
+     */
+    chainTotalSupply: bigint("chain_total_supply", { mode: "bigint" }),
+    /**
+     * How many auditor/mediator seats the chain permits on this asset.
+     *
+     * Read back rather than assumed. `MaxAssetAuditors` and `MaxAssetMediators`
+     * are 2 today, and "the second seat is free" is a claim about what the chain
+     * enforces — so it is computed from a stored number, not from a constant
+     * this codebase believes.
+     */
+    maxSeats: smallint("max_seats"),
     burstState: text("burst_state", {
       enum: ["pending", "registering", "creating", "minting", "complete", "failed"],
     })
@@ -1760,3 +1783,116 @@ export const chainEvidence = pgTable(
     ),
   ],
 );
+
+/**
+ * WHO HOLDS THIS ASSET'S AUDITOR AND MEDIATOR SEATS — SPEC-0004 C48, #108.
+ *
+ * Fixed at `create_asset` with no rotation and no recovery (ADR-0019), so this
+ * records a decision that cannot be revisited. The panel shows the occupied
+ * seats and the free ones, and "free" is `chain_assets.max_seats` minus these
+ * rows — what the chain enforces rather than what we intended.
+ *
+ * ONE KEY CAN HOLD BOTH ROLES. The platform's Tier-0 key is named as mediator
+ * AND auditor at index 0, costing one of two slots rather than two — so the
+ * roles are booleans on a seat rather than a discriminator, because a seat is a
+ * slot and the roles are what that slot does.
+ *
+ * READ BACK FROM THE CHAIN, not copied from what we submitted. The two should
+ * agree; the point of storing the chain's answer is that a disagreement is
+ * visible.
+ */
+export const chainAssetSeats = pgTable(
+  "chain_asset_seats",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    chainAssetId: uuid("chain_asset_id").notNull(),
+    /** The chain's own index. Mediator affirmations carry it (`key_index`). */
+    seatIndex: smallint("seat_index").notNull(),
+    /** Present for a mediator; auditors are keyed by encryption key alone. */
+    accountKey: bytea("account_key"),
+    encryptionKey: bytea("encryption_key").notNull(),
+    isMediator: boolean("is_mediator").notNull().default(false),
+    isAuditor: boolean("is_auditor").notNull().default(false),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chain_asset_seats_tenant_idx").on(t.tenantId),
+    unique("chain_asset_seats_slot_key").on(t.chainAssetId, t.seatIndex),
+    foreignKey({
+      columns: [t.tenantId, t.chainAssetId],
+      foreignColumns: [chainAssets.tenantId, chainAssets.id],
+      name: "chain_asset_seats_tenant_asset_fk",
+    }),
+    // A seat that is neither is not a seat. The chain requires at least one of
+    // the two roles per key (`NoAuditorsOrMediators`), and a row saying "this
+    // key occupies a slot and does nothing" would render as an occupied seat
+    // with no purpose.
+    check(
+      "chain_asset_seats_has_a_role",
+      sql`${t.isMediator} or ${t.isAuditor}`,
+    ),
+  ],
+);
+
+/**
+ * WHAT THE SERVICE SEES RIGHT NOW — SPEC-0004 C48, #108.
+ *
+ * # This class UPDATES IN PLACE, and evidence does not
+ *
+ * `chain_evidence` is *what happened*: append-only, because a record of a
+ * confirmed extrinsic that can be rewritten is not a record. This table is
+ * *what I see now*: the runtime the node is running, whether the replica's root
+ * still matches, how old the roots are, and when the worker last drew breath.
+ *
+ * Those are observations, not events. Yesterday's heartbeat has no value —
+ * keeping it would be keeping a log of "the service was alive at 14:03", which
+ * is a thing a log does. What an operator needs is one row that is either fresh
+ * or stale, and a table of them would bury that answer in its own history.
+ *
+ * So: **one row per service instance, overwritten every drain cycle.**
+ *
+ * # Not tenant-scoped, and that is the honest shape
+ *
+ * Nothing here is a tenant's fact. The runtime version, the curve-tree roots and
+ * the worker's liveness are the same for every tenant, and giving each their own
+ * copy would present a global truth as a private one — while making the service
+ * write N rows to say one thing.
+ *
+ * It carries no `tenant_id`, so there is nothing for a tenant policy to key on.
+ * RLS is still enabled and forced; the policies simply do not mention a tenant,
+ * which the drift guard records as a deliberate widening rather than discovering
+ * later.
+ *
+ * # Staleness is the signal
+ *
+ * `heartbeat_at` is rewritten every cycle precisely so a stopped worker is
+ * detectable by a clock rather than by an absence. The panel renders fresh,
+ * stale ("last seen Ns ago") and none as three distinct things — C48a's rule
+ * carries over: staleness is stated, never dressed as health.
+ */
+export const chainServiceStatus = pgTable("chain_service_status", {
+  /**
+   * Which service instance this is.
+   *
+   * A name rather than a uuid, so the row is addressable by the process that
+   * owns it without coordination — one worker today, named `gateway`, and a
+   * second one would take its own name rather than racing for a shared row.
+   */
+  instance: text("instance").primaryKey(),
+  /** The runtime the node reported — half the version pair (C59/C60). */
+  runtimeSpecVersion: bigint("runtime_spec_version", { mode: "number" }),
+  /** The `polymesh-dart` commit this binary was built against — the other half. */
+  dartRev: text("dart_rev"),
+  /** The block the replica last synced to. */
+  lastSyncedBlock: bigint("last_synced_block", { mode: "bigint" }),
+  /** C44: does the recomputed root equal the published one? */
+  rootMatches: boolean("root_matches"),
+  /** C31's windows: 48 h account, 24 h asset. */
+  accountRootAgeSeconds: bigint("account_root_age_seconds", { mode: "number" }),
+  assetRootAgeSeconds: bigint("asset_root_age_seconds", { mode: "number" }),
+  /** Rewritten every drain cycle. Staleness here is how a stopped worker shows. */
+  heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
