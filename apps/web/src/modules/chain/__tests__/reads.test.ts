@@ -185,7 +185,7 @@ describe("SPEC-0004: the seam's reads", () => {
 
   describe("serviceHealth — the queue, and an honest silence", () => {
     it("reports the queue from Postgres", async () => {
-      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 10n);
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 10n, ENTITY_A);
 
       const health = await seam.serviceHealth(TENANT_A);
       expect(health.queued).toBe(1);

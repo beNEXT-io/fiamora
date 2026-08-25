@@ -109,7 +109,22 @@ export class ChainSeam {
    * rather than restartable (C10). The app holds no INSERT there, and that is
    * the ruling, not an omission.
    */
-  async tokenize(ref: AssetRef, supply: bigint): Promise<CommandResult> {
+  async tokenize(
+    ref: AssetRef,
+    supply: bigint,
+    /**
+     * The asset's issuing entity — C16's anchor, and the key the service will
+     * derive the issuer's confidential account from.
+     *
+     * NOT A PARAMETER THE CALLER INVENTS. It is the entity that owns this asset,
+     * resolved from the asset inside the tenant, and the action that calls this
+     * resolves it that way rather than reading a form field: an entity id taken
+     * from user input would let a caller name ANOTHER tenant's entity and land
+     * two tenants on one derived issuer account — which is precisely the defect
+     * this parameter exists to close (#111).
+     */
+    legalEntityId: string,
+  ): Promise<CommandResult> {
     // Ordered so the refusal names the most fundamental problem first: a
     // ceiling complaint about a supply of zero would answer the wrong question.
     if (supply <= 0n) {
@@ -141,8 +156,24 @@ export class ChainSeam {
       // and nothing else, and the worker refused it with "job has no supply in
       // params". CI was green over that hand-off because the only contract test
       // pointed at `Sidecar.submit` — the channel nothing uses (#105).
+      // THE WHOLE INTENT, NOT HALF OF IT — the third time this law has been
+      // paid for, and the ruling on #111 names it as such.
+      //
+      //   1. `enqueue` took no params at all; the supply was validated and
+      //      dropped, and the worker refused with "job has no supply".
+      //   2. The supply arrived as a JSON number and the worker read it with
+      //      `as_i64()`, which returns `None` for a string.
+      //   3. This one. The entity never travelled, so the service could not
+      //      know it — and could therefore neither anchor the issuer account to
+      //      it (C16) nor record the row whose `legal_entity_id` is NOT NULL.
+      //
+      // The service cannot look it up: C21 grants the chain role nothing on
+      // `assets`. A queue row is the only channel between the app that knows
+      // and the worker that acts, so a row carrying less than the whole intent
+      // is a command the worker cannot execute.
       return this.enqueue(tx, ref.tenantId, "tokenize", domainRefOf(ref), {
         supply: supply.toString(),
+        legalEntityId,
       });
     });
   }

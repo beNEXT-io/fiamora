@@ -566,7 +566,7 @@ pub async fn build_account_replica(api: &Api) -> Result<Replica> {
 /// a burst can be exercised without a queue behind it. Both call the same
 /// `burst::run`, so what this proves is what that proves.
 #[tokio::main]
-pub async fn tokenize_now(stable_id: &str, supply: u64) -> Result<()> {
+pub async fn tokenize_now(stable_id: &str, supply: u64, legal_entity_id: &str) -> Result<()> {
     let config = Config::from_env()?;
     let master = crate::keys::EnvMasterSeed::new(
         std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
@@ -586,7 +586,23 @@ pub async fn tokenize_now(stable_id: &str, supply: u64) -> Result<()> {
     println!("code      : {code}");
     println!("supply    : {supply}");
 
-    let mut ctx = crate::burst::BurstContext::open(&config, &master).await?;
+    // THE DEV DRIVER TAKES IT AS AN ARGUMENT, and is not allowed a default.
+    // A convenience constant here would re-create the very literal the tombstone
+    // in `BurstContext::open` records — one shared issuer account, arrived at by
+    // a different road.
+    let entity: uuid::Uuid = legal_entity_id
+        .parse()
+        .with_context(|| format!("legal entity {legal_entity_id:?} is not a uuid"))?;
+    println!("entity    : {entity}");
+
+    let mut ctx = crate::burst::BurstContext::open(
+        &config,
+        &master,
+        &crate::burst::issuer_label_for(Some(&serde_json::json!({
+            "legalEntityId": entity.to_string()
+        })))?,
+    )
+    .await?;
     println!("signer    : {}", ctx.signer.address());
 
     let (asset_id, evidence) = crate::burst::run(&mut ctx, &code, supply, None).await?;
@@ -626,6 +642,11 @@ async fn run_tokenize_job(
     // The worker's half of the outbox's type contract, extracted into `jobs` so
     // it can be tested without a chain — see `jobs::supply_from`.
     let supply = crate::jobs::supply_from(job.params.as_ref())?;
+    // AND THE ISSUING ENTITY (#111), by the same law and through the same
+    // channel. C16 anchors the issuer's confidential account to it, and C21
+    // denies this service `assets`, so the outbox carries it or nothing does.
+    let legal_entity_id = crate::jobs::legal_entity_from(job.params.as_ref())?;
+    let issuer_label = crate::burst::issuer_label_for(job.params.as_ref())?;
     anyhow::ensure!(
         supply > 0 && supply <= 100_000_000,
         "supply {supply} is outside the ceiling of 100,000,000 tokens per asset (C13)"
@@ -637,7 +658,7 @@ async fn run_tokenize_job(
         chain_asset.id, chain_asset.code, chain_asset.supply, chain_asset.burst_state
     );
 
-    let mut ctx = crate::burst::BurstContext::open(config, master).await?;
+    let mut ctx = crate::burst::BurstContext::open(config, master, &issuer_label).await?;
 
     crate::reconcile::set_state(
         db,
@@ -655,6 +676,39 @@ async fn run_tokenize_job(
     .await?;
 
     crate::reconcile::record_asset_id(db, job.tenant_id, chain_asset.id, on_chain).await?;
+
+    // THE ISSUER ACCOUNT IS RECORDED (#111) — the table's first writer.
+    //
+    // After the burst rather than inside it, for the reason the evidence loop
+    // below gives: `burst::run` has no database, and keeping it that way is what
+    // lets a burst be driven with no Postgres at all.
+    //
+    // UNCONDITIONAL, not gated on `register_accounts` having returned evidence.
+    // A resumed burst finds the key already on chain and produces none — and
+    // that is exactly the case the gap was discovered in, so writing only when
+    // fresh evidence exists would leave the resumed path unrecorded forever.
+    // The extrinsic is what may be absent, not the account.
+    match ctx.issuer_keys.public_key_bytes() {
+        Ok((account_key, encryption_key)) => {
+            crate::reconcile::record_issuer_account(
+                db,
+                job.tenant_id,
+                legal_entity_id,
+                account_key,
+                encryption_key,
+                ctx.issuer_label.as_str().to_string(),
+                evidence
+                    .iter()
+                    .find(|e| e.step == "register_accounts")
+                    .map(|e| e.extrinsic_hash.clone()),
+            )
+            .await?;
+            println!("  issuer account recorded against entity {legal_entity_id}");
+        }
+        // Same posture as the readback below: the extrinsics landed. Failing the
+        // job to fix a local write would retry four confirmed submissions.
+        Err(e) => eprintln!("  issuer account not recorded (the burst still completed): {e:#}"),
+    }
 
     // NOTARISED AS EACH STEP CONFIRMED (C14). Written after the burst rather than
     // inside it because `burst::run` has no database — it is the chain half, and

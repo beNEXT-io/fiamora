@@ -10,6 +10,7 @@ import {
   UnknownLegalEntityError,
   createAsset,
   getTenantForUser,
+  listAssets,
 } from "@/modules/platform";
 import { ChainSeam, isRefusal, type ChainPanelView } from "@/modules/chain";
 import { ChainPanel } from "./chain-panel";
@@ -209,8 +210,27 @@ export function AssetSection({
       redirect("/signed-in/issuance?msg=asset_tokenize_supply");
     }
 
+    // THE ISSUING ENTITY IS RESOLVED, NEVER SUBMITTED.
+    //
+    // C16 anchors the issuer's confidential account to the legal entity, so the
+    // service needs the entity id — and the obvious way to give it one is a
+    // hidden field beside `tokenizeAssetId`. That would be a tenancy hole
+    // wearing the shape of a form value: nothing stops a caller posting another
+    // tenant's entity uuid, and the service would then derive `issuer/<that
+    // entity>` and register the two tenants onto ONE confidential account. The
+    // shared-account defect #111 exists to close, re-opened and steerable.
+    //
+    // So it comes from the asset, inside this tenant's own RLS scope. Iron rule
+    // 2's shape exactly — derive it, do not accept it.
+    const asset = (await listAssets(owned.id)).find((a) => a.id === assetId);
+    if (!asset) redirect("/signed-in/issuance?msg=asset_tokenize_unknown");
+
     const seam = new ChainSeam();
-    const outcome = await seam.tokenize({ tenantId: owned.id, assetId }, supply);
+    const outcome = await seam.tokenize(
+      { tenantId: owned.id, assetId },
+      supply,
+      asset.legalEntityId,
+    );
 
     if (isRefusal(outcome)) {
       // The taxonomy's two voices (#92): a refusal is a decision and renders in

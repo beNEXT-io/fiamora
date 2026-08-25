@@ -169,6 +169,12 @@ export const BANNERS = {
     tone: "refusal",
     text: "Give a whole number of tokens above zero.",
   },
+  // Reached when the posted asset id names nothing in this tenant. A refusal
+  // rather than a fault: the tenant scope answered, and the answer was no.
+  asset_tokenize_unknown: {
+    tone: "refusal",
+    text: "That asset does not belong to this tenant.",
+  },
   offering_currency_mismatch: {
     tone: "refusal",
     text: "That offering's currency does not match the asset's denomination. Price it in the asset's currency.",

@@ -234,21 +234,54 @@ pub fn supply_from(params: Option<&serde_json::Value>) -> Result<i64> {
     Ok(supply)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
+/// Reads the issuing legal entity a `tokenize` job carries — the other half of
+/// the outbox's type contract (#111).
+///
+/// WHY THE JOB CARRIES IT AT ALL. C16 anchors the issuer's confidential account
+/// to the legal entity, and this service cannot look the entity up: C21 grants
+/// the chain role nothing on `assets`, which is that clause working rather than
+/// a gap to route around. The outbox is the only channel, so the entity travels
+/// in it exactly as the supply does.
+///
+/// PARSED AS A UUID, NOT PASSED THROUGH AS TEXT. The value becomes a derivation
+/// label, and a label is a key: `issuer/<whatever>` derives a *different*
+/// confidential account for every distinct string. Accepting an unvalidated
+/// string would make `"E1111111-…"` and `"e1111111-…"` two issuers for one
+/// entity, each holding assets the other cannot see, discovered only on chain.
+/// The refusal is cheap here and unrecoverable there.
+pub fn legal_entity_from(params: Option<&serde_json::Value>) -> Result<uuid::Uuid> {
+    let raw = params.and_then(|p| p.get("legalEntityId")).context(
+        "job has no legalEntityId in params — the issuer account is anchored to the legal \
+             entity (C16) and this service cannot look it up (C21), so an outbox row without \
+             it is half a command",
+    )?;
+    let text = raw
+        .as_str()
+        .context("params.legalEntityId must be a JSON string")?;
+    // Rendered lowercase-hyphenated by `Uuid`, so the label is canonical no
+    // matter how the producer spelled it.
+    text.parse::<uuid::Uuid>()
+        .with_context(|| format!("params.legalEntityId {text:?} is not a uuid"))
+}
 
-    /// THE COMMITTED CONTRACT, read by both sides — C55 re-aimed (#105).
-    ///
-    /// The same file `seam.test.ts` asserts `enqueue` writes. One fact in one
-    /// place, in a format both languages read — the shape `server-error.json`
-    /// already uses for the sentinel, and exactly what was missing when the two
-    /// sides disagreed about whether `supply` was a string or a number.
-    ///
-    /// A path rather than `include_str!` because the file lives in `apps/web`;
-    /// the test says so plainly if it moves.
-    fn committed_contract() -> serde_json::Value {
+/// THE COMMITTED CONTRACT, read by both sides — C55 re-aimed (#105).
+///
+/// The same file `seam.test.ts` asserts `enqueue` writes. One fact in one place,
+/// in a format both languages read — the shape `server-error.json` already uses
+/// for the sentinel, and exactly what was missing when the two sides disagreed
+/// about whether `supply` was a string or a number.
+///
+/// A path rather than `include_str!` because the file lives in `apps/web`; the
+/// test says so plainly if it moves.
+///
+/// CRATE-VISIBLE, not private to this module's tests (#111). `burst`'s issuer-label
+/// guard reads the same contract, and the obvious way to give it one was a second
+/// copy of this function — which is the mirror shape iron rule 15 forbids: two
+/// readers of one file agree with each other forever, including about a path that
+/// has stopped existing.
+#[cfg(test)]
+pub mod tests_support {
+    pub fn committed_contract() -> serde_json::Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../apps/web/src/modules/chain/__tests__/fixtures/job-row.json");
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
@@ -260,6 +293,14 @@ mod tests {
         });
         serde_json::from_str(&text).expect("job-row.json is not valid JSON")
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    use super::tests_support::committed_contract;
 
     #[test]
     fn reads_the_supply_from_the_committed_contract() {
@@ -312,6 +353,57 @@ mod tests {
         let err = supply_from(Some(&json!({}))).expect_err("missing must refuse");
         assert!(format!("{err}").contains("half a command"), "{err}");
         assert!(supply_from(None).is_err());
+    }
+
+    #[test]
+    fn reads_the_legal_entity_from_the_committed_contract() {
+        // THE CONSUMER'S WITNESS for the field #111 added. Same file, same
+        // shape: the producer's `seam.test.ts` asserts what `enqueue` writes and
+        // this asserts the worker can read it.
+        let contract = committed_contract();
+        let params = contract.get("params").expect("the contract carries params");
+        assert_eq!(
+            legal_entity_from(Some(params)).unwrap().to_string(),
+            "e1111111-1111-4111-8111-111111111111"
+        );
+    }
+
+    #[test]
+    fn the_contract_carries_the_entity_as_a_uuid_string() {
+        // Asserted about the FILE. If the producer ever stops writing it, or
+        // writes it as something other than a uuid string, this fails at the
+        // contract rather than at a derivation nobody can undo.
+        let contract = committed_contract();
+        let field = &contract["params"]["legalEntityId"];
+        assert!(
+            field.is_string(),
+            "params.legalEntityId must be a JSON string"
+        );
+        assert!(
+            field.as_str().unwrap().parse::<uuid::Uuid>().is_ok(),
+            "params.legalEntityId must parse as a uuid — it becomes a derivation label"
+        );
+    }
+
+    #[test]
+    fn canonicalises_case_so_one_entity_is_one_issuer() {
+        // The reason this parses rather than passes text through. Two spellings
+        // of one uuid must not become two confidential accounts.
+        let upper = json!({"legalEntityId": "E1111111-1111-4111-8111-111111111111"});
+        let lower = json!({"legalEntityId": "e1111111-1111-4111-8111-111111111111"});
+        assert_eq!(
+            legal_entity_from(Some(&upper)).unwrap(),
+            legal_entity_from(Some(&lower)).unwrap()
+        );
+    }
+
+    #[test]
+    fn refuses_a_missing_or_malformed_entity() {
+        let err = legal_entity_from(Some(&json!({}))).expect_err("missing must refuse");
+        assert!(format!("{err}").contains("half a command"), "{err}");
+        assert!(legal_entity_from(None).is_err());
+        assert!(legal_entity_from(Some(&json!({"legalEntityId": "platform"}))).is_err());
+        assert!(legal_entity_from(Some(&json!({"legalEntityId": 1}))).is_err());
     }
 
     #[test]
