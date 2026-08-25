@@ -50,6 +50,7 @@ pub mod polymesh {}
 pub use polymesh::*;
 pub use polymesh_api_client::{ChainApi, Client};
 
+pub mod burst;
 pub mod chain;
 pub mod code;
 pub mod config;

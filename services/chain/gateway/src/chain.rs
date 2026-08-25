@@ -29,7 +29,7 @@ use crate::version::{DART_REV, METADATA_SOURCE};
 /// a migration, a grant ruling and a new guard row — a spec surprise, so it is a
 /// question in the PR body rather than a table in this diff. SPIKE-0001 proved
 /// the shape is identical when the backend swaps.
-type Replica = ProverCurveTree<
+pub type Replica = ProverCurveTree<
     ACCOUNT_TREE_L,
     ACCOUNT_TREE_M,
     AccountTreeConfig,
@@ -517,4 +517,84 @@ pub async fn onboard_identity() -> Result<()> {
         "onboarding accepted the request but no identity appeared within a minute. \
          Re-run `identity` to check; do not re-onboard, which is rate limited."
     )
+}
+
+/// Rebuilds the prover's view of the account curve tree from chain state.
+///
+/// THE PROVER CANNOT BUILD A MEMBERSHIP PROOF WITHOUT IT, and it is read at
+/// submission rather than cached — a root that has moved makes a proof invalid
+/// (C31), so a tree held from an earlier call is a proof that will fail.
+///
+/// `set_block_number` is not decoration: the proof carries the root's block, and
+/// a tree that does not know which block it represents produces a proof the
+/// pallet cannot match against its own history.
+pub async fn build_account_replica(api: &Api) -> Result<Replica> {
+    let height = api
+        .query()
+        .confidential_assets()
+        .account_curve_tree_height()
+        .await?;
+    let next = api
+        .query()
+        .confidential_assets()
+        .next_account_leaf_index()
+        .await?;
+
+    let mut tree = Replica::new(height)?;
+    for i in 0..next {
+        if let Some(leaf) = api.query().confidential_assets().account_leaves(i).await? {
+            tree.insert(Decode::decode(&mut &leaf.encode()[..])?)?;
+        }
+    }
+
+    let update = api
+        .query()
+        .confidential_assets()
+        .account_curve_tree_last_update()
+        .await?;
+    tree.set_block_number(update.block_number)?;
+    println!(
+        "  replica: {next} leaves, root at block {}",
+        update.block_number
+    );
+    Ok(tree)
+}
+
+/// Runs one burst end to end, by hand — the development driver.
+///
+/// The `serve` daemon drains `chain_jobs`; this takes its arguments directly so
+/// a burst can be exercised without a queue behind it. Both call the same
+/// `burst::run`, so what this proves is what that proves.
+#[tokio::main]
+pub async fn tokenize_now(stable_id: &str, supply: u64) -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+
+    let salt = std::env::var("CHAIN_CODE_SALT")
+        .context("CHAIN_CODE_SALT is not set — the neutral code generator needs it (C12)")?;
+    let code = crate::code::neutral_code(salt.as_bytes(), stable_id);
+
+    anyhow::ensure!(
+        supply > 0 && supply <= 100_000_000,
+        "supply {supply} is outside the ceiling of 100,000,000 tokens per asset (SPEC-0004 C13)"
+    );
+
+    println!("── burst ────────────────────────────────────────");
+    println!("stable id : {stable_id}");
+    println!("code      : {code}");
+    println!("supply    : {supply}");
+
+    let mut ctx = crate::burst::BurstContext::open(&config, &master).await?;
+    println!("signer    : {}", ctx.signer.address());
+
+    let (asset_id, evidence) = crate::burst::run(&mut ctx, &code, supply, None).await?;
+
+    println!("\n── evidence (C14) ───────────────────────────────");
+    for e in &evidence {
+        println!("{:<26} {}", e.step, e.subscan());
+    }
+    println!("\n✓ burst complete — chain asset id {asset_id}, code {code}");
+    Ok(())
 }

@@ -1632,6 +1632,7 @@ dependencies = [
  "polymesh-api-codegen-macro",
  "polymesh-dart",
  "rand 0.8.7",
+ "rand_chacha",
  "reqwest",
  "scale-info",
  "serde",
