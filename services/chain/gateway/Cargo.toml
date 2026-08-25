@@ -36,17 +36,24 @@ polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", 
 
 # ── The chain ───────────────────────────────────────────────────────────────
 #
-# Apache-2.0. Chosen over raw subxt because it ships generated bindings for
-# `pallet_confidential_assets` rather than requiring us to codegen and maintain
+# Apache-2.0. Chosen over raw subxt because the codegen ships bindings for
+# `pallet_confidential_assets` rather than requiring us to write and maintain
 # them ourselves.
 #
-# `download_metadata` CODEGENS AGAINST A LIVE NODE (C60) instead of the bundled
-# spec, and that is a correctness requirement rather than a preference: the
-# bundled metadata is 8000010 while testnet runs 8001000, and signing against
-# the stale one fails with `BadProof` — "Invalid proof provided". That message
-# reads as a zero-knowledge failure and is nothing of the kind; it is a
-# SIGNATURE error, and misreading it costs a day. Requires `POLYMESH_NODE_URL`
-# at BUILD time.
+# THE SENTENCES THAT USED TO BE HERE DESCRIBED A BUILD NOBODY RUNS. They said
+# `download_metadata` "CODEGENS AGAINST A LIVE NODE … a correctness requirement
+# rather than a preference", written when that feature was how this crate
+# intended to stay current. PR 3 then made it default-off — a build that dials a
+# node while compiling is neither deterministic nor cacheable — and the comment
+# went on describing it as active. A comment that describes the wrong build is
+# worse than none: it is what a reader trusts instead of reading the manifest.
+#
+# The problem it named is real and unchanged: the bundled spec is 8000010 while
+# testnet runs 8001000, and signing against metadata that does not match the
+# runtime fails with `BadProof` — "Invalid proof provided", which reads as a
+# zero-knowledge failure and is a SIGNATURE error. What changed is the answer.
+# See below.
+
 # CODEGEN FROM OUR OWN VENDORED ARTIFACT — issue #95(b), and the reason this is
 # the macro plus the client rather than the `polymesh-api` facade.
 #
