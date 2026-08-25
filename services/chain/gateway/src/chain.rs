@@ -598,3 +598,132 @@ pub async fn tokenize_now(stable_id: &str, supply: u64) -> Result<()> {
     println!("\n✓ burst complete — chain asset id {asset_id}, code {code}");
     Ok(())
 }
+
+/// Runs one claimed tokenize job to completion.
+///
+/// The row is created BEFORE the first extrinsic (C10) and moved through its
+/// states as each confirms, so a crash anywhere leaves a row saying where it got
+/// to — and the next run resumes from there rather than starting again.
+async fn run_tokenize_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    salt: &[u8],
+    job: &crate::jobs::Job,
+) -> Result<()> {
+    let asset_id: uuid::Uuid = job
+        .domain_ref
+        .parse()
+        .with_context(|| format!("domain_ref {:?} is not a uuid", job.domain_ref))?;
+
+    // SUPPLY COMES FROM THE ROW, NOT THE JOB. `chain_jobs` stores intent only —
+    // kind and a domain reference (C29) — so the supply an operator asked for
+    // lives where the asset does. On the first pass the row does not exist yet,
+    // so the seam records the supply when it enqueues... and it does not: the
+    // outbox has no room for it. See the PR body's finding.
+    let supply_row = db
+        .with_tenant(job.tenant_id, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query("select total_supply from assets where id = $1")
+                    .bind(asset_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                Ok(row.map(|r| sqlx::Row::get::<i64, _>(&r, "total_supply")))
+            })
+        })
+        .await?;
+    let supply = supply_row.context("no such asset in this tenant")?;
+
+    let chain_asset = crate::reconcile::begin(db, job.tenant_id, asset_id, supply, salt).await?;
+    println!(
+        "  chain_assets {} — code {}, supply {}, state {}",
+        chain_asset.id, chain_asset.code, chain_asset.supply, chain_asset.burst_state
+    );
+
+    let mut ctx = crate::burst::BurstContext::open(config, master).await?;
+
+    crate::reconcile::set_state(
+        db,
+        job.tenant_id,
+        chain_asset.id,
+        crate::burst::BurstState::Registering,
+    )
+    .await?;
+    let (on_chain, evidence) = crate::burst::run(
+        &mut ctx,
+        &chain_asset.code,
+        chain_asset.supply as u64,
+        chain_asset.on_chain_asset_id.map(|v| v as u32),
+    )
+    .await?;
+
+    crate::reconcile::record_asset_id(db, job.tenant_id, chain_asset.id, on_chain).await?;
+    crate::reconcile::complete(db, job.tenant_id, chain_asset.id).await?;
+
+    println!("\n  ✓ asset {on_chain}, code {}", chain_asset.code);
+    for e in &evidence {
+        println!("    {:<26} {}", e.step, e.subscan());
+    }
+    Ok(())
+}
+
+/// The long-lived worker — `chain-gateway serve`.
+///
+/// POLLING, NOT A SUBSCRIPTION, and that is a scope statement. ADR-0017 says the
+/// watcher subscribes to events; this drains the outbox on an interval, which is
+/// what PR 4's burst needs and no more. The subscription arrives with the
+/// settlement watcher that needs it (PR 8).
+///
+/// It must be RUNNING for "within a minute the burst completes" to mean
+/// anything — and it must be stoppable, because "tokenize succeeds with the
+/// sidecar dead" is the outbox's acceptance test and the way to test it is to
+/// not start this.
+#[tokio::main]
+pub async fn serve() -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let salt = std::env::var("CHAIN_CODE_SALT")
+        .context("CHAIN_CODE_SALT is not set — the neutral code generator needs it (C12)")?;
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    println!("── chain gateway, serving ───────────────────────");
+    println!("network : {}", config.network);
+    println!("node    : {}", config.node_ws);
+    println!("draining chain_jobs every 5s. Ctrl-C to stop.\n");
+
+    loop {
+        match crate::jobs::requeue_due(&db).await {
+            Ok(n) if n > 0 => println!("requeued {n} job(s) whose backoff elapsed"),
+            Ok(_) => {}
+            Err(e) => eprintln!("requeue failed: {e:#}"),
+        }
+
+        match crate::jobs::claim(&db, "tokenize").await {
+            Ok(Some(job)) => {
+                println!("\n▶ tokenize job {} (attempt {})", job.id, job.attempts);
+                match run_tokenize_job(&db, &config, &master, salt.as_bytes(), &job).await {
+                    Ok(()) => {
+                        crate::jobs::done(&db, &job).await?;
+                        println!("  job done\n");
+                    }
+                    Err(e) => {
+                        // The message, not a stack: `last_error` is read by a
+                        // person with psql.
+                        let why = format!("{e:#}");
+                        eprintln!("  job failed: {why}");
+                        crate::jobs::failed(&db, &job, &why).await?;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("claim failed: {e:#}"),
+        }
+
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
