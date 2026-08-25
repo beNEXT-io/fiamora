@@ -16,24 +16,17 @@
 /// printing after a bump — reporting a revision the binary is not running.
 pub const DART_REV: &str = env!("FIAMORA_DART_REV");
 
-/// Whether the metadata was codegen'd from a live node or taken from the bundle.
+/// Where this binary's chain bindings came from — issue #95.
 ///
-/// C60 wants the live node. The bundled metadata is spec 8000010 while testnet
-/// runs 8001000, and signing against the stale one fails with `BadProof`.
+/// ONE VALUE NOW, and that is the point. PR 3 could report `bundled` or
+/// `live-node-codegen` because the build had two paths. PR 4 signs, so the
+/// doctrine bit: the metadata is a **committed artifact**, codegen always reads
+/// it, and staleness is answered by the runtime preflight against the live node
+/// rather than by which flag somebody built with.
 ///
-/// **THIS BINARY REPORTS WHICH IT HAS**, rather than assuming, because the
-/// deterministic build deliberately uses the bundle: `download_metadata` dials a
-/// node inside a proc macro at COMPILE time, so a CI build with it would depend
-/// on testnet liveness and would bake the result into an artefact cargo never
-/// invalidates. PR 3 signs nothing, so bundled metadata is structurally
-/// harmless here — and the moment anything signs, this field is what says
-/// whether it was safe.
-pub const METADATA_SOURCE: &str = if cfg!(feature = "live-metadata") {
-    "live-node-codegen"
-} else {
-    "bundled"
-};
-
+/// Kept as a rendered field because the panel shows the version pair (C59) and
+/// "where did these bindings come from" is half of what that pair means.
+pub const METADATA_SOURCE: &str = "vendored-artifact";
 #[cfg(test)]
 mod tests {
     use super::*;

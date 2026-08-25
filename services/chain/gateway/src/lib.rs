@@ -30,8 +30,31 @@
 //! proven by the `chain-info` command, run by hand, and later by the
 //! walkthrough — never by a gate test opening a socket.
 
+// The generated module is `no_std`-shaped and names `alloc` directly, exactly as
+// it does inside `polymesh-api`. Declared here for the same reason it is
+// declared there.
+extern crate alloc;
+
+/// The chain's API, generated from the metadata artifact committed beside this
+/// crate — issue #95, SPEC-0004 C60 as amended.
+///
+/// NOT `polymesh-api`, and the difference is the whole point. That crate calls
+/// this same macro against a bundled spec two versions behind testnet, or dials
+/// a node while compiling. This points it at `metadata/polymesh.meta`, which a
+/// person refreshed with `chain-gateway vendor-metadata` and committed — so the
+/// build is deterministic and offline, and the artifact's staleness is a
+/// question the runtime preflight answers rather than one nobody asks.
+#[polymesh_api_codegen_macro::codegen_api(metadata_file = "metadata/polymesh.meta")]
+pub mod polymesh {}
+
+pub use polymesh::*;
+pub use polymesh_api_client::{ChainApi, Client};
+
 pub mod chain;
+pub mod code;
 pub mod config;
+pub mod db;
 pub mod keys;
+pub mod metadata;
 pub mod replica;
 pub mod version;

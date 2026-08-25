@@ -36,51 +36,118 @@ polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", 
 
 # ── The chain ───────────────────────────────────────────────────────────────
 #
-# Apache-2.0. Chosen over raw subxt because it ships generated bindings for
-# `pallet_confidential_assets` rather than requiring us to codegen and maintain
+# Apache-2.0. Chosen over raw subxt because the codegen ships bindings for
+# `pallet_confidential_assets` rather than requiring us to write and maintain
 # them ourselves.
 #
-# `download_metadata` CODEGENS AGAINST A LIVE NODE (C60) instead of the bundled
-# spec, and that is a correctness requirement rather than a preference: the
-# bundled metadata is 8000010 while testnet runs 8001000, and signing against
-# the stale one fails with `BadProof` — "Invalid proof provided". That message
-# reads as a zero-knowledge failure and is nothing of the kind; it is a
-# SIGNATURE error, and misreading it costs a day. Requires `POLYMESH_NODE_URL`
-# at BUILD time.
-polymesh-api = { version = "3.14" }
+# THE SENTENCES THAT USED TO BE HERE DESCRIBED A BUILD NOBODY RUNS. They said
+# `download_metadata` "CODEGENS AGAINST A LIVE NODE … a correctness requirement
+# rather than a preference", written when that feature was how this crate
+# intended to stay current. PR 3 then made it default-off — a build that dials a
+# node while compiling is neither deterministic nor cacheable — and the comment
+# went on describing it as active. A comment that describes the wrong build is
+# worse than none: it is what a reader trusts instead of reading the manifest.
+#
+# The problem it named is real and unchanged: the bundled spec is 8000010 while
+# testnet runs 8001000, and signing against metadata that does not match the
+# runtime fails with `BadProof` — "Invalid proof provided", which reads as a
+# zero-knowledge failure and is a SIGNATURE error. What changed is the answer.
+# See below.
+
+# CODEGEN FROM OUR OWN VENDORED ARTIFACT — issue #95(b), and the reason this is
+# the macro plus the client rather than the `polymesh-api` facade.
+#
+# `polymesh-api` is that facade: it invokes exactly this macro against either its
+# BUNDLED spec (8000010 — stale; testnet runs 8001000) or a LIVE NODE dialled
+# inside the proc macro at compile time. Neither is acceptable, so the crate is
+# assembled here from the same two parts with the metadata pointed at
+# `metadata/polymesh.meta`, which is committed and refreshed deliberately.
+#
+# `metadata_file` resolves against CARGO_MANIFEST_DIR — the CONSUMING crate's —
+# which is what makes this possible at all.
+polymesh-api-codegen-macro = { version = "3.8", features = ["v14"] }
+# THE SERDE SET, ALL OF IT. The codegen derives Serialize/Deserialize across the
+# generated surface whenever `serde` is in scope, and then demands the same of
+# every type it references — so this is not a preference, it is a closure that
+# has to be completed. `polymesh-api`'s own `serde` feature enables exactly these
+# three together; enabling one or two produces eight unsatisfied bounds, which is
+# how this was found.
+polymesh-api-client = { version = "3.12", default-features = false, features = ["polymesh_v8", "type_info", "std"] }
+# What the GENERATED module needs in scope. These are not our choices — they are
+# polymesh-api's own dependency list, and the generated code names them directly.
+async-trait = "0.1"
+scale-info = { version = "2.11", features = ["derive"] }
+serde-big-array = { version = "0.4.1", optional = true }
+log = "0.4"
 
 # ── Everything else ─────────────────────────────────────────────────────────
 codec = { package = "parity-scale-codec", version = "3", features = ["derive"] }
 hkdf = "0.12"
+hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
 anyhow = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 dotenvy = "0.15"
+# ALREADY IN THE LOCKFILE — `polymesh-dart` pulls sqlx transitively, so making it
+# a direct dependency moves no version and cannot disturb the eighteen-fork patch
+# block, which is the most expensive thing this crate guards.
+#
+# The RUNTIME query forms only (`sqlx::query`, `query_as`), never the `query!`
+# macros: those need a live database at BUILD time, which is the same
+# anti-property `download_metadata` had and the same reason CI would go red.
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "uuid", "chrono", "macros"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = "1"
 rand = "0.8"
 
-[features]
-default = []
+# The generated module carries `cfg(feature = "ink")` and friends from
+# polymesh-api's own feature set. We do not define those, and cargo rightly warns
+# — declared here as known-and-not-ours rather than silenced globally, so a
+# genuine typo in one of OUR cfgs still warns.
+# Clippy's argument-count lint, for the GENERATED module's sake. The chain has
+# extrinsics taking eleven parameters — that is the chain's shape, not a design
+# choice anybody here made, and clippy cannot tell generated code from ours.
+#
+# CRATE-WIDE, and that is a real cost stated rather than hidden: an eight-argument
+# function we write ourselves would now pass too. Scoping it to the module was
+# tried first and does not work — `#[allow]` outside a proc-macro attribute does
+# not reach the code the macro expands to.
+[lints.clippy]
+too_many_arguments = "allow"
 
-# CODEGEN THE METADATA FROM A LIVE NODE — C60.
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("ink", "download_metadata", "type_info", "v14", "std", "polymesh_v7", "polymesh_v8", "utoipa", "wasm"))'] }
+
+[features]
+# `serde` IS ALWAYS ON, and it must be a FEATURE rather than just a dependency.
 #
-# OFF BY DEFAULT, and the reason is a property of the feature rather than a
-# preference. `download_metadata` dials `POLYMESH_NODE_URL` inside a PROC MACRO
-# at COMPILE time and bakes the result into polymesh-api's rlib with no file
-# input — so cargo can never invalidate it, and a CI build carrying it would
-# depend on testnet liveness while caching a result that outlives a runtime
-# upgrade. Two bad properties for a deterministic gate.
+# The codegen emits `#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]`
+# on every generated type, and that `feature` is evaluated in THIS crate — not in
+# polymesh-api-codegen. Meanwhile `polymesh-api-client/serde` makes the
+# `RuntimeEnumTraits` bound REQUIRE those impls. Enable one without the other and
+# the build fails with eight unsatisfied bounds on types you never wrote, which
+# is how this was found: the client demanded serde and the generated types never
+# derived it, because this crate had no feature by that name for the cfg_attr to
+# see. `polymesh-api` carries the same feature in its default set for the same
+# reason.
+default = ["serde"]
+serde = ["dep:serde", "polymesh-api-client/serde", "codec/serde", "dep:serde-big-array"]
+
+# ISSUE #95 REMOVED THE FEATURE THAT USED TO LIVE HERE.
 #
-# PR 3 SIGNS NOTHING, which is what makes the default safe: the `BadProof` that
-# stale metadata causes is a SIGNATURE error, and there are no signatures here.
-# The moment PR 4 signs, this feature stops being optional — and
-# `version::METADATA_SOURCE` is what reports which one a given binary has, so
-# the question is answerable rather than assumed.
+# `live-metadata` switched `polymesh-api` to `download_metadata` — codegen from a
+# node dialled inside a proc macro at compile time. It was default-off because
+# that makes builds depend on testnet liveness and bakes a result cargo can never
+# invalidate; PR 3 accepted it on the ground that nothing signed yet.
 #
-#     cargo build --features live-metadata     # requires POLYMESH_NODE_URL
-#     cargo clean -p polymesh-api              # the invalidation cargo will not do
-live-metadata = ["polymesh-api/download_metadata"]
+# PR 4 signs, so the acceptance expired. There is no longer a live-codegen path
+# to switch on: the metadata is a committed artifact (`metadata/polymesh.meta`),
+# codegen always reads it, and skew is caught by the runtime preflight in
+# `metadata.rs` rather than by a build flag. One path, always deterministic.
 
 [dev-dependencies]
 # Fixture-driven tests only. NOTHING in the gate opens a socket (C54).

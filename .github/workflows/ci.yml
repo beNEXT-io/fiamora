@@ -31,6 +31,25 @@ jobs:
     defaults:
       run:
         working-directory: services/chain
+    # The sidecar is NOBYPASSRLS and every chain table has FORCE row level
+    # security, so "does `with_tenant` actually set the context the policies
+    # read" cannot be answered without a real database — the failure it guards
+    # against is an empty result, not an error, and a mock would have no policies
+    # to disagree with. Same argument ADR-0010 makes for the TypeScript suite.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fiamora
+          POSTGRES_PASSWORD: fiamora_ci
+          POSTGRES_DB: fiamora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fiamora -d fiamora"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CHAIN_DATABASE_URL: postgres://fiamora_chain:fiamora_chain_ci@localhost:5432/fiamora
     steps:
       - uses: actions/checkout@v7
       # The toolchain is pinned in services/chain/rust-toolchain.toml and rustup
@@ -51,6 +70,22 @@ jobs:
           # Restore on every branch, save only from main. A PR cannot poison the
           # cache for everyone else, which is the standard fork-safe shape.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The chain tables and the `fiamora_chain` role come from the migrations,
+      # and the role's password is environment setup rather than migration
+      # history (iron rule 6) — this step is CI's equivalent of the local init
+      # script and the deployed secrets manager.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Migrate, then give the chain role its CI password
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile
+          MIGRATION_DATABASE_URL=postgres://fiamora:fiamora_ci@localhost:5432/fiamora pnpm db:migrate
+          PGPASSWORD=fiamora_ci psql -h localhost -U fiamora -d fiamora \
+            -c "ALTER ROLE fiamora_chain PASSWORD 'fiamora_chain_ci';"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       # Includes the `compile_fail` doctests that carry C3 — the two key classes

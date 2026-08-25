@@ -10,9 +10,9 @@
 
 use std::time::Duration;
 
+use crate::{Api, ChainApi};
 use anyhow::{Context, Result};
 use codec::{Decode, Encode};
-use polymesh_api::{Api, ChainApi};
 use polymesh_dart::curve_tree::*;
 use polymesh_dart::{ACCOUNT_TREE_L, ACCOUNT_TREE_M};
 
@@ -92,9 +92,29 @@ pub async fn chain_info() -> Result<()> {
         .context("REFUSING: the node returned no runtime version")?;
 
     println!("\n── the version pair (C59/C60) ───────────────────");
-    println!("runtime spec   : {}", runtime.spec_version);
+    println!(
+        "runtime spec   : {} ({})",
+        runtime.spec_version, runtime.spec_name
+    );
     println!("pinned DART rev: {DART_REV}");
     println!("metadata       : {METADATA_SOURCE}");
+
+    // THE PREFLIGHT (issue #95). Reported here even though `chain-info` submits
+    // nothing, because this is the command a person runs to ask whether the
+    // service is fit to submit — and "the artifact is stale" is the most useful
+    // thing it can tell them before they try.
+    let vendored = crate::metadata::VendoredMetadata::load()?;
+    println!(
+        "vendored spec  : {} ({}), {} bytes",
+        vendored.spec_version, vendored.spec_name, vendored.bytes
+    );
+    match crate::metadata::check(&vendored, runtime.spec_version, &runtime.spec_name) {
+        Ok(()) => println!("PREFLIGHT      : ok — the artifact matches the running chain"),
+        Err(skew) => {
+            println!("PREFLIGHT      : SKEW");
+            anyhow::bail!("{skew}");
+        }
+    }
 
     // The chain's own DART parameters, loaded before any tree work. Loading
     // these against the wrong revision is where `InvalidProof` starts.
@@ -293,4 +313,76 @@ async fn health_snapshot() -> Result<String> {
         "{{\n  \"reachable\": true,\n  \"dartRev\": \"{}\",\n  \"runtimeSpecVersion\": {},\n  \"replicaRootAgeSeconds\": {},\n  \"degraded\": null\n}}",
         DART_REV, runtime.spec_version, age
     ))
+}
+
+/// Downloads the live node's runtime metadata and writes it to disk — issue #95.
+///
+/// THE ARTIFACT THIS PRODUCES IS COMMITTED, and that is the whole point.
+/// `polymesh-api`'s `download_metadata` feature dials a node inside a proc macro
+/// at COMPILE time and bakes the result into an rlib with no file input — so
+/// every build depends on testnet being reachable, and cargo has nothing to
+/// invalidate on, which means the baked metadata survives a runtime upgrade.
+/// Stale while reporting itself fresh.
+///
+/// The doctrine is "never *unknowingly* stale" (C60 as amended). The metadata
+/// becomes a vendored file pinned beside the DART revision, codegen reads the
+/// file, and a runtime preflight compares the live node against it. This command
+/// is how the file is refreshed — deliberately, by a person, in a diff somebody
+/// reviews.
+///
+/// It is NOT part of any build. Nothing invokes it automatically, because a
+/// vendored artifact that refreshes itself is a dial with extra steps.
+#[tokio::main]
+pub async fn vendor_metadata() -> Result<()> {
+    use codec::Encode;
+
+    let config = Config::from_env()?;
+    println!("fetching runtime metadata from {}", config.node_ws);
+
+    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
+        .await
+        .map_err(|_| anyhow::anyhow!("no response from {} within 20s", config.node_ws))?
+        .with_context(|| format!("could not connect to {}", config.node_ws))?;
+
+    let runtime = api
+        .client()
+        .get_block_runtime_version(None)
+        .await?
+        .context("the node returned no runtime version")?;
+
+    let metadata = api
+        .client()
+        .get_block_metadata(None)
+        .await?
+        .context("the node returned no metadata")?;
+
+    // SCALE-encoded `RuntimeMetadataPrefixed` — byte-for-byte what
+    // `codegen_api(metadata_file = …)` reads back.
+    let bytes = metadata.encode();
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("metadata");
+    std::fs::create_dir_all(&dir)?;
+    let blob = dir.join("polymesh.meta");
+    std::fs::write(&blob, &bytes)?;
+
+    // THE SIDECAR RECORD, and it is what makes the preflight possible. The blob
+    // itself does not carry its own specVersion in a form we can read without
+    // decoding the whole thing, so the version it was taken at is written down
+    // beside it — one fact, one file, read by the preflight rather than typed
+    // into a constant.
+    let record = format!(
+        "{{\n  \"specVersion\": {},\n  \"specName\": \"{}\",\n  \"transactionVersion\": {},\n  \"bytes\": {}\n}}\n",
+        runtime.spec_version, runtime.spec_name, runtime.transaction_version, bytes.len()
+    );
+    std::fs::write(dir.join("polymesh.meta.json"), record)?;
+
+    println!(
+        "  spec       : {} ({})",
+        runtime.spec_version, runtime.spec_name
+    );
+    println!("  transaction: {}", runtime.transaction_version);
+    println!("  bytes      : {}", bytes.len());
+    println!("\n✓ vendored to {}", blob.display());
+    println!("  COMMIT BOTH FILES. Codegen reads the blob; the preflight reads the record.");
+    Ok(())
 }

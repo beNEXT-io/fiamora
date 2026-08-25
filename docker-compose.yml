@@ -9,6 +9,9 @@ services:
       # Password for the least-privilege runtime role, applied by the init
       # script below. Local only, same class as POSTGRES_PASSWORD above.
       APP_DB_PASSWORD: fiamora_app_dev
+      # The sidecar's own role (SPEC-0004 C21) — a separate process holding chain
+      # keys gets a separate credential, never the app's. Local only.
+      CHAIN_DB_PASSWORD: fiamora_chain_dev
     ports:
       - "5432:5432"
     volumes:
