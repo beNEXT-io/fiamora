@@ -152,6 +152,23 @@ export const BANNERS = {
   // when the picker lands (ADR-0012's deferred entry). The alternative was to
   // keep pointing it at `failed`, which is now fault-class — rendering a rule
   // working correctly as a system wobble.
+  // SPEC-0004 C9/C13 — the tokenize act's answers.
+  asset_tokenize_queued: {
+    tone: "plain",
+    text: "Tokenization requested. The chain service will pick it up — this page shows its progress.",
+  },
+  asset_tokenize_already: {
+    tone: "refusal",
+    text: "That asset already has a chain asset. One domain asset has at most one.",
+  },
+  asset_tokenize_ceiling: {
+    tone: "refusal",
+    text: "That supply is above the ceiling of 100,000,000 tokens per asset.",
+  },
+  asset_tokenize_supply: {
+    tone: "refusal",
+    text: "Give a whole number of tokens above zero.",
+  },
   offering_currency_mismatch: {
     tone: "refusal",
     text: "That offering's currency does not match the asset's denomination. Price it in the asset's currency.",

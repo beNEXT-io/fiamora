@@ -11,6 +11,8 @@ import {
   listOfferings,
 } from "@/modules/platform";
 import { AssetSection } from "./_components/asset-section";
+import { ChainSeam } from "@/modules/chain";
+import { UnreachableSidecar } from "@/app/_lib/chain-seam";
 import { LegalEntitySection } from "./_components/legal-entity-section";
 import { InvitationSection } from "./_components/invitation-section";
 import { OfferingSection } from "./_components/offering-section";
@@ -69,6 +71,11 @@ export default async function IssuancePage({
   // filter belongs at the point of use rather than inside `listRulesets`.
   const selectableRulesets = rulesets.filter((r) => r.status === "available");
 
+  // WHAT THE WATCHER HAS WRITTEN, and nothing more (SPEC-0004 C25). Postgres
+  // only — the page never dials the chain service, so a stopped sidecar makes
+  // this screen show stale progress rather than fail to render.
+  const chainAssets = await new ChainSeam(new UnreachableSidecar()).chainAssetsByAsset(tenant.id);
+
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-8">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -87,7 +94,12 @@ export default async function IssuancePage({
       {msg === "no_tenant" || msg === "failed" ? <Banner code={msg} /> : null}
 
       <LegalEntitySection entities={entities} msg={msg} />
-      <AssetSection assets={assets} entities={entities} msg={msg} />
+      <AssetSection
+          assets={assets}
+          entities={entities}
+          chainAssets={chainAssets}
+          msg={msg}
+        />
       <RulesetSection rulesets={rulesets} msg={msg} />
       <InvitationSection marketplaces={marketplaces} msg={msg} issuedLink={issuedLink} />
       <OfferingSection

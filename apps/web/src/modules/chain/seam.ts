@@ -191,6 +191,33 @@ export class ChainSeam {
 
   // ── Reads — Postgres only ───────────────────────────────────────────────
 
+  /**
+   * Every chain asset in a tenant, keyed by domain asset id.
+   *
+   * The list form of `chainAssetFor`, because the issuance screen renders many
+   * assets and asking per row would be N queries for one page. Reads Postgres
+   * only, like every read here — it shows what the WATCHER wrote (C23, C25),
+   * never what a chain says right now.
+   */
+  async chainAssetsByAsset(tenantId: string): Promise<Map<string, ChainAssetView>> {
+    return withTenant(tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          assetId: chainAssets.assetId,
+          id: chainAssets.id,
+          code: chainAssets.code,
+          onChainAssetId: chainAssets.onChainAssetId,
+          supply: chainAssets.supply,
+          decimals: chainAssets.decimals,
+          burstState: chainAssets.burstState,
+          completedAt: chainAssets.completedAt,
+        })
+        .from(chainAssets);
+
+      return new Map(rows.map(({ assetId, ...view }) => [assetId, view]));
+    });
+  }
+
   /** C24/C10's read side: the chain identity of a domain asset, or null. */
   async chainAssetFor(ref: AssetRef): Promise<ChainAssetView | null> {
     return withTenant(ref.tenantId, async (tx) => {
