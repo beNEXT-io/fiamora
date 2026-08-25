@@ -239,11 +239,52 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// THE COMMITTED CONTRACT, read by both sides — C55 re-aimed (#105).
+    ///
+    /// The same file `seam.test.ts` asserts `enqueue` writes. One fact in one
+    /// place, in a format both languages read — the shape `server-error.json`
+    /// already uses for the sentinel, and exactly what was missing when the two
+    /// sides disagreed about whether `supply` was a string or a number.
+    ///
+    /// A path rather than `include_str!` because the file lives in `apps/web`;
+    /// the test says so plainly if it moves.
+    fn committed_contract() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../apps/web/src/modules/chain/__tests__/fixtures/job-row.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!(
+                "the committed job-row contract is unreadable at {}: {e}. \
+                 Both sides read this file; if it moved, both sides must know.",
+                path.display()
+            )
+        });
+        serde_json::from_str(&text).expect("job-row.json is not valid JSON")
+    }
+
+    #[test]
+    fn reads_the_supply_from_the_committed_contract() {
+        // THE CONSUMER'S WITNESS. Not a hand-written copy of what the producer
+        // emits — the producer's own committed shape, so a change to it fails
+        // here rather than in production.
+        let contract = committed_contract();
+        let params = contract.get("params").expect("the contract carries params");
+        assert_eq!(supply_from(Some(params)).unwrap(), 1000);
+    }
+
+    #[test]
+    fn the_contract_carries_the_supply_as_a_string() {
+        // Asserted about the FILE, so the two sides cannot quietly agree on a
+        // number. `as_i64()` on a JSON string returns None — that disagreement
+        // cost a checkpoint, and this is what would have caught it.
+        let contract = committed_contract();
+        assert!(
+            contract["params"]["supply"].is_string(),
+            "params.supply must be a JSON string (iron rule 1: integers or strings, never floats)"
+        );
+    }
+
     #[test]
     fn reads_the_string_the_seam_writes() {
-        // The exact shape `ChainSeam.enqueue` produces. This is the assertion
-        // that was missing: `as_i64()` returns None for a JSON string, so the
-        // worker reported "no supply" about a row that had one.
         assert_eq!(supply_from(Some(&json!({"supply": "1000"}))).unwrap(), 1000);
     }
 

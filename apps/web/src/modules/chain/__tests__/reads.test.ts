@@ -12,7 +12,6 @@ import {
 import { SUPPLY_CEILING } from "../ceiling";
 import { isFault } from "../errors";
 import { ChainSeam } from "../seam";
-import { MockSidecar } from "../testing/mock-sidecar";
 
 /**
  * SPEC-0004 — the seam's reads, "synchronous, from Postgres only".
@@ -23,20 +22,16 @@ import { MockSidecar } from "../testing/mock-sidecar";
 describe("SPEC-0004: the seam's reads", () => {
   let owner: Pool;
   let seam: ChainSeam;
-  let sidecar: MockSidecar;
 
   beforeAll(async () => {
     owner = ownerPool();
     await seedTwoTenants(owner);
     await seedIssuance(owner);
-    sidecar = new MockSidecar();
-    seam = new ChainSeam(sidecar);
+    seam = new ChainSeam();
   });
 
   afterEach(async () => {
     await deleteChain(owner);
-    sidecar.recover();
-    sidecar.setHealth({ degraded: null });
   });
 
   afterAll(async () => {
@@ -187,42 +182,33 @@ describe("SPEC-0004: the seam's reads", () => {
     ).toBeNull();
   });
 
-  describe("serviceHealth — the one place a fault reaches a caller (C27)", () => {
-    it("reports the queue from Postgres and the versions from the sidecar", async () => {
+  describe("serviceHealth — the queue, and an honest silence", () => {
+    it("reports the queue from Postgres", async () => {
       await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 10n);
 
       const health = await seam.serviceHealth(TENANT_A);
       expect(health.queued).toBe(1);
       expect(health.failed).toBe(0);
-      expect(health.dartRev).toMatch(/^[0-9a-f]{40}$/);
-      expect(health.fault, "a healthy sidecar reports no fault").toBeNull();
       expect(health.oldestQueuedAgeSeconds).toBeGreaterThanOrEqual(0);
     });
 
-    it("reports a FAULT when the sidecar is unreachable — and keeps the queue numbers", async () => {
-      // BOTH HALVES. "40 queued and the sidecar is down" is the sentence an
-      // operator needs; either half alone sends them somewhere useless. A design
-      // that threw on the sidecar failure would have lost the queue numbers.
-      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 10n);
-      sidecar.failWith("SidecarUnavailable", "connection refused");
-
+    it("says NOT RECORDED rather than inventing what it cannot know (#108)", async () => {
+      // The version pair, the replica's root-match and ages, and the watcher
+      // heartbeat are all "what the service last saw", and the service has
+      // nowhere to write any of it. `null` means not recorded — never healthy,
+      // never zero. One field rather than four nulls, so a reader cannot think
+      // three of them worked.
       const health = await seam.serviceHealth(TENANT_A);
-      expect(health.fault).not.toBeNull();
-      expect(health.fault && isFault(health.fault)).toBe(true);
-      expect(health.fault?.code).toBe("SidecarUnavailable");
-      expect(health.fault?.sentinel, "the fault carries the sentinel").toBeDefined();
-      expect(health.queued, "the queue is still reported").toBe(1);
-      expect(health.dartRev, "sidecar facts are absent, not invented").toBeNull();
+      expect(health.observed, "unrecorded observation must be null, not a shape of zeros").toBeNull();
     });
 
-    it("reports a fault when the sidecar answers but knows it is degraded", async () => {
-      // A reachable sidecar can still be unable to serve. `ReplicaStale` reports
-      // itself rather than waiting to fail at submission (C31/C44), which is the
-      // difference between a system that says so and one that discovers it.
-      sidecar.setHealth({ degraded: "ReplicaStale" });
+    it("reports an empty queue as empty, not as missing", async () => {
+      // The distinction an operator needs: no queued jobs is a fact, and it is
+      // different from not knowing. `oldestQueuedAgeSeconds` is null here
+      // because there is no oldest job — the counts are still real.
       const health = await seam.serviceHealth(TENANT_A);
-      expect(health.fault?.code).toBe("ReplicaStale");
-      expect(health.dartRev, "a degraded sidecar still reports its version").not.toBeNull();
+      expect(health.queued).toBe(0);
+      expect(health.oldestQueuedAgeSeconds).toBeNull();
     });
   });
 
@@ -240,5 +226,103 @@ describe("SPEC-0004: the seam's reads", () => {
       rows[0].def,
       "the database CHECK must hold the same ceiling as SUPPLY_CEILING",
     ).toContain(SUPPLY_CEILING.toString());
+  });
+});
+
+/**
+ * SPEC-0004 C48/C48a — the panel's read, and its honest silences.
+ *
+ * The panel is an audit that happens to be a page, so what it CANNOT show
+ * matters as much as what it can. These assert both.
+ */
+describe("SPEC-0004 C48: the chain panel's read", () => {
+  let owner: Pool;
+  let seam: ChainSeam;
+
+  beforeAll(async () => {
+    owner = ownerPool();
+    await seedTwoTenants(owner);
+    await seedIssuance(owner);
+    seam = new ChainSeam();
+  });
+
+  afterEach(async () => {
+    await deleteChain(owner);
+  });
+
+  afterAll(async () => {
+    await cleanup(owner);
+    await owner.end();
+  });
+
+  it("returns null for an asset that has never been tokenized", async () => {
+    // Not an empty panel — no panel. A rendered panel full of blanks would say
+    // "this asset is on chain and we know nothing about it", which is false.
+    expect(
+      await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n),
+    ).toBeNull();
+  });
+
+  it("orders evidence oldest first, so the burst reads as the sequence it was", async () => {
+    const { rows: asset } = await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+       values ($1, $2, 'ZZPANEL001', 1000, 'complete', 9) returning id`,
+      [TENANT_A, ASSET_A],
+    );
+    const chainAssetId = asset[0].id as string;
+
+    // Inserted out of order deliberately: if the query did not sort, the
+    // returned order would follow insertion and this would pass by accident.
+    for (const [step, block] of [
+      ["mint_asset", 300],
+      ["register_accounts", 100],
+      ["create_asset", 200],
+    ] as const) {
+      await owner.query(
+        `insert into chain_evidence
+           (tenant_id, chain_asset_id, step, block_number, block_hash, events, observed_at)
+         values ($1, $2, $3, $4, $5, 'ConfidentialAssets(X', now())`,
+        [TENANT_A, chainAssetId, step, block, Buffer.alloc(32, 1)],
+      );
+    }
+
+    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    expect(panel?.evidence.map((e) => e.step)).toEqual([
+      "register_accounts",
+      "create_asset",
+      "mint_asset",
+    ]);
+    // The subscan link is built from this, so it must be `0x`-prefixed hex.
+    expect(panel?.evidence[0]?.blockHash).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
+  it("reports the chain-read supply as NULL rather than echoing the request (C48a)", async () => {
+    // THE AUDIT THAT MUST BE ABLE TO FAIL. `chain_assets.supply` is what the
+    // operator asked for; returning it as the chain's figure would make the
+    // agreement indicator agree with itself. #108 is the missing second source.
+    await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+       values ($1, $2, 'ZZPANEL002', 1000, 'complete')`,
+      [TENANT_A, ASSET_A],
+    );
+
+    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    expect(panel?.domainSupply).toBe(1_000n);
+    expect(
+      panel?.chainReportedSupply,
+      "echoing the requested supply would be an audit that cannot fail",
+    ).toBeNull();
+  });
+
+  it("reports the service's observation as NULL, not as a shape of zeros (C48a)", async () => {
+    await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+       values ($1, $2, 'ZZPANEL003', 1000, 'complete')`,
+      [TENANT_A, ASSET_A],
+    );
+    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    expect(panel?.health.observed).toBeNull();
+    // The queue half is real and must not be nulled along with it.
+    expect(typeof panel?.health.queued).toBe("number");
   });
 });

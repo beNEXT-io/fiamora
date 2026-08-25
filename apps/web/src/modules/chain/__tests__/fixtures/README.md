@@ -1,43 +1,40 @@
-# Seam contract fixtures — SPEC-0004 C55
+# The row is the contract — C55, re-aimed 25 Aug 2026 (issue #105)
 
-C55: *"Command and response shapes are asserted against the mock **and** against
-fixtures captured from the real sidecar, so the mock cannot drift into agreeing
-with itself — the mirror failure iron rule 15 exists to prevent."*
+C55 asks that the seam's shapes be pinned **in both directions**, so one side
+cannot drift into agreeing with itself.
 
-## The half that is discharged, and the half that is not
+## What this replaced, and why
 
-**Discharged in PR 2.** Every fixture in this directory was **captured from the
-mock**, by `capture.ts`, by running the mock and writing down what it produced.
-The contract test parses each capture against the seam's declared shape, so the
-mock cannot silently change what it emits.
+Until now the fixtures pinned `Sidecar.submit` — a wire protocol between
+`apps/web` and `services/chain` that **nothing ever called**. The outbox
+replaced it: the app writes intent to `chain_jobs` in its own transaction and the
+service drains it.
 
-**NOT discharged in PR 2, and this is the point of the file.** Every capture
-here carries `"provenance": "mock"`. C55's reason for existing — *so the mock
-cannot drift into agreeing with itself* — is **not yet satisfied**, because the
-only witness so far is the mock. There is no real sidecar until PR 3; there is
-nothing to capture from.
+That was not merely wasted. PR 4b's checkpoint found `enqueue` **dropping the
+operator's supply**, and every check stayed green because the only contract test
+for `params` pointed at the dead channel. **The fixtures guarded a surface
+nothing used while the surface carrying the work had none.**
 
-This is a **named deferral, not a green check**. The parity assertion arrives
-with PR 3, when the same capture script is pointed at the real process and
-writes `"provenance": "sidecar"` files beside these.
+## What is pinned now
 
-## The forcing function
+`job-row.json` — the shape of a `chain_jobs` row as `tokenize` produces it. One
+committed file, two witnesses:
 
-`contract.test.ts` contains a test that asserts **the current provenance census
-exactly**: all mock, zero sidecar. The day a sidecar capture lands, that test
-goes red — and the only way to make it green is to write the parity assertion
-that compares the two.
+- **The producer**, in TypeScript: `seam.test.ts` calls `ChainSeam.tokenize` for
+  real and asserts the row it wrote matches this file.
+- **The consumer**, in Rust: `jobs::supply_from`'s tests read this same file and
+  assert the worker can parse what the producer writes.
 
-That is deliberate. A deferral recorded only in prose is a deferral that gets
-forgotten; this one cannot be, because the next PR to touch these files trips
-over it. It fails **when the deferral becomes dischargeable**, which is the one
-moment somebody is in a position to discharge it.
+One fact, one file, both sides. That is the same anti-mirror shape the sentinel
+uses in `server-error.json` — and it is exactly what was missing when the two
+sides disagreed about whether `supply` was a string or a number, which they did,
+in two separate defects one layer apart.
+
+`supply` is a **string**: amounts cross a boundary as integers or strings, never
+floats (iron rule 1, C26), and `JSON.stringify` throws on a `bigint` — so the
+alternative was never a number, it was a lossy `Number()` above 2^53.
 
 ## Regenerating
 
-```
-pnpm chain:capture          # rewrites the mock captures
-```
-
-Never hand-edit a capture. A hand-written file called a capture is precisely the
-mirror C55 exists to prevent, and it would be worse than the honest gap above.
+Do not hand-edit. The row shape is what `enqueue` writes; if it changes, change
+`enqueue` and let both sides' tests fail until they agree.

@@ -79,9 +79,19 @@ async fn a_query_without_tenant_context_sees_nothing() {
         .await
         .expect("connect as fiamora_chain");
 
-    // Straight at the pool, no context. This is what a careless call site does,
-    // and the point is that it is not an error — it is an empty answer.
-    let rows = sqlx::query("select count(*)::bigint as n from chain_jobs")
+    // ASKED OF `chain_assets`, NOT `chain_jobs` — and that is a correction the
+    // #103 ruling forced.
+    //
+    // This used to query `chain_jobs`, and it was passing VACUOUSLY: it asserted
+    // zero rows against a table that happened to be empty, so it proved nothing
+    // about RLS. #103 then made `chain_jobs` deliberately visible to this role
+    // un-contexted — a queue must be visible to its drain — and the moment a job
+    // row existed the test failed, which is how the vacuum was found.
+    //
+    // `chain_assets` is where the property still holds, and asserting it there
+    // is asserting it at all: the drain widening is ONE table, and every other
+    // chain table remains blind without a context.
+    let rows = sqlx::query("select count(*)::bigint as n from chain_assets")
         .fetch_one(db.untenanted_pool())
         .await
         .expect("the query itself succeeds — that is the hazard");
@@ -92,6 +102,27 @@ async fn a_query_without_tenant_context_sees_nothing() {
         "without app.tenant_id the policy matches no rows; a non-zero count here \
          means RLS is not in force for this role and the substrate has regressed"
     );
+}
+
+#[tokio::test]
+async fn the_drain_can_see_the_queue_without_a_context() {
+    // THE OTHER HALF, and it is the one that would otherwise be assumed. #103's
+    // narrowing gives this role `FOR SELECT` on `chain_jobs` alone, so the
+    // worker can discover work whose tenant it does not yet know. If this ever
+    // returns an error or the policy is dropped, the drain silently stops
+    // finding jobs — which looks like an idle queue rather than a broken one.
+    let Some(url) = database_url() else {
+        eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
+        return;
+    };
+    let db = ChainDb::connect(&url)
+        .await
+        .expect("connect as fiamora_chain");
+
+    sqlx::query("select count(*)::bigint as n from chain_jobs")
+        .fetch_one(db.untenanted_pool())
+        .await
+        .expect("the drain must be able to read the queue without a tenant context (#103)");
 }
 
 #[tokio::test]

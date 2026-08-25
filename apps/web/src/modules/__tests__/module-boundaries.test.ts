@@ -107,6 +107,10 @@ const OWNED: Record<ModuleName, string[]> = {
    */
   chain: [
     "chainAssets",
+    // Added by SPEC-0004 PR 4b (#104) and claimed here by PR 5, which is the
+    // first code to READ it. The guard caught the omission, which is the
+    // ownership map behaving as a constraint rather than a description.
+    "chainEvidence",
     "chainIssuerAccounts",
     "chainInvestorAccounts",
     "chainSettlements",

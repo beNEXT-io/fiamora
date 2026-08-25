@@ -100,34 +100,88 @@ export interface ServiceHealth {
   readonly failed: number;
   /** Age of the oldest `queued` job in seconds, or null when the queue is empty. */
   readonly oldestQueuedAgeSeconds: number | null;
-  /** The pinned DART revision the sidecar reports (C59). Null when unreachable. */
-  readonly dartRev: string | null;
-  /** The runtime specVersion the sidecar last saw (C59). Null when unreachable. */
-  readonly runtimeSpecVersion: number | null;
-  /** Replica root age in seconds (C31). Null when unreachable. */
-  readonly replicaRootAgeSeconds: number | null;
   /**
-   * The reason the system cannot answer, or null when it can.
+   * What the service last observed about itself and the chain — or `null`,
+   * because it has nowhere to write it (issue #108).
    *
-   * THE ONLY PLACE A FAULT REACHES A CALLER at this stage of the slice, and it
-   * is a FIELD rather than a thrown error or an alternative return type so that
-   * the queue numbers survive alongside it. C27's discipline is that the UI
-   * renders this as a system state and never as a domain "no"; making it a field
-   * on a value that is always returned is what makes rendering it that way the
-   * easy path.
+   * ONE FIELD RATHER THAN FOUR NULLS. The version pair, the replica's
+   * root-match and ages, and the watcher's heartbeat are all the same kind of
+   * fact — "what the service last saw" — and they are all missing for the same
+   * reason. Four independently-null fields would invite a reader to think three
+   * of them worked.
+   *
+   * `null` here means **not recorded**, and the panel says so in those words.
+   * It does not mean unhealthy, and it must never render as a zero or a tick.
    */
-  readonly fault: Fault | null;
+  readonly observed: ServiceObservation | null;
 }
 
 /**
- * WATCHER AND VERSION FACTS THIS VIEW DOES NOT CARRY, stated rather than
- * silently omitted.
+ * What the service knows and cannot yet write down.
  *
- * The spec describes `ServiceHealth` as "replica, watcher, queue, versions", and
- * the panel sketch adds a watcher heartbeat. There is **no heartbeat table
- * among the seven PR 1 created**, and reads are Postgres-only, so a heartbeat
- * would be a number this view invented. The queue facts are real, the sidecar
- * facts are real, and the watcher's liveness arrives with the watcher (PR 3+),
- * along with whatever table records it. Recorded here so it reads as a
- * deferral rather than an oversight.
+ * Declared now, unpopulated until #108 is ruled, so the panel's shape does not
+ * change when the storage arrives — only its data.
  */
+export interface ServiceObservation {
+  readonly runtimeSpecVersion: number;
+  readonly dartRev: string;
+  readonly lastSyncedBlock: number;
+  readonly rootMatches: boolean;
+  readonly accountRootAgeSeconds: number;
+  readonly assetRootAgeSeconds: number;
+  readonly heartbeatAt: Date;
+}
+
+/**
+ * The health of the sidecar process itself, as it reports it.
+ *
+ * KEPT AS A TYPE, UNUSED FOR NOW. `Sidecar` retired with the wire protocol
+ * (#105) and nothing dials the service any more — so this shape describes what
+ * the service will WRITE (issue #108), not what the app will ask for.
+ */
+export interface SidecarHealth {
+  readonly reachable: boolean;
+  readonly dartRev: string;
+  readonly runtimeSpecVersion: number;
+  readonly replicaRootAgeSeconds: number;
+  readonly degraded: string | null;
+}
+
+/**
+ * ONE ASSET'S WHOLE CHAIN STORY — the panel's read (C48).
+ *
+ * Assembled in the module rather than by the page, because the panel is an
+ * AUDIT that happens to be a page: what it shows and what it cannot show are
+ * both facts about the system, and deciding them in a component would put that
+ * judgement in the render.
+ */
+export interface ChainPanelView {
+  readonly identity: ChainAssetView;
+  /** The domain's own supply, for the comparison C47 asks for. */
+  readonly domainSupply: bigint;
+  /**
+   * The chain's own `totalSupply`, or null because nothing records it (#108).
+   *
+   * NULL IS THE POINT. `chain_assets.supply` is the figure the operator
+   * REQUESTED; rendering it in both columns would produce an agreement
+   * indicator that agrees with itself. An audit that cannot fail is not an
+   * audit, so the second column says "not recorded" until there is a second
+   * source.
+   */
+  readonly chainReportedSupply: bigint | null;
+  /** Every confirmed extrinsic, oldest first — C14, "fills link by link". */
+  readonly evidence: readonly EvidenceRow[];
+  /** The issuer's registered confidential account, if provisioning has run. */
+  readonly issuerKeys: { accountKey: string; encryptionKey: string } | null;
+  readonly health: ServiceHealth;
+}
+
+export interface EvidenceRow {
+  readonly step: string;
+  /** Hex, `0x`-prefixed. Null when the chain reported no extrinsic hash. */
+  readonly extrinsicHash: string | null;
+  readonly blockNumber: bigint;
+  readonly blockHash: string;
+  readonly events: string;
+  readonly observedAt: Date;
+}

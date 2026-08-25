@@ -57,16 +57,35 @@ export type {
   VerdictRef,
 } from "./refs";
 
-export { SidecarTransportError } from "./sidecar";
-export type {
-  Sidecar,
-  SidecarHealth,
-  SubmitRequest,
-  SubmitResponse,
-} from "./sidecar";
+/* ══════════════════════════════════════════════════════════════════════════
+ * TOMBSTONE — the wire protocol, retired 25 Aug 2026 (issue #105).
+ *
+ * `Sidecar`, `SidecarHealth`, `SubmitRequest`, `SubmitResponse` and
+ * `SidecarTransportError` were exported here. They described an RPC between
+ * `apps/web` and `services/chain` that the architecture replaced with an
+ * outbox: the app writes intent to `chain_jobs` in its own transaction and the
+ * service drains it. Nothing ever called `submit`.
+ *
+ * IT WAS NOT MERELY UNUSED — IT WAS ACTIVELY MISLEADING. PR 4b's checkpoint
+ * found `enqueue` dropping the operator's supply, and CI stayed green over it
+ * because the only contract test for `params` pointed at `Sidecar.submit`. The
+ * dead channel held the fixtures while the live one had none. A surface nothing
+ * calls does not sit quietly; it absorbs the tests that belonged elsewhere.
+ *
+ * C55's spirit re-aims at the real channel: the TypeScript side asserts what
+ * `enqueue` WRITES, the Rust side asserts what the worker READS, and both are
+ * measured against one committed row-shape fixture — shared facts live in
+ * formats both sides read.
+ *
+ * If a wire protocol is ever wanted again, it comes back with the thing that
+ * needs it, not as a shape kept warm.
+ * ══════════════════════════════════════════════════════════════════════════ */
 
 export type {
   ChainAssetView,
+  ChainPanelView,
+  EvidenceRow,
+  ServiceObservation,
   HoldingPosition,
   HoldingsView,
   ServiceHealth,

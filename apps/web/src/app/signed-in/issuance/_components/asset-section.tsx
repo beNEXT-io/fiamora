@@ -11,8 +11,8 @@ import {
   createAsset,
   getTenantForUser,
 } from "@/modules/platform";
-import { ChainSeam, isRefusal } from "@/modules/chain";
-import { UnreachableSidecar } from "@/app/_lib/chain-seam";
+import { ChainSeam, isRefusal, type ChainPanelView } from "@/modules/chain";
+import { ChainPanel } from "./chain-panel";
 import {
   Banner,
   type BannerCode,
@@ -121,12 +121,15 @@ export function AssetSection({
   assets,
   entities,
   chainAssets,
+  chainPanels,
   msg,
 }: {
   assets: AssetSummary[];
   entities: LegalEntitySummary[];
   /** What the watcher has written, by domain asset id. Read-only (C23). */
   chainAssets: Map<string, { code: string; onChainAssetId: number | null; burstState: string }>;
+  /** The panel's read, per tokenized asset (C48). Postgres only. */
+  chainPanels: Map<string, ChainPanelView | null>;
   msg: BannerCode | undefined;
 }) {
   async function create(formData: FormData) {
@@ -206,7 +209,7 @@ export function AssetSection({
       redirect("/signed-in/issuance?msg=asset_tokenize_supply");
     }
 
-    const seam = new ChainSeam(new UnreachableSidecar());
+    const seam = new ChainSeam();
     const outcome = await seam.tokenize({ tenantId: owned.id, assetId }, supply);
 
     if (isRefusal(outcome)) {
@@ -295,6 +298,13 @@ export function AssetSection({
                         chain={chainAssets.get(asset.id)}
                         tokenize={tokenize}
                       />
+
+                      {/* THE PANEL (C48), on the asset it describes. Operator
+                          surface only — rule 12 keeps grounds, codes and chain
+                          identifiers off the investor's screen. */}
+                      {chainPanels.get(asset.id) ? (
+                        <ChainPanel panel={chainPanels.get(asset.id)!} />
+                      ) : null}
                     </li>
                   ))}
                 </ul>

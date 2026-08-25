@@ -2,6 +2,8 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { withTenant } from "@/db";
 import {
   chainAssets,
+  chainEvidence,
+  chainIssuerAccounts,
   chainHoldingsEvents,
   chainInvestorAccounts,
   chainJobs,
@@ -12,10 +14,10 @@ import type { Accepted, CommandResult, JobKind, Refusal } from "./errors";
 import { fault, refuse } from "./errors";
 import type { AssetRef, OrderRef, ParticipationRef, SettlementRef, VerdictRef } from "./refs";
 import { domainRefOf } from "./refs";
-import type { Sidecar } from "./sidecar";
-import { SidecarTransportError } from "./sidecar";
 import type {
   ChainAssetView,
+  ChainPanelView,
+  EvidenceRow,
   HoldingPosition,
   HoldingsView,
   ServiceHealth,
@@ -80,7 +82,13 @@ import type {
  * mutation, which is the shape that leaks between test files.
  */
 export class ChainSeam {
-  constructor(private readonly sidecar: Sidecar) {}
+  /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
+   *
+   * `ChainSeam` took a `Sidecar` because `serviceHealth()` dialled it. Nothing
+   * dials anything now: commands enqueue, reads answer from Postgres, and what
+   * the service observes it will WRITE (issue #108). A parameter kept for a
+   * caller that no longer exists is a dependency the type system still enforces
+   * on everyone. */
 
   // ── Commands ────────────────────────────────────────────────────────────
 
@@ -225,6 +233,76 @@ export class ChainSeam {
     });
   }
 
+  /**
+   * Everything the panel shows about one asset — C48.
+   *
+   * POSTGRES ONLY, and that is the criterion rather than an optimisation: a
+   * panel that dialled the service would fail to render when the service was
+   * down, which is precisely the moment an operator opens it. What the service
+   * knows and cannot write down comes back as null, and the panel says so.
+   */
+  async chainPanelFor(ref: AssetRef, domainSupply: bigint): Promise<ChainPanelView | null> {
+    const identity = await this.chainAssetFor(ref);
+    if (!identity) return null;
+
+    const [evidence, issuerKeys, health] = await Promise.all([
+      withTenant(ref.tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            step: chainEvidence.step,
+            extrinsicHash: chainEvidence.extrinsicHash,
+            blockNumber: chainEvidence.blockNumber,
+            blockHash: chainEvidence.blockHash,
+            events: chainEvidence.events,
+            observedAt: chainEvidence.observedAt,
+          })
+          .from(chainEvidence)
+          .where(eq(chainEvidence.chainAssetId, identity.id))
+          // OLDEST FIRST. The burst is a sequence and the panel is its record;
+          // newest-first would show the mint above the registration that made it
+          // possible.
+          .orderBy(asc(chainEvidence.blockNumber));
+
+        return rows.map(
+          (r): EvidenceRow => ({
+            step: r.step,
+            extrinsicHash: r.extrinsicHash ? `0x${r.extrinsicHash.toString("hex")}` : null,
+            blockNumber: r.blockNumber,
+            blockHash: `0x${r.blockHash.toString("hex")}`,
+            events: r.events,
+            observedAt: r.observedAt,
+          }),
+        );
+      }),
+      withTenant(ref.tenantId, async (tx) => {
+        const [row] = await tx
+          .select({
+            accountKey: chainIssuerAccounts.accountPublicKey,
+            encryptionKey: chainIssuerAccounts.encryptionPublicKey,
+          })
+          .from(chainIssuerAccounts)
+          .limit(1);
+        return row
+          ? {
+              accountKey: `0x${row.accountKey.toString("hex")}`,
+              encryptionKey: `0x${row.encryptionKey.toString("hex")}`,
+            }
+          : null;
+      }),
+      this.serviceHealth(ref.tenantId),
+    ]);
+
+    return {
+      identity,
+      domainSupply,
+      // NOT RECORDED (#108). See `ChainPanelView.chainReportedSupply`.
+      chainReportedSupply: null,
+      evidence,
+      issuerKeys,
+      health,
+    };
+  }
+
   /** C24/C10's read side: the chain identity of a domain asset, or null. */
   async chainAssetFor(ref: AssetRef): Promise<ChainAssetView | null> {
     return withTenant(ref.tenantId, async (tx) => {
@@ -353,48 +431,24 @@ export class ChainSeam {
       };
     });
 
-    // Whole seconds by TRUNCATION, in integer arithmetic, and both halves are
-    // deliberate. An age of 1.9s is "1 second old", not 2 — rounding a duration
-    // up reports a queue as older than it is. And the repo-wide money boundary
-    // bans `Math.round` outright: it cannot tell a duration from an amount, and
-    // an exemption for this line would be a hole for the next one. There is
-    // nothing here that needs it.
+    // Whole seconds by TRUNCATION, in integer arithmetic. An age of 1.9s is "1
+    // second old", not 2 — rounding a duration up reports a queue as older than
+    // it is; and the repo-wide money boundary bans `Math.round` for reasons that
+    // apply to any number crossing a boundary.
     const ageMs = queue.oldestQueuedAt ? Date.now() - queue.oldestQueuedAt.getTime() : null;
     const oldestQueuedAgeSeconds =
       ageMs === null ? null : ageMs <= 0 ? 0 : (ageMs - (ageMs % 1000)) / 1000;
 
-    try {
-      const health = await this.sidecar.health();
-      return {
-        queued: queue.queued,
-        failed: queue.failed,
-        oldestQueuedAgeSeconds,
-        dartRev: health.dartRev,
-        runtimeSpecVersion: health.runtimeSpecVersion,
-        replicaRootAgeSeconds: health.replicaRootAgeSeconds,
-        // A sidecar that answers can still know it cannot serve — a stale
-        // replica reports itself rather than waiting to fail at submission.
-        fault: health.degraded
-          ? fault(health.degraded, `sidecar reports itself degraded: ${health.degraded}`)
-          : null,
-      };
-    } catch (cause) {
-      // ONLY `SidecarTransportError` IS TURNED INTO A FAULT. Anything else is a
-      // bug in this process rather than a statement about the sidecar, and
-      // swallowing it here would report our own defect as the sidecar being
-      // down — sending an operator to restart a process that is fine.
-      if (!(cause instanceof SidecarTransportError)) throw cause;
-
-      return {
-        queued: queue.queued,
-        failed: queue.failed,
-        oldestQueuedAgeSeconds,
-        dartRev: null,
-        runtimeSpecVersion: null,
-        replicaRootAgeSeconds: null,
-        fault: fault(cause.faultCode, cause.message),
-      };
-    }
+    return {
+      queued: queue.queued,
+      failed: queue.failed,
+      oldestQueuedAgeSeconds,
+      // NOT RECORDED, not unhealthy (issue #108). The service computes all of
+      // this — `chain-info` prints it — and has nowhere to write it, and the
+      // panel may not dial (C48). Null is the honest answer and the panel says
+      // so in those words rather than rendering a zero.
+      observed: null,
+    };
   }
 
   // ── The enqueue, in one place ───────────────────────────────────────────

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import type { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -14,7 +16,6 @@ import {
 import { SUPPLY_CEILING } from "../ceiling";
 import { isAccepted, isRefusal } from "../errors";
 import { ChainSeam } from "../seam";
-import { MockSidecar } from "../testing/mock-sidecar";
 
 /**
  * SPEC-0004 C24/C25 — the seam's commands, against a real database.
@@ -31,7 +32,6 @@ import { MockSidecar } from "../testing/mock-sidecar";
 describe("SPEC-0004 C24/C25: the seam's commands", () => {
   let owner: Pool;
   let seam: ChainSeam;
-  let sidecar: MockSidecar;
 
   beforeAll(async () => {
     owner = ownerPool();
@@ -53,8 +53,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
   });
 
   beforeAll(() => {
-    sidecar = new MockSidecar();
-    seam = new ChainSeam(sidecar);
+    seam = new ChainSeam();
   });
 
   describe("tokenize", () => {
@@ -396,34 +395,42 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
     });
   });
 
-  describe("C25: nothing blocks on the sidecar", () => {
-    it("accepts a command with the sidecar DEAD — the outbox earning its keep", async () => {
-      // THE ACCEPTANCE TEST FOR THE WHOLE DESIGN, and the reason the app holds
-      // INSERT on `chain_jobs` (migration 0027). A command that needed the
-      // sidecar up in order to enqueue would make the outbox a pass-through,
-      // and the failure would only show up the first time the sidecar was down
-      // in production — which is the moment the queue was supposed to help.
-      sidecar.failWith("SidecarUnavailable");
-
+  describe("C25: nothing blocks on the chain", () => {
+    it("accepts a command with no worker running at all — the outbox earning its keep", async () => {
+      // THE ACCEPTANCE TEST FOR THE WHOLE DESIGN. It used to inject a mock
+      // sidecar and make it throw; since #105 there is no sidecar to inject,
+      // and the property is stronger for it: the seam CANNOT reach the service,
+      // so "the service is down" is not a state this test has to simulate. It
+      // is every state.
+      //
+      // Nothing drains the queue in this suite, so a command that needed the
+      // worker would hang or fail here rather than returning.
       const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
-      expect(isAccepted(result), "tokenize must succeed with the sidecar dead").toBe(true);
+      expect(isAccepted(result), "tokenize must succeed with nothing draining").toBe(true);
 
       const { rows } = await owner.query(
         `select state from chain_jobs where domain_ref = $1`,
         [ASSET_A],
       );
       expect(rows[0].state, "the job waits, queued").toBe("queued");
-      sidecar.recover();
     });
 
-    it("submits nothing to the sidecar during a command", async () => {
-      // The other half: not merely that the command survives a dead sidecar, but
-      // that it never speaks to a live one either. A command that submitted
-      // would be synchronous chain work wearing a queue's clothes.
-      const fresh = new MockSidecar();
-      const isolated = new ChainSeam(fresh);
-      await isolated.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
-      expect(fresh.submissionCount(), "sidecar submissions during a command").toBe(0);
+    it("writes a row matching the committed contract both sides read", async () => {
+      // C55 RE-AIMED (#105). The fixture is one file; this is the producer's
+      // witness, and `jobs::supply_from`'s tests in Rust are the consumer's.
+      // Previously the fixtures pinned `Sidecar.submit` — the channel nothing
+      // called — while this one went untested, which is how `enqueue` came to
+      // drop the supply with every check green.
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+
+      const { rows } = await owner.query(
+        `select kind, state, params from chain_jobs where domain_ref = $1`,
+        [ASSET_A],
+      );
+      const contract = JSON.parse(
+        await readFile(path.join(import.meta.dirname, "fixtures", "job-row.json"), "utf8"),
+      );
+      expect({ kind: rows[0].kind, state: rows[0].state, params: rows[0].params }).toEqual(contract);
     });
   });
 });

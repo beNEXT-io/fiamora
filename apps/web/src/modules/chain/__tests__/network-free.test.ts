@@ -7,7 +7,6 @@ import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SRC, code, sourceFiles } from "@/test/source-scan";
 import { ChainSeam } from "../seam";
-import { MockSidecar } from "../testing/mock-sidecar";
 
 /**
  * SPEC-0004 C54 — `pnpm chain` stays network-free, asserted by trying it.
@@ -113,27 +112,13 @@ describe("SPEC-0004 C54: the seam reaches no node in the deterministic gate", ()
     watch.restore();
   });
 
-  it("dials nothing while exercising every sidecar-facing path", async () => {
-    const sidecar = new MockSidecar();
-
-    // Every call the seam can make ON THE SIDECAR, driven for real. `health` is
-    // the seam's only outbound call, so it is exercised in both of its shapes:
-    // answering, and failing.
-    await sidecar.health();
-    await sidecar.submit({ kind: "tokenize", domainRef: "a", params: { supply: 1n } });
-    await sidecar.submit({ kind: "tokenize", domainRef: "a", params: { supply: 1n } });
-    sidecar.failWith("SidecarUnavailable");
-    await sidecar.health().catch(() => undefined);
-    sidecar.recover();
-    await sidecar.health();
-
-    expect(watch.dials, "outbound connections attempted while driving the mock").toEqual([]);
-  });
-
   it("constructs the seam without dialling anything", () => {
-    // Construction is where a real client would open a connection pool, and it
-    // is the one moment no test's assertions would otherwise cover.
-    const seam = new ChainSeam(new MockSidecar());
+    // STRONGER SINCE #105, not weaker. The seam used to take a `Sidecar` and this
+    // test drove a mock through it; now there is no parameter and nothing to
+    // dial, so the property is structural. Kept because "structural" is a claim
+    // about today's code, and this is what notices when a future edit reaches
+    // for a client inside a constructor.
+    const seam = new ChainSeam();
     expect(seam).toBeInstanceOf(ChainSeam);
     expect(watch.dials, "outbound connections attempted while constructing the seam").toEqual([]);
   });
