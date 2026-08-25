@@ -80,6 +80,63 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       });
     });
 
+    /**
+     * THE ROW IS THE CONTRACT — and this test exists because CI was green over a
+     * broken hand-off.
+     *
+     * `params` WAS tested: in `mock.submit.*.json` and in `network-free`, against
+     * `Sidecar.submit`. But nothing calls `submit` (#105) — the outbox is the
+     * channel, and the outbox had no contract test at all. So the dead channel
+     * carried the fixtures while the live one carried the work, and `enqueue`
+     * dropped the supply on the floor with every check still passing. The
+     * founder's checkpoint caught it; the merge gate is what a merge gate is for.
+     *
+     * Asserted against the ROW rather than the return value, because the row is
+     * what the worker reads. A test on `Accepted` would have passed throughout.
+     */
+    it("writes the operator's supply into the row the worker reads", async () => {
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_234n);
+      expect(isAccepted(result), JSON.stringify(result)).toBe(true);
+
+      const { rows } = await owner.query(
+        `select params from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
+        [ASSET_A],
+      );
+      expect(rows).toHaveLength(1);
+      expect(
+        rows[0].params,
+        "the worker reads params.supply; a row without it is half a command",
+      ).toEqual({ supply: "1234" });
+    });
+
+    it("carries the supply as a STRING, because bigint does not survive JSON", async () => {
+      // Iron rule 1 and C26: amounts cross a boundary as integers or strings,
+      // never floats. `JSON.stringify(1n)` THROWS, so the alternative to a
+      // string is not a number — it is a lossy `Number()` above 2^53, and a
+      // token count reaches that sooner than it looks.
+      const big = 100_000_000n;
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, big);
+
+      const { rows } = await owner.query(
+        `select params ->> 'supply' as supply, jsonb_typeof(params -> 'supply') as kind
+           from chain_jobs where domain_ref = $1`,
+        [ASSET_A],
+      );
+      expect(rows[0].supply).toBe(big.toString());
+      expect(rows[0].kind, "stored as a JSON string, not a number").toBe("string");
+    });
+
+    it("leaves params null for a command that carries none", async () => {
+      // `settle` takes only a reference, so its row should say so rather than
+      // carry an empty object — "no parameters" and "parameters I forgot" must
+      // not look the same to the worker.
+      await seam.settle({ tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000f1" });
+      const { rows } = await owner.query(
+        `select params from chain_jobs where kind = 'settle'`,
+      );
+      expect(rows[0].params).toBeNull();
+    });
+
     it("converges on ONE job when called twice — C24", async () => {
       // The property C24 actually states. Two successful calls is not the
       // assertion; ONE job is. A unique index alone would converge by REFUSING,

@@ -124,7 +124,14 @@ export class ChainSeam {
         return refuse("AlreadyTokenized", `asset ${ref.assetId} already has a chain asset`);
       }
 
-      return this.enqueue(tx, ref.tenantId, "tokenize", domainRefOf(ref));
+      // THE SUPPLY TRAVELS WITH THE INTENT. It was validated above and then
+      // dropped: `enqueue` took no parameters, so the row carried a reference
+      // and nothing else, and the worker refused it with "job has no supply in
+      // params". CI was green over that hand-off because the only contract test
+      // pointed at `Sidecar.submit` — the channel nothing uses (#105).
+      return this.enqueue(tx, ref.tenantId, "tokenize", domainRefOf(ref), {
+        supply: supply.toString(),
+      });
     });
   }
 
@@ -410,10 +417,20 @@ export class ChainSeam {
     tenantId: string,
     kind: JobKind,
     domainRef: string,
+    /**
+     * The command's own parameters — SPEC-0004 C29's "intent", stored beside the
+     * reference because the reference alone is half a command.
+     *
+     * VALUES ARE STRINGS, and that is iron rule 1 rather than a serialisation
+     * detail: amounts cross this boundary as integers or strings, never floats
+     * (C26). A `bigint` does not survive `JSON.stringify` at all — it throws —
+     * so the alternative is not "a number", it is a lossy `Number()` above 2^53.
+     */
+    params?: Record<string, string>,
   ): Promise<Accepted> {
     const [inserted] = await tx
       .insert(chainJobs)
-      .values({ tenantId, kind, domainRef })
+      .values({ tenantId, kind, domainRef, params: params ?? null })
       .onConflictDoNothing({ target: [chainJobs.kind, chainJobs.domainRef] })
       .returning({ id: chainJobs.id });
 

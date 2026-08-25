@@ -623,15 +623,9 @@ async fn run_tokenize_job(
     // denied for table assets" — which is that clause working, not a bug. The
     // operator chose a supply at the screen, and the outbox is the only channel
     // between the app that took it and the worker that acts on it.
-    let supply = job
-        .params
-        .as_ref()
-        .and_then(|p| p.get("supply"))
-        .and_then(|v| v.as_i64())
-        .context(
-            "job has no supply in params — tokenize is an operator act CARRYING a supply (C9), \
-             and an outbox row without it is half a command",
-        )?;
+    // The worker's half of the outbox's type contract, extracted into `jobs` so
+    // it can be tested without a chain — see `jobs::supply_from`.
+    let supply = crate::jobs::supply_from(job.params.as_ref())?;
     anyhow::ensure!(
         supply > 0 && supply <= 100_000_000,
         "supply {supply} is outside the ceiling of 100,000,000 tokens per asset (C13)"

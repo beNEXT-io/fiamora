@@ -210,3 +210,73 @@ pub async fn requeue_due(db: &ChainDb) -> Result<u64> {
     }
     Ok(requeued)
 }
+
+/// Reads the supply a `tokenize` job carries — the worker's half of the
+/// outbox's type contract.
+///
+/// EXTRACTED SO IT CAN BE TESTED WITHOUT A CHAIN. It lived inline in the job
+/// runner, where the only way to exercise it was a full burst — which is how a
+/// type disagreement survived: the producer's contract test asserted the row's
+/// shape, and nothing asserted that the consumer could read it. A contract test
+/// on one side of a channel does not make the other side agree with it.
+pub fn supply_from(params: Option<&serde_json::Value>) -> Result<i64> {
+    let raw = params.and_then(|p| p.get("supply")).context(
+        "job has no supply in params — tokenize is an operator act CARRYING a supply (C9), \
+             and an outbox row without it is half a command",
+    )?;
+    let supply: i64 = raw
+        .as_str()
+        .context(
+            "params.supply must be a JSON string (iron rule 1: integers or strings, never floats)",
+        )?
+        .parse()
+        .context("params.supply is not a whole number")?;
+    Ok(supply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_string_the_seam_writes() {
+        // The exact shape `ChainSeam.enqueue` produces. This is the assertion
+        // that was missing: `as_i64()` returns None for a JSON string, so the
+        // worker reported "no supply" about a row that had one.
+        assert_eq!(supply_from(Some(&json!({"supply": "1000"}))).unwrap(), 1000);
+    }
+
+    #[test]
+    fn reads_a_supply_above_2_53() {
+        // Why a string rather than a number. This value is exact here and would
+        // not be through a JSON number in either language.
+        let big = "9007199254740993";
+        assert_eq!(
+            supply_from(Some(&json!({"supply": big}))).unwrap(),
+            9_007_199_254_740_993
+        );
+    }
+
+    #[test]
+    fn refuses_a_json_number_rather_than_coercing_it() {
+        // Permissiveness here would hide a contract change. If the producer ever
+        // emits a number that is drift, and it should stop the job.
+        let err = supply_from(Some(&json!({"supply": 1000}))).expect_err("a number must refuse");
+        assert!(format!("{err}").contains("must be a JSON string"), "{err}");
+    }
+
+    #[test]
+    fn refuses_a_missing_supply_with_the_message_the_checkpoint_saw() {
+        let err = supply_from(Some(&json!({}))).expect_err("missing must refuse");
+        assert!(format!("{err}").contains("half a command"), "{err}");
+        assert!(supply_from(None).is_err());
+    }
+
+    #[test]
+    fn refuses_a_float_and_a_non_number() {
+        assert!(supply_from(Some(&json!({"supply": "1.5"}))).is_err());
+        assert!(supply_from(Some(&json!({"supply": "1e9"}))).is_err());
+        assert!(supply_from(Some(&json!({"supply": "abc"}))).is_err());
+    }
+}
