@@ -560,6 +560,287 @@ pub async fn build_account_replica(api: &Api) -> Result<Replica> {
     Ok(tree)
 }
 
+/// Emits the signer's on-chain state as JSON — THE WALKTHROUGH'S SILENCE WITNESS.
+///
+/// `chain-gateway emit-signer-json`. Run by hand and by `pnpm chain:walkthrough`,
+/// never in the gate: it dials a node (C54).
+///
+/// # Why the nonce, and not our own tables
+///
+/// C1 says the chain is silent before tokenization, and the walkthrough asserts
+/// that as a NEGATIVE OBSERVATION across entity creation and asset creation. The
+/// cheap version of that assertion counts rows in `chain_jobs` and `chain_assets`
+/// and finds none — which proves only that WE wrote nothing down. It would pass
+/// unchanged if some code path submitted an extrinsic and forgot to record it,
+/// and that is exactly the failure C1 is about.
+///
+/// An account's nonce is the chain's own count of extrinsics it has accepted
+/// from that account. It is incremented by the runtime, not by us, and it cannot
+/// be incremented without a submission. Reading it at two marks and finding it
+/// equal is therefore an observation OF THE CHAIN that nothing was sent — the
+/// only claim worth making here, and one no sleep can fake.
+#[tokio::main]
+pub async fn emit_signer_json() -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let key = {
+        use crate::keys::MasterKeySource;
+        master.signing(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+
+    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
+        .await
+        .map_err(|_| anyhow::anyhow!("no response from {} within 20s", config.node_ws))?
+        .with_context(|| format!("could not connect to {}", config.node_ws))?;
+
+    let account = api
+        .query()
+        .system()
+        .account(key.account_id().into())
+        .await
+        .context("read System::Account")?;
+
+    // STDOUT IS THE PAYLOAD, so anything human goes to stderr. The walkthrough
+    // parses this, and a stray println here would make it parse a log line.
+    println!(
+        "{}",
+        serde_json::json!({
+            "network": config.network.to_string(),
+            "address": key.address(),
+            // The chain's own extrinsic counter for this account.
+            "nonce": account.nonce,
+            "free_balance": account.data.free.to_string(),
+        })
+    );
+    Ok(())
+}
+
+/// Claims and runs ONE queued tokenize job, then exits — the walkthrough's drain.
+///
+/// `chain-gateway drain-once`. The same claim and the same `run_tokenize_job`
+/// that `serve` uses, so what this proves is what that proves; the only
+/// difference is that it terminates, which is what makes it scriptable.
+///
+/// EXIT CODES ARE THE VERDICT. Zero when a job ran to completion, non-zero when
+/// the queue was empty or the job failed — a script that could not tell those
+/// apart would report a walkthrough as passing because nothing happened.
+#[tokio::main]
+pub async fn drain_once() -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let salt = std::env::var("CHAIN_CODE_SALT")
+        .context("CHAIN_CODE_SALT is not set — the neutral code generator needs it (C12)")?;
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    // The heartbeat and the chain-derived status, so the panel the walkthrough
+    // reads next has something honest to show. `serve` writes these every cycle;
+    // a one-shot drain that skipped them would leave the panel reporting a dead
+    // worker immediately after the worker did its job.
+    crate::reconcile::record_heartbeat(&db, INSTANCE).await?;
+
+    let job = match crate::jobs::claim(&db, "tokenize").await? {
+        Some(job) => job,
+        None => {
+            // TWO DIFFERENT FACTS, and reporting them as one sent a walkthrough
+            // failure to the wrong cause. "Nothing was enqueued" and "another
+            // worker already took it" both look like an empty queue from here,
+            // and only the second one has an obvious fix.
+            let running: i64 = sqlx::query_scalar(
+                "select count(*) from chain_jobs where kind = 'tokenize' and state = 'running'",
+            )
+            .fetch_one(db.untenanted_pool())
+            .await
+            .unwrap_or(0);
+            if running > 0 {
+                anyhow::bail!(
+                    "no QUEUED tokenize job — but {running} is already running. Another worker \
+                     claimed it (is `chain-gateway serve` up?); this drain has nothing to do."
+                );
+            }
+            anyhow::bail!("no queued tokenize job to drain — nothing was enqueued");
+        }
+    };
+
+    println!("▶ tokenize job {} (attempt {})", job.id, job.attempts);
+    match run_tokenize_job(&db, &config, &master, salt.as_bytes(), &job).await {
+        Ok(()) => {
+            crate::jobs::done(&db, &job).await?;
+            println!("  job done");
+        }
+        Err(e) => {
+            let why = format!("{e:#}");
+            crate::jobs::failed(&db, &job, &why).await?;
+            anyhow::bail!("job failed: {why}");
+        }
+    }
+
+    match full_status(&config).await {
+        Ok(status) => crate::reconcile::record_status(&db, &status).await?,
+        Err(e) => eprintln!("  status read failed (the job still completed): {e:#}"),
+    }
+    Ok(())
+}
+
+/// Writes the import-ready observer material for one tokenized asset.
+///
+/// `chain-gateway export-observer <domain-asset-uuid>`. The human half of the M1
+/// acceptance check: the founder imports these at
+/// <https://testnet-confidential.polymesh.live/> and watches the minted balance
+/// decrypt to exactly the supply that was tokenized.
+///
+/// # Nothing here reaches stdout
+///
+/// The file is written at mode 0600 into `services/chain/.local/`, which is
+/// gitignored, and the only thing printed is its path and a count. SPIKE-0001
+/// established that handling and it holds unchanged: this is worthless testnet
+/// material and is still treated as a secret, because the habit is the control —
+/// the day it is not testnet material, the habit is all that stands between the
+/// key and a terminal scrollback.
+///
+/// Treat the keys as burned once the check is done.
+#[tokio::main]
+pub async fn export_observer(asset_uuid: &str) -> Result<()> {
+    use crate::keys::{DerivationLabel, MasterKeySource};
+    use std::io::Write as _;
+
+    // FIRST, AND NOT ONLY FOR DOTENV. `Config::from_env` is where C4 lives: it
+    // refuses a single master seed on any non-testnet network. This command is
+    // the one that writes secret key material to disk, so it is the last place
+    // that guard should be skipped — and skipping it was the first draft, which
+    // read `CHAIN_DATABASE_URL` directly and worked only because its caller had
+    // already loaded the environment.
+    let config = Config::from_env()?;
+
+    let asset_id: uuid::Uuid = asset_uuid
+        .parse()
+        .with_context(|| format!("{asset_uuid:?} is not a uuid"))?;
+
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    // THROUGH THE QUEUE, not `chain_assets` directly. That table is tenant-scoped
+    // with FORCE RLS, so an untenanted read of it returns zero rows and no error —
+    // the silent-empty hazard `db.rs` documents, and the one that made the #110
+    // healing pass silently heal nothing. `chain_jobs` is the one table this role
+    // may read un-contexted (#103), so the tenant is discovered there first.
+    let tenant: uuid::Uuid = sqlx::query_scalar(
+        "select tenant_id from chain_jobs where kind = 'tokenize' and domain_ref = $1::text",
+    )
+    .bind(asset_id.to_string())
+    .fetch_optional(db.untenanted_pool())
+    .await?
+    .with_context(|| format!("no tokenize job for asset {asset_id} — has it been tokenized?"))?;
+
+    let (code, on_chain, supply, entity): (String, Option<i64>, i64, uuid::Uuid) = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select a.code, a.on_chain_asset_id, a.supply, i.legal_entity_id
+                       from chain_assets a
+                       join chain_issuer_accounts i on i.tenant_id = a.tenant_id
+                      where a.asset_id = $1",
+                )
+                .bind(asset_id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .context(
+                    "no chain asset with a recorded issuer account for that domain asset —                      the burst may not have completed",
+                )?;
+                Ok(row)
+            })
+        })
+        .await?;
+
+    let on_chain = on_chain.context("the chain asset has no on-chain id yet")?;
+
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+
+    // The two accounts that can see this asset's balances: the issuer, which
+    // holds the minted supply, and the platform seat, which is its mediator AND
+    // its auditor (one key, both roles — SPIKE-0001 measured that).
+    let roles = [
+        ("issuer", DerivationLabel::issuer(&entity.to_string())),
+        (
+            "platform mediator/auditor",
+            DerivationLabel::platform_tier0(),
+        ),
+    ];
+
+    let mut out = String::new();
+    out.push_str("# M1 walkthrough — observation-deck keys (TESTNET, THROWAWAY, BURN AFTER)\n\n");
+    out.push_str("Import at <https://testnet-confidential.polymesh.live/>.\n\n");
+    out.push_str(&format!(
+        "Asset under observation: on-chain id **{on_chain}**, code `{code}`, decimals 0.\n\nTokenized supply: **{supply}** — the issuer balance must decrypt to exactly this.\n\n"
+    ));
+    out.push_str(
+        "These keys are worthless testnet material and are still treated as secrets: this file is gitignored, mode 0600, and nothing here has been printed to a terminal.\n\n",
+    );
+
+    for (role, label) in &roles {
+        let keys = master.confidential(label)?;
+        let (acct, enc) = keys.public_key_bytes()?;
+        let seed = master.export_seed_hex(label)?;
+        out.push_str(&format!("## {role}\n\n"));
+        out.push_str(&format!("- derivation label: `{}`\n", label.as_str()));
+        out.push_str(&format!(
+            "- account public key   : `0x{}`\n",
+            hex::encode(&acct)
+        ));
+        out.push_str(&format!(
+            "- encryption public key: `0x{}`\n",
+            hex::encode(&enc)
+        ));
+        out.push_str(&format!("- **import seed (SECRET)**: `0x{}`\n\n", *seed));
+    }
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.local");
+    std::fs::create_dir_all(&dir).context("create services/chain/.local")?;
+    let file = dir.join(format!("observer-keys-{code}.md"));
+
+    // 0600 AT CREATION, not chmod'ed afterwards. A file created 0644 and
+    // tightened a moment later was world-readable for that moment, and on a
+    // shared machine that is the whole window an attacker needs.
+    let mut handle = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&file)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::File::create(&file)
+        }
+    }
+    .with_context(|| format!("open {} for writing", file.display()))?;
+    handle.write_all(out.as_bytes())?;
+
+    println!(
+        "wrote {} ({} accounts, mode 0600, network {}). Key material NOT printed.",
+        file.display(),
+        roles.len(),
+        config.network
+    );
+    println!("Import both at https://testnet-confidential.polymesh.live/ — the issuer balance");
+    println!("must decrypt to exactly {supply}. Treat the keys as burned afterwards.");
+    Ok(())
+}
+
 /// Runs one burst end to end, by hand — the development driver.
 ///
 /// The `serve` daemon drains `chain_jobs`; this takes its arguments directly so
