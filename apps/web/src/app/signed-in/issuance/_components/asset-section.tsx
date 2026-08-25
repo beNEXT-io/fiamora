@@ -11,6 +11,8 @@ import {
   createAsset,
   getTenantForUser,
 } from "@/modules/platform";
+import { ChainSeam, isRefusal } from "@/modules/chain";
+import { UnreachableSidecar } from "@/app/_lib/chain-seam";
 import {
   Banner,
   type BannerCode,
@@ -24,6 +26,81 @@ import {
   labelClass,
   submitClass,
 } from "./shared";
+
+/**
+ * The chain's side of one asset row.
+ *
+ * THREE STATES, and the middle one is the reason this is not a boolean: not
+ * tokenized, in flight, or on chain. A burst takes four extrinsics and about a
+ * minute, so "in flight" is a state an operator will actually see — and a UI
+ * that only knew "yes/no" would show nothing at all for the whole minute and
+ * look broken.
+ *
+ * The words are the ones C25 names: the UI "renders whatever reconciliation
+ * state the watcher has written and says so honestly".
+ */
+function ChainColumn({
+  assetId,
+  supply,
+  chain,
+  tokenize,
+}: {
+  assetId: string;
+  supply: bigint;
+  chain: { code: string; onChainAssetId: number | null; burstState: string } | undefined;
+  tokenize: (formData: FormData) => Promise<void>;
+}) {
+  if (chain?.onChainAssetId != null) {
+    return (
+      <span className="w-full font-mono text-xs text-neutral-600">
+        {`on chain — asset ${chain.onChainAssetId}, code ${chain.code}`}
+      </span>
+    );
+  }
+
+  if (chain) {
+    // In flight. The burst state is the watcher's own word for where it got to,
+    // shown rather than translated — an operator reading a log alongside this
+    // screen should see the same term in both.
+    return (
+      <span className="w-full text-xs text-neutral-600">
+        {`tokenizing — ${chain.burstState}`}
+      </span>
+    );
+  }
+
+  return (
+    <form action={tokenize} className="flex w-full items-baseline gap-2">
+      {/* EVERY VALUE FROM THE FORM, never closed over. A captured render value
+          BINDS the action and Next then omits the `$ACTION_ID_…` field that
+          `pnpm smoke` selects forms by — three occurrences in this repo.
+
+          NAMED `tokenizeAssetId`, NOT `assetId`, and the smoke test is why: the
+          offering form on the same page has a `<select name="assetId">`, and a
+          second element sharing that name made the harness's lookup ambiguous —
+          it found one and reported the other's options. A field name is part of
+          a page's namespace, not just its form's. */}
+      <input type="hidden" name="tokenizeAssetId" value={assetId} />
+      <label htmlFor={`tokenize-supply-${assetId}`} className="text-xs text-neutral-500">
+        Tokenize
+      </label>
+      {/* Defaulted to the asset's declared total supply, which is the number an
+          operator almost always means — and editable, because C9 says the act
+          CARRIES a supply rather than inferring one. */}
+      <input
+        id={`tokenize-supply-${assetId}`}
+        name="tokenizeSupply"
+        type="text"
+        inputMode="numeric"
+        defaultValue={supply.toString()}
+        className="w-28 rounded border border-neutral-300 px-2 py-1 text-xs"
+      />
+      <button type="submit" className="rounded bg-neutral-900 px-3 py-1 text-xs text-white">
+        Tokenize
+      </button>
+    </form>
+  );
+}
 
 /**
  * What `createAsset` applies when the form names no currency, stated here so
@@ -43,10 +120,13 @@ const DEFAULT_DENOMINATION = "GBP";
 export function AssetSection({
   assets,
   entities,
+  chainAssets,
   msg,
 }: {
   assets: AssetSummary[];
   entities: LegalEntitySummary[];
+  /** What the watcher has written, by domain asset id. Read-only (C23). */
+  chainAssets: Map<string, { code: string; onChainAssetId: number | null; burstState: string }>;
   msg: BannerCode | undefined;
 }) {
   async function create(formData: FormData) {
@@ -84,6 +164,72 @@ export function AssetSection({
     }
 
     redirect(`/signed-in/issuance?msg=${created ? "asset_created" : "asset_exists"}`);
+  }
+
+  /**
+   * TOKENIZE — SPEC-0004 C9. An operator act carrying a supply.
+   *
+   * "Initiated from the existing asset detail screen by an operator with the
+   * tenant's authority. It is never a side effect of any other flow, and there
+   * is no code path that tokenizes implicitly." This is that path, and it is the
+   * only one.
+   *
+   * IT ENQUEUES AND RETURNS (C25). Nothing here awaits a node — the seam writes
+   * intent to `chain_jobs` in this request's own transaction and the sidecar
+   * picks it up. That is why tokenizing works with the sidecar stopped: the
+   * outbox is what survives it, and a command that blocked on the chain would
+   * make the queue decorative.
+   *
+   * EVERY VALUE FROM THE FORM. Closing over a render value BINDS a server
+   * action, Next then omits the `$ACTION_ID_…` hidden field, and `pnpm smoke`
+   * — which selects forms by exactly that field — stops seeing it. Three
+   * occurrences in this repo already (CLAUDE.md's framework traps).
+   */
+  async function tokenize(formData: FormData) {
+    "use server";
+
+    const actor = await getSession();
+    if (!actor) redirect("/sign-in");
+    const owned = await getTenantForUser(actor.userId);
+    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+
+    const assetId = String(formData.get("tokenizeAssetId") ?? "");
+    const supplyRaw = String(formData.get("tokenizeSupply") ?? "");
+
+    // Parsed as an integer count, never a float (C26/iron rule 1). `BigInt`
+    // throws on anything that is not a whole number, which is the refusal we
+    // want — `Number()` would silently accept "1e9" and "1.5".
+    let supply: bigint;
+    try {
+      supply = BigInt(supplyRaw);
+    } catch {
+      redirect("/signed-in/issuance?msg=asset_tokenize_supply");
+    }
+
+    const seam = new ChainSeam(new UnreachableSidecar());
+    const outcome = await seam.tokenize({ tenantId: owned.id, assetId }, supply);
+
+    if (isRefusal(outcome)) {
+      // The taxonomy's two voices (#92): a refusal is a decision and renders in
+      // refusal tone. `SupplyAboveCeiling` names the ceiling, so the operator
+      // gets a number rather than a shrug.
+      //
+      // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE. The first draft built the
+      // code in a ternary and interpolated it — and `banner-codes` counts
+      // emitters its static scan cannot resolve, asking for a decision rather
+      // than a bumped number. This is the decision: written out, the three codes
+      // are visible to the scan, so the orphan check covers them and a code
+      // renamed in one place fails rather than 404-ing a banner.
+      if (outcome.code === "SupplyAboveCeiling") {
+        redirect("/signed-in/issuance?msg=asset_tokenize_ceiling");
+      }
+      if (outcome.code === "AlreadyTokenized") {
+        redirect("/signed-in/issuance?msg=asset_tokenize_already");
+      }
+      redirect("/signed-in/issuance?msg=asset_tokenize_supply");
+    }
+
+    redirect("/signed-in/issuance?msg=asset_tokenize_queued");
   }
 
   // One issuer means no choice to make; two or more means the form must not
@@ -137,6 +283,18 @@ export function AssetSection({
                       <span className="text-xs text-neutral-600">
                         {`${asset.denominationCurrency} (${currencyLabel(asset.denominationCurrency)})`}
                       </span>
+
+                      {/* THE CHAIN COLUMN — SPEC-0004 C9, C25.
+                          Whatever the watcher has written, said honestly. Not a
+                          spinner waiting on a node: this page reads Postgres, so
+                          a stopped sidecar shows stale progress rather than
+                          failing to render. */}
+                      <ChainColumn
+                        assetId={asset.id}
+                        supply={asset.totalSupply}
+                        chain={chainAssets.get(asset.id)}
+                        tokenize={tokenize}
+                      />
                     </li>
                   ))}
                 </ul>

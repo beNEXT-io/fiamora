@@ -68,6 +68,16 @@ confirmed upstream, 23 Aug.
 
 ## Consequences
 
+- **The production Tier-0 ceremony includes ON-CHAIN REGISTRATION of the
+  platform account, not only key derivation.** *(Added 2026-08-25, from
+  SPEC-0004 PR 4b.)* Deriving the mediator/auditor key is not enough for it to
+  be usable: `create_asset` refuses to name a mediator that is not a registered
+  confidential account. So the ceremony has a chain step, it must happen before
+  the first asset names those seats, and — because seats are fixed at
+  `create_asset` with no rotation — getting it wrong is answered by migration
+  rather than by re-registering.
+
+
 - Testnet tracer keys live in the service's `.env` (0600, gitignored by a
   root rule, never committed, treated as burned on exposure) — acceptable
   **only** because they are throwaway testnet material behind the KMS-shaped

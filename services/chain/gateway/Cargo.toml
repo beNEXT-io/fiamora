@@ -89,6 +89,10 @@ hex = "0.4"
 anyhow = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# The testnet onboarding service is HTTP, not an extrinsic — issuing an identity
+# is authority we do not have. rustls rather than native-tls so the build needs
+# no system OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 dotenvy = "0.15"
 # ALREADY IN THE LOCKFILE — `polymesh-dart` pulls sqlx transitively, so making it
 # a direct dependency moves no version and cannot disturb the eighteen-fork patch
@@ -103,6 +107,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 rand = "0.8"
+rand_chacha = "0.3"
 
 # The generated module carries `cfg(feature = "ink")` and friends from
 # polymesh-api's own feature set. We do not define those, and cargo rightly warns

@@ -288,6 +288,15 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        tbl: "chain_evidence",
+        polname: "chain_evidence_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         tbl: "chain_holdings_events",
         polname: "chain_holdings_events_tenant_isolation",
         cmd: "*",
@@ -313,6 +322,27 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // A QUEUE MUST BE VISIBLE TO ITS DRAIN — issue #103, ruled 25 Aug.
+        //
+        // The one deliberate widening in the chain slice, and every field here
+        // is load-bearing. `cmd: "r"` — SELECT only, so the tenant policy alone
+        // still governs INSERT and UPDATE for the service too. `roles:
+        // "fiamora_chain"` — role-scoped, so `fiamora_app` is untouched and the
+        // producer can still enqueue only into its own tenant. And it is
+        // `chain_jobs` alone: an un-contexted read of any other chain table
+        // still returns nothing.
+        //
+        // If this row ever reads `cmd: "*"`, the service has gained un-contexted
+        // WRITES and the narrowing is gone.
+        tbl: "chain_jobs",
+        polname: "chain_jobs_service_drain",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
       },
       {
         tbl: "chain_jobs",
@@ -562,6 +592,10 @@ describe("security substrate", () => {
      */
     const DELIBERATE_WIDENINGS = [
       "assets_participant_read",
+      // SPEC-0004 #103. The queue's drain must see the queue: discovery is
+      // cross-tenant, action is tenant-scoped. SELECT-only, which is what keeps
+      // it inside this list's own second assertion.
+      "chain_jobs_service_drain",
       "invitations_token_read",
       "kyc_cases_provider_ref_read",
       "kyc_cases_self_read",
@@ -867,6 +901,8 @@ describe("security substrate", () => {
         //     with no settlement behind it (the issuer's own mint).
         // In each case a row that HAS the parent has a same-tenant one.
         "chain_assets: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
+        "chain_evidence: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
+        "chain_evidence: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "chain_holdings_events: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_holdings_events: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "chain_investor_accounts: FOREIGN KEY (tenant_id, participation_id) REFERENCES participations(tenant_id, id)",
@@ -1339,7 +1375,12 @@ describe("security substrate", () => {
       "chain_settlement_legs",
       "chain_settlements",
     ] as const;
-    const APPEND_ONLY_PROJECTION = "chain_holdings_events";
+    /**
+     * The two append-only tables: the holdings projection (C19) and the
+     * evidence table (#104). Both hold facts that a correction ADDS to rather
+     * than rewrites, and both carry that as a grant rather than a convention.
+     */
+    const APPEND_ONLY = ["chain_evidence", "chain_holdings_events"] as const;
     /** The outbox — the one table the app writes to, and only by INSERT. */
     const OUTBOX = "chain_jobs";
 
@@ -1363,7 +1404,7 @@ describe("security substrate", () => {
       );
 
       const expected = [
-        ...[...RECONCILIATION, APPEND_ONLY_PROJECTION]
+        ...[...RECONCILIATION, ...APPEND_ONLY]
           .slice()
           .sort()
           .map((t) => ({
@@ -1381,13 +1422,15 @@ describe("security substrate", () => {
             // acquired a second writer of its state machine.
             privs: t === OUTBOX ? "INSERT,SELECT" : "SELECT",
           })),
-        ...[...RECONCILIATION, APPEND_ONLY_PROJECTION]
+        ...[...RECONCILIATION, ...APPEND_ONLY]
           .slice()
           .sort()
           .map((t) => ({
             grantee: "fiamora_chain",
             table_name: t,
-            privs: t === APPEND_ONLY_PROJECTION ? "INSERT,SELECT" : "INSERT,SELECT,UPDATE",
+            privs: (APPEND_ONLY as readonly string[]).includes(t)
+              ? "INSERT,SELECT"
+              : "INSERT,SELECT,UPDATE",
           })),
       ];
 
@@ -1425,7 +1468,7 @@ describe("security substrate", () => {
      * generically. Stated per table anyway, for the same reason B12 states it:
      * a generic failure says "some table regressed", and a named one says which.
      */
-    for (const table of [...RECONCILIATION, APPEND_ONLY_PROJECTION]) {
+    for (const table of [...RECONCILIATION, ...APPEND_ONLY]) {
       it(`${table}: RLS is enabled AND forced`, async () => {
         const { rows } = await owner.query(
           `select relrowsecurity, relforcerowsecurity from pg_class

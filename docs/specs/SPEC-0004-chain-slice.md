@@ -215,6 +215,15 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   version (confirmed upstream 23 Aug) — and the reversed order is **never**
   adapted to, because an adapter breaks silently the moment upstream fixes it.
   Adoption of a fixed upstream path is a register item (ADR-0009 item 9).
+- **C6a — Mediator and auditor keys must be REGISTERED confidential accounts
+  before `create_asset` names them.** *Added by PR 4b (2026-08-25), paid for on
+  chain.* The first burst registered only the issuer's account and `create_asset`
+  refused with `Confidential account hasn't been registered yet` — because the
+  platform key is named as mediator and auditor on the asset, and the pallet
+  requires a mediator to be a registered confidential account. **A key that only
+  ever appears in someone else's key set still has to exist.** Both registrations
+  travel in one `AccountRegistrationProof`, which takes a slice — so it stays one
+  extrinsic and one fee.
 - **C6 — Issuer chain identity is provisioned at tokenization.** The issuer's
   DID (first time only), confidential account registration, and the asset's
   registration happen as part of the tokenize act — not at sign-in, not at
@@ -260,8 +269,19 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   re-measure rider.
 - **C14 — Each extrinsic's evidence is captured as it confirms.** For every step
   of the burst: extrinsic hash, block number, block hash, timestamp, and the
-  events matched. Written by the watcher as each confirms, so the panel fills
-  link by link rather than all at once.
+  events matched. Written by the watcher as each confirms, into
+  **`chain_evidence`**, so the panel fills link by link rather than all at once.
+
+  *Amended by PR 4b (2026-08-25), and the original table shapes were incomplete
+  against this criterion.* PR 4b was the first code to actually capture evidence
+  and found there was nowhere to put it: across the seven tables PR 1 built —
+  exactly as the shapes below specified — the only evidence-shaped columns were
+  the two `registration_extrinsic` fields and the projection's block number.
+  `create_asset`'s extrinsic, **every block hash**, and the matched events had no
+  home at all. The block hash is the one that matters most in practice, because
+  it is what a subscan link is built from and "fills link by link" is this
+  criterion's stated purpose. **The criteria and the shapes disagreed, and the
+  shapes lost** (issue #104).
 
 ### Tables (ADR-0014/0015, ADR-0010)
 
@@ -677,6 +697,37 @@ Current holdings are a **derived read** — a sum over this stream — never a
 stored balance. Display goes through `ledger`'s arithmetic for the same reason
 the audit surface does: the ceiling on reads is tamper evidence.
 
+### `chain_evidence` — what the chain confirmed
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid pk | |
+| `tenant_id` | uuid not null | FK → `tenants(id)` |
+| `chain_asset_id` | uuid | composite FK → `chain_assets(tenant_id, id)` |
+| `settlement_id` | uuid | composite FK → `chain_settlements(tenant_id, id)` |
+| `step` | text not null | which chain action this notarises |
+| `extrinsic_hash` | bytea | the submission's own hash |
+| `block_number` | bigint not null | |
+| `block_hash` | bytea not null | what the subscan link is built from |
+| `events` | text not null | the matched events, as a summary |
+| `observed_at` | timestamptz not null | |
+| `created_at` | timestamptz not null | |
+
+**Exactly one anchor**, by CHECK — `(chain_asset_id is not null)::int +
+(settlement_id is not null)::int = 1`. Both arms exist from birth: the burst
+notarises against a chain asset, and PR 7/8's settlement steps against a
+settlement, which the panel's per-settlement extrinsic links already require.
+
+**One table, not two**, and Q3's *reasoning* is what applies rather than its
+outcome: the account tables split because their foreign relationships genuinely
+differ — an issuer account belongs to a legal entity, an investor account to a
+participation — so one table would have meant nullable arms on both. Evidence's
+relationship is uniform: every row says "this notarises a chain action for X".
+
+**Append-only by grant** (iron rule 3): `fiamora_chain` holds SELECT and INSERT,
+`fiamora_app` SELECT, and UPDATE and DELETE are granted to nobody. Evidence that
+can be edited is not evidence; a correction is a new row.
+
 ### `chain_jobs` — the outbox
 
 | Column | Type | Notes |
@@ -685,6 +736,7 @@ the audit surface does: the ceiling on reads is tamper evidence.
 | `tenant_id` | uuid not null | |
 | `kind` | text not null | `tokenize \| provision_investor_account \| settle \| mediate \| claim \| revert` |
 | `domain_ref` | text not null | the idempotency key (C24); `unique(kind, domain_ref)` |
+| `params` | jsonb | the command's own parameters — intent, never a proof |
 | `state` | text not null | `queued \| running \| done \| failed` |
 | `attempts` | integer not null default 0 | |
 | `last_attempt_at`, `next_attempt_at` | timestamptz | |
@@ -692,6 +744,14 @@ the audit surface does: the ceiling on reads is tamper evidence.
 | `created_at` | timestamptz not null | |
 
 The job stores **intent only** — never a built proof (C29).
+
+*`params` added by PR 4b (2026-08-25).* C29 forbids storing a **proof**, which is
+perishable; a parameter is not. The seam's own signature is
+`tokenize(assetRef, supply)`, so an outbox carrying only the reference records
+half a command. It became load-bearing rather than tidy the moment the service
+tried to read the supply from `assets` and was correctly refused — C21 grants the
+chain role nothing on SPEC-0003's tables, so the outbox is the only channel
+between the app that took the operator's number and the worker that acts on it.
 
 ---
 

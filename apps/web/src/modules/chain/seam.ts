@@ -124,7 +124,14 @@ export class ChainSeam {
         return refuse("AlreadyTokenized", `asset ${ref.assetId} already has a chain asset`);
       }
 
-      return this.enqueue(tx, ref.tenantId, "tokenize", domainRefOf(ref));
+      // THE SUPPLY TRAVELS WITH THE INTENT. It was validated above and then
+      // dropped: `enqueue` took no parameters, so the row carried a reference
+      // and nothing else, and the worker refused it with "job has no supply in
+      // params". CI was green over that hand-off because the only contract test
+      // pointed at `Sidecar.submit` — the channel nothing uses (#105).
+      return this.enqueue(tx, ref.tenantId, "tokenize", domainRefOf(ref), {
+        supply: supply.toString(),
+      });
     });
   }
 
@@ -190,6 +197,33 @@ export class ChainSeam {
   }
 
   // ── Reads — Postgres only ───────────────────────────────────────────────
+
+  /**
+   * Every chain asset in a tenant, keyed by domain asset id.
+   *
+   * The list form of `chainAssetFor`, because the issuance screen renders many
+   * assets and asking per row would be N queries for one page. Reads Postgres
+   * only, like every read here — it shows what the WATCHER wrote (C23, C25),
+   * never what a chain says right now.
+   */
+  async chainAssetsByAsset(tenantId: string): Promise<Map<string, ChainAssetView>> {
+    return withTenant(tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          assetId: chainAssets.assetId,
+          id: chainAssets.id,
+          code: chainAssets.code,
+          onChainAssetId: chainAssets.onChainAssetId,
+          supply: chainAssets.supply,
+          decimals: chainAssets.decimals,
+          burstState: chainAssets.burstState,
+          completedAt: chainAssets.completedAt,
+        })
+        .from(chainAssets);
+
+      return new Map(rows.map(({ assetId, ...view }) => [assetId, view]));
+    });
+  }
 
   /** C24/C10's read side: the chain identity of a domain asset, or null. */
   async chainAssetFor(ref: AssetRef): Promise<ChainAssetView | null> {
@@ -383,10 +417,20 @@ export class ChainSeam {
     tenantId: string,
     kind: JobKind,
     domainRef: string,
+    /**
+     * The command's own parameters — SPEC-0004 C29's "intent", stored beside the
+     * reference because the reference alone is half a command.
+     *
+     * VALUES ARE STRINGS, and that is iron rule 1 rather than a serialisation
+     * detail: amounts cross this boundary as integers or strings, never floats
+     * (C26). A `bigint` does not survive `JSON.stringify` at all — it throws —
+     * so the alternative is not "a number", it is a lossy `Number()` above 2^53.
+     */
+    params?: Record<string, string>,
   ): Promise<Accepted> {
     const [inserted] = await tx
       .insert(chainJobs)
-      .values({ tenantId, kind, domainRef })
+      .values({ tenantId, kind, domainRef, params: params ?? null })
       .onConflictDoNothing({ target: [chainJobs.kind, chainJobs.domainRef] })
       .returning({ id: chainJobs.id });
 

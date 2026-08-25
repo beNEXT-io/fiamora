@@ -39,6 +39,11 @@
 
 use anyhow::{anyhow, Result};
 use hkdf::Hkdf;
+// sp_core comes through the client's re-export rather than a direct dependency:
+// a second copy at a different version would be a different `Pair` type, and the
+// signer would not typecheck against the one `execute` wants.
+use polymesh_api_client::sp_core::{self, Pair as _};
+use polymesh_api_client::PairSigner;
 use polymesh_dart::AccountKeys;
 use sha2::Sha256;
 
@@ -140,17 +145,21 @@ impl std::fmt::Debug for ConfidentialKeys {
     }
 }
 
-/// A handle to an sr25519 signing key. Submits extrinsics, pays fees.
+/// An sr25519 signing key. Submits extrinsics, pays fees.
 ///
-/// AN OPAQUE HANDLE RATHER THAN A KEY, and in PR 3 that is all it can be: this
-/// service signs nothing. It exists now because C3 asks for the separation to be
-/// structural from the start, and a type introduced alongside its first use is a
-/// type introduced after the first place it should have been used.
+/// PR 3 made this an opaque handle because nothing signed. PR 4b gives it the
+/// keypair — and note what it still does NOT gain: a way to hand its bytes out.
+/// The only things that leave are the SS58 address (public, and the founder must
+/// see it to fund it) and a `PairSigner` the submitter passes straight to
+/// `execute`. C8 is unchanged; what changed is that the key now exists.
 ///
-/// PR 4 gives it a real signer. What it will NOT gain is a way to hand its bytes
-/// out — the same C8 rule that governs `ConfidentialKeys`.
+/// STILL NOT INTERCHANGEABLE WITH `ConfidentialKeys` (C3). Different type,
+/// different constructor, no conversion in either direction — asserted by the
+/// `compile_fail` doctests below, which are the only kind of test that claim
+/// has in Rust.
 pub struct SigningKeyRef {
     label: DerivationLabel,
+    pair: sp_core::sr25519::Pair,
 }
 
 impl SigningKeyRef {
@@ -158,12 +167,42 @@ impl SigningKeyRef {
     pub fn label(&self) -> &DerivationLabel {
         &self.label
     }
+
+    /// The SS58 address. PUBLIC — and it has to be, because the founder funds it.
+    ///
+    /// Polymesh testnet uses SS58 prefix 42.
+    pub fn address(&self) -> String {
+        use sp_core::crypto::Ss58Codec;
+        self.pair
+            .public()
+            .to_ss58check_with_version(sp_core::crypto::Ss58AddressFormat::custom(42))
+    }
+
+    /// The account id, for chain queries about this signer.
+    pub fn account_id(&self) -> [u8; 32] {
+        self.pair.public().0
+    }
+
+    /// A signer for one submission.
+    ///
+    /// Hands out a `PairSigner`, not the pair — the submitter needs something
+    /// that can sign and nothing that can be exported. A fresh one per call
+    /// because `execute` takes `&mut` and tracks a nonce.
+    pub fn signer(&self) -> PairSigner<sp_core::sr25519::Pair> {
+        PairSigner::new(self.pair.clone())
+    }
 }
 
 impl std::fmt::Debug for SigningKeyRef {
+    /// Label and PUBLIC address. Never the seed — same reason as
+    /// `ConfidentialKeys`: a derived `Debug` prints the secret the first time
+    /// anybody reaches for `{:?}`, which is always in the place things are
+    /// going wrong.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SigningKeyRef")
             .field("label", &self.label.as_str())
+            .field("address", &self.address())
+            .field("secret", &"<redacted>")
             .finish()
     }
 }
@@ -236,12 +275,20 @@ impl MasterKeySource for EnvMasterSeed {
     }
 
     fn signing(&self, label: &DerivationLabel) -> Result<SigningKeyRef> {
-        // PR 3 signs nothing, so this yields the handle and derives no key
-        // material. The derivation is still exercised, so a master that cannot
-        // derive fails here rather than in PR 4's first submission.
-        let _ = self.derive_seed(label)?;
+        // THE SAME HKDF, A DIFFERENT LABEL NAMESPACE. Both key classes come from
+        // one master (C4, testnet only), and they must never be the same 32
+        // bytes — an sr25519 seed and an ElGamal seed derived identically would
+        // make one key's compromise the other's.
+        //
+        // `sign/` prefixes the label rather than a second salt, because HKDF's
+        // info parameter is exactly the domain separator for this: same salt,
+        // same master, different info, provably unrelated outputs.
+        let namespaced = DerivationLabel(format!("sign/{}", label.as_str()));
+        let seed = self.derive_seed(&namespaced)?;
+        let pair = sp_core::sr25519::Pair::from_seed(&seed);
         Ok(SigningKeyRef {
             label: label.clone(),
+            pair,
         })
     }
 }
@@ -367,13 +414,64 @@ mod tests {
     }
 
     #[test]
-    fn a_signing_handle_carries_a_label_and_no_key() {
-        // C3: the signing side is a HANDLE in PR 3, because this service signs
-        // nothing. What it must never gain is a way to hand bytes out.
+    fn a_signing_key_shows_its_address_and_never_its_secret() {
+        // C8. The address is public and MUST be visible — the founder funds it
+        // from a faucet. The seed must not be, and `Debug` is where it would
+        // escape first.
         let source = EnvMasterSeed::new(MASTER.into());
-        let handle = source.signing(&DerivationLabel::platform_tier0()).unwrap();
-        let rendered = format!("{handle:?}");
+        let key = source.signing(&DerivationLabel::platform_tier0()).unwrap();
+        let rendered = format!("{key:?}");
         assert!(rendered.contains("platform/"), "{rendered}");
+        assert!(rendered.contains(&key.address()), "the address must show");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
         assert!(!rendered.contains(MASTER), "{rendered}");
+    }
+
+    #[test]
+    fn the_signing_address_is_deterministic_so_funding_it_once_is_enough() {
+        // The founder faucet-funds one address. If derivation drifted, the next
+        // run would sign as a different, unfunded account — and the failure
+        // would be an out-of-funds dispatch error, which names nothing about
+        // derivation.
+        let source = EnvMasterSeed::new(MASTER.into());
+        let a = source.signing(&DerivationLabel::platform_tier0()).unwrap();
+        let b = source.signing(&DerivationLabel::platform_tier0()).unwrap();
+        assert_eq!(a.address(), b.address());
+        assert!(
+            a.address().len() > 40,
+            "an SS58 address, got {}",
+            a.address()
+        );
+    }
+
+    #[test]
+    fn the_two_key_classes_never_share_derived_bytes() {
+        // C3's substance rather than its type signature. Both classes come from
+        // one master on testnet (C4), and the label namespace is what keeps them
+        // apart: if `sign/x` and `x` produced the same 32 bytes, one key's
+        // compromise would be the other's, and the type separation would be
+        // decoration over a shared secret.
+        let source = EnvMasterSeed::new(MASTER.into());
+        let label = DerivationLabel::issuer("e-1");
+        let signing_seed = source
+            .derive_seed(&DerivationLabel(format!("sign/{}", label.as_str())))
+            .unwrap();
+        let confidential_seed = source.derive_seed(&label).unwrap();
+        assert_ne!(signing_seed, confidential_seed);
+    }
+
+    #[test]
+    fn different_labels_give_different_signing_addresses() {
+        let source = EnvMasterSeed::new(MASTER.into());
+        assert_ne!(
+            source
+                .signing(&DerivationLabel::issuer("e-1"))
+                .unwrap()
+                .address(),
+            source
+                .signing(&DerivationLabel::issuer("e-2"))
+                .unwrap()
+                .address()
+        );
     }
 }

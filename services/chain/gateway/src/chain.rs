@@ -29,7 +29,7 @@ use crate::version::{DART_REV, METADATA_SOURCE};
 /// a migration, a grant ruling and a new guard row — a spec surprise, so it is a
 /// question in the PR body rather than a table in this diff. SPIKE-0001 proved
 /// the shape is identical when the backend swaps.
-type Replica = ProverCurveTree<
+pub type Replica = ProverCurveTree<
     ACCOUNT_TREE_L,
     ACCOUNT_TREE_M,
     AccountTreeConfig,
@@ -385,4 +385,351 @@ pub async fn vendor_metadata() -> Result<()> {
     println!("\n✓ vendored to {}", blob.display());
     println!("  COMMIT BOTH FILES. Codegen reads the blob; the preflight reads the record.");
     Ok(())
+}
+
+/// Reads the DID the chain holds for a signing account, if any.
+///
+/// THE CHAIN IS WHAT DECIDES. Onboarding's HTTP reply reports a DID; this asks
+/// the ledger. A service that answered success while its registrar failed would
+/// otherwise send the burst on with an identity that does not exist, and the
+/// failure would surface three extrinsics later as something unrelated.
+pub async fn did_for(api: &Api, account: [u8; 32]) -> Result<Option<crate::identity::Did>> {
+    let record = api
+        .query()
+        .identity()
+        .key_records(account.into())
+        .await
+        .context("read Identity::KeyRecords")?;
+
+    // `KeyRecord` has three arms and only two are an identity. A multisig signer
+    // key belongs to a multisig, not to a DID — mapping it to one would invent an
+    // identity for an account that has none, and the burst would then submit as
+    // something the chain does not recognise. Matched exhaustively so a fourth
+    // arm is a compile error rather than a silent default.
+    use crate::polymesh::types::polymesh_primitives::secondary_key::KeyRecord;
+    Ok(match record {
+        Some(KeyRecord::PrimaryKey(did)) => Some(crate::identity::Did(did.0)),
+        Some(KeyRecord::SecondaryKey(did)) => Some(crate::identity::Did(did.0)),
+        Some(KeyRecord::MultiSigSignerKey(_)) => None,
+        None => None,
+    })
+}
+
+/// Reports the service's chain identity — the founder's funding step.
+///
+/// The signing address is derived from the master, so it is the same every run
+/// and needs funding exactly once. This prints it, says whether the chain knows
+/// it, and reports its balance — which is the three things somebody needs before
+/// the first burst can pay a fee.
+#[tokio::main]
+pub async fn identity_info() -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let key = {
+        use crate::keys::MasterKeySource;
+        master.signing(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+
+    println!("── the service's chain identity ─────────────────");
+    println!("network   : {}", config.network);
+    println!("address   : {}", key.address());
+
+    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
+        .await
+        .map_err(|_| anyhow::anyhow!("no response from {} within 20s", config.node_ws))?
+        .with_context(|| format!("could not connect to {}", config.node_ws))?;
+
+    let balance = api
+        .query()
+        .system()
+        .account(key.account_id().into())
+        .await
+        .context("read System::Account")?;
+    // POLYX has six decimals. Rendered as a whole number and a remainder rather
+    // than a float — the money rules are not suspended because this is a fee
+    // balance (iron rule 1's spirit; the chain's own unit is an integer).
+    let free = balance.data.free;
+    println!(
+        "balance   : {}.{:06} POLYX",
+        free / 1_000_000,
+        free % 1_000_000
+    );
+
+    match did_for(&api, key.account_id()).await? {
+        Some(did) => {
+            println!("DID       : {}", did.hex());
+            println!("\n✓ this account has an identity and can submit");
+        }
+        None => {
+            println!("DID       : none");
+            println!(
+                "\nThis account has no identity yet. On testnet, onboarding issues one \n\
+                 together with 100,000 POLYX:\n\n    \
+                 cargo run --bin chain-gateway -- onboard\n\n\
+                 Measured in SPIKE-0001: onboarding grants an identity and funds, and \n\
+                 ZERO CDD claims — do not build a gate on CustomerDueDiligence here."
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Asks testnet onboarding for an identity, then reads the chain back.
+#[tokio::main]
+pub async fn onboard_identity() -> Result<()> {
+    let config = Config::from_env()?;
+    anyhow::ensure!(
+        config.network.is_testnet(),
+        "onboarding is a testnet-only hosted service; {} is not a testnet",
+        config.network
+    );
+
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let key = {
+        use crate::keys::MasterKeySource;
+        master.signing(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+
+    let api = Api::new(&config.node_ws).await?;
+    if let Some(did) = did_for(&api, key.account_id()).await? {
+        println!("already onboarded: {}", did.hex());
+        return Ok(());
+    }
+
+    println!("requesting an identity for {}", key.address());
+    crate::identity::onboard(&key).await?;
+
+    // Read it back. Onboarding is asynchronous on the chain's side, so this
+    // polls rather than assuming — and reports honestly if it has not landed.
+    for attempt in 1..=10 {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        if let Some(did) = did_for(&api, key.account_id()).await? {
+            println!("\n✓ the chain confirms: {}", did.hex());
+            return Ok(());
+        }
+        println!("  not on chain yet (attempt {attempt}/10)");
+    }
+    anyhow::bail!(
+        "onboarding accepted the request but no identity appeared within a minute. \
+         Re-run `identity` to check; do not re-onboard, which is rate limited."
+    )
+}
+
+/// Rebuilds the prover's view of the account curve tree from chain state.
+///
+/// THE PROVER CANNOT BUILD A MEMBERSHIP PROOF WITHOUT IT, and it is read at
+/// submission rather than cached — a root that has moved makes a proof invalid
+/// (C31), so a tree held from an earlier call is a proof that will fail.
+///
+/// `set_block_number` is not decoration: the proof carries the root's block, and
+/// a tree that does not know which block it represents produces a proof the
+/// pallet cannot match against its own history.
+pub async fn build_account_replica(api: &Api) -> Result<Replica> {
+    let height = api
+        .query()
+        .confidential_assets()
+        .account_curve_tree_height()
+        .await?;
+    let next = api
+        .query()
+        .confidential_assets()
+        .next_account_leaf_index()
+        .await?;
+
+    let mut tree = Replica::new(height)?;
+    for i in 0..next {
+        if let Some(leaf) = api.query().confidential_assets().account_leaves(i).await? {
+            tree.insert(Decode::decode(&mut &leaf.encode()[..])?)?;
+        }
+    }
+
+    let update = api
+        .query()
+        .confidential_assets()
+        .account_curve_tree_last_update()
+        .await?;
+    tree.set_block_number(update.block_number)?;
+    println!(
+        "  replica: {next} leaves, root at block {}",
+        update.block_number
+    );
+    Ok(tree)
+}
+
+/// Runs one burst end to end, by hand — the development driver.
+///
+/// The `serve` daemon drains `chain_jobs`; this takes its arguments directly so
+/// a burst can be exercised without a queue behind it. Both call the same
+/// `burst::run`, so what this proves is what that proves.
+#[tokio::main]
+pub async fn tokenize_now(stable_id: &str, supply: u64) -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+
+    let salt = std::env::var("CHAIN_CODE_SALT")
+        .context("CHAIN_CODE_SALT is not set — the neutral code generator needs it (C12)")?;
+    let code = crate::code::neutral_code(salt.as_bytes(), stable_id);
+
+    anyhow::ensure!(
+        supply > 0 && supply <= 100_000_000,
+        "supply {supply} is outside the ceiling of 100,000,000 tokens per asset (SPEC-0004 C13)"
+    );
+
+    println!("── burst ────────────────────────────────────────");
+    println!("stable id : {stable_id}");
+    println!("code      : {code}");
+    println!("supply    : {supply}");
+
+    let mut ctx = crate::burst::BurstContext::open(&config, &master).await?;
+    println!("signer    : {}", ctx.signer.address());
+
+    let (asset_id, evidence) = crate::burst::run(&mut ctx, &code, supply, None).await?;
+
+    println!("\n── evidence (C14) ───────────────────────────────");
+    for e in &evidence {
+        println!("{:<26} {}", e.step, e.subscan());
+    }
+    println!("\n✓ burst complete — chain asset id {asset_id}, code {code}");
+    Ok(())
+}
+
+/// Runs one claimed tokenize job to completion.
+///
+/// The row is created BEFORE the first extrinsic (C10) and moved through its
+/// states as each confirms, so a crash anywhere leaves a row saying where it got
+/// to — and the next run resumes from there rather than starting again.
+async fn run_tokenize_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    salt: &[u8],
+    job: &crate::jobs::Job,
+) -> Result<()> {
+    let asset_id: uuid::Uuid = job
+        .domain_ref
+        .parse()
+        .with_context(|| format!("domain_ref {:?} is not a uuid", job.domain_ref))?;
+
+    // THE SUPPLY TRAVELS IN THE JOB (C29, and PR 4b's `params` column).
+    //
+    // It cannot come from `assets.total_supply`: C21 grants the chain role
+    // nothing on SPEC-0003's tables, and trying it is refused with "permission
+    // denied for table assets" — which is that clause working, not a bug. The
+    // operator chose a supply at the screen, and the outbox is the only channel
+    // between the app that took it and the worker that acts on it.
+    // The worker's half of the outbox's type contract, extracted into `jobs` so
+    // it can be tested without a chain — see `jobs::supply_from`.
+    let supply = crate::jobs::supply_from(job.params.as_ref())?;
+    anyhow::ensure!(
+        supply > 0 && supply <= 100_000_000,
+        "supply {supply} is outside the ceiling of 100,000,000 tokens per asset (C13)"
+    );
+
+    let chain_asset = crate::reconcile::begin(db, job.tenant_id, asset_id, supply, salt).await?;
+    println!(
+        "  chain_assets {} — code {}, supply {}, state {}",
+        chain_asset.id, chain_asset.code, chain_asset.supply, chain_asset.burst_state
+    );
+
+    let mut ctx = crate::burst::BurstContext::open(config, master).await?;
+
+    crate::reconcile::set_state(
+        db,
+        job.tenant_id,
+        chain_asset.id,
+        crate::burst::BurstState::Registering,
+    )
+    .await?;
+    let (on_chain, evidence) = crate::burst::run(
+        &mut ctx,
+        &chain_asset.code,
+        chain_asset.supply as u64,
+        chain_asset.on_chain_asset_id.map(|v| v as u32),
+    )
+    .await?;
+
+    crate::reconcile::record_asset_id(db, job.tenant_id, chain_asset.id, on_chain).await?;
+
+    // NOTARISED AS EACH STEP CONFIRMED (C14). Written after the burst rather than
+    // inside it because `burst::run` has no database — it is the chain half, and
+    // keeping it that way is what lets the `tokenize` driver run a burst with no
+    // Postgres at all.
+    for e in &evidence {
+        crate::reconcile::record_evidence(db, job.tenant_id, chain_asset.id, e).await?;
+    }
+
+    crate::reconcile::complete(db, job.tenant_id, chain_asset.id).await?;
+
+    println!("\n  ✓ asset {on_chain}, code {}", chain_asset.code);
+    for e in &evidence {
+        println!("    {:<26} {}", e.step, e.subscan());
+    }
+    Ok(())
+}
+
+/// The long-lived worker — `chain-gateway serve`.
+///
+/// POLLING, NOT A SUBSCRIPTION, and that is a scope statement. ADR-0017 says the
+/// watcher subscribes to events; this drains the outbox on an interval, which is
+/// what PR 4's burst needs and no more. The subscription arrives with the
+/// settlement watcher that needs it (PR 8).
+///
+/// It must be RUNNING for "within a minute the burst completes" to mean
+/// anything — and it must be stoppable, because "tokenize succeeds with the
+/// sidecar dead" is the outbox's acceptance test and the way to test it is to
+/// not start this.
+#[tokio::main]
+pub async fn serve() -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let salt = std::env::var("CHAIN_CODE_SALT")
+        .context("CHAIN_CODE_SALT is not set — the neutral code generator needs it (C12)")?;
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    println!("── chain gateway, serving ───────────────────────");
+    println!("network : {}", config.network);
+    println!("node    : {}", config.node_ws);
+    println!("draining chain_jobs every 5s. Ctrl-C to stop.\n");
+
+    loop {
+        match crate::jobs::requeue_due(&db).await {
+            Ok(n) if n > 0 => println!("requeued {n} job(s) whose backoff elapsed"),
+            Ok(_) => {}
+            Err(e) => eprintln!("requeue failed: {e:#}"),
+        }
+
+        match crate::jobs::claim(&db, "tokenize").await {
+            Ok(Some(job)) => {
+                println!("\n▶ tokenize job {} (attempt {})", job.id, job.attempts);
+                match run_tokenize_job(&db, &config, &master, salt.as_bytes(), &job).await {
+                    Ok(()) => {
+                        crate::jobs::done(&db, &job).await?;
+                        println!("  job done\n");
+                    }
+                    Err(e) => {
+                        // The message, not a stack: `last_error` is read by a
+                        // person with psql.
+                        let why = format!("{e:#}");
+                        eprintln!("  job failed: {why}");
+                        crate::jobs::failed(&db, &job, &why).await?;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("claim failed: {e:#}"),
+        }
+
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
 }
