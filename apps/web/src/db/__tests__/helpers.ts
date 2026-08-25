@@ -100,6 +100,12 @@ export async function seedIssuance(owner: Pool): Promise<void> {
 async function deleteChain(owner: Pool): Promise<void> {
   const tenants = [[TENANT_A, TENANT_B]];
   for (const table of [
+    // FIRST, because it references BOTH chain_assets and chain_settlements —
+    // added by PR 4b (#104) and missed here, which surfaced as
+    // "update or delete on chain_assets violates chain_evidence_tenant_asset_fk"
+    // in a suite that had nothing to do with evidence. A cleanup that does not
+    // know about a table is a cleanup that blocks every test after it.
+    "chain_evidence",
     "chain_holdings_events",
     "chain_settlement_legs",
     "chain_settlements",

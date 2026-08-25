@@ -513,6 +513,15 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
 - **C51 — Subscan is the independent witness.** Every extrinsic row carries a
   link. If the panel and the explorer disagree, that is a finding — every demo
   doubles as an audit of the projection's fidelity.
+- **C48a — What the panel cannot show, it says it cannot show.** *Added by PR 5
+  (2026-08-25).* Five fields in the list below have no home in the schema — the
+  version pair, the chain-reported supply, the mediator/auditor seats, replica
+  honesty and the watcher heartbeat (#108). The panel renders each as **"not
+  recorded"** with the reason, never as a zero, a dash or a tick. The supply
+  comparison is the sharpest case: `chain_assets.supply` is the figure the
+  operator *requested*, so rendering it in both columns would produce an
+  agreement indicator that agrees with itself — **an audit that cannot fail is
+  not an audit**.
 - **C52 — The investor surface gains plain words only.** Settlement status in
   plain language ("tokens delivered"), and with M2 a holdings line. Grounds,
   reason codes and chain identifiers stay operator-side (rule 12).
@@ -531,10 +540,30 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
 - **C54 — `pnpm chain` stays deterministic and network-free.** The seam is
   exercised against a **mock sidecar**. No test in the deterministic gate opens a
   socket to a node, and a guard asserts it.
-- **C55 — Contract tests pin the seam's shapes in both directions.** Command and
-  response shapes are asserted against the mock **and** against fixtures
-  captured from the real sidecar, so the mock cannot drift into agreeing with
+- **C55 — Contract tests pin the seam's shapes in both directions.** What the
+  app **writes** and what the worker **reads** are asserted against one
+  committed row-shape fixture, so neither side can drift into agreeing with
   itself — the mirror failure iron rule 15 exists to prevent.
+
+  *Amended by PR 5 (2026-08-25), and the original wording assumed a wire
+  protocol the architecture replaced.* This criterion read "asserted against the
+  mock **and** against fixtures captured from the real sidecar", which described
+  an RPC between `apps/web` and `services/chain`. There is none: the app writes
+  intent to `chain_jobs` in its own transaction and the service drains it, and
+  **nothing ever called `Sidecar.submit`**.
+
+  That was not merely a dead shape. PR 4b's checkpoint found `enqueue` dropping
+  the operator's supply and every check stayed green, because the only contract
+  test for `params` pointed at the dead channel — **the fixtures guarded a
+  surface nothing used while the surface carrying the work had none**. A
+  retired interface does not sit quietly; it absorbs the tests that belonged
+  elsewhere.
+
+  So the two directions are now the two ENDS OF THE REAL CHANNEL: the
+  TypeScript side asserts the row `enqueue` writes, the Rust side asserts the
+  worker can read it, and both measure against one committed file — the same
+  anti-mirror shape `server-error.json` uses for the sentinel. `Sidecar`,
+  `SubmitRequest`, `SubmitResponse` and their fixtures are deleted (#105).
 - **C56 — Every declared transition is walked by injected events.** Each row of
   the transition table has a test that drives it without a chain.
 - **C57 — The live walkthrough is an explicit, separate script.** Testnet-only,

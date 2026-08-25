@@ -12,7 +12,6 @@ import {
 } from "@/modules/platform";
 import { AssetSection } from "./_components/asset-section";
 import { ChainSeam } from "@/modules/chain";
-import { UnreachableSidecar } from "@/app/_lib/chain-seam";
 import { LegalEntitySection } from "./_components/legal-entity-section";
 import { InvitationSection } from "./_components/invitation-section";
 import { OfferingSection } from "./_components/offering-section";
@@ -74,7 +73,24 @@ export default async function IssuancePage({
   // WHAT THE WATCHER HAS WRITTEN, and nothing more (SPEC-0004 C25). Postgres
   // only — the page never dials the chain service, so a stopped sidecar makes
   // this screen show stale progress rather than fail to render.
-  const chainAssets = await new ChainSeam(new UnreachableSidecar()).chainAssetsByAsset(tenant.id);
+  const seam = new ChainSeam();
+  const chainAssets = await seam.chainAssetsByAsset(tenant.id);
+
+  // ONE PANEL PER TOKENIZED ASSET, assembled here rather than per row: the
+  // panel's reads are tenant-scoped and a component cannot open a transaction.
+  const chainPanels = new Map(
+    await Promise.all(
+      assets
+        .filter((a) => chainAssets.has(a.id))
+        .map(
+          async (a) =>
+            [
+              a.id,
+              await seam.chainPanelFor({ tenantId: tenant.id, assetId: a.id }, a.totalSupply),
+            ] as const,
+        ),
+    ),
+  );
 
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-8">
@@ -98,6 +114,7 @@ export default async function IssuancePage({
           assets={assets}
           entities={entities}
           chainAssets={chainAssets}
+          chainPanels={chainPanels}
           msg={msg}
         />
       <RulesetSection rulesets={rulesets} msg={msg} />
