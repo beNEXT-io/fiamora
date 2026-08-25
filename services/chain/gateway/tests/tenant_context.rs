@@ -18,12 +18,49 @@
 use fiamora_chain_gateway::db::ChainDb;
 use sqlx::Row;
 
+/// The database URL, or `None` on a machine that has no Postgres.
+///
+/// # When the environment promises the dependency, absence is a failure
+///
+/// Skipping is right on a developer's laptop: `cargo test` should stay green
+/// where there is no database to talk to, and a skip that says so is honest.
+///
+/// It is wrong in CI, and the difference is a promise. The workflow **sets**
+/// `CHAIN_DATABASE_URL` and stands up a Postgres service specifically so these
+/// guards run — so its absence there does not mean "no database available", it
+/// means **the workflow changed and nobody noticed**. A future edit dropping
+/// that env line would leave CI green with the RLS guards silently skipped, and
+/// green-with-skip is the failure shape this whole file exists to prevent: an
+/// empty answer wearing success.
+///
+/// That gap was caught once by reading CI logs by hand. Hand-reading is not a
+/// mechanism, so this is: under `CI`, absence panics and names the rule.
 fn database_url() -> Option<String> {
     dotenvy::from_path("../.env").ok();
     dotenvy::from_path(".env").ok();
-    std::env::var("CHAIN_DATABASE_URL")
+
+    let url = std::env::var("CHAIN_DATABASE_URL")
         .ok()
-        .filter(|u| !u.trim().is_empty())
+        .filter(|u| !u.trim().is_empty());
+
+    // `CI` is set by GitHub Actions (and by every other runner worth naming), so
+    // this reads the environment's own claim about itself rather than a flag we
+    // would have to remember to pass.
+    if url.is_none() && std::env::var("CI").is_ok() {
+        panic!(
+            "CI must provide CHAIN_DATABASE_URL; the RLS guards must not skip here.\n\
+             \n\
+             The workflow sets this variable and stands up a Postgres service so these \
+             tests run. Its absence under CI does not mean there is no database — it \
+             means the workflow changed. Skipping would leave the run green with the \
+             tenant-context guards never executed.\n\
+             \n\
+             Fix: restore the `CHAIN_DATABASE_URL` env entry on the `chain-gateway` job \
+             in .github/workflows/ci.yml."
+        );
+    }
+
+    url
 }
 
 /// A tenant that exists, so the FKs are satisfied. Created and removed by the
