@@ -386,3 +386,135 @@ pub async fn vendor_metadata() -> Result<()> {
     println!("  COMMIT BOTH FILES. Codegen reads the blob; the preflight reads the record.");
     Ok(())
 }
+
+/// Reads the DID the chain holds for a signing account, if any.
+///
+/// THE CHAIN IS WHAT DECIDES. Onboarding's HTTP reply reports a DID; this asks
+/// the ledger. A service that answered success while its registrar failed would
+/// otherwise send the burst on with an identity that does not exist, and the
+/// failure would surface three extrinsics later as something unrelated.
+pub async fn did_for(api: &Api, account: [u8; 32]) -> Result<Option<crate::identity::Did>> {
+    let record = api
+        .query()
+        .identity()
+        .key_records(account.into())
+        .await
+        .context("read Identity::KeyRecords")?;
+
+    // `KeyRecord` has three arms and only two are an identity. A multisig signer
+    // key belongs to a multisig, not to a DID — mapping it to one would invent an
+    // identity for an account that has none, and the burst would then submit as
+    // something the chain does not recognise. Matched exhaustively so a fourth
+    // arm is a compile error rather than a silent default.
+    use crate::polymesh::types::polymesh_primitives::secondary_key::KeyRecord;
+    Ok(match record {
+        Some(KeyRecord::PrimaryKey(did)) => Some(crate::identity::Did(did.0)),
+        Some(KeyRecord::SecondaryKey(did)) => Some(crate::identity::Did(did.0)),
+        Some(KeyRecord::MultiSigSignerKey(_)) => None,
+        None => None,
+    })
+}
+
+/// Reports the service's chain identity — the founder's funding step.
+///
+/// The signing address is derived from the master, so it is the same every run
+/// and needs funding exactly once. This prints it, says whether the chain knows
+/// it, and reports its balance — which is the three things somebody needs before
+/// the first burst can pay a fee.
+#[tokio::main]
+pub async fn identity_info() -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let key = {
+        use crate::keys::MasterKeySource;
+        master.signing(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+
+    println!("── the service's chain identity ─────────────────");
+    println!("network   : {}", config.network);
+    println!("address   : {}", key.address());
+
+    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
+        .await
+        .map_err(|_| anyhow::anyhow!("no response from {} within 20s", config.node_ws))?
+        .with_context(|| format!("could not connect to {}", config.node_ws))?;
+
+    let balance = api
+        .query()
+        .system()
+        .account(key.account_id().into())
+        .await
+        .context("read System::Account")?;
+    // POLYX has six decimals. Rendered as a whole number and a remainder rather
+    // than a float — the money rules are not suspended because this is a fee
+    // balance (iron rule 1's spirit; the chain's own unit is an integer).
+    let free = balance.data.free;
+    println!(
+        "balance   : {}.{:06} POLYX",
+        free / 1_000_000,
+        free % 1_000_000
+    );
+
+    match did_for(&api, key.account_id()).await? {
+        Some(did) => {
+            println!("DID       : {}", did.hex());
+            println!("\n✓ this account has an identity and can submit");
+        }
+        None => {
+            println!("DID       : none");
+            println!(
+                "\nThis account has no identity yet. On testnet, onboarding issues one \n\
+                 together with 100,000 POLYX:\n\n    \
+                 cargo run --bin chain-gateway -- onboard\n\n\
+                 Measured in SPIKE-0001: onboarding grants an identity and funds, and \n\
+                 ZERO CDD claims — do not build a gate on CustomerDueDiligence here."
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Asks testnet onboarding for an identity, then reads the chain back.
+#[tokio::main]
+pub async fn onboard_identity() -> Result<()> {
+    let config = Config::from_env()?;
+    anyhow::ensure!(
+        config.network.is_testnet(),
+        "onboarding is a testnet-only hosted service; {} is not a testnet",
+        config.network
+    );
+
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let key = {
+        use crate::keys::MasterKeySource;
+        master.signing(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+
+    let api = Api::new(&config.node_ws).await?;
+    if let Some(did) = did_for(&api, key.account_id()).await? {
+        println!("already onboarded: {}", did.hex());
+        return Ok(());
+    }
+
+    println!("requesting an identity for {}", key.address());
+    crate::identity::onboard(&key).await?;
+
+    // Read it back. Onboarding is asynchronous on the chain's side, so this
+    // polls rather than assuming — and reports honestly if it has not landed.
+    for attempt in 1..=10 {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        if let Some(did) = did_for(&api, key.account_id()).await? {
+            println!("\n✓ the chain confirms: {}", did.hex());
+            return Ok(());
+        }
+        println!("  not on chain yet (attempt {attempt}/10)");
+    }
+    anyhow::bail!(
+        "onboarding accepted the request but no identity appeared within a minute. \
+         Re-run `identity` to check; do not re-onboard, which is rate limited."
+    )
+}

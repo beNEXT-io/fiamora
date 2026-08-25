@@ -17,6 +17,8 @@ fn main() -> Result<()> {
         "config-check" => config_check(),
         "emit-health-json" => fiamora_chain_gateway::chain::emit_health_json(),
         "vendor-metadata" => fiamora_chain_gateway::chain::vendor_metadata(),
+        "identity" => fiamora_chain_gateway::chain::identity_info(),
+        "onboard" => fiamora_chain_gateway::chain::onboard_identity(),
         other => {
             eprintln!("unknown command {other:?}\n");
             eprintln!(
@@ -25,6 +27,8 @@ fn main() -> Result<()> {
             eprintln!("  config-check   validate configuration and exit (offline)");
             eprintln!("  emit-health-json  the seam's SidecarHealth shape, for C55 capture");
             eprintln!("  vendor-metadata   refresh the committed metadata artifact (#95)");
+            eprintln!("  identity          the service's address, balance and DID");
+            eprintln!("  onboard           ask testnet onboarding for an identity");
             std::process::exit(2);
         }
     }

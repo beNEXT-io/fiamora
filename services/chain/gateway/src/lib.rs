@@ -54,6 +54,7 @@ pub mod chain;
 pub mod code;
 pub mod config;
 pub mod db;
+pub mod identity;
 pub mod keys;
 pub mod metadata;
 pub mod replica;
