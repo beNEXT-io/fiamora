@@ -126,7 +126,26 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
             <Field label="Issuer encryption" value={truncate(issuerKeys.encryptionKey)} mono />
           </>
         ) : (
-          <p className="text-xs text-neutral-600">No confidential account registered yet.</p>
+          /* NOT AN ABSENCE THE MINT DISPROVES.
+           *
+           * This read "No confidential account registered yet" above a Seat 0
+           * and a completed mint — a statement the rest of the panel refutes.
+           * The account IS registered on chain; `register_accounts` succeeded,
+           * or nothing after it could have.
+           *
+           * What is missing is our RECORD of it. `chain_issuer_accounts` is
+           * never written: the service registers the account and cannot fill the
+           * row, because C16 anchors it to the legal entity and the service
+           * cannot learn which entity an asset belongs to — `assets` is
+           * `platform`'s and C21 grants the chain role nothing on it.
+           *
+           * So the panel says what is true (#111). C48a's rule: this surface
+           * must not state untruths, and "registered, not recorded" is a
+           * different fact from "not registered". */
+          <NotRecorded
+            label="Issuer account"
+            why="registered on chain — the mint proves it — but not recorded here (#111)"
+          />
         )}
         {/* THE SEATS THE CHAIN ENFORCES, read back rather than copied from what
             we submitted — so a disagreement between what we asked for and what

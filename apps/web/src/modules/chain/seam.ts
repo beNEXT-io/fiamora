@@ -247,7 +247,16 @@ export class ChainSeam {
    * down, which is precisely the moment an operator opens it. What the service
    * knows and cannot write down comes back as null, and the panel says so.
    */
-  async chainPanelFor(ref: AssetRef, domainSupply: bigint): Promise<ChainPanelView | null> {
+  async chainPanelFor(
+    ref: AssetRef,
+    domainSupply: bigint,
+    /**
+     * The asset's issuing entity. Passed in rather than looked up, because
+     * `assets` belongs to `platform` and this module may not read it — the same
+     * boundary that makes `domainSupply` a parameter.
+     */
+    legalEntityId: string,
+  ): Promise<ChainPanelView | null> {
     const identity = await this.chainAssetFor(ref);
     if (!identity) return null;
 
@@ -287,6 +296,10 @@ export class ChainSeam {
             encryptionKey: chainIssuerAccounts.encryptionPublicKey,
           })
           .from(chainIssuerAccounts)
+          // SCOPED TO THE ISSUING ENTITY (C16), not "the first row in this
+          // tenant". The unscoped `limit(1)` was a latent bug: a tenant with two
+          // issuers would have shown one asset the other's keys, confidently.
+          .where(eq(chainIssuerAccounts.legalEntityId, legalEntityId))
           .limit(1);
         return row
           ? {

@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   ASSET_A,
+  ENTITY_A,
   TENANT_A,
   cleanup,
   deleteChain,
@@ -286,8 +287,53 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
     // Not an empty panel — no panel. A rendered panel full of blanks would say
     // "this asset is on chain and we know nothing about it", which is false.
     expect(
-      await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n),
+      await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A),
     ).toBeNull();
+  });
+
+  it("reads the issuer account for THIS asset's entity, not whichever row came first", async () => {
+    // THE MUTATION IS PLANTED WHERE THE FIX DOES NOT REACH (rule 3).
+    //
+    // The lookup was `.from(chain_issuer_accounts).limit(1)` — no filter, no
+    // ORDER BY. With one row it is right by luck, so a one-row test would have
+    // passed against the broken code and proved nothing. This plants the OTHER
+    // entity's row FIRST, which is what an unscoped `limit(1)` returns.
+    //
+    // Checkpoint finding on #110: the panel read "No confidential account
+    // registered yet" above a completed mint. That was the empty table; this is
+    // the bug waiting behind it once the table is populated — one issuer shown
+    // another's keys, with no blank to give it away.
+    const OTHER_ENTITY = "e9999999-9999-4999-8999-999999999999";
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+       values ($1, $2, 'Z Holdings Ltd', 'company', 'GB', '00000009')`,
+      [OTHER_ENTITY, TENANT_A],
+    );
+    for (const [entity, fill] of [
+      [OTHER_ENTITY, 0x99], // inserted first — the row the broken read returns
+      [ENTITY_A, 0x11],
+    ] as const) {
+      await owner.query(
+        `insert into chain_issuer_accounts
+           (tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label)
+         values ($1, $2, decode($3,'hex'), decode($4,'hex'), 'issuer/test')`,
+        [TENANT_A, entity, fill.toString(16).repeat(32), fill.toString(16).repeat(32)],
+      );
+    }
+    await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+       values ($1, $2, 'ZZENTITY001', 1000, 'complete', 77)`,
+      [TENANT_A, ASSET_A],
+    );
+
+    const panel = await seam.chainPanelFor(
+      { tenantId: TENANT_A, assetId: ASSET_A },
+      1_000n,
+      ENTITY_A,
+    );
+    // ASSET_A belongs to ENTITY_A, so it gets the 0x11 keys — never the 0x99s.
+    expect(panel?.issuerKeys?.accountKey).toBe(`0x${"11".repeat(32)}`);
+    expect(panel?.issuerKeys?.encryptionKey).toBe(`0x${"11".repeat(32)}`);
   });
 
   it("orders evidence oldest first, so the burst reads as the sequence it was", async () => {
@@ -313,7 +359,7 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
       );
     }
 
-    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
     expect(panel?.evidence.map((e) => e.step)).toEqual([
       "register_accounts",
       "create_asset",
@@ -333,7 +379,7 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
       [TENANT_A, ASSET_A],
     );
 
-    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
     expect(panel?.domainSupply).toBe(1_000n);
     expect(
       panel?.chainReportedSupply,
@@ -350,7 +396,7 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
     await owner.query(`delete from chain_service_status`);
 
     // With no report, the panel says so.
-    const before = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    const before = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
     expect(before?.health.observed).toBeNull();
     // The queue half is real and must not be nulled along with it.
     expect(typeof before?.health.queued).toBe("number");
@@ -360,7 +406,7 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
       `insert into chain_service_status (instance, runtime_spec_version, heartbeat_at)
        values ('test', 8001000, now())`,
     );
-    const after = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+    const after = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
     expect(after?.health.observed?.runtimeSpecVersion).toBe(8001000);
     // Fields the worker has not reported stay null rather than becoming zero —
     // a live worker that cannot reach the node has a pulse and no chain facts.

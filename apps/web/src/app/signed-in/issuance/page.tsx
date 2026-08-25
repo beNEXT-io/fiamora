@@ -86,7 +86,11 @@ export default async function IssuancePage({
           async (a) =>
             [
               a.id,
-              await seam.chainPanelFor({ tenantId: tenant.id, assetId: a.id }, a.totalSupply),
+              await seam.chainPanelFor(
+                { tenantId: tenant.id, assetId: a.id },
+                a.totalSupply,
+                a.legalEntityId,
+              ),
             ] as const,
         ),
     ),
