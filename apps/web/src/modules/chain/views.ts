@@ -33,6 +33,10 @@ export interface ChainAssetView {
   readonly supply: bigint;
   /** Always 0 (C13). Present so a reader sees it rather than assumes it. */
   readonly decimals: number;
+  /** What the chain says the supply is — read back, never derived (#108). */
+  readonly chainTotalSupply: bigint | null;
+  /** How many auditor/mediator seats the chain permits. Null until read back. */
+  readonly maxSeats: number | null;
   readonly burstState:
     | "pending"
     | "registering"
@@ -123,12 +127,23 @@ export interface ServiceHealth {
  * change when the storage arrives — only its data.
  */
 export interface ServiceObservation {
-  readonly runtimeSpecVersion: number;
-  readonly dartRev: string;
-  readonly lastSyncedBlock: number;
-  readonly rootMatches: boolean;
-  readonly accountRootAgeSeconds: number;
-  readonly assetRootAgeSeconds: number;
+  /**
+   * EVERY FIELD IS NULLABLE EXCEPT THE HEARTBEAT, and that asymmetry is the
+   * design. The pulse is written every drain cycle and costs nothing; the
+   * chain-derived fields refresh on a slower cadence and can fail on their own.
+   *
+   * So a live worker that cannot reach the node has a fresh heartbeat and stale
+   * — or absent — chain facts, and the panel can say exactly that. Making them
+   * all non-null would have forced the worker to either fake them or write
+   * nothing, and both lose the distinction an operator needs.
+   */
+  readonly runtimeSpecVersion: number | null;
+  readonly dartRev: string | null;
+  readonly lastSyncedBlock: bigint | null;
+  readonly rootMatches: boolean | null;
+  readonly accountRootAgeSeconds: number | null;
+  readonly assetRootAgeSeconds: number | null;
+  /** Rewritten every drain cycle. Its AGE is the signal, not its presence. */
   readonly heartbeatAt: Date;
 }
 
@@ -173,6 +188,10 @@ export interface ChainPanelView {
   readonly evidence: readonly EvidenceRow[];
   /** The issuer's registered confidential account, if provisioning has run. */
   readonly issuerKeys: { accountKey: string; encryptionKey: string } | null;
+  /** The auditor/mediator seats the chain reports, by index (#108). */
+  readonly seats: readonly SeatView[];
+  /** How many seats the chain permits, so "free" is a count and not a belief. */
+  readonly maxSeats: number | null;
   readonly health: ServiceHealth;
 }
 
@@ -184,4 +203,13 @@ export interface EvidenceRow {
   readonly blockHash: string;
   readonly events: string;
   readonly observedAt: Date;
+}
+
+/** One auditor/mediator slot, as the chain holds it. */
+export interface SeatView {
+  readonly seatIndex: number;
+  readonly accountKey: string | null;
+  readonly encryptionKey: string;
+  readonly isMediator: boolean;
+  readonly isAuditor: boolean;
 }

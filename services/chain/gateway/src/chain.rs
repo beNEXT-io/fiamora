@@ -664,6 +664,32 @@ async fn run_tokenize_job(
         crate::reconcile::record_evidence(db, job.tenant_id, chain_asset.id, e).await?;
     }
 
+    // THE CHAIN'S OWN ACCOUNT, read back after the mint (#108). This is the
+    // second source the panel's supply comparison needs — without it the two
+    // columns would both descend from `params.supply` and agree by
+    // construction.
+    match read_asset_back(&ctx.api, on_chain).await {
+        Ok(readback) => {
+            crate::reconcile::record_chain_supply(
+                db,
+                job.tenant_id,
+                chain_asset.id,
+                readback.total_supply,
+                readback.max_seats,
+            )
+            .await?;
+            crate::reconcile::record_seats(db, job.tenant_id, chain_asset.id, readback.seats)
+                .await?;
+            println!("  chain reports total supply {}", readback.total_supply);
+        }
+        // THE BURST STILL COMPLETED. The extrinsics landed and the evidence is
+        // written; a failed readback means the panel shows "not recorded" for
+        // one column, which is exactly what it says when a fact is missing.
+        // Failing the job here would retry four confirmed extrinsics to fix a
+        // read.
+        Err(e) => eprintln!("  readback failed (the burst still completed): {e:#}"),
+    }
+
     crate::reconcile::complete(db, job.tenant_id, chain_asset.id).await?;
 
     println!("\n  ✓ asset {on_chain}, code {}", chain_asset.code);
@@ -702,7 +728,47 @@ pub async fn serve() -> Result<()> {
     println!("node    : {}", config.node_ws);
     println!("draining chain_jobs every 5s. Ctrl-C to stop.\n");
 
+    // Immediately, so the panel has a report before the first minute elapses.
+    let mut last_full_report = std::time::Instant::now() - Duration::from_secs(3600);
+
     loop {
+        // THE PULSE, every cycle. Staleness is how a stopped worker shows on the
+        // panel — a heartbeat written only on success would go stale whenever
+        // the queue was merely empty, which is the common case and not a fault.
+        if let Err(e) = crate::reconcile::record_heartbeat(&db, INSTANCE).await {
+            eprintln!("heartbeat failed: {e:#}");
+        }
+
+        // The chain-derived half refreshes on a slower cadence: it costs four
+        // queries and a replica rebuild, and doing that every five seconds would
+        // hammer the node to answer a question about ourselves.
+        if last_full_report.elapsed() >= Duration::from_secs(60) {
+            match full_status(&config).await {
+                Ok(status) => {
+                    if let Err(e) = crate::reconcile::record_status(&db, &status).await {
+                        eprintln!("status write failed: {e:#}");
+                    }
+                }
+                Err(e) => eprintln!("status read failed (heartbeat still fresh): {e:#}"),
+            }
+            // THE HEALING PASS.
+            //
+            // `record_chain_supply` and `record_seats` run once, right after the
+            // mint. One dropped connection in those seconds and the column reads
+            // "not yet read back" — honestly, and FOREVER, because nothing ever
+            // tried again. A label whose "yet" no mechanism can make true is not
+            // an honest absence, it is a promise.
+            //
+            // Bounded to assets that are actually unhealed: one query finds
+            // complete bursts with no chain supply, and the common case returns
+            // nothing.
+            if let Err(e) = heal_readbacks(&db, &config).await {
+                eprintln!("readback healing failed: {e:#}");
+            }
+
+            last_full_report = std::time::Instant::now();
+        }
+
         match crate::jobs::requeue_due(&db).await {
             Ok(n) if n > 0 => println!("requeued {n} job(s) whose backoff elapsed"),
             Ok(_) => {}
@@ -732,4 +798,265 @@ pub async fn serve() -> Result<()> {
 
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+}
+
+/// Reads the chain's own account of an asset — supply and seats (#108).
+///
+/// THE SECOND SOURCE. Everything else the panel knows about an asset descends
+/// from what the operator asked for; this is what the ledger says afterwards.
+/// The two columns exist to be able to disagree.
+pub async fn read_asset_back(api: &Api, asset_id: u32) -> Result<AssetReadback> {
+    let details = api
+        .query()
+        .confidential_assets()
+        .details(asset_id)
+        .await
+        .context("read ConfidentialAssets::AssetDetails")?
+        .with_context(|| format!("the chain has no asset {asset_id}"))?;
+
+    // THE KEYS ARE A SEPARATE STORAGE ITEM. `AssetDetails` carries only
+    // total_supply, owner_did and data — the auditor and mediator sets live in
+    // `Keys`, which is why this is two reads rather than one.
+    let keys = api
+        .query()
+        .confidential_assets()
+        .keys(asset_id)
+        .await
+        .context("read ConfidentialAssets::Keys")?
+        .with_context(|| format!("the chain has no key set for asset {asset_id}"))?;
+
+    // The seats, as the CHAIN holds them. `mediators` is a map of account key →
+    // key_index; `auditors` is a set of encryption keys. One key commonly holds
+    // both roles at one index, costing one slot rather than two — so the seats
+    // are assembled by index and the roles are flags on the slot.
+    let mut seats: std::collections::BTreeMap<i16, crate::reconcile::Seat> =
+        std::collections::BTreeMap::new();
+
+    for (account_key, key_index) in keys.mediators.iter() {
+        let index = i16::from(*key_index);
+        let entry = seats
+            .entry(index)
+            .or_insert_with(|| crate::reconcile::Seat {
+                index,
+                account_key: None,
+                encryption_key: Vec::new(),
+                is_mediator: false,
+                is_auditor: false,
+            });
+        entry.account_key = Some(account_key.encode());
+        entry.is_mediator = true;
+    }
+
+    for (position, enc_key) in keys.enc_keys.iter().enumerate() {
+        let index = i16::try_from(position).unwrap_or(0);
+        let entry = seats
+            .entry(index)
+            .or_insert_with(|| crate::reconcile::Seat {
+                index,
+                account_key: None,
+                encryption_key: Vec::new(),
+                is_mediator: false,
+                is_auditor: false,
+            });
+        entry.encryption_key = enc_key.encode();
+        entry.is_auditor = true;
+    }
+
+    // A mediator slot with no encryption key would violate the table's own
+    // requirement; the chain always pairs them, and if it ever did not, this is
+    // where we would rather find out than at the INSERT.
+    let seats: Vec<_> = seats
+        .into_values()
+        .filter(|s| !s.encryption_key.is_empty())
+        .collect();
+
+    // THE CHAIN'S OWN CEILING, read from the metadata's CONSTANTS section — not
+    // a `2` this codebase believes. Pallet limits are not storage, so no query
+    // reaches them and `polymesh-api` generates no accessor; `seats::max_seats`
+    // decodes the artifact we already vendor. Offline, and from the same bytes
+    // the bindings were generated from.
+    //
+    // `None` means the runtime stopped declaring it, which the panel renders as
+    // "unknown" rather than as a number nobody read.
+    let max_seats = crate::seats::max_seats()?.map(|n| i16::try_from(n).unwrap_or(i16::MAX));
+
+    Ok(AssetReadback {
+        total_supply: i64::try_from(details.total_supply).unwrap_or(i64::MAX),
+        max_seats,
+        seats,
+    })
+}
+
+/// What the chain says about an asset.
+pub struct AssetReadback {
+    pub total_supply: i64,
+    pub max_seats: Option<i16>,
+    pub seats: Vec<crate::reconcile::Seat>,
+}
+
+/// This worker's name in `chain_service_status`.
+///
+/// One row per instance, addressed by name so a second worker takes its own
+/// rather than racing for a shared one.
+const INSTANCE: &str = "gateway";
+
+/// Everything the service can say about itself and the chain — #108.
+///
+/// Reads the node, so it is called on a slow cadence and its failure is
+/// survivable: the heartbeat keeps ticking, and the chain-derived columns keep
+/// their previous values. A stale root-match beside a fresh heartbeat is honest
+/// — the worker IS alive, and what it last saw of the chain IS older.
+async fn full_status(config: &Config) -> Result<crate::reconcile::ServiceStatus> {
+    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
+        .await
+        .map_err(|_| anyhow::anyhow!("no response from {} within 20s", config.node_ws))??;
+
+    let runtime = api
+        .client()
+        .get_block_runtime_version(None)
+        .await?
+        .context("the node returned no runtime version")?;
+
+    let cached = api
+        .query()
+        .confidential_assets()
+        .cached_dart_parameters()
+        .await?
+        .context("no DART parameters")?;
+    polymesh_dart::init::load_params(&cached[..]).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+    let chain_root = api
+        .query()
+        .confidential_assets()
+        .account_curve_tree_current_root()
+        .await?
+        .context("no published account root")?;
+
+    let tree = build_account_replica(&api).await?;
+    let local = tree.root()?.encode();
+    let published = chain_root.root.encode();
+    // The same pure comparison the gate tests drive with committed bytes.
+    let root_matches = crate::replica::compare_roots(&local, &published).is_ok();
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is after 1970")
+        .as_millis() as u64;
+    let account_age = age_from_moment(now_ms, chain_root.timestamp.timestamp).as_secs() as i64;
+
+    let asset_root = api
+        .query()
+        .confidential_assets()
+        .asset_curve_tree_current_root()
+        .await?
+        .context("no published asset root")?;
+    let asset_age = age_from_moment(now_ms, asset_root.timestamp.timestamp).as_secs() as i64;
+
+    Ok(crate::reconcile::ServiceStatus {
+        instance: INSTANCE.to_string(),
+        runtime_spec_version: Some(i64::from(runtime.spec_version)),
+        dart_rev: Some(crate::version::DART_REV.to_string()),
+        last_synced_block: Some(i64::from(chain_root.timestamp.block_number)),
+        root_matches: Some(root_matches),
+        account_root_age_seconds: Some(account_age),
+        asset_root_age_seconds: Some(asset_age),
+    })
+}
+
+/// Re-attempts the chain readback for bursts that completed without one.
+///
+/// THE OBLIGATION THE LABEL IMPLIES. "Not yet read back" promises a later
+/// attempt; this is that attempt. Without it the promise is decorative, and the
+/// panel's supply audit stays permanently one-sided for any asset whose readback
+/// happened to fail.
+///
+/// Untenanted discovery, tenant-scoped writes — the same shape as the drain
+/// (#103), and for the same reason: the tenant is a column on the row we have
+/// not read yet.
+async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> {
+    use sqlx::Row as _;
+
+    // DISCOVERY GOES THROUGH THE QUEUE, and the first draft did not — it queried
+    // `chain_assets` on the untenanted pool and silently found NOTHING, because
+    // that table is tenant-scoped with FORCE RLS and #103's widening is
+    // `chain_jobs` alone, deliberately. An un-contexted read there is an empty
+    // answer, not an error, which is the exact failure shape `db.rs` documents
+    // and the reason the healing pass appeared to work while healing nothing.
+    //
+    // `chain_jobs` IS visible un-contexted, and every completed burst left a
+    // `done` row there carrying its tenant. So the queue supplies the tenant,
+    // and the asset is read inside it — the same two-step shape the drain uses.
+    let tenants = sqlx::query(
+        "select distinct tenant_id from chain_jobs where kind = 'tokenize' and state = 'done'",
+    )
+    .fetch_all(db.untenanted_pool())
+    .await
+    .context("find tenants with completed bursts")?;
+
+    let mut unhealed: Vec<(uuid::Uuid, uuid::Uuid, i64)> = Vec::new();
+    for row in tenants {
+        let tenant_id: uuid::Uuid = row.get("tenant_id");
+        let found = db
+            .with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    let rows = sqlx::query(
+                        "select id, on_chain_asset_id
+                           from chain_assets
+                          where burst_state = 'complete'
+                            and chain_total_supply is null
+                            and on_chain_asset_id is not null
+                          limit 25",
+                    )
+                    .fetch_all(&mut **tx)
+                    .await?;
+                    Ok(rows
+                        .into_iter()
+                        .map(|r| {
+                            (
+                                r.get::<uuid::Uuid, _>("id"),
+                                r.get::<i64, _>("on_chain_asset_id"),
+                            )
+                        })
+                        .collect::<Vec<_>>())
+                })
+            })
+            .await?;
+        unhealed.extend(
+            found
+                .into_iter()
+                .map(|(id, on_chain)| (id, tenant_id, on_chain)),
+        );
+    }
+
+    if unhealed.is_empty() {
+        return Ok(());
+    }
+    println!(
+        "healing {} asset(s) whose readback never landed",
+        unhealed.len()
+    );
+
+    let api = Api::new(&config.node_ws).await?;
+    for (chain_asset_id, tenant_id, on_chain) in unhealed {
+        match read_asset_back(&api, on_chain as u32).await {
+            Ok(readback) => {
+                crate::reconcile::record_chain_supply(
+                    db,
+                    tenant_id,
+                    chain_asset_id,
+                    readback.total_supply,
+                    readback.max_seats,
+                )
+                .await?;
+                crate::reconcile::record_seats(db, tenant_id, chain_asset_id, readback.seats)
+                    .await?;
+                println!("  healed asset {on_chain}");
+            }
+            // Left unhealed for the next cycle rather than marked failed. The
+            // burst succeeded; only the read did not, and a read that fails
+            // twice may succeed on the third.
+            Err(e) => eprintln!("  asset {on_chain} still unreadable: {e:#}"),
+        }
+    }
+    Ok(())
 }

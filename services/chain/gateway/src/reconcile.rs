@@ -211,3 +211,170 @@ pub async fn record_evidence(
     })
     .await
 }
+
+/// The service's self-report — **overwritten**, not appended (#108).
+///
+/// # Why this differs from evidence
+///
+/// `chain_evidence` is *what happened*: append-only, because a record of a
+/// confirmed extrinsic that can be rewritten is not a record. This is *what I
+/// see now* — the runtime, the roots, the worker's pulse. Yesterday's heartbeat
+/// has no value; keeping it would be keeping a log, and an operator asking "is
+/// it alive?" would have to read the log to find out.
+///
+/// So one row, upserted every drain cycle.
+///
+/// # Untenanted, and correctly so
+///
+/// `chain_service_status` has no tenant column — nothing in it is a tenant's
+/// fact. So this is one of the two places that legitimately uses the untenanted
+/// pool, and the policy is role-scoped rather than tenant-scoped.
+pub async fn record_status(db: &ChainDb, status: &ServiceStatus) -> Result<()> {
+    sqlx::query(
+        "insert into chain_service_status
+             (instance, runtime_spec_version, dart_rev, last_synced_block,
+              root_matches, account_root_age_seconds, asset_root_age_seconds,
+              heartbeat_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, now(), now())
+         on conflict (instance) do update set
+              runtime_spec_version     = excluded.runtime_spec_version,
+              dart_rev                 = excluded.dart_rev,
+              last_synced_block        = excluded.last_synced_block,
+              root_matches             = excluded.root_matches,
+              account_root_age_seconds = excluded.account_root_age_seconds,
+              asset_root_age_seconds   = excluded.asset_root_age_seconds,
+              heartbeat_at             = now(),
+              updated_at               = now()",
+    )
+    .bind(&status.instance)
+    .bind(status.runtime_spec_version)
+    .bind(&status.dart_rev)
+    .bind(status.last_synced_block)
+    .bind(status.root_matches)
+    .bind(status.account_root_age_seconds)
+    .bind(status.asset_root_age_seconds)
+    .execute(db.untenanted_pool())
+    .await
+    .context("write chain_service_status")?;
+    Ok(())
+}
+
+/// A heartbeat with nothing else to say.
+///
+/// SEPARATE FROM `record_status` BECAUSE IT IS CHEAP. The full report needs the
+/// chain — four queries and a replica rebuild — and doing that every five
+/// seconds would hammer the node to answer a question about ourselves. The pulse
+/// is a local write; the chain-derived fields refresh on a slower cadence.
+///
+/// The columns it does not touch keep their previous values, so a stale
+/// root-match sits beside a fresh heartbeat — which is honest: the worker IS
+/// alive, and what it last saw of the chain IS older.
+pub async fn record_heartbeat(db: &ChainDb, instance: &str) -> Result<()> {
+    sqlx::query(
+        "insert into chain_service_status (instance, heartbeat_at, updated_at)
+         values ($1, now(), now())
+         on conflict (instance) do update set heartbeat_at = now(), updated_at = now()",
+    )
+    .bind(instance)
+    .execute(db.untenanted_pool())
+    .await
+    .context("write heartbeat")?;
+    Ok(())
+}
+
+/// What the service last saw.
+#[derive(Debug, Clone)]
+pub struct ServiceStatus {
+    pub instance: String,
+    pub runtime_spec_version: Option<i64>,
+    pub dart_rev: Option<String>,
+    pub last_synced_block: Option<i64>,
+    pub root_matches: Option<bool>,
+    pub account_root_age_seconds: Option<i64>,
+    pub asset_root_age_seconds: Option<i64>,
+}
+
+/// Records what the chain says this asset's total supply is — C47, #108.
+///
+/// A CHAIN READBACK, never derived from `params`. `chain_assets.supply` is the
+/// figure the operator requested; this is the ledger's answer. The panel puts
+/// them side by side precisely so they can disagree, and a column that echoed
+/// the first would be an audit that cannot fail.
+pub async fn record_chain_supply(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    total_supply: i64,
+    max_seats: Option<i16>,
+) -> Result<()> {
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "update chain_assets
+                    set chain_total_supply = $2, max_seats = $3
+                  where id = $1",
+            )
+            .bind(chain_asset_id)
+            .bind(total_supply)
+            .bind(max_seats)
+            .execute(&mut **tx)
+            .await?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// Records the auditor/mediator seats the chain reports — #108.
+///
+/// READ BACK, not copied from what we submitted. The two should agree; storing
+/// the chain's answer is what makes a disagreement visible. Upserted on the
+/// slot, because a re-read of the same seat is the same fact observed again.
+pub async fn record_seats(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    seats: Vec<Seat>,
+) -> Result<()> {
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            for seat in seats {
+                sqlx::query(
+                    "insert into chain_asset_seats
+                         (tenant_id, chain_asset_id, seat_index, account_key,
+                          encryption_key, is_mediator, is_auditor, observed_at)
+                     values ($1, $2, $3, $4, $5, $6, $7, now())
+                     on conflict (chain_asset_id, seat_index) do update set
+                          account_key    = excluded.account_key,
+                          encryption_key = excluded.encryption_key,
+                          is_mediator    = excluded.is_mediator,
+                          is_auditor     = excluded.is_auditor,
+                          observed_at    = now()",
+                )
+                .bind(tenant_id)
+                .bind(chain_asset_id)
+                .bind(seat.index)
+                .bind(&seat.account_key)
+                .bind(&seat.encryption_key)
+                .bind(seat.is_mediator)
+                .bind(seat.is_auditor)
+                .execute(&mut **tx)
+                .await
+                .context("insert chain_asset_seats")?;
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// One auditor/mediator slot, as the chain reports it.
+#[derive(Debug, Clone)]
+pub struct Seat {
+    pub index: i16,
+    /// Mediators carry an account key; auditors are keyed by encryption key alone.
+    pub account_key: Option<Vec<u8>>,
+    pub encryption_key: Vec<u8>,
+    pub is_mediator: bool,
+    pub is_auditor: bool,
+}

@@ -1623,6 +1623,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "dotenvy",
+ "frame-metadata",
  "hex",
  "hkdf",
  "hmac",

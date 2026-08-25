@@ -61,4 +61,5 @@ pub mod keys;
 pub mod metadata;
 pub mod reconcile;
 pub mod replica;
+pub mod seats;
 pub mod version;

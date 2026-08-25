@@ -111,6 +111,11 @@ const OWNED: Record<ModuleName, string[]> = {
     // first code to READ it. The guard caught the omission, which is the
     // ownership map behaving as a constraint rather than a description.
     "chainEvidence",
+    // #108's five homes: the seats the chain enforces, and the service's own
+    // self-report. The status table has no tenant column — it is the estate's
+    // first table that is not a tenant's fact.
+    "chainAssetSeats",
+    "chainServiceStatus",
     "chainIssuerAccounts",
     "chainInvestorAccounts",
     "chainSettlements",

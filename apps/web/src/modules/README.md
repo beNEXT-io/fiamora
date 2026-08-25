@@ -8,7 +8,7 @@ boundaries are enforced now so extraction later is mechanical.
 | `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings, invitations, participations, orders |
 | `ledger/`     | Financial Core (Rust)     | events, ledger_accounts, ledger_entries        |
 | `compliance/` | Compliance Engine (Rust)  | rulesets, verdicts, kyc_cases                  |
-| `chain/`      | Custody & Chain Gateway   | chain_assets, chain_issuer_accounts, chain_investor_accounts, chain_settlements, chain_settlement_legs, chain_holdings_events, chain_jobs, chain_evidence |
+| `chain/`      | Custody & Chain Gateway   | chain_assets, chain_issuer_accounts, chain_investor_accounts, chain_settlements, chain_settlement_legs, chain_holdings_events, chain_jobs, chain_evidence, chain_asset_seats, chain_service_status |
 
 The table lists what EXISTS, not what is planned. ADR-0014 dropped the seven
 tables nothing wrote to — `orders`, `verdicts`, `kyc_cases`,
@@ -29,7 +29,7 @@ append-only projection rather than a balance, and the outbox is a table because
 the work is asynchronous. That is ADR-0014 working as intended rather than a
 plan that slipped.
 
-**Eight now**: `chain_evidence` arrived with SPEC-0004 PR 4b, because C14's
+**Ten now**: `chain_evidence` arrived with SPEC-0004 PR 4b, because C14's
 per-extrinsic evidence had nowhere to live — the spec's criteria and its table
 shapes disagreed, and the shapes lost (#104).
 
