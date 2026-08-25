@@ -62,24 +62,23 @@ impl BurstState {
 
 /// One extrinsic's evidence — C14.
 ///
-/// ⚠ **PARTIALLY PERSISTED, AND THAT IS A FINDING, NOT A CHOICE.** C14 asks for
-/// hash, block number, block hash, timestamp and matched events *"written by the
-/// watcher as each confirms"*. Of those, the schema PR 1 built (to the spec's own
-/// table shapes) has:
+/// EVERY FIELD C14 NAMES, and all of it now persisted (issue #104, ruled 25 Aug).
 ///
-/// - `chain_issuer_accounts.registration_extrinsic` — the account step only
-/// - `chain_holdings_events.block_number` / `observed_at` — the mint's effect
+/// It was printed and not stored, because there was nowhere to store it: across
+/// the seven tables PR 1 built there was no column for `create_asset`'s
+/// extrinsic, for any block hash, or for matched events. The block hash is the
+/// one that mattered most — it is what a subscan link is built from, and C14's
+/// stated purpose is that the panel *"fills link by link"*.
 ///
-/// and **nowhere at all** for `create_asset`'s extrinsic, for a block hash, or
-/// for matched events. So this struct is fully populated in memory and printed
-/// — which is what the PR 4 checkpoint actually asks for, a *printed* subscan
-/// link — and persisted only where a column exists. The rest needs a table, and
-/// a table is PR 1's territory: a migration, a grant ruling and a guard row.
-/// Raised in the PR body rather than invented here.
+/// `chain_evidence` is that home. Append-only by grant, so a correction is a new
+/// row rather than a rewrite: evidence that can be edited is not evidence.
 #[derive(Debug, Clone)]
 pub struct Evidence {
     pub step: &'static str,
+    /// The extrinsic's own hash — what identifies the submission itself.
+    pub extrinsic_hash: Vec<u8>,
     pub block_hash: String,
+    pub block_number: i64,
     pub events: Vec<String>,
 }
 
@@ -254,12 +253,23 @@ async fn confirm(
     step: &'static str,
     res: &mut polymesh_api_client::TransactionResults<crate::Api>,
 ) -> Result<Evidence> {
-    let block_hash = res
-        .wait_in_block()
-        .await
-        .context("waiting for inclusion")?
+    let block_hash_raw = res.wait_in_block().await.context("waiting for inclusion")?;
+    let block_hash = block_hash_raw
         .map(|h| format!("0x{}", hex::encode(h.0)))
         .unwrap_or_else(|| "<not included>".into());
+
+    // The extrinsic's own hash, distinct from the block's. A block carries many
+    // extrinsics, so the block hash alone identifies where a submission landed
+    // and not which submission it was.
+    let extrinsic_hash = res.hash().0.to_vec();
+
+    // The block NUMBER, read from the header rather than inferred. A subscan
+    // link works from either, but a person reading a row wants the number and an
+    // ordering wants it too.
+    let block_number = match res.get_block_header().await {
+        Ok(Some(header)) => i64::from(header.number),
+        _ => 0,
+    };
 
     // Event names only. The full records are large and carry chain internals; a
     // name is what says "the thing we asked for happened", which is the whole
@@ -276,7 +286,9 @@ async fn confirm(
 
     let evidence = Evidence {
         step,
+        extrinsic_hash,
         block_hash,
+        block_number,
         events,
     };
     println!("  {step}: in block {}", evidence.block_hash);

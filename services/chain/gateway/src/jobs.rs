@@ -38,56 +38,99 @@ pub struct Job {
     pub kind: String,
     pub domain_ref: String,
     pub attempts: i32,
+    /// The command's own parameters (C29). See `chain_jobs.params`.
+    pub params: Option<serde_json::Value>,
 }
 
 /// Claims the oldest queued job of a kind, or `None`.
 ///
-/// UNTENANTED BY NECESSITY, and this is the one place that is correct. A worker
-/// does not know which tenant has work until it looks, so it cannot set the
-/// tenant context first — the context comes FROM the row. Everything the job
-/// then does runs inside `with_tenant` using the id this returns.
+/// TWO STEPS, AND THAT IS THE RULING'S SHAPE (#103): *discovery is cross-tenant;
+/// action is tenant-scoped.*
 ///
-/// That is safe because the query names no tenant-scoped data beyond the job
-/// itself, and unsafe to imitate: any read of the other six tables without a
-/// context returns nothing, silently.
+///   1. **Discover** — a plain SELECT, which `chain_jobs_service_drain` permits
+///      across tenants because a queue must be visible to its drain. This is
+///      where the worker LEARNS the tenant id; it is a column on the row, and
+///      there is no other way to know it.
+///   2. **Claim** — a conditional UPDATE inside `with_tenant`, using the id just
+///      learned. The drain policy is `FOR SELECT` only, so this write is
+///      governed by the tenant policy exactly as every other write is.
+///
+/// The first draft was one statement, and it did not work: the inner SELECT
+/// found the row and the outer UPDATE matched nothing, because an un-contexted
+/// UPDATE is filtered by the tenant policy. That failure is the narrowing doing
+/// its job — the service can see the whole queue and can still only write inside
+/// a tenant.
+///
+/// STILL ATOMIC, despite being two statements. The UPDATE carries
+/// `and state = 'queued'`, so if another worker claimed the row in between, this
+/// one affects zero rows and returns `None` rather than double-submitting.
 pub async fn claim(db: &ChainDb, kind: &str) -> Result<Option<Job>> {
-    let row = sqlx::query(
-        "update chain_jobs
-            set state = 'running',
-                attempts = attempts + 1,
-                last_attempt_at = now()
-          where id = (
-                select id from chain_jobs
-                 where kind = $1
-                   and state = 'queued'
-                   and (next_attempt_at is null or next_attempt_at <= now())
-                 order by created_at
-                 limit 1
-          )
-      returning id, tenant_id, kind, domain_ref, attempts",
+    // Step 1 — discovery, cross-tenant.
+    let Some(candidate) = sqlx::query(
+        "select id, tenant_id from chain_jobs
+          where kind = $1
+            and state = 'queued'
+            and (next_attempt_at is null or next_attempt_at <= now())
+          order by created_at
+          limit 1",
     )
     .bind(kind)
     .fetch_optional(db.untenanted_pool())
     .await
-    .context("claim a job")?;
+    .context("discover a queued job")?
+    else {
+        return Ok(None);
+    };
 
-    Ok(row.map(|r| Job {
-        id: r.get("id"),
-        tenant_id: r.get("tenant_id"),
-        kind: r.get("kind"),
-        domain_ref: r.get("domain_ref"),
-        attempts: r.get("attempts"),
-    }))
+    let id: Uuid = candidate.get("id");
+    let tenant_id: Uuid = candidate.get("tenant_id");
+
+    // Step 2 — the claim, inside the tenant the row named.
+    let kind = kind.to_string();
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            let row = sqlx::query(
+                "update chain_jobs
+                    set state = 'running',
+                        attempts = attempts + 1,
+                        last_attempt_at = now()
+                  where id = $1
+                    and state = 'queued'
+              returning id, tenant_id, kind, domain_ref, attempts, params",
+            )
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .context("claim the discovered job")?;
+
+            let _ = kind;
+            Ok(row.map(|r| Job {
+                id: r.get("id"),
+                tenant_id: r.get("tenant_id"),
+                kind: r.get("kind"),
+                domain_ref: r.get("domain_ref"),
+                attempts: r.get("attempts"),
+                params: r.get("params"),
+            }))
+        })
+    })
+    .await
 }
 
 /// Marks a claimed job done.
 pub async fn done(db: &ChainDb, job: &Job) -> Result<()> {
-    sqlx::query("update chain_jobs set state = 'done', last_error = null where id = $1")
-        .bind(job.id)
-        .execute(db.untenanted_pool())
-        .await
-        .context("mark job done")?;
-    Ok(())
+    let id = job.id;
+    db.with_tenant(job.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query("update chain_jobs set state = 'done', last_error = null where id = $1")
+                .bind(id)
+                .execute(&mut **tx)
+                .await
+                .context("mark job done")?;
+            Ok(())
+        })
+    })
+    .await
 }
 
 /// Marks a claimed job failed, recording why.
@@ -104,20 +147,27 @@ pub async fn failed(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
     // it stops growing there — a queue that backs off for an hour is a queue
     // nobody notices has stopped.
     let backoff_seconds = 30_i64 * 2_i64.pow((job.attempts.max(1) as u32 - 1).min(4));
-    sqlx::query(
-        "update chain_jobs
-            set state = 'failed',
-                last_error = $2,
-                next_attempt_at = now() + make_interval(secs => $3)
-          where id = $1",
-    )
-    .bind(job.id)
-    .bind(why)
-    .bind(backoff_seconds as f64)
-    .execute(db.untenanted_pool())
+    let id = job.id;
+    let why = why.to_string();
+    db.with_tenant(job.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "update chain_jobs
+                    set state = 'failed',
+                        last_error = $2,
+                        next_attempt_at = now() + make_interval(secs => $3)
+                  where id = $1",
+            )
+            .bind(id)
+            .bind(&why)
+            .bind(backoff_seconds as f64)
+            .execute(&mut **tx)
+            .await
+            .context("mark job failed")?;
+            Ok(())
+        })
+    })
     .await
-    .context("mark job failed")?;
-    Ok(())
 }
 
 /// Re-queues a failed job whose backoff has elapsed.
@@ -127,15 +177,36 @@ pub async fn failed(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
 /// stop distinguishing anything. A job becomes eligible again only by this
 /// call, which is a decision rather than a default.
 pub async fn requeue_due(db: &ChainDb) -> Result<u64> {
-    let result = sqlx::query(
-        "update chain_jobs
-            set state = 'queued'
+    // Same two-step shape as `claim`, for the same reason: discovery is
+    // cross-tenant and the write is not.
+    let due = sqlx::query(
+        "select id, tenant_id from chain_jobs
           where state = 'failed'
             and next_attempt_at is not null
             and next_attempt_at <= now()",
     )
-    .execute(db.untenanted_pool())
+    .fetch_all(db.untenanted_pool())
     .await
-    .context("requeue due jobs")?;
-    Ok(result.rows_affected())
+    .context("discover due jobs")?;
+
+    let mut requeued = 0u64;
+    for row in due {
+        let id: Uuid = row.get("id");
+        let tenant_id: Uuid = row.get("tenant_id");
+        let n = db
+            .with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    let r = sqlx::query(
+                        "update chain_jobs set state = 'queued' where id = $1 and state = 'failed'",
+                    )
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await?;
+                    Ok(r.rows_affected())
+                })
+            })
+            .await?;
+        requeued += n;
+    }
+    Ok(requeued)
 }

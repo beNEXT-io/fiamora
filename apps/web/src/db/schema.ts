@@ -1632,6 +1632,24 @@ export const chainJobs = pgTable(
       enum: ["tokenize", "provision_investor_account", "settle", "mediate", "claim", "revert"],
     }).notNull(),
     domainRef: text("domain_ref").notNull(),
+    /**
+     * The command's own parameters — SPEC-0004 C29, added by PR 4b.
+     *
+     * C29 says the job stores "the intent (kind plus domain reference), **never
+     * a built proof**". The prohibition is on PROOFS, which are perishable; a
+     * parameter is not. And the seam's own command signature is
+     * `tokenize(assetRef, supply)` — so an outbox carrying only the reference
+     * drops half the command, and what it records is not the intent.
+     *
+     * It became load-bearing rather than tidy the moment the service tried to
+     * read the supply from `assets` and was correctly refused: C21 grants the
+     * chain role nothing on SPEC-0003's tables, so the operator's chosen supply
+     * has no other path from the app to the worker.
+     *
+     * `jsonb` because the four commands take different parameters and a column
+     * per command would be four nullable columns, three of them always null.
+     */
+    params: jsonb("params"),
     state: text("state", { enum: ["queued", "running", "done", "failed"] })
       .notNull()
       .default("queued"),
@@ -1655,5 +1673,90 @@ export const chainJobs = pgTable(
       sql`${t.state} in ('queued', 'running', 'done', 'failed')`,
     ),
     check("chain_jobs_attempts_nonnegative", sql`${t.attempts} >= 0`),
+  ],
+);
+
+/**
+ * CHAIN EVIDENCE — SPEC-0004 C14, added by PR 4b under the architect's ruling.
+ *
+ * C14 asks that every extrinsic's evidence be "captured as it confirms … written
+ * by the watcher as each confirms, **so the panel fills link by link**". PR 4b
+ * was the first code to actually capture it and found there was nowhere to put
+ * it: `create_asset`'s extrinsic, any block hash, and the matched events had no
+ * column in any of the seven tables. The spec's criteria and its table shapes
+ * disagreed, and the shapes lost.
+ *
+ * BOTH ANCHORS NOW, exactly one per row (issue #104's ruling). The burst
+ * notarises against a `chain_asset`; PR 7/8's settlement steps notarise against
+ * a `chain_settlement`, and the panel section already specifies per-settlement
+ * extrinsic links — so born complete means both arms exist from the start
+ * rather than one being migrated in later.
+ *
+ * WHY ONE TABLE AND NOT TWO, given Q3 split the account tables. That precedent's
+ * REASONING is what applies, not its outcome: the account tables split because
+ * their foreign relationships genuinely differ — an issuer account belongs to a
+ * legal entity, an investor account to a participation, and forcing them
+ * together would have meant nullable FK arms on both. Evidence's relationship is
+ * uniform: every row says "this notarises a chain action for X". One concept,
+ * one table, and a CHECK that keeps exactly one arm populated.
+ *
+ * APPEND-ONLY BY GRANT, like `events`, `verdicts` and the holdings projection
+ * (iron rule 3). Evidence that can be updated is not evidence.
+ */
+export const chainEvidence = pgTable(
+  "chain_evidence",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** The burst's anchor. Exactly one of this and `settlementId` is set. */
+    chainAssetId: uuid("chain_asset_id"),
+    /** The settlement's anchor, for what PR 7/8 will write. */
+    settlementId: uuid("settlement_id"),
+    /**
+     * Which chain action this notarises.
+     *
+     * Free text rather than an enum, deliberately: the burst's four steps are
+     * known, the settlement's are not yet written, and a CHECK listing today's
+     * values would have to be migrated by every PR that adds a step. The panel
+     * renders it; nothing branches on it.
+     */
+    step: text("step").notNull(),
+    /** The extrinsic's own hash. Null when the chain reported none. */
+    extrinsicHash: bytea("extrinsic_hash"),
+    blockNumber: bigint("block_number", { mode: "bigint" }).notNull(),
+    /** What the subscan link is built from — the field C14 most needs. */
+    blockHash: bytea("block_hash").notNull(),
+    /**
+     * The events matched, as a summary line.
+     *
+     * A summary rather than the full records: the records are large and carry
+     * chain internals, while the question C14 asks is "did the thing we wanted
+     * happen", which a list of names answers.
+     */
+    events: text("events").notNull(),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chain_evidence_tenant_idx").on(t.tenantId),
+    index("chain_evidence_asset_idx").on(t.chainAssetId),
+    index("chain_evidence_settlement_idx").on(t.settlementId),
+    foreignKey({
+      columns: [t.tenantId, t.chainAssetId],
+      foreignColumns: [chainAssets.tenantId, chainAssets.id],
+      name: "chain_evidence_tenant_asset_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "chain_evidence_tenant_settlement_fk",
+    }),
+    // EXACTLY ONE ANCHOR. Not "at least one" — a row notarising both an asset
+    // and a settlement would be a fact about two things, and the panel would
+    // render it twice.
+    check(
+      "chain_evidence_exactly_one_anchor",
+      sql`(${t.chainAssetId} is not null)::int + (${t.settlementId} is not null)::int = 1`,
+    ),
   ],
 );

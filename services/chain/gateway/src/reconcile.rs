@@ -165,3 +165,49 @@ pub async fn complete(db: &ChainDb, tenant_id: Uuid, chain_asset_id: Uuid) -> Re
     })
     .await
 }
+
+/// Notarises one confirmed extrinsic — C14, into `chain_evidence` (#104).
+///
+/// APPEND-ONLY, and the grant is what enforces it: the service holds INSERT and
+/// no UPDATE, so a correction is a new row saying what was later observed rather
+/// than a rewrite of what was recorded. Evidence that can be edited is not
+/// evidence.
+///
+/// Anchored to the chain asset for the burst. The settlement arm exists in the
+/// table from birth (#104's ruling: born complete means both) and is written by
+/// PR 7/8.
+pub async fn record_evidence(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    evidence: &crate::burst::Evidence,
+) -> Result<()> {
+    let step = evidence.step.to_string();
+    let extrinsic_hash = evidence.extrinsic_hash.clone();
+    let block_hash = hex::decode(evidence.block_hash.trim_start_matches("0x")).unwrap_or_default();
+    let block_number = evidence.block_number;
+    let events = evidence.events.join(", ");
+
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "insert into chain_evidence
+                     (tenant_id, chain_asset_id, step, extrinsic_hash,
+                      block_number, block_hash, events, observed_at)
+                 values ($1, $2, $3, $4, $5, $6, $7, now())",
+            )
+            .bind(tenant_id)
+            .bind(chain_asset_id)
+            .bind(&step)
+            .bind(&extrinsic_hash)
+            .bind(block_number)
+            .bind(&block_hash)
+            .bind(&events)
+            .execute(&mut **tx)
+            .await
+            .context("insert chain_evidence")?;
+            Ok(())
+        })
+    })
+    .await
+}

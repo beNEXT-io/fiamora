@@ -616,23 +616,26 @@ async fn run_tokenize_job(
         .parse()
         .with_context(|| format!("domain_ref {:?} is not a uuid", job.domain_ref))?;
 
-    // SUPPLY COMES FROM THE ROW, NOT THE JOB. `chain_jobs` stores intent only —
-    // kind and a domain reference (C29) — so the supply an operator asked for
-    // lives where the asset does. On the first pass the row does not exist yet,
-    // so the seam records the supply when it enqueues... and it does not: the
-    // outbox has no room for it. See the PR body's finding.
-    let supply_row = db
-        .with_tenant(job.tenant_id, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query("select total_supply from assets where id = $1")
-                    .bind(asset_id)
-                    .fetch_optional(&mut **tx)
-                    .await?;
-                Ok(row.map(|r| sqlx::Row::get::<i64, _>(&r, "total_supply")))
-            })
-        })
-        .await?;
-    let supply = supply_row.context("no such asset in this tenant")?;
+    // THE SUPPLY TRAVELS IN THE JOB (C29, and PR 4b's `params` column).
+    //
+    // It cannot come from `assets.total_supply`: C21 grants the chain role
+    // nothing on SPEC-0003's tables, and trying it is refused with "permission
+    // denied for table assets" — which is that clause working, not a bug. The
+    // operator chose a supply at the screen, and the outbox is the only channel
+    // between the app that took it and the worker that acts on it.
+    let supply = job
+        .params
+        .as_ref()
+        .and_then(|p| p.get("supply"))
+        .and_then(|v| v.as_i64())
+        .context(
+            "job has no supply in params — tokenize is an operator act CARRYING a supply (C9), \
+             and an outbox row without it is half a command",
+        )?;
+    anyhow::ensure!(
+        supply > 0 && supply <= 100_000_000,
+        "supply {supply} is outside the ceiling of 100,000,000 tokens per asset (C13)"
+    );
 
     let chain_asset = crate::reconcile::begin(db, job.tenant_id, asset_id, supply, salt).await?;
     println!(
@@ -658,6 +661,15 @@ async fn run_tokenize_job(
     .await?;
 
     crate::reconcile::record_asset_id(db, job.tenant_id, chain_asset.id, on_chain).await?;
+
+    // NOTARISED AS EACH STEP CONFIRMED (C14). Written after the burst rather than
+    // inside it because `burst::run` has no database — it is the chain half, and
+    // keeping it that way is what lets the `tokenize` driver run a burst with no
+    // Postgres at all.
+    for e in &evidence {
+        crate::reconcile::record_evidence(db, job.tenant_id, chain_asset.id, e).await?;
+    }
+
     crate::reconcile::complete(db, job.tenant_id, chain_asset.id).await?;
 
     println!("\n  ✓ asset {on_chain}, code {}", chain_asset.code);

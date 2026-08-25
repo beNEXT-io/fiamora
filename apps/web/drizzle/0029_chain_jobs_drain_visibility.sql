@@ -1,0 +1,52 @@
+-- ================================================================
+-- A QUEUE MUST BE VISIBLE TO ITS DRAIN.
+--
+-- Discovery is cross-tenant; action is tenant-scoped.
+--
+-- FOUND BY PR 4b, THE QUEUE'S FIRST CONSUMER. Nothing had ever polled
+-- `chain_jobs` before: PR 2's seam writes inside `withTenant`, where the session
+-- already knows the tenant, and PR 3's sidecar read only chain state. PR 4b is
+-- the first code that has to DISCOVER work rather than be handed it — and
+-- discovery was exactly what the policy forbade.
+--
+-- MEASURED, not inferred (issue #103):
+--
+--     as fiamora_chain, no tenant context:  select count(*) from chain_jobs → 0
+--     as fiamora_chain, context set:        select count(*) from chain_jobs → 1
+--     as fiamora_chain:  select count(*) from tenants → ERROR: permission denied
+--
+-- A deadlock of three correct decisions. The worker needs a tenant context to
+-- see a job (C22's FORCE RLS); the tenant id is a column ON the row it cannot
+-- see; and it cannot enumerate tenants to try each in turn because C21 grants it
+-- nothing on SPEC-0003's tables — which is the clause that exists so a
+-- key-bearing process cannot read the platform.
+--
+-- WHY THE WIDENING IS RIGHT, and it is a doctrine rather than an exception:
+-- tenant isolation exists to keep tenants from each other, and to keep the APP
+-- tenant-honest. The sidecar is neither a tenant nor the app — it is the
+-- platform counterparty of EVERY tenant, and it already holds their chain keys.
+-- Hiding tenant A's queue row from the process that will sign tenant A's
+-- extrinsics protects nobody.
+--
+-- ══ WHAT THIS DELIBERATELY DOES NOT DO ══
+--
+--   ONE TABLE. `chain_jobs` alone. An un-contexted SELECT as `fiamora_chain` on
+--   every other chain table still returns zero rows.
+--
+--   FOR SELECT. Reads only — so the tenant policy alone still governs INSERT and
+--   UPDATE, for the service too. An un-contexted claim or status write matches
+--   no rows and fails its WITH CHECK. The drain reads the row, LEARNS its
+--   tenant_id from it, and every mutation afterwards happens inside
+--   `with_tenant`.
+--
+--   TO fiamora_chain. Role-scoped, so `fiamora_app` is untouched: the producer
+--   can still enqueue only into its own tenant, which is the mechanical backing
+--   the outbox doctrine rests on.
+--
+-- Permissive policies OR together, so this sits beside the tenant policy rather
+-- than replacing it.
+-- ================================================================
+CREATE POLICY chain_jobs_service_drain ON chain_jobs
+  FOR SELECT
+  TO fiamora_chain
+  USING (true);
