@@ -99,6 +99,10 @@ pub struct BurstContext {
     pub issuer_keys: ConfidentialKeys,
     pub platform_keys: ConfidentialKeys,
     pub did: [u8; 32],
+    /// The label `issuer_keys` was derived under — kept so the account can be
+    /// RECORDED with the anchor it was derived from, rather than with an anchor
+    /// re-derived at the write and assumed to match (#111).
+    pub issuer_label: DerivationLabel,
 }
 
 impl BurstContext {
@@ -107,7 +111,37 @@ impl BurstContext {
     /// THE PREFLIGHT RUNS BEFORE ANYTHING SIGNS (#95, C60). That ordering is the
     /// whole doctrine: metadata skew is caught against a running chain, at the
     /// moment it matters, rather than read out of a `BadProof` after a fee.
-    pub async fn open(config: &Config, master: &impl MasterKeySource) -> Result<Self> {
+    /// `issuer_label` is the derivation label for this burst's issuing entity —
+    /// C16's anchor, built by [`issuer_label_for`] from the job that asked.
+    ///
+    /// A `DerivationLabel` RATHER THAN A STRING, so that the decision of *which
+    /// entity* is made in one testable place and cannot be made again, differently,
+    /// here. `open` needs a node; the label does not, and a guard cannot run
+    /// against a function that dials testnet.
+    ///
+    /// **TOMBSTONE (#111).** This argument did not exist. The line below read
+    /// `DerivationLabel::issuer("platform")` — a constant, so every tenant and
+    /// every legal entity on this deployment derived THE SAME issuer
+    /// confidential account. Two tenants' issuers shared one account, holding
+    /// each other's assets, with nothing on any screen to show it.
+    ///
+    /// It was a silent deviation from C16 at PR 4b, and by the standing charter
+    /// it should have been a QUESTION rather than a literal: the spec says the
+    /// issuer account is anchored to the legal entity, and the code could not
+    /// anchor it because the entity did not travel in the job. The right move
+    /// was to stop and say so. The architect's audit did not catch it either,
+    /// which is why the tombstone records the shape of the mistake and not only
+    /// the fix — the same pressure will recur wherever a value the spec names is
+    /// unavailable at the point it is needed.
+    ///
+    /// The account is now per-entity. Idempotency is unaffected: `register_accounts`
+    /// asks the chain whether each key is registered, so the first burst under a
+    /// given entity simply registers a key the chain has not seen.
+    pub async fn open(
+        config: &Config,
+        master: &impl MasterKeySource,
+        issuer_label: &DerivationLabel,
+    ) -> Result<Self> {
         let api = Api::new(&config.node_ws)
             .await
             .with_context(|| format!("REFUSING: could not connect to {}", config.node_ws))?;
@@ -154,12 +188,27 @@ impl BurstContext {
 
         Ok(Self {
             api,
-            issuer_keys: master.confidential(&DerivationLabel::issuer("platform"))?,
+            issuer_keys: master.confidential(issuer_label)?,
             platform_keys: master.confidential(&DerivationLabel::platform_tier0())?,
             signer,
             did,
+            issuer_label: issuer_label.clone(),
         })
     }
+}
+
+/// The issuer derivation label a `tokenize` job asks for — C16's anchor, decided
+/// in ONE place (#111).
+///
+/// PURE, AND THAT IS THE POINT. `BurstContext::open` dials a node, so nothing
+/// inside it can be guarded; this is the whole decision of *which entity's
+/// account this burst uses*, made from the job row alone, and it is therefore
+/// the thing a test can pin. The mutation that matters — putting a constant back
+/// where the entity goes — turns `two_jobs_two_labels` red below.
+pub fn issuer_label_for(params: Option<&serde_json::Value>) -> Result<DerivationLabel> {
+    Ok(DerivationLabel::issuer(
+        &crate::jobs::legal_entity_from(params)?.to_string(),
+    ))
 }
 
 /// Step 2 — register the confidential accounts.
@@ -529,4 +578,58 @@ pub async fn run(
     }
 
     Ok((asset_id, evidence))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ENTITY_A: &str = "e1111111-1111-4111-8111-111111111111";
+    const ENTITY_B: &str = "e2222222-2222-4222-8222-222222222222";
+
+    /// THE GUARD (rule 15) — the label follows the JOB, not a constant.
+    ///
+    /// This is the property #111 was about. `issuer("platform")` satisfied every
+    /// other test in this crate: it derived deterministically, it separated from
+    /// the investor and platform namespaces, it round-tripped. What it did not do
+    /// was DIFFER between entities — so every tenant landed on one confidential
+    /// account, and no test asked.
+    #[test]
+    fn two_jobs_two_labels() {
+        let a = issuer_label_for(Some(&json!({"legalEntityId": ENTITY_A}))).unwrap();
+        let b = issuer_label_for(Some(&json!({"legalEntityId": ENTITY_B}))).unwrap();
+        assert_ne!(
+            a, b,
+            "two entities must derive two issuer accounts — a constant label here \
+             puts every tenant's issuer on ONE confidential account (#111)"
+        );
+    }
+
+    #[test]
+    fn the_label_names_the_entity_the_job_carries() {
+        // Not merely "different": the label must be THIS entity's. A label that
+        // varied by hashing the job id would pass the test above and still leave
+        // the account unrecoverable from the entity it belongs to.
+        let label = issuer_label_for(Some(&json!({"legalEntityId": ENTITY_A}))).unwrap();
+        assert_eq!(label.as_str(), format!("issuer/{ENTITY_A}"));
+    }
+
+    #[test]
+    fn a_job_without_an_entity_refuses_rather_than_defaulting() {
+        // The failure mode that produced #111 was a DEFAULT, not an error. A
+        // burst with no entity must stop, because the alternative is a burst that
+        // silently picks someone.
+        assert!(issuer_label_for(Some(&json!({"supply": "1000"}))).is_err());
+        assert!(issuer_label_for(None).is_err());
+    }
+
+    #[test]
+    fn the_label_matches_the_committed_contract() {
+        // End to end across the seam, on the file both languages read: the job
+        // the app writes derives the label this service will use.
+        let contract = crate::jobs::tests_support::committed_contract();
+        let label = issuer_label_for(contract.get("params")).unwrap();
+        assert_eq!(label.as_str(), format!("issuer/{ENTITY_A}"));
+    }
 }

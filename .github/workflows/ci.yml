@@ -50,6 +50,13 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       CHAIN_DATABASE_URL: postgres://fiamora_chain:fiamora_chain_ci@localhost:5432/fiamora
+      # TESTS ONLY, and the service never reads it. The recording-gap test seeds
+      # a `legal_entities` parent for the row it asserts, and C21 grants
+      # `fiamora_chain` no privilege on that table — deliberately, so the test
+      # seeds around the denial rather than the role being widened to suit it.
+      # Absent, that test panics here rather than skipping: it is the only thing
+      # asserting `chain_issuer_accounts` gets a row at all (#111).
+      CHAIN_TEST_OWNER_DATABASE_URL: postgres://fiamora:fiamora_ci@localhost:5432/fiamora
     steps:
       - uses: actions/checkout@v7
       # The toolchain is pinned in services/chain/rust-toolchain.toml and rustup

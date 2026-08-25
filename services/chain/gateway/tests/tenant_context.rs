@@ -69,6 +69,31 @@ fn database_url() -> Option<String> {
 /// own tenant context.
 const TENANT: uuid::Uuid = uuid::uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 
+/// The OWNER url, for seeding fixtures the chain role may not create.
+///
+/// Same doctrine as `database_url` above, for the same reason: absent on a
+/// laptop is a skip, absent under CI is the workflow having changed. The
+/// recording-gap test is the one that would go quiet, and it is the one guarding
+/// this PR's entire claim.
+fn owner_database_url() -> Option<String> {
+    dotenvy::from_path("../.env").ok();
+    dotenvy::from_path(".env").ok();
+
+    let url = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty());
+
+    if url.is_none() && std::env::var("CI").is_ok() {
+        panic!(
+            "CI must provide CHAIN_TEST_OWNER_DATABASE_URL; the recording-gap test must not \
+             skip here. It is the only thing asserting that `chain_issuer_accounts` gets a \
+             row at all — without it, deleting the writer leaves every test green and the \
+             table empty, which is the state #111 reports."
+        );
+    }
+    url
+}
+
 #[tokio::test]
 async fn a_query_without_tenant_context_sees_nothing() {
     let Some(url) = database_url() else {
@@ -195,4 +220,185 @@ async fn the_context_does_not_leak_to_the_next_borrower() {
             "tenant context leaked out of its transaction onto a pooled connection"
         );
     }
+}
+
+/// THE RECORDING GAP, PROVED CLOSED — #111, C16.
+///
+/// The point of the whole change: `chain_issuer_accounts` had no writer, and a
+/// row now lands. Without this, deleting `record_issuer_account` and its call
+/// site leaves every other test in both languages green while the table returns
+/// to zero rows — which is the state #111 reports, so the PR would be claiming
+/// a fix that nothing watches.
+///
+/// A FIRST DRAFT ASSERTED THE COMPOSITE FK INSTEAD, and that was coverage-shaped
+/// rather than coverage: `security-substrate.test.ts` already asserts that exact
+/// constraint in an exhaustive comparison over every two-column FK in the
+/// schema — strictly stronger than a single-table query — so the new test would
+/// have passed identically with the writer deleted.
+///
+/// SEEDED THROUGH THE OWNER, because the row's composite FK needs a real
+/// `legal_entities` parent and C21 grants `fiamora_chain` nothing on that table.
+/// That denial is the design working, so the test seeds around it rather than
+/// widening the role. Cleanup is BY TENANT and runs first as well as last (rule
+/// 3's broad sweep): a delete keyed on the rows this test happens to plant
+/// sweeps exactly those and silently accumulates everything else.
+#[tokio::test]
+async fn the_issuer_account_is_recorded_against_its_entity() {
+    let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
+        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
+        return;
+    };
+
+    const TENANT: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const ENTITY_ONE: &str = "c1111111-1111-4111-8111-111111111111";
+    const ENTITY_TWO: &str = "c2222222-2222-4222-8222-222222222222";
+
+    let owner = sqlx::PgPool::connect(&owner_url)
+        .await
+        .expect("connect as the owner to seed fixtures");
+
+    async fn sweep(owner: &sqlx::PgPool, tenant: &str) {
+        for table in ["chain_issuer_accounts", "legal_entities", "tenants"] {
+            let col = if table == "tenants" {
+                "id"
+            } else {
+                "tenant_id"
+            };
+            sqlx::query(&format!("delete from {table} where {col} = $1::uuid"))
+                .bind(tenant)
+                .execute(owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {table}: {e}"));
+        }
+    }
+
+    sweep(&owner, TENANT).await;
+    sqlx::query("insert into tenants (id, name, slug) values ($1::uuid, 'Rec Co', 'rec-co-111')")
+        .bind(TENANT)
+        .execute(&owner)
+        .await
+        .expect("seed tenant");
+    for (id, name, reg) in [
+        (ENTITY_ONE, "Rec One Ltd", "00000111"),
+        (ENTITY_TWO, "Rec Two Ltd", "00000112"),
+    ] {
+        sqlx::query(
+            "insert into legal_entities
+                 (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+             values ($1::uuid, $2::uuid, $3, 'company', 'GB', $4)",
+        )
+        .bind(id)
+        .bind(TENANT)
+        .bind(name)
+        .bind(reg)
+        .execute(&owner)
+        .await
+        .expect("seed legal entity");
+    }
+
+    let db = ChainDb::connect(&url)
+        .await
+        .expect("connect as fiamora_chain");
+    let tenant: uuid::Uuid = TENANT.parse().unwrap();
+
+    // TWO ENTITIES, TWO ACCOUNTS — the property #111 is about, asserted on the
+    // stored rows rather than on the label alone. `burst.rs` proves the labels
+    // differ; this proves the difference survives all the way to the table.
+    for (entity, fill, extrinsic) in [
+        (ENTITY_ONE, 0x11u8, Some(vec![0xAAu8; 32])),
+        // No extrinsic — the RESUMED path, where `register_accounts` found the
+        // key already on chain and returned no evidence.
+        (ENTITY_TWO, 0x22u8, None),
+    ] {
+        fiamora_chain_gateway::reconcile::record_issuer_account(
+            &db,
+            tenant,
+            entity.parse().unwrap(),
+            vec![fill; 32],
+            vec![fill; 32],
+            format!("issuer/{entity}"),
+            extrinsic,
+        )
+        .await
+        .expect("record_issuer_account");
+    }
+
+    let rows = sqlx::query(
+        "select legal_entity_id::text as e, encode(account_public_key,'hex') as k,
+                derivation_label as l, registration_extrinsic is null as no_extrinsic,
+                registered_at is null as no_registered_at
+           from chain_issuer_accounts where tenant_id = $1::uuid order by legal_entity_id",
+    )
+    .bind(TENANT)
+    .fetch_all(&owner)
+    .await
+    .expect("read back as owner");
+
+    assert_eq!(
+        rows.len(),
+        2,
+        "one row per entity — the gap #111 reports is zero"
+    );
+    for (row, (entity, fill)) in rows.iter().zip([(ENTITY_ONE, "11"), (ENTITY_TWO, "22")]) {
+        let e: String = row.get("e");
+        let k: String = row.get("k");
+        let l: String = row.get("l");
+        assert_eq!(e, entity);
+        assert_eq!(
+            k,
+            fill.repeat(32),
+            "the key must be THIS entity's, not the other's"
+        );
+        assert_eq!(
+            l,
+            format!("issuer/{entity}"),
+            "the label the burst derived is stored"
+        );
+    }
+    // The resumed path records the account WITHOUT inventing a registration
+    // time — the honesty the doc block claims for `registration_extrinsic`,
+    // held for `registered_at` too.
+    assert!(!rows[0].get::<bool, _>("no_extrinsic") && !rows[0].get::<bool, _>("no_registered_at"));
+    assert!(rows[1].get::<bool, _>("no_extrinsic") && rows[1].get::<bool, _>("no_registered_at"));
+
+    // IDEMPOTENT — `on conflict (legal_entity_id) do nothing`, which nothing
+    // checked. A second burst for the same entity must not overwrite the first
+    // registration's extrinsic with a null, and must not add a row (rule 10:
+    // re-running leaves ZERO extra rows).
+    fiamora_chain_gateway::reconcile::record_issuer_account(
+        &db,
+        tenant,
+        ENTITY_ONE.parse().unwrap(),
+        vec![0x99; 32],
+        vec![0x99; 32],
+        "issuer/overwritten".into(),
+        None,
+    )
+    .await
+    .expect("a repeat converges rather than failing");
+
+    let after = sqlx::query(
+        "select count(*)::bigint as n,
+                count(*) filter (where derivation_label = 'issuer/overwritten')::bigint as clobbered,
+                count(*) filter (where registration_extrinsic is null)::bigint as lost
+           from chain_issuer_accounts where tenant_id = $1::uuid",
+    )
+    .bind(TENANT)
+    .fetch_one(&owner)
+    .await
+    .expect("count after the repeat");
+
+    assert_eq!(after.get::<i64, _>("n"), 2, "a repeat must add no row");
+    assert_eq!(
+        after.get::<i64, _>("clobbered"),
+        0,
+        "the first write is the true one"
+    );
+    assert_eq!(
+        after.get::<i64, _>("lost"),
+        1,
+        "the repeat must not null out a recorded extrinsic"
+    );
+
+    sweep(&owner, TENANT).await;
 }

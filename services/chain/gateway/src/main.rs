@@ -27,11 +27,18 @@ fn main() -> Result<()> {
                 .unwrap_or_default()
                 .parse()
                 .unwrap_or(0);
-            if stable_id.is_empty() || supply == 0 {
-                eprintln!("usage: chain-gateway tokenize <stable-uuid> <supply>");
+            // REQUIRED, NOT DEFAULTED (#111). The issuer account is anchored to
+            // the legal entity, so a driver that let the argument be omitted
+            // would have to invent an anchor — which is the constant label the
+            // tombstone in `burst::BurstContext::open` records.
+            let legal_entity_id = std::env::args().nth(4).unwrap_or_default();
+            if stable_id.is_empty() || supply == 0 || legal_entity_id.is_empty() {
+                eprintln!(
+                    "usage: chain-gateway tokenize <stable-uuid> <supply> <legal-entity-uuid>"
+                );
                 std::process::exit(2);
             }
-            fiamora_chain_gateway::chain::tokenize_now(&stable_id, supply)
+            fiamora_chain_gateway::chain::tokenize_now(&stable_id, supply, &legal_entity_id)
         }
         other => {
             eprintln!("unknown command {other:?}\n");
@@ -44,7 +51,7 @@ fn main() -> Result<()> {
             eprintln!("  serve             drain chain_jobs and run bursts (the worker)");
             eprintln!("  identity          the service's address, balance and DID");
             eprintln!("  onboard           ask testnet onboarding for an identity");
-            eprintln!("  tokenize <id> <n> run one burst by hand (development driver)");
+            eprintln!("  tokenize <id> <n> <entity>  run one burst by hand (development driver)");
             std::process::exit(2);
         }
     }

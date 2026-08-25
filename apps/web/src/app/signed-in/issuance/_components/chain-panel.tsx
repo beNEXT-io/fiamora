@@ -126,26 +126,25 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
             <Field label="Issuer encryption" value={truncate(issuerKeys.encryptionKey)} mono />
           </>
         ) : (
-          /* NOT AN ABSENCE THE MINT DISPROVES.
+          /* TOMBSTONE — two sentences retired here, in order (#111).
            *
-           * This read "No confidential account registered yet" above a Seat 0
-           * and a completed mint — a statement the rest of the panel refutes.
-           * The account IS registered on chain; `register_accounts` succeeded,
-           * or nothing after it could have.
+           * FIRST: "No confidential account registered yet", rendered above a
+           * Seat 0 and a completed mint. An absence the rest of the panel
+           * disproved — the account WAS registered, `register_accounts` having
+           * succeeded or nothing after it could have.
            *
-           * What is missing is our RECORD of it. `chain_issuer_accounts` is
-           * never written: the service registers the account and cannot fill the
-           * row, because C16 anchors it to the legal entity and the service
-           * cannot learn which entity an asset belongs to — `assets` is
-           * `platform`'s and C21 grants the chain role nothing on it.
+           * SECOND: "registered on chain — the mint proves it — but not
+           * recorded here". True when written, and the honest thing to say
+           * while `chain_issuer_accounts` had no writer: C16 anchors the row to
+           * the legal entity, and the service could not learn which entity an
+           * asset belonged to, because C21 grants the chain role nothing on
+           * `assets`.
            *
-           * So the panel says what is true (#111). C48a's rule: this surface
-           * must not state untruths, and "registered, not recorded" is a
-           * different fact from "not registered". */
-          <NotRecorded
-            label="Issuer account"
-            why="registered on chain — the mint proves it — but not recorded here (#111)"
-          />
+           * The outbox now carries the entity, so the service derives the
+           * issuer account from it and records the row. Both sentences describe
+           * a system that no longer exists, and what remains is an ordinary
+           * absence: provisioning has not run yet. */
+          <NotRecorded label="Issuer account" why="provisioning has not run for this asset yet" />
         )}
         {/* THE SEATS THE CHAIN ENFORCES, read back rather than copied from what
             we submitted — so a disagreement between what we asked for and what

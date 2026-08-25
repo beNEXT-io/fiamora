@@ -42,6 +42,7 @@ use hkdf::Hkdf;
 // sp_core comes through the client's re-export rather than a direct dependency:
 // a second copy at a different version would be a different `Pair` type, and the
 // signer would not typecheck against the one `execute` wants.
+use codec::Encode as _;
 use polymesh_api_client::sp_core::{self, Pair as _};
 use polymesh_api_client::PairSigner;
 use polymesh_dart::AccountKeys;
@@ -115,6 +116,32 @@ impl ConfidentialKeys {
         // point; the tuple field behind it is private, which is the crate
         // agreeing with C8 about what may leave.
         self.0.public_keys().enc.to_string()
+    }
+
+    /// The two PUBLIC keys as bytes, for `chain_issuer_accounts` (#111).
+    ///
+    /// PUBLIC HALVES ONLY, and the type makes that checkable: `public_keys()` is
+    /// the crate's own accessor for what is safe to publish, so nothing secret is
+    /// in reach of this function to leak. C8 is unaffected — these bytes are
+    /// already on chain.
+    ///
+    /// The width is asserted here rather than left to the table's
+    /// `octet_length = 32` CHECK. Both fire, but this one names what went wrong:
+    /// a `SCALE` encoding that grew a length prefix would otherwise surface as a
+    /// constraint violation on an insert, several layers from the cause.
+    pub fn public_key_bytes(&self) -> Result<(Vec<u8>, Vec<u8>)> {
+        let keys = self.0.public_keys();
+        let acct = keys.acct.encode();
+        let enc = keys.enc.encode();
+        for (what, bytes) in [("account", &acct), ("encryption", &enc)] {
+            anyhow::ensure!(
+                bytes.len() == 32,
+                "{what} public key encoded to {} bytes, not 32 — `chain_issuer_accounts` \
+                 stores raw 32-byte keys and the encoding has changed shape",
+                bytes.len()
+            );
+        }
+        Ok((acct, enc))
     }
 
     /// In-crate access for the prover. Never `pub` beyond the crate (C8).
@@ -393,6 +420,47 @@ mod tests {
         assert!(DerivationLabel::platform_tier0()
             .as_str()
             .starts_with("platform/"));
+    }
+
+    /// The bytes `chain_issuer_accounts` stores, pinned to the hex already stored
+    /// elsewhere (#111).
+    ///
+    /// TWO CLAIMS, and the second is the one worth having. The width check is
+    /// what the table's `octet_length = 32` CHECK would eventually catch, several
+    /// layers from the cause. Tying the byte form to `public_key_hex` — the
+    /// rendering `chain_investor_accounts` has stored since PR 1 — is what makes
+    /// a SCALE encoding that grew a length prefix, or swapped its two keys, fail
+    /// HERE with a name attached.
+    #[test]
+    fn the_public_key_bytes_are_the_hex_the_other_tables_already_hold() {
+        let keys = EnvMasterSeed::new(MASTER.into())
+            .confidential(&DerivationLabel::issuer("e-1"))
+            .unwrap();
+        let (acct, enc) = keys.public_key_bytes().unwrap();
+
+        assert_eq!(acct.len(), 32, "account key must be raw 32 bytes");
+        assert_eq!(enc.len(), 32, "encryption key must be raw 32 bytes");
+        assert_eq!(
+            hex::encode(&enc),
+            keys.public_key_hex().trim_start_matches("0x"),
+            "the encryption key's bytes must be the same key `public_key_hex` renders — \
+             if these diverge, the two tables hold two different keys under one name"
+        );
+        assert_ne!(acct, enc, "the two public keys are distinct (C3)");
+    }
+
+    #[test]
+    fn two_entities_get_two_stored_keys() {
+        // The #111 property at the byte level: what reaches the table differs,
+        // not merely the label that produced it.
+        let source = EnvMasterSeed::new(MASTER.into());
+        let a = source
+            .confidential(&DerivationLabel::issuer("e-1"))
+            .unwrap();
+        let b = source
+            .confidential(&DerivationLabel::issuer("e-2"))
+            .unwrap();
+        assert_ne!(a.public_key_bytes().unwrap(), b.public_key_bytes().unwrap());
     }
 
     #[test]

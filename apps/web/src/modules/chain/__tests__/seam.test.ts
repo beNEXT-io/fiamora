@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   ASSET_A,
+  ENTITY_A,
   ASSET_B,
   TENANT_A,
   TENANT_B,
@@ -58,7 +59,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
 
   describe("tokenize", () => {
     it("accepts a valid request and enqueues exactly one job", async () => {
-      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
 
       expect(isAccepted(result), JSON.stringify(result)).toBe(true);
       if (!isAccepted(result)) return;
@@ -94,7 +95,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
      * what the worker reads. A test on `Accepted` would have passed throughout.
      */
     it("writes the operator's supply into the row the worker reads", async () => {
-      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_234n);
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_234n, ENTITY_A);
       expect(isAccepted(result), JSON.stringify(result)).toBe(true);
 
       const { rows } = await owner.query(
@@ -102,10 +103,14 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
         [ASSET_A],
       );
       expect(rows).toHaveLength(1);
+      // THE WHOLE INTENT, asserted exhaustively with `toEqual` rather than
+      // field by field. A `toMatchObject` here would pass while a field the
+      // worker needs quietly stopped being written — which is the failure this
+      // test exists for, twice over now (#106's supply, #111's entity).
       expect(
         rows[0].params,
-        "the worker reads params.supply; a row without it is half a command",
-      ).toEqual({ supply: "1234" });
+        "the worker reads params.supply and params.legalEntityId; a row missing either is half a command",
+      ).toEqual({ supply: "1234", legalEntityId: ENTITY_A });
     });
 
     it("carries the supply as a STRING, because bigint does not survive JSON", async () => {
@@ -114,7 +119,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // string is not a number — it is a lossy `Number()` above 2^53, and a
       // token count reaches that sooner than it looks.
       const big = 100_000_000n;
-      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, big);
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, big, ENTITY_A);
 
       const { rows } = await owner.query(
         `select params ->> 'supply' as supply, jsonb_typeof(params -> 'supply') as kind
@@ -140,8 +145,8 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // The property C24 actually states. Two successful calls is not the
       // assertion; ONE job is. A unique index alone would converge by REFUSING,
       // which a caller then has to handle; this converges by agreeing.
-      const first = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
-      const second = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      const first = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
+      const second = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
 
       expect(isAccepted(first) && isAccepted(second)).toBe(true);
       if (!isAccepted(first) || !isAccepted(second)) return;
@@ -163,8 +168,8 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // no caller-supplied one. Worth asserting rather than assuming: the
       // alternative reading — key on (reference, supply) — would enqueue two
       // tokenizations of one asset, which C11 forbids and C10 could not resume.
-      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
-      const second = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 2_000n);
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
+      const second = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 2_000n, ENTITY_A);
 
       expect(isAccepted(second) && second.deduplicated).toBe(true);
       const { rows } = await owner.query(
@@ -175,7 +180,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
     });
 
     it("refuses a supply of zero", async () => {
-      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 0n);
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 0n, ENTITY_A);
       expect(isRefusal(result)).toBe(true);
       if (!isRefusal(result)) return;
       expect(result.code).toBe("SupplyNotPositive");
@@ -185,6 +190,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       const result = await seam.tokenize(
         { tenantId: TENANT_A, assetId: ASSET_A },
         SUPPLY_CEILING + 1n,
+        ENTITY_A,
       );
       expect(isRefusal(result)).toBe(true);
       if (!isRefusal(result)) return;
@@ -198,7 +204,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // The off-by-one that a refusal test alone cannot catch. The database
       // CHECK is `supply <= 100000000`, and a seam refusing at the ceiling would
       // disagree with its own storage.
-      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, SUPPLY_CEILING);
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, SUPPLY_CEILING, ENTITY_A);
       expect(isAccepted(result), JSON.stringify(result)).toBe(true);
     });
 
@@ -209,7 +215,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
         [TENANT_A, ASSET_A],
       );
 
-      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
       expect(isRefusal(result)).toBe(true);
       if (!isRefusal(result)) return;
       expect(result.code).toBe("AlreadyTokenized");
@@ -221,7 +227,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // makes them the cheapest refusals in the system, and it is a property a
       // reordering would silently lose.
       const before = await owner.query(`select count(*)::int as n from chain_jobs`);
-      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, -1n);
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, -1n, ENTITY_A);
       const after = await owner.query(`select count(*)::int as n from chain_jobs`);
       expect(after.rows[0].n).toBe(before.rows[0].n);
     });
@@ -238,12 +244,12 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
         [TENANT_B, ASSET_B],
       );
 
-      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
       expect(isAccepted(result), "tenant A must be unaffected by tenant B's row").toBe(true);
     });
 
     it("writes the job under the tenant it was commanded for", async () => {
-      await seam.tokenize({ tenantId: TENANT_B, assetId: ASSET_B }, 5n);
+      await seam.tokenize({ tenantId: TENANT_B, assetId: ASSET_B }, 5n, ENTITY_A);
       const { rows } = await owner.query(
         `select tenant_id from chain_jobs where domain_ref = $1`,
         [ASSET_B],
@@ -405,7 +411,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       //
       // Nothing drains the queue in this suite, so a command that needed the
       // worker would hang or fail here rather than returning.
-      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      const result = await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
       expect(isAccepted(result), "tokenize must succeed with nothing draining").toBe(true);
 
       const { rows } = await owner.query(
@@ -421,7 +427,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // Previously the fixtures pinned `Sidecar.submit` — the channel nothing
       // called — while this one went untested, which is how `enqueue` came to
       // drop the supply with every check green.
-      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n);
+      await seam.tokenize({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
 
       const { rows } = await owner.query(
         `select kind, state, params from chain_jobs where domain_ref = $1`,

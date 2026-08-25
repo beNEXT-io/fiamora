@@ -368,6 +368,69 @@ pub async fn record_seats(
     .await
 }
 
+/// Records the issuer's confidential account against its legal entity — C16,
+/// and the close of #111's recording gap.
+///
+/// THE TABLE HAD NO WRITER. Seven tables were born complete at PR 1 and this one
+/// stayed empty through four PRs, because `legal_entity_id` is NOT NULL and the
+/// service had no way to know the entity — so it registered an account on chain
+/// it was structurally unable to write down. The panel then rendered "No
+/// confidential account registered yet" above a completed mint, which is how the
+/// gap was finally seen: an absence the rest of the screen disproved.
+///
+/// `do nothing` ON CONFLICT, DELIBERATELY. The row records what was registered,
+/// and a confidential account cannot be re-registered or rotated — so a second
+/// burst for the same entity has nothing new to say, and an `update` would only
+/// let a later run overwrite the first registration's extrinsic with a null. The
+/// first write is the true one.
+///
+/// `registration_extrinsic` is optional for exactly that reason: when
+/// `register_accounts` finds the key already on chain it returns no evidence, and
+/// a resumed burst therefore knows the keys without knowing which submission
+/// registered them. Recording the keys with a null extrinsic is honest; inventing
+/// one is not.
+///
+/// AND `registered_at` FOLLOWS IT, which the first draft of this function got
+/// wrong: it stamped `now()` unconditionally, so the resumed path — the only path
+/// that can produce a null extrinsic — recorded a registration time that was
+/// really the moment we wrote the row, possibly days after the account was
+/// registered. The same sentence above forbids it. Both columns are nullable, and
+/// `created_at` already records when we wrote; a reader asking WHEN THE ACCOUNT
+/// WAS REGISTERED now gets an answer or a null, never a plausible fiction.
+pub async fn record_issuer_account(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    legal_entity_id: Uuid,
+    account_key: Vec<u8>,
+    encryption_key: Vec<u8>,
+    derivation_label: String,
+    registration_extrinsic: Option<Vec<u8>>,
+) -> Result<()> {
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "insert into chain_issuer_accounts
+                     (tenant_id, legal_entity_id, account_public_key, encryption_public_key,
+                      derivation_label, registered_at, registration_extrinsic)
+                 values ($1, $2, $3, $4, $5,
+                         case when $6::bytea is null then null else now() end, $6)
+                 on conflict (legal_entity_id) do nothing",
+            )
+            .bind(tenant_id)
+            .bind(legal_entity_id)
+            .bind(&account_key)
+            .bind(&encryption_key)
+            .bind(&derivation_label)
+            .bind(&registration_extrinsic)
+            .execute(&mut **tx)
+            .await
+            .context("insert chain_issuer_accounts")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// One auditor/mediator slot, as the chain reports it.
 #[derive(Debug, Clone)]
 pub struct Seat {
