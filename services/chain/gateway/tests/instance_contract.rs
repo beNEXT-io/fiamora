@@ -40,7 +40,9 @@ fn the_continuous_instance_matches_the_contract() {
     let c = contract();
     assert_eq!(
         fiamora_chain_gateway::chain::instance_name(),
-        c["continuous"].as_str().expect("continuous must be a string"),
+        c["continuous"]
+            .as_str()
+            .expect("continuous must be a string"),
         "the worker's instance name and the contract TypeScript reads have diverged (#117)"
     );
 }
@@ -48,7 +50,9 @@ fn the_continuous_instance_matches_the_contract() {
 #[test]
 fn the_one_shot_instance_carries_the_contract_suffix() {
     let c = contract();
-    let suffix = c["oneShotSuffix"].as_str().expect("oneShotSuffix must be a string");
+    let suffix = c["oneShotSuffix"]
+        .as_str()
+        .expect("oneShotSuffix must be a string");
     let once = fiamora_chain_gateway::chain::instance_name_once();
 
     assert!(

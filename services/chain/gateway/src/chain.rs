@@ -652,12 +652,11 @@ pub async fn drain_once() -> Result<()> {
             // failure to the wrong cause. "Nothing was enqueued" and "another
             // worker already took it" both look like an empty queue from here,
             // and only the second one has an obvious fix.
-            let running: i64 = sqlx::query_scalar(
-                "select count(*) from chain_jobs where state = 'running'",
-            )
-            .fetch_one(db.untenanted_pool())
-            .await
-            .unwrap_or(0);
+            let running: i64 =
+                sqlx::query_scalar("select count(*) from chain_jobs where state = 'running'")
+                    .fetch_one(db.untenanted_pool())
+                    .await
+                    .unwrap_or(0);
             if running > 0 {
                 anyhow::bail!(
                     "no QUEUED job — but {running} is already running. Another worker \
