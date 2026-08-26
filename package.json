@@ -18,6 +18,7 @@
     "db:generate": "pnpm --filter web db:generate",
     "db:migrate": "pnpm --filter web db:migrate",
     "db:replay": "pnpm --filter web db:replay",
+    "db:dbml": "pnpm --filter web db:dbml",
     "db:studio": "pnpm --filter web db:studio",
     "clean": "rm -rf apps/web/.next",
     "chain": "pnpm clean && pnpm db:replay && pnpm typecheck && pnpm lint && pnpm test && pnpm smoke && pnpm smoke:https && pnpm smoke:webkit"

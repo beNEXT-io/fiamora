@@ -1,0 +1,670 @@
+// Fiamora database schema — GENERATED. NEVER HAND-EDITED.
+//
+//   regenerate:  pnpm db:dbml
+//   source:      apps/web/src/db/schema.ts, introspected via drizzle getTableConfig
+//
+// Columns, indexes, foreign keys and CHECKs are read from the schema itself, so
+// this file cannot silently disagree with it. `schema-artifact.test.ts`
+// regenerates in memory and diffs against this file, so a migration that changes
+// the schema without a regeneration fails the gate — and parse-validates the
+// result with @dbml/core, dbdiagram's own parser.
+//
+// 26 tables. Migrations 0000-0031.
+// Both figures are EMITTED from what was introspected, never written down: a
+// count typed by hand into a generated file is a claim that rots at the next
+// migration.
+//
+// WHAT THE NOTES BELOW ARE NOT. DBML cannot express RLS, policies or grants, so
+// none of the narrative that follows is checked by generating this file. It is a
+// map. `apps/web/src/db/__tests__/security-substrate.test.ts` is the territory —
+// it reads the live catalogue and fails when the posture moves. Read the notes
+// for orientation and that test for truth.
+//
+// ── the eras, as dated history ─────────────────────────────────────────────
+// Kept because it explains WHY the shapes below are as they are. Dated
+// deliberately: it is a record of decisions, not a description of now.
+//
+// SPEC-0003 (through 0024) — the 16 tables of the investor slice, tag
+// spec-0003-complete. Hardening carried in the CHECKs below: standing requires
+// jurisdiction (participations biconditional + kyc_cases implication, 0022);
+// every jurisdiction-storing column is shape-checked, with a live-catalogue
+// census keeping the class honest (0024); offerings.status pins its full declared
+// domain — ADR-0012 invariant 1, belted (0024).
+// RLS posture: every tenant-scoped table has ENABLE+FORCE RLS with
+// tenant_isolation keyed on app.tenant_id via nullif-current_setting; narrow FOR
+// SELECT widenings: marketplaces_public_read, memberships_self_read,
+// invitations_token_read, participations_self_read, kyc_cases_provider_ref_read
+// (webhook, app.provider_ref_hash), kyc_cases_self_read (app.user_id),
+// offerings_participant_read + assets_participant_read (step 4, predicates
+// PINNED), orders_participant_read (step 6, migration 0021: own record via
+// participations under the caller's own RLS — deliberately NO verified_at and NO
+// status filter; predicate PINNED; tested at the policy's own layer by a direct
+// read with no application filter).
+// ledger_accounts/ledger_entries: plain tenant isolation ONLY. Grants: orders
+// SELECT+INSERT+UPDATE, no DELETE (the kyc_cases posture); ledger_accounts
+// SELECT+INSERT (an account's identity IS its tuple); users SELECT+INSERT only
+// (0023 — the UPDATE and DELETE nothing issued were revoked).
+// Append-only BY GRANT: events, verdicts, ledger_entries = SELECT+INSERT only for
+// fiamora_app. Ledger doctrine: balance (debits = credits per group_id) is
+// enforced in ledger.post() BEFORE insert — a cross-row sum cannot be a row
+// constraint; corrections are reversing groups, never edits. Display amounts
+// recompute through ledger.multiplyMoney — the ceiling on reads is TAMPER EVIDENCE.
+//
+// CHAIN SUBSTRATE (0025-0026, SPEC-0004 PR 1 / #91):
+// 0025 added orders_tenant_id_key — orders had no composite-FK target; without it
+// the chain_settlements edge would have gone in single-column, permitting
+// cross-tenant pointing.
+// All 7 chain tables: ENABLE+FORCE RLS, tenant_isolation policies
+// PUBLIC-WITH-PINNED-ROLES (estate-consistent — SPEC-0003's tenant policies were
+// always PUBLIC; the drift guard pins polroles so any TO-change is drift-visible;
+// the perimeter is the GRANTS).
+// A SECOND RUNTIME ROLE, fiamora_chain (LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB
+// NOCREATEROLE NOINHERIT, no password in migration history): the sidecar's
+// credential, reaching exactly the chain tables and nothing of SPEC-0003. Grant
+// matrix (C21, ruled): fiamora_app = SELECT only on all 7 (it renders the panel
+// and holdings; it writes no chain fact); fiamora_chain = SELECT+INSERT+UPDATE on
+// the 6 reconciliation tables, SELECT+INSERT ONLY on chain_holdings_events
+// (append-only by grant — corrections are compensating rows). No DELETE for
+// anyone. The watcher is the only writer of chain-derived rows (C23) — by
+// privilege, not convention. chain_settlements.origin <-> order_id biconditional
+// carries platform-vs-external provenance (C36a); supply CHECK <= 100,000,000 is
+// the schema belt of the one-home ceiling (decrypt-cost curve, SPEC-0004);
+// decimals pinned = 0; key columns width-checked at 32 bytes.
+//
+// THE 0027-0031 ERA (PRs 4-5b, #102/#106/#109/#110 — Milestone 1):
+// 0027: fiamora_app gains INSERT on chain_jobs — THE OUTBOX BELONGS TO THE
+// PRODUCER; the app writes intent durably in its own transaction ("tokenize
+// succeeds with the sidecar dead").
+// 0028: chain_evidence — EVIDENCE IS A TABLE; append-only BY GRANT for
+// fiamora_chain (SELECT+INSERT, no UPDATE/DELETE — evidence that can be edited is
+// not evidence); the exactly-one-anchor CHECK ties every row to an asset XOR a
+// settlement.
+// 0029: chain_jobs_service_drain — FOR SELECT TO fiamora_chain USING (true). A
+// QUEUE MUST BE VISIBLE TO ITS DRAIN: discovery is deliberately cross-tenant on
+// this one table (#103's measured deadlock); every ACTION re-enters tenant scope
+// via with_tenant. The policy header in the migration quotes the measurement.
+// 0030: chain_jobs.params jsonb — THE OUTBOX CARRIES THE WHOLE INTENT (supply and
+// legalEntityId as strings, derived server-side inside RLS — never accepted from
+// a form).
+// 0031 "five homes": chain_asset_seats (slot-unique per asset; mediators carry
+// account_key, auditors are encryption-only — account_key nullable; has-a-role
+// CHECK), chain_service_status (instance-PK, deliberately UNTENANTED global
+// what-I-see-now; role-scoped policies: app FOR SELECT, service FOR ALL), and
+// chain_assets.chain_total_supply + max_seats (chain readbacks).
+// TWO CLASSES OF FACT: what-happened tables append; what-I-see-now columns
+// overwrite on observation, and a failed readback never fails the job it rode
+// along with.
+
+Table tenants {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  name "text" [not null]
+  slug "text" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+}
+
+Table users {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  email "text" [not null]
+  display_name "text"
+  oidc_subject "text"
+  oidc_issuer "text"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (oidc_issuer, oidc_subject) [unique, name: 'users_oidc_identity_key', note: 'WHERE "users"."oidc_issuer" is not null and "users"."oidc_subject" is not null']
+  }
+}
+
+Table memberships {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  user_id "uuid" [not null]
+  role "text" [not null, note: 'owner | admin | member']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'memberships_tenant_idx']
+  }
+}
+
+Table marketplaces {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  name "text" [not null]
+  slug "text" [not null]
+  branding "jsonb" [default: `{}`]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'marketplaces_tenant_idx']
+    (tenant_id, id) [unique, name: 'marketplaces_tenant_id_key']
+  }
+}
+
+Table legal_entities {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  legal_name "text" [not null]
+  entity_kind "text" [not null, note: 'company | fund | trust | partnership | public_body | natural_person']
+  jurisdiction "text" [not null]
+  registration_ref "text"
+  verification_status "text" [not null, default: 'unverified', note: 'unverified | in_progress | verified | rejected']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'legal_entities_tenant_idx']
+    (tenant_id, jurisdiction, registration_ref) [unique, name: 'legal_entities_tenant_jurisdiction_registration_key', note: 'WHERE "legal_entities"."registration_ref" is not null']
+    (tenant_id, id) [unique, name: 'legal_entities_tenant_id_key']
+  }
+  Note: '''
+  CHECK legal_entities_entity_kind_check: "legal_entities"."entity_kind" in ('company','fund','trust','partnership','public_body','natural_person')
+  CHECK legal_entities_verification_status_check: "legal_entities"."verification_status" in ('unverified','in_progress','verified','rejected')
+  CHECK legal_entities_jurisdiction_shape: "legal_entities"."jurisdiction" ~ '^[A-Z]{2}$'
+  '''
+}
+
+Table assets {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  legal_entity_id "uuid" [not null]
+  name "text" [not null]
+  instrument_type "text" [not null, note: 'equity_share | bond_note | fund_unit | revenue_share | other']
+  total_supply "bigint" [not null]
+  denomination_currency "char(3)" [not null, default: 'GBP']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'assets_tenant_idx']
+    (legal_entity_id) [name: 'assets_legal_entity_idx']
+    (tenant_id, legal_entity_id, `lower(name)`) [unique, name: 'assets_tenant_entity_name_key']
+    (tenant_id, id) [unique, name: 'assets_tenant_id_key']
+  }
+  Note: '''
+  CHECK assets_instrument_type_check: "assets"."instrument_type" in ('equity_share','bond_note','fund_unit','revenue_share','other')
+  CHECK assets_total_supply_positive: "assets"."total_supply" > 0
+  CHECK assets_denomination_currency_shape: "assets"."denomination_currency" ~ '^[A-Z]{3}$'
+  '''
+}
+
+Table offerings {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  asset_id "uuid" [not null]
+  marketplace_id "uuid" [not null]
+  name "text" [not null]
+  status "text" [not null, default: 'draft', note: 'draft | live | paused | completed']
+  price_per_token_minor "bigint" [not null]
+  currency "char(3)" [not null, default: 'GBP']
+  tokens_offered "bigint" [not null]
+  ruleset_version "text"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'offerings_tenant_idx']
+    (asset_id) [name: 'offerings_asset_idx']
+    (tenant_id, id) [unique, name: 'offerings_tenant_id_key']
+  }
+  Note: '''
+  CHECK offerings_price_positive: "offerings"."price_per_token_minor" > 0
+  CHECK offerings_tokens_offered_positive: "offerings"."tokens_offered" > 0
+  CHECK offerings_currency_shape: "offerings"."currency" ~ '^[A-Z]{3}$'
+  CHECK offerings_status_check: "offerings"."status" in ('draft','live','paused','completed')
+  '''
+}
+
+Table invitations {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  marketplace_id "uuid" [not null]
+  email "text" [not null]
+  token_hash "text" [not null]
+  expires_at "timestamp with time zone" [not null]
+  status "text" [not null, default: 'pending', note: 'pending | redeemed']
+  invited_by "uuid" [not null]
+  redeemed_at "timestamp with time zone"
+  redeemed_by "uuid"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'invitations_tenant_idx']
+    (tenant_id, id) [unique, name: 'invitations_tenant_id_key']
+  }
+  Note: '''
+  CHECK invitations_status_check: "invitations"."status" in ('pending', 'redeemed')
+  '''
+}
+
+Table participations {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  marketplace_id "uuid" [not null]
+  user_id "uuid" [not null]
+  invitation_id "uuid" [not null]
+  investor_category "text"
+  jurisdiction "text"
+  verified_at "timestamp with time zone"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'participations_tenant_idx']
+    (user_id) [name: 'participations_user_idx']
+    (tenant_id, marketplace_id, user_id) [unique, name: 'participations_venue_user_key']
+    (tenant_id, id) [unique, name: 'participations_tenant_id_key']
+  }
+  Note: '''
+  CHECK participations_jurisdiction_shape: "participations"."jurisdiction" is null or "participations"."jurisdiction" ~ '^[A-Z]{2}$'
+  CHECK participations_verified_with_jurisdiction: ("participations"."verified_at" is null) = ("participations"."jurisdiction" is null)
+  '''
+}
+
+Table rulesets {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  version "text" [not null]
+  definition "jsonb" [not null]
+  status "text" [not null, default: 'available', note: 'available | archived']
+  label "text"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'rulesets_tenant_idx']
+    (tenant_id, version) [unique, name: 'rulesets_tenant_version_key']
+  }
+  Note: '''
+  CHECK rulesets_status_check: "rulesets"."status" in ('available', 'archived')
+  '''
+}
+
+Table kyc_cases {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  user_id "uuid" [not null]
+  status "text" [not null, default: 'open', note: 'open | approved | rejected']
+  provider_ref_hash "text" [not null]
+  jurisdiction "text"
+  decided_at "timestamp with time zone"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'kyc_cases_tenant_idx']
+    (provider_ref_hash) [unique, name: 'kyc_cases_provider_ref_hash_key']
+    (tenant_id, user_id) [unique, name: 'kyc_cases_one_open_per_user', note: 'WHERE status = \'open\'']
+    (tenant_id, id) [unique, name: 'kyc_cases_tenant_id_key']
+  }
+  Note: '''
+  CHECK kyc_cases_status_check: "kyc_cases"."status" in ('open', 'approved', 'rejected')
+  CHECK kyc_cases_jurisdiction_shape: "kyc_cases"."jurisdiction" is null or "kyc_cases"."jurisdiction" ~ '^[A-Z]{2}$'
+  CHECK kyc_cases_approved_has_jurisdiction: "kyc_cases"."status" <> 'approved' or "kyc_cases"."jurisdiction" is not null
+  '''
+}
+
+Table verdicts {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  subject_id "uuid" [not null]
+  action "text" [not null]
+  allowed "boolean" [not null]
+  reasons "jsonb" [not null]
+  ruleset_version "text"
+  context "jsonb" [not null]
+  reference "text"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id, subject_id) [name: 'verdicts_tenant_subject_idx']
+    (tenant_id, reference) [unique, name: 'verdicts_tenant_reference_key']
+    (tenant_id, id) [unique, name: 'verdicts_tenant_id_key']
+  }
+  Note: '''
+  CHECK verdicts_grant_has_no_ruleset: ("verdicts"."action" like 'GRANT\_%') = ("verdicts"."ruleset_version" is null)
+  '''
+}
+
+Table events {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  stream "text" [not null]
+  type "text" [not null]
+  payload "jsonb" [not null]
+  actor_user_id "uuid"
+  reference "text"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id, stream) [name: 'events_tenant_stream_idx']
+    (tenant_id, reference) [unique, name: 'events_tenant_reference_key']
+  }
+}
+
+Table orders {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  participation_id "uuid" [not null]
+  offering_id "uuid" [not null]
+  verdict_id "uuid"
+  status "text" [not null, default: 'submitted', note: 'submitted | accepted | refused | unfilled']
+  tokens "bigint" [not null]
+  price_per_token_minor "bigint" [not null]
+  currency "char(3)" [not null]
+  client_ref "text" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  decided_at "timestamp with time zone"
+  indexes {
+    (tenant_id, offering_id) [name: 'orders_tenant_offering_idx']
+    (tenant_id, participation_id) [name: 'orders_tenant_participation_idx']
+    (tenant_id, participation_id, offering_id, client_ref) [unique, name: 'orders_client_ref_key']
+    (tenant_id, id) [unique, name: 'orders_tenant_id_key']
+  }
+  Note: '''
+  CHECK orders_verdict_iff_decided: ("orders"."status" = 'submitted') = ("orders"."verdict_id" is null)
+  CHECK orders_status_check: "orders"."status" in ('submitted', 'accepted', 'refused', 'unfilled')
+  CHECK orders_tokens_positive: "orders"."tokens" > 0
+  CHECK orders_price_positive: "orders"."price_per_token_minor" > 0
+  CHECK orders_currency_shape: "orders"."currency" ~ '^[A-Z]{3}$'
+  CHECK orders_client_ref_shape: "orders"."client_ref" ~ '^[A-Za-z0-9_-]{1,64}$'
+  '''
+}
+
+Table ledger_accounts {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  kind "text" [not null, note: 'offering_subscription | participant_commitment']
+  currency "char(3)" [not null]
+  external_ref "text" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'ledger_accounts_tenant_idx']
+    (tenant_id, kind, external_ref, currency) [unique, name: 'ledger_accounts_identity_key']
+    (tenant_id, id) [unique, name: 'ledger_accounts_tenant_id_key']
+  }
+  Note: '''
+  CHECK ledger_accounts_kind_check: "ledger_accounts"."kind" in ('offering_subscription', 'participant_commitment')
+  CHECK ledger_accounts_currency_shape: "ledger_accounts"."currency" ~ '^[A-Z]{3}$'
+  '''
+}
+
+Table ledger_entries {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  group_id "uuid" [not null]
+  account_id "uuid" [not null]
+  direction "text" [not null, note: 'debit | credit']
+  amount_minor "bigint" [not null]
+  currency "char(3)" [not null]
+  reference "text" [not null]
+  kind "text" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id, group_id) [name: 'ledger_entries_tenant_group_idx']
+    (tenant_id, account_id) [name: 'ledger_entries_tenant_account_idx']
+    (tenant_id, reference) [unique, name: 'ledger_entries_tenant_reference_key']
+  }
+  Note: '''
+  CHECK ledger_entries_direction_check: "ledger_entries"."direction" in ('debit', 'credit')
+  CHECK ledger_entries_amount_positive: "ledger_entries"."amount_minor" > 0
+  CHECK ledger_entries_currency_shape: "ledger_entries"."currency" ~ '^[A-Z]{3}$'
+  '''
+}
+
+Table chain_assets {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  asset_id "uuid" [not null]
+  on_chain_asset_id "bigint"
+  code "text" [not null]
+  decimals "smallint" [not null, default: 0]
+  supply "bigint" [not null]
+  chain_total_supply "bigint"
+  max_seats "smallint"
+  burst_state "text" [not null, default: 'pending', note: 'pending | registering | creating | minting | complete | failed']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  completed_at "timestamp with time zone"
+  indexes {
+    (tenant_id) [name: 'chain_assets_tenant_idx']
+    (on_chain_asset_id) [unique, name: 'chain_assets_on_chain_id_key', note: 'WHERE "chain_assets"."on_chain_asset_id" is not null']
+    (asset_id) [unique, name: 'chain_assets_asset_key']
+    (code) [unique, name: 'chain_assets_code_key']
+    (tenant_id, id) [unique, name: 'chain_assets_tenant_id_key']
+  }
+  Note: '''
+  CHECK chain_assets_decimals_zero: "chain_assets"."decimals" = 0
+  CHECK chain_assets_supply_within_ceiling: "chain_assets"."supply" > 0 and "chain_assets"."supply" <= 100000000
+  CHECK chain_assets_burst_state_check: "chain_assets"."burst_state" in ('pending', 'registering', 'creating', 'minting', 'complete', 'failed')
+  '''
+}
+
+Table chain_issuer_accounts {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  legal_entity_id "uuid" [not null]
+  account_public_key "bytea" [not null]
+  encryption_public_key "bytea" [not null]
+  derivation_label "text" [not null]
+  registered_at "timestamp with time zone"
+  registration_extrinsic "bytea"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'chain_issuer_accounts_tenant_idx']
+    (legal_entity_id) [unique, name: 'chain_issuer_accounts_entity_key']
+    (account_public_key) [unique, name: 'chain_issuer_accounts_account_key']
+  }
+  Note: '''
+  CHECK chain_issuer_accounts_account_key_width: octet_length("chain_issuer_accounts"."account_public_key") = 32
+  CHECK chain_issuer_accounts_enc_key_width: octet_length("chain_issuer_accounts"."encryption_public_key") = 32
+  '''
+}
+
+Table chain_investor_accounts {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  participation_id "uuid" [not null]
+  account_public_key "bytea" [not null]
+  encryption_public_key "bytea" [not null]
+  derivation_label "text" [not null]
+  registered_at "timestamp with time zone"
+  registration_extrinsic "bytea"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'chain_investor_accounts_tenant_idx']
+    (participation_id) [unique, name: 'chain_investor_accounts_participation_key']
+    (account_public_key) [unique, name: 'chain_investor_accounts_account_key']
+  }
+  Note: '''
+  CHECK chain_investor_accounts_account_key_width: octet_length("chain_investor_accounts"."account_public_key") = 32
+  CHECK chain_investor_accounts_enc_key_width: octet_length("chain_investor_accounts"."encryption_public_key") = 32
+  '''
+}
+
+Table chain_settlements {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  origin "text" [not null, note: 'platform | external']
+  order_id "uuid"
+  settlement_ref "bytea"
+  domain_state "text" [not null, default: 'pending', note: 'pending | settled | rejected | reverted']
+  verdict_id "uuid"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  settled_at "timestamp with time zone"
+  rejected_at "timestamp with time zone"
+  reverted_at "timestamp with time zone"
+  indexes {
+    (tenant_id) [name: 'chain_settlements_tenant_idx']
+    (domain_state) [name: 'chain_settlements_state_idx']
+    (order_id) [unique, name: 'chain_settlements_order_key', note: 'WHERE "chain_settlements"."order_id" is not null']
+    (settlement_ref) [unique, name: 'chain_settlements_ref_key', note: 'WHERE "chain_settlements"."settlement_ref" is not null']
+    (tenant_id, id) [unique, name: 'chain_settlements_tenant_id_key']
+  }
+  Note: '''
+  CHECK chain_settlements_origin_check: "chain_settlements"."origin" in ('platform', 'external')
+  CHECK chain_settlements_domain_state_check: "chain_settlements"."domain_state" in ('pending', 'settled', 'rejected', 'reverted')
+  CHECK chain_settlements_origin_order_biconditional: ("chain_settlements"."origin" = 'platform') = ("chain_settlements"."order_id" is not null)
+  '''
+}
+
+Table chain_settlement_legs {
+  tenant_id "uuid" [not null]
+  settlement_id "uuid" [not null]
+  leg_id "smallint" [not null]
+  sender_account_key "bytea" [not null]
+  receiver_account_key "bytea" [not null]
+  amount "bigint" [not null]
+  sender_status "text" [not null, default: 'pending', note: 'pending | affirmed | rejected | finalized']
+  receiver_status "text" [not null, default: 'pending', note: 'pending | affirmed | rejected | finalized']
+  mediator_status "text" [not null, default: 'pending', note: 'pending | affirmed | rejected | finalized']
+  claimed_at "timestamp with time zone"
+  reverted_at "timestamp with time zone"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'chain_settlement_legs_tenant_idx']
+    (settlement_id, leg_id) [unique, name: 'chain_settlement_legs_pk']
+  }
+  Note: '''
+  CHECK chain_settlement_legs_amount_positive: "chain_settlement_legs"."amount" > 0
+  CHECK chain_settlement_legs_sender_status_check: "chain_settlement_legs"."sender_status" in ('pending', 'affirmed', 'rejected', 'finalized')
+  CHECK chain_settlement_legs_receiver_status_check: "chain_settlement_legs"."receiver_status" in ('pending', 'affirmed', 'rejected', 'finalized')
+  CHECK chain_settlement_legs_mediator_status_check: "chain_settlement_legs"."mediator_status" in ('pending', 'affirmed', 'rejected', 'finalized')
+  CHECK chain_settlement_legs_sender_key_width: octet_length("chain_settlement_legs"."sender_account_key") = 32
+  CHECK chain_settlement_legs_receiver_key_width: octet_length("chain_settlement_legs"."receiver_account_key") = 32
+  '''
+}
+
+Table chain_holdings_events {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  chain_asset_id "uuid" [not null]
+  account_public_key "bytea" [not null]
+  delta "bigint" [not null]
+  settlement_id "uuid"
+  block_number "bigint" [not null]
+  observed_at "timestamp with time zone" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'chain_holdings_events_tenant_idx']
+    (chain_asset_id, account_public_key) [name: 'chain_holdings_events_account_idx']
+  }
+  Note: '''
+  CHECK chain_holdings_events_account_key_width: octet_length("chain_holdings_events"."account_public_key") = 32
+  CHECK chain_holdings_events_delta_nonzero: "chain_holdings_events"."delta" <> 0
+  '''
+}
+
+Table chain_jobs {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  kind "text" [not null, note: 'tokenize | provision_investor_account | settle | mediate | claim | revert']
+  domain_ref "text" [not null]
+  params "jsonb"
+  state "text" [not null, default: 'queued', note: 'queued | running | done | failed']
+  attempts "integer" [not null, default: 0]
+  last_attempt_at "timestamp with time zone"
+  next_attempt_at "timestamp with time zone"
+  last_error "text"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'chain_jobs_tenant_idx']
+    (state, next_attempt_at) [name: 'chain_jobs_state_idx']
+    (kind, domain_ref) [unique, name: 'chain_jobs_idempotency_key']
+  }
+  Note: '''
+  CHECK chain_jobs_kind_check: "chain_jobs"."kind" in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert')
+  CHECK chain_jobs_state_check: "chain_jobs"."state" in ('queued', 'running', 'done', 'failed')
+  CHECK chain_jobs_attempts_nonnegative: "chain_jobs"."attempts" >= 0
+  '''
+}
+
+Table chain_asset_seats {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  chain_asset_id "uuid" [not null]
+  seat_index "smallint" [not null]
+  account_key "bytea"
+  encryption_key "bytea" [not null]
+  is_mediator "boolean" [not null, default: false]
+  is_auditor "boolean" [not null, default: false]
+  observed_at "timestamp with time zone" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'chain_asset_seats_tenant_idx']
+    (chain_asset_id, seat_index) [unique, name: 'chain_asset_seats_slot_key']
+  }
+  Note: '''
+  CHECK chain_asset_seats_has_a_role: "chain_asset_seats"."is_mediator" or "chain_asset_seats"."is_auditor"
+  '''
+}
+
+Table chain_evidence {
+  id "uuid" [pk, default: `gen_random_uuid()`]
+  tenant_id "uuid" [not null]
+  chain_asset_id "uuid"
+  settlement_id "uuid"
+  step "text" [not null]
+  extrinsic_hash "bytea"
+  block_number "bigint" [not null]
+  block_hash "bytea" [not null]
+  events "text" [not null]
+  observed_at "timestamp with time zone" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  indexes {
+    (tenant_id) [name: 'chain_evidence_tenant_idx']
+    (chain_asset_id) [name: 'chain_evidence_asset_idx']
+    (settlement_id) [name: 'chain_evidence_settlement_idx']
+  }
+  Note: '''
+  CHECK chain_evidence_exactly_one_anchor: ("chain_evidence"."chain_asset_id" is not null)::int + ("chain_evidence"."settlement_id" is not null)::int = 1
+  '''
+}
+
+Table chain_service_status {
+  instance "text" [pk]
+  runtime_spec_version "bigint"
+  dart_rev "text"
+  last_synced_block "bigint"
+  root_matches "boolean"
+  account_root_age_seconds "bigint"
+  asset_root_age_seconds "bigint"
+  heartbeat_at "timestamp with time zone" [not null]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+}
+
+// ---- foreign keys (composite pairs are ADR-0015 same-tenant keys) ----
+Ref: memberships.tenant_id > tenants.id
+Ref: memberships.user_id > users.id
+Ref: marketplaces.tenant_id > tenants.id
+Ref: legal_entities.tenant_id > tenants.id
+Ref: assets.tenant_id > tenants.id
+Ref: assets.(tenant_id, legal_entity_id) > legal_entities.(tenant_id, id)
+Ref: offerings.tenant_id > tenants.id
+Ref: offerings.(tenant_id, asset_id) > assets.(tenant_id, id)
+Ref: offerings.(tenant_id, marketplace_id) > marketplaces.(tenant_id, id)
+Ref: invitations.tenant_id > tenants.id
+Ref: invitations.invited_by > users.id
+Ref: invitations.redeemed_by > users.id
+Ref: invitations.(tenant_id, marketplace_id) > marketplaces.(tenant_id, id)
+Ref: participations.tenant_id > tenants.id
+Ref: participations.user_id > users.id
+Ref: participations.(tenant_id, marketplace_id) > marketplaces.(tenant_id, id)
+Ref: participations.(tenant_id, invitation_id) > invitations.(tenant_id, id)
+Ref: rulesets.tenant_id > tenants.id
+Ref: kyc_cases.tenant_id > tenants.id
+Ref: kyc_cases.user_id > users.id
+Ref: verdicts.tenant_id > tenants.id
+Ref: verdicts.subject_id > users.id
+Ref: events.tenant_id > tenants.id
+Ref: orders.tenant_id > tenants.id
+Ref: orders.participation_id > participations.id
+Ref: orders.offering_id > offerings.id
+Ref: orders.(tenant_id, offering_id) > offerings.(tenant_id, id)
+Ref: orders.(tenant_id, participation_id) > participations.(tenant_id, id)
+Ref: orders.(tenant_id, verdict_id) > verdicts.(tenant_id, id)
+Ref: ledger_accounts.tenant_id > tenants.id
+Ref: ledger_entries.tenant_id > tenants.id
+Ref: ledger_entries.account_id > ledger_accounts.id
+Ref: ledger_entries.(tenant_id, account_id) > ledger_accounts.(tenant_id, id)
+Ref: chain_assets.tenant_id > tenants.id
+Ref: chain_assets.(tenant_id, asset_id) > assets.(tenant_id, id)
+Ref: chain_issuer_accounts.tenant_id > tenants.id
+Ref: chain_issuer_accounts.(tenant_id, legal_entity_id) > legal_entities.(tenant_id, id)
+Ref: chain_investor_accounts.tenant_id > tenants.id
+Ref: chain_investor_accounts.(tenant_id, participation_id) > participations.(tenant_id, id)
+Ref: chain_settlements.tenant_id > tenants.id
+Ref: chain_settlements.(tenant_id, order_id) > orders.(tenant_id, id)
+Ref: chain_settlements.(tenant_id, verdict_id) > verdicts.(tenant_id, id)
+Ref: chain_settlement_legs.tenant_id > tenants.id
+Ref: chain_settlement_legs.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
+Ref: chain_holdings_events.tenant_id > tenants.id
+Ref: chain_holdings_events.(tenant_id, chain_asset_id) > chain_assets.(tenant_id, id)
+Ref: chain_holdings_events.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
+Ref: chain_jobs.tenant_id > tenants.id
+Ref: chain_asset_seats.tenant_id > tenants.id
+Ref: chain_asset_seats.(tenant_id, chain_asset_id) > chain_assets.(tenant_id, id)
+Ref: chain_evidence.tenant_id > tenants.id
+Ref: chain_evidence.(tenant_id, chain_asset_id) > chain_assets.(tenant_id, id)
+Ref: chain_evidence.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)

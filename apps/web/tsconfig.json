@@ -7,6 +7,11 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,
+    // Required by scripts/emit-dbml.ts, which is run by `node` directly (Node 24
+    // strips types natively, so the repo needs no TS runner) and must therefore
+    // name its import with the extension Node resolves. Legal only alongside
+    // `noEmit`, which is why it can be set here and nowhere that emits.
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "module": "esnext",
     "moduleResolution": "bundler",

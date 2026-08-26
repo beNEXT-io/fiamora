@@ -12,6 +12,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:replay": "node scripts/db-replay.mjs",
+    "db:dbml": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/emit-dbml.ts",
     "db:studio": "drizzle-kit studio",
     "smoke": "node scripts/smoke.mjs",
     "smoke:https": "node scripts/smoke.mjs --https",
@@ -31,6 +32,7 @@
     "zod": "^3.24.0"
   },
   "devDependencies": {
+    "@dbml/core": "^10.1.1",
     "@eslint/eslintrc": "^3",
     "@playwright/test": "^1.62.1",
     "@tailwindcss/postcss": "^4.0.0",
