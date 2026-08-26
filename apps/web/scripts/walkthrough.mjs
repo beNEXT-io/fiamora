@@ -181,8 +181,15 @@ const [worker] = await (async () => {
   await client.connect();
   try {
     const { rows } = await client.query(
+      // A CONTINUOUS worker only. `drain-once` beats too — it must, or the panel
+      // reports a dead worker straight after the worker did its job — but a
+      // one-shot that has finished cannot claim anything. Refusing on its
+      // heartbeat blocked two consecutive walkthroughs, the second by the
+      // first's own corpse, and cost three runs of the #113 experiment.
       `select instance, extract(epoch from (now() - heartbeat_at))::int as age
-         from chain_service_status where heartbeat_at > now() - interval '15 seconds'`,
+         from chain_service_status
+        where heartbeat_at > now() - interval '15 seconds'
+          and instance not like '%-once'`,
     );
     return rows;
   } finally {

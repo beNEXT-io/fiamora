@@ -643,7 +643,7 @@ pub async fn drain_once() -> Result<()> {
     // reads next has something honest to show. `serve` writes these every cycle;
     // a one-shot drain that skipped them would leave the panel reporting a dead
     // worker immediately after the worker did its job.
-    crate::reconcile::record_heartbeat(&db, INSTANCE).await?;
+    crate::reconcile::record_heartbeat(&db, INSTANCE_ONCE).await?;
 
     let job = match crate::jobs::claim(&db, "tokenize").await? {
         Some(job) => job,
@@ -681,7 +681,7 @@ pub async fn drain_once() -> Result<()> {
         }
     }
 
-    match full_status(&config).await {
+    match full_status(&config, INSTANCE_ONCE).await {
         Ok(status) => crate::reconcile::record_status(&db, &status).await?,
         Err(e) => eprintln!("  status read failed (the job still completed): {e:#}"),
     }
@@ -841,6 +841,253 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
     Ok(())
 }
 
+/// Confirms the issuer's on-chain balance for a tokenized asset — the M1 witness.
+///
+/// `chain-gateway decrypt-balance <domain-asset-uuid>`.
+///
+/// # It CONFIRMS rather than decrypts, and the difference is the design's, not ours
+///
+/// The name says decrypt because that is what the milestone asks for: watch the
+/// balance come out of the ledger and equal what was minted. There is no
+/// ciphertext to decrypt. In this design the chain stores an **account state
+/// commitment** in a curve tree — `AccountStateCommitment`, one leaf per state —
+/// and not an encrypted balance anyone can fetch and open. The balance lives in
+/// the commitment's opening, which the owner reconstructs from their own keys.
+///
+/// So the honest question is not *"what does the ciphertext say"* but *"does the
+/// chain's committed state for this account agree with a balance of N"*, and
+/// that is what this answers. It is arguably the stronger claim: it checks the
+/// leaf the chain actually holds, rather than trusting a value handed to us.
+///
+/// # How
+///
+/// The account state is deterministic from the keys — the burst already relies
+/// on that, rebuilding its state at step 4 rather than carrying it from step 3.
+/// So the reconstruction uses exactly the same public calls the burst uses, in
+/// the same order, with the same derivation:
+///
+///   1. `init_asset_state(asset, 0, did)` — the issuer's state at balance zero.
+///   2. `AssetMintingProof::new(.., &mut state, .., candidate)` — the crate's own
+///      transition, which advances the state to post-mint. **The proof is built
+///      and thrown away; nothing is submitted.** It is used for its side effect on
+///      the state, because the alternative — reimplementing the transition from
+///      the crate's internals — would be a hand-copy that agrees with itself
+///      while upstream moves (rule 15).
+///   3. `state.current_commitment()` — the leaf that state would occupy.
+///   4. Search the chain's account leaves for it.
+///
+/// Found means the chain's own committed state for this issuer is the state a
+/// balance of `candidate` produces. Not found means it is not.
+///
+/// # An audit that can fail
+///
+/// Three figures, from three places: the supply the operator asked for, the
+/// `totalSupply` the chain reports for the asset, and the balance the issuer's
+/// committed account state confirms. They are printed together and any
+/// disagreement is stated in a sentence. C8 holds — only public keys are printed,
+/// never key bytes — and no new derivation path is introduced.
+#[tokio::main]
+pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
+    use crate::keys::DerivationLabel;
+    use polymesh_dart::{AccountStateUpdate as _, AssetMintingProof, PolymeshLimits};
+
+    // C4 lives in here, and this command derives keys. First, always.
+    let config = Config::from_env()?;
+
+    let asset_id: uuid::Uuid = asset_uuid
+        .parse()
+        .with_context(|| format!("{asset_uuid:?} is not a uuid"))?;
+
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    // THROUGH THE QUEUE. `chain_jobs` is the one table this role may read without
+    // a tenant context (#103); `chain_assets` is tenant-scoped with FORCE RLS, and
+    // querying it un-contexted returns zero rows and NO error — the silent-empty
+    // hazard `db.rs` documents, and the one that made #110's healing pass heal
+    // nothing at all.
+    let tenant: uuid::Uuid = sqlx::query_scalar(
+        "select tenant_id from chain_jobs where kind = 'tokenize' and domain_ref = $1::text",
+    )
+    .bind(asset_id.to_string())
+    .fetch_optional(db.untenanted_pool())
+    .await?
+    .with_context(|| format!("no tokenize job for asset {asset_id} — has it been tokenized?"))?;
+
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        code: String,
+        on_chain_asset_id: Option<i64>,
+        supply: i64,
+        chain_total_supply: Option<i64>,
+        legal_entity_id: uuid::Uuid,
+        account_public_key: Vec<u8>,
+    }
+
+    let row: Row = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as::<_, Row>(
+                    "select a.code, a.on_chain_asset_id, a.supply, a.chain_total_supply,
+                            i.legal_entity_id, i.account_public_key
+                       from chain_assets a
+                       join chain_issuer_accounts i on i.tenant_id = a.tenant_id
+                      where a.asset_id = $1",
+                )
+                .bind(asset_id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .context("no chain asset with a recorded issuer account for that domain asset")?;
+                Ok(row)
+            })
+        })
+        .await?;
+
+    let on_chain = row
+        .on_chain_asset_id
+        .context("the chain asset has no on-chain id — the burst did not get past create_asset")?
+        as u32;
+
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    // THE SAME DERIVATION THE BURST USES (C16, #111). Not a second path to the
+    // same key — the same one, via the same label.
+    let label = DerivationLabel::issuer(&row.legal_entity_id.to_string());
+    let ctx = crate::burst::BurstContext::open(&config, &master, &label).await?;
+
+    // The derived account must be the one we recorded, or we are auditing a
+    // different account and would report its balance as this asset's.
+    let (derived_acct, _) = ctx.issuer_keys.public_key_bytes()?;
+    anyhow::ensure!(
+        derived_acct == row.account_public_key,
+        "the key derived for entity {} is not the account recorded for this asset — \
+         refusing to report a balance for an account this asset does not belong to",
+        row.legal_entity_id
+    );
+
+    println!("\n── the issuer's balance ─────────────────────────");
+    println!("asset      : on-chain {on_chain}, code {}", row.code);
+    println!("account    : 0x{}", hex::encode(&derived_acct));
+    println!("entity     : {}", row.legal_entity_id);
+
+    let tree = build_account_replica(&ctx.api).await?;
+    let next_leaf = ctx
+        .api
+        .query()
+        .confidential_assets()
+        .next_account_leaf_index()
+        .await?;
+
+    // The chain's own leaves, encoded once for comparison.
+    let mut leaves = Vec::new();
+    for i in 0..next_leaf {
+        if let Some(leaf) = ctx
+            .api
+            .query()
+            .confidential_assets()
+            .account_leaves(i)
+            .await?
+        {
+            leaves.push(leaf.encode());
+        }
+    }
+
+    // CANDIDATES FROM TWO INDEPENDENT SOURCES, so agreement is a finding rather
+    // than a construction. `supply` is what the operator asked for;
+    // `chain_total_supply` is what the ledger reported afterwards.
+    let mut candidates = vec![("the chain's reported total supply", row.chain_total_supply)];
+    if row.chain_total_supply != Some(row.supply) {
+        candidates.push(("the supply the operator requested", Some(row.supply)));
+    }
+
+    let mut confirmed: Option<i64> = None;
+    for (what, candidate) in &candidates {
+        let Some(candidate) = candidate else {
+            println!("  {what}: not recorded — nothing to check");
+            continue;
+        };
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (mut state, _) = ctx
+            .issuer_keys
+            .inner()
+            .init_asset_state(on_chain, 0, &ctx.did)
+            .map_err(|e| anyhow::anyhow!("init asset state: {e:?}"))?;
+
+        // BUILT, READ, AND DISCARDED. Never submitted — this reaches no `submit`
+        // and spends no fee. It is built for the POST-MINT commitment it carries.
+        let proof =
+            AssetMintingProof::<PolymeshLimits, polymesh_dart::curve_tree::AccountTreeConfig>::new(
+                &mut rng,
+                ctx.issuer_keys.inner(),
+                &ctx.did,
+                &mut state,
+                &tree,
+                *candidate as u64,
+            )
+            .map_err(|e| anyhow::anyhow!("reconstruct the post-mint state: {e:?}"))?;
+
+        // THE PROOF'S OWN UPDATED COMMITMENT, not the state's current one.
+        //
+        // `state.current_commitment()` is the leaf BEFORE the mint — the one
+        // `register_account_assets` already put on chain — and it is identical
+        // whatever amount you ask about. Checking it made this audit agree with
+        // every candidate: 999 planted against a chain holding 1000 reported
+        // "CONFIRMED", which is exactly the audit-that-cannot-fail this command
+        // exists to avoid. `updated_account_state_commitment` is the leaf the
+        // mint inserts, and it moves with the amount.
+        let needle = proof.account_state_commitment().encode();
+
+        if leaves.contains(&needle) {
+            println!("  balance {candidate}: CONFIRMED by the chain's committed account state");
+            confirmed = Some(*candidate);
+            break;
+        }
+        println!("  balance {candidate} ({what}): NOT confirmed — no such leaf on chain");
+    }
+
+    println!("\n── the three-way audit ──────────────────────────");
+    println!("domain supply (asked for)     : {}", row.supply);
+    println!(
+        "chain totalSupply (reported)  : {}",
+        row.chain_total_supply
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "not recorded".into())
+    );
+    println!(
+        "issuer balance (confirmed)    : {}",
+        confirmed
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "NONE CONFIRMED".into())
+    );
+
+    match (confirmed, row.chain_total_supply) {
+        (Some(b), Some(t)) if b == t && t == row.supply => {
+            println!("\n✓ all three agree at {b}.");
+            Ok(())
+        }
+        (Some(b), _) => {
+            // A DISAGREEMENT IS THE POINT. An audit that can only agree is not an
+            // audit, so this exits non-zero and says which pair differs.
+            println!(
+                "\n✗ DISAGREEMENT. The chain confirms the issuer holds {b}, the asset's \
+                 reported total supply is {:?}, and {} was requested.",
+                row.chain_total_supply, row.supply
+            );
+            anyhow::bail!("the three figures do not agree")
+        }
+        (None, _) => {
+            anyhow::bail!(
+                "no candidate balance is confirmed by the chain's committed account state. \
+                 Either the issuer's balance is something neither source predicts, or this \
+                 account's state has moved since the mint."
+            )
+        }
+    }
+}
+
 /// Runs one burst end to end, by hand — the development driver.
 ///
 /// The `serve` daemon drains `chain_jobs`; this takes its arguments directly so
@@ -886,7 +1133,10 @@ pub async fn tokenize_now(stable_id: &str, supply: u64, legal_entity_id: &str) -
     .await?;
     println!("signer    : {}", ctx.signer.address());
 
-    let (asset_id, evidence) = crate::burst::run(&mut ctx, &code, supply, None).await?;
+    // NOTHING TO PERSIST INTO — this driver has no database by design, which is
+    // why `NoProgress` has to be named rather than defaulted. It cannot resume.
+    let (asset_id, evidence) =
+        crate::burst::run(&mut ctx, &code, supply, None, &mut crate::burst::NoProgress).await?;
 
     println!("\n── evidence (C14) ───────────────────────────────");
     for e in &evidence {
@@ -894,6 +1144,39 @@ pub async fn tokenize_now(stable_id: &str, supply: u64, legal_entity_id: &str) -
     }
     println!("\n✓ burst complete — chain asset id {asset_id}, code {code}");
     Ok(())
+}
+
+/// Persists the burst's progress as each step confirms — the C10 repair (#113).
+///
+/// Every write goes through `with_tenant`, like every other write in this
+/// service. The burst calls this at its own step boundaries and does not know
+/// what happens inside.
+/// PUBLIC so the C10 guard can drive THIS, and not the writer beneath it.
+///
+/// The first draft of that guard called `reconcile::record_asset_id` directly
+/// and passed with this impl gutted to a no-op — it proved the writer worked,
+/// never that the burst reached it, which is the coverage-shaped half of the
+/// property. The test now enters where `burst::run` enters.
+pub struct DbProgress<'a> {
+    pub db: &'a crate::db::ChainDb,
+    pub tenant_id: uuid::Uuid,
+    pub chain_asset_id: uuid::Uuid,
+}
+
+impl crate::burst::BurstProgress for DbProgress<'_> {
+    async fn asset_created(&mut self, asset_id: u32) -> Result<()> {
+        crate::reconcile::record_asset_id(self.db, self.tenant_id, self.chain_asset_id, asset_id)
+            .await?;
+        println!(
+            "  asset id {asset_id} persisted — a failure from here resumes, it does not re-create"
+        );
+        Ok(())
+    }
+
+    async fn step_confirmed(&mut self, evidence: &crate::burst::Evidence) -> Result<()> {
+        crate::reconcile::record_evidence(self.db, self.tenant_id, self.chain_asset_id, evidence)
+            .await
+    }
 }
 
 /// Runs one claimed tokenize job to completion.
@@ -948,15 +1231,21 @@ async fn run_tokenize_job(
         crate::burst::BurstState::Registering,
     )
     .await?;
+    let mut progress = DbProgress {
+        db,
+        tenant_id: job.tenant_id,
+        chain_asset_id: chain_asset.id,
+    };
     let (on_chain, evidence) = crate::burst::run(
         &mut ctx,
         &chain_asset.code,
         chain_asset.supply as u64,
+        // THE ADOPTION (C10). A persisted id means step 2 is already done, and
+        // the burst skips it rather than minting a second asset (#113).
         chain_asset.on_chain_asset_id.map(|v| v as u32),
+        &mut progress,
     )
     .await?;
-
-    crate::reconcile::record_asset_id(db, job.tenant_id, chain_asset.id, on_chain).await?;
 
     // THE ISSUER ACCOUNT IS RECORDED (#111) — the table's first writer.
     //
@@ -991,13 +1280,12 @@ async fn run_tokenize_job(
         Err(e) => eprintln!("  issuer account not recorded (the burst still completed): {e:#}"),
     }
 
-    // NOTARISED AS EACH STEP CONFIRMED (C14). Written after the burst rather than
-    // inside it because `burst::run` has no database — it is the chain half, and
-    // keeping it that way is what lets the `tokenize` driver run a burst with no
-    // Postgres at all.
-    for e in &evidence {
-        crate::reconcile::record_evidence(db, job.tenant_id, chain_asset.id, e).await?;
-    }
+    // NOTARISED AS EACH STEP CONFIRMED (C14) — and now that is literally when,
+    // not "after the burst returned". `DbProgress::step_confirmed` writes each
+    // row at its own step boundary, so a burst that dies at step 3 keeps the
+    // evidence for steps 1 and 2 instead of discarding it. The old loop here
+    // recorded nothing at all on a failed attempt, and a resumed burst then left
+    // an asset whose four extrinsics were described by two rows.
 
     // THE CHAIN'S OWN ACCOUNT, read back after the mint (#108). This is the
     // second source the panel's supply comparison needs — without it the two
@@ -1078,7 +1366,7 @@ pub async fn serve() -> Result<()> {
         // queries and a replica rebuild, and doing that every five seconds would
         // hammer the node to answer a question about ourselves.
         if last_full_report.elapsed() >= Duration::from_secs(60) {
-            match full_status(&config).await {
+            match full_status(&config, INSTANCE).await {
                 Ok(status) => {
                     if let Err(e) = crate::reconcile::record_status(&db, &status).await {
                         eprintln!("status write failed: {e:#}");
@@ -1235,13 +1523,30 @@ pub struct AssetReadback {
 /// rather than racing for a shared one.
 const INSTANCE: &str = "gateway";
 
+/// The one-shot drain's own instance name — DISTINCT FROM `serve`'s, deliberately.
+///
+/// Both write a heartbeat, and for a while both wrote it as "gateway". The
+/// walkthrough refuses to start while a worker is beating, because a `serve`
+/// would claim its job and leave the script reporting an empty queue — and with
+/// one shared name, a `drain-once` that had ALREADY FINISHED looked exactly like
+/// a `serve` that was still running. Two consecutive walkthroughs were refused
+/// that way, the second by the first's own corpse.
+///
+/// A finished one-shot steals nothing. Naming it apart is what lets the refusal
+/// mean "something is competing with you" rather than "something ran recently".
+const INSTANCE_ONCE: &str = "gateway-once";
+
 /// Everything the service can say about itself and the chain — #108.
 ///
 /// Reads the node, so it is called on a slow cadence and its failure is
 /// survivable: the heartbeat keeps ticking, and the chain-derived columns keep
 /// their previous values. A stale root-match beside a fresh heartbeat is honest
 /// — the worker IS alive, and what it last saw of the chain IS older.
-async fn full_status(config: &Config) -> Result<crate::reconcile::ServiceStatus> {
+/// `instance` is the caller's own name — `serve` and `drain-once` must not share
+/// one. Both write a status row, and this function used to stamp `INSTANCE` on
+/// it whoever called; a finished one-shot then looked, to anything reading the
+/// heartbeat, exactly like a running worker.
+async fn full_status(config: &Config, instance: &str) -> Result<crate::reconcile::ServiceStatus> {
     let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
         .await
         .map_err(|_| anyhow::anyhow!("no response from {} within 20s", config.node_ws))??;
@@ -1288,7 +1593,7 @@ async fn full_status(config: &Config) -> Result<crate::reconcile::ServiceStatus>
     let asset_age = age_from_moment(now_ms, asset_root.timestamp.timestamp).as_secs() as i64;
 
     Ok(crate::reconcile::ServiceStatus {
-        instance: INSTANCE.to_string(),
+        instance: instance.to_string(),
         runtime_spec_version: Some(i64::from(runtime.spec_version)),
         dart_rev: Some(crate::version::DART_REV.to_string()),
         last_synced_block: Some(i64::from(chain_root.timestamp.block_number)),

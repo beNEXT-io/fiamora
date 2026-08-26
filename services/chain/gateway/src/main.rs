@@ -24,6 +24,14 @@ fn main() -> Result<()> {
         // none of them belongs in the gate — `pnpm chain` stays network-free (C54).
         "emit-signer-json" => fiamora_chain_gateway::chain::emit_signer_json(),
         "drain-once" => fiamora_chain_gateway::chain::drain_once(),
+        "decrypt-balance" => {
+            let asset = std::env::args().nth(2).unwrap_or_default();
+            if asset.is_empty() {
+                eprintln!("usage: chain-gateway decrypt-balance <domain-asset-uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::decrypt_balance(&asset)
+        }
         "export-observer" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
             if asset.is_empty() {
@@ -65,6 +73,7 @@ fn main() -> Result<()> {
             eprintln!("  emit-signer-json  the signer's address and NONCE, as json (C1 witness)");
             eprintln!("  drain-once        claim and run ONE tokenize job, then exit");
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
+            eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!("  onboard           ask testnet onboarding for an identity");
             eprintln!("  tokenize <id> <n> <entity>  run one burst by hand (development driver)");
             std::process::exit(2);
