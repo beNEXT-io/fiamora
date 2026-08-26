@@ -207,6 +207,45 @@ describe("SPEC-0004: the seam's reads", () => {
       expect(health.observed, "no report at all must read as null").toBeNull();
     });
 
+    it("reads the CONTINUOUS worker, not whichever row the planner reached first", async () => {
+      // AUDIT RIDER ON #116. This table had exactly one row until PR 6a gave
+      // `drain-once` its own instance name, and the read was
+      // `.from(chain_service_status).limit(1)` — no filter, no ORDER BY. Right
+      // by luck at one row; wrong the moment there are two, and which one the
+      // panel rendered was the planner's choice.
+      //
+      // Both directions are wrong and both are silent: a stale `-once` row
+      // beside a live `serve` shows a dead worker, and a fresh `-once` row masks
+      // a `serve` that has actually stopped. The panel says "worker heartbeat"
+      // either way, so nothing on screen gives it away.
+      //
+      // The same latent idiom as #111's unfiltered issuer-account read, found in
+      // the audit of the PR that created the second row.
+      //
+      // PLANTED SO THE BROKEN READ FAILS. The one-shot row is inserted FIRST and
+      // carries the FRESHER heartbeat, so it wins both a bare `limit(1)` and a
+      // naive `order by heartbeat_at desc` — the fix has to be the instance
+      // filter, not the ordering alone.
+      await owner.query(`delete from chain_service_status`);
+      await owner.query(
+        `insert into chain_service_status
+           (instance, runtime_spec_version, dart_rev, last_synced_block,
+            root_matches, account_root_age_seconds, asset_root_age_seconds, heartbeat_at)
+         values ('gateway-once', 9999999, 'ONESHOT0', 1, false, 1, 1, now()),
+                ('gateway', 8001000, 'bbfb31e3', 25581035, true, 190, 214, now() - interval '3 seconds')`,
+      );
+
+      const health = await seam.serviceHealth(TENANT_A);
+      expect(
+        health.observed?.dartRev,
+        "the panel must report the continuous worker; a one-shot drain that has " +
+          "finished is not the worker whose pulse staleness is measured from",
+      ).toBe("bbfb31e3");
+      expect(health.observed?.runtimeSpecVersion).toBe(8001000);
+
+      await owner.query(`delete from chain_service_status`);
+    });
+
     it("reports what the service wrote, once it has written it (#108)", async () => {
       // The other half, and the one that would otherwise be assumed: the fields
       // populate from the row, with no shape change from the null case.

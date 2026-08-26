@@ -197,6 +197,72 @@ impl BurstContext {
     }
 }
 
+/// What the burst tells its caller AS EACH STEP CONFIRMS — the C10 repair (#113).
+///
+/// # Why a callback and not a return value
+///
+/// `burst::run` used to hand everything back at the end, and the caller wrote it
+/// all down then. That is fine when the burst succeeds and catastrophic when it
+/// does not: `create_asset` mints an id that exists on chain from that moment,
+/// and a failure at step 3 discarded it. The next attempt saw no id, called
+/// `create_asset` again and made a SECOND asset — reproduced on testnet as
+/// assets 14 and 16, both carrying the same neutral code.
+///
+/// **The id cannot be recovered by asking the chain.** On-chain codes are not
+/// unique — the pallet lets two assets share a name and symbol, which is exactly
+/// what the duplicate proved — so there is no query that maps our code back to
+/// one asset id. It has to be REMEMBERED at the moment it is issued.
+///
+/// # Why the burst still has no database
+///
+/// `run` takes something that knows how to persist rather than something to
+/// persist into. The chain half stays chain-only — which is what lets a burst be
+/// driven with no Postgres at all (`NoProgress`) — and the database half stays in
+/// `chain.rs`, inside `with_tenant`, where every other write in this service is.
+///
+/// # On `async fn` in a trait
+///
+/// Clippy warns that a public async trait cannot express auto-trait bounds on
+/// its returned futures — a caller cannot demand `Send`. That matters when the
+/// futures are spawned onto a work-stealing runtime; it does not here. The only
+/// implementations are in this crate, and `burst::run` awaits them inline on the
+/// task that is already driving the burst, so nothing ever needs to move one
+/// across threads. Allowed with the reason rather than boxed to satisfy a lint
+/// whose hazard is absent.
+#[allow(async_fn_in_trait)]
+pub trait BurstProgress {
+    /// The chain has issued an asset id. MUST be durable before the next
+    /// extrinsic is built: everything after this point can fail, and this is the
+    /// one fact that cannot be re-derived.
+    async fn asset_created(&mut self, asset_id: u32) -> Result<()>;
+
+    /// One extrinsic confirmed — C14, "written as each confirms".
+    ///
+    /// Also durability rather than tidiness. Evidence used to be written after
+    /// the whole burst returned, so a resumed burst recorded only the steps its
+    /// LAST attempt ran: create and register were skipped as already-done, and
+    /// the asset ended up with two evidence rows describing a four-extrinsic
+    /// burst. The rows are append-only (rule 3), so a genuinely repeated step
+    /// appends a second row, which is honest — it was a second extrinsic.
+    async fn step_confirmed(&mut self, evidence: &Evidence) -> Result<()>;
+}
+
+/// For callers with nothing to persist into — the by-hand `tokenize` driver.
+///
+/// NOT A DEFAULT IMPLEMENTATION ON THE TRAIT. A default would mean a caller that
+/// forgot to persist compiled and silently reintroduced #113; this way the
+/// choice to remember nothing has to be written down.
+pub struct NoProgress;
+
+impl BurstProgress for NoProgress {
+    async fn asset_created(&mut self, _asset_id: u32) -> Result<()> {
+        Ok(())
+    }
+    async fn step_confirmed(&mut self, _evidence: &Evidence) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// The issuer derivation label a `tokenize` job asks for — C16's anchor, decided
 /// in ONE place (#111).
 ///
@@ -280,17 +346,106 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
     );
     let chain_proof = Decode::decode(&mut &bytes[..]).context("proof into the chain type")?;
 
-    let mut signer = ctx.signer.signer();
-    let mut res = ctx
+    let call = ctx
         .api
         .call()
         .confidential_assets()
-        .register_accounts(chain_proof)?
-        .execute(&mut signer)
-        .await
-        .context("submit register_accounts")?;
+        .register_accounts(chain_proof)?;
+    let mut res = submit(ctx, "register_accounts", call).await?;
 
     Ok(Some(confirm("register_accounts", &mut res).await?))
+}
+
+/// EVERY SUBMISSION GOES THROUGH HERE — the #113 half-ii instrument.
+///
+/// Four steps submit extrinsics, and instrumenting them one at a time would be
+/// rule 9's fourth copy before it was written. This is the one place, so the
+/// nonce a submission used — and where that nonce came from — is reported the
+/// same way for all of them, and a failure reports the node's own words.
+///
+/// # What it watches, and why the nonce
+///
+/// `register_account_assets` failed at SUBMISSION on two of four bursts (#113),
+/// always that step, and the nonce confirmed nothing landed. Step 3 is the first
+/// submission that immediately follows another, which makes nonce staleness the
+/// hypothesis worth instrumenting for.
+///
+/// The mechanism is visible in the client: `Call::execute` asks the signer for a
+/// nonce, and `PairSigner` answers `None` until one has been set — so the client
+/// falls back to `get_nonce`, which reads `System::Account` STORAGE. Storage is
+/// not pool-aware. Read it in the moments after the previous extrinsic was
+/// included and it can still answer with the old value.
+///
+/// So this records the tracked nonce before, and reads it back after: the client
+/// writes `nonce + 1` on a successful submission, which is what the submission
+/// actually used.
+async fn submit(
+    ctx: &mut BurstContext,
+    step: &str,
+    call: polymesh_api_client::Call<crate::Api>,
+) -> Result<polymesh_api_client::TransactionResults<crate::Api>> {
+    use polymesh_api_client::Signer as _;
+
+    let mut signer = ctx.signer.signer();
+    let offered = signer.nonce().await;
+    let source = match offered {
+        // The client's own condition for falling back to a storage read.
+        Some(0) | None => "queried from System::Account storage (not pool-aware)",
+        Some(_) => "tracked locally from a previous submission",
+    };
+
+    // PHASE 1 — SUBMISSION. The pool either takes the extrinsic or refuses it.
+    let mut res = match call.submit_and_watch(&mut signer).await {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("  {step}: THE POOL REFUSED THE SUBMISSION");
+            eprintln!("    nonce offered : {offered:?} — {source}");
+            eprintln!("    error Display : {e}");
+            eprintln!("    error Debug   : {e:?}");
+            // Nothing was accepted, so nothing can have landed. Safe to retry.
+            return Err(anyhow::anyhow!("{e}"))
+                .with_context(|| format!("{step}: the pool refused the submission"));
+        }
+    };
+
+    let accepted_as = signer.nonce().await.map(|n| n.saturating_sub(1));
+    println!(
+        "  submit {step}: nonce {} — {source}",
+        accepted_as
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into())
+    );
+
+    // PHASE 2 — THE RESULT. SPLIT FROM PHASE 1 DELIBERATELY (#113, #115).
+    //
+    // `Call::execute` does both and reports one error, and that conflation sent a
+    // whole experiment down the wrong road: a failure here was read as "the
+    // submission was rejected", the hypothesis became nonce staleness, and the
+    // instrument's own first draft printed "REJECTED" for an extrinsic the node
+    // had ACCEPTED. The two are not degrees of the same thing:
+    //
+    //   phase 1 failed — nothing was accepted, nothing can land, retry is free.
+    //   phase 2 failed — the node took it. We do not know whether it landed, and
+    //                    a retry may double-submit. That is #115's window.
+    //
+    // Measured, not assumed: on the reproduction the client advanced its nonce to
+    // 64 (so the node accepted at 63) and the ON-CHAIN nonce stayed 63 — accepted
+    // into the pool, never included. The distinction is the whole diagnosis.
+    if let Err(e) = res.ok().await {
+        eprintln!("  {step}: SUBMITTED, BUT THE RESULT WAS NOT RETRIEVED");
+        eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
+        eprintln!("    error Display     : {e}");
+        eprintln!("    error Debug       : {e:?}");
+        eprintln!(
+            "    THE NODE TOOK THIS EXTRINSIC. Whether it landed is unknown from here — \
+             compare the signer's ON-CHAIN nonce before retrying (#115)."
+        );
+        return Err(anyhow::anyhow!("{e}")).with_context(|| {
+            format!("{step}: submitted, but the result was not retrieved (may have landed — #115)")
+        });
+    }
+
+    Ok(res)
 }
 
 /// Waits for inclusion and captures what confirmed.
@@ -382,28 +537,21 @@ pub async fn create_asset(ctx: &mut BurstContext, code: &str) -> Result<(u32, Op
     let enc: crate::polymesh::types::polymesh_dart::bp::keys::EncryptionPublicKey =
         Decode::decode(&mut &platform.enc.encode()[..])?;
 
-    let mut signer = ctx.signer.signer();
-    let mut res = ctx
-        .api
-        .call()
-        .confidential_assets()
-        .create_asset(
-            Name(code.to_string()),
-            Symbol(code.to_string()),
-            // C13. Never a variable — a configurable decimals is a configurable
-            // way to reintroduce money semantics onto a token count.
-            0,
-            // One platform key holds BOTH seats at index 0 — mediator and
-            // auditor — costing one of the two available slots rather than two.
-            vec![(acct, enc.clone())].into_iter().collect(),
-            vec![enc].into_iter().collect(),
-            // Deliberately minimal and neutral: this field is public forever and
-            // carries no tenant, instrument or deal word (C12).
-            br#"{"schema":"fiamora.chain.v1"}"#.to_vec(),
-        )?
-        .execute(&mut signer)
-        .await
-        .context("submit create_asset")?;
+    let call = ctx.api.call().confidential_assets().create_asset(
+        Name(code.to_string()),
+        Symbol(code.to_string()),
+        // C13. Never a variable — a configurable decimals is a configurable
+        // way to reintroduce money semantics onto a token count.
+        0,
+        // One platform key holds BOTH seats at index 0 — mediator and
+        // auditor — costing one of the two available slots rather than two.
+        vec![(acct, enc.clone())].into_iter().collect(),
+        vec![enc].into_iter().collect(),
+        // Deliberately minimal and neutral: this field is public forever and
+        // carries no tenant, instrument or deal word (C12).
+        br#"{"schema":"fiamora.chain.v1"}"#.to_vec(),
+    )?;
+    let mut res = submit(ctx, "create_asset", call).await?;
 
     let evidence = confirm("create_asset", &mut res).await?;
 
@@ -454,15 +602,12 @@ pub async fn register_account_assets(
     );
     let chain_proof = Decode::decode(&mut &bytes[..])?;
 
-    let mut signer = ctx.signer.signer();
-    let mut res = ctx
+    let call = ctx
         .api
         .call()
         .confidential_assets()
-        .register_account_assets(chain_proof)?
-        .execute(&mut signer)
-        .await
-        .context("submit register_account_assets")?;
+        .register_account_assets(chain_proof)?;
+    let mut res = submit(ctx, "register_account_assets", call).await?;
 
     let evidence = confirm("register_account_assets", &mut res).await?;
     Ok((state, Some(evidence)))
@@ -513,17 +658,49 @@ pub async fn mint_asset(
     );
     let chain_proof = Decode::decode(&mut &bytes[..])?;
 
-    let mut signer = ctx.signer.signer();
-    let mut res = ctx
+    let call = ctx
         .api
         .call()
         .confidential_assets()
-        .mint_asset(chain_proof)?
-        .execute(&mut signer)
-        .await
-        .context("submit mint_asset")?;
+        .mint_asset(chain_proof)?;
+    let mut res = submit(ctx, "mint_asset", call).await?;
 
     Ok(Some(confirm("mint_asset", &mut res).await?))
+}
+
+/// One extrinsic the burst may submit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    RegisterAccounts,
+    CreateAsset,
+    RegisterAccountAssets,
+    MintAsset,
+}
+
+/// WHICH STEPS THIS ATTEMPT WILL RUN — the C10 adoption, decided in one place.
+///
+/// # Why a plan rather than four `if`s inside `run`
+///
+/// The property #113 needs is *"a resume with a persisted id does not build the
+/// create extrinsic at all"*, and a test cannot watch for the absence of an
+/// extrinsic without a chain to not-send it to. Written as a plan, the absence
+/// is a value: `plan(Some(id))` simply has no `CreateAsset` in it.
+///
+/// `run` below iterates exactly this list, so the plan is not a description of
+/// what `run` does — it is what `run` does. A test asserting on the plan is
+/// asserting on the live decision, which is the difference between proving the
+/// property and mirroring it (rule 15).
+pub fn plan(known_asset_id: Option<u32>) -> Vec<Step> {
+    let mut steps = vec![Step::RegisterAccounts];
+    // THE ADOPTION. An id already persisted means the chain issued it and we
+    // remembered — so this attempt must not mint another (#113). On-chain codes
+    // are not unique, so a duplicate is not detectable after the fact.
+    if known_asset_id.is_none() {
+        steps.push(Step::CreateAsset);
+    }
+    steps.push(Step::RegisterAccountAssets);
+    steps.push(Step::MintAsset);
+    steps
 }
 
 /// Walks the whole burst, resuming from wherever it got to.
@@ -542,42 +719,61 @@ pub async fn run(
     code: &str,
     supply: u64,
     known_asset_id: Option<u32>,
+    progress: &mut impl BurstProgress,
 ) -> Result<(u32, Vec<Evidence>)> {
     let mut evidence = Vec::new();
+    // `run` EXECUTES THE PLAN — it does not re-decide. A step absent from the
+    // plan has no arm to reach, so "the create extrinsic is not built" is a
+    // structural fact rather than a branch someone has to keep correct.
+    let steps = plan(known_asset_id);
+    let total = steps.len();
+    let mut asset_id = known_asset_id;
 
-    println!("\n[1/4] register_accounts");
-    if let Some(e) = register_accounts(ctx).await? {
-        evidence.push(e);
+    if let Some(id) = known_asset_id {
+        println!("\n  resuming: asset {id} already created and remembered — adopting it");
     }
 
-    println!("\n[2/4] create_asset — code {code}, decimals 0");
-    let asset_id = match known_asset_id {
-        Some(id) => {
-            println!("  already created as asset {id} — resuming past this step");
-            id
-        }
-        None => {
-            let (id, e) = create_asset(ctx, code).await?;
-            if let Some(e) = e {
-                evidence.push(e);
+    for (i, step) in steps.iter().enumerate() {
+        let n = i + 1;
+        let confirmed = match step {
+            Step::RegisterAccounts => {
+                println!("\n[{n}/{total}] register_accounts");
+                register_accounts(ctx).await?
             }
-            println!("  ASSET ID = {id}");
-            id
+            Step::CreateAsset => {
+                println!("\n[{n}/{total}] create_asset — code {code}, decimals 0");
+                let (id, e) = create_asset(ctx, code).await?;
+                println!("  ASSET ID = {id}");
+                // PERSISTED BEFORE ANYTHING ELSE CAN FAIL, and before its own
+                // evidence. Everything after this line may blow up; none of it
+                // may cost us the id.
+                progress.asset_created(id).await?;
+                asset_id = Some(id);
+                e
+            }
+            Step::RegisterAccountAssets => {
+                let id = asset_id.context("register_account_assets without an asset id")?;
+                println!("\n[{n}/{total}] register_account_assets — asset {id}");
+                register_account_assets(ctx, id).await?.1
+            }
+            Step::MintAsset => {
+                let id = asset_id.context("mint_asset without an asset id")?;
+                println!("\n[{n}/{total}] mint_asset — {supply} tokens");
+                mint_asset(ctx, id, supply).await?
+            }
+        };
+
+        if let Some(e) = confirmed {
+            // Durable at the step boundary (C14), not after the burst returns.
+            progress.step_confirmed(&e).await?;
+            evidence.push(e);
         }
-    };
-
-    println!("\n[3/4] register_account_assets — asset {asset_id}");
-    let (_state, e) = register_account_assets(ctx, asset_id).await?;
-    if let Some(e) = e {
-        evidence.push(e);
     }
 
-    println!("\n[4/4] mint_asset — {supply} tokens");
-    if let Some(e) = mint_asset(ctx, asset_id, supply).await? {
-        evidence.push(e);
-    }
-
-    Ok((asset_id, evidence))
+    Ok((
+        asset_id.context("the burst produced no asset id")?,
+        evidence,
+    ))
 }
 
 #[cfg(test)]
@@ -595,6 +791,60 @@ mod tests {
     /// the investor and platform namespaces, it round-tripped. What it did not do
     /// was DIFFER between entities — so every tenant landed on one confidential
     /// account, and no test asked.
+    /// THE C10 GUARD (#113) — a resume does not build the create extrinsic.
+    ///
+    /// Asserted on the plan `run` iterates, not on a description of it. If this
+    /// list ever contains `CreateAsset` while an id is already persisted, the
+    /// burst mints a second asset under the same neutral code — which is what
+    /// assets 14 and 16 are.
+    #[test]
+    fn a_resume_with_a_persisted_id_does_not_create() {
+        let steps = plan(Some(14));
+        assert!(
+            !steps.contains(&Step::CreateAsset),
+            "a resume must ADOPT the persisted asset id, never mint another — \
+             on-chain codes are not unique, so the duplicate is undetectable afterwards (#113)"
+        );
+        // The whole sequence, not just the absence: a plan that dropped the mint
+        // would also satisfy the assertion above and leave an asset with no supply.
+        assert_eq!(
+            steps,
+            vec![
+                Step::RegisterAccounts,
+                Step::RegisterAccountAssets,
+                Step::MintAsset
+            ]
+        );
+    }
+
+    #[test]
+    fn a_first_attempt_creates() {
+        // The other half. A plan that never created would satisfy the resume
+        // test forever — the shape of a guard that agrees with itself.
+        let steps = plan(None);
+        assert!(steps.contains(&Step::CreateAsset));
+        assert_eq!(
+            steps,
+            vec![
+                Step::RegisterAccounts,
+                Step::CreateAsset,
+                Step::RegisterAccountAssets,
+                Step::MintAsset
+            ]
+        );
+    }
+
+    #[test]
+    fn create_is_the_only_step_a_resume_skips() {
+        // Registration and the mint still run on a resume, because both ask the
+        // chain what is already true. Only `create_asset` is unconditional and
+        // therefore only it must be planned away.
+        let first = plan(None);
+        let resumed = plan(Some(14));
+        let skipped: Vec<_> = first.iter().filter(|s| !resumed.contains(s)).collect();
+        assert_eq!(skipped, vec![&Step::CreateAsset]);
+    }
+
     #[test]
     fn two_jobs_two_labels() {
         let a = issuer_label_for(Some(&json!({"legalEntityId": ENTITY_A}))).unwrap();

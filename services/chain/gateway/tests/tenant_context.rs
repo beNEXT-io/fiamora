@@ -402,3 +402,127 @@ async fn the_issuer_account_is_recorded_against_its_entity() {
 
     sweep(&owner, TENANT).await;
 }
+
+/// THE C10 DURABILITY GUARD (#113) — the id survives a mid-burst failure.
+///
+/// The plan guards in `burst::tests` prove that a resume carrying an id does not
+/// build the create extrinsic. This proves the other half: that the id is THERE
+/// to carry. Between them the loop is closed — persist at the step boundary,
+/// read it back as the adoption input.
+///
+/// SIMULATES THE FAILURE BY NOT CONTINUING. `run_tokenize_job` calls
+/// `record_asset_id` from `DbProgress::asset_created` the moment `create_asset`
+/// confirms, and everything after that point is allowed to fail. So the failure
+/// this reproduces is simply: that write happened, and nothing else did. No
+/// chain, no node — the property is about what the database remembers.
+#[tokio::test]
+async fn a_burst_that_dies_after_create_still_remembers_its_asset_id() {
+    let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
+        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
+        return;
+    };
+
+    const TENANT: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const ENTITY: &str = "d1111111-1111-4111-8111-111111111111";
+    const ASSET: &str = "d2222222-2222-4222-8222-222222222222";
+
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+
+    async fn sweep(owner: &sqlx::PgPool, tenant: &str) {
+        for t in [
+            "chain_evidence",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(tenant)
+                .execute(owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+    }
+
+    sweep(&owner, TENANT).await;
+    sqlx::query("insert into tenants (id, name, slug) values ($1::uuid,'Dur Co','dur-co-113')")
+        .bind(TENANT)
+        .execute(&owner)
+        .await
+        .expect("seed tenant");
+    sqlx::query(
+        "insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+         values ($1::uuid,$2::uuid,'Dur Ltd','company','GB','00000113')",
+    )
+    .bind(ENTITY).bind(TENANT).execute(&owner).await.expect("seed entity");
+    sqlx::query(
+        "insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply)
+         values ($1::uuid,$2::uuid,$3::uuid,'Dur Ordinaries','equity_share',1000)",
+    )
+    .bind(ASSET)
+    .bind(TENANT)
+    .bind(ENTITY)
+    .execute(&owner)
+    .await
+    .expect("seed asset");
+
+    let db = ChainDb::connect(&url)
+        .await
+        .expect("connect as fiamora_chain");
+    let tenant: uuid::Uuid = TENANT.parse().unwrap();
+    let asset: uuid::Uuid = ASSET.parse().unwrap();
+
+    // Attempt 1 — the burst begins and `create_asset` confirms.
+    let row = fiamora_chain_gateway::reconcile::begin(&db, tenant, asset, 1000, b"salt-113")
+        .await
+        .expect("begin");
+    assert_eq!(
+        row.on_chain_asset_id, None,
+        "a first attempt has nothing to adopt"
+    );
+    // ENTERED WHERE `burst::run` ENTERS IT. Calling `reconcile::record_asset_id`
+    // here instead would prove the writer works and say nothing about whether the
+    // burst reaches it — and a mutation gutting `DbProgress::asset_created` to a
+    // no-op passed exactly that way before this line changed.
+    {
+        use fiamora_chain_gateway::burst::BurstProgress as _;
+        let mut progress = fiamora_chain_gateway::chain::DbProgress {
+            db: &db,
+            tenant_id: tenant,
+            chain_asset_id: row.id,
+        };
+        progress
+            .asset_created(4242)
+            .await
+            .expect("the burst's own step boundary persists the id");
+    }
+
+    // ...and then the attempt dies. Nothing else runs.
+
+    // Attempt 2 — what the resume is handed.
+    let resumed = fiamora_chain_gateway::reconcile::begin(&db, tenant, asset, 1000, b"salt-113")
+        .await
+        .expect("begin again");
+    assert_eq!(
+        resumed.id, row.id,
+        "a resume must find the same chain_assets row, not start a new one"
+    );
+    assert_eq!(
+        resumed.on_chain_asset_id,
+        Some(4242),
+        "the asset id the chain issued must survive a failed attempt — without it the \
+         resume mints a SECOND asset under the same neutral code (#113, assets 14/16)"
+    );
+
+    // AND THE PLAN THAT INPUT PRODUCES. The two halves meet here: this is the
+    // exact value `run_tokenize_job` passes to `burst::plan`, so the adoption is
+    // asserted end to end rather than in two unconnected pieces.
+    let steps = fiamora_chain_gateway::burst::plan(resumed.on_chain_asset_id.map(|v| v as u32));
+    assert!(
+        !steps.contains(&fiamora_chain_gateway::burst::Step::CreateAsset),
+        "the persisted id must plan the create extrinsic away, got {steps:?}"
+    );
+
+    sweep(&owner, TENANT).await;
+}
