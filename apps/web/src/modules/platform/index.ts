@@ -2798,8 +2798,28 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
      * already landed — costs two no-op round trips and writes nothing.
      */
     const healed = birth.existing.status as SubmitOrderResult["status"];
+    let healedRaise: ChainRaiseOutcome | null = null;
     if (healed === "accepted") {
       await postConsideration(standing, offering.id, birth.id, consideration);
+      // THE RAISE JOINS THE HEAL SET (architect rider on #119).
+      //
+      // Same argument as the posting directly above, and it is the path's own
+      // doctrine rather than an extra: `submitOrder` promises a decided order is
+      // "completable by retry", and the chain work is part of what a crash can
+      // leave undone. A first call that died between accepting and raising left
+      // an accepted order with no job; the double-tap that reaches this branch
+      // IS the retry meant to complete it.
+      //
+      // NOT THE AUTO-RAISE RULING 18 BARRED. That barred a TRIGGER firing off
+      // tokenize-completion, with no client and no key. This is B23's
+      // established heal on an idempotent key, fired by the same client retry
+      // that re-fires the posting.
+      //
+      // Safe because both commands converge by construction — `provisionInvestorAccount`
+      // on the participation, `settle` on the order reference (C7, C32) — which
+      // is the same property that lets the posting above re-fire. The common
+      // case, everything already landed, costs two no-op round trips.
+      healedRaise = await raiseChainWork(standing, offering.assetId, birth.id, tokens);
     }
     await recordDecided({
       tenantId: standing.tenantId,
@@ -2815,16 +2835,16 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
       // `platform` reading `compliance`'s table (iron rule 5).
       reasons: null,
     });
-    // NO CHAIN RAISE ON A REPLAY, and `null` says so rather than pretending.
-    //
-    // This is the idempotent-key path: the order already existed, so the call
-    // that created it did the raising. Re-raising would be HARMLESS — both
-    // commands converge (C32, C7) — and would close part of the crash window
-    // documented on `raiseChainWork`. It is not done here because this path
-    // heals an order whose original acceptance this call did not witness, and
-    // adding chain work to a healing path on that basis is a guess. Recorded
-    // with the same trigger as the rest of that gap.
-    return { orderId: birth.id, status: healed, reasons: [], deduplicated: true, chainRaise: null };
+    // `null` only when the healed order is not accepted — there is no raise to
+    // make for a refused or unfilled order, and saying `null` is honest where an
+    // empty outcome would read as "raised, nothing happened".
+    return {
+      orderId: birth.id,
+      status: healed,
+      reasons: [],
+      deduplicated: true,
+      chainRaise: healedRaise,
+    };
   }
 
   // 3 — evaluate. Pure, and given the pinned definition, never a live lookup.
@@ -2975,11 +2995,18 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
  *
  * The enqueue is NOT in the same transaction as the acceptance — `submitOrder`
  * commits the transition, posts, and then raises, each in its own transaction.
- * A crash in between leaves an accepted order with no chain work queued, and
- * nothing re-raises it today: this PR deliberately builds no auto-raise trigger
- * (architect ruling). The recovery vehicle is an operator re-raise, and the
- * trigger for building one is the first accepted order observed without a
- * settlement after its asset's burst completed.
+ * A crash in between leaves an accepted order with no chain work queued.
+ *
+ * THE WINDOW IS CRASH-PLUS-NEVER-RETRIED, and no wider (architect rider on
+ * #119). A client retry on the same idempotent key lands on the heal branch
+ * above, which now re-raises exactly as it re-fires the posting — so any crash
+ * followed by a retry closes itself. What remains is an order accepted once,
+ * crashed on, and never submitted again.
+ *
+ * No auto-raise trigger is built for that remainder (ruling 18). The recovery
+ * vehicle is an operator re-raise, and the trigger for building one is the first
+ * accepted order observed without a settlement after its asset's burst
+ * completed.
  */
 async function raiseChainWork(
   standing: ParticipantStanding,

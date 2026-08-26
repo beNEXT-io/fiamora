@@ -127,6 +127,30 @@ describe("submitOrder", () => {
   }
 
   /** A live offering of `tokens` tokens at £1.00 each. */
+  /** The asset an offering was cut from — the settle intent names it. */
+  async function assetOf(offeringId: string): Promise<string> {
+    const [row] = await rowsOf<{ asset_id: string }>(
+      `select asset_id from offerings where id = $1`,
+      [offeringId],
+    );
+    return row!.asset_id;
+  }
+
+  /**
+   * The interlock's precondition: a burst that ran to completion.
+   *
+   * BOTH HALVES, because both are load-bearing — since #116 an asset carries an
+   * on-chain id from the moment `create_asset` confirms, so a row with an id and
+   * a non-complete state is an asset that exists on chain holding nothing.
+   */
+  async function completeChainHalf(assetId: string): Promise<void> {
+    await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+       values ($1, $2, 'ZZORDERS01', 1000, 'complete', 77)`,
+      [TENANT, assetId],
+    );
+  }
+
   async function aLiveOffering(tokens: bigint, rulesetVersion: string): Promise<string> {
     const { legalEntityId } = await createLegalEntity({
       tenantId: TENANT,
@@ -487,6 +511,127 @@ describe("submitOrder", () => {
       expect(await rowsOf(`select 1 from events where stream = $1`, [`order:${planted!.id}`])).toHaveLength(1);
     });
   });
+
+    it("HEALS the chain raise of an accepted order whose settle job was lost", async () => {
+      // THE CRASH SIMULATION (architect rider on #119). `submitOrder` commits the
+      // transition, posts, then raises — each in its own transaction — so a crash
+      // between the last two leaves an accepted order with no chain work queued.
+      //
+      // The raise now joins the heal set for exactly the reason the posting did:
+      // the retry that reaches this branch IS the retry the docblock promises
+      // completes the order. Ruling 18 barred an auto-raise TRIGGER; this is
+      // B23's established heal, fired by a client on the same idempotent key.
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      const assetId = await assetOf(offeringId);
+      await completeChainHalf(assetId);
+
+      const first = await invest(offeringId, "10", "ref-raise-heal");
+      expect(first.status).toBe("accepted");
+      expect(first.chainRaise?.settlement).toBe("queued");
+
+      // The crash: the job the first call raised is gone.
+      await owner.query(`delete from chain_jobs where kind = 'settle' and tenant_id = $1`, [TENANT]);
+      expect(
+        await rowsOf(`select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`, [TENANT]),
+      ).toHaveLength(0);
+
+      const healed = await invest(offeringId, "10", "ref-raise-heal");
+      expect(healed.deduplicated).toBe(true);
+      expect(healed.status).toBe("accepted");
+      expect(healed.chainRaise?.settlement, "the heal re-raises").toBe("queued");
+
+      const jobs = await rowsOf<{ domain_ref: string }>(
+        `select domain_ref from chain_jobs where kind = 'settle' and tenant_id = $1`,
+        [TENANT],
+      );
+      expect(jobs.map((j) => j.domain_ref), "the job exists again").toEqual([first.orderId]);
+
+      // AND A THIRD CALL CONVERGES rather than adding a second. Without this the
+      // test would prove the heal writes, not that it converges — and a heal that
+      // duplicates is a slower way to raise two settlements for one order (C32).
+      await invest(offeringId, "10", "ref-raise-heal");
+      expect(
+        await rowsOf(`select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`, [TENANT]),
+        "one order, one settle job, however many retries",
+      ).toHaveLength(1);
+    });
+
+    it("raises NOTHING when the healed order is not accepted", async () => {
+      // THE GUARD ON THE RULING, and my first ladder missed it: moving the raise
+      // outside `healed === "accepted"` passed every test, because none of them
+      // healed a REFUSED order.
+      //
+      // It matters. A refused order moved no money and conveys no tokens; raising
+      // an investor account and a settlement for one would put a key on chain for
+      // a purchase that did not happen, and queue a settlement with nothing to
+      // settle. The guard is the same one the posting above sits behind.
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      await completeChainHalf(await assetOf(offeringId));
+
+      const [verdict] = await rowsOf<{ id: string }>(
+        `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context)
+         values ($1,$2,'INVEST',false,'[]'::jsonb,'v1','{}'::jsonb) returning id`,
+        [TENANT, INVESTOR],
+      );
+      await owner.query(
+        `insert into orders
+           (tenant_id, participation_id, offering_id, verdict_id, status, tokens,
+            price_per_token_minor, currency, client_ref, decided_at)
+         values ($1,$2,$3,$4,'refused',10,100,'GBP','ref-refused-heal', now())`,
+        [TENANT, PARTICIPATION, offeringId, verdict!.id],
+      );
+
+      const healed = await invest(offeringId, "10", "ref-refused-heal");
+      expect(healed.deduplicated).toBe(true);
+      expect(healed.status).toBe("refused");
+      expect(healed.chainRaise, "a refused order raises nothing").toBeNull();
+
+      expect(
+        await rowsOf(`select 1 from chain_jobs where tenant_id = $1`, [TENANT]),
+        "no account, no settlement, for an order that was refused",
+      ).toHaveLength(0);
+    });
+
+    it("leaves a healed order untouched when the interlock refuses the raise", async () => {
+      // The interlock working ON THE HEAL PATH. No completed chain half, so
+      // `settle` refuses `AssetNotOnChain` — and that must not disturb an order
+      // that is already accepted and already posted.
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      // Deliberately NO completeChainHalf: the asset has never been tokenized.
+
+      const first = await invest(offeringId, "10", "ref-raise-refused");
+      expect(first.status).toBe("accepted");
+      expect(first.chainRaise?.settlement).toBe("AssetNotOnChain");
+
+      const healed = await invest(offeringId, "10", "ref-raise-refused");
+      expect(healed.deduplicated).toBe(true);
+      expect(healed.status, "the order is untouched by a refused raise").toBe("accepted");
+      expect(healed.chainRaise?.settlement).toBe("AssetNotOnChain");
+
+      // The order stands, its money stands, and nothing was queued for an asset
+      // that is not on chain.
+      const [order] = await rowsOf<{ status: string }>(
+        `select status from orders where id = $1`,
+        [first.orderId],
+      );
+      expect(order?.status).toBe("accepted");
+      expect(await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).toHaveLength(2);
+      expect(
+        await rowsOf(`select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`, [TENANT]),
+      ).toHaveLength(0);
+
+      // The investor account is raised regardless — it is C7's act and does not
+      // depend on the asset's chain half.
+      expect(
+        await rowsOf(
+          `select 1 from chain_jobs where kind = 'provision_investor_account' and tenant_id = $1`,
+          [TENANT],
+        ),
+      ).toHaveLength(1);
+    });
 
   describe("what it refuses structurally, before any verdict exists", () => {
     it("refuses an offering that is not live", async () => {
