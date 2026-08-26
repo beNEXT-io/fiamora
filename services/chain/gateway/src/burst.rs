@@ -96,13 +96,23 @@ impl Evidence {
 pub struct BurstContext {
     pub api: Api,
     pub signer: SigningKeyRef,
-    pub issuer_keys: ConfidentialKeys,
+    /// THE CONFIDENTIAL ACCOUNT THIS JOB IS ABOUT — the issuer's for a
+    /// `tokenize`, the investor's for a `provision_investor_account` (C7).
+    ///
+    /// Named for its ROLE IN THE JOB rather than for one caller. It was
+    /// `issuer_keys` while tokenize was the only job that opened a context, and
+    /// PR 7 gives the same machinery a second subject: registering an investor's
+    /// account is `register_accounts` with a different key, not a second
+    /// mechanism. Renaming rather than forking is the charter's instruction, and
+    /// leaving it called `issuer_keys` while it held an investor's would be a
+    /// name that lies at exactly the point where a mistake costs a wrong account.
+    pub subject_keys: ConfidentialKeys,
     pub platform_keys: ConfidentialKeys,
     pub did: [u8; 32],
-    /// The label `issuer_keys` was derived under — kept so the account can be
+    /// The label `subject_keys` was derived under — kept so the account can be
     /// RECORDED with the anchor it was derived from, rather than with an anchor
     /// re-derived at the write and assumed to match (#111).
-    pub issuer_label: DerivationLabel,
+    pub subject_label: DerivationLabel,
 }
 
 impl BurstContext {
@@ -111,8 +121,8 @@ impl BurstContext {
     /// THE PREFLIGHT RUNS BEFORE ANYTHING SIGNS (#95, C60). That ordering is the
     /// whole doctrine: metadata skew is caught against a running chain, at the
     /// moment it matters, rather than read out of a `BadProof` after a fee.
-    /// `issuer_label` is the derivation label for this burst's issuing entity —
-    /// C16's anchor, built by [`issuer_label_for`] from the job that asked.
+    /// `subject_label` is the derivation label for this burst's issuing entity —
+    /// C16's anchor, built by [`subject_label_for`] from the job that asked.
     ///
     /// A `DerivationLabel` RATHER THAN A STRING, so that the decision of *which
     /// entity* is made in one testable place and cannot be made again, differently,
@@ -140,7 +150,7 @@ impl BurstContext {
     pub async fn open(
         config: &Config,
         master: &impl MasterKeySource,
-        issuer_label: &DerivationLabel,
+        subject_label: &DerivationLabel,
     ) -> Result<Self> {
         let api = Api::new(&config.node_ws)
             .await
@@ -188,11 +198,11 @@ impl BurstContext {
 
         Ok(Self {
             api,
-            issuer_keys: master.confidential(issuer_label)?,
+            subject_keys: master.confidential(subject_label)?,
             platform_keys: master.confidential(&DerivationLabel::platform_tier0())?,
             signer,
             did,
-            issuer_label: issuer_label.clone(),
+            subject_label: subject_label.clone(),
         })
     }
 }
@@ -271,10 +281,50 @@ impl BurstProgress for NoProgress {
 /// account this burst uses*, made from the job row alone, and it is therefore
 /// the thing a test can pin. The mutation that matters — putting a constant back
 /// where the entity goes — turns `two_jobs_two_labels` red below.
-pub fn issuer_label_for(params: Option<&serde_json::Value>) -> Result<DerivationLabel> {
+pub fn subject_label_for(params: Option<&serde_json::Value>) -> Result<DerivationLabel> {
     Ok(DerivationLabel::issuer(
         &crate::jobs::legal_entity_from(params)?.to_string(),
     ))
+}
+
+/// The investor derivation label a `provision_investor_account` job asks for —
+/// C7, and the Q4 ruling's structured shape.
+///
+/// # The label
+///
+/// `investor/<participation-uuid>`, canonical lowercase-hyphenated. Anchored to
+/// the PARTICIPATION, which is C7's granularity: one confidential account per
+/// (tenant, marketplace, user), so the blast radius of one compromised account is
+/// one investor in one venue. Structured rather than an opaque counter (Q4), and
+/// the same string is stored in `chain_investor_accounts.derivation_label`, so an
+/// operator recovering an account can see what it was for without a lookup table.
+///
+/// PARSED AS A UUID, NOT PASSED THROUGH AS TEXT — the same reason
+/// `legal_entity_from` parses: a label IS a key, and `investor/E1111…` derives a
+/// different confidential account from `investor/e1111…`. Two spellings of one
+/// participation would be two accounts, each holding assets the other cannot
+/// see, discovered only on chain.
+///
+/// # Why it mirrors `subject_label_for`
+///
+/// Same shape, same guard ladder, deliberately. #111 was a constant sitting where
+/// an anchor belonged, and every other test in that crate passed while every
+/// tenant shared one issuer account. The lesson is structural now: the decision
+/// of WHICH account a job uses lives in exactly one pure function per class, and
+/// each has a test asserting two different jobs get two different labels.
+///
+/// It sources from `domain_ref` rather than `params` because for this job the
+/// participation IS the domain reference — the outbox already carries it as the
+/// row's identity, and putting it in `params` as well would be two copies of one
+/// fact in one row.
+pub fn investor_label_for(domain_ref: &str) -> Result<DerivationLabel> {
+    let participation: uuid::Uuid = domain_ref.parse().with_context(|| {
+        format!(
+            "domain_ref {domain_ref:?} is not a uuid — a provision_investor_account job is \
+             keyed on the participation, and the label is derived from it (C7)"
+        )
+    })?;
+    Ok(DerivationLabel::investor(&participation.to_string()))
 }
 
 /// Step 2 — register the confidential accounts.
@@ -302,7 +352,7 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
     // this is one extrinsic and one fee rather than two.
     let mut to_register = Vec::new();
     for (what, keys) in [
-        ("issuer", &ctx.issuer_keys),
+        ("issuer", &ctx.subject_keys),
         ("platform mediator/auditor", &ctx.platform_keys),
     ] {
         let encoded = keys.inner().public_keys().acct.encode();
@@ -589,7 +639,7 @@ pub async fn register_account_assets(
     // which is why this returns it rather than dropping it.
     let (proof, state) = BatchedAccountAssetRegistrationProof::<PolymeshLimits>::new(
         &mut rng,
-        &[(ctx.issuer_keys.inner().clone(), asset_id, 0)],
+        &[(ctx.subject_keys.inner().clone(), asset_id, 0)],
         &ctx.did,
         params,
     )
@@ -630,7 +680,7 @@ pub async fn mint_asset(
     // carried from step 4a, so a resumed burst can mint without having run 4a in
     // the same process — which is the whole point of resumability.
     let (mut state, _) = ctx
-        .issuer_keys
+        .subject_keys
         .inner()
         .init_asset_state(asset_id, 0, &ctx.did)
         .map_err(|e| anyhow::anyhow!("init asset state: {e:?}"))?;
@@ -643,7 +693,7 @@ pub async fn mint_asset(
     let proof =
         AssetMintingProof::<PolymeshLimits, polymesh_dart::curve_tree::AccountTreeConfig>::new(
             &mut rng,
-            ctx.issuer_keys.inner(),
+            ctx.subject_keys.inner(),
             &ctx.did,
             &mut state,
             &tree,
@@ -845,10 +895,65 @@ mod tests {
         assert_eq!(skipped, vec![&Step::CreateAsset]);
     }
 
+    const PARTICIPATION_A: &str = "aa111111-1111-4111-8111-111111111111";
+    const PARTICIPATION_B: &str = "bb222222-2222-4222-8222-222222222222";
+
+    /// THE C7 GUARD, mirroring the issuer's — two participations, two accounts.
+    ///
+    /// The property #111 taught. A constant here would satisfy determinism,
+    /// namespace separation and round-tripping, and would put every investor in
+    /// the venue on ONE confidential account able to decrypt each other's legs.
+    #[test]
+    fn two_participations_two_investor_labels() {
+        let a = investor_label_for(PARTICIPATION_A).unwrap();
+        let b = investor_label_for(PARTICIPATION_B).unwrap();
+        assert_ne!(
+            a, b,
+            "two participations must derive two investor accounts — a constant label here \
+             puts every investor on ONE account (C7, and #111's lesson)"
+        );
+    }
+
+    #[test]
+    fn the_investor_label_names_the_participation_the_job_carries() {
+        // Not merely "different": THIS participation's. A label that hashed the
+        // job id would pass the test above and leave the account unrecoverable
+        // from the participation it belongs to.
+        let label = investor_label_for(PARTICIPATION_A).unwrap();
+        assert_eq!(label.as_str(), format!("investor/{PARTICIPATION_A}"));
+    }
+
+    #[test]
+    fn the_investor_label_canonicalises_case() {
+        // Why it parses rather than passing text through. Two spellings of one
+        // participation must not become two confidential accounts.
+        assert_eq!(
+            investor_label_for(&PARTICIPATION_A.to_uppercase()).unwrap(),
+            investor_label_for(PARTICIPATION_A).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_investor_job_without_a_participation_refuses_rather_than_defaulting() {
+        // The failure mode that produced #111 was a DEFAULT, not an error.
+        assert!(investor_label_for("").is_err());
+        assert!(investor_label_for("platform").is_err());
+        assert!(investor_label_for("not-a-uuid").is_err());
+    }
+
+    #[test]
+    fn issuer_and_investor_labels_never_collide() {
+        // The two namespaces are separate by prefix. If a participation uuid ever
+        // equalled a legal-entity uuid, the two accounts must still differ.
+        let issuer = DerivationLabel::issuer(PARTICIPATION_A);
+        let investor = investor_label_for(PARTICIPATION_A).unwrap();
+        assert_ne!(issuer, investor);
+    }
+
     #[test]
     fn two_jobs_two_labels() {
-        let a = issuer_label_for(Some(&json!({"legalEntityId": ENTITY_A}))).unwrap();
-        let b = issuer_label_for(Some(&json!({"legalEntityId": ENTITY_B}))).unwrap();
+        let a = subject_label_for(Some(&json!({"legalEntityId": ENTITY_A}))).unwrap();
+        let b = subject_label_for(Some(&json!({"legalEntityId": ENTITY_B}))).unwrap();
         assert_ne!(
             a, b,
             "two entities must derive two issuer accounts — a constant label here \
@@ -861,7 +966,7 @@ mod tests {
         // Not merely "different": the label must be THIS entity's. A label that
         // varied by hashing the job id would pass the test above and still leave
         // the account unrecoverable from the entity it belongs to.
-        let label = issuer_label_for(Some(&json!({"legalEntityId": ENTITY_A}))).unwrap();
+        let label = subject_label_for(Some(&json!({"legalEntityId": ENTITY_A}))).unwrap();
         assert_eq!(label.as_str(), format!("issuer/{ENTITY_A}"));
     }
 
@@ -870,8 +975,8 @@ mod tests {
         // The failure mode that produced #111 was a DEFAULT, not an error. A
         // burst with no entity must stop, because the alternative is a burst that
         // silently picks someone.
-        assert!(issuer_label_for(Some(&json!({"supply": "1000"}))).is_err());
-        assert!(issuer_label_for(None).is_err());
+        assert!(subject_label_for(Some(&json!({"supply": "1000"}))).is_err());
+        assert!(subject_label_for(None).is_err());
     }
 
     #[test]
@@ -879,7 +984,7 @@ mod tests {
         // End to end across the seam, on the file both languages read: the job
         // the app writes derives the label this service will use.
         let contract = crate::jobs::tests_support::committed_contract();
-        let label = issuer_label_for(contract.get("params")).unwrap();
+        let label = subject_label_for(contract.get("params")).unwrap();
         assert_eq!(label.as_str(), format!("issuer/{ENTITY_A}"));
     }
 }

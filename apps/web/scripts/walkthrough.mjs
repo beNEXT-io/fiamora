@@ -43,6 +43,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import instances from "../src/modules/chain/instances.json" with { type: "json" };
 import {
   assert,
   assertActionsUnbound,
@@ -189,7 +190,10 @@ const [worker] = await (async () => {
       `select instance, extract(epoch from (now() - heartbeat_at))::int as age
          from chain_service_status
         where heartbeat_at > now() - interval '15 seconds'
-          and instance not like '%-once'`,
+          and instance not like $1`,
+      // THE SUFFIX COMES FROM THE CONTRACT, not from a literal here (#117). The
+      // same file the seam imports, so a rename cannot leave this reader behind.
+      [`%${instances.oneShotSuffix}`],
     );
     return rows;
   } finally {

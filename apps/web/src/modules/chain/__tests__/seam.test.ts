@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Pool } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   ASSET_A,
   ENTITY_A,
@@ -131,12 +131,21 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
     });
 
     it("leaves params null for a command that carries none", async () => {
-      // `settle` takes only a reference, so its row should say so rather than
-      // carry an empty object — "no parameters" and "parameters I forgot" must
-      // not look the same to the worker.
-      await seam.settle({ tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000f1" });
+      // "No parameters" and "parameters I forgot" must not look the same to the
+      // worker — the distinction #106 was paid for.
+      //
+      // REPOINTED FROM `settle` (PR 7). It used to name `settle`, which carried
+      // only a reference; settle now carries the asset, the participation and
+      // the token count, because the service can look up none of them (C21).
+      // `provisionInvestorAccount` is the command that genuinely carries none:
+      // the participation IS its domain reference, and putting it in `params`
+      // as well would be two copies of one fact in one row.
+      await seam.provisionInvestorAccount({
+        tenantId: TENANT_A,
+        participationId: "0d000000-0000-4000-8000-0000000000f1",
+      });
       const { rows } = await owner.query(
-        `select params from chain_jobs where kind = 'settle'`,
+        `select params from chain_jobs where kind = 'provision_investor_account'`,
       );
       expect(rows[0].params).toBeNull();
     });
@@ -260,10 +269,35 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
   });
 
   describe("the other three commands", () => {
+    /**
+     * THE INTERLOCK'S PRECONDITION, seeded (architect ruling, 26 Aug).
+     *
+     * `settle` refuses `AssetNotOnChain` unless the asset's burst reached
+     * `complete` with an on-chain id. Every test below is about something else,
+     * so the precondition is satisfied here rather than inside each — and the
+     * tests that are ABOUT the precondition remove or spoil this row themselves.
+     */
+    beforeEach(async () => {
+      await owner.query(
+        `insert into chain_assets
+           (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+         values ($1, $2, 'ZZSETTLE01', 1000, 'complete', 42)`,
+        [TENANT_A, ASSET_A],
+      );
+    });
+
+    const PARTICIPATION = "0d000000-0000-4000-8000-0000000000aa";
+
+    /** One leg, issuer to investor — the only shape this slice creates (C18). */
+    const oneLeg = (participationId: string) => ({
+      assetId: ASSET_A,
+      legs: [{ participationId, tokens: 100n }],
+    });
+
     it("settle enqueues on the order reference and converges", async () => {
       const orderId = "0d000000-0000-4000-8000-00000000000a";
-      const first = await seam.settle({ tenantId: TENANT_A, orderId });
-      const second = await seam.settle({ tenantId: TENANT_A, orderId });
+      const first = await seam.settle({ tenantId: TENANT_A, orderId }, oneLeg(PARTICIPATION));
+      const second = await seam.settle({ tenantId: TENANT_A, orderId }, oneLeg(PARTICIPATION));
 
       expect(isAccepted(first) && !first.deduplicated).toBe(true);
       expect(isAccepted(second) && second.deduplicated).toBe(true);
@@ -272,6 +306,138 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
         [TENANT_A],
       );
       expect(rows).toEqual([{ kind: "settle", domain_ref: orderId }]);
+    });
+
+    it("refuses AssetNotOnChain when the asset's burst has not completed", async () => {
+      // THE INTERLOCK (architect ruling, 26 Aug). A settlement moves tokens of
+      // an asset that must already exist on chain.
+      //
+      // SPOILED RATHER THAN DELETED, and that is the point: a row that exists
+      // but is mid-burst is the dangerous case. Deleting it would test
+      // "no row", which `UnknownAsset` already covers; leaving it at
+      // `registering` tests the case that looks present and is not.
+      await owner.query(
+        `update chain_assets set burst_state = 'registering', on_chain_asset_id = null
+          where asset_id = $1`,
+        [ASSET_A],
+      );
+
+      const result = await seam.settle(
+        { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d1" },
+        oneLeg(PARTICIPATION),
+      );
+
+      expect(isRefusal(result)).toBe(true);
+      if (!isRefusal(result)) throw new Error("unreachable");
+      expect(result.code).toBe("AssetNotOnChain");
+
+      // AND NOTHING WAS ENQUEUED. The refusal is only half the property — a
+      // refusal that still queued the work would settle into an asset that does
+      // not exist, which is the whole thing the interlock prevents.
+      const { rows } = await owner.query(
+        `select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows, "a refused raise enqueues nothing").toHaveLength(0);
+    });
+
+    it("refuses a burst that has an on-chain id but has not minted — the #116 state", async () => {
+      // THE CASE THAT MAKES `burst_state` LOAD-BEARING, and my first ladder
+      // missed it: the other precondition test nulled BOTH fields, so dropping
+      // the `burst_state` check passed every test.
+      //
+      // Since #116 the on-chain id is persisted the moment `create_asset`
+      // confirms — deliberately, so a mid-burst failure resumes instead of
+      // minting a second asset. The consequence is a real, reachable state: an
+      // asset that EXISTS on chain, carries an id, and holds nothing, because
+      // `mint_asset` has not run. Settling into it would move tokens that do not
+      // exist yet.
+      //
+      // So the id alone is not the precondition. Both halves are.
+      await owner.query(
+        `update chain_assets set burst_state = 'registering' where asset_id = $1`,
+        [ASSET_A],
+      );
+      const result = await seam.settle(
+        { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d6" },
+        oneLeg(PARTICIPATION),
+      );
+      expect(isRefusal(result) && result.code).toBe("AssetNotOnChain");
+
+      const { rows } = await owner.query(
+        `select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows, "a refused raise enqueues nothing").toHaveLength(0);
+    });
+
+    it("refuses AssetNotOnChain when the burst is complete but has no on-chain id", async () => {
+      // BOTH HALVES OF THE PRECONDITION, separately. A check that read only
+      // `burst_state` would pass this row — and `on_chain_asset_id` is the field
+      // a settlement actually needs, so a state that says complete without one
+      // is the more dangerous of the two.
+      await owner.query(
+        `update chain_assets set on_chain_asset_id = null where asset_id = $1`,
+        [ASSET_A],
+      );
+      const result = await seam.settle(
+        { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d2" },
+        oneLeg(PARTICIPATION),
+      );
+      expect(isRefusal(result) && result.code).toBe("AssetNotOnChain");
+    });
+
+    it("refuses MultiLegNotSupported rather than settling part of the request", async () => {
+      // C18: the schema is plural, the domain is singular, and the constraint
+      // lives here. Two legs is not "one leg plus something to do later" — it is
+      // a request this slice cannot honour, and half-honouring it would move
+      // tokens the caller did not ask to move alone.
+      const two = {
+        assetId: ASSET_A,
+        legs: [
+          { participationId: PARTICIPATION, tokens: 60n },
+          { participationId: "0d000000-0000-4000-8000-0000000000ab", tokens: 40n },
+        ],
+      };
+      const result = await seam.settle(
+        { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d3" },
+        two,
+      );
+      expect(isRefusal(result) && result.code).toBe("MultiLegNotSupported");
+
+      const { rows } = await owner.query(
+        `select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows, "a refused raise enqueues nothing").toHaveLength(0);
+    });
+
+    it("refuses zero legs too — the constraint is exactly one", async () => {
+      // The other side of the bound. `legs.length !== 1`, not `> 1`: an empty
+      // request would otherwise enqueue a settlement with nothing to settle, and
+      // the worker would meet it holding an index into an empty array.
+      const result = await seam.settle(
+        { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d4" },
+        { assetId: ASSET_A, legs: [] },
+      );
+      expect(isRefusal(result) && result.code).toBe("MultiLegNotSupported");
+    });
+
+    it("carries the whole settlement intent into the row the worker reads", async () => {
+      // #111's law, third time. The service can look none of this up: C21 grants
+      // it nothing on orders, offerings or participations.
+      const orderId = "0d000000-0000-4000-8000-0000000000d5";
+      await seam.settle({ tenantId: TENANT_A, orderId }, oneLeg(PARTICIPATION));
+
+      const { rows } = await owner.query(
+        `select params from chain_jobs where kind = 'settle' and domain_ref = $1`,
+        [orderId],
+      );
+      expect(rows[0].params).toEqual({
+        assetId: ASSET_A,
+        participationId: PARTICIPATION,
+        tokens: "100",
+      });
     });
 
     it("provisionInvestorAccount enqueues on the participation reference", async () => {
@@ -304,7 +470,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // both, and now the collision is real.
       const shared = "0d000000-0000-4000-8000-00000000000c";
 
-      await seam.settle({ tenantId: TENANT_A, orderId: shared });
+      await seam.settle({ tenantId: TENANT_A, orderId: shared }, oneLeg(PARTICIPATION));
       await seam.provisionInvestorAccount({ tenantId: TENANT_A, participationId: shared });
 
       const { rows } = await owner.query(
@@ -333,12 +499,12 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // of them.
       const shared = "0d000000-0000-4000-8000-00000000000e";
 
-      const settleFirst = await seam.settle({ tenantId: TENANT_A, orderId: shared });
+      const settleFirst = await seam.settle({ tenantId: TENANT_A, orderId: shared }, oneLeg(PARTICIPATION));
       const provisionFirst = await seam.provisionInvestorAccount({
         tenantId: TENANT_A,
         participationId: shared,
       });
-      const settleAgain = await seam.settle({ tenantId: TENANT_A, orderId: shared });
+      const settleAgain = await seam.settle({ tenantId: TENANT_A, orderId: shared }, oneLeg(PARTICIPATION));
       const provisionAgain = await seam.provisionInvestorAccount({
         tenantId: TENANT_A,
         participationId: shared,

@@ -42,6 +42,21 @@ describe("submitOrder", () => {
   async function reset() {
     const t = [[TENANT]];
     for (const table of [
+      // CHAIN FIRST (PR 7). An accepted order now raises chain work, so this
+      // suite writes `chain_jobs` where it never used to — and a sweep that does
+      // not know about a table is a sweep that blocks every test after it, which
+      // is how these rows announced themselves: "update or delete on tenants
+      // violates chain_jobs_tenant_id_tenants_id_fk", in a suite about orders.
+      //
+      // Ordered before `orders` because a settlement references one, and by
+      // TENANT rather than by planted id — a sweep keyed on the rows a test
+      // happens to create sweeps exactly those and accumulates the rest.
+      "chain_evidence",
+      "chain_settlement_legs",
+      "chain_settlements",
+      "chain_jobs",
+      "chain_investor_accounts",
+      "chain_assets",
       "ledger_entries",
       "ledger_accounts",
       "orders",

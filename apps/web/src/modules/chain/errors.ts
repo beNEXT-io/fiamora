@@ -92,6 +92,25 @@ export const REFUSAL_CODES = [
   "NoIssuerAccount",
   /** Provisioning has not run for the investor. */
   "NoInvestorAccount",
+  /**
+   * The asset's chain half is not complete — PR 7's interlock.
+   *
+   * A settlement moves tokens of an asset that must already exist on chain: the
+   * burst must have run to `complete` and recorded an `on_chain_asset_id`. Until
+   * then there is nothing to settle IN.
+   *
+   * ADDED RATHER THAN FOLDED INTO A NEIGHBOUR, because none of them is this
+   * fact. `UnknownAsset` says the asset does not exist — it does.
+   * `AlreadyTokenized` is its opposite. `NoIssuerAccount` is about a
+   * confidential account, which a half-finished burst can already have recorded.
+   * A vocabulary short a class forces misdeclaration, and an operator reading
+   * "no issuer account" would go looking in the wrong table.
+   *
+   * NOT AN ERROR ON THE ORDER. The order stays accepted; only the raise is
+   * refused, and C32's idempotency makes a later re-raise converge on one
+   * settlement rather than a second.
+   */
+  "AssetNotOnChain",
 ] as const;
 
 export type RefusalCode = (typeof REFUSAL_CODES)[number];
