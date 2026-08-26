@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, notLike, sql } from "drizzle-orm";
 import { db, withTenant } from "@/db";
 import {
   chainAssets,
@@ -551,6 +551,28 @@ export class ChainSeam {
         heartbeatAt: chainServiceStatus.heartbeatAt,
       })
       .from(chainServiceStatus)
+      // THE CONTINUOUS WORKER, NOT WHICHEVER ROW COMES BACK FIRST.
+      //
+      // This was a bare `.limit(1)` — no filter, no ORDER BY — and it was right
+      // by luck while `chain_service_status` held one row. PR 6a gave the
+      // one-shot drain its own instance name (`chain.rs`'s `INSTANCE_ONCE`, and
+      // the comment there is where the convention is explained), so the table
+      // now holds two and the panel was rendering the planner's choice.
+      //
+      // Both mistakes are silent. A stale `-once` row beside a live `serve`
+      // reports a dead worker; a fresh `-once` row masks a `serve` that has
+      // genuinely stopped. The label says "worker heartbeat" either way.
+      //
+      // ORDER BY IS NOT THE FIX ON ITS OWN — the one-shot's pulse is often the
+      // fresher of the two, because it runs a burst and then exits. The filter
+      // is what makes this the right row; the ordering only settles ties between
+      // continuous workers, which is a shape this deployment does not yet have
+      // and should not answer arbitrarily when it does.
+      //
+      // The same idiom as #111's unfiltered issuer-account read. Found by the
+      // audit of the PR that created the second row (#116).
+      .where(notLike(chainServiceStatus.instance, "%-once"))
+      .orderBy(desc(chainServiceStatus.heartbeatAt))
       .limit(1);
 
     if (!row) return null;
