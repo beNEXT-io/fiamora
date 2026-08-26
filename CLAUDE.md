@@ -66,6 +66,7 @@ pnpm test             # vitest
 pnpm typecheck        # tsc --noEmit
 pnpm lint
 pnpm chain            # THE verification chain — see below
+pnpm chain:walkthrough # the M1 acceptance narrative — TESTNET, mints, never in the gate
 ```
 
 **`pnpm chain` is the verification chain**, and it is one object rather than a
@@ -76,6 +77,16 @@ chains at exit 0" — so there has to be something to run three times. It starts
 removing `.next`: a per-PR local `pnpm smoke` may keep its incremental cache for
 speed, the chain may not, because a corrupted cache has already produced a
 failure that had nothing to do with the code (#82).
+
+**`pnpm chain:walkthrough` is not part of the chain and never will be.** It
+drives M1 from nothing — a new legal entity, a new asset, then the burst — and
+it mints on Polymesh testnet, spends fees and takes minutes. C57 keeps it out of
+the deterministic gate, and `scripts/__tests__/gate-boundary.test.mjs` is what
+enforces that rather than this paragraph. It refuses to start on a non-testnet
+network, and refuses while a `chain-gateway serve` is draining the queue —
+that worker would claim the run's job and the script would then report an empty
+queue. Its last step exports observer keys to a gitignored `.local` file for the
+half only a person can do: watching the balance decrypt.
 
 **Stop any running dev server before `pnpm chain`.** `clean` deletes `.next`
 out from under a live server, which then fails in ways that have nothing to do

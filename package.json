@@ -11,6 +11,7 @@
     "smoke": "pnpm --filter web smoke",
     "smoke:https": "pnpm --filter web smoke:https",
     "smoke:webkit": "pnpm --filter web smoke:webkit",
+    "chain:walkthrough": "pnpm --filter web chain:walkthrough",
     "typecheck": "pnpm --filter web typecheck",
     "lint": "pnpm --filter web lint",
     "db:up": "docker compose up -d",

@@ -47,6 +47,7 @@ use polymesh_api_client::sp_core::{self, Pair as _};
 use polymesh_api_client::PairSigner;
 use polymesh_dart::AccountKeys;
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 /// The HKDF salt. Domain separation, fixed for this application.
 ///
@@ -288,6 +289,41 @@ impl EnvMasterSeed {
         hk.expand(label.as_str().as_bytes(), &mut okm)
             .map_err(|e| anyhow!("hkdf expand for {}: {e}", label.as_str()))?;
         Ok(okm)
+    }
+}
+
+impl EnvMasterSeed {
+    /// The import seed for one label, hex — **the one thing that may leave, and
+    /// only into a file**.
+    ///
+    /// # This is a deliberate exception to C8, not a hole in it
+    ///
+    /// C8 says key material never leaves the sidecar, and everything else in this
+    /// module is built to make that structural: `ConfidentialKeys` has no
+    /// `as_bytes`, no `Deref`, and a hand-written `Debug` that prints the public
+    /// half. That posture is right for every path the service takes on its own.
+    ///
+    /// The M1 acceptance narrative needs one thing it cannot get any other way.
+    /// The founder must watch the minted balance DECRYPT at the hosted
+    /// confidential-assets UI, and decryption requires the account's secret. A
+    /// walkthrough that skipped it would assert the mint landed and never that
+    /// the confidentiality works, which is the entire point of the milestone.
+    ///
+    /// So the exception is bounded rather than argued away:
+    ///
+    ///   - It returns a `Zeroizing<String>`, so the copy in this process's memory
+    ///     is wiped when the caller drops it rather than lingering in a freed page.
+    ///   - Its only caller writes to a gitignored file at mode 0600 and prints
+    ///     nothing. Key material has never been on this repo's stdout.
+    ///   - It is testnet material by construction: `Config` refuses a single
+    ///     master seed on any non-testnet network (C4), so a mainnet key cannot
+    ///     reach this function at all.
+    ///   - The keys are treated as burned after the walkthrough, exactly as
+    ///     SPIKE-0001's were.
+    ///
+    /// If any of those stops being true, this function is the thing to delete.
+    pub fn export_seed_hex(&self, label: &DerivationLabel) -> Result<Zeroizing<String>> {
+        Ok(Zeroizing::new(hex::encode(self.derive_seed(label)?)))
     }
 }
 

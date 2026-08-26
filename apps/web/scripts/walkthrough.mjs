@@ -1,0 +1,504 @@
+/**
+ * THE M1 ACCEPTANCE NARRATIVE, EXECUTABLE — SPEC-0004 PR 6, C1/C2/C57.
+ *
+ * `pnpm chain:walkthrough`. Run by hand, on testnet, by a person who then
+ * performs the decrypt half themselves.
+ *
+ * ## It is not a test, and the difference is not pedantry
+ *
+ * `pnpm chain` is the deterministic gate: network-free (C54), replayable, run
+ * three times to make an evidence claim. This dials testnet, spends real
+ * testnet fees and takes minutes. It is the same class as
+ * `chain:capture:sidecar` — never in CI, never in the gate (C57). Its
+ * assertions fail the RUN, loudly; they are not gate tests, and nothing here is
+ * counted in "769 passed".
+ *
+ * ## It drives the app from NOTHING
+ *
+ * A new legal entity and a new asset, created inside this script through the
+ * real forms. Never a reuse of an existing asset — and that is the whole design
+ * rather than tidiness. Assets 5–11 carry the pre-fix shared-account anchoring
+ * (#111) and stay behind as exhibits of what was fixed; asset 12 is correctly
+ * anchored and is still not reused, because a borrowed asset would skip the
+ * SILENCE the narrative exists to assert. The arc from nothing is the claim.
+ *
+ * ## The silence is observed, not assumed
+ *
+ * C1 says the chain is silent before tokenization. Because the entity and the
+ * asset are born inside this script, that silence has to cover entity creation
+ * and asset creation too — not merely sign-in and venue.
+ *
+ * The cheap version counts rows in our own tables and finds none, which proves
+ * only that WE wrote nothing down: it would pass unchanged if some path
+ * submitted an extrinsic and forgot to record it, which is exactly the failure
+ * C1 is about. So the load-bearing witness is the SIGNER'S NONCE — the chain's
+ * own count of extrinsics accepted from our account, incremented by the runtime
+ * and impossible to increment without a submission. Read at two marks and
+ * compared. The local row counts are asserted too, as the cheaper half.
+ *
+ * No sleeps, no shrugs: every assertion below is an observation with a subject.
+ */
+import { spawn, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  assert,
+  assertActionsUnbound,
+  createHarness,
+  optionValueByLabel,
+} from "./_harness.mjs";
+
+if (existsSync(".env")) process.loadEnvFile(".env");
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "..", "..", "..");
+const chainDir = path.join(repoRoot, "services", "chain");
+
+const PORT = Number(process.env.WALKTHROUGH_PORT ?? 3410);
+const ORIGIN = `http://localhost:${PORT}`;
+const SUPPLY = Number(process.env.WALKTHROUGH_SUPPLY ?? 1000);
+
+const log = (m) => console.log(`  ${m}`);
+const beat = (n, title) => console.log(`\n── ${n} ${title} ${"─".repeat(Math.max(0, 46 - title.length))}`);
+
+let output = "";
+let server;
+
+/** One `chain-gateway` invocation. Inherits stderr so its refusals are visible. */
+function gateway(args, { capture = false } = {}) {
+  return execFileSync("cargo", ["run", "-q", "--bin", "chain-gateway", "--", ...args], {
+    cwd: chainDir,
+    encoding: "utf8",
+    stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"],
+    maxBuffer: 32 * 1024 * 1024,
+  });
+}
+
+/** The signer's on-chain state. `nonce` is the silence witness. */
+function signerState() {
+  return JSON.parse(gateway(["emit-signer-json"], { capture: true }));
+}
+
+async function sql(text, params = []) {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  assert(url, "MIGRATION_DATABASE_URL is not set — this script reads the database it drove");
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: url });
+  try {
+    await client.connect();
+    const { rows } = await client.query(text, params);
+    return rows;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+/**
+ * Everything the chain half of this system has recorded, as one number per table.
+ *
+ * Compared between marks. Deliberately counts ALL rows rather than this run's:
+  * a count scoped to the fixtures this script plants could only ever catch a row
+ * this script created, and what C1 forbids is a row from ANY path.
+ */
+async function chainRowCounts() {
+  const [row] = await sql(`
+    select (select count(*) from chain_jobs)::int      as jobs,
+           (select count(*) from chain_assets)::int    as assets,
+           (select count(*) from chain_evidence)::int  as evidence,
+           (select count(*) from chain_issuer_accounts)::int as issuers`);
+  return row;
+}
+
+/**
+ * THE NEGATIVE OBSERVATION (C1).
+ *
+ * Two subjects, and the first is the one that matters. A local row count is our
+ * own bookkeeping; the nonce is the chain's.
+ */
+function assertSilent(what, before, after, rowsBefore, rowsAfter) {
+  assert(
+    after.nonce === before.nonce,
+    `${what} was NOT chain-silent: the signer's nonce moved ${before.nonce} -> ${after.nonce}, ` +
+      `which the runtime does only for an accepted extrinsic (C1)`,
+  );
+  for (const key of Object.keys(rowsBefore)) {
+    assert(
+      rowsAfter[key] === rowsBefore[key],
+      `${what} wrote to chain_${key}: ${rowsBefore[key]} -> ${rowsAfter[key]} (C1)`,
+    );
+  }
+  log(`✓ ${what} was chain-silent — nonce held at ${after.nonce}, no chain rows written`);
+}
+
+// ── preflight ──────────────────────────────────────────────────────────────
+//
+// REFUSED BEFORE ANYTHING RUNS, not caught afterwards. This script mints on a
+// chain; the one configuration it must never meet is a non-testnet network.
+//
+// A REFUSAL, NOT A CRASH. These run above the `try` that reports everything
+// else, so an `assert` here would surface as a stack trace — and a designed
+// refusal rendered as a stack trace reads as a bug in the script rather than a
+// decision it made. Same distinction the seam draws between a refusal and a
+// fault (C27), applied to a shell script's exit.
+const refuse = (why) => {
+  console.error(`\n✗ WALKTHROUGH REFUSED: ${why}\n`);
+  process.exit(1);
+};
+
+const chainEnv = path.join(chainDir, ".env");
+if (!existsSync(chainEnv)) {
+  refuse("services/chain/.env is missing — this needs the sidecar configured");
+}
+process.loadEnvFile(chainEnv);
+const network = process.env.CHAIN_NETWORK ?? "";
+if (!/testnet/i.test(network)) {
+  refuse(
+    `CHAIN_NETWORK is "${network}". This mints on chain and is testnet-only (C57).\n` +
+      "  Nothing has been started: no server, no node connection, no key derived.",
+  );
+}
+if (!process.env.MIGRATION_DATABASE_URL) {
+  refuse("MIGRATION_DATABASE_URL is not set — this script reads back the database it drove");
+}
+
+// A COMPETING WORKER IS A CONFLICT, AND IT MUST BE SAID SO.
+//
+// Found by running this: a `chain-gateway serve` left over from earlier claimed
+// the job between the enqueue and the drain, ran the burst itself, and
+// `drain-once` reported "no queued tokenize job" — which is true and reads like
+// the enqueue failed. The narrative was fine; the diagnosis it offered was not.
+//
+// ASKED OF THE HEARTBEAT, not of the process table (rule 15: the live system).
+// `serve` writes a pulse every five seconds, so a fresh one means a worker is
+// draining this queue right now — whatever it is called and wherever it runs.
+// Grepping `ps` for a binary name would miss it running in a container or under
+// a different path, and would find it under a shell that merely mentions it.
+const [worker] = await (async () => {
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+  await client.connect();
+  try {
+    const { rows } = await client.query(
+      `select instance, extract(epoch from (now() - heartbeat_at))::int as age
+         from chain_service_status where heartbeat_at > now() - interval '15 seconds'`,
+    );
+    return rows;
+  } finally {
+    await client.end().catch(() => {});
+  }
+})();
+if (worker) {
+  refuse(
+    `a chain worker is already draining this queue — "${worker.instance}" beat ${worker.age}s ago.\n` +
+      "  It would claim this run's tokenize job and run the burst itself, and this script\n" +
+      "  would then report an empty queue. Stop it first:  pkill -f 'chain-gateway serve'",
+  );
+}
+
+console.log("── the M1 walkthrough ───────────────────────────");
+log(`network : ${network}`);
+log(`supply  : ${SUPPLY}`);
+log("this dials testnet and spends testnet fees. It is not part of `pnpm chain`.\n");
+
+server = spawn("pnpm", ["exec", "next", "dev", "-p", String(PORT)], {
+  env: { ...process.env, AUTH_URL: ORIGIN, AUTH_PROVIDER: "stub" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+server.stdout.on("data", (c) => (output += c));
+server.stderr.on("data", (c) => (output += c));
+const shutdown = () => {
+  if (server && !server.killed) server.kill("SIGTERM");
+};
+process.on("exit", shutdown);
+process.on("SIGINT", () => process.exit(130));
+
+const { waitForBoot, submitForm, signInAs } = createHarness({
+  origin: ORIGIN,
+  readOutput: () => output,
+  isAlive: () => (server.exitCode === null ? true : server.exitCode),
+});
+
+try {
+  log(`booting \`next dev\` on ${ORIGIN}`);
+  await waitForBoot();
+
+  const runId = randomUUID().slice(0, 8).toUpperCase();
+  const entityName = `Walkthrough Holdings ${runId} Ltd`;
+  const assetName = `Walkthrough Ordinaries ${runId}`;
+  const issuanceUrl = "/signed-in/issuance";
+
+  // ── 0 · a person, and a tenant ──────────────────────────────────────────
+  beat("0 ·", "sign in");
+  const cookie = await signInAs(`walkthrough-${runId.toLowerCase()}@fiamora.test`);
+  let issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+
+  if (!issuance.includes("Legal entities")) {
+    const signedIn = await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } })).text();
+    const done = await submitForm(
+      signedIn,
+      cookie,
+      { name: `Walkthrough Co ${runId}`, slug: `walkthrough-${runId.toLowerCase()}` },
+      "/signed-in",
+      0,
+    );
+    assert(
+      done.location.includes("msg=tenant_created") || done.location.includes("/signed-in"),
+      `provisioning a tenant redirected to ${done.location}`,
+    );
+    issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+  }
+  assert(issuance.includes("Legal entities"), "the issuance page did not render");
+  assertActionsUnbound(issuance, issuanceUrl);
+  log(`✓ signed in, tenant ready`);
+
+  // ── MARK 1 ──────────────────────────────────────────────────────────────
+  const mark1 = signerState();
+  const rows1 = await chainRowCounts();
+  log(`mark 1 — signer ${mark1.address}`);
+  log(`         nonce ${mark1.nonce}, chain rows ${JSON.stringify(rows1)}`);
+
+  // ── 1 · a NEW legal entity, chain-silent ────────────────────────────────
+  beat("1 ·", "a new legal entity — and the chain stays silent");
+  const entityDone = await submitForm(
+    issuance,
+    cookie,
+    {
+      legalName: entityName,
+      entityKind: "company",
+      jurisdiction: "GB",
+      registrationRef: `WALK${runId}`,
+    },
+    issuanceUrl,
+    { near: "Record legal entity" },
+  );
+  assert(
+    entityDone.location.includes("msg=entity_created"),
+    `creating a legal entity redirected to ${entityDone.location}`,
+  );
+  issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+  assert(issuance.includes(entityName), "the legal entity is not listed");
+  log(`created ${entityName}`);
+  assertSilent("creating a legal entity", mark1, signerState(), rows1, await chainRowCounts());
+
+  // ── 2 · a NEW asset under it, chain-silent ──────────────────────────────
+  beat("2 ·", "a new asset — and the chain stays silent");
+  const mark2 = signerState();
+  const rows2 = await chainRowCounts();
+  const assetDone = await submitForm(
+    issuance,
+    cookie,
+    {
+      legalEntityId: optionValueByLabel(issuance, "legalEntityId", entityName),
+      name: assetName,
+      instrumentType: "equity_share",
+      totalSupply: String(SUPPLY),
+    },
+    issuanceUrl,
+    { near: "Record asset" },
+  );
+  assert(
+    assetDone.location.includes("msg=asset_created"),
+    `creating an asset redirected to ${assetDone.location}`,
+  );
+  issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+  assert(issuance.includes(assetName), "the asset is not listed");
+  log(`created ${assetName}`);
+  assertSilent("creating an asset", mark2, signerState(), rows2, await chainRowCounts());
+
+  const [asset] = await sql(
+    `select a.id, a.legal_entity_id from assets a where a.name = $1`,
+    [assetName],
+  );
+  assert(asset, "the asset this script created is not in the database");
+
+  // ── 3 · tokenize: intent first, then the burst ──────────────────────────
+  beat("3 ·", "tokenize — the burst lands");
+  const mark3 = signerState();
+  const tokenizeDone = await submitForm(
+    issuance,
+    cookie,
+    { tokenizeAssetId: asset.id, tokenizeSupply: String(SUPPLY) },
+    issuanceUrl,
+    { near: "Tokenize" },
+  );
+  assert(
+    tokenizeDone.location.includes("msg=asset_tokenize_queued"),
+    `tokenize redirected to ${tokenizeDone.location}`,
+  );
+
+  // THE INTENT, WHOLE (#111). Asserted on the row the worker will read, before
+  // the worker reads it — a job carrying less than this is a command the
+  // service cannot execute, and that has been the defect twice.
+  const [job] = await sql(
+    `select params from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
+    [asset.id],
+  );
+  assert(job, "tokenize enqueued no job");
+  assert(
+    job.params?.supply === String(SUPPLY),
+    `the job carries supply ${JSON.stringify(job.params?.supply)}, expected "${SUPPLY}"`,
+  );
+  assert(
+    job.params?.legalEntityId === asset.legal_entity_id,
+    `the job carries entity ${JSON.stringify(job.params?.legalEntityId)}, ` +
+      `expected ${asset.legal_entity_id} — the issuer account is anchored to it (C16)`,
+  );
+  log(`✓ the queue carries the whole intent: supply ${SUPPLY}, entity ${asset.legal_entity_id}`);
+
+  // ENQUEUEING IS STILL SILENT. The command returned without touching a node
+  // (C25), and this is where that is observable rather than argued.
+  assert(
+    signerState().nonce === mark3.nonce,
+    "tokenize submitted an extrinsic in the request — commands enqueue and return (C25)",
+  );
+  log(`✓ the command enqueued and returned — nonce still ${mark3.nonce}`);
+
+  log("draining the queue — this is the burst, and it takes a few minutes\n");
+  // ONE ATTEMPT, DELIBERATELY, AND IT IS NOT A RETRY POLICY (#113).
+  //
+  // The burst is designed to resume, so wrapping this in a loop looks like the
+  // obvious kindness against a transient RPC error — and on the first real run of
+  // this script that is exactly what a transient RPC error produced: the burst
+  // died between `create_asset` and the record of its id, and a resume would have
+  // called `create_asset` AGAIN, minting a second chain asset for one domain
+  // asset (#113, C10/C30).
+  //
+  // So a failure here stops and says so. Retrying would convert a visible fault
+  // into an orphan on chain that nothing references and nothing reports.
+  try {
+    gateway(["drain-once"]);
+  } catch (e) {
+    throw new Error(
+      `the burst did not complete: ${e.message}\n\n` +
+        "  DO NOT simply re-run until #113 is fixed. A burst that failed after\n" +
+        "  `create_asset` did not record its on-chain id, so resuming mints a SECOND\n" +
+        "  chain asset and leaves the first orphaned. Check `chain_assets.burst_state`\n" +
+        "  and `on_chain_asset_id` before doing anything with the queued job.",
+    );
+  }
+
+  // ── 4 · the evidence, and what the panel shows ──────────────────────────
+  beat("4 ·", "the evidence, and the panel");
+  const nonceAfter = signerState().nonce;
+  const spent = nonceAfter - mark3.nonce;
+
+  const [chainAsset] = await sql(
+    `select ca.id, ca.code, ca.on_chain_asset_id, ca.supply, ca.chain_total_supply,
+            ca.burst_state, ca.max_seats
+       from chain_assets ca where ca.asset_id = $1`,
+    [asset.id],
+  );
+  assert(chainAsset, "the burst wrote no chain_assets row");
+  assert(
+    chainAsset.burst_state === "complete",
+    `the burst ended in state ${chainAsset.burst_state}, not complete`,
+  );
+
+  const evidence = await sql(
+    `select step, encode(block_hash,'hex') as block_hash, block_number
+       from chain_evidence where chain_asset_id = $1 order by block_number`,
+    [chainAsset.id],
+  );
+  // FOUR, because a fresh entity's first burst registers its own account. That
+  // is the shape #111's fix produces and the reason this narrative refuses a
+  // borrowed asset: a second asset under the same entity would land three.
+  assert(
+    evidence.length === 4,
+    `expected four extrinsics for a fresh entity's first burst, got ${evidence.length}: ` +
+      evidence.map((e) => e.step).join(", "),
+  );
+  assert(
+    spent === 4,
+    `the chain accepted ${spent} extrinsics from our signer but ${evidence.length} were recorded ` +
+      `— evidence and the nonce must agree (C14)`,
+  );
+  for (const e of evidence) {
+    assert(e.block_hash && e.block_number > 0, `${e.step} has no block`);
+    log(`${e.step.padEnd(24)} https://polymesh-testnet.subscan.io/block/0x${e.block_hash}`);
+  }
+
+  // SUPPLY TWICE, FROM TWO SOURCES (C47). `supply` is what the operator asked
+  // for; `chain_total_supply` is what the ledger says afterwards. They exist to
+  // be able to disagree.
+  assert(
+    chainAsset.chain_total_supply !== null,
+    "the chain's own total supply was never read back — the panel's audit would be vacuous",
+  );
+  assert(
+    String(chainAsset.chain_total_supply) === String(SUPPLY),
+    `the chain reports supply ${chainAsset.chain_total_supply}, we asked for ${SUPPLY}`,
+  );
+  log(`✓ supply agrees from two sources: asked ${chainAsset.supply}, chain says ${chainAsset.chain_total_supply}`);
+
+  // KEYS AND SEATS — an issuer account anchored to THIS entity, registered by
+  // THIS burst (#111). Before the fix this table had no rows at all.
+  const [issuer] = await sql(
+    `select legal_entity_id, derivation_label, registered_at is not null as registered,
+            registration_extrinsic is not null as has_extrinsic
+       from chain_issuer_accounts where legal_entity_id = $1`,
+    [asset.legal_entity_id],
+  );
+  assert(issuer, "no issuer account was recorded for this entity (#111)");
+  assert(
+    issuer.derivation_label === `issuer/${asset.legal_entity_id}`,
+    `the issuer account is anchored to ${issuer.derivation_label}, not this entity (C16)`,
+  );
+  assert(
+    issuer.has_extrinsic && issuer.registered,
+    "the issuer account was not registered by THIS burst — a fresh entity must register its own",
+  );
+  log(`✓ issuer account anchored to ${issuer.derivation_label}, registered by this burst`);
+
+  const seats = await sql(
+    `select seat_index, is_mediator, is_auditor from chain_asset_seats
+      where chain_asset_id = $1 order by seat_index`,
+    [chainAsset.id],
+  );
+  assert(seats.length > 0, "the chain reported no seats");
+  log(`✓ ${seats.length} seat(s), ${chainAsset.max_seats ?? "?"} permitted`);
+
+  // THE PANEL ITSELF, rendered. Everything above is the database; this is what
+  // the founder will look at.
+  const panel = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+  assertActionsUnbound(panel, issuanceUrl);
+  for (const [what, needle] of [
+    ["the neutral code", chainAsset.code],
+    ["the on-chain asset id", String(chainAsset.on_chain_asset_id)],
+    ["a subscan link", "subscan.io/block/"],
+  ]) {
+    assert(panel.includes(needle), `the panel does not show ${what} (${needle})`);
+  }
+  assert(
+    !panel.includes("No confidential account registered yet") &&
+      !panel.includes("provisioning has not run for this asset yet"),
+    "the panel reports no issuer account above a completed mint — the C48a untruth (#111)",
+  );
+  log("✓ the panel shows the code, the on-chain id, subscan links and the issuer account");
+
+  // ── 5 · the human half ──────────────────────────────────────────────────
+  beat("5 ·", "the decrypt check — yours to perform");
+  gateway(["export-observer", asset.id]);
+
+  console.log(`
+✓ walkthrough passed — M1's machine half
+
+  asset ${chainAsset.on_chain_asset_id} (${chainAsset.code}), supply ${SUPPLY}, four extrinsics,
+  issuer account anchored to its own legal entity.
+
+  THE REMAINING HALF IS YOURS, and the script cannot do it: import the two
+  accounts above at https://testnet-confidential.polymesh.live/ and confirm the
+  issuer balance decrypts to exactly ${SUPPLY}. That is the claim the whole
+  milestone rests on — that the ledger is confidential AND correct — and only a
+  person watching it decrypt can make it.
+
+  Treat the exported keys as burned afterwards.
+`);
+} catch (error) {
+  console.error(`\n✗ WALKTHROUGH FAILED: ${error.message}\n`);
+  if (output) console.error(output.trimEnd().split("\n").slice(-25).join("\n"));
+  process.exitCode = 1;
+} finally {
+  shutdown();
+}
