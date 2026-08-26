@@ -645,39 +645,45 @@ pub async fn drain_once() -> Result<()> {
     // worker immediately after the worker did its job.
     crate::reconcile::record_heartbeat(&db, INSTANCE_ONCE).await?;
 
-    let job = match claim_next(&db).await? {
-        Some(job) => job,
-        None => {
-            // TWO DIFFERENT FACTS, and reporting them as one sent a walkthrough
-            // failure to the wrong cause. "Nothing was enqueued" and "another
-            // worker already took it" both look like an empty queue from here,
-            // and only the second one has an obvious fix.
-            let running: i64 =
-                sqlx::query_scalar("select count(*) from chain_jobs where state = 'running'")
-                    .fetch_one(db.untenanted_pool())
-                    .await
-                    .unwrap_or(0);
-            if running > 0 {
-                anyhow::bail!(
-                    "no QUEUED job — but {running} is already running. Another worker \
-                     claimed it (is `chain-gateway serve` up?); this drain has nothing to do."
-                );
-            }
-            anyhow::bail!("no queued job to drain — nothing was enqueued");
+    // ONE DISPATCH, BOTH CHANNELS (rider 2 on #119). This used to call
+    // `run_tokenize_job` directly under a hardcoded "tokenize" banner, so a
+    // `provision_investor_account` job the shared claim correctly handed it was
+    // run as a tokenize and refused for having no supply.
+    //
+    // AND IT CLAIMS EXACTLY ONCE. The first draft of this fix left the old
+    // `claim_next` here for its empty-queue diagnostic and called
+    // `claim_and_run` after it — which claims again, so one invocation would
+    // have marked TWO jobs running and executed the second. The diagnostic
+    // moved below the drain instead.
+    let ran = claim_and_run(&db, &config, &master, salt.as_bytes()).await?;
+
+    let Some(job) = ran else {
+        // TWO DIFFERENT FACTS, and reporting them as one sent a walkthrough
+        // failure to the wrong cause. "Nothing was enqueued" and "another worker
+        // already took it" both look like an empty queue from here, and only the
+        // second one has an obvious fix.
+        let running: i64 =
+            sqlx::query_scalar("select count(*) from chain_jobs where state = 'running'")
+                .fetch_one(db.untenanted_pool())
+                .await
+                .unwrap_or(0);
+        if running > 0 {
+            anyhow::bail!(
+                "no QUEUED job — but {running} is already running. Another worker \
+                 claimed it (is `chain-gateway serve` up?); this drain has nothing to do."
+            );
         }
+        anyhow::bail!("no queued job to drain — nothing was enqueued");
     };
 
-    println!("▶ tokenize job {} (attempt {})", job.id, job.attempts);
-    match run_tokenize_job(&db, &config, &master, salt.as_bytes(), &job).await {
-        Ok(()) => {
-            crate::jobs::done(&db, &job).await?;
-            println!("  job done");
-        }
-        Err(e) => {
-            let why = format!("{e:#}");
-            crate::jobs::failed(&db, &job, &why).await?;
-            anyhow::bail!("job failed: {why}");
-        }
+    // The one-shot channel reports a failure through its EXIT CODE, which
+    // `serve` does not: a script needs to know, and a daemon carries on.
+    let state: String = sqlx::query_scalar("select state from chain_jobs where id = $1")
+        .bind(job.id)
+        .fetch_one(db.untenanted_pool())
+        .await?;
+    if state == "failed" {
+        anyhow::bail!("{} job {} failed — see the message above", job.kind, job.id);
     }
 
     match full_status(&config, INSTANCE_ONCE).await {
@@ -1223,6 +1229,52 @@ async fn run_job(
     }
 }
 
+/// CLAIMS THE NEXT JOB AND RUNS IT — the one place both drain channels use.
+///
+/// # Why this exists as a function
+///
+/// It did not, and that is where rider 2's defect lived. `serve` dispatched on
+/// `job.kind`; `drain-once` still called `run_tokenize_job` directly, a shape
+/// left over from before there was a second kind. `claim_next` correctly claimed
+/// a `provision_investor_account` job and the one-shot channel ran it as a
+/// tokenize, which refused it with "job has no supply in params" — a message
+/// about tokenize, printed under a banner that also said `tokenize`, for a job
+/// that was nothing of the sort.
+///
+/// Two channels, one dispatch. A test drives THIS, so it drives what the system
+/// runs rather than a parallel copy of it — and a revert of either channel to a
+/// direct call takes that test red.
+///
+/// Returns the job it ran, or `None` when the queue held nothing drainable.
+pub async fn claim_and_run(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    salt: &[u8],
+) -> Result<Option<crate::jobs::Job>> {
+    let Some(job) = claim_next(db).await? else {
+        return Ok(None);
+    };
+
+    // THE BANNER PRINTS THE KIND IT CLAIMED. It used to print the literal
+    // "tokenize", which is what sent the checkpoint's diagnosis down the wrong
+    // road: the operator read the right error against the wrong job.
+    println!("▶ {} job {} (attempt {})", job.kind, job.id, job.attempts);
+
+    match run_job(db, config, master, salt, &job).await {
+        Ok(()) => {
+            crate::jobs::done(db, &job).await?;
+            println!("  job done");
+        }
+        Err(e) => {
+            let why = format!("{e:#}");
+            crate::jobs::failed(db, &job, &why).await?;
+            eprintln!("  job failed: {why}");
+        }
+    }
+    Ok(Some(job))
+}
+
 /// Registers one investor's confidential account — C7, and the M2 opening act.
 ///
 /// # The timing is the criterion, and it is enforced upstream
@@ -1508,25 +1560,11 @@ pub async fn serve() -> Result<()> {
             Err(e) => eprintln!("requeue failed: {e:#}"),
         }
 
-        match claim_next(&db).await {
-            Ok(Some(job)) => {
-                println!("\n▶ {} job {} (attempt {})", job.kind, job.id, job.attempts);
-                match run_job(&db, &config, &master, salt.as_bytes(), &job).await {
-                    Ok(()) => {
-                        crate::jobs::done(&db, &job).await?;
-                        println!("  job done\n");
-                    }
-                    Err(e) => {
-                        // The message, not a stack: `last_error` is read by a
-                        // person with psql.
-                        let why = format!("{e:#}");
-                        eprintln!("  job failed: {why}");
-                        crate::jobs::failed(&db, &job, &why).await?;
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("claim failed: {e:#}"),
+        // THE SAME CORE THE ONE-SHOT CHANNEL USES (rider 2 on #119). Both
+        // channels dispatch here or the guard on it proves the wrong one; a
+        // daemon differs from the script only in carrying on after a failure.
+        if let Err(e) = claim_and_run(&db, &config, &master, salt.as_bytes()).await {
+            eprintln!("claim failed: {e:#}");
         }
 
         tokio::time::sleep(Duration::from_secs(5)).await;

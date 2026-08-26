@@ -1,0 +1,2 @@
+ALTER TABLE "chain_jobs" DROP CONSTRAINT "chain_jobs_idempotency_key";--> statement-breakpoint
+CREATE UNIQUE INDEX "chain_jobs_idempotency_key" ON "chain_jobs" USING btree ("kind","domain_ref") WHERE "chain_jobs"."state" <> 'failed';

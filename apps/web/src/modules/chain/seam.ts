@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, notLike, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ne, notLike, sql } from "drizzle-orm";
 import { db, withTenant } from "@/db";
 import {
   chainAssets,
@@ -685,17 +685,44 @@ export class ChainSeam {
     const [inserted] = await tx
       .insert(chainJobs)
       .values({ tenantId, kind, domainRef, params: params ?? null })
-      .onConflictDoNothing({ target: [chainJobs.kind, chainJobs.domainRef] })
+      // THE PREDICATE MUST MATCH THE INDEX'S (rider 2 on #119). The idempotency
+      // key is partial now — `WHERE state <> 'failed'` — and Postgres will not
+      // infer a partial index from a bare conflict target. Without this the
+      // insert fails outright with "no unique or exclusion constraint matching
+      // the ON CONFLICT specification", which is at least loud: every enqueue
+      // test went red the moment the index changed shape.
+      .onConflictDoNothing({
+        target: [chainJobs.kind, chainJobs.domainRef],
+        where: sql`${chainJobs.state} <> 'failed'`,
+      })
       .returning({ id: chainJobs.id });
 
     if (inserted) {
       return { outcome: "accepted", job: { id: inserted.id, kind }, deduplicated: false };
     }
 
+    // THE LIVE JOB, NOT WHICHEVER ROW COMES BACK (rider 2 on #119).
+    //
+    // A `failed` row no longer holds the idempotency key, so a retry INSERTS a
+    // fresh job and the old failure stays as history — which means two rows can
+    // share `(kind, domain_ref)` from that moment: one failed, one live. An
+    // unfiltered `limit 1` here would hand the caller a `JobRef` naming the
+    // FAILURE, and everything downstream would treat a dead row as the work it
+    // just queued.
+    //
+    // Reaching this branch at all means the insert conflicted, which the partial
+    // index only allows against a non-failed row — so the filter names the row
+    // that caused the conflict rather than guessing.
     const [existing] = await tx
       .select({ id: chainJobs.id })
       .from(chainJobs)
-      .where(and(eq(chainJobs.kind, kind), eq(chainJobs.domainRef, domainRef)))
+      .where(
+        and(
+          eq(chainJobs.kind, kind),
+          eq(chainJobs.domainRef, domainRef),
+          ne(chainJobs.state, "failed"),
+        ),
+      )
       .limit(1);
 
     if (!existing) {

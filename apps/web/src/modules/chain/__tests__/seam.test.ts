@@ -456,6 +456,76 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       ]);
     });
 
+    it("lets a FAILED job be revived by the raise's own convergence", async () => {
+      // THE TOMBSTONE (rider 2 on #119). `on conflict do nothing` on
+      // (kind, domain_ref) is what makes two raises converge — and it also meant
+      // a FAILED row held the key forever. The app has INSERT only on this
+      // table, so a re-raise converged onto the failure and did nothing, and the
+      // work became unreachable through every app-side channel.
+      //
+      // The founder's checkpoint met exactly that: a provision job failed by a
+      // mis-dispatch could not be revived by investing again.
+      //
+      // The idempotency index is now partial — `WHERE state <> 'failed'` — so a
+      // failure falls out of the key and a retry inserts fresh work.
+      const participationId = "0d000000-0000-4000-8000-0000000000f7";
+      const first = await seam.provisionInvestorAccount({ tenantId: TENANT_A, participationId });
+      expect(isAccepted(first)).toBe(true);
+
+      // The job fails, exactly as the worker records it.
+      await owner.query(
+        `update chain_jobs set state = 'failed', last_error = 'planted' where domain_ref = $1`,
+        [participationId],
+      );
+
+      const revived = await seam.provisionInvestorAccount({ tenantId: TENANT_A, participationId });
+      expect(isAccepted(revived), "a failure must not block its own heal").toBe(true);
+      if (!isAccepted(revived)) throw new Error("unreachable");
+      expect(revived.deduplicated, "the raise inserts fresh work, it does not converge on a corpse").toBe(false);
+
+      // THE FAILURE STAYS AS HISTORY. This table records attempts, and rewriting
+      // or deleting one to make room would throw away the record of what went
+      // wrong — which is the thing an operator reads first.
+      const { rows } = await owner.query(
+        `select state from chain_jobs where domain_ref = $1 order by created_at`,
+        [participationId],
+      );
+      expect(rows.map((r) => r.state)).toEqual(["failed", "queued"]);
+
+      // And the JobRef names the LIVE job, not the corpse beside it.
+      const { rows: live } = await owner.query(
+        `select state from chain_jobs where id = $1`,
+        [revived.job.id],
+      );
+      expect(live[0].state).toBe("queued");
+    });
+
+    it("keeps a DONE job holding the key — one account per participation survives", async () => {
+      // The other half, and the one that makes the partial index safe. If `done`
+      // fell out of the key too, every retry after a successful provisioning
+      // would queue another registration — C7's "one account per participation"
+      // would hold only by the chain refusing a duplicate, and we would pay a
+      // fee to discover it each time.
+      const participationId = "0d000000-0000-4000-8000-0000000000f8";
+      const first = await seam.provisionInvestorAccount({ tenantId: TENANT_A, participationId });
+      expect(isAccepted(first)).toBe(true);
+
+      await owner.query(`update chain_jobs set state = 'done' where domain_ref = $1`, [
+        participationId,
+      ]);
+
+      const again = await seam.provisionInvestorAccount({ tenantId: TENANT_A, participationId });
+      expect(isAccepted(again)).toBe(true);
+      if (!isAccepted(again)) throw new Error("unreachable");
+      expect(again.deduplicated, "a completed job still converges").toBe(true);
+
+      const { rows } = await owner.query(
+        `select state from chain_jobs where domain_ref = $1`,
+        [participationId],
+      );
+      expect(rows.map((r) => r.state), "one job, however many raises").toEqual(["done"]);
+    });
+
     it("keeps two KINDS on one reference apart — the outbox keys on both", async () => {
       // `unique(kind, domain_ref)` rather than `unique(domain_ref)`, and this is
       // why: two different pieces of work about one thing must not collapse into
