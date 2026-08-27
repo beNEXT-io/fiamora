@@ -256,7 +256,7 @@ pub async fn chain_info() -> Result<()> {
 ///
 /// Saturating, because a node marginally ahead of local wall-clock must read as
 /// "brand new", never as an enormous age wrapped around zero.
-fn age_from_moment(now_ms: u64, root_ms: u64) -> Duration {
+pub(crate) fn age_from_moment(now_ms: u64, root_ms: u64) -> Duration {
     Duration::from_millis(now_ms.saturating_sub(root_ms))
 }
 
@@ -1617,11 +1617,17 @@ async fn run_settle_job(
                 // true. Build does no I/O; the reference is written; and
                 // `submit_settlement` takes a token only the write can produce,
                 // so submitting first does not compile.
+                // THE ONE FETCH, BEFORE THE PURE BUILD (F5). One O(1) storage
+                // read, checked against C31's 24h window, never cached — a proof
+                // binds to the root it was built against, so a stale one fails at
+                // submission for a reason nothing local can see.
+                let asset_root = crate::burst::current_asset_root(&ctx).await?;
                 let built = crate::burst::build_settlement_proof(
                     &ctx,
                     on_chain_asset_id,
                     &receiver,
                     tokens as u64,
+                    &asset_root,
                 )?;
                 let persisted = crate::reconcile::record_settlement_ref(
                     db,

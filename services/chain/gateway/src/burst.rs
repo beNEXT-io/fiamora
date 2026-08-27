@@ -550,6 +550,61 @@ pub fn settlement_plan(adopted: bool) -> Vec<SettlementStep> {
 /// and cannot be re-derived after: a rebuilt proof carries fresh randomness and a
 /// different reference. The caller persists it before this submits, and asks the
 /// chain about the stored one before building anything new.
+/// The asset tree's current root, with the block it belongs to.
+///
+/// ONE O(1) STORAGE READ, not a replica. F5's fix, and it settles ruling 22's
+/// fork rather than reopening it: a REVEALED leg never asks the lookup for a
+/// membership path — only for its root and block — so what the builder needs is
+/// this pair, not a reconstruction of every asset on the chain.
+pub struct AssetRootAtBlock {
+    block_number: polymesh_dart::BlockNumber,
+    root: polymesh_dart::curve_tree::CompressedCurveTreeRoot<
+        { polymesh_dart::ASSET_TREE_L },
+        { polymesh_dart::ASSET_TREE_M },
+        polymesh_dart::curve_tree::AssetTreeConfig,
+    >,
+    /// How old the chain says it is. Checked against C31's 24h window.
+    pub age: std::time::Duration,
+}
+
+/// Reads the asset tree's current root — THE ONLY I/O the settlement build needs.
+///
+/// # Fetched every time, never cached (C31)
+///
+/// Asset roots expire in 24 hours, and a proof binds to the root it was built
+/// against — so a cached root is a proof that fails at submission for a reason
+/// nothing local can see. The read is one storage lookup; caching it would trade
+/// something cheap for a staleness class this service has no discipline for yet.
+///
+/// The age is checked here rather than reported: a root already past its window
+/// cannot produce a usable proof, and finding that out after a fee is the
+/// discovery C31 exists to prevent.
+pub async fn current_asset_root(ctx: &BurstContext) -> Result<AssetRootAtBlock> {
+    let published = ctx
+        .api
+        .query()
+        .confidential_assets()
+        .asset_curve_tree_current_root()
+        .await?
+        .context("the chain published no asset root")?;
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is after 1970")
+        .as_millis() as u64;
+    let age = crate::chain::age_from_moment(now_ms, published.timestamp.timestamp);
+    crate::replica::check_age(crate::replica::Tree::Asset, age)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let root = Decode::decode(&mut &published.root.encode()[..])
+        .context("asset root into the prover's type")?;
+    Ok(AssetRootAtBlock {
+        block_number: published.timestamp.block_number,
+        root,
+        age,
+    })
+}
+
 /// A settlement proof, built and not yet submitted — F1's two halves, separated.
 ///
 /// Carries its own reference because that is the fact the ordering exists to
@@ -562,28 +617,39 @@ pub struct BuiltSettlement {
     encoded: Vec<u8>,
 }
 
-/// Builds the settlement proof. NO I/O — nothing is submitted, nothing is written.
+/// Builds the settlement proof. NO I/O — the root is fetched before this is called.
 ///
-/// # One leg, issuer to investor
+/// # The root is a parameter, and that is F5's fix
 ///
-/// The plural schema models the chain's ten; the DOMAIN constrains this slice to
-/// one, and the seam refuses anything else before a job is ever enqueued.
+/// This called `SettlementBuilder::new(memo).leg(..).build(rng)`, and `new`
+/// leaves `paths: None`, so `build` returned `CurveTreeRootNotFound`
+/// unconditionally. Not a warm-versus-cold artefact and not a race — no process
+/// state could have made it pass.
 ///
-/// # The leg names its asset (ruling 22)
+/// The Phase-0 probe called `encrypt_and_prove(rng, &tree)`, handing the replica
+/// in explicitly. Removing the replica for the runner, the call became `build`,
+/// which needs paths `new` never sets — so the revealed path was never exercised
+/// through `build` anywhere. The probe proved the API in its own shape; the
+/// runner ran a different one.
 ///
-/// Measured on the Phase-0 probe against the default hidden-id path: proof 2,199
-/// bytes rather than 5,312, built in 0.51s rather than 3.01s, fee 1,178,938
-/// rather than 1,490,238 — and no asset curve-tree replica at all. The hidden
-/// path needs a membership proof in a non-append-only tree whose size tracks
-/// every asset on the chain and which any stranger's update invalidates.
+/// `new_root` takes the pair a revealed leg actually needs. The I/O boundary sits
+/// outside this function, so the build stays pure and testable without a chain —
+/// which is what `a_settlement_builder_without_a_root_refuses_to_build` now
+/// watches.
 ///
-/// Amount and holdings confidentiality are untouched: only the asset id becomes
-/// visible, and C12 keeps it neutral.
+/// # The leg names its asset (ruling 22, and it stands)
+///
+/// Measured on the probe against the hidden path: proof 2,199 bytes rather than
+/// 5,312, built in 0.51s rather than 3.01s, fee 1,178,938 rather than 1,490,238.
+/// The hidden path additionally needs a membership proof in a non-append-only
+/// tree whose size tracks every asset on the chain — 9.5s at 29 leaves, per
+/// settlement. What replaces it here is ONE O(1) root read.
 pub fn build_settlement_proof(
     ctx: &BurstContext,
     asset_id: u32,
     receiver: &ConfidentialKeys,
     amount: u64,
+    asset_root: &AssetRootAtBlock,
 ) -> Result<BuiltSettlement> {
     use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits, SettlementBuilder};
 
@@ -606,18 +672,24 @@ pub fn build_settlement_proof(
     leg.config.reveal_asset_id = true;
 
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
-    // BUILT AT SUBMISSION TIME (C29) — this function is called immediately before
-    // the submission it feeds, with only the reference write between them.
-    let proof = SettlementBuilder::<PolymeshLimits>::new(b"fiamora")
-        .leg(leg)
-        .build(&mut rng)
-        .map_err(|e| anyhow::anyhow!("build settlement proof: {e:?}"))?;
+    // BUILT AT SUBMISSION TIME (C29) — called immediately before the submission
+    // it feeds, with only the reference write between them.
+    let proof = SettlementBuilder::<PolymeshLimits>::new_root(
+        b"fiamora",
+        asset_root.block_number,
+        asset_root.root.clone(),
+    )
+    .leg(leg)
+    .build(&mut rng)
+    .map_err(|e| anyhow::anyhow!("build settlement proof: {e:?}"))?;
 
     let settlement_ref = proof.settlement_ref().0.to_vec();
     let encoded = proof.encode();
     println!(
-        "  settlement proof: {} bytes — ref 0x{}",
+        "  settlement proof: {} bytes, bound to asset root at block {} ({}s old) — ref 0x{}",
         encoded.len(),
+        asset_root.block_number,
+        asset_root.age.as_secs(),
         hex::encode(&settlement_ref)
     );
     Ok(BuiltSettlement {
@@ -1020,6 +1092,7 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use polymesh_dart::SettlementBuilder;
     use serde_json::json;
 
     const ENTITY_A: &str = "e1111111-1111-4111-8111-111111111111";
@@ -1094,6 +1167,112 @@ mod tests {
     /// The property #111 taught. A constant here would satisfy determinism,
     /// namespace separation and round-tripping, and would put every investor in
     /// the venue on ONE confidential account able to decrypt each other's legs.
+    /// F5 — THE BUILDER REFUSES WITHOUT A ROOT, and this is the test that was
+    /// missing when the strict gate failed cold.
+    ///
+    /// `SettlementBuilder::new(memo)` leaves `paths: None`, and `build()` returns
+    /// `CurveTreeRootNotFound` unconditionally for such a builder. It is not a
+    /// warm-versus-cold artefact and not a freshness race: no process state can
+    /// make it pass.
+    ///
+    /// The Phase-0 probe called `encrypt_and_prove(rng, &tree)`, handing the
+    /// replica in explicitly. Removing the replica for the runner, I swapped to
+    /// `build(rng)` — which needs paths `new()` never sets — and the revealed
+    /// path was never exercised through `build` anywhere. The probe proved the
+    /// API in its own shape; the runner ran a different one.
+    ///
+    /// ENTIRELY OFFLINE. `init_params` needs no chain, so the seam that broke is
+    /// now watched by the deterministic gate rather than only by a dial.
+    #[test]
+    fn a_settlement_builder_without_a_root_refuses_to_build() {
+        let (leg, mut rng) = probe_leg();
+        let err = SettlementBuilder::<polymesh_dart::PolymeshLimits>::new(b"fiamora")
+            .leg(leg)
+            .build(&mut rng)
+            .expect_err("a builder with no root cannot produce a proof");
+        assert!(
+            format!("{err:?}").contains("CurveTreeRootNotFound"),
+            "the refusal must be the missing root, not something else: {err:?}"
+        );
+    }
+
+    /// The other half: given a root, the same builder produces a proof.
+    ///
+    /// Which is what makes the first test a statement about the ROOT rather than
+    /// about legs, keys or parameters being wrong.
+    #[test]
+    fn a_settlement_builder_with_a_root_builds() {
+        let (leg, mut rng) = probe_leg();
+        let root = empty_asset_root();
+        let proof =
+            SettlementBuilder::<polymesh_dart::PolymeshLimits>::new_root(b"fiamora", 42, root)
+                .leg(leg)
+                .build(&mut rng)
+                .expect("a builder given a root builds");
+        assert_eq!(
+            proof.root_block, 42,
+            "the proof binds to the block the root came from"
+        );
+        assert_eq!(proof.settlement_ref().0.len(), 32);
+    }
+
+    /// A revealed leg between two derived accounts. No chain.
+    fn probe_leg() -> (polymesh_dart::LegBuilder, rand_chacha::ChaCha20Rng) {
+        use crate::keys::MasterKeySource as _;
+        use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits};
+        polymesh_dart::init::init_params().expect("parameters initialise offline");
+        // 32 bytes of nothing — the keys only have to be well-formed.
+        const MASTER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let source = crate::keys::EnvMasterSeed::new(MASTER.into());
+        let issuer = source
+            .confidential(&DerivationLabel::issuer("e-1"))
+            .unwrap();
+        let investor = source
+            .confidential(&DerivationLabel::investor("p-1"))
+            .unwrap();
+        let platform = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .unwrap();
+        let p = platform.inner().public_keys();
+        let asset_state =
+            AssetState::new::<PolymeshLimits>(7, &[(p.acct, p.enc)], &[p.enc]).unwrap();
+        let mut leg = LegBuilder::new(
+            issuer.inner().public_keys(),
+            investor.inner().public_keys(),
+            asset_state,
+            100,
+            Vec::new(),
+        );
+        // RULING 22 — the shape the runner actually builds.
+        leg.config.reveal_asset_id = true;
+        (
+            leg,
+            <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy(),
+        )
+    }
+
+    /// An empty asset tree's root. Enough for a REVEALED leg, which never asks
+    /// the lookup for a membership path — only for its root and block.
+    fn empty_asset_root() -> polymesh_dart::curve_tree::CompressedCurveTreeRoot<
+        { polymesh_dart::ASSET_TREE_L },
+        { polymesh_dart::ASSET_TREE_M },
+        polymesh_dart::curve_tree::AssetTreeConfig,
+    > {
+        use polymesh_dart::curve_tree::{AssetTreeConfig, CurveTreeMemoryBackend, ProverCurveTree};
+        let tree: ProverCurveTree<
+            { polymesh_dart::ASSET_TREE_L },
+            { polymesh_dart::ASSET_TREE_M },
+            AssetTreeConfig,
+            CurveTreeMemoryBackend<
+                { polymesh_dart::ASSET_TREE_L },
+                { polymesh_dart::ASSET_TREE_M },
+                AssetTreeConfig,
+            >,
+            polymesh_dart::Error,
+        > = ProverCurveTree::new(1).expect("an empty asset tree");
+        tree.root().expect("its root")
+    }
+
     /// F4 — THE REFERENCE SURVIVES THE ROUNDTRIP, offline.
     ///
     /// `SettlementRef` wraps `[u8; 32]`, which SCALE encodes with no length
