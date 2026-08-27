@@ -532,6 +532,23 @@ export const assets = pgTable(
   (t) => [
     index("assets_tenant_idx").on(t.tenantId),
     /**
+     * THE BELT ON RULING 21 — the declared supply cannot exceed the ceiling.
+     *
+     * The chain mints exactly what is declared, so this number and
+     * `chain_assets.supply` are the same number and must obey the same bound.
+     * `createAsset` refuses above it with a banner naming it; this is what makes
+     * the refusal a property of the DATA rather than of one code path, and it is
+     * the reason a future writer — an import, a fixture, a manual correction —
+     * cannot declare an asset the chain could never mint.
+     *
+     * A THIRD HOME FOR ONE NUMBER, and named as such (rule 9). It joins
+     * `chain_assets_supply_within_ceiling` (0026) and `SUPPLY_CEILING` in
+     * TypeScript. The copies are not merely tolerated: `supply-ceiling.test.ts`
+     * reads BOTH constraints out of `pg_constraint` and asserts each holds the
+     * value the constant does, so one of them changing turns the others red.
+     */
+    check("assets_supply_within_ceiling", sql`${t.totalSupply} <= 100000000`),
+    /**
      * The target of a composite same-tenant foreign key (ADR-0015). Redundant
      * as a uniqueness claim — `id` is already the primary key — and that is
      * fine: its job is to be referenceable, so a child can name

@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
+import { SUPPLY_CEILING } from "@/modules/chain";
 import {
   AssetNameTaken,
+  AssetSupplyAboveCeilingError,
   InvalidRequestError,
   LegalEntityConflictError,
   UnknownLegalEntityError,
@@ -301,6 +303,40 @@ describe("issuance writers", () => {
         TENANT_ONE,
       ]);
       expect(rows, "the refused call must not have written").toHaveLength(0);
+    });
+
+    it("refuses a declared supply above the ceiling, and names it (ruling 21)", async () => {
+      // REFUSED AT DECLARATION, not months later at tokenize. The chain mints
+      // exactly what the domain declares, so a supply the chain could never mint
+      // is a supply that must never be declared — and by the time the seam would
+      // have refused it, offerings may already have been cut from the number.
+      const legalEntityId = await anEntity();
+
+      await expect(
+        createAsset(asset(legalEntityId, { totalSupply: SUPPLY_CEILING + 1n })),
+      ).rejects.toThrow(AssetSupplyAboveCeilingError);
+
+      // THE REFUSAL NAMES THE NUMBER. An operator told "too large" goes looking;
+      // one told "above 100,000,000" has a decision.
+      await expect(
+        createAsset(asset(legalEntityId, { totalSupply: SUPPLY_CEILING + 1n })),
+      ).rejects.toThrow(SUPPLY_CEILING.toString());
+
+      const { rows } = await owner.query(`select id from assets where tenant_id = $1`, [
+        TENANT_ONE,
+      ]);
+      expect(rows, "a refused declaration must not have written").toHaveLength(0);
+    });
+
+    it("accepts a declared supply AT the ceiling — the bound is inclusive", async () => {
+      // The other side. A ceiling refused at its own value would make the stated
+      // number unreachable, and the refusal's wording ("above 100,000,000")
+      // would then be a lie about where the line is.
+      const legalEntityId = await anEntity();
+      const { assetId } = await createAsset(
+        asset(legalEntityId, { totalSupply: SUPPLY_CEILING }),
+      );
+      expect(assetId).toBeTruthy();
     });
 
     it("scopes assets to their tenant, as fiamora_app", async () => {
@@ -633,6 +669,19 @@ describe("issuance writers", () => {
     });
 
     it("AssetCreated: appended once, with supply serialised as a string", async () => {
+      // WAS 9_007_199_254_740_993 — above 2^53, chosen so a JSON number would
+      // visibly lose its last digit. Ruling 21 put a ceiling on the DECLARED
+      // supply, and that value is now unreachable through this function, so the
+      // test asserts at the largest supply anyone can declare.
+      //
+      // THE PROPERTY SHRANK, AND SAYING SO IS THE POINT. Above 2^53 is no longer
+      // a case `createAsset` can be given, so this can no longer prove the
+      // string form is load-bearing HERE — the ceiling proves it instead, by
+      // making the lossy case unrepresentable. What this still pins is that the
+      // payload carries a STRING rather than a number, which is the shape the
+      // rest of the estate depends on and the thing a careless serialiser would
+      // change. The >2^53 property still matters for money minor units, and is
+      // asserted where those live.
       const { legalEntityId } = await createLegalEntity(entity());
       const { assetId } = await createAsset({
         tenantId: TENANT_ONE,
@@ -640,14 +689,17 @@ describe("issuance writers", () => {
         legalEntityId,
         name: "Ordinary Shares",
         instrumentType: "equity_share",
-        totalSupply: 9_007_199_254_740_993n,
+        totalSupply: SUPPLY_CEILING,
       });
 
       const rows = await events("AssetCreated");
       expect(rows).toHaveLength(1);
       expect(rows[0].reference).toBe(`asset.created:${assetId}`);
-      // Above 2^53: a JSON number would have silently lost the last digit.
-      expect(rows[0].payload.totalSupply).toBe("9007199254740993");
+      expect(rows[0].payload.totalSupply).toBe(SUPPLY_CEILING.toString());
+      expect(
+        typeof rows[0].payload.totalSupply,
+        "a JSON number is what the string form exists to avoid",
+      ).toBe("string");
     });
   });
 });

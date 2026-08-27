@@ -319,7 +319,8 @@ try {
   assertSilent("creating an asset", mark2, signerState(), rows2, await chainRowCounts());
 
   const [asset] = await sql(
-    `select a.id, a.legal_entity_id from assets a where a.name = $1`,
+    `select a.id, a.legal_entity_id, a.total_supply::text as total_supply
+       from assets a where a.name = $1`,
     [assetName],
   );
   assert(asset, "the asset this script created is not in the database");
@@ -327,10 +328,15 @@ try {
   // ── 3 · tokenize: intent first, then the burst ──────────────────────────
   beat("3 ·", "tokenize — the burst lands");
   const mark3 = signerState();
+  // NO SUPPLY IS TYPED (ruling 21). The form no longer carries the field, and
+  // the action derives the number from the asset it declared — so the mint is
+  // asserted against the DECLARED supply below rather than against a value this
+  // script chose. A harness that supplied the number under test would be
+  // asserting against itself.
   const tokenizeDone = await submitForm(
     issuance,
     cookie,
-    { tokenizeAssetId: asset.id, tokenizeSupply: String(SUPPLY) },
+    { tokenizeAssetId: asset.id },
     issuanceUrl,
     { near: "Tokenize" },
   );
@@ -348,8 +354,9 @@ try {
   );
   assert(job, "tokenize enqueued no job");
   assert(
-    job.params?.supply === String(SUPPLY),
-    `the job carries supply ${JSON.stringify(job.params?.supply)}, expected "${SUPPLY}"`,
+    job.params?.supply === String(asset.total_supply),
+    `the job carries supply ${JSON.stringify(job.params?.supply)}, expected the DECLARED ` +
+      `"${asset.total_supply}" (ruling 21: the chain mints exactly what the domain declares)`,
   );
   assert(
     job.params?.legalEntityId === asset.legal_entity_id,

@@ -232,6 +232,13 @@
       "when": 1787776587632,
       "tag": "0032_failed_jobs_release_the_key",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1787836703912,
+      "tag": "0033_declared_supply_within_ceiling",
+      "breakpoints": true
     }
   ]
 }

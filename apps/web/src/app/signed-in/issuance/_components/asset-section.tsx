@@ -4,6 +4,7 @@ import { getSession } from "@/auth";
 import { currencyLabel } from "@/modules/ledger";
 import {
   AssetNameTaken,
+  AssetSupplyAboveCeilingError,
   type AssetSummary,
   InvalidRequestError,
   type LegalEntitySummary,
@@ -82,20 +83,30 @@ function ChainColumn({
           it found one and reported the other's options. A field name is part of
           a page's namespace, not just its form's. */}
       <input type="hidden" name="tokenizeAssetId" value={assetId} />
-      <label htmlFor={`tokenize-supply-${assetId}`} className="text-xs text-neutral-500">
-        Tokenize
-      </label>
-      {/* Defaulted to the asset's declared total supply, which is the number an
-          operator almost always means — and editable, because C9 says the act
-          CARRIES a supply rather than inferring one. */}
-      <input
-        id={`tokenize-supply-${assetId}`}
-        name="tokenizeSupply"
-        type="text"
-        inputMode="numeric"
-        defaultValue={supply.toString()}
-        className="w-28 rounded border border-neutral-300 px-2 py-1 text-xs"
-      />
+      {/* THE WHOLE SUPPLY, SHOWN AND NOT TYPED — ruling 21.
+          
+          This was an editable text input defaulted to the declared supply, and
+          the founder's #119 gate induced exactly what that permits: 1,000,000
+          declared, 1,000 minted. The panel called it a DISAGREEMENT, correctly,
+          but the deeper defect is downstream — offerings allocate from the
+          DOMAIN number, so a partial mint creates offering capacity that cannot
+          settle (affirmation is bounded by balance). In a one-number model a
+          partial tokenization is not a tranche; it is a contradiction.
+
+          So there is nothing left to mistype. The number is still shown, and
+          the button is still a deliberate act, because tokenizing is
+          irreversible — but the value is a FACT OF THE ASSET, derived in the
+          action from the row it already holds, exactly as `legalEntityId` is.
+          C9 is intact: the job still carries the supply in its params; only the
+          value's source changed. */}
+      <span className="text-xs text-neutral-500">Tokenize</span>
+      <span
+        className="font-mono text-xs text-neutral-900"
+        data-testid={`tokenize-supply-${assetId}`}
+      >
+        {supply.toLocaleString("en-GB")}
+      </span>
+      <span className="text-xs text-neutral-500">tokens</span>
       <button type="submit" className="rounded bg-neutral-900 px-3 py-1 text-xs text-white">
         Tokenize
       </button>
@@ -159,6 +170,10 @@ export function AssetSection({
       created = result.created;
     } catch (cause) {
       if (cause instanceof AssetNameTaken) redirect("/signed-in/issuance?msg=asset_name_taken");
+      // Ruling 21: refused at declaration, and the banner names the ceiling.
+      if (cause instanceof AssetSupplyAboveCeilingError) {
+        redirect("/signed-in/issuance?msg=asset_supply_ceiling");
+      }
       if (cause instanceof UnknownLegalEntityError) {
         redirect("/signed-in/issuance?msg=asset_unknown_entity");
       }
@@ -198,17 +213,15 @@ export function AssetSection({
     if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
 
     const assetId = String(formData.get("tokenizeAssetId") ?? "");
-    const supplyRaw = String(formData.get("tokenizeSupply") ?? "");
 
-    // Parsed as an integer count, never a float (C26/iron rule 1). `BigInt`
-    // throws on anything that is not a whole number, which is the refusal we
-    // want — `Number()` would silently accept "1e9" and "1.5".
-    let supply: bigint;
-    try {
-      supply = BigInt(supplyRaw);
-    } catch {
-      redirect("/signed-in/issuance?msg=asset_tokenize_supply");
-    }
+    // NO SUPPLY IS READ FROM THE FORM — ruling 21, and the omission is the
+    // mechanism. A posted `tokenizeSupply` is ignored BY CONSTRUCTION rather
+    // than validated away: there is no line here that reads it, so there is no
+    // check to get wrong and nothing to keep in step with the markup.
+    //
+    // Derivation, not validation. The declared supply is a fact of the asset,
+    // and the asset row is already loaded below inside this tenant's RLS scope
+    // for `legalEntityId` — the same shape, for the same reason (iron rule 2).
 
     // THE ISSUING ENTITY IS RESOLVED, NEVER SUBMITTED.
     //
@@ -225,10 +238,13 @@ export function AssetSection({
     const asset = (await listAssets(owned.id)).find((a) => a.id === assetId);
     if (!asset) redirect("/signed-in/issuance?msg=asset_tokenize_unknown");
 
+    // THE WHOLE SUPPLY, from the row (ruling 21). The chain mints exactly what
+    // the domain declares — offerings allocate from this same number, so a
+    // partial mint would create offering capacity that cannot settle.
     const seam = new ChainSeam();
     const outcome = await seam.tokenize(
       { tenantId: owned.id, assetId },
-      supply,
+      asset.totalSupply,
       asset.legalEntityId,
     );
 

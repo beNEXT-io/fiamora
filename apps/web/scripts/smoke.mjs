@@ -414,6 +414,52 @@ try {
     "the asset did not show the currency its offerings must be priced in",
   );
 
+  // RULING 21 — THE CHAIN MINTS WHAT THE DOMAIN DECLARES, and a posted supply
+  // is ignored BY CONSTRUCTION.
+  //
+  // THE TENANCY-HOLE SHAPE, and the reason this is here rather than in a unit
+  // test: the action reads the form, so the only honest way to prove it ignores
+  // a field is to POST that field and watch it be ignored. `submitForm` carries
+  // the form's own hidden inputs as a browser does, and this adds one the markup
+  // does not contain — a caller who crafts a request by hand.
+  //
+  // The stray value is deliberately SMALL and legal. A malformed one would be
+  // rejected by something, somewhere, and the test would pass without proving
+  // anything; 1 is a number the old code would have happily minted.
+  // The id the page itself carries, read the way every other step reads one.
+  const assetId = optionValueByLabel(issuance, "assetId", assetName);
+  const tokenizeDone = await submitForm(
+    issuance,
+    cookie,
+    { tokenizeAssetId: assetId, tokenizeSupply: "1" },
+    issuanceUrl,
+    { near: "Tokenize" },
+  );
+  assert(
+    tokenizeDone.location.includes("msg=asset_tokenize_queued"),
+    `tokenize redirected to ${tokenizeDone.location}`,
+  );
+
+  const [tokenizeJob] = await sql(
+    `select params ->> 'supply' as supply from chain_jobs
+      where kind = 'tokenize' and domain_ref = $1`,
+    [assetId],
+  );
+  assert(
+    tokenizeJob?.supply === "1000000",
+    `the job carries supply ${JSON.stringify(tokenizeJob?.supply)}; the DECLARED ` +
+      `1000000 must win over a posted 1 (ruling 21)`,
+  );
+  log(`✓ a posted tokenizeSupply is ignored — the job carries the declared 1000000`);
+
+  // AND THE FORM NO LONGER OFFERS THE FIELD. The assertion above would also pass
+  // if the input were still rendered and merely unread, which is a weaker
+  // property: a rendered field invites a value nobody honours.
+  assert(
+    !issuance.includes('name="tokenizeSupply"'),
+    "the tokenize form still renders a supply input — ruling 21 removes it, it does not ignore it",
+  );
+
   const rulesetDone = await submitForm(
     issuance,
     cookie,

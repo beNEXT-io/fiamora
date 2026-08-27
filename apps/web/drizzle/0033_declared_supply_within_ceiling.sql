@@ -1,0 +1,1 @@
+ALTER TABLE "assets" ADD CONSTRAINT "assets_supply_within_ceiling" CHECK ("assets"."total_supply" <= 100000000);
