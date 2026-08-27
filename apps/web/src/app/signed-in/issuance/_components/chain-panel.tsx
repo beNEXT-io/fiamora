@@ -26,7 +26,7 @@ import type { ChainPanelView } from "@/modules/chain";
  * especially on a surface whose whole purpose is to be believed.
  */
 export function ChainPanel({ panel }: { panel: ChainPanelView }) {
-  const { identity, evidence, issuerKeys, seats, maxSeats, health } = panel;
+  const { identity, evidence, settlements, issuerKeys, seats, maxSeats, health } = panel;
   const observed = health.observed;
 
   return (
@@ -226,14 +226,43 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
         )}
       </Block>
 
-      {/* PER-SETTLEMENT IS M2, and its absence is stated rather than greyed. A
-          disabled-looking block invites a click that will never work; a sentence
-          says what will fill it and when. */}
+      {/* M2 OPENS HERE (PR 7b). Pending only, deliberately: mediation, execution
+          and the claim are PR 8's, and a column for a state nothing can yet
+          produce would be a promise the system cannot keep. */}
       <Block title="Settlements">
-        <p className="text-xs text-neutral-600">
-          None. Settlement blocks arrive with M2 — this asset has been tokenized,
-          not traded.
-        </p>
+        {settlements.length === 0 ? (
+          <p className="text-xs text-neutral-600">
+            None. An accepted order raises one — this asset has been tokenized, not
+            yet traded.
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {settlements.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                {/* THE STATE FIRST, because it is the question an operator is
+                    asking. `pending` is the honest word for it: the settlement
+                    EXISTS on chain and the investor holds nothing yet. */}
+                <span className="rounded bg-neutral-200 px-2 py-0.5 text-xs font-medium text-neutral-800">
+                  {s.domainState}
+                </span>
+                <span className="text-xs text-neutral-500">order</span>
+                <span className="font-mono text-xs text-neutral-700">
+                  {s.orderId.slice(0, 8)}
+                </span>
+                {s.settlementRef ? (
+                  <span className="font-mono text-xs text-neutral-600">
+                    {truncate(s.settlementRef)}
+                  </span>
+                ) : (
+                  /* A settlement row with no reference is one whose proof has not
+                     been built yet — the row is created BEFORE the extrinsic so a
+                     crash leaves something saying where it got to. */
+                  <span className="text-xs text-neutral-600">reference not yet issued</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
       </Block>
     </div>
   );

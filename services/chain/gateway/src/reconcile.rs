@@ -478,6 +478,192 @@ pub async fn record_investor_account(
     .await
 }
 
+/// The settlement row for one order — created BEFORE the first extrinsic (C32).
+///
+/// Same discipline as `begin` does for a burst, for the same reason: a crash
+/// anywhere after this leaves a row saying where it got to, so the next attempt
+/// resumes instead of starting again. The row is `pending` and carries no
+/// `settlement_ref` yet, because the chain has not issued one.
+///
+/// `origin = 'platform'` WITH the order id — the two are biconditional by CHECK
+/// since 0026 (`chain_settlements_origin_order_biconditional`), and these are its
+/// first live rows. An external settlement (PR 8) is the other arm: no order.
+///
+/// Idempotent on the order: `chain_settlements_order_key` is unique where
+/// `order_id is not null`, so a second raise converges on the first row — which
+/// is C32 enforced by the schema rather than by the caller remembering.
+pub async fn begin_settlement(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    order_id: Uuid,
+) -> Result<SettlementRow> {
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            if let Some(row) = sqlx::query_as::<_, SettlementRow>(
+                "select id, settlement_ref, domain_state from chain_settlements
+                  where order_id = $1",
+            )
+            .bind(order_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            {
+                return Ok(row);
+            }
+
+            let row = sqlx::query_as::<_, SettlementRow>(
+                "insert into chain_settlements (tenant_id, origin, order_id, domain_state)
+                 values ($1, 'platform', $2, 'pending')
+                 returning id, settlement_ref, domain_state",
+            )
+            .bind(tenant_id)
+            .bind(order_id)
+            .fetch_one(&mut **tx)
+            .await
+            .context("insert chain_settlements")?;
+            Ok(row)
+        })
+    })
+    .await
+}
+
+/// A settlement as this service tracks it.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SettlementRow {
+    pub id: Uuid,
+    /// The chain's own identity for it — `None` until a proof has been built.
+    pub settlement_ref: Option<Vec<u8>>,
+    pub domain_state: String,
+}
+
+/// Persists the settlement reference the moment a proof produces it.
+///
+/// BEFORE THE EXTRINSIC GOES OUT, and that ordering is #113's lesson wearing
+/// settlement clothes. The reference is `blake2_256` of the proof, so it is
+/// determined at build time and is NOT re-derivable afterwards: a proof built
+/// again uses fresh randomness and yields a DIFFERENT reference. Lose it between
+/// submission and confirmation and there is no way to ask the chain "was mine the
+/// one that landed" — you would have to create a second settlement to find out.
+///
+/// So it is written first, and the runner asks the chain about the stored
+/// reference before building anything new.
+/// PROOF THAT A SETTLEMENT REFERENCE HAS BEEN PERSISTED — F1's ordering, in the
+/// type system.
+///
+/// Only `record_settlement_ref` can produce one: the field is private to this
+/// module, so no other module can construct it however convenient that would be.
+/// `burst::submit_settlement` takes one, so a submission that has not first
+/// recorded its reference does not COMPILE.
+///
+/// The ordering was a comment before, and the comment was wrong: the code built,
+/// submitted, confirmed, and only then returned the reference to be written. A
+/// crash inside that window lost the only adoptable handle — a rebuilt proof
+/// carries fresh randomness and a different reference — and the resume created a
+/// SECOND settlement for one order.
+///
+/// A rule this load-bearing should not be a sentence someone has to keep true.
+#[must_use]
+pub struct ReferencePersisted(());
+
+pub async fn record_settlement_ref(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    settlement_id: Uuid,
+    settlement_ref: Vec<u8>,
+) -> Result<ReferencePersisted> {
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query("update chain_settlements set settlement_ref = $1 where id = $2")
+                .bind(&settlement_ref)
+                .bind(settlement_id)
+                .execute(&mut **tx)
+                .await
+                .context("record settlement_ref")?;
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(ReferencePersisted(()))
+}
+
+/// One leg, born complete — C18's first plural truth.
+///
+/// The schema models the chain's ten because a one-leg assumption frozen into
+/// column shapes is a migration waiting to happen; this slice writes exactly one,
+/// and the DOMAIN is where that constraint lives (the seam refuses anything else).
+pub async fn record_settlement_leg(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    settlement_id: Uuid,
+    leg_id: i16,
+    sender_account_key: Vec<u8>,
+    receiver_account_key: Vec<u8>,
+    amount: i64,
+) -> Result<()> {
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "insert into chain_settlement_legs
+                     (tenant_id, settlement_id, leg_id, sender_account_key,
+                      receiver_account_key, amount)
+                 values ($1, $2, $3, $4, $5, $6)
+                 on conflict (settlement_id, leg_id) do nothing",
+            )
+            .bind(tenant_id)
+            .bind(settlement_id)
+            .bind(leg_id)
+            .bind(&sender_account_key)
+            .bind(&receiver_account_key)
+            .bind(amount)
+            .execute(&mut **tx)
+            .await
+            .context("insert chain_settlement_legs")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// Evidence anchored to a SETTLEMENT — the exactly-one-anchor CHECK's second arm.
+///
+/// `chain_evidence_exactly_one_anchor` (0028) has required exactly one of an
+/// asset or a settlement since it was written, and until now only the asset arm
+/// had ever been exercised. These are the first rows on the other side.
+pub async fn record_settlement_evidence(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    settlement_id: Uuid,
+    evidence: &crate::burst::Evidence,
+) -> Result<()> {
+    let step = evidence.step.to_string();
+    let extrinsic_hash = evidence.extrinsic_hash.clone();
+    let block_hash = hex::decode(evidence.block_hash.trim_start_matches("0x")).unwrap_or_default();
+    let block_number = evidence.block_number;
+    let events = evidence.events.join(", ");
+
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "insert into chain_evidence
+                     (tenant_id, settlement_id, step, extrinsic_hash,
+                      block_number, block_hash, events, observed_at)
+                 values ($1, $2, $3, $4, $5, $6, $7, now())",
+            )
+            .bind(tenant_id)
+            .bind(settlement_id)
+            .bind(&step)
+            .bind(&extrinsic_hash)
+            .bind(block_number)
+            .bind(&block_hash)
+            .bind(&events)
+            .execute(&mut **tx)
+            .await
+            .context("insert chain_evidence (settlement-anchored)")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// One auditor/mediator slot, as the chain reports it.
 #[derive(Debug, Clone)]
 pub struct Seat {

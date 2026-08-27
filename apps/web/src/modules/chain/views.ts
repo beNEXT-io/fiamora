@@ -190,6 +190,16 @@ export interface ChainPanelView {
   readonly issuerKeys: { accountKey: string; encryptionKey: string } | null;
   /** The auditor/mediator seats the chain reports, by index (#108). */
   readonly seats: readonly SeatView[];
+  /**
+   * The settlements raised for this asset's orders — PR 7b, pending only.
+   *
+   * PASSED IN AS ORDER IDS BY THE CALLER, not joined here. `chain_settlements`
+   * keys on the order and orders belong to `platform`, so the seam has no way to
+   * ask "which settlements are this asset's" without reading another module's
+   * tables. The page knows — it already holds the offerings and their asset —
+   * so it resolves the orders and the seam answers about them.
+   */
+  readonly settlements: readonly SettlementSummary[];
   /** How many seats the chain permits, so "free" is a count and not a belief. */
   readonly maxSeats: number | null;
   readonly health: ServiceHealth;
@@ -239,5 +249,33 @@ export interface SettlementLegIntent {
 export interface SettlementIntent {
   /** The domain asset being moved. Its chain half must be complete. */
   readonly assetId: string;
+  /**
+   * The asset's issuing entity — THE SENDER, and part of the intent (ruling 13).
+   *
+   * The service signs the settlement with the issuer's confidential account, and
+   * that account is anchored to the legal entity (C16). Resolving it by tenant
+   * alone gives an arbitrary entity in a multi-entity tenant, and a settlement
+   * signed by the wrong one is an unaffirmable stuck obligation no retry fixes.
+   *
+   * Derived from the asset by the caller, never accepted from a form — the same
+   * rule `tokenize` follows for the same reason.
+   */
+  readonly legalEntityId: string;
   readonly legs: readonly SettlementLegIntent[];
+}
+
+/**
+ * One settlement, as the panel shows it in PR 7b.
+ *
+ * DELIBERATELY THIN. Lifecycle beyond `pending` — mediation, execution, the
+ * claim — is PR 8's, and a column here for a state nothing can yet produce would
+ * be a promise the system cannot keep.
+ */
+export interface SettlementSummary {
+  readonly id: string;
+  readonly orderId: string;
+  readonly domainState: "pending" | "settled" | "rejected" | "reverted";
+  /** The chain's own identity for it, hex. `null` until a proof has been built. */
+  readonly settlementRef: string | null;
+  readonly createdAt: Date;
 }

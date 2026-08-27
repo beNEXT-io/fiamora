@@ -2,8 +2,10 @@ import type { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   ASSET_A,
+  ASSET_B,
   ENTITY_A,
   TENANT_A,
+  TENANT_B,
   cleanup,
   deleteChain,
   ownerPool,
@@ -464,5 +466,177 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
     expect(after?.health.observed?.rootMatches).toBeNull();
 
     await owner.query(`delete from chain_service_status`);
+  });
+});
+
+/**
+ * THE PANEL'S SETTLEMENTS READ — SPEC-0004 PR 7b, finding F3.
+ *
+ * The panel is an audit that happens to be a page, and every other section
+ * landed with its reader's tests. This one arrived without them.
+ *
+ * The read is unusual in one way worth pinning: `chain_settlements` keys on the
+ * ORDER, and orders belong to `platform`, so the seam cannot ask "which
+ * settlements are this asset's" — the caller passes the order ids. That makes
+ * two of the three cases below about the CALLER's input rather than the row.
+ */
+describe("SPEC-0004 C32: the panel's settlements read", () => {
+  let owner: Pool;
+  let seam: ChainSeam;
+
+  const ORDER_A = "0e000000-0000-4000-8000-00000000a001";
+  const ORDER_B = "0e000000-0000-4000-8000-00000000b001";
+  const REF = "11".repeat(32);
+
+  /** venue → user → invitation → participation → offering → order, as owner. */
+  async function anOrder(tenantId: string, assetId: string, orderId: string, tag: string) {
+    // The final uuid group is TWELVE hex characters. A four-character tag plus a
+    // six-digit suffix is ten, and Postgres rejects it — loudly, which is why
+    // this is a corrected line and not a silent near-miss.
+    // NO `padStart` HERE, deliberately. `money-boundary` scans `modules/` for
+    // padding to a hardcoded width and flagged this — a false positive on a uuid,
+    // but the guard is right to be blunt: iron rule 1 exists because a width
+    // written by hand is how minor units get mangled. The tail is composed
+    // instead, which needs no width argument at all.
+    const at = (slot: string) => `0e000000-0000-4000-8000-${tag}0000000${slot}`;
+    const venue = at("1");
+    const user = at("2");
+    const invite = at("3");
+    const part = at("4");
+    const offering = at("5");
+    await owner.query(`insert into users (id, email) values ($1, $2)`, [user, `${tag}@f.test`]);
+    await owner.query(
+      `insert into marketplaces (id, tenant_id, name, slug) values ($1,$2,'V',$3)`,
+      [venue, tenantId, `venue-${tag}`],
+    );
+    await owner.query(
+      `insert into invitations (id, tenant_id, marketplace_id, email, token_hash, expires_at, invited_by)
+       values ($1,$2,$3,$4,$5, now() + interval '30 days', $6)`,
+      [invite, tenantId, venue, `${tag}@f.test`, `h-${tag}`, user],
+    );
+    await owner.query(
+      `insert into participations (id, tenant_id, marketplace_id, user_id, invitation_id)
+       values ($1,$2,$3,$4,$5)`,
+      [part, tenantId, venue, user, invite],
+    );
+    await owner.query(
+      `insert into offerings (id, tenant_id, marketplace_id, asset_id, name, status,
+                              price_per_token_minor, currency, tokens_offered)
+       values ($1,$2,$3,$4,'O','live',100,'GBP',1000)`,
+      [offering, tenantId, venue, assetId],
+    );
+    // AN ACCEPTED ORDER CARRIES ITS VERDICT — `orders_verdict_iff_decided` is a
+    // biconditional, so a decided order without one is unrepresentable. Seeded
+    // rather than sidestepped with `submitted`: a settlement belongs to an
+    // ACCEPTED order, and a fixture that quietly used another status would be
+    // testing the read against a state the domain never produces.
+    const { rows: verdict } = await owner.query(
+      `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context)
+       values ($1,$2,'INVEST',true,'[]'::jsonb,'v1','{}'::jsonb) returning id`,
+      [tenantId, user],
+    );
+    await owner.query(
+      `insert into orders (id, tenant_id, participation_id, offering_id, status, tokens,
+                           price_per_token_minor, currency, client_ref, verdict_id, decided_at)
+       values ($1,$2,$3,$4,'accepted',10,100,'GBP',$5,$6, now())`,
+      [orderId, tenantId, part, offering, `ref-${tag}`, verdict[0].id],
+    );
+  }
+
+  beforeAll(async () => {
+    owner = ownerPool();
+    await seedTwoTenants(owner);
+    await seedIssuance(owner);
+    seam = new ChainSeam();
+  });
+  afterEach(async () => {
+    await deleteChain(owner);
+    await owner.query(`delete from orders where tenant_id = any($1::uuid[])`, [[TENANT_A, TENANT_B]]);
+    await owner.query(`delete from verdicts where tenant_id = any($1::uuid[])`, [[TENANT_A, TENANT_B]]);
+    await owner.query(`delete from offerings where tenant_id = any($1::uuid[])`, [[TENANT_A, TENANT_B]]);
+    await owner.query(`delete from participations where tenant_id = any($1::uuid[])`, [[TENANT_A, TENANT_B]]);
+    await owner.query(`delete from invitations where tenant_id = any($1::uuid[])`, [[TENANT_A, TENANT_B]]);
+    await owner.query(`delete from marketplaces where tenant_id = any($1::uuid[])`, [[TENANT_A, TENANT_B]]);
+    await owner.query(`delete from users where email like '%@f.test'`);
+  });
+  afterAll(async () => {
+    await cleanup(owner);
+    await owner.end();
+  });
+
+  async function aTokenizedAsset() {
+    await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+       values ($1, $2, 'ZZREADS001', 1000, 'complete', 55)`,
+      [TENANT_A, ASSET_A],
+    );
+  }
+
+  it("maps a settlement row through — reference as 0x-hex, state as written", async () => {
+    await aTokenizedAsset();
+    await anOrder(TENANT_A, ASSET_A, ORDER_A, "aaaa");
+    await owner.query(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, settlement_ref)
+       values ($1,'platform',$2,'pending',decode($3,'hex'))`,
+      [TENANT_A, ORDER_A, REF],
+    );
+
+    const panel = await seam.chainPanelFor(
+      { tenantId: TENANT_A, assetId: ASSET_A },
+      1_000n,
+      ENTITY_A,
+      [ORDER_A],
+    );
+
+    expect(panel?.settlements).toHaveLength(1);
+    const s = panel!.settlements[0]!;
+    expect(s.orderId).toBe(ORDER_A);
+    expect(s.domainState).toBe("pending");
+    // 0x-PREFIXED HEX, not a Buffer. The panel renders it directly, and a Buffer
+    // would arrive as "[object Object]" on screen — visibly wrong, but only to
+    // whoever happened to look.
+    expect(s.settlementRef).toBe(`0x${REF}`);
+    expect(s.createdAt).toBeInstanceOf(Date);
+  });
+
+  it("returns nothing when the caller names no orders, even though one exists", async () => {
+    // The asset HAS a settlement; the caller simply asked about no orders. The
+    // early return must not be reachable only when the table is empty — that
+    // would pass for the wrong reason and hide a query that ran anyway.
+    await aTokenizedAsset();
+    await anOrder(TENANT_A, ASSET_A, ORDER_A, "bbbb");
+    await owner.query(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state)
+       values ($1,'platform',$2,'pending')`,
+      [TENANT_A, ORDER_A],
+    );
+
+    const panel = await seam.chainPanelFor(
+      { tenantId: TENANT_A, assetId: ASSET_A },
+      1_000n,
+      ENTITY_A,
+      [],
+    );
+    expect(panel?.settlements).toEqual([]);
+  });
+
+  it("cannot see another tenant's settlement, even asked for by id", async () => {
+    // RLS, asked at the seam. The order id is a uuid a caller could hold — the
+    // panel must not become a way to read across the boundary by naming one.
+    await aTokenizedAsset();
+    await anOrder(TENANT_B, ASSET_B, ORDER_B, "cccc");
+    await owner.query(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state)
+       values ($1,'platform',$2,'pending')`,
+      [TENANT_B, ORDER_B],
+    );
+
+    const panel = await seam.chainPanelFor(
+      { tenantId: TENANT_A, assetId: ASSET_A },
+      1_000n,
+      ENTITY_A,
+      [ORDER_B],
+    );
+    expect(panel?.settlements, "a tenant's panel shows only its own").toEqual([]);
   });
 });

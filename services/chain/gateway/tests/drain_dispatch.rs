@@ -36,7 +36,15 @@ use fiamora_chain_gateway::config::{Config, Network};
 use fiamora_chain_gateway::db::ChainDb;
 use fiamora_chain_gateway::keys::EnvMasterSeed;
 
+/// ONE TENANT PER TEST. Cargo runs the tests in a file concurrently, and a
+/// shared fixture tenant means one test's sweep races the other's seed — which
+/// it did, as a duplicate-key panic on `tenants_pkey`.
 const TENANT: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const TENANT_SELECTOR: &str = "efefefef-efef-4efe-8efe-efefefefefef";
+/// The idempotency key is `(kind, domain_ref)` and is GLOBAL, not per-tenant —
+/// so concurrent tests need distinct references as well as distinct tenants.
+const PARTICIPATION_SELECTOR: &str = "e2222222-2222-4222-8222-222222222222";
+const PARTICIPATION_STRANGER: &str = "e3333333-3333-4333-8333-333333333333";
 const PARTICIPATION: &str = "e1111111-1111-4111-8111-111111111111";
 /// 32 bytes of nothing. Never used — no derivation completes before the dial fails.
 const MASTER: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -69,15 +77,19 @@ fn dead_config() -> Config {
     }
 }
 
-async fn sweep(owner: &sqlx::PgPool) {
+async fn sweep_tenant(owner: &sqlx::PgPool, tenant: &str) {
     for t in ["chain_jobs", "tenants"] {
         let col = if t == "tenants" { "id" } else { "tenant_id" };
         sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
-            .bind(TENANT)
+            .bind(tenant)
             .execute(owner)
             .await
             .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
     }
+}
+
+async fn sweep(owner: &sqlx::PgPool) {
+    sweep_tenant(owner, TENANT).await;
 }
 
 #[tokio::test]
@@ -98,13 +110,20 @@ async fn the_one_shot_drain_reaches_the_provision_runner() {
 
     // THE CHECKPOINT'S JOB, planted: a provision job with no params, exactly as
     // `provisionInvestorAccount` enqueues it.
-    sqlx::query(
+    // NAMED, like the selector test beside it. `claim_and_run(None)` claims across
+    // the WHOLE queue, tenants included — so an unnamed drain here could take the
+    // other test's stranger job and leave it not-as-found. It did, in CI, where
+    // the two tests interleaved differently than they do locally.
+    //
+    // Naming it costs this test nothing: the dispatch it exists to prove still
+    // runs through `claim_and_run` and `run_job`.
+    let job_id: uuid::Uuid = sqlx::query_scalar(
         "insert into chain_jobs (tenant_id, kind, domain_ref, state)
-         values ($1::uuid, 'provision_investor_account', $2, 'queued')",
+         values ($1::uuid, 'provision_investor_account', $2, 'queued') returning id",
     )
     .bind(TENANT)
     .bind(PARTICIPATION)
-    .execute(&owner)
+    .fetch_one(&owner)
     .await
     .expect("enqueue the provision job");
 
@@ -116,6 +135,7 @@ async fn the_one_shot_drain_reaches_the_provision_runner() {
         &dead_config(),
         &EnvMasterSeed::new(MASTER.into()),
         b"salt-119",
+        Some(job_id),
     )
     .await
     .expect("the drain itself succeeds; the job inside it is what fails");
@@ -143,4 +163,91 @@ async fn the_one_shot_drain_reaches_the_provision_runner() {
     );
 
     sweep(&owner).await;
+}
+
+/// A NAMED CLAIM SKIPS AN OLDER STRANGER'S JOB — #121.
+///
+/// `drain-once` is FIFO across the whole queue, which is right for a worker and
+/// wrong for a script that has just enqueued one specific piece of work. The
+/// walkthrough enqueued its own tokenize, the drain claimed an older one
+/// belonging to another tenant, burst that asset instead, and the walkthrough
+/// then reported "the burst wrote no chain_assets row" — true, and pointing
+/// nowhere near the cause.
+///
+/// Ruling 21 made `smoke` tokenize, so a stray queued job is now the normal case
+/// rather than the exceptional one.
+///
+/// THE OLDER JOB IS PLANTED FIRST AND IS ALSO DRAINABLE. A test whose stranger
+/// was of an undrainable kind would pass with no selector at all.
+#[tokio::test]
+async fn a_named_claim_skips_an_older_queued_job() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    sweep_tenant(&owner, TENANT_SELECTOR).await;
+    sqlx::query(
+        "insert into tenants (id, name, slug) values ($1::uuid,'Selector Co','selector-121')",
+    )
+    .bind(TENANT_SELECTOR)
+    .execute(&owner)
+    .await
+    .expect("seed tenant");
+
+    // The stranger, enqueued FIRST so FIFO would reach it first.
+    let stranger: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
+         values ($1::uuid, 'provision_investor_account', $2, 'queued') returning id",
+    )
+    .bind(TENANT_SELECTOR)
+    .bind(PARTICIPATION_STRANGER)
+    .fetch_one(&owner)
+    .await
+    .expect("enqueue the stranger");
+
+    // Ours, enqueued second.
+    let mine: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
+         values ($1::uuid, 'provision_investor_account', $2, 'queued') returning id",
+    )
+    .bind(TENANT_SELECTOR)
+    .bind(PARTICIPATION_SELECTOR)
+    .fetch_one(&owner)
+    .await
+    .expect("enqueue ours");
+
+    let db = ChainDb::connect(&chain_url)
+        .await
+        .expect("connect as fiamora_chain");
+    let ran = fiamora_chain_gateway::chain::claim_and_run(
+        &db,
+        &dead_config(),
+        &EnvMasterSeed::new(MASTER.into()),
+        b"salt-121",
+        Some(mine),
+    )
+    .await
+    .expect("the drain itself succeeds");
+
+    let job = ran.expect("the named job was claimable");
+    assert_eq!(
+        job.id, mine,
+        "a named claim must run the job it was given, not the oldest"
+    );
+
+    // AND THE STRANGER IS UNTOUCHED. Claiming the right job is half the property;
+    // leaving the wrong one alone is the other half, and it is the half that was
+    // actually violated — the stranger's asset got minted.
+    let stranger_state: String = sqlx::query_scalar("select state from chain_jobs where id = $1")
+        .bind(stranger)
+        .fetch_one(&owner)
+        .await
+        .expect("read the stranger");
+    assert_eq!(
+        stranger_state, "queued",
+        "the older job must be left exactly as it was found"
+    );
+
+    sweep_tenant(&owner, TENANT_SELECTOR).await;
 }

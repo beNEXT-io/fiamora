@@ -256,7 +256,7 @@ pub async fn chain_info() -> Result<()> {
 ///
 /// Saturating, because a node marginally ahead of local wall-clock must read as
 /// "brand new", never as an enormous age wrapped around zero.
-fn age_from_moment(now_ms: u64, root_ms: u64) -> Duration {
+pub(crate) fn age_from_moment(now_ms: u64, root_ms: u64) -> Duration {
     Duration::from_millis(now_ms.saturating_sub(root_ms))
 }
 
@@ -627,7 +627,7 @@ pub async fn emit_signer_json() -> Result<()> {
 /// the queue was empty or the job failed — a script that could not tell those
 /// apart would report a walkthrough as passing because nothing happened.
 #[tokio::main]
-pub async fn drain_once() -> Result<()> {
+pub async fn drain_once(only: Option<uuid::Uuid>) -> Result<()> {
     let config = Config::from_env()?;
     let master = crate::keys::EnvMasterSeed::new(
         std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
@@ -655,9 +655,23 @@ pub async fn drain_once() -> Result<()> {
     // `claim_and_run` after it — which claims again, so one invocation would
     // have marked TWO jobs running and executed the second. The diagnostic
     // moved below the drain instead.
-    let ran = claim_and_run(&db, &config, &master, salt.as_bytes()).await?;
+    let ran = claim_and_run(&db, &config, &master, salt.as_bytes(), only).await?;
 
     let Some(job) = ran else {
+        if let Some(id) = only {
+            // A NAMED JOB THAT IS NOT CLAIMABLE is its own fact — it may be done,
+            // running, failed, or nonexistent, and "nothing was enqueued" would be
+            // a lie about a queue that may be full.
+            let state: Option<String> =
+                sqlx::query_scalar("select state from chain_jobs where id = $1")
+                    .bind(id)
+                    .fetch_optional(db.untenanted_pool())
+                    .await?;
+            match state {
+                Some(s) => anyhow::bail!("job {id} is {s}, not queued — nothing to drain"),
+                None => anyhow::bail!("no job {id} — it was never enqueued, or it was swept"),
+            }
+        }
         // TWO DIFFERENT FACTS, and reporting them as one sent a walkthrough
         // failure to the wrong cause. "Nothing was enqueued" and "another worker
         // already took it" both look like an empty queue from here, and only the
@@ -673,6 +687,42 @@ pub async fn drain_once() -> Result<()> {
                  claimed it (is `chain-gateway serve` up?); this drain has nothing to do."
             );
         }
+
+        // THE THIRD FACT, KEPT — a deviation from the charter's "delete it if
+        // unreachable", with the reason.
+        //
+        // The #119 gate deferred this: an empty drain must distinguish "nothing
+        // was enqueued" from "another worker has it" from "N queued of kinds this
+        // build does not drain". `settle` gains a runner in this PR, so today no
+        // producer can enqueue a kind nothing drains — `mediate` has zero live
+        // call sites, and `claim`/`revert` have no seam method at all.
+        //
+        // That makes it CURRENTLY UNUSED, not unreachable. The seam's `mediate`
+        // is public and exported, and PR 8 exists to call it; a producer landing
+        // one release before its runner is the ordinary shape of this mistake,
+        // and it would then present as "nothing was enqueued" about a queue that
+        // is not empty — the exact misdirection the #119 gate hit.
+        //
+        // Deleting a diagnostic because nothing currently triggers it is how
+        // silent failures get built. It costs one query on a path that is already
+        // failing, and it reads the live queue rather than a list of kinds, so it
+        // maintains itself.
+        let undrainable: i64 = sqlx::query_scalar(
+            "select count(*) from chain_jobs
+              where state = 'queued' and kind <> all($1)",
+        )
+        .bind(DRAINABLE)
+        .fetch_one(db.untenanted_pool())
+        .await
+        .unwrap_or(0);
+        if undrainable > 0 {
+            anyhow::bail!(
+                "no DRAINABLE job — but {undrainable} queued of kinds this build has no runner \
+                 for. The producer is ahead of the worker; those jobs wait for the release \
+                 that drains them."
+            );
+        }
+
         anyhow::bail!("no queued job to drain — nothing was enqueued");
     };
 
@@ -1193,16 +1243,39 @@ impl crate::burst::BurstProgress for DbProgress<'_> {
 ///
 /// A kind absent from this list is never claimed, which is why adding one to
 /// `JOB_KINDS` on the producer side does not silently start executing it.
-const DRAINABLE: &[&str] = &["tokenize", "provision_investor_account"];
+const DRAINABLE: &[&str] = &["tokenize", "provision_investor_account", "settle"];
 
 /// Claims the first available job across the drainable kinds, in their order.
-async fn claim_next(db: &crate::db::ChainDb) -> Result<Option<crate::jobs::Job>> {
+///
+/// `only` names ONE job when the caller knows which it wants (#121) — the
+/// walkthrough does, having just enqueued it. `None` is the worker's ordinary
+/// take-the-next behaviour.
+async fn claim_next(
+    db: &crate::db::ChainDb,
+    only: Option<uuid::Uuid>,
+) -> Result<Option<crate::jobs::Job>> {
     for kind in DRAINABLE {
-        if let Some(job) = crate::jobs::claim(db, kind).await? {
+        if let Some(job) = crate::jobs::claim(db, kind, only).await? {
             return Ok(Some(job));
         }
     }
     Ok(None)
+}
+
+/// What running a job concluded.
+///
+/// A THIRD OUTCOME BESIDE OK AND ERR, and it exists because two of them were not
+/// enough. `run_settle_job` defers a job whose precondition is not met — back to
+/// `queued`, attempt returned — and then returned `Ok(())`, so `claim_and_run`
+/// marked it `done`. The wait was undone by its own caller, one line later, and
+/// an obligation that had never run was recorded as complete.
+///
+/// Caught by the precondition tests, which is what they are for.
+pub enum JobOutcome {
+    /// The work was performed.
+    Done,
+    /// A precondition was not met; the job is back in the queue for a later drain.
+    Deferred,
 }
 
 /// Dispatches one claimed job to its runner.
@@ -1216,12 +1289,15 @@ async fn run_job(
     master: &crate::keys::EnvMasterSeed,
     salt: &[u8],
     job: &crate::jobs::Job,
-) -> Result<()> {
+) -> Result<JobOutcome> {
     match job.kind.as_str() {
-        "tokenize" => run_tokenize_job(db, config, master, salt, job).await,
-        "provision_investor_account" => {
-            run_provision_investor_account_job(db, config, master, job).await
-        }
+        "tokenize" => run_tokenize_job(db, config, master, salt, job)
+            .await
+            .map(|()| JobOutcome::Done),
+        "provision_investor_account" => run_provision_investor_account_job(db, config, master, job)
+            .await
+            .map(|()| JobOutcome::Done),
+        "settle" => run_settle_job(db, config, master, job).await,
         other => anyhow::bail!(
             "no runner for job kind {other:?} — it is claimable but not executable, \
              which would mark work done that never ran"
@@ -1251,8 +1327,9 @@ pub async fn claim_and_run(
     config: &Config,
     master: &crate::keys::EnvMasterSeed,
     salt: &[u8],
+    only: Option<uuid::Uuid>,
 ) -> Result<Option<crate::jobs::Job>> {
-    let Some(job) = claim_next(db).await? else {
+    let Some(job) = claim_next(db, only).await? else {
         return Ok(None);
     };
 
@@ -1262,9 +1339,15 @@ pub async fn claim_and_run(
     println!("▶ {} job {} (attempt {})", job.kind, job.id, job.attempts);
 
     match run_job(db, config, master, salt, &job).await {
-        Ok(()) => {
+        Ok(JobOutcome::Done) => {
             crate::jobs::done(db, &job).await?;
             println!("  job done");
+        }
+        // DELIBERATELY NOT `done`. `run_settle_job` has already put the job back
+        // to `queued`; marking it done here would record an obligation that never
+        // ran as complete, which is what the first draft did.
+        Ok(JobOutcome::Deferred) => {
+            println!("  job deferred — waiting for a precondition");
         }
         Err(e) => {
             let why = format!("{e:#}");
@@ -1339,6 +1422,268 @@ async fn run_provision_investor_account_job(
     // when the settlement that uses this account is raised.
     println!("  ✓ investor account recorded against participation {participation}");
     Ok(())
+}
+
+/// What a settle job's preconditions found. A wait is not a failure.
+enum SettlePrecondition {
+    Ready {
+        on_chain_asset_id: u32,
+        participation: uuid::Uuid,
+        settlement_ref: Option<Vec<u8>>,
+    },
+    Wait(String),
+}
+
+/// Creates one settlement on chain for an accepted order — C32, C18, C33.
+///
+/// # Both preconditions, RE-READ AT RUN TIME
+///
+/// The seam checked the asset's chain half at ENQUEUE time (ruling 18), and that
+/// is not the same fact as its being true now: a job may legitimately arrive long
+/// after its order — 7a's raise heals on retry, and its crash window leaves the
+/// operator re-raise as the vehicle for the rest — so nothing here assumes
+/// freshness anywhere.
+///
+///   1. The asset is still complete WITH an on-chain id. Since #116 an asset
+///      carries an id from the moment `create_asset` confirms, so an id alone
+///      would admit an asset that exists on chain holding nothing.
+///   2. The investor's confidential account is registered (C7). A `settle` job
+///      can outrun the `provision_investor_account` job it depends on: drain
+///      order helps, it does not guarantee.
+///
+/// # The chain permits what we refuse
+///
+/// Measured on the Phase-0 probe: the chain created a settlement toward an
+/// account that had NEVER been registered. Nothing on chain enforces precondition
+/// 2 — it is ours, and the reason is that a settlement toward an unregistered
+/// account is an obligation the mechanism cannot execute: the receiver cannot
+/// affirm, cannot claim, and the leg would sit pending forever.
+///
+/// So it is tested here rather than left to a chain refusal that does not exist.
+///
+/// # A missing precondition WAITS
+///
+/// `defer` puts the job back to `queued` and gives the attempt back. Failing it
+/// would spend ruling 20's failed-rows-fall-out-of-the-key on work that is merely
+/// early, and every re-raise would then add another row for one obligation.
+async fn run_settle_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+) -> Result<JobOutcome> {
+    let order_id: uuid::Uuid = job
+        .domain_ref
+        .parse()
+        .with_context(|| format!("domain_ref {:?} is not a uuid", job.domain_ref))?;
+
+    let params = job.params.as_ref();
+    let asset_id: uuid::Uuid = crate::jobs::string_param(params, "assetId")?.parse()?;
+    let participation: uuid::Uuid =
+        crate::jobs::string_param(params, "participationId")?.parse()?;
+    let tokens: i64 = crate::jobs::string_param(params, "tokens")?
+        .parse()
+        .context("params.tokens is not a whole number")?;
+    // THE SENDER (F2, ruling 13) — part of the intent, and checked with the rest.
+    let entity: uuid::Uuid = crate::jobs::string_param(params, "legalEntityId")?
+        .parse()
+        .context("params.legalEntityId is not a uuid")?;
+
+    let tenant = job.tenant_id;
+    let checked: SettlePrecondition = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let asset: Option<(String, Option<i64>)> = sqlx::query_as(
+                    "select burst_state, on_chain_asset_id from chain_assets where asset_id = $1",
+                )
+                .bind(asset_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+
+                let ready_asset = match asset {
+                    Some((state, Some(id))) if state == "complete" => id as u32,
+                    Some((state, _)) => {
+                        return Ok(SettlePrecondition::Wait(format!(
+                            "asset {asset_id} chain half is {state}, not complete-with-id"
+                        )));
+                    }
+                    None => {
+                        return Ok(SettlePrecondition::Wait(format!(
+                            "asset {asset_id} has no chain asset yet"
+                        )));
+                    }
+                };
+
+                // THE SENDER'S ACCOUNT, KEYED ON THE ENTITY. This used to join
+                // `chain_issuer_accounts` to `chain_assets` on TENANT alone and
+                // take the first row, so a tenant with two issuing entities got an
+                // arbitrary one — and a settlement signed by the wrong entity's
+                // account is an unaffirmable stuck obligation no retry can fix.
+                let issuer: Option<(uuid::Uuid,)> = sqlx::query_as(
+                    "select legal_entity_id from chain_issuer_accounts where legal_entity_id = $1",
+                )
+                .bind(entity)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if issuer.is_none() {
+                    return Ok(SettlePrecondition::Wait(format!(
+                        "entity {entity} has no recorded issuer account yet"
+                    )));
+                }
+
+                let investor: Option<(Vec<u8>,)> = sqlx::query_as(
+                    "select account_public_key from chain_investor_accounts
+                      where participation_id = $1",
+                )
+                .bind(participation)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if investor.is_none() {
+                    return Ok(SettlePrecondition::Wait(format!(
+                        "participation {participation} has no registered investor account yet"
+                    )));
+                }
+
+                let settlement = sqlx::query_as::<_, crate::reconcile::SettlementRow>(
+                    "select id, settlement_ref, domain_state from chain_settlements
+                      where order_id = $1",
+                )
+                .bind(order_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+
+                Ok(SettlePrecondition::Ready {
+                    on_chain_asset_id: ready_asset,
+                    participation,
+                    settlement_ref: settlement.and_then(|s| s.settlement_ref),
+                })
+            })
+        })
+        .await?;
+
+    let (on_chain_asset_id, participation, mut settlement_ref) = match checked {
+        SettlePrecondition::Wait(why) => {
+            println!("  waiting: {why}");
+            crate::jobs::defer(db, job, &why).await?;
+            return Ok(JobOutcome::Deferred);
+        }
+        SettlePrecondition::Ready {
+            on_chain_asset_id,
+            participation,
+            settlement_ref,
+        } => (on_chain_asset_id, participation, settlement_ref),
+    };
+
+    // THE ROW BEFORE THE EXTRINSIC (C32, and #116's discipline). `origin =
+    // 'platform'` with the order id — the biconditional CHECK's first live rows.
+    let settlement = crate::reconcile::begin_settlement(db, tenant, order_id).await?;
+    settlement_ref = settlement.settlement_ref.clone().or(settlement_ref);
+    println!("  chain_settlements {} — order {order_id}", settlement.id);
+
+    let issuer_label = crate::keys::DerivationLabel::issuer(&entity.to_string());
+    let mut ctx = crate::burst::BurstContext::open(config, master, &issuer_label).await?;
+    let receiver = {
+        use crate::keys::MasterKeySource;
+        master.confidential(&crate::burst::investor_label_for(
+            &participation.to_string(),
+        )?)?
+    };
+
+    // ADOPTION, ASKED OF THE CHAIN (C30). A stored reference means a previous
+    // attempt built a proof; whether it LANDED is a question only the chain can
+    // answer, and #115's window is exactly the case where we cannot know locally.
+    let adopted = match &settlement_ref {
+        Some(r) => {
+            let known = crate::burst::settlement_exists(&ctx, r).await?;
+            if known {
+                println!(
+                    "  settlement 0x{} already on chain — adopting it",
+                    hex::encode(r)
+                );
+            } else {
+                println!("  the stored reference is not on chain — that proof never landed");
+            }
+            known
+        }
+        None => false,
+    };
+
+    for step in crate::burst::settlement_plan(adopted) {
+        match step {
+            crate::burst::SettlementStep::CreateSettlement => {
+                println!("\n[1/1] create_settlement — asset {on_chain_asset_id}, {tokens} tokens");
+
+                // THE ORDER IS STRUCTURAL (F1), not a comment anyone must keep
+                // true. Build does no I/O; the reference is written; and
+                // `submit_settlement` takes a token only the write can produce,
+                // so submitting first does not compile.
+                // THE ONE FETCH, BEFORE THE PURE BUILD (F5). One O(1) storage
+                // read, checked against C31's 24h window, never cached — a proof
+                // binds to the root it was built against, so a stale one fails at
+                // submission for a reason nothing local can see.
+                let asset_root = crate::burst::current_asset_root(&ctx).await?;
+                let built = crate::burst::build_settlement_proof(
+                    &ctx,
+                    on_chain_asset_id,
+                    &receiver,
+                    tokens as u64,
+                    &asset_root,
+                )?;
+                let persisted = crate::reconcile::record_settlement_ref(
+                    db,
+                    tenant,
+                    settlement.id,
+                    built.settlement_ref.clone(),
+                )
+                .await?;
+                settlement_ref = Some(built.settlement_ref.clone());
+
+                let evidence =
+                    crate::burst::submit_settlement(&mut ctx, &built, &persisted).await?;
+                crate::reconcile::record_settlement_evidence(db, tenant, settlement.id, &evidence)
+                    .await?;
+                println!("  {}", evidence.subscan());
+            }
+        }
+    }
+
+    if adopted {
+        // AN ADOPTED SETTLEMENT IS EVIDENCE-SILENT, and that is recorded rather
+        // than passed over. `chain_evidence` requires a block number and hash,
+        // and adoption knows neither: the settlement exists, and the submission
+        // that created it was one whose result we lost.
+        //
+        // #115's bounded event scan is the completing mechanism — it resolves an
+        // accepted-but-unconfirmed submission to the block it landed in, which is
+        // exactly the missing pair. Deferred to it rather than written with a
+        // zero block, which would be a fabricated fact in the evidence table.
+        println!(
+            "  NOTE: adopted, so no evidence row — the creating block is unknown \
+             until #115's event scan can resolve it"
+        );
+    }
+
+    // THE LEG, born complete (C18). One, issuer to investor — the seam refused
+    // anything else before this job existed.
+    let (sender_key, _) = ctx.subject_keys.public_key_bytes()?;
+    let (receiver_key, _) = receiver.public_key_bytes()?;
+    crate::reconcile::record_settlement_leg(
+        db,
+        tenant,
+        settlement.id,
+        0,
+        sender_key,
+        receiver_key,
+        tokens,
+    )
+    .await?;
+
+    println!(
+        "\n  ✓ settlement {} pending — ref 0x{}",
+        settlement.id,
+        settlement_ref.map(hex::encode).unwrap_or_default()
+    );
+    Ok(JobOutcome::Done)
 }
 
 /// Runs one claimed tokenize job to completion.
@@ -1563,7 +1908,8 @@ pub async fn serve() -> Result<()> {
         // THE SAME CORE THE ONE-SHOT CHANNEL USES (rider 2 on #119). Both
         // channels dispatch here or the guard on it proves the wrong one; a
         // daemon differs from the script only in carrying on after a failure.
-        if let Err(e) = claim_and_run(&db, &config, &master, salt.as_bytes()).await {
+        // The worker takes whatever is next; only a script names a job.
+        if let Err(e) = claim_and_run(&db, &config, &master, salt.as_bytes(), None).await {
             eprintln!("claim failed: {e:#}");
         }
 

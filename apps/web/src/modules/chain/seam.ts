@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ne, notLike, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, notLike, sql } from "drizzle-orm";
 import { db, withTenant } from "@/db";
 import {
   chainAssets,
@@ -27,6 +27,7 @@ import type {
   ServiceHealth,
   SeatView,
   ServiceObservation,
+  SettlementSummary,
   SettlementView,
 } from "./views";
 
@@ -262,6 +263,10 @@ export class ChainSeam {
       const leg = intent.legs[0]!;
       return this.enqueue(tx, ref.tenantId, "settle", domainRefOf(ref), {
         assetId: intent.assetId,
+        // THE SENDER (F2). The service resolves the issuer's account by entity,
+        // not by tenant — a tenant-wide lookup returns an arbitrary issuer where
+        // there are several, and the settlement is then signed by the wrong one.
+        legalEntityId: intent.legalEntityId,
         participationId: leg.participationId,
         tokens: leg.tokens.toString(),
       });
@@ -350,11 +355,21 @@ export class ChainSeam {
      * boundary that makes `domainSupply` a parameter.
      */
     legalEntityId: string,
+    /**
+     * The orders this asset's offerings have produced — PR 7b.
+     *
+     * Supplied rather than resolved for the same reason `legalEntityId` is:
+     * `orders` and `offerings` belong to `platform`, and this module may not
+     * read them. An empty list means the asset has no orders, which is a
+     * different fact from "no settlements" and reads the same on screen only
+     * because both are honestly empty.
+     */
+    orderIds: readonly string[] = [],
   ): Promise<ChainPanelView | null> {
     const identity = await this.chainAssetFor(ref);
     if (!identity) return null;
 
-    const [evidence, issuerKeys, seats, health] = await Promise.all([
+    const [evidence, issuerKeys, settlements, seats, health] = await Promise.all([
       withTenant(ref.tenantId, async (tx) => {
         const rows = await tx
           .select({
@@ -403,6 +418,27 @@ export class ChainSeam {
           : null;
       }),
       withTenant(ref.tenantId, async (tx) => {
+        if (orderIds.length === 0) return [];
+        const rows = await tx
+          .select({
+            id: chainSettlements.id,
+            orderId: chainSettlements.orderId,
+            domainState: chainSettlements.domainState,
+            settlementRef: chainSettlements.settlementRef,
+            createdAt: chainSettlements.createdAt,
+          })
+          .from(chainSettlements)
+          .where(inArray(chainSettlements.orderId, [...orderIds]))
+          .orderBy(asc(chainSettlements.createdAt));
+        return rows.map((r) => ({
+          id: r.id,
+          orderId: r.orderId!,
+          domainState: r.domainState as SettlementSummary["domainState"],
+          settlementRef: r.settlementRef ? `0x${r.settlementRef.toString("hex")}` : null,
+          createdAt: r.createdAt,
+        }));
+      }),
+      withTenant(ref.tenantId, async (tx) => {
         const rows = await tx
           .select({
             seatIndex: chainAssetSeats.seatIndex,
@@ -436,6 +472,7 @@ export class ChainSeam {
       // panel renders as "not yet confirmed" rather than as agreement.
       chainReportedSupply: identity.chainTotalSupply,
       evidence,
+      settlements,
       issuerKeys,
       seats,
       maxSeats: identity.maxSeats,

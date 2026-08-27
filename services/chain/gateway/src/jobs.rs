@@ -64,17 +64,32 @@ pub struct Job {
 /// STILL ATOMIC, despite being two statements. The UPDATE carries
 /// `and state = 'queued'`, so if another worker claimed the row in between, this
 /// one affects zero rows and returns `None` rather than double-submitting.
-pub async fn claim(db: &ChainDb, kind: &str) -> Result<Option<Job>> {
+pub async fn claim(db: &ChainDb, kind: &str, only: Option<Uuid>) -> Result<Option<Job>> {
     // Step 1 — discovery, cross-tenant.
+    //
+    // `only` NAMES ONE JOB — a selector, not a scheduler (#121). Without it this
+    // is FIFO across the queue, which is right for a worker and exactly wrong for
+    // a script that has just enqueued one specific piece of work and wants to
+    // watch THAT happen: the walkthrough enqueued its own tokenize, the drain
+    // claimed an older stranger's, burst that asset instead, and the walkthrough
+    // reported "the burst wrote no chain_assets row" — true, and pointing nowhere
+    // near the cause.
+    //
+    // Ruling 21 made `smoke` tokenize, so stray queued jobs are now routine
+    // rather than exceptional and this will recur without a way to say which.
+    //
+    // Deliberately no priorities and no filtering language. One id or nothing.
     let Some(candidate) = sqlx::query(
         "select id, tenant_id from chain_jobs
           where kind = $1
             and state = 'queued'
             and (next_attempt_at is null or next_attempt_at <= now())
+            and ($2::uuid is null or id = $2::uuid)
           order by created_at
           limit 1",
     )
     .bind(kind)
+    .bind(only)
     .fetch_optional(db.untenanted_pool())
     .await
     .context("discover a queued job")?
@@ -211,6 +226,51 @@ pub async fn requeue_due(db: &ChainDb) -> Result<u64> {
     Ok(requeued)
 }
 
+/// Returns a claimed job to the queue because a PRECONDITION is not met yet.
+///
+/// # A wait is not a failure, and must not become one
+///
+/// A `settle` job can outrun the `provision_investor_account` job it depends on:
+/// drain order helps, it does not guarantee, and a job may legitimately arrive
+/// long after its order. Neither case is an error — the work is simply not ready.
+///
+/// Marking it `failed` would be actively harmful. Ruling 20 made failed rows fall
+/// out of the idempotency key so a raise can heal them; spending that on a
+/// routine wait would let every re-raise insert ANOTHER row for work that is
+/// merely early, and the queue would fill with duplicates of one obligation.
+///
+/// THE ATTEMPT IS GIVEN BACK. `claim` increments `attempts` before the runner
+/// sees the job, and a wait was not an attempt at the work — leaving it counted
+/// would burn the retry budget and lengthen the backoff of a job that has not
+/// failed at anything.
+///
+/// `last_error` carries the reason. On a `queued` row it reads as "waiting
+/// because", not "failed because" — the state column is what disambiguates, and
+/// an operator with psql needs to see why a job keeps coming back.
+pub async fn defer(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
+    let id = job.id;
+    let why = why.to_string();
+    db.with_tenant(job.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "update chain_jobs
+                    set state = 'queued',
+                        attempts = greatest(attempts - 1, 0),
+                        next_attempt_at = now() + interval '30 seconds',
+                        last_error = $2
+                  where id = $1",
+            )
+            .bind(id)
+            .bind(&why)
+            .execute(&mut **tx)
+            .await
+            .context("defer a job whose precondition is not met")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// Reads the supply a `tokenize` job carries — the worker's half of the
 /// outbox's type contract.
 ///
@@ -232,6 +292,28 @@ pub fn supply_from(params: Option<&serde_json::Value>) -> Result<i64> {
         .parse()
         .context("params.supply is not a whole number")?;
     Ok(supply)
+}
+
+/// Reads one STRING parameter from a job's params — the outbox's type contract.
+///
+/// STRINGS, NEVER NUMBERS, and the refusal is deliberate rather than
+/// permissive. `as_i64()` on a JSON string returns `None`, and that disagreement
+/// between the two sides of this seam cost a founder checkpoint (#106): the
+/// producer wrote `"1000"`, the consumer asked for a number and got nothing.
+///
+/// So a number here is drift and stops the job, exactly as `supply_from` does.
+/// Amounts cross this boundary as integers or strings and never as floats
+/// (C26, iron rule 1) — and a `bigint` does not survive `JSON.stringify` at all,
+/// so the alternative to a string is not "a number", it is a lossy one.
+pub fn string_param<'a>(params: Option<&'a serde_json::Value>, name: &str) -> Result<&'a str> {
+    let raw = params.and_then(|p| p.get(name)).with_context(|| {
+        format!("job has no {name} in params — an outbox row without it is half a command")
+    })?;
+    raw.as_str().with_context(|| {
+        format!(
+            "params.{name} must be a JSON string (iron rule 1: integers or strings, never floats)"
+        )
+    })
 }
 
 /// Reads the issuing legal entity a `tokenize` job carries — the other half of

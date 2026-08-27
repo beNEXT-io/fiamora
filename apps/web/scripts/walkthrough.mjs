@@ -349,7 +349,7 @@ try {
   // the worker reads it — a job carrying less than this is a command the
   // service cannot execute, and that has been the defect twice.
   const [job] = await sql(
-    `select params from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
+    `select id, params from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
     [asset.id],
   );
   assert(job, "tokenize enqueued no job");
@@ -386,7 +386,16 @@ try {
   // So a failure here stops and says so. Retrying would convert a visible fault
   // into an orphan on chain that nothing references and nothing reports.
   try {
-    gateway(["drain-once"]);
+    // NAMED, NOT NEXT (#121). `drain-once` is FIFO across the whole queue — right
+    // for a worker, wrong for a script that just enqueued one specific piece of
+    // work and is about to assert about it.
+    //
+    // It bit exactly that way: this script enqueued its tokenize, the drain
+    // claimed an older stranger's, burst THAT asset, and this script then
+    // reported "the burst wrote no chain_assets row" — true, and pointing nowhere
+    // near the cause. Ruling 21 made `smoke` tokenize, so a stray queued job is
+    // now the normal case rather than the exceptional one.
+    gateway(["drain-once", job.id]);
   } catch (e) {
     throw new Error(
       `the burst did not complete: ${e.message}\n\n` +
