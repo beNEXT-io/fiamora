@@ -110,13 +110,20 @@ async fn the_one_shot_drain_reaches_the_provision_runner() {
 
     // THE CHECKPOINT'S JOB, planted: a provision job with no params, exactly as
     // `provisionInvestorAccount` enqueues it.
-    sqlx::query(
+    // NAMED, like the selector test beside it. `claim_and_run(None)` claims across
+    // the WHOLE queue, tenants included — so an unnamed drain here could take the
+    // other test's stranger job and leave it not-as-found. It did, in CI, where
+    // the two tests interleaved differently than they do locally.
+    //
+    // Naming it costs this test nothing: the dispatch it exists to prove still
+    // runs through `claim_and_run` and `run_job`.
+    let job_id: uuid::Uuid = sqlx::query_scalar(
         "insert into chain_jobs (tenant_id, kind, domain_ref, state)
-         values ($1::uuid, 'provision_investor_account', $2, 'queued')",
+         values ($1::uuid, 'provision_investor_account', $2, 'queued') returning id",
     )
     .bind(TENANT)
     .bind(PARTICIPATION)
-    .execute(&owner)
+    .fetch_one(&owner)
     .await
     .expect("enqueue the provision job");
 
@@ -128,7 +135,7 @@ async fn the_one_shot_drain_reaches_the_provision_runner() {
         &dead_config(),
         &EnvMasterSeed::new(MASTER.into()),
         b"salt-119",
-        None,
+        Some(job_id),
     )
     .await
     .expect("the drain itself succeeds; the job inside it is what fails");
