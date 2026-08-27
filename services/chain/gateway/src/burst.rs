@@ -550,16 +550,48 @@ pub fn settlement_plan(adopted: bool) -> Vec<SettlementStep> {
 /// and cannot be re-derived after: a rebuilt proof carries fresh randomness and a
 /// different reference. The caller persists it before this submits, and asks the
 /// chain about the stored one before building anything new.
-pub async fn create_settlement(
-    ctx: &mut BurstContext,
+/// A settlement proof, built and not yet submitted — F1's two halves, separated.
+///
+/// Carries its own reference because that is the fact the ordering exists to
+/// protect: `settlement_ref` is `blake2_256` of the proof, so it is determined at
+/// BUILD time and is not re-derivable afterwards. A proof built again uses fresh
+/// randomness and yields a different reference, and there is then no handle to
+/// ask the chain "was mine the one that landed".
+pub struct BuiltSettlement {
+    pub settlement_ref: Vec<u8>,
+    encoded: Vec<u8>,
+}
+
+/// Builds the settlement proof. NO I/O — nothing is submitted, nothing is written.
+///
+/// # One leg, issuer to investor
+///
+/// The plural schema models the chain's ten; the DOMAIN constrains this slice to
+/// one, and the seam refuses anything else before a job is ever enqueued.
+///
+/// # The leg names its asset (ruling 22)
+///
+/// Measured on the Phase-0 probe against the default hidden-id path: proof 2,199
+/// bytes rather than 5,312, built in 0.51s rather than 3.01s, fee 1,178,938
+/// rather than 1,490,238 — and no asset curve-tree replica at all. The hidden
+/// path needs a membership proof in a non-append-only tree whose size tracks
+/// every asset on the chain and which any stranger's update invalidates.
+///
+/// Amount and holdings confidentiality are untouched: only the asset id becomes
+/// visible, and C12 keeps it neutral.
+pub fn build_settlement_proof(
+    ctx: &BurstContext,
     asset_id: u32,
     receiver: &ConfidentialKeys,
     amount: u64,
-) -> Result<(Vec<u8>, Evidence)> {
+) -> Result<BuiltSettlement> {
     use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits, SettlementBuilder};
 
     // The asset's seats as the burst created them: ONE platform key holding both
-    // the mediator and the auditor role, costing one of the two available slots.
+    // the mediator and the auditor role.
+    //
+    // ASSUMED, NOT READ, and it fails loud rather than quietly: a mismatch makes
+    // the proof invalid and the chain rejects it. PR 8 reads the real seats.
     let p = ctx.platform_keys.inner().public_keys();
     let asset_state = AssetState::new::<PolymeshLimits>(asset_id, &[(p.acct, p.enc)], &[p.enc])
         .map_err(|e| anyhow::anyhow!("asset state for {asset_id}: {e:?}"))?;
@@ -571,36 +603,70 @@ pub async fn create_settlement(
         amount,
         Vec::new(),
     );
-    // RULING 22. See the doc above for what this buys and what it costs.
     leg.config.reveal_asset_id = true;
 
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
-    // BUILT AT SUBMISSION (C29), like every other proof in this service.
+    // BUILT AT SUBMISSION TIME (C29) — this function is called immediately before
+    // the submission it feeds, with only the reference write between them.
     let proof = SettlementBuilder::<PolymeshLimits>::new(b"fiamora")
         .leg(leg)
         .build(&mut rng)
         .map_err(|e| anyhow::anyhow!("build settlement proof: {e:?}"))?;
 
     let settlement_ref = proof.settlement_ref().0.to_vec();
-    let bytes = proof.encode();
+    let encoded = proof.encode();
     println!(
-        "  settlement proof: {} bytes, built at submission — ref 0x{}",
-        bytes.len(),
+        "  settlement proof: {} bytes — ref 0x{}",
+        encoded.len(),
         hex::encode(&settlement_ref)
     );
+    Ok(BuiltSettlement {
+        settlement_ref,
+        encoded,
+    })
+}
 
-    let chain_proof = Decode::decode(&mut &bytes[..]).context("proof into the chain type")?;
+/// Submits a proof whose reference is ALREADY PERSISTED — F1, enforced by the type.
+///
+/// `ReferencePersisted` can only be produced by `reconcile::record_settlement_ref`,
+/// whose field is private to that module. So the ordering is not a convention
+/// anyone has to remember: submitting before recording does not compile.
+///
+/// The token is otherwise unused, and that is the point — it is evidence, not a
+/// parameter.
+pub async fn submit_settlement(
+    ctx: &mut BurstContext,
+    built: &BuiltSettlement,
+    _reference_is_persisted: &crate::reconcile::ReferencePersisted,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &built.encoded[..]).context("proof into the chain type")?;
     let call = ctx
         .api
         .call()
         .confidential_assets()
         .create_settlement(chain_proof)?;
     let mut res = submit(ctx, "create_settlement", call).await?;
+    confirm("create_settlement", &mut res).await
+}
 
-    Ok((
-        settlement_ref,
-        confirm("create_settlement", &mut res).await?,
-    ))
+/// The stored 32 bytes as the chain's own reference type — F4.
+///
+/// CONSTRUCTED FROM A FIXED ARRAY, never by encoding a `Vec` and decoding the
+/// result. `SettlementRef` wraps `[u8; 32]`, which SCALE encodes with NO length
+/// prefix; a `Vec<u8>` encodes WITH one. Round-tripping through the `Vec` form
+/// therefore prepends a compact length, and decoding a fixed-width type from
+/// those bytes reads the prefix as payload and shifts everything by a byte.
+///
+/// It would not error. It would produce a valid-looking reference that matches
+/// nothing, so `settlement_exists` would answer "no" forever — adoption would
+/// never fire and every resume would create a second settlement, which is F1's
+/// duplicate arriving through the back door.
+pub fn settlement_ref_from(bytes: &[u8]) -> Result<polymesh_dart::SettlementRef> {
+    let fixed: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("a settlement reference is 32 bytes, got {}", bytes.len()))?;
+    Ok(polymesh_dart::SettlementRef(fixed))
 }
 
 /// Does the chain already hold this settlement? — C30's ask-the-chain idempotency.
@@ -609,11 +675,10 @@ pub async fn create_settlement(
 /// proof was ever included is a question only the chain can answer: #115's window
 /// is precisely the case where the node accepted a submission and we lost the
 /// result, and re-creating on that basis would produce a second settlement for
-/// one order — the settlement-shaped version of #113.
-///
-/// `SettlementState` is the pallet's own record. Present means it landed.
+/// one order.
 pub async fn settlement_exists(ctx: &BurstContext, settlement_ref: &[u8]) -> Result<bool> {
-    let chain_ref = Decode::decode(&mut &settlement_ref.to_vec().encode()[..])
+    let our_ref = settlement_ref_from(settlement_ref)?;
+    let chain_ref = Decode::decode(&mut &our_ref.encode()[..])
         .context("settlement reference into the chain type")?;
     Ok(ctx
         .api
@@ -1029,6 +1094,42 @@ mod tests {
     /// The property #111 taught. A constant here would satisfy determinism,
     /// namespace separation and round-tripping, and would put every investor in
     /// the venue on ONE confidential account able to decrypt each other's legs.
+    /// F4 — THE REFERENCE SURVIVES THE ROUNDTRIP, offline.
+    ///
+    /// `SettlementRef` wraps `[u8; 32]`, which SCALE encodes with no length
+    /// prefix; a `Vec<u8>` encodes with one. Building the chain type by encoding a
+    /// `Vec` and decoding the result therefore shifts every byte, and it does so
+    /// SILENTLY — a valid-looking reference that matches nothing. Adoption would
+    /// never fire and every resume would create a second settlement.
+    #[test]
+    fn a_settlement_reference_roundtrips_byte_for_byte() {
+        let bytes: Vec<u8> = (0u8..32).collect();
+        let ours = settlement_ref_from(&bytes).expect("32 bytes is a reference");
+        assert_eq!(ours.0.to_vec(), bytes, "the bytes must survive unchanged");
+
+        // The encoding a fixed array produces carries NO length prefix — which is
+        // the whole reason the Vec route is wrong.
+        assert_eq!(
+            ours.encode().len(),
+            32,
+            "a fixed 32-byte reference encodes to 32 bytes; a length prefix here is the bug"
+        );
+        assert_ne!(
+            bytes.encode().len(),
+            32,
+            "a Vec DOES carry a prefix — if this ever stops being true the hazard is gone"
+        );
+    }
+
+    #[test]
+    fn a_reference_of_the_wrong_width_refuses() {
+        // Loud rather than truncating. A short or long reference is corruption,
+        // and silently padding it would produce the same never-matches failure.
+        assert!(settlement_ref_from(&[0u8; 31]).is_err());
+        assert!(settlement_ref_from(&[0u8; 33]).is_err());
+        assert!(settlement_ref_from(&[]).is_err());
+    }
+
     #[test]
     fn two_participations_two_investor_labels() {
         let a = investor_label_for(PARTICIPATION_A).unwrap();

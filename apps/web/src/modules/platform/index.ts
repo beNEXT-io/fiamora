@@ -2723,8 +2723,16 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
         // Carried for the chain raise below (C32/C7): a settlement moves tokens
         // of this asset, and the seam may not read `offerings` to find out which.
         assetId: offerings.assetId,
+        // AND ITS ISSUING ENTITY — the settlement's SENDER (F2, ruling 13). The
+        // service signs with the issuer's confidential account, which is anchored
+        // to the entity (C16); resolving it by tenant alone picks an arbitrary
+        // issuer where a tenant has several. Joined here because `offerings`
+        // carries no entity of its own, and this is the one read that already
+        // holds the offering under tenant context.
+        legalEntityId: assets.legalEntityId,
       })
       .from(offerings)
+      .innerJoin(assets, eq(assets.id, offerings.assetId))
       .where(eq(offerings.id, input.offeringId))
       .limit(1);
     return rows[0];
@@ -2859,7 +2867,13 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
       // on the participation, `settle` on the order reference (C7, C32) — which
       // is the same property that lets the posting above re-fire. The common
       // case, everything already landed, costs two no-op round trips.
-      healedRaise = await raiseChainWork(standing, offering.assetId, birth.id, tokens);
+      healedRaise = await raiseChainWork(
+        standing,
+        offering.assetId,
+        offering.legalEntityId,
+        birth.id,
+        tokens,
+      );
     }
     await recordDecided({
       tenantId: standing.tenantId,
@@ -2979,7 +2993,13 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
   let chainRaise: ChainRaiseOutcome | null = null;
   if (status === "accepted") {
     await postConsideration(standing, offering.id, birth.id, consideration);
-    chainRaise = await raiseChainWork(standing, offering.assetId, birth.id, tokens);
+    chainRaise = await raiseChainWork(
+      standing,
+      offering.assetId,
+      offering.legalEntityId,
+      birth.id,
+      tokens,
+    );
   }
 
   // 7 — the event, last, and idempotent like everything else on this path.
@@ -3051,6 +3071,7 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
 async function raiseChainWork(
   standing: ParticipantStanding,
   assetId: string,
+  legalEntityId: string,
   orderId: string,
   tokens: bigint,
 ): Promise<ChainRaiseOutcome> {
@@ -3062,7 +3083,11 @@ async function raiseChainWork(
     });
     const raised = await seam.settle(
       { tenantId: standing.tenantId, orderId },
-      { assetId, legs: [{ participationId: standing.participationId, tokens }] },
+      {
+        assetId,
+        legalEntityId,
+        legs: [{ participationId: standing.participationId, tokens }],
+      },
     );
     return {
       investorAccount: isRefusal(provisioned) ? provisioned.code : "queued",

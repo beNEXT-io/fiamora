@@ -1484,6 +1484,10 @@ async fn run_settle_job(
     let tokens: i64 = crate::jobs::string_param(params, "tokens")?
         .parse()
         .context("params.tokens is not a whole number")?;
+    // THE SENDER (F2, ruling 13) — part of the intent, and checked with the rest.
+    let entity: uuid::Uuid = crate::jobs::string_param(params, "legalEntityId")?
+        .parse()
+        .context("params.legalEntityId is not a uuid")?;
 
     let tenant = job.tenant_id;
     let checked: SettlePrecondition = db
@@ -1509,6 +1513,23 @@ async fn run_settle_job(
                         )));
                     }
                 };
+
+                // THE SENDER'S ACCOUNT, KEYED ON THE ENTITY. This used to join
+                // `chain_issuer_accounts` to `chain_assets` on TENANT alone and
+                // take the first row, so a tenant with two issuing entities got an
+                // arbitrary one — and a settlement signed by the wrong entity's
+                // account is an unaffirmable stuck obligation no retry can fix.
+                let issuer: Option<(uuid::Uuid,)> = sqlx::query_as(
+                    "select legal_entity_id from chain_issuer_accounts where legal_entity_id = $1",
+                )
+                .bind(entity)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if issuer.is_none() {
+                    return Ok(SettlePrecondition::Wait(format!(
+                        "entity {entity} has no recorded issuer account yet"
+                    )));
+                }
 
                 let investor: Option<(Vec<u8>,)> = sqlx::query_as(
                     "select account_public_key from chain_investor_accounts
@@ -1559,25 +1580,6 @@ async fn run_settle_job(
     settlement_ref = settlement.settlement_ref.clone().or(settlement_ref);
     println!("  chain_settlements {} — order {order_id}", settlement.id);
 
-    // THE ISSUER SIGNS AS SENDER; the investor's keys are the receiver's. Both
-    // derived exactly as they were provisioned — never a second path to a key.
-    let entity: uuid::Uuid = db
-        .with_tenant(tenant, move |tx| {
-            Box::pin(async move {
-                let id: uuid::Uuid = sqlx::query_scalar(
-                    "select i.legal_entity_id from chain_issuer_accounts i
-                      join chain_assets a on a.tenant_id = i.tenant_id
-                     where a.asset_id = $1",
-                )
-                .bind(asset_id)
-                .fetch_one(&mut **tx)
-                .await?;
-                Ok(id)
-            })
-        })
-        .await
-        .context("the issuer account for this asset's entity")?;
-
     let issuer_label = crate::keys::DerivationLabel::issuer(&entity.to_string());
     let mut ctx = crate::burst::BurstContext::open(config, master, &issuer_label).await?;
     let receiver = {
@@ -1610,24 +1612,49 @@ async fn run_settle_job(
         match step {
             crate::burst::SettlementStep::CreateSettlement => {
                 println!("\n[1/1] create_settlement — asset {on_chain_asset_id}, {tokens} tokens");
-                let (new_ref, evidence) = crate::burst::create_settlement(
-                    &mut ctx,
+
+                // THE ORDER IS STRUCTURAL (F1), not a comment anyone must keep
+                // true. Build does no I/O; the reference is written; and
+                // `submit_settlement` takes a token only the write can produce,
+                // so submitting first does not compile.
+                let built = crate::burst::build_settlement_proof(
+                    &ctx,
                     on_chain_asset_id,
                     &receiver,
                     tokens as u64,
+                )?;
+                let persisted = crate::reconcile::record_settlement_ref(
+                    db,
+                    tenant,
+                    settlement.id,
+                    built.settlement_ref.clone(),
                 )
                 .await?;
-                // PERSISTED BEFORE ANYTHING ELSE CAN FAIL. The reference is
-                // blake2 of the proof and is NOT re-derivable — a rebuilt proof
-                // carries fresh randomness and a different one.
-                crate::reconcile::record_settlement_ref(db, tenant, settlement.id, new_ref.clone())
-                    .await?;
-                settlement_ref = Some(new_ref);
+                settlement_ref = Some(built.settlement_ref.clone());
+
+                let evidence =
+                    crate::burst::submit_settlement(&mut ctx, &built, &persisted).await?;
                 crate::reconcile::record_settlement_evidence(db, tenant, settlement.id, &evidence)
                     .await?;
                 println!("  {}", evidence.subscan());
             }
         }
+    }
+
+    if adopted {
+        // AN ADOPTED SETTLEMENT IS EVIDENCE-SILENT, and that is recorded rather
+        // than passed over. `chain_evidence` requires a block number and hash,
+        // and adoption knows neither: the settlement exists, and the submission
+        // that created it was one whose result we lost.
+        //
+        // #115's bounded event scan is the completing mechanism — it resolves an
+        // accepted-but-unconfirmed submission to the block it landed in, which is
+        // exactly the missing pair. Deferred to it rather than written with a
+        // zero block, which would be a fabricated fact in the evidence table.
+        println!(
+            "  NOTE: adopted, so no evidence row — the creating block is unknown \
+             until #115's event scan can resolve it"
+        );
     }
 
     // THE LEG, born complete (C18). One, issuer to investor — the seam refused

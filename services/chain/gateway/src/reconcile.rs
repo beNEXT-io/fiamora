@@ -546,12 +546,30 @@ pub struct SettlementRow {
 ///
 /// So it is written first, and the runner asks the chain about the stored
 /// reference before building anything new.
+/// PROOF THAT A SETTLEMENT REFERENCE HAS BEEN PERSISTED — F1's ordering, in the
+/// type system.
+///
+/// Only `record_settlement_ref` can produce one: the field is private to this
+/// module, so no other module can construct it however convenient that would be.
+/// `burst::submit_settlement` takes one, so a submission that has not first
+/// recorded its reference does not COMPILE.
+///
+/// The ordering was a comment before, and the comment was wrong: the code built,
+/// submitted, confirmed, and only then returned the reference to be written. A
+/// crash inside that window lost the only adoptable handle — a rebuilt proof
+/// carries fresh randomness and a different reference — and the resume created a
+/// SECOND settlement for one order.
+///
+/// A rule this load-bearing should not be a sentence someone has to keep true.
+#[must_use]
+pub struct ReferencePersisted(());
+
 pub async fn record_settlement_ref(
     db: &ChainDb,
     tenant_id: Uuid,
     settlement_id: Uuid,
     settlement_ref: Vec<u8>,
-) -> Result<()> {
+) -> Result<ReferencePersisted> {
     db.with_tenant(tenant_id, move |tx| {
         Box::pin(async move {
             sqlx::query("update chain_settlements set settlement_ref = $1 where id = $2")
@@ -563,7 +581,8 @@ pub async fn record_settlement_ref(
             Ok(())
         })
     })
-    .await
+    .await?;
+    Ok(ReferencePersisted(()))
 }
 
 /// One leg, born complete — C18's first plural truth.

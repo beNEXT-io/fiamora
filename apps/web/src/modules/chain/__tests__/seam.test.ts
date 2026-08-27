@@ -291,6 +291,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
     /** One leg, issuer to investor — the only shape this slice creates (C18). */
     const oneLeg = (participationId: string) => ({
       assetId: ASSET_A,
+      legalEntityId: ENTITY_A,
       legs: [{ participationId, tokens: 100n }],
     });
 
@@ -394,6 +395,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // tokens the caller did not ask to move alone.
       const two = {
         assetId: ASSET_A,
+        legalEntityId: ENTITY_A,
         legs: [
           { participationId: PARTICIPATION, tokens: 60n },
           { participationId: "0d000000-0000-4000-8000-0000000000ab", tokens: 40n },
@@ -418,7 +420,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // the worker would meet it holding an index into an empty array.
       const result = await seam.settle(
         { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d4" },
-        { assetId: ASSET_A, legs: [] },
+        { assetId: ASSET_A, legalEntityId: ENTITY_A, legs: [] },
       );
       expect(isRefusal(result) && result.code).toBe("MultiLegNotSupported");
     });
@@ -435,6 +437,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       );
       expect(rows[0].params).toEqual({
         assetId: ASSET_A,
+        legalEntityId: ENTITY_A,
         participationId: PARTICIPATION,
         tokens: "100",
       });

@@ -77,6 +77,7 @@ async fn sweep(owner: &sqlx::PgPool, tenant: &str) {
         "chain_settlements",
         "chain_jobs",
         "chain_investor_accounts",
+        "chain_issuer_accounts",
         "chain_assets",
         "orders",
         "participations",
@@ -133,11 +134,45 @@ async fn seed(
     .await
     .expect("asset");
 
+    // TWO ENTITIES, TWO ISSUER ACCOUNTS (F2). The lookup used to join on tenant
+    // alone and take the first row, so a tenant with several issuers got an
+    // arbitrary one — and a settlement signed by the wrong entity's account is an
+    // unaffirmable stuck obligation. Seeded in the order that makes the WRONG
+    // answer the easy one: the stranger is inserted FIRST.
+    let stranger_entity = format!("5e771e00-{n:04}-4000-8000-{:012}", 9);
+    sqlx::query(
+        "insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+         values ($1::uuid,$2::uuid,'Stranger Ltd','company','GB',$3)")
+        .bind(&stranger_entity).bind(&tenant).bind(format!("STRNG{n}"))
+        .execute(owner).await.expect("stranger entity");
+    sqlx::query(
+        "insert into chain_issuer_accounts
+             (tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label)
+         values ($1::uuid,$2::uuid,decode(repeat($4,32),'hex'),decode(repeat($4,32),'hex'),$3)")
+        .bind(&tenant).bind(&stranger_entity).bind(format!("issuer/{stranger_entity}"))
+        // KEY BYTES ARE GLOBALLY UNIQUE, so they are per-test like everything
+        // else here — four tests sharing one key collide on `..._account_key`.
+        .bind(format!("{:02x}", 0x90 + n))
+        .execute(owner).await.expect("stranger issuer account");
+
+    // AND THE JOB'S OWN ENTITY HAS ONE TOO. Both exist, the stranger's first, so
+    // the lookup has a wrong answer available and the F2 test is the one that
+    // removes the right answer.
+    sqlx::query(
+        "insert into chain_issuer_accounts
+             (tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label)
+         values ($1::uuid,$2::uuid,decode(repeat($4,32),'hex'),decode(repeat($4,32),'hex'),$3)")
+        .bind(&tenant).bind(&entity).bind(format!("issuer/{entity}"))
+        .bind(format!("{:02x}", 0xc0 + n))
+        .execute(owner).await.expect("our issuer account");
+
     if complete_asset {
         sqlx::query(
             "insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
-             values ($1::uuid,$2::uuid,$3,1000,'complete',99)")
+             values ($1::uuid,$2::uuid,$3,1000,'complete',$4)")
             .bind(&tenant).bind(&asset).bind(format!("ZZSETTL7B{n}"))
+            // The on-chain id is globally unique too.
+            .bind(900 + n as i64)
             .execute(owner).await.expect("chain asset");
     }
     // A participation needs a venue, an invitation and a user — the composite FK
@@ -180,19 +215,24 @@ async fn seed(
         sqlx::query(
             "insert into chain_investor_accounts
                  (tenant_id, participation_id, account_public_key, encryption_public_key, derivation_label)
-             values ($1::uuid,$2::uuid,decode(repeat('aa',32),'hex'),decode(repeat('bb',32),'hex'),'investor/x')")
-            .bind(&tenant).bind(&participation).execute(owner).await.expect("investor account");
+             values ($1::uuid,$2::uuid,decode(repeat($3,32),'hex'),decode(repeat($4,32),'hex'),'investor/x')")
+            .bind(&tenant).bind(&participation)
+            .bind(format!("{:02x}", 0xa0 + n))
+            .bind(format!("{:02x}", 0xb0 + n))
+            .execute(owner).await.expect("investor account");
     }
 
     sqlx::query(
         "insert into chain_jobs (tenant_id, kind, domain_ref, state, params)
          values ($1::uuid,'settle',$2,'queued',
-                 jsonb_build_object('assetId',$3::text,'participationId',$4::text,'tokens','100'))",
+                 jsonb_build_object('assetId',$3::text,'legalEntityId',$5::text,
+                                    'participationId',$4::text,'tokens','100'))",
     )
     .bind(&tenant)
     .bind(&order)
     .bind(&asset)
     .bind(&participation)
+    .bind(&entity)
     .execute(owner)
     .await
     .expect("settle job");
@@ -342,6 +382,52 @@ async fn a_wait_is_repeatable_and_never_accumulates_rows() {
     let (state, attempts, _) = job_row(&owner, job).await;
     assert_eq!(state, "queued");
     assert_eq!(attempts, 0, "the attempt budget survives repeated waiting");
+
+    sweep(&owner, &tenant).await;
+}
+
+/// F2 — THE SENDER IS THE ASSET'S ENTITY, not whichever issuer row comes first.
+///
+/// The tenant here holds TWO issuer accounts, and the stranger's is inserted
+/// FIRST so a tenant-wide `limit 1` reaches it. The job names its entity in the
+/// params (ruling 13: the outbox carries the whole intent), and the runner must
+/// resolve THAT one.
+///
+/// A settlement signed by the wrong entity's account is not a recoverable error:
+/// nobody can affirm it, and no retry fixes an obligation already on chain.
+#[tokio::test]
+async fn the_settle_job_resolves_the_issuer_of_its_own_entity() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let (tenant, job) = seed(&owner, 4, true, true).await;
+    let (_, entity, _, _, _) = ids(4);
+
+    // The job's own entity has NO issuer account, while the stranger's does. If
+    // the lookup were tenant-wide it would find the stranger and proceed to dial;
+    // keyed on the entity it must WAIT instead.
+    sqlx::query("delete from chain_issuer_accounts where legal_entity_id = $1::uuid")
+        .bind(&entity)
+        .execute(&owner)
+        .await
+        .expect("remove our issuer account");
+
+    drain(&chain_url, job)
+        .await
+        .expect("the settle job was claimed");
+
+    let (state, _, why) = job_row(&owner, job).await;
+    assert_eq!(
+        state, "queued",
+        "an unresolved sender must wait, not proceed"
+    );
+    let why = why.unwrap_or_default();
+    assert!(
+        why.contains(&entity) && why.contains("issuer account"),
+        "the reason must name THIS asset's entity, not the stranger's: {why}"
+    );
 
     sweep(&owner, &tenant).await;
 }

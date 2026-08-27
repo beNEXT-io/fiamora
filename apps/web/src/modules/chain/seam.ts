@@ -263,6 +263,10 @@ export class ChainSeam {
       const leg = intent.legs[0]!;
       return this.enqueue(tx, ref.tenantId, "settle", domainRefOf(ref), {
         assetId: intent.assetId,
+        // THE SENDER (F2). The service resolves the issuer's account by entity,
+        // not by tenant — a tenant-wide lookup returns an arbitrary issuer where
+        // there are several, and the settlement is then signed by the wrong one.
+        legalEntityId: intent.legalEntityId,
         participationId: leg.participationId,
         tokens: leg.tokens.toString(),
       });

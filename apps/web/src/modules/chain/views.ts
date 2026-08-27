@@ -249,6 +249,18 @@ export interface SettlementLegIntent {
 export interface SettlementIntent {
   /** The domain asset being moved. Its chain half must be complete. */
   readonly assetId: string;
+  /**
+   * The asset's issuing entity — THE SENDER, and part of the intent (ruling 13).
+   *
+   * The service signs the settlement with the issuer's confidential account, and
+   * that account is anchored to the legal entity (C16). Resolving it by tenant
+   * alone gives an arbitrary entity in a multi-entity tenant, and a settlement
+   * signed by the wrong one is an unaffirmable stuck obligation no retry fixes.
+   *
+   * Derived from the asset by the caller, never accepted from a form — the same
+   * rule `tokenize` follows for the same reason.
+   */
+  readonly legalEntityId: string;
   readonly legs: readonly SettlementLegIntent[];
 }
 
