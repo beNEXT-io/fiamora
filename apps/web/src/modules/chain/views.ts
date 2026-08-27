@@ -190,6 +190,16 @@ export interface ChainPanelView {
   readonly issuerKeys: { accountKey: string; encryptionKey: string } | null;
   /** The auditor/mediator seats the chain reports, by index (#108). */
   readonly seats: readonly SeatView[];
+  /**
+   * The settlements raised for this asset's orders — PR 7b, pending only.
+   *
+   * PASSED IN AS ORDER IDS BY THE CALLER, not joined here. `chain_settlements`
+   * keys on the order and orders belong to `platform`, so the seam has no way to
+   * ask "which settlements are this asset's" without reading another module's
+   * tables. The page knows — it already holds the offerings and their asset —
+   * so it resolves the orders and the seam answers about them.
+   */
+  readonly settlements: readonly SettlementSummary[];
   /** How many seats the chain permits, so "free" is a count and not a belief. */
   readonly maxSeats: number | null;
   readonly health: ServiceHealth;
@@ -240,4 +250,20 @@ export interface SettlementIntent {
   /** The domain asset being moved. Its chain half must be complete. */
   readonly assetId: string;
   readonly legs: readonly SettlementLegIntent[];
+}
+
+/**
+ * One settlement, as the panel shows it in PR 7b.
+ *
+ * DELIBERATELY THIN. Lifecycle beyond `pending` — mediation, execution, the
+ * claim — is PR 8's, and a column here for a state nothing can yet produce would
+ * be a promise the system cannot keep.
+ */
+export interface SettlementSummary {
+  readonly id: string;
+  readonly orderId: string;
+  readonly domainState: "pending" | "settled" | "rejected" | "reverted";
+  /** The chain's own identity for it, hex. `null` until a proof has been built. */
+  readonly settlementRef: string | null;
+  readonly createdAt: Date;
 }

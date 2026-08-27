@@ -498,6 +498,132 @@ async fn submit(
     Ok(res)
 }
 
+/// One settlement's step list — the C10 shape, applied to settlement from birth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettlementStep {
+    CreateSettlement,
+}
+
+/// WHICH STEPS THIS ATTEMPT WILL RUN, decided in one place.
+///
+/// The same arrangement `plan` uses for a burst, and here from the start rather
+/// than after a defect: a settlement whose reference is already on chain must
+/// not create a SECOND settlement, and the absence of the step is what makes
+/// that structural rather than a branch someone has to keep correct.
+///
+/// `adopted` means the chain already holds the settlement this row's stored
+/// reference names — asked of the chain, never inferred from a local flag.
+pub fn settlement_plan(adopted: bool) -> Vec<SettlementStep> {
+    if adopted {
+        Vec::new()
+    } else {
+        vec![SettlementStep::CreateSettlement]
+    }
+}
+
+/// Builds and submits the settlement — C32/C18, and ruling 22's revealed asset id.
+///
+/// # One leg, issuer to investor
+///
+/// The plural schema models the chain's ten; the DOMAIN constrains this slice to
+/// one, and the seam refuses anything else before a job is ever enqueued. What
+/// arrives here is already exactly one.
+///
+/// # The leg names its asset (ruling 22)
+///
+/// `reveal_asset_id` is set. Measured on the Phase-0 probe, against the default
+/// hidden-id path: proof 2,199 bytes rather than 5,312; built in 0.51s rather
+/// than 3.01s; fee 1,178,938 rather than 1,490,238 — and, decisively, NO asset
+/// curve-tree replica at all. The hidden path needs a membership proof in a
+/// non-append-only tree whose size tracks every asset on the chain and which any
+/// stranger's update invalidates; the probe measured 9.5s to build it at 29
+/// leaves, per settlement.
+///
+/// Amount and holdings confidentiality are untouched by this: the leg's
+/// encryption is unchanged, and only the asset id becomes visible — an id that
+/// C12 already keeps neutral, on assets already clusterable through their
+/// published seats.
+///
+/// # The reference is determined at BUILD time
+///
+/// `settlement_ref` is `blake2_256` of the proof, so it exists before submission
+/// and cannot be re-derived after: a rebuilt proof carries fresh randomness and a
+/// different reference. The caller persists it before this submits, and asks the
+/// chain about the stored one before building anything new.
+pub async fn create_settlement(
+    ctx: &mut BurstContext,
+    asset_id: u32,
+    receiver: &ConfidentialKeys,
+    amount: u64,
+) -> Result<(Vec<u8>, Evidence)> {
+    use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits, SettlementBuilder};
+
+    // The asset's seats as the burst created them: ONE platform key holding both
+    // the mediator and the auditor role, costing one of the two available slots.
+    let p = ctx.platform_keys.inner().public_keys();
+    let asset_state = AssetState::new::<PolymeshLimits>(asset_id, &[(p.acct, p.enc)], &[p.enc])
+        .map_err(|e| anyhow::anyhow!("asset state for {asset_id}: {e:?}"))?;
+
+    let mut leg = LegBuilder::new(
+        ctx.subject_keys.inner().public_keys(),
+        receiver.inner().public_keys(),
+        asset_state,
+        amount,
+        Vec::new(),
+    );
+    // RULING 22. See the doc above for what this buys and what it costs.
+    leg.config.reveal_asset_id = true;
+
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    // BUILT AT SUBMISSION (C29), like every other proof in this service.
+    let proof = SettlementBuilder::<PolymeshLimits>::new(b"fiamora")
+        .leg(leg)
+        .build(&mut rng)
+        .map_err(|e| anyhow::anyhow!("build settlement proof: {e:?}"))?;
+
+    let settlement_ref = proof.settlement_ref().0.to_vec();
+    let bytes = proof.encode();
+    println!(
+        "  settlement proof: {} bytes, built at submission — ref 0x{}",
+        bytes.len(),
+        hex::encode(&settlement_ref)
+    );
+
+    let chain_proof = Decode::decode(&mut &bytes[..]).context("proof into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .create_settlement(chain_proof)?;
+    let mut res = submit(ctx, "create_settlement", call).await?;
+
+    Ok((
+        settlement_ref,
+        confirm("create_settlement", &mut res).await?,
+    ))
+}
+
+/// Does the chain already hold this settlement? — C30's ask-the-chain idempotency.
+///
+/// A stored `settlement_ref` means a previous attempt BUILT a proof. Whether that
+/// proof was ever included is a question only the chain can answer: #115's window
+/// is precisely the case where the node accepted a submission and we lost the
+/// result, and re-creating on that basis would produce a second settlement for
+/// one order — the settlement-shaped version of #113.
+///
+/// `SettlementState` is the pallet's own record. Present means it landed.
+pub async fn settlement_exists(ctx: &BurstContext, settlement_ref: &[u8]) -> Result<bool> {
+    let chain_ref = Decode::decode(&mut &settlement_ref.to_vec().encode()[..])
+        .context("settlement reference into the chain type")?;
+    Ok(ctx
+        .api
+        .query()
+        .confidential_assets()
+        .settlement_state(chain_ref)
+        .await?
+        .is_some())
+}
+
 /// Waits for inclusion and captures what confirmed.
 ///
 /// One place, so every step's evidence has the same shape and the same

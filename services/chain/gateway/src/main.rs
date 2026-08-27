@@ -23,7 +23,22 @@ fn main() -> Result<()> {
         // THE WALKTHROUGH'S THREE (PR 6). All three dial a node or a database and
         // none of them belongs in the gate — `pnpm chain` stays network-free (C54).
         "emit-signer-json" => fiamora_chain_gateway::chain::emit_signer_json(),
-        "drain-once" => fiamora_chain_gateway::chain::drain_once(),
+        "drain-once" => {
+            // An OPTIONAL job id (#121). Absent, the drain takes the next job as a
+            // worker does; present, it drains exactly that one — which is what a
+            // script that just enqueued its own work needs.
+            let only = match std::env::args().nth(2) {
+                Some(a) => match a.parse() {
+                    Ok(id) => Some(id),
+                    Err(_) => {
+                        eprintln!("usage: chain-gateway drain-once [job-uuid]");
+                        std::process::exit(2);
+                    }
+                },
+                None => None,
+            };
+            fiamora_chain_gateway::chain::drain_once(only)
+        }
         "decrypt-balance" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
             if asset.is_empty() {
@@ -71,7 +86,7 @@ fn main() -> Result<()> {
             eprintln!("  serve             drain chain_jobs and run bursts (the worker)");
             eprintln!("  identity          the service's address, balance and DID");
             eprintln!("  emit-signer-json  the signer's address and NONCE, as json (C1 witness)");
-            eprintln!("  drain-once        claim and run ONE tokenize job, then exit");
+            eprintln!("  drain-once [job]  claim and run ONE job (any kind, or the one named)");
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!("  onboard           ask testnet onboarding for an identity");

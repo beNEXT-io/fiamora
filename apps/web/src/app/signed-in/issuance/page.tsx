@@ -9,6 +9,7 @@ import {
   listLegalEntities,
   listMarketplaces,
   listOfferings,
+  listOrdersForOffering,
 } from "@/modules/platform";
 import { AssetSection } from "./_components/asset-section";
 import { ChainSeam } from "@/modules/chain";
@@ -78,6 +79,21 @@ export default async function IssuancePage({
 
   // ONE PANEL PER TOKENIZED ASSET, assembled here rather than per row: the
   // panel's reads are tenant-scoped and a component cannot open a transaction.
+  // THE ORDERS EACH ASSET'S OFFERINGS HAVE PRODUCED (PR 7b).
+  //
+  // Resolved HERE because `orders` and `offerings` are `platform`'s and the chain
+  // seam may not read them — the same boundary that makes `legalEntityId` and
+  // `domainSupply` parameters. `chain_settlements` keys on the order, so without
+  // this the panel could not tell which settlements belong to which asset.
+  const ordersByAsset = new Map<string, string[]>();
+  await Promise.all(
+    offerings.map(async (o) => {
+      const orders = await listOrdersForOffering(tenant.id, o.id);
+      const known = ordersByAsset.get(o.assetId) ?? [];
+      ordersByAsset.set(o.assetId, [...known, ...orders.rows.map((r) => r.id)]);
+    }),
+  );
+
   const chainPanels = new Map(
     await Promise.all(
       assets
@@ -90,6 +106,7 @@ export default async function IssuancePage({
                 { tenantId: tenant.id, assetId: a.id },
                 a.totalSupply,
                 a.legalEntityId,
+                ordersByAsset.get(a.id) ?? [],
               ),
             ] as const,
         ),
