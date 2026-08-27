@@ -161,6 +161,14 @@ export const BANNERS = {
     tone: "refusal",
     text: "That asset already has a chain asset. One domain asset has at most one.",
   },
+  // RULING 21 — the ceiling at DECLARATION. Its wording deliberately mirrors
+  // `asset_tokenize_ceiling` below: the same number, refused at the earlier of
+  // the two moments, so an operator who meets one and then the other reads one
+  // rule rather than two.
+  asset_supply_ceiling: {
+    tone: "refusal",
+    text: "That supply is above the ceiling of 100,000,000 tokens per asset. Declare a supply at or below it.",
+  },
   asset_tokenize_ceiling: {
     tone: "refusal",
     text: "That supply is above the ceiling of 100,000,000 tokens per asset.",

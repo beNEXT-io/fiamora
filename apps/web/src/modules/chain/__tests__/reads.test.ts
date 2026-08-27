@@ -284,15 +284,27 @@ describe("SPEC-0004: the seam's reads", () => {
     // constant is read by the refusal message; the CHECK is what the database
     // actually enforces. Read from `pg_constraint` — the live catalogue, not a
     // migration file, because the question is what the database is doing.
-    const { rows } = await owner.query(
-      `select pg_get_constraintdef(oid) as def from pg_constraint
-        where conname = 'chain_assets_supply_within_ceiling'`,
-    );
-    expect(rows, "the ceiling CHECK must exist").toHaveLength(1);
-    expect(
-      rows[0].def,
-      "the database CHECK must hold the same ceiling as SUPPLY_CEILING",
-    ).toContain(SUPPLY_CEILING.toString());
+    //
+    // TWO CONSTRAINTS NOW, not one (ruling 21). The chain mints exactly what the
+    // domain declares, so `assets.total_supply` obeys the same bound as
+    // `chain_assets.supply` — three homes for one number, and this is what stops
+    // them drifting. Asserted TOGETHER: checking only one would let the other be
+    // changed in silence, which is the drift the whole arrangement exists to
+    // prevent.
+    for (const conname of [
+      "chain_assets_supply_within_ceiling",
+      "assets_supply_within_ceiling",
+    ]) {
+      const { rows } = await owner.query(
+        `select pg_get_constraintdef(oid) as def from pg_constraint where conname = $1`,
+        [conname],
+      );
+      expect(rows, `${conname} must exist`).toHaveLength(1);
+      expect(
+        rows[0].def,
+        `${conname} must hold the same ceiling as SUPPLY_CEILING`,
+      ).toContain(SUPPLY_CEILING.toString());
+    }
   });
 });
 

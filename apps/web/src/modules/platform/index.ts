@@ -38,7 +38,7 @@ import {
 // rather than picking a direction in silence. `module-boundaries.test.ts` ranked
 // `chain` at 2 and `platform` at 3 before either needed the other, precisely so
 // this edge would either fit or fail loudly. It fits: strictly below.
-import { ChainSeam, isRefusal } from "@/modules/chain";
+import { ChainSeam, SUPPLY_CEILING, isRefusal } from "@/modules/chain";
 import type { Money } from "@/modules/ledger";
 import {
   assertCurrency,
@@ -646,6 +646,34 @@ export class UnknownOfferingError extends Error {
  * 40 left" beats "that failed" — as strings, because they are token quantities
  * and a JSON number would lose precision on a large supply.
  */
+/**
+ * Thrown when a declared supply exceeds the chain's ceiling — ruling 21.
+ *
+ * REFUSED AT DECLARATION, not months later at tokenize. The ceiling is a
+ * decryption-cost bound (C13): confidential-leg decryption is flat to roughly
+ * 10^8 and doubles per bit above it, and with `decimals = 0` no leg can exceed
+ * supply. The seam already refused it at tokenize — but by then the asset has
+ * been declared, offerings may have been cut from it, and the operator learns
+ * the number is impossible at the moment they try to use it.
+ *
+ * It names the ceiling for the reason the seam's refusal does: an operator told
+ * "too large" goes looking, and one told "above 100,000,000" has a decision.
+ *
+ * The seam's late refusal STAYS. This is the early one, not a replacement —
+ * declaration, action and chain table each hold the line, and an asset that
+ * somehow reached the seam above the ceiling should still be stopped there.
+ */
+export class AssetSupplyAboveCeilingError extends Error {
+  readonly name = "AssetSupplyAboveCeilingError";
+  readonly requested: string;
+  readonly ceiling: string;
+  constructor(requested: bigint, ceiling: bigint) {
+    super(`A declared supply of ${requested} is above the ceiling of ${ceiling} tokens per asset`);
+    this.requested = requested.toString();
+    this.ceiling = ceiling.toString();
+  }
+}
+
 export class SupplyExceededError extends Error {
   readonly name = "SupplyExceededError";
   readonly requested: string;
@@ -1415,6 +1443,18 @@ export interface CreateAssetResult {
 export async function createAsset(request: unknown): Promise<CreateAssetResult> {
   const input = parse(createAssetSchema, request);
   await assertMembership(input.actorUserId, input.tenantId);
+
+  // THE CEILING, AT DECLARATION (ruling 21). Before the row exists, before any
+  // offering can be cut from it, and before the seam would have refused it at a
+  // moment when refusing is already expensive.
+  //
+  // ONE CONSTANT, IMPORTED. `SUPPLY_CEILING` is `chain`'s — it is a fact about
+  // confidential-leg decryption cost — and `platform` may import it under the
+  // declared layering. A copy of the number here would be a third hand-written
+  // instance of one fact, which is the shape rule 9 forbids.
+  if (input.totalSupply > SUPPLY_CEILING) {
+    throw new AssetSupplyAboveCeilingError(input.totalSupply, SUPPLY_CEILING);
+  }
 
   const visible = await withTenant(input.tenantId, (tx) =>
     tx
