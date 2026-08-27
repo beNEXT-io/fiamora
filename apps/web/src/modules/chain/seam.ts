@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, notLike, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ne, notLike, sql } from "drizzle-orm";
 import { db, withTenant } from "@/db";
 import {
   chainAssets,
@@ -12,9 +12,11 @@ import {
   chainSettlements,
 } from "@/db/schema";
 import { SUPPLY_CEILING } from "./ceiling";
+import { ONE_SHOT_LIKE } from "./instances";
 import type { Accepted, CommandResult, JobKind, Refusal } from "./errors";
 import { fault, refuse } from "./errors";
 import type { AssetRef, OrderRef, ParticipationRef, SettlementRef, VerdictRef } from "./refs";
+import type { SettlementIntent } from "./views";
 import { domainRefOf } from "./refs";
 import type {
   ChainAssetView,
@@ -193,16 +195,77 @@ export class ChainSeam {
   }
 
   /**
-   * C24/C32 — ask for an accepted order to be settled on-chain.
+   * C24/C32/C18 — ask for an accepted order to be settled on-chain.
    *
    * "An accepted order raises exactly one settlement, idempotent on the order
-   * reference" (C32). PR 2 supplies the idempotent enqueue; PR 8 supplies the
-   * settlement itself.
+   * reference" (C32). The idempotency is the enqueue's — `on conflict do
+   * nothing` on `(kind, domain_ref)` — so two raises converge on ONE job, and
+   * the service's own `on conflict` on `chain_settlements.order_id` converges on
+   * one row even if two workers somehow both ran.
+   *
+   * # Single-leg domain on a plural schema (C18)
+   *
+   * `chain_settlement_legs` models the general case because the chain permits
+   * ten, and a one-leg assumption baked into column shapes is a migration
+   * waiting to happen. The CONSTRAINT lives here instead: this slice creates
+   * exactly one leg, issuer to investor, and anything else is refused
+   * `MultiLegNotSupported` rather than silently truncated or half-built.
+   *
+   * # The interlock (architect ruling, 26 Aug)
+   *
+   * A settlement moves tokens of an asset that must already be on chain, so the
+   * precondition is a COMPLETE chain half: `burst_state = 'complete'` with an
+   * `on_chain_asset_id`. Absent that, this refuses `AssetNotOnChain` and
+   * enqueues nothing — the order stays accepted, and C32's idempotency makes a
+   * later re-raise safe by construction.
+   *
+   * The asset is passed in rather than looked up: `orders` and `offerings` are
+   * `platform`'s, and this module may not read them. Same boundary that makes
+   * `domainSupply` and `legalEntityId` parameters.
    */
-  async settle(ref: OrderRef): Promise<CommandResult> {
-    return withTenant(ref.tenantId, async (tx) =>
-      this.enqueue(tx, ref.tenantId, "settle", domainRefOf(ref)),
-    );
+  async settle(ref: OrderRef, intent: SettlementIntent): Promise<CommandResult> {
+    // ORDERED SO THE REFUSAL NAMES THE MOST FUNDAMENTAL PROBLEM FIRST. A
+    // multi-leg complaint about an asset that is not on chain answers the
+    // wrong question.
+    if (intent.legs.length !== 1) {
+      return refuse(
+        "MultiLegNotSupported",
+        `this slice settles exactly one leg, issuer to investor; got ${intent.legs.length}`,
+      );
+    }
+
+    return withTenant(ref.tenantId, async (tx) => {
+      const [chainAsset] = await tx
+        .select({
+          burstState: chainAssets.burstState,
+          onChainAssetId: chainAssets.onChainAssetId,
+        })
+        .from(chainAssets)
+        .where(eq(chainAssets.assetId, intent.assetId))
+        .limit(1);
+
+      // THE INTERLOCK. Both halves checked, not just the row's existence: a
+      // burst that reached `registering` has a row and no asset on chain, and
+      // settling into it would be settling into nothing.
+      if (!chainAsset || chainAsset.burstState !== "complete" || chainAsset.onChainAssetId === null) {
+        return refuse(
+          "AssetNotOnChain",
+          `asset ${intent.assetId} has no completed chain half ` +
+            `(burst ${chainAsset?.burstState ?? "never started"}); the order stays accepted ` +
+            `and this raise can be repeated once the burst completes`,
+        );
+      }
+
+      // THE WHOLE INTENT (#111's law, third time it has been paid for). The
+      // service cannot look any of this up: C21 grants it nothing on `orders`,
+      // `offerings` or `participations`.
+      const leg = intent.legs[0]!;
+      return this.enqueue(tx, ref.tenantId, "settle", domainRefOf(ref), {
+        assetId: intent.assetId,
+        participationId: leg.participationId,
+        tokens: leg.tokens.toString(),
+      });
+    });
   }
 
   /**
@@ -571,7 +634,7 @@ export class ChainSeam {
       //
       // The same idiom as #111's unfiltered issuer-account read. Found by the
       // audit of the PR that created the second row (#116).
-      .where(notLike(chainServiceStatus.instance, "%-once"))
+      .where(notLike(chainServiceStatus.instance, ONE_SHOT_LIKE))
       .orderBy(desc(chainServiceStatus.heartbeatAt))
       .limit(1);
 
@@ -622,17 +685,44 @@ export class ChainSeam {
     const [inserted] = await tx
       .insert(chainJobs)
       .values({ tenantId, kind, domainRef, params: params ?? null })
-      .onConflictDoNothing({ target: [chainJobs.kind, chainJobs.domainRef] })
+      // THE PREDICATE MUST MATCH THE INDEX'S (rider 2 on #119). The idempotency
+      // key is partial now — `WHERE state <> 'failed'` — and Postgres will not
+      // infer a partial index from a bare conflict target. Without this the
+      // insert fails outright with "no unique or exclusion constraint matching
+      // the ON CONFLICT specification", which is at least loud: every enqueue
+      // test went red the moment the index changed shape.
+      .onConflictDoNothing({
+        target: [chainJobs.kind, chainJobs.domainRef],
+        where: sql`${chainJobs.state} <> 'failed'`,
+      })
       .returning({ id: chainJobs.id });
 
     if (inserted) {
       return { outcome: "accepted", job: { id: inserted.id, kind }, deduplicated: false };
     }
 
+    // THE LIVE JOB, NOT WHICHEVER ROW COMES BACK (rider 2 on #119).
+    //
+    // A `failed` row no longer holds the idempotency key, so a retry INSERTS a
+    // fresh job and the old failure stays as history — which means two rows can
+    // share `(kind, domain_ref)` from that moment: one failed, one live. An
+    // unfiltered `limit 1` here would hand the caller a `JobRef` naming the
+    // FAILURE, and everything downstream would treat a dead row as the work it
+    // just queued.
+    //
+    // Reaching this branch at all means the insert conflicted, which the partial
+    // index only allows against a non-failed row — so the filter names the row
+    // that caused the conflict rather than guessing.
     const [existing] = await tx
       .select({ id: chainJobs.id })
       .from(chainJobs)
-      .where(and(eq(chainJobs.kind, kind), eq(chainJobs.domainRef, domainRef)))
+      .where(
+        and(
+          eq(chainJobs.kind, kind),
+          eq(chainJobs.domainRef, domainRef),
+          ne(chainJobs.state, "failed"),
+        ),
+      )
       .limit(1);
 
     if (!existing) {

@@ -213,3 +213,31 @@ export interface SeatView {
   readonly isMediator: boolean;
   readonly isAuditor: boolean;
 }
+
+/**
+ * One leg of a settlement — C18's plural schema, this slice's singular domain.
+ *
+ * The investor is named by PARTICIPATION rather than by account key, because the
+ * key is derived by the service from the participation (C7) and no key bytes
+ * cross this seam (C8). The caller says who; the service works out which key.
+ */
+export interface SettlementLegIntent {
+  /** The receiving investor's participation. */
+  readonly participationId: string;
+  /** Token count — an integer, never a float (C26, iron rule 1). */
+  readonly tokens: bigint;
+}
+
+/**
+ * What `settle` needs that the reference alone does not carry.
+ *
+ * `legs` is a LIST even though this slice refuses anything but one. The shape
+ * models the chain's ten, so the refusal is a domain decision made in one place
+ * rather than an assumption frozen into a signature that a multi-leg slice would
+ * have to migrate out of.
+ */
+export interface SettlementIntent {
+  /** The domain asset being moved. Its chain half must be complete. */
+  readonly assetId: string;
+  readonly legs: readonly SettlementLegIntent[];
+}

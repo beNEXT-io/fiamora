@@ -645,40 +645,45 @@ pub async fn drain_once() -> Result<()> {
     // worker immediately after the worker did its job.
     crate::reconcile::record_heartbeat(&db, INSTANCE_ONCE).await?;
 
-    let job = match crate::jobs::claim(&db, "tokenize").await? {
-        Some(job) => job,
-        None => {
-            // TWO DIFFERENT FACTS, and reporting them as one sent a walkthrough
-            // failure to the wrong cause. "Nothing was enqueued" and "another
-            // worker already took it" both look like an empty queue from here,
-            // and only the second one has an obvious fix.
-            let running: i64 = sqlx::query_scalar(
-                "select count(*) from chain_jobs where kind = 'tokenize' and state = 'running'",
-            )
-            .fetch_one(db.untenanted_pool())
-            .await
-            .unwrap_or(0);
-            if running > 0 {
-                anyhow::bail!(
-                    "no QUEUED tokenize job — but {running} is already running. Another worker \
-                     claimed it (is `chain-gateway serve` up?); this drain has nothing to do."
-                );
-            }
-            anyhow::bail!("no queued tokenize job to drain — nothing was enqueued");
+    // ONE DISPATCH, BOTH CHANNELS (rider 2 on #119). This used to call
+    // `run_tokenize_job` directly under a hardcoded "tokenize" banner, so a
+    // `provision_investor_account` job the shared claim correctly handed it was
+    // run as a tokenize and refused for having no supply.
+    //
+    // AND IT CLAIMS EXACTLY ONCE. The first draft of this fix left the old
+    // `claim_next` here for its empty-queue diagnostic and called
+    // `claim_and_run` after it — which claims again, so one invocation would
+    // have marked TWO jobs running and executed the second. The diagnostic
+    // moved below the drain instead.
+    let ran = claim_and_run(&db, &config, &master, salt.as_bytes()).await?;
+
+    let Some(job) = ran else {
+        // TWO DIFFERENT FACTS, and reporting them as one sent a walkthrough
+        // failure to the wrong cause. "Nothing was enqueued" and "another worker
+        // already took it" both look like an empty queue from here, and only the
+        // second one has an obvious fix.
+        let running: i64 =
+            sqlx::query_scalar("select count(*) from chain_jobs where state = 'running'")
+                .fetch_one(db.untenanted_pool())
+                .await
+                .unwrap_or(0);
+        if running > 0 {
+            anyhow::bail!(
+                "no QUEUED job — but {running} is already running. Another worker \
+                 claimed it (is `chain-gateway serve` up?); this drain has nothing to do."
+            );
         }
+        anyhow::bail!("no queued job to drain — nothing was enqueued");
     };
 
-    println!("▶ tokenize job {} (attempt {})", job.id, job.attempts);
-    match run_tokenize_job(&db, &config, &master, salt.as_bytes(), &job).await {
-        Ok(()) => {
-            crate::jobs::done(&db, &job).await?;
-            println!("  job done");
-        }
-        Err(e) => {
-            let why = format!("{e:#}");
-            crate::jobs::failed(&db, &job, &why).await?;
-            anyhow::bail!("job failed: {why}");
-        }
+    // The one-shot channel reports a failure through its EXIT CODE, which
+    // `serve` does not: a script needs to know, and a daemon carries on.
+    let state: String = sqlx::query_scalar("select state from chain_jobs where id = $1")
+        .bind(job.id)
+        .fetch_one(db.untenanted_pool())
+        .await?;
+    if state == "failed" {
+        anyhow::bail!("{} job {} failed — see the message above", job.kind, job.id);
     }
 
     match full_status(&config, INSTANCE_ONCE).await {
@@ -960,7 +965,7 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
 
     // The derived account must be the one we recorded, or we are auditing a
     // different account and would report its balance as this asset's.
-    let (derived_acct, _) = ctx.issuer_keys.public_key_bytes()?;
+    let (derived_acct, _) = ctx.subject_keys.public_key_bytes()?;
     anyhow::ensure!(
         derived_acct == row.account_public_key,
         "the key derived for entity {} is not the account recorded for this asset — \
@@ -1011,7 +1016,7 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
         };
         let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
         let (mut state, _) = ctx
-            .issuer_keys
+            .subject_keys
             .inner()
             .init_asset_state(on_chain, 0, &ctx.did)
             .map_err(|e| anyhow::anyhow!("init asset state: {e:?}"))?;
@@ -1021,7 +1026,7 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
         let proof =
             AssetMintingProof::<PolymeshLimits, polymesh_dart::curve_tree::AccountTreeConfig>::new(
                 &mut rng,
-                ctx.issuer_keys.inner(),
+                ctx.subject_keys.inner(),
                 &ctx.did,
                 &mut state,
                 &tree,
@@ -1126,7 +1131,7 @@ pub async fn tokenize_now(stable_id: &str, supply: u64, legal_entity_id: &str) -
     let mut ctx = crate::burst::BurstContext::open(
         &config,
         &master,
-        &crate::burst::issuer_label_for(Some(&serde_json::json!({
+        &crate::burst::subject_label_for(Some(&serde_json::json!({
             "legalEntityId": entity.to_string()
         })))?,
     )
@@ -1179,6 +1184,163 @@ impl crate::burst::BurstProgress for DbProgress<'_> {
     }
 }
 
+/// THE KINDS THIS WORKER DRAINS, IN DEPENDENCY ORDER.
+///
+/// Order is not cosmetic. An investor's confidential account must exist on chain
+/// before a settlement can name it as a receiver, and an asset must be minted
+/// before either — so a cycle that drains `settle` first would fail work whose
+/// prerequisite was sitting one row away in the same queue.
+///
+/// A kind absent from this list is never claimed, which is why adding one to
+/// `JOB_KINDS` on the producer side does not silently start executing it.
+const DRAINABLE: &[&str] = &["tokenize", "provision_investor_account"];
+
+/// Claims the first available job across the drainable kinds, in their order.
+async fn claim_next(db: &crate::db::ChainDb) -> Result<Option<crate::jobs::Job>> {
+    for kind in DRAINABLE {
+        if let Some(job) = crate::jobs::claim(db, kind).await? {
+            return Ok(Some(job));
+        }
+    }
+    Ok(None)
+}
+
+/// Dispatches one claimed job to its runner.
+///
+/// An unknown kind FAILS THE JOB rather than quietly succeeding. A `done` job
+/// nobody ran is the worst outcome available here: the producer believes the
+/// work happened, and nothing on any surface says otherwise.
+async fn run_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    salt: &[u8],
+    job: &crate::jobs::Job,
+) -> Result<()> {
+    match job.kind.as_str() {
+        "tokenize" => run_tokenize_job(db, config, master, salt, job).await,
+        "provision_investor_account" => {
+            run_provision_investor_account_job(db, config, master, job).await
+        }
+        other => anyhow::bail!(
+            "no runner for job kind {other:?} — it is claimable but not executable, \
+             which would mark work done that never ran"
+        ),
+    }
+}
+
+/// CLAIMS THE NEXT JOB AND RUNS IT — the one place both drain channels use.
+///
+/// # Why this exists as a function
+///
+/// It did not, and that is where rider 2's defect lived. `serve` dispatched on
+/// `job.kind`; `drain-once` still called `run_tokenize_job` directly, a shape
+/// left over from before there was a second kind. `claim_next` correctly claimed
+/// a `provision_investor_account` job and the one-shot channel ran it as a
+/// tokenize, which refused it with "job has no supply in params" — a message
+/// about tokenize, printed under a banner that also said `tokenize`, for a job
+/// that was nothing of the sort.
+///
+/// Two channels, one dispatch. A test drives THIS, so it drives what the system
+/// runs rather than a parallel copy of it — and a revert of either channel to a
+/// direct call takes that test red.
+///
+/// Returns the job it ran, or `None` when the queue held nothing drainable.
+pub async fn claim_and_run(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    salt: &[u8],
+) -> Result<Option<crate::jobs::Job>> {
+    let Some(job) = claim_next(db).await? else {
+        return Ok(None);
+    };
+
+    // THE BANNER PRINTS THE KIND IT CLAIMED. It used to print the literal
+    // "tokenize", which is what sent the checkpoint's diagnosis down the wrong
+    // road: the operator read the right error against the wrong job.
+    println!("▶ {} job {} (attempt {})", job.kind, job.id, job.attempts);
+
+    match run_job(db, config, master, salt, &job).await {
+        Ok(()) => {
+            crate::jobs::done(db, &job).await?;
+            println!("  job done");
+        }
+        Err(e) => {
+            let why = format!("{e:#}");
+            crate::jobs::failed(db, &job, &why).await?;
+            eprintln!("  job failed: {why}");
+        }
+    }
+    Ok(Some(job))
+}
+
+/// Registers one investor's confidential account — C7, and the M2 opening act.
+///
+/// # The timing is the criterion, and it is enforced upstream
+///
+/// C7 places this at the participation's FIRST ACCEPTED ORDER. That decision
+/// lives in `platform`, which raises the job at exactly that moment; this end
+/// simply does what the queue asks. What this end guarantees is the OTHER half
+/// of C7: one account per participation, whatever happens to the queue.
+///
+/// Idempotent twice over. The job is idempotent on `(kind, domain_ref)` so
+/// repeated raises converge on one row of work, and `register_accounts` asks the
+/// CHAIN whether the key is already registered rather than trusting a local flag
+/// — so a retry after an ambiguous failure adopts what is there instead of
+/// paying a second fee for a dispatch error.
+///
+/// SAME MACHINERY AS THE BURST, not a second copy of it. The context, the
+/// preflight, the DART parameter load, the split `submit` and its accepted-but-
+/// lost reporting (#115) are all `burst`'s — the only difference is which
+/// account the label derives.
+async fn run_provision_investor_account_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+) -> Result<()> {
+    let participation: uuid::Uuid = job
+        .domain_ref
+        .parse()
+        .with_context(|| format!("domain_ref {:?} is not a uuid", job.domain_ref))?;
+
+    // THE LABEL IS DECIDED IN ONE PLACE (C7, and #111's lesson made structural).
+    let label = crate::burst::investor_label_for(&job.domain_ref)?;
+    let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
+
+    println!("  investor account for participation {participation}");
+    println!("  label      : {}", label.as_str());
+
+    let evidence = crate::burst::register_accounts(&mut ctx).await?;
+    match &evidence {
+        Some(e) => println!("  registered — {}", e.subscan()),
+        None => println!("  already registered on chain — adopting it"),
+    }
+
+    // RECORDED WHETHER OR NOT THIS RUN REGISTERED IT. The adopted path produces
+    // no evidence, and that is exactly the case #111's recording gap was found
+    // in: an account registered on chain that nothing wrote down.
+    let (account_key, encryption_key) = ctx.subject_keys.public_key_bytes()?;
+    crate::reconcile::record_investor_account(
+        db,
+        job.tenant_id,
+        participation,
+        account_key,
+        encryption_key,
+        label.as_str().to_string(),
+        evidence.as_ref().map(|e| e.extrinsic_hash.clone()),
+    )
+    .await?;
+
+    // The evidence row is anchored to nothing in this slice: `chain_evidence`
+    // requires exactly one of an asset or a settlement (the 0028 CHECK), and an
+    // account registration is neither. Printed for the operator and recorded
+    // when the settlement that uses this account is raised.
+    println!("  ✓ investor account recorded against participation {participation}");
+    Ok(())
+}
+
 /// Runs one claimed tokenize job to completion.
 ///
 /// The row is created BEFORE the first extrinsic (C10) and moved through its
@@ -1210,7 +1372,7 @@ async fn run_tokenize_job(
     // channel. C16 anchors the issuer's confidential account to it, and C21
     // denies this service `assets`, so the outbox carries it or nothing does.
     let legal_entity_id = crate::jobs::legal_entity_from(job.params.as_ref())?;
-    let issuer_label = crate::burst::issuer_label_for(job.params.as_ref())?;
+    let subject_label = crate::burst::subject_label_for(job.params.as_ref())?;
     anyhow::ensure!(
         supply > 0 && supply <= 100_000_000,
         "supply {supply} is outside the ceiling of 100,000,000 tokens per asset (C13)"
@@ -1222,7 +1384,7 @@ async fn run_tokenize_job(
         chain_asset.id, chain_asset.code, chain_asset.supply, chain_asset.burst_state
     );
 
-    let mut ctx = crate::burst::BurstContext::open(config, master, &issuer_label).await?;
+    let mut ctx = crate::burst::BurstContext::open(config, master, &subject_label).await?;
 
     crate::reconcile::set_state(
         db,
@@ -1258,7 +1420,7 @@ async fn run_tokenize_job(
     // that is exactly the case the gap was discovered in, so writing only when
     // fresh evidence exists would leave the resumed path unrecorded forever.
     // The extrinsic is what may be absent, not the account.
-    match ctx.issuer_keys.public_key_bytes() {
+    match ctx.subject_keys.public_key_bytes() {
         Ok((account_key, encryption_key)) => {
             crate::reconcile::record_issuer_account(
                 db,
@@ -1266,7 +1428,7 @@ async fn run_tokenize_job(
                 legal_entity_id,
                 account_key,
                 encryption_key,
-                ctx.issuer_label.as_str().to_string(),
+                ctx.subject_label.as_str().to_string(),
                 evidence
                     .iter()
                     .find(|e| e.step == "register_accounts")
@@ -1398,25 +1560,11 @@ pub async fn serve() -> Result<()> {
             Err(e) => eprintln!("requeue failed: {e:#}"),
         }
 
-        match crate::jobs::claim(&db, "tokenize").await {
-            Ok(Some(job)) => {
-                println!("\n▶ tokenize job {} (attempt {})", job.id, job.attempts);
-                match run_tokenize_job(&db, &config, &master, salt.as_bytes(), &job).await {
-                    Ok(()) => {
-                        crate::jobs::done(&db, &job).await?;
-                        println!("  job done\n");
-                    }
-                    Err(e) => {
-                        // The message, not a stack: `last_error` is read by a
-                        // person with psql.
-                        let why = format!("{e:#}");
-                        eprintln!("  job failed: {why}");
-                        crate::jobs::failed(&db, &job, &why).await?;
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("claim failed: {e:#}"),
+        // THE SAME CORE THE ONE-SHOT CHANNEL USES (rider 2 on #119). Both
+        // channels dispatch here or the guard on it proves the wrong one; a
+        // daemon differs from the script only in carrying on after a failure.
+        if let Err(e) = claim_and_run(&db, &config, &master, salt.as_bytes()).await {
+            eprintln!("claim failed: {e:#}");
         }
 
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1521,6 +1669,18 @@ pub struct AssetReadback {
 ///
 /// One row per instance, addressed by name so a second worker takes its own
 /// rather than racing for a shared one.
+/// The continuous worker's instance name.
+///
+/// PINNED TO A COMMITTED CONTRACT (#117). This and `INSTANCE_ONCE` are read by
+/// TypeScript too — the panel's service-status filter and the walkthrough's
+/// competing-worker preflight — and the convention used to be written by hand in
+/// all three places. Both readers fail SILENTLY when they disagree with this
+/// writer, so the agreement is asserted rather than trusted:
+/// `instance_contract.rs` compares these two literals against
+/// `apps/web/src/modules/chain/instances.json`, the same file the TypeScript
+/// side imports. Rust cannot `const`-import JSON, which is why the literals
+/// remain here and a test binds them — the shape `job-row.json` already uses for
+/// the outbox contract.
 const INSTANCE: &str = "gateway";
 
 /// The one-shot drain's own instance name — DISTINCT FROM `serve`'s, deliberately.
@@ -1535,6 +1695,18 @@ const INSTANCE: &str = "gateway";
 /// A finished one-shot steals nothing. Naming it apart is what lets the refusal
 /// mean "something is competing with you" rather than "something ran recently".
 const INSTANCE_ONCE: &str = "gateway-once";
+
+/// The two names, for the contract test. Accessors rather than `pub const`s so
+/// the constants stay private to this module and the binding still has something
+/// to read.
+pub fn instance_name() -> &'static str {
+    INSTANCE
+}
+
+/// See [`instance_name`].
+pub fn instance_name_once() -> &'static str {
+    INSTANCE_ONCE
+}
 
 /// Everything the service can say about itself and the chain — #108.
 ///

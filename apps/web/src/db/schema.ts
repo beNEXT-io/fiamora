@@ -1686,7 +1686,33 @@ export const chainJobs = pgTable(
   (t) => [
     index("chain_jobs_tenant_idx").on(t.tenantId),
     index("chain_jobs_state_idx").on(t.state, t.nextAttemptAt),
-    unique("chain_jobs_idempotency_key").on(t.kind, t.domainRef),
+    /**
+     * THE IDEMPOTENCY KEY, AND A FAILED JOB FALLS OUT OF IT (rider 2 on #119).
+     *
+     * `on conflict do nothing` on `(kind, domain_ref)` is what makes two raises
+     * converge on one job (C7, C32). It also meant a FAILED row tombstoned its
+     * own key: the app holds INSERT only on this table, so a re-raise converged
+     * onto the failure and did nothing, and the work became unreachable through
+     * every app-side channel. The founder's checkpoint met that exactly — a
+     * provision job failed by a mis-dispatch could not be revived by re-invest.
+     *
+     * PARTIAL, so `failed` rows stop holding the key while `queued`, `running`
+     * and `done` keep holding it. A retry therefore INSERTS a fresh job, and the
+     * old failure stays as history — this table records attempts, and deleting or
+     * rewriting one to make room would throw away the record of what went wrong.
+     *
+     * `done` still holds the key, which is the property that matters: one
+     * account per participation, one settlement per order, however many times a
+     * client retries.
+     *
+     * A partial index rather than a wider grant. The alternative was UPDATE on
+     * `chain_jobs` for `fiamora_app` so it could flip a failure back to queued,
+     * which hands the producer the power to rewrite the worker's own state — a
+     * much larger perimeter for the same outcome.
+     */
+    uniqueIndex("chain_jobs_idempotency_key")
+      .on(t.kind, t.domainRef)
+      .where(sql`${t.state} <> 'failed'`),
     check(
       "chain_jobs_kind_check",
       sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert')`,

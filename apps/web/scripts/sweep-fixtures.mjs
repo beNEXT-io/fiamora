@@ -100,7 +100,18 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
     // abort, and the NEXT run report "compiling a ruleset redirected to
     // ruleset_exists" — a message about rulesets, caused by orders, three tables
     // away. Children first, always.
-    for (const table of ["ledger_entries", "ledger_accounts", "orders",
+    // CHAIN TABLES FIRST (PR 7a). An accepted order now raises chain work, so
+    // `smoke` — which invests — writes `chain_jobs` where it never used to. This
+    // sweep learned about them the way the comment above describes: the delete of
+    // `tenants` failed on `chain_jobs_tenant_id_tenants_id_fk`, the sweep aborted
+    // mid-way, and the report said "swept 58, and then the sweep itself errored"
+    // — a message about tenants, caused by a table three steps away. Children
+    // first, always, and a sweep that does not know about a table is a sweep that
+    // blocks every run after it.
+    for (const table of ["chain_evidence", "chain_asset_seats", "chain_holdings_events",
+                         "chain_settlement_legs", "chain_settlements", "chain_jobs",
+                         "chain_investor_accounts", "chain_issuer_accounts", "chain_assets",
+                         "ledger_entries", "ledger_accounts", "orders",
                          "events", "verdicts", "kyc_cases", "participations", "invitations",
                          "offerings", "assets", "legal_entities", "rulesets", "marketplaces"]) {
       await run(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenantIds]);

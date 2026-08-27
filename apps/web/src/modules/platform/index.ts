@@ -34,6 +34,11 @@ import {
   resolveForPublish,
   startVerification,
 } from "@/modules/compliance";
+// THE FIRST platform -> chain IMPORT, and it lands against a declared edge
+// rather than picking a direction in silence. `module-boundaries.test.ts` ranked
+// `chain` at 2 and `platform` at 3 before either needed the other, precisely so
+// this edge would either fit or fail loudly. It fits: strictly below.
+import { ChainSeam, isRefusal } from "@/modules/chain";
 import type { Money } from "@/modules/ledger";
 import {
   assertCurrency,
@@ -2512,6 +2517,39 @@ export interface SubmitOrderResult {
   reasons: string[];
   /** True when this key had already been used, so nothing new was written. */
   deduplicated: boolean;
+  /**
+   * What the chain raise did — `null` unless the order was accepted (C7/C32).
+   *
+   * RETURNED RATHER THAN LOGGED, because no module in this repo logs: the caller
+   * decides what a refusal is worth saying, and a returned outcome is assertable
+   * in a test where a console line is not. Same reasoning as `converged` above.
+   */
+  chainRaise: ChainRaiseOutcome | null;
+}
+
+/**
+ * The outcome of the chain work an accepted order raises.
+ *
+ * Neither field can fail the ORDER. It is accepted and its money is posted
+ * before any of this runs, and a chain half that could not be raised is
+ * reconcilable afterwards where a ledger posting is not.
+ */
+export interface ChainRaiseOutcome {
+  /** `"queued"`, or the refusal code the seam returned. */
+  investorAccount: "queued" | string;
+  /**
+   * `"queued"`, or the refusal code.
+   *
+   * `AssetNotOnChain` is the interlock working, not a fault: the asset's burst
+   * has not completed, the order stands, and C32's idempotency makes a later
+   * re-raise converge on one settlement rather than a second.
+   */
+  settlement: "queued" | string;
+  /**
+   * Set when the seam threw rather than refused — a fault, not a decision.
+   * The order still stands; this says the chain half needs reconciling.
+   */
+  fault?: string;
 }
 
 const submitOrderSchema = z.object({
@@ -2642,6 +2680,9 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
         rulesetVersion: offerings.rulesetVersion,
         pricePerTokenMinor: offerings.pricePerTokenMinor,
         currency: offerings.currency,
+        // Carried for the chain raise below (C32/C7): a settlement moves tokens
+        // of this asset, and the seam may not read `offerings` to find out which.
+        assetId: offerings.assetId,
       })
       .from(offerings)
       .where(eq(offerings.id, input.offeringId))
@@ -2757,8 +2798,28 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
      * already landed — costs two no-op round trips and writes nothing.
      */
     const healed = birth.existing.status as SubmitOrderResult["status"];
+    let healedRaise: ChainRaiseOutcome | null = null;
     if (healed === "accepted") {
       await postConsideration(standing, offering.id, birth.id, consideration);
+      // THE RAISE JOINS THE HEAL SET (architect rider on #119).
+      //
+      // Same argument as the posting directly above, and it is the path's own
+      // doctrine rather than an extra: `submitOrder` promises a decided order is
+      // "completable by retry", and the chain work is part of what a crash can
+      // leave undone. A first call that died between accepting and raising left
+      // an accepted order with no job; the double-tap that reaches this branch
+      // IS the retry meant to complete it.
+      //
+      // NOT THE AUTO-RAISE RULING 18 BARRED. That barred a TRIGGER firing off
+      // tokenize-completion, with no client and no key. This is B23's
+      // established heal on an idempotent key, fired by the same client retry
+      // that re-fires the posting.
+      //
+      // Safe because both commands converge by construction — `provisionInvestorAccount`
+      // on the participation, `settle` on the order reference (C7, C32) — which
+      // is the same property that lets the posting above re-fire. The common
+      // case, everything already landed, costs two no-op round trips.
+      healedRaise = await raiseChainWork(standing, offering.assetId, birth.id, tokens);
     }
     await recordDecided({
       tenantId: standing.tenantId,
@@ -2774,7 +2835,16 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
       // `platform` reading `compliance`'s table (iron rule 5).
       reasons: null,
     });
-    return { orderId: birth.id, status: healed, reasons: [], deduplicated: true };
+    // `null` only when the healed order is not accepted — there is no raise to
+    // make for a refused or unfilled order, and saying `null` is honest where an
+    // empty outcome would read as "raised, nothing happened".
+    return {
+      orderId: birth.id,
+      status: healed,
+      reasons: [],
+      deduplicated: true,
+      chainRaise: healedRaise,
+    };
   }
 
   // 3 — evaluate. Pure, and given the pinned definition, never a live lookup.
@@ -2866,8 +2936,10 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
   });
 
   // 6 — money moves only for an accepted order.
+  let chainRaise: ChainRaiseOutcome | null = null;
   if (status === "accepted") {
     await postConsideration(standing, offering.id, birth.id, consideration);
+    chainRaise = await raiseChainWork(standing, offering.assetId, birth.id, tokens);
   }
 
   // 7 — the event, last, and idempotent like everything else on this path.
@@ -2883,12 +2955,89 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
     reasons: outcome.reasons,
   });
 
-  return { orderId: birth.id, status, reasons: outcome.reasons, deduplicated: false };
+  return { orderId: birth.id, status, reasons: outcome.reasons, deduplicated: false, chainRaise };
 }
 
 /* ------------------------------------------------------------------ */
 /* SPEC-0003 step 6 — reads for the two audit surfaces                 */
 /* ------------------------------------------------------------------ */
+
+/**
+ * THE CHAIN WORK AN ACCEPTED ORDER RAISES — SPEC-0004 C7 and C32.
+ *
+ * # The timing is the criterion
+ *
+ * C7 places the investor's confidential account at the FIRST ACCEPTED ORDER for
+ * a participation — not at invitation, not at verification. Those two are
+ * chain-silent by design, and the founder checkpoint checks subscan to prove it.
+ * This is the earliest moment the account is actually needed, and provisioning
+ * before it would put a key on chain for someone who may never buy.
+ *
+ * "First" needs no flag: `provisionInvestorAccount` is idempotent on the
+ * participation, so every subsequent accepted order converges on the job the
+ * first one raised.
+ *
+ * # Refusals here are not order failures
+ *
+ * The order is already accepted, the money already posted. A settlement that
+ * cannot be raised yet — because the asset's chain half is not complete
+ * (`AssetNotOnChain`) — leaves the order exactly as it is, and C32's idempotency
+ * makes a later re-raise converge on one settlement rather than a second. So a
+ * refusal is logged as a decision and not as a fault, which is `logRefusal`'s
+ * whole reason to exist.
+ *
+ * A FAULT IS ALSO NOT AN ORDER FAILURE. If the seam throws — the database is
+ * unreachable, say — this must not unwind an accepted order that has already
+ * moved money. It is reported and swallowed, deliberately, because the chain
+ * half is reconcilable afterwards and the ledger posting is not.
+ *
+ * # Known gap, recorded rather than papered over
+ *
+ * The enqueue is NOT in the same transaction as the acceptance — `submitOrder`
+ * commits the transition, posts, and then raises, each in its own transaction.
+ * A crash in between leaves an accepted order with no chain work queued.
+ *
+ * THE WINDOW IS CRASH-PLUS-NEVER-RETRIED, and no wider (architect rider on
+ * #119). A client retry on the same idempotent key lands on the heal branch
+ * above, which now re-raises exactly as it re-fires the posting — so any crash
+ * followed by a retry closes itself. What remains is an order accepted once,
+ * crashed on, and never submitted again.
+ *
+ * No auto-raise trigger is built for that remainder (ruling 18). The recovery
+ * vehicle is an operator re-raise, and the trigger for building one is the first
+ * accepted order observed without a settlement after its asset's burst
+ * completed.
+ */
+async function raiseChainWork(
+  standing: ParticipantStanding,
+  assetId: string,
+  orderId: string,
+  tokens: bigint,
+): Promise<ChainRaiseOutcome> {
+  const seam = new ChainSeam();
+  try {
+    const provisioned = await seam.provisionInvestorAccount({
+      tenantId: standing.tenantId,
+      participationId: standing.participationId,
+    });
+    const raised = await seam.settle(
+      { tenantId: standing.tenantId, orderId },
+      { assetId, legs: [{ participationId: standing.participationId, tokens }] },
+    );
+    return {
+      investorAccount: isRefusal(provisioned) ? provisioned.code : "queued",
+      settlement: isRefusal(raised) ? raised.code : "queued",
+    };
+  } catch (cause) {
+    // The order is accepted and the money is posted. Neither is unwound for a
+    // chain-side fault; the caller is told, and reconciliation deals with it.
+    return {
+      investorAccount: "fault",
+      settlement: "fault",
+      fault: cause instanceof Error ? cause.name : "unknown",
+    };
+  }
+}
 
 /**
  * How many rows either surface will show.

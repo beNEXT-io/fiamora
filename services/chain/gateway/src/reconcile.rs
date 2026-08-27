@@ -431,6 +431,53 @@ pub async fn record_issuer_account(
     .await
 }
 
+/// Records an investor's confidential account against its participation — C7.
+///
+/// The issuer's twin, and deliberately the same shape: `do nothing` on conflict
+/// because a confidential account cannot be re-registered or rotated, so the
+/// first write is the true one and a second burst has nothing new to say.
+/// `registered_at` follows `registration_extrinsic` for the reason spelled out
+/// on `record_issuer_account` — the resumed path knows the keys without knowing
+/// which submission registered them, and a timestamp invented there would be the
+/// moment we wrote the row rather than the moment the chain accepted it.
+///
+/// ANCHORED TO THE PARTICIPATION (C7's granularity): one account per (tenant,
+/// marketplace, user), so one compromised account is one investor at one venue.
+/// The unique index on `participation_id` is what makes a second impossible.
+pub async fn record_investor_account(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    participation_id: Uuid,
+    account_key: Vec<u8>,
+    encryption_key: Vec<u8>,
+    derivation_label: String,
+    registration_extrinsic: Option<Vec<u8>>,
+) -> Result<()> {
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "insert into chain_investor_accounts
+                     (tenant_id, participation_id, account_public_key, encryption_public_key,
+                      derivation_label, registered_at, registration_extrinsic)
+                 values ($1, $2, $3, $4, $5,
+                         case when $6::bytea is null then null else now() end, $6)
+                 on conflict (participation_id) do nothing",
+            )
+            .bind(tenant_id)
+            .bind(participation_id)
+            .bind(&account_key)
+            .bind(&encryption_key)
+            .bind(&derivation_label)
+            .bind(&registration_extrinsic)
+            .execute(&mut **tx)
+            .await
+            .context("insert chain_investor_accounts")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// One auditor/mediator slot, as the chain reports it.
 #[derive(Debug, Clone)]
 pub struct Seat {
