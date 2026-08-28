@@ -1,4 +1,3 @@
-import type { Fault } from "./errors";
 
 /**
  * READ VIEWS — SPEC-0004's "Reads — synchronous, from Postgres only".

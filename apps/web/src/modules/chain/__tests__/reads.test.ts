@@ -13,7 +13,6 @@ import {
   seedTwoTenants,
 } from "@/db/__tests__/helpers";
 import { SUPPLY_CEILING } from "../ceiling";
-import { isFault } from "../errors";
 import { ChainSeam } from "../seam";
 
 /**

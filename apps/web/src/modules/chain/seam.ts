@@ -14,7 +14,7 @@ import {
 import { SUPPLY_CEILING } from "./ceiling";
 import { ONE_SHOT_LIKE } from "./instances";
 import type { Accepted, CommandResult, JobKind, Refusal } from "./errors";
-import { fault, refuse } from "./errors";
+import { refuse } from "./errors";
 import type {
   AssetRef,
   OrderRef,
