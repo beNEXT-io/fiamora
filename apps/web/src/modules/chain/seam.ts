@@ -15,7 +15,14 @@ import { SUPPLY_CEILING } from "./ceiling";
 import { ONE_SHOT_LIKE } from "./instances";
 import type { Accepted, CommandResult, JobKind, Refusal } from "./errors";
 import { fault, refuse } from "./errors";
-import type { AssetRef, OrderRef, ParticipationRef, SettlementRef, VerdictRef } from "./refs";
+import type {
+  AssetRef,
+  OrderRef,
+  ParticipationRef,
+  SettlementRef,
+  VerdictOutcome,
+  VerdictRef,
+} from "./refs";
 import type { SettlementIntent } from "./views";
 import { domainRefOf } from "./refs";
 import type {
@@ -297,7 +304,11 @@ export class ChainSeam {
    * the service that signs, not by an eligibility question asked here. The one
    * thing checked is that the settlement exists in this tenant.
    */
-  async mediate(ref: SettlementRef, verdict: VerdictRef): Promise<CommandResult> {
+  async mediate(
+    ref: SettlementRef,
+    verdict: VerdictRef,
+    outcome: VerdictOutcome,
+  ): Promise<CommandResult> {
     return withTenant(ref.tenantId, async (tx) => {
       const [settlement] = await tx
         .select({ id: chainSettlements.id })
@@ -316,8 +327,21 @@ export class ChainSeam {
       // Composed rather than nested: `unique(kind, domain_ref)` then makes
       // "mediate this settlement with this verdict" the idempotency key, which
       // is what C24 means by the reference BEING the key.
+      // THE OUTCOME TRAVELS AS A NAMED VALUE — ruling 26, and ruling 13's law
+      // that the outbox carries the WHOLE intent. Never a bare boolean: `true`
+      // in a params blob reads the same whether it meant "approved", "the caller
+      // defaulted it", or "somebody flipped a flag".
+      //
+      // AUTHORED, NOT TRUSTED. The caller is `platform` — the only rank that may
+      // read both `compliance` and `chain` — and what it writes here is checked
+      // at the gate by `chain_settlements_tenant_verdict_fk`, which now carries
+      // the outcome as its third column. A job claiming "approved" against a
+      // verdict that refused cannot be recorded, so it cannot be signed.
       const ref_ = `${domainRefOf(ref)}:${verdict.verdictId}`;
-      return this.enqueue(tx, ref.tenantId, "mediate", ref_);
+      return this.enqueue(tx, ref.tenantId, "mediate", ref_, {
+        verdictId: verdict.verdictId,
+        outcome,
+      });
     });
   }
 

@@ -281,6 +281,13 @@
       "when": 1787913816003,
       "tag": "0039_legs_amount_non_negative",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1787919781258,
+      "tag": "0040_verdict_key_binds_the_outcome",
+      "breakpoints": true
     }
   ]
 }

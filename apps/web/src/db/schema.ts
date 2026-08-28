@@ -1189,6 +1189,19 @@ export const verdicts = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    /**
+     * REDUNDANT BY DESIGN — ruling 26, and it costs one small index.
+     *
+     * `(tenant_id, id)` is already unique; adding `allowed` makes the triple a
+     * legal FK target, so `chain_settlements` can reference the verdict AND its
+     * answer in ONE constraint. That is what lets the chain service — which
+     * holds no grant on this table at all (C21) — prove not just that a verdict
+     * exists but that it said what the mediate job claims it said.
+     *
+     * The alternative was to trust the enqueuer. Authorship checked beats
+     * authorship trusted: the author writes under a constraint that knows.
+     */
+    unique("verdicts_tenant_id_outcome_key").on(t.tenantId, t.id, t.allowed),
     index("verdicts_tenant_subject_idx").on(t.tenantId, t.subjectId),
     uniqueIndex("verdicts_tenant_reference_key").on(t.tenantId, t.reference),
     /** Composite-FK target for `orders.verdict_id` — see the note on `offerings`. */
@@ -1497,12 +1510,39 @@ export const chainSettlements = pgTable(
       .default("pending"),
     /** The settlement-time verdict (C35) — the second run of the verdict. */
     verdictId: uuid("verdict_id"),
+    /**
+     * THE OUTCOME THE MEDIATOR WAS AUTHORISED BY — ruling 26.
+     *
+     * Written by the service beside `verdict_id`, and the widened FK
+     * `(tenant_id, verdict_id, verdict_allowed)` refuses the absent, the
+     * cross-tenant AND the MISMATCHED in one breath. A mediate job claiming
+     * "approved" against a verdict that said no cannot be recorded, so it cannot
+     * be signed.
+     *
+     * `accept` is then DERIVED from this column, never carried as a bare
+     * boolean: no truth value exists in the runner that the schema has not
+     * already sworn to.
+     */
+    verdictAllowed: boolean("verdict_allowed"),
     createdAt: createdAt(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
     rejectedAt: timestamp("rejected_at", { withTimezone: true }),
     revertedAt: timestamp("reverted_at", { withTimezone: true }),
   },
   (t) => [
+    /**
+     * BOTH OR NEITHER, and this is not tidiness — it closes a hole.
+     *
+     * A multi-column FK defaults to MATCH SIMPLE, which is NOT ENFORCED AT ALL
+     * when any of its columns is null. So `verdict_id` set with
+     * `verdict_allowed` null would slip past the widened key entirely and
+     * reintroduce exactly the trust ruling 26 removes. This CHECK is what makes
+     * the pair inseparable.
+     */
+    check(
+      "chain_settlements_verdict_pair",
+      sql`(${t.verdictId} is null) = (${t.verdictAllowed} is null)`,
+    ),
     index("chain_settlements_tenant_idx").on(t.tenantId),
     index("chain_settlements_state_idx").on(t.domainState),
     /** Composite-FK target for legs and holdings. */
@@ -1520,8 +1560,18 @@ export const chainSettlements = pgTable(
       name: "chain_settlements_tenant_order_fk",
     }),
     foreignKey({
-      columns: [t.tenantId, t.verdictId],
-      foreignColumns: [verdicts.tenantId, verdicts.id],
+      // THREE COLUMNS — ruling 26. `(tenant_id, verdict_id)` proved a verdict
+      // EXISTS and was this tenant's; adding the outcome makes the same key
+      // prove it SAID WHAT THE JOB CLAIMS. One constraint refuses the absent,
+      // the cross-tenant and the mismatched, and the chain service still holds
+      // no read access to `verdicts` whatsoever (C21).
+      //
+      // The target is `verdicts_tenant_id_outcome_key`, a redundant unique that
+      // exists only to be referenced. RI checks are performed by Postgres with
+      // the table owner's reach, so this is an oracle across a grant wall: a
+      // writer proving facts about a table it cannot read.
+      columns: [t.tenantId, t.verdictId, t.verdictAllowed],
+      foreignColumns: [verdicts.tenantId, verdicts.id, verdicts.allowed],
       name: "chain_settlements_tenant_verdict_fk",
     }),
     check("chain_settlements_origin_check", sql`${t.origin} in ('platform', 'external')`),

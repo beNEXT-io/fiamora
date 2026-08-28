@@ -651,6 +651,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       const mediated = await seam.mediate(
         { tenantId: TENANT_A, settlementId },
         { tenantId: TENANT_A, verdictId },
+        "approved",
       );
       expect(isAccepted(mediated), JSON.stringify(mediated)).toBe(true);
 
@@ -659,12 +660,23 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
         [TENANT_A],
       );
       expect(rows).toEqual([{ domain_ref: `${settlementId}:${verdictId}` }]);
+
+      // AND THE OUTCOME IS IN THE PARAMS, as a named value. The runner derives
+      // its `accept` from this after the FK has confirmed the verdict said it
+      // (ruling 26) — so if this ever stops being written, the gate has nothing
+      // to check and the mediation cannot proceed at all.
+      const { rows: params } = await owner.query(
+        `select params from chain_jobs where kind = 'mediate' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(params[0].params).toMatchObject({ outcome: "approved", verdictId });
     });
 
     it("mediate refuses an unknown settlement — a table the seam DOES own", async () => {
       const result = await seam.mediate(
         { tenantId: TENANT_A, settlementId: "0d000000-0000-4000-8000-0000000000ff" },
         { tenantId: TENANT_A, verdictId: "0d000000-0000-4000-8000-00000000000d" },
+        "approved",
       );
       expect(isRefusal(result)).toBe(true);
       if (!isRefusal(result)) return;

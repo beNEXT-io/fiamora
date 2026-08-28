@@ -113,17 +113,32 @@ async fn seed(
         f(8).parse().unwrap()
     };
 
-    let job: uuid::Uuid = sqlx::query_scalar(
-        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
-         values ($1::uuid,'mediate',$2,'queued') returning id",
-    )
-    .bind(&tenant)
-    .bind(format!("{settlement}:{verdict}"))
-    .fetch_one(owner)
-    .await
-    .expect("mediate job");
+    let job = enqueue_mediate(owner, &tenant, settlement, verdict, "approved").await;
 
     (tenant.parse().unwrap(), settlement, job)
+}
+
+/// A mediate job carrying an outcome — ruling 26's params shape.
+async fn enqueue_mediate(
+    owner: &sqlx::PgPool,
+    tenant: &str,
+    settlement: uuid::Uuid,
+    verdict: uuid::Uuid,
+    outcome: &str,
+) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, params)
+         values ($1::uuid,'mediate',$2,'queued',
+                 jsonb_build_object('verdictId', $3::text, 'outcome', $4::text))
+         returning id",
+    )
+    .bind(tenant)
+    .bind(format!("{settlement}:{verdict}"))
+    .bind(verdict.to_string())
+    .bind(outcome)
+    .fetch_one(owner)
+    .await
+    .expect("mediate job")
 }
 
 async fn drain(chain_url: &str, only: uuid::Uuid) {
@@ -247,8 +262,10 @@ async fn the_verdict_key_is_composite_so_tenancy_rides_it() {
     .expect("the constraint must exist — it IS the gate");
 
     assert!(
-        def.contains("(tenant_id, verdict_id)") && def.contains("verdicts(tenant_id, id)"),
-        "the key must carry the tenant on BOTH sides, or a cross-tenant verdict passes: {def}"
+        def.contains("(tenant_id, verdict_id, verdict_allowed)")
+            && def.contains("verdicts(tenant_id, id, allowed)"),
+        "the key must carry the tenant on BOTH sides — or a cross-tenant verdict passes — AND \
+         the outcome, or a mismatched claim passes (ruling 26): {def}"
     );
 }
 
@@ -318,4 +335,112 @@ async fn a_verdict_from_another_tenant_is_refused_like_an_absent_one() {
         linked.is_none(),
         "and nothing may be written — this is the assertion a single-column FK fails"
     );
+}
+
+/// THE MISMATCH ARM — ruling 26, and the test only the widened key can pass.
+///
+/// A verdict that EXISTS, in the RIGHT tenant, that said REJECTED — against a
+/// job claiming "approved". `(tenant_id, verdict_id)` would have accepted this
+/// happily: the verdict is real and the tenant is right, and the outcome was
+/// simply taken on the enqueuer's word. The third column is what turns a lying
+/// or buggy producer into a refusal before any signature.
+#[tokio::test]
+async fn an_outcome_that_the_verdict_did_not_give_fails_the_job() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+
+    // Seed 5 with a verdict, then flip that verdict to REJECTED at the source.
+    let (tenant, settlement, old_job) = seed(&owner, 5, true).await;
+    sqlx::query("delete from chain_jobs where id = $1")
+        .bind(old_job)
+        .execute(&owner)
+        .await
+        .expect("clear the seeded job");
+    let verdict: uuid::Uuid =
+        sqlx::query_scalar("select id from verdicts where tenant_id = $1 limit 1")
+            .bind(tenant)
+            .fetch_one(&owner)
+            .await
+            .expect("the verdict");
+    sqlx::query("update verdicts set allowed = false where id = $1")
+        .bind(verdict)
+        .execute(&owner)
+        .await
+        .expect("the verdict refuses");
+
+    // The job claims the opposite.
+    let job = enqueue_mediate(&owner, &tenant.to_string(), settlement, verdict, "approved").await;
+    drain(&chain_url, job).await;
+
+    let (state, why) = job_row(&owner, job).await;
+    assert_eq!(
+        state, "failed",
+        "a job claiming an outcome the verdict did not give must not proceed"
+    );
+    let why = why.unwrap_or_default();
+    assert!(
+        why.contains("SAID SOMETHING ELSE"),
+        "and the refusal must allow for a mismatch rather than only a missing row: {why}"
+    );
+
+    // NOTHING SIGNED, NOTHING WRITTEN.
+    let linked: (Option<uuid::Uuid>, Option<bool>) =
+        sqlx::query_as("select verdict_id, verdict_allowed from chain_settlements where id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("read back");
+    assert_eq!(
+        linked,
+        (None, None),
+        "a mismatched claim must leave the settlement untouched"
+    );
+}
+
+/// AN OUTCOME NOBODY DEFINED IS REFUSED BY NAME, never defaulted.
+///
+/// A third spelling must not fall through into an affirmation. This is the arm
+/// that would be silently `false` if `accept` were a bare boolean with a
+/// default, which is precisely why the outcome crosses as a named value.
+#[tokio::test]
+async fn an_unrecognised_outcome_is_refused_rather_than_defaulted() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (tenant, settlement, old_job) = seed(&owner, 6, true).await;
+    sqlx::query("delete from chain_jobs where id = $1")
+        .bind(old_job)
+        .execute(&owner)
+        .await
+        .expect("clear");
+    let verdict: uuid::Uuid =
+        sqlx::query_scalar("select id from verdicts where tenant_id = $1 limit 1")
+            .bind(tenant)
+            .fetch_one(&owner)
+            .await
+            .expect("the verdict");
+
+    let job = enqueue_mediate(&owner, &tenant.to_string(), settlement, verdict, "probably").await;
+    drain(&chain_url, job).await;
+
+    let (state, why) = job_row(&owner, job).await;
+    assert_eq!(state, "failed");
+    let why = why.unwrap_or_default();
+    assert!(
+        why.contains("neither") && why.contains("approved"),
+        "the refusal must name what it could not read: {why}"
+    );
+
+    let linked: Option<uuid::Uuid> =
+        sqlx::query_scalar("select verdict_id from chain_settlements where id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("read back");
+    assert!(linked.is_none(), "and nothing was recorded");
 }

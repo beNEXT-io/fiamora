@@ -1063,13 +1063,20 @@ describe("security substrate", () => {
       // it belongs to the same tenant. Pinned by name so replacing one with a
       // plain FK — which still passes every behavioural test, because the module
       // layer looks parents up under tenant context anyway — fails here.
+      //
+      // `>= 2`, NOT `= 2`. The census asked for exactly two columns, and when
+      // ruling 26 widened the verdict key to three the edge SILENTLY LEFT the
+      // census — a security-relevant FK that this guard had stopped watching,
+      // with nothing red to say so. A later replacement with a single-column key
+      // would then have gone unnoticed, because one column is not two either.
+      // The predicate has to be broader than the shape it was written for.
       const { rows } = await owner.query<{ def: string }>(
         `select src.relname || ': ' || pg_get_constraintdef(con.oid) as def
            from pg_constraint con
            join pg_class src on src.oid = con.conrelid
           where con.contype = 'f'
             and src.relnamespace = 'public'::regnamespace
-            and array_length(con.conkey, 1) = 2
+            and array_length(con.conkey, 1) >= 2
           order by 1`,
       );
       expect(rows.map((r) => r.def)).toEqual([
@@ -1102,7 +1109,12 @@ describe("security substrate", () => {
         "chain_issuer_accounts: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
         "chain_settlement_legs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "chain_settlements: FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
-        "chain_settlements: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
+        // THREE COLUMNS — ruling 26. The tenant still rides the key (that is what
+        // this guard is about), and the OUTCOME rides it too: the same
+        // constraint now refuses a mediate job claiming an answer the verdict
+        // did not give. RI checks are RLS-exempt, so this is the chain service
+        // proving facts about `verdicts` while holding no grant on it at all.
+        "chain_settlements: FOREIGN KEY (tenant_id, verdict_id, verdict_allowed) REFERENCES verdicts(tenant_id, id, allowed)",
         "invitations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
         "ledger_entries: FOREIGN KEY (tenant_id, account_id) REFERENCES ledger_accounts(tenant_id, id)",
         "offerings: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",

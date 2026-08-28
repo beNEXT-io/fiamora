@@ -2407,6 +2407,45 @@ pub async fn interpret_once() -> Result<()> {
     Ok(())
 }
 
+/// THE VERDICT'S ANSWER, as a VALUE — ruling 26.
+///
+/// Never a bare `bool` crossing the seam. A boolean in a job's params is a
+/// truth claim with no name on it: `true` reads the same whether it meant
+/// "approved", "the caller defaulted it", or "somebody flipped a flag". A named
+/// value has to be spelled, and an unrecognised spelling is refused rather than
+/// coerced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerdictOutcome {
+    Approved,
+    Rejected,
+}
+
+impl VerdictOutcome {
+    /// The stored `verdicts.allowed` this outcome claims. Written into the FK,
+    /// which then refuses it if the verdict says otherwise.
+    fn allowed(self) -> bool {
+        match self {
+            VerdictOutcome::Approved => true,
+            VerdictOutcome::Rejected => false,
+        }
+    }
+
+    /// Parsed by name. A third value is a REFUSAL, not a default — an outcome
+    /// nobody defined must never become an affirmation by falling through.
+    fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "approved" => Ok(VerdictOutcome::Approved),
+            "rejected" => Ok(VerdictOutcome::Rejected),
+            other => anyhow::bail!(
+                "MEDIATION REFUSED: params.outcome is {other:?}, which is neither \"approved\" \
+                 nor \"rejected\". An outcome this build does not recognise cannot be derived \
+                 into a signature, and defaulting it either way would sign something nobody \
+                 authorised."
+            ),
+        }
+    }
+}
+
 /// THE VERDICT GATE — ruling 25, C33/C34.
 ///
 /// Writes the job's verdict onto its settlement BEFORE any proof is built. If
@@ -2445,7 +2484,9 @@ async fn link_verdict(
     tenant: uuid::Uuid,
     settlement_id: uuid::Uuid,
     verdict_id: uuid::Uuid,
-) -> Result<()> {
+    outcome: VerdictOutcome,
+) -> Result<bool> {
+    let claimed = outcome.allowed();
     let outcome: std::result::Result<u64, String> = db
         .with_tenant(tenant, move |tx| {
             Box::pin(async move {
@@ -2457,11 +2498,21 @@ async fn link_verdict(
                 use sqlx::Acquire as _;
                 let mut attempt = tx.begin().await.context("savepoint")?;
                 let done =
-                    sqlx::query("update chain_settlements set verdict_id = $1 where id = $2")
-                        .bind(verdict_id)
-                        .bind(settlement_id)
-                        .execute(&mut *attempt)
-                        .await;
+                    // THE PAIR, WRITTEN TOGETHER. The widened key
+                    // `(tenant_id, verdict_id, verdict_allowed)` refuses the
+                    // absent, the cross-tenant and the MISMATCHED alike — so a
+                    // job claiming "approved" against a verdict that said no
+                    // cannot be recorded, and therefore cannot be signed.
+                    sqlx::query(
+                        "update chain_settlements
+                            set verdict_id = $1, verdict_allowed = $2
+                          where id = $3",
+                    )
+                    .bind(verdict_id)
+                    .bind(claimed)
+                    .bind(settlement_id)
+                    .execute(&mut *attempt)
+                    .await;
 
                 match done {
                     Ok(r) => {
@@ -2481,8 +2532,15 @@ async fn link_verdict(
                             _ => None,
                         };
                         match constraint.as_deref() {
+                            // ONE CONSTRAINT, THREE REFUSALS. The key cannot say
+                            // WHICH of the three failed, and the message says so
+                            // rather than guessing — naming only "does not
+                            // exist" would send someone hunting a missing row
+                            // when the real fault was a mismatched outcome.
                             Some("chain_settlements_tenant_verdict_fk") => Ok(Err(format!(
-                                "verdict {verdict_id} does not exist in tenant {tenant}"
+                                "verdict {verdict_id} with outcome {outcome:?} is not a verdict \
+                                 this tenant holds — it does not exist, belongs to another \
+                                 tenant, or SAID SOMETHING ELSE"
                             ))),
                             // Any other database error is a FAULT and must not be
                             // dressed up as a domain answer (C27).
@@ -2499,7 +2557,11 @@ async fn link_verdict(
             "settlement {settlement_id} is not in tenant {tenant} — the mediate job names a \
              settlement this tenant does not hold, and no signature will be attempted"
         ),
-        Ok(_) => Ok(()),
+        // DERIVED FROM WHAT THE SCHEMA SWORE TO, not from the parameter. The
+        // write succeeded, so the FK has confirmed the verdict exists, is this
+        // tenant's, and carries exactly this outcome. Only now does a boolean
+        // appear, and it is that one.
+        Ok(_) => Ok(claimed),
         Err(why) => anyhow::bail!(
             "MEDIATION REFUSED: {why}. C33 — the mediator signs against a persisted verdict or \
              not at all, and `chain_settlements_tenant_verdict_fk` is what makes that true \
@@ -2533,10 +2595,21 @@ async fn run_mediate_job(
         .parse()
         .with_context(|| format!("{verdict:?} is not a verdict uuid"))?;
 
+    // THE OUTCOME TRAVELS IN THE PARAMS — ruling 26, and ruling 13's doctrine:
+    // the outbox carries the WHOLE intent. `platform` is the only rank that may
+    // read both `compliance` and `chain`, so it authors this; the gate below is
+    // what stops that authorship being taken on trust.
+    let outcome =
+        VerdictOutcome::parse(crate::jobs::string_param(job.params.as_ref(), "outcome")?)?;
+
     // THE GATE, BEFORE ANYTHING ELSE. Nothing below this line may run without a
-    // persisted verdict, and nothing below builds a proof until it has.
-    link_verdict(db, job.tenant_id, settlement_id, verdict_id).await?;
-    println!("  mediate: verdict {verdict_id} linked to settlement {settlement_id}");
+    // persisted verdict that SAID THIS, and nothing below builds a proof until
+    // the database has confirmed both.
+    let accept = link_verdict(db, job.tenant_id, settlement_id, verdict_id, outcome).await?;
+    println!(
+        "  mediate: verdict {verdict_id} ({outcome:?}) linked to settlement {settlement_id}; \
+         affirming with accept={accept}"
+    );
 
     // THE AFFIRMATION ITSELF IS NOT BUILT YET, and this returns `Deferred`
     // rather than `Done` so the job is not marked complete for work that has not
