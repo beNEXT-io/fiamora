@@ -113,3 +113,126 @@ pub fn warm_dart_parameters() {
         }
     });
 }
+
+#[cfg(test)]
+mod dart_gate {
+    //! THE CENSUS THAT PLACED THE GATES, KEPT AS A GUARD.
+    //!
+    //! `warm_dart_parameters` was placed at six proving doors by grepping for the
+    //! proof constructors and checking each site back by hand. That census is
+    //! only as good as the day it ran: the next proving door arrives ungated
+    //! unless something keeps looking. So the same search runs here, against the
+    //! source on disk, and fails when a construction site sits in a function that
+    //! does not pass the gate.
+    //!
+    //! # It reads the code, not a list of the code
+    //!
+    //! The sites are DERIVED from the source every run — nothing here enumerates
+    //! them. The one hand-held part is the search term, so it is deliberately
+    //! BROADER than the six it must catch: any `…Proof::` construction at all,
+    //! any `…Builder::new`, and the two state constructors. A future
+    //! `WhateverProof::new` matches without anyone editing this file, which is
+    //! the property rule 15 asks for — the check has to be wider than the fix or
+    //! it can only ever catch a failure to repeat the fix.
+    //!
+    //! # Its failure mode errs toward the gate
+    //!
+    //! The enclosing function is found by walking back to the nearest signature.
+    //! A site nested inside a closure whose OUTER function gates would be
+    //! reported — wrongly, but in the safe direction: the fix is to add a call
+    //! that costs a load and a branch, never to remove a guard.
+    use std::path::Path;
+
+    /// Anything that builds a DART proof or an account state. Broad on purpose.
+    const CONSTRUCTORS: [&str; 4] = ["Proof::", "Builder::new", "init_asset_state", "Builder::<"];
+
+    const GATE: &str = "warm_dart_parameters()";
+
+    fn is_comment(line: &str) -> bool {
+        let t = line.trim_start();
+        t.starts_with("//") || t.starts_with("*") || t.starts_with("/*")
+    }
+
+    fn is_signature(line: &str) -> bool {
+        let t = line.trim_start();
+        t.starts_with("fn ")
+            || t.starts_with("pub fn ")
+            || t.starts_with("async fn ")
+            || t.starts_with("pub async fn ")
+            || t.starts_with("pub(crate) fn ")
+            || t.starts_with("pub(crate) async fn ")
+    }
+
+    #[test]
+    fn every_proving_site_sits_behind_the_gate() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut checked = 0usize;
+        let mut ungated: Vec<String> = Vec::new();
+
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read the source directory")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
+            .collect();
+        files.sort();
+        assert!(
+            files.len() > 5,
+            "the census found almost no source files — it is looking in the wrong place ({})",
+            dir.display()
+        );
+
+        for path in files {
+            // This file holds the gate and describes the search; its own mentions
+            // are not call sites.
+            if path.file_name().and_then(|s| s.to_str()) == Some("lib.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read a source file");
+            let lines: Vec<&str> = text.lines().collect();
+
+            for (n, line) in lines.iter().enumerate() {
+                if is_comment(line) || !CONSTRUCTORS.iter().any(|c| line.contains(c)) {
+                    continue;
+                }
+                checked += 1;
+
+                // Walk back to the nearest signature, then forward to the next
+                // one: that span is the enclosing function's body.
+                let start = (0..=n).rev().find(|i| is_signature(lines[*i]));
+                let Some(start) = start else {
+                    ungated.push(format!(
+                        "{}:{} — no enclosing function found",
+                        path.display(),
+                        n + 1
+                    ));
+                    continue;
+                };
+                let end = ((start + 1)..lines.len())
+                    .find(|i| is_signature(lines[*i]))
+                    .unwrap_or(lines.len());
+
+                if !lines[start..end].iter().any(|l| l.contains(GATE)) {
+                    ungated.push(format!(
+                        "{}:{} — `{}` is not gated by {GATE}",
+                        path.display(),
+                        n + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+
+        assert!(
+            checked >= 6,
+            "the census matched only {checked} construction sites — the search term has \
+             stopped finding the code it was written for, which is the mirror failure \
+             this guard exists to avoid"
+        );
+        assert!(
+            ungated.is_empty(),
+            "these can reach DART proving without passing {GATE}, and two of them \
+             running concurrently deadlock rayon (see `warm_dart_parameters`):\n  {}",
+            ungated.join("\n  ")
+        );
+    }
+}

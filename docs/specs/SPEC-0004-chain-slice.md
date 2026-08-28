@@ -419,8 +419,45 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
 - **C36a — External settlements get the full R2 path, and are rejected
   explicitly.** Mediator scope is per-asset and **global**: anyone holding one of
   our assets can raise a settlement our key gates. The watcher therefore
-  **follows the asset, not our own orders** — every `SettlementCreated` touching
-  one of our chain asset ids, whoever raised it.
+  **follows the asset, not our own orders** — whoever raised it.
+
+  **Amended per ruling 24.** This criterion previously said the watcher follows
+  every `SettlementCreated` "touching one of our chain asset ids". *There is no
+  such field.* `SettlementCreated` carries `settlement_ref`, `memo`,
+  `asset_root_block` and `legs: BoundedVec<LegEncrypted>` — no asset id and no
+  DID — and `SettlementLegs` storage returns `Option<LegEncrypted>`, also with no
+  asset id. The absence is not an oversight in the pallet; it *is* the privacy
+  the platform sells. A filter on a cleartext asset id was never available to
+  anyone, us included.
+
+  The watcher therefore recognises settlements **by what it holds**, in two tiers:
+
+  1. **Ours by reference.** Every settlement we originate has its
+     `settlement_ref` in `chain_settlements` before the extrinsic exists (C32's
+     row-before-submit). A ref that matches is ours by origin — O(1), no
+     cryptography, and it catches the adopted and the acknowledgement-lost alike.
+  2. **External by key.** An unmatched ref gets one trial decryption per leg with
+     our seat key: `key_index` passed **explicitly** (we know our seat; never
+     scan someone else's key set) and `max_asset_id` read from our own catalogue
+     at scan time, because a limit read beats a limit believed. It decrypts → an
+     external settlement in one of our assets, and this criterion's R2 path owns
+     it. It does not → foreign traffic, dropped **unrecorded**: other people's
+     settlements are not ours to archive.
+
+  Tier 2 is sound because a leg in our asset **cannot be constructed without
+  encrypting to our seat**. The asset curve tree's leaf commits the asset id
+  *together with* its registered key set (`AssetState::commitment() =
+  keys.commitment(asset_id)`), so a membership proof binds the leg's encryption
+  to that asset's registered auditors and mediators; revealed-asset legs are
+  bound directly, the pallet loading `Keys::<T>::get(asset_id)` into the
+  verifier. Source-verified against the deployed testnet branch
+  (`spec_version 8_001_000`): `pallets/confidential-assets/src/lib.rs:1975-1988`,
+  and `polymesh-dart@bbfb31e src/bp/asset.rs:228-230`, `src/bp/leg.rs:971-1005`.
+  Witnessed live from a foreign vantage at PR 9a.
+
+  Decrypted legs yield **encryption** public keys, while
+  `chain_settlement_legs` stores **account** public keys; the pallet's
+  `EncryptionKeyAccount` map is the bridge, at two extra storage reads per leg.
 
   An external settlement is evaluated exactly as a platform one: standing
   resolved, verdict persisted, and — absent standing — refused. **The rejection
@@ -861,6 +898,28 @@ carries the sentinel and no refusal does.
 Exhaustive and declared (C43). An event not in this table is surfaced as a
 finding, never dropped.
 
+**Event names are READ FROM THE METADATA, never remembered — per ruling 24.**
+Six names were once written from plausibility and the vendored metadata refuted
+every one: `SettlementExecuted`, `SettlementRejected`, `AffirmedSettlement`,
+`SettlementFinalized`, `SettlementReverted` and `LegExecuted` have **zero**
+occurrences. The settlement lifecycle is exactly ten kinds, at variant indices
+7-16 of `pallet_confidential_assets::Event` (pallet index 70), and the watcher
+records **all ten verbatim, interpreted or not** — `SenderCounterUpdated`
+included. An event we do not yet understand is still a fact we hold;
+interpretation is derived downstream, where refusing is cheap.
+
+Two of the ten are settlement-level (`SettlementCreated`,
+`SettlementStatusUpdated`); the other eight are **per-leg**, keyed by
+`LegRef { settlement, leg_id }`. Three consequences follow. "Settled" is
+`ReceiverClaimed` on *every* leg, so the investor's plain words wait for the
+last one. `MediatorRejected` is the **only** rejection event, which makes R2's
+explicit reject our own seat's act by construction. And there is **no mediator
+revert** — the revert arc models sender and receiver only.
+
+The vocabulary is pinned by a test that decodes a real `EventRecord` through the
+same generated type `block_events` returns, so a renamed or renumbered variant
+fails the gate rather than the watcher.
+
 | Chain event | Writes | Resulting domain state |
 |---|---|---|
 | `AccountRegistered` | account row `registered_at` + extrinsic | account usable |
@@ -878,6 +937,7 @@ finding, never dropped.
 | `ReceiverClaimed` | projection deltas: −sender, +receiver | `pending` until finalized |
 | `SenderCounterUpdated` | leg finalization progress | `pending` |
 | `SenderAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
+| `ReceiverAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
 | `SettlementStatusUpdated(Finalized)` | settlement terminal timestamps | `settled` (after claim) or `reverted` (after revert) |
 | `AccountCurveTreeRootUpdated` | replica sync + root check (C44) | replica health |
 | `AssetCurveTreeRootUpdated` | replica sync + root check | replica health |
@@ -1113,8 +1173,11 @@ says is the only case that can carry a balance.
 
 ### Q2 — settlements we did not create — **RULED: expand, the watcher follows the asset**
 
-**Ruled**: the watcher follows every `SettlementCreated` touching our chain asset
-ids, whoever raised it. Schema takes an **origin discriminator** (`platform |
+**Ruled**: the watcher follows settlements on our assets, whoever raised it.
+(The original wording said "every `SettlementCreated` touching our chain asset
+ids"; **withdrawn per ruling 24** — the event carries no asset id, and
+recognition is by reference then by trial decryption. See C36a.) Schema takes an
+**origin discriminator** (`platform |
 external`, CHECK-pinned) with a **biconditional CHECK** — `origin = 'platform'`
 ⟺ `order_id IS NOT NULL` — rather than a bare nullable column, so provenance is
 declared rather than inferred from a null. One table, one state machine (C36a).

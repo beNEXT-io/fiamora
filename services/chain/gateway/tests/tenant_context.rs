@@ -96,27 +96,101 @@ fn owner_database_url() -> Option<String> {
 
 #[tokio::test]
 async fn a_query_without_tenant_context_sees_nothing() {
-    let Some(url) = database_url() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
+    let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
+        eprintln!("SKIPPED: database URLs not set — this test needs Postgres");
         return;
     };
+
+    // ASKED OF `chain_account_states`, AND THE TABLE IT ASKS OF HAS MOVED TWICE.
+    //
+    // It began on `chain_jobs` and passed VACUOUSLY — zero rows against a table
+    // that happened to be empty proves nothing about RLS. #103 then made
+    // `chain_jobs` deliberately visible to this role un-contexted (a queue must
+    // be visible to its drain), a job row appeared, and the vacuum surfaced.
+    //
+    // It moved to `chain_assets` on the note that "the drain widening is ONE
+    // table, and every other chain table remains blind without a context".
+    // Ruling 24 ended that: migration 0037 gives `fiamora_chain` SELECT-only
+    // discovery on `chain_settlements`, `chain_assets` and `chain_asset_seats`,
+    // because a chain event carries no tenant and the watcher cannot enter tenant
+    // scope until it has worked out whose the event is. Four tables now, not one.
+    //
+    // So the property is asserted where it still holds — and this time it is
+    // asserted NON-VACUOUSLY: a row is planted as owner, the owner is made to
+    // confirm it is really there, and only then is the un-contexted count
+    // required to be zero. The contrast IS the assertion, and an empty table can
+    // no longer stand in for RLS working.
+    let owner = sqlx::postgres::PgPool::connect(&owner_url)
+        .await
+        .expect("owner pool");
+    let tag = "cc000000-0000-4000-8000-0000000000";
+    for (t, col) in [
+        ("chain_account_states", "tenant_id"),
+        ("chain_assets", "tenant_id"),
+        ("assets", "tenant_id"),
+        ("legal_entities", "tenant_id"),
+        ("tenants", "id"),
+    ] {
+        sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+            .bind(format!("{tag}01"))
+            .execute(&owner)
+            .await
+            .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+    }
+    sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Blind Co','blind-rls-1')")
+        .bind(format!("{tag}01"))
+        .execute(&owner)
+        .await
+        .expect("tenant");
+    sqlx::query(
+        "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+         values ($1::uuid,$2::uuid,'Blind Ltd','company','GB','BLINDRLS')")
+        .bind(format!("{tag}02")).bind(format!("{tag}01"))
+        .execute(&owner).await.expect("entity");
+    sqlx::query(
+        "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+         values ($1::uuid,$2::uuid,$3::uuid,'Blind','equity_share',10)",
+    )
+    .bind(format!("{tag}03"))
+    .bind(format!("{tag}01"))
+    .bind(format!("{tag}02"))
+    .execute(&owner)
+    .await
+    .expect("asset");
+    let chain_asset: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+         values ($1::uuid,$2::uuid,'ZZBLINDRLS',10,'complete',8123) returning id",
+    )
+    .bind(format!("{tag}01"))
+    .bind(format!("{tag}03"))
+    .fetch_one(&owner)
+    .await
+    .expect("chain asset");
+    sqlx::query(
+        "insert into chain_account_states
+             (tenant_id, chain_asset_id, account_public_key, sealed_state)
+         values ($1::uuid,$2,decode(repeat('5a',32),'hex'),decode('00','hex'))",
+    )
+    .bind(format!("{tag}01"))
+    .bind(chain_asset)
+    .execute(&owner)
+    .await
+    .expect("prover state row");
+
+    let planted: i64 = sqlx::query_scalar("select count(*) from chain_account_states")
+        .fetch_one(&owner)
+        .await
+        .expect("owner counts");
+    assert!(
+        planted > 0,
+        "the fixture must exist, or a zero below would prove nothing — this is the \
+         vacuum that #103 exposed on `chain_jobs`"
+    );
+
     let db = ChainDb::connect(&url)
         .await
         .expect("connect as fiamora_chain");
-
-    // ASKED OF `chain_assets`, NOT `chain_jobs` — and that is a correction the
-    // #103 ruling forced.
-    //
-    // This used to query `chain_jobs`, and it was passing VACUOUSLY: it asserted
-    // zero rows against a table that happened to be empty, so it proved nothing
-    // about RLS. #103 then made `chain_jobs` deliberately visible to this role
-    // un-contexted — a queue must be visible to its drain — and the moment a job
-    // row existed the test failed, which is how the vacuum was found.
-    //
-    // `chain_assets` is where the property still holds, and asserting it there
-    // is asserting it at all: the drain widening is ONE table, and every other
-    // chain table remains blind without a context.
-    let rows = sqlx::query("select count(*)::bigint as n from chain_assets")
+    let rows = sqlx::query("select count(*)::bigint as n from chain_account_states")
         .fetch_one(db.untenanted_pool())
         .await
         .expect("the query itself succeeds — that is the hazard");
@@ -125,7 +199,8 @@ async fn a_query_without_tenant_context_sees_nothing() {
     assert_eq!(
         n, 0,
         "without app.tenant_id the policy matches no rows; a non-zero count here \
-         means RLS is not in force for this role and the substrate has regressed"
+         means RLS is not in force for this role and the substrate has regressed \
+         (the owner can see {planted})"
     );
 }
 

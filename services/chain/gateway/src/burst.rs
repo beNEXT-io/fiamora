@@ -1311,6 +1311,12 @@ mod tests {
     /// now watched by the deterministic gate rather than only by a dial.
     #[test]
     fn a_settlement_builder_without_a_root_refuses_to_build() {
+        // GATED HERE, not only through `probe_leg`. The census guard cannot see
+        // that a helper called on the line above happens to warm the parameters,
+        // and it should not have to: a test reordered so the builder runs first
+        // would be ungated with nothing to notice. It is a `Once` — a load and a
+        // branch — so stating it at the door is cheaper than reasoning about it.
+        crate::warm_dart_parameters();
         let (leg, mut rng) = probe_leg();
         let err = SettlementBuilder::<polymesh_dart::PolymeshLimits>::new(b"fiamora")
             .leg(leg)
@@ -1328,6 +1334,12 @@ mod tests {
     /// about legs, keys or parameters being wrong.
     #[test]
     fn a_settlement_builder_with_a_root_builds() {
+        // GATED HERE, not only through `probe_leg`. The census guard cannot see
+        // that a helper called on the line above happens to warm the parameters,
+        // and it should not have to: a test reordered so the builder runs first
+        // would be ungated with nothing to notice. It is a `Once` — a load and a
+        // branch — so stating it at the door is cheaper than reasoning about it.
+        crate::warm_dart_parameters();
         let (leg, mut rng) = probe_leg();
         let root = empty_asset_root();
         let proof =

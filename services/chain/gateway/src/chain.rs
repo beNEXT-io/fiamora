@@ -1868,6 +1868,8 @@ pub async fn serve() -> Result<()> {
 
     // Immediately, so the panel has a report before the first minute elapses.
     let mut last_full_report = std::time::Instant::now() - Duration::from_secs(3600);
+    // Set once, by a gap the node cannot fill. See the cycle below.
+    let mut watcher_halted = false;
 
     loop {
         // THE PULSE, every cycle. Staleness is how a stopped worker shows on the
@@ -1919,6 +1921,32 @@ pub async fn serve() -> Result<()> {
         // The worker takes whatever is next; only a script names a job.
         if let Err(e) = claim_and_run(&db, &config, &master, salt.as_bytes(), None).await {
             eprintln!("claim failed: {e:#}");
+        }
+
+        // THE WATCHER'S CYCLE — ruling 24. Runs in the same loop as the drain,
+        // deliberately: one process doing one thing at a time is also what keeps
+        // two DART operations from overlapping, and the doc comment above about
+        // "the subscription arrives with PR 8" is now this.
+        if watcher_halted {
+            // Said ONCE, not every five seconds. A halt that floods the log is a
+            // halt nobody reads.
+        } else if let Err(e) = watch_cycle(&db, &config, &master).await.map(|r| {
+            if r.blocks > 0 && (r.harvested > 0 || r.foreign > 0) {
+                report_cycle(&r);
+            }
+        }) {
+            let text = format!("{e:#}");
+            if text.contains("HALTED") {
+                eprintln!("\n════ THE WATCHER HAS HALTED ════");
+                eprintln!("{text}");
+                eprintln!("The drain keeps running; chain-derived state is now STALE.");
+                eprintln!("════════════════════════════════\n");
+                watcher_halted = true;
+            } else {
+                // Ordinary faults — a dropped socket, a slow node — are retried
+                // next cycle. Only a gap halts.
+                eprintln!("watch cycle failed (will retry): {text}");
+            }
         }
 
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -2223,6 +2251,101 @@ async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> 
             // twice may succeed on the third.
             Err(e) => eprintln!("  asset {on_chain} still unreadable: {e:#}"),
         }
+    }
+    Ok(())
+}
+
+/// ONE WATCHER CYCLE — ruling 24, wired into `serve`.
+///
+/// Connects, derives the seat, scans from the cursor to the finalized head, and
+/// reports only when something happened. A quiet chain should be quiet in the
+/// log: the heartbeat already says the worker is alive, and a line every five
+/// seconds saying "nothing" is how a log stops being read.
+///
+/// # How many blocks a cycle may take
+///
+/// Bounded, because a watcher that has been down for a day must not try to
+/// consume a day in one pass. Each block commits with its own cursor advance, so
+/// the bound costs nothing but latency on catch-up and buys a process that can
+/// be stopped at any moment without losing more than one block's work.
+async fn watch_cycle(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+) -> Result<crate::watcher::ScanReport> {
+    use crate::keys::{DerivationLabel, MasterKeySource as _};
+
+    /// A cycle's worth of catch-up. At roughly one finalized block every six
+    /// seconds, 250 is about twenty-five minutes of chain per five-second cycle
+    /// — fast enough to catch up from an outage, small enough that a cycle
+    /// finishes.
+    const MAX_BLOCKS_PER_CYCLE: u64 = 250;
+
+    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
+        .await
+        .context("connecting to the node timed out")??;
+
+    // THE SEAT IS THE PLATFORM'S TIER-0 KEY, one label for every asset — the
+    // same key `create_asset` registers as both mediator and auditor at index 0.
+    // Derived per cycle and dropped with it; nothing here is stored (C8).
+    let seat = master.confidential(&DerivationLabel::platform_tier0())?;
+
+    crate::watcher::scan_once(db, &api, &seat.inner().enc, MAX_BLOCKS_PER_CYCLE).await
+}
+
+/// One line for a cycle worth mentioning.
+///
+/// `serve` calls this only when something happened — a quiet chain should be
+/// quiet in the log, because a line every five seconds saying "nothing" is how a
+/// log stops being read. `watch-once` calls it always, because a person who
+/// typed the command is owed an answer either way.
+fn report_cycle(report: &crate::watcher::ScanReport) {
+    println!(
+        "watcher: blocks {}..{} ({} consumed) — harvested {} (ours {}, external {}), \
+         foreign {} dropped",
+        report.from,
+        report.to,
+        report.blocks,
+        report.harvested,
+        report.ours,
+        report.external,
+        report.foreign
+    );
+}
+
+/// `chain-gateway watch-once` — ONE WATCHER CYCLE, BY HAND.
+///
+/// The operator's door onto ruling 24, and this PR's founder checkpoint: run it
+/// and it says which finalized blocks it consumed, how many events it kept, and
+/// how much foreign traffic it dropped. Run it twice and the second run consumes
+/// only what arrived in between — which is the cursor being real.
+///
+/// Dials a node, so it belongs with the walkthrough's commands rather than in
+/// `pnpm chain` (C54).
+#[tokio::main]
+pub async fn watch_once() -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    println!("── watcher, one cycle ───────────────────────────");
+    println!("network : {}", config.network);
+    println!("node    : {}", config.node_ws);
+    match crate::watcher::cursor(&db).await? {
+        Some(c) => println!("cursor  : block {c}"),
+        None => println!("cursor  : none — this is a cold start"),
+    }
+
+    report_cycle(&watch_cycle(&db, &config, &master).await?);
+
+    match crate::watcher::cursor(&db).await? {
+        Some(c) => println!("cursor  : block {c} (after)"),
+        None => println!("cursor  : still none — nothing was consumed"),
     }
     Ok(())
 }

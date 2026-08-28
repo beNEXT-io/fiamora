@@ -30,6 +30,11 @@ fn main() -> Result<()> {
         // THE WALKTHROUGH'S THREE (PR 6). All three dial a node or a database and
         // none of them belongs in the gate — `pnpm chain` stays network-free (C54).
         "emit-signer-json" => fiamora_chain_gateway::chain::emit_signer_json(),
+        // THE WATCHER, ONE CYCLE — ruling 24. The founder's checkpoint for this
+        // PR: run it, and it reports the block range it consumed and what it
+        // recognised. Dials a node, so it keeps the walkthrough's company and
+        // stays out of the gate (C54).
+        "watch-once" => fiamora_chain_gateway::chain::watch_once(),
         "drain-once" => {
             // An OPTIONAL job id (#121). Absent, the drain takes the next job as a
             // worker does; present, it drains exactly that one — which is what a

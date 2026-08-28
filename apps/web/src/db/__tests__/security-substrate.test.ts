@@ -288,6 +288,18 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // RULING 24, TIER 2. Which key index our seat occupies, read rather than
+        // assumed. SELECT-only and role-scoped, the `chain_jobs_service_drain`
+        // containment: discovery is cross-tenant, action re-enters tenant scope.
+        tbl: "chain_asset_seats",
+        polname: "chain_asset_seats_service_discovery",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
+      },
+      {
         tbl: "chain_asset_seats",
         polname: "chain_asset_seats_tenant_isolation",
         cmd: "*",
@@ -295,6 +307,18 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // RULING 24, TIER 2. `max_asset_id` bounds the trial decryption and is
+        // read from our own catalogue at scan time; a decrypted asset id is
+        // mapped back through `on_chain_asset_id` to learn whose asset it is.
+        tbl: "chain_assets",
+        polname: "chain_assets_service_discovery",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
       },
       {
         tbl: "chain_assets",
@@ -333,6 +357,18 @@ describe("security substrate", () => {
         roles: "fiamora_chain",
         usingExpr: "true",
         checkExpr: "true",
+      },
+      {
+        // RULING 24. Where a cold start begins: our own first recorded activity,
+        // which only this table knows. Un-contexted it returned NULL and the
+        // watcher silently chose the head — "not an error, an empty result".
+        tbl: "chain_evidence",
+        polname: "chain_evidence_service_discovery",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
       },
       {
         tbl: "chain_evidence",
@@ -435,6 +471,20 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // RULING 24, TIER 1. A chain event carries no tenant, so the watcher
+        // cannot enter tenant scope until it knows whose the event is — and
+        // working that out is a read. Measured: without this the service saw
+        // ZERO settlements. If this ever reads `cmd: "*"`, the containment that
+        // makes a cross-tenant read safe has gone.
+        tbl: "chain_settlements",
+        polname: "chain_settlements_service_discovery",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
       },
       {
         tbl: "chain_settlements",
@@ -688,13 +738,20 @@ describe("security substrate", () => {
       // narrow on, so there is no isolation for a widening to escape. The
       // write-widening assertion below re-derives that from the live catalogue
       // rather than trusting this comment.
+      // RULING 24's three discovery reads. Same containment as
+      // `chain_jobs_service_drain` below: FOR SELECT, TO fiamora_chain, and
+      // every mutation afterwards re-enters `with_tenant`.
+      "chain_asset_seats_service_discovery",
+      "chain_assets_service_discovery",
       "chain_events_app_read",
       "chain_events_service_write",
+      "chain_evidence_service_discovery",
       "chain_jobs_service_drain",
       // #108's service self-report. Both of its policies widen, because the
       // table has no tenant column to narrow on — see the census entry above.
       "chain_service_status_app_read",
       "chain_service_status_service_write",
+      "chain_settlements_service_discovery",
       "chain_watcher_cursor_service_write",
       "invitations_token_read",
       "kyc_cases_provider_ref_read",

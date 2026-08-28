@@ -31,6 +31,7 @@
 //! rather than against this comment.
 use anyhow::{Context, Result};
 use codec::{Decode, Encode};
+use uuid::Uuid;
 
 /// The pallet every settlement-lifecycle event belongs to, as the generated
 /// bindings name it. `EventRecord::name()` renders `"{pallet}.{variant}"`.
@@ -241,10 +242,464 @@ pub async fn cursor(db: &crate::db::ChainDb) -> Result<Option<i64>> {
     .await
 }
 
+/// What a settlement turned out to be. Ruling 24's two tiers, plus the answer
+/// that means "not ours".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Classification {
+    /// TIER 1 — ours by reference. We raised it, and the row proves it.
+    Ours {
+        tenant_id: Uuid,
+        settlement_id: Uuid,
+    },
+    /// TIER 2 — external, in one of our assets, found by decrypting a leg with
+    /// our own seat key. R2's default-refuse pipeline owns it from here.
+    External {
+        tenant_id: Uuid,
+        chain_asset_id: Uuid,
+        on_chain_asset_id: u32,
+    },
+    /// Neither. Other people's settlements are not ours to archive.
+    Foreign,
+}
+
+/// TIER 1 — OURS BY REFERENCE, in one query.
+///
+/// Every settlement we originate has its `settlement_ref` in `chain_settlements`
+/// BEFORE the extrinsic exists — C32's row-before-submit, which was built so a
+/// lost acknowledgement could be adopted rather than duplicated, and pays off a
+/// second time here. A ref that matches is ours by origin, and that covers the
+/// adopted and the acknowledgement-lost alike.
+///
+/// O(1) per reference and no cryptography at all, which is the whole reason this
+/// tier goes first: tier 2 costs a trial decryption per leg.
+///
+/// # Cross-tenant by necessity
+///
+/// A chain event carries no tenant, so this read cannot be inside `with_tenant`
+/// — there is nothing yet to scope it to. `chain_settlements_service_discovery`
+/// (migration 0037) is what makes it possible, SELECT-only and role-scoped, and
+/// every write afterwards re-enters tenant scope with the tenant this read
+/// returned. Measured before it existed: the service saw ZERO rows.
+pub async fn classify_by_reference(
+    db: &crate::db::ChainDb,
+    refs: &[[u8; 32]],
+) -> Result<std::collections::HashMap<[u8; 32], Classification>> {
+    if refs.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let owned: Vec<Vec<u8>> = refs.iter().map(|r| r.to_vec()).collect();
+
+    let rows: Vec<(Vec<u8>, Uuid, Uuid)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select settlement_ref, tenant_id, id from chain_settlements
+                      where settlement_ref = any($1)",
+                )
+                .bind(&owned)
+                .fetch_all(&mut **tx)
+                .await
+                .context("tier 1: match settlement references")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    let mut out = std::collections::HashMap::new();
+    for (raw, tenant_id, settlement_id) in rows {
+        let Ok(key) = <[u8; 32]>::try_from(raw.as_slice()) else {
+            // The column has a 32-byte CHECK, so this is unreachable short of a
+            // constraint regression — reported rather than silently skipped,
+            // because a reference of the wrong width matches nothing forever.
+            anyhow::bail!(
+                "a stored settlement reference is {} bytes, not 32",
+                raw.len()
+            );
+        };
+        out.insert(
+            key,
+            Classification::Ours {
+                tenant_id,
+                settlement_id,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// What tier 2 needs to try, read from our own catalogue at scan time.
+///
+/// Ruling 24: "a limit read beats a belief". Both fields come from the database
+/// rather than from a constant, because both are facts about what we have
+/// actually issued and both move when we issue more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatCatalogue {
+    /// The key indices our seats occupy across every asset we have tokenized.
+    ///
+    /// In practice this is `{0}` — `create_asset` puts one platform key at index
+    /// 0 holding both the mediator and the auditor role, costing one of the two
+    /// available slots. It is READ rather than written as `0` because the rider
+    /// says the seat is read, and because an asset created differently would
+    /// otherwise be invisible to the watcher with nothing to notice.
+    pub key_indices: Vec<usize>,
+    /// The highest on-chain asset id we have issued.
+    ///
+    /// Bounds the decryption's search for the asset id. Too low and our own legs
+    /// stop decrypting; too high and every foreign leg costs more to reject. It
+    /// is `max(on_chain_asset_id)` over our assets — the smallest bound that
+    /// cannot exclude one of ours.
+    pub max_asset_id: Option<u32>,
+}
+
+/// Reads the catalogue tier 2 works from.
+///
+/// Cross-tenant, and necessarily so: the watcher does not yet know whose
+/// settlement it is looking at — that is the question tier 2 answers. The two
+/// discovery policies of migration 0037 are what permit it, SELECT-only.
+pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            let indices: Vec<i16> = sqlx::query_scalar(
+                "select distinct seat_index from chain_asset_seats
+                  where is_mediator or is_auditor
+                  order by seat_index",
+            )
+            .fetch_all(&mut **tx)
+            .await
+            .context("read the seat indices we occupy")?;
+
+            let max_asset_id: Option<i64> = sqlx::query_scalar(
+                "select max(on_chain_asset_id) from chain_assets
+                  where on_chain_asset_id is not null",
+            )
+            .fetch_one(&mut **tx)
+            .await
+            .context("read the highest on-chain asset id we have issued")?;
+
+            Ok(SeatCatalogue {
+                key_indices: indices
+                    .into_iter()
+                    .filter(|i| *i >= 0)
+                    .map(|i| i as usize)
+                    .collect(),
+                max_asset_id: max_asset_id.map(crate::widths::asset_id).transpose()?,
+            })
+        })
+    })
+    .await
+}
+
+/// TIER 2 — EXTERNAL BY KEY. One trial decryption per leg, with our seat key.
+///
+/// Returns the cleartext leg if one of our seats can open it, which is the same
+/// thing as "this settlement is in one of our assets": the asset tree's leaf
+/// commits the asset id TOGETHER WITH its registered key set, so a leg in our
+/// asset cannot be constructed without encrypting to our seat. The privacy path
+/// and the enforcement path are the same membership proof.
+///
+/// # `key_index` is passed, never scanned
+///
+/// `try_decrypt_with_key` accepts `None` and will then "try all key indices
+/// until one works" — a loop over somebody else's key set, on every foreign leg
+/// on the chain. We know which seats are ours, so we say. `max_asset_id` is
+/// passed for the same reason: it bounds the decryption's search, and the bound
+/// comes from our own catalogue rather than from a guess.
+pub fn try_open_leg(
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &SeatCatalogue,
+    leg: &polymesh_dart::LegEncrypted,
+) -> Option<polymesh_dart::Leg> {
+    for index in &catalogue.key_indices {
+        // A leg we cannot open is the ORDINARY case — most traffic on a public
+        // chain is not ours — so a failure here is not logged and not an error.
+        // It is the answer "not ours", which is what tier 2 exists to give.
+        if let Ok((opened, _role)) =
+            leg.try_decrypt_with_key(seat, Some(*index), catalogue.max_asset_id)
+        {
+            return Some(opened);
+        }
+    }
+    None
+}
+
+/// Maps an opened leg's cleartext asset id back to whose asset it is.
+///
+/// The last step of tier 2: decryption says WHICH asset, this says WHOSE. Both
+/// halves are needed before anything can be written, because every write from
+/// here re-enters `with_tenant` and needs a tenant to enter with.
+pub async fn owner_of_asset(
+    db: &crate::db::ChainDb,
+    on_chain_asset_id: u32,
+) -> Result<Option<(Uuid, Uuid)>> {
+    let id = i64::from(on_chain_asset_id);
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "select tenant_id, id from chain_assets where on_chain_asset_id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .context("map an on-chain asset id back to its tenant")?;
+            Ok(row)
+        })
+    })
+    .await
+}
+
+/// What one scan cycle did. Printed by `serve`, so an operator can see the
+/// watcher keeping up — or not — without reading the database.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    pub from: i64,
+    pub to: i64,
+    pub blocks: u64,
+    pub harvested: u64,
+    pub ours: u64,
+    pub external: u64,
+    pub foreign: u64,
+}
+
+/// WHERE A WATCHER THAT HAS NEVER RUN SHOULD START.
+///
+/// Not block zero. Ruling 24 bounds the backfill at our own first recorded
+/// activity, and `chain_evidence` knows it: every confirmed extrinsic we have
+/// ever submitted wrote a row with its block number. Before that block there is
+/// nothing of ours on the chain by definition, so scanning it would be reading
+/// twenty-five million blocks of other people's traffic to find nothing.
+///
+/// No evidence at all means we have never submitted anything, so there is
+/// nothing behind us and the watcher starts at the head.
+pub async fn backfill_start(db: &crate::db::ChainDb, head: i64) -> Result<i64> {
+    let first: Option<i64> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let v = sqlx::query_scalar(
+                    "select min(block_number) from chain_evidence where block_number > 0",
+                )
+                .fetch_one(&mut **tx)
+                .await
+                .context("find our first recorded activity")?;
+                Ok(v)
+            })
+        })
+        .await?;
+    Ok(first.unwrap_or(head))
+}
+
+/// ONE SCAN CYCLE — finalized blocks only, cursor-driven, bounded.
+///
+/// # Finalized only, which answers the reorg question by declining it
+///
+/// Polymesh finalizes under GRANDPA, and a finalized block cannot be
+/// reorganized short of chain catastrophe. So rather than detecting and undoing
+/// reorgs — into an append-only harvest, where undoing is not available — the
+/// watcher consumes nothing that could still be reorganized. The cost is seconds
+/// of lag, which this system already pays everywhere.
+///
+/// # Bounded per cycle
+///
+/// A watcher that has been down for a day must not try to consume a day in one
+/// transaction. `max_blocks` caps the cycle; the cursor makes the next cycle
+/// resume exactly where this one stopped, and each block commits with its own
+/// cursor advance so a crash mid-catch-up loses at most one block's work.
+pub async fn scan_once(
+    db: &crate::db::ChainDb,
+    api: &crate::Api,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    max_blocks: u64,
+) -> Result<ScanReport> {
+    use crate::ChainApi as _;
+
+    let head_hash = api
+        .client()
+        .get_finalized_block()
+        .await
+        .context("read the finalized head")?;
+    let head = api
+        .client()
+        .get_block_header(Some(head_hash))
+        .await
+        .context("read the finalized head's header")?
+        .context("the finalized head has no header")?
+        .number;
+    let head = i64::from(head);
+
+    let from = match cursor(db).await? {
+        Some(c) => c + 1,
+        None => backfill_start(db, head).await?,
+    };
+    if from > head {
+        return Ok(ScanReport {
+            from,
+            to: head,
+            ..Default::default()
+        });
+    }
+    let to = head.min(from + i64::try_from(max_blocks).unwrap_or(i64::MAX) - 1);
+
+    let catalogue = seat_catalogue(db).await?;
+    let mut report = ScanReport {
+        from,
+        to,
+        ..Default::default()
+    };
+
+    for block in from..=to {
+        let number = u32::try_from(block).context("block number does not fit a u32")?;
+        let Some(hash) = api
+            .client()
+            .get_block_hash(number)
+            .await
+            .context("resolve a block hash")?
+        else {
+            // HALTS LOUD, never skips. A block the node cannot give us is either
+            // beneath a pruning horizon or a node fault, and both mean the
+            // harvest would acquire a GAP — which is exactly the thing ruling 23's
+            // halt later blames on the watcher. Skipping would hide it.
+            anyhow::bail!(
+                "HALTED: block {block} is not available from this node (finalized head is \
+                 {head}). The cursor is beneath the node's retention horizon, or the node is \
+                 faulty. Point the watcher at an archive node, or — if that block predates \
+                 our first recorded activity — move the cursor forward deliberately. Do NOT \
+                 let it skip: a gap in the harvest is a gap in the replay history."
+            );
+        };
+
+        let records = api
+            .block_events(Some(hash))
+            .await
+            .with_context(|| format!("read events for block {block}"))?;
+        let harvested = harvest_block(block, &records)?;
+        report.blocks += 1;
+
+        if harvested.is_empty() {
+            // Still commits: the cursor must move, or the block is consumed again.
+            commit_block(db, block, &[]).await?;
+            continue;
+        }
+
+        let refs: Vec<[u8; 32]> = {
+            let mut v: Vec<[u8; 32]> = harvested.iter().map(|h| h.settlement_ref).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let known = classify_by_reference(db, &refs).await?;
+
+        let mut keep = Vec::new();
+        for event in harvested {
+            let verdict = match known.get(&event.settlement_ref) {
+                Some(c) => c.clone(),
+                None => classify_by_key(db, api, seat, &catalogue, &event.settlement_ref).await?,
+            };
+            match verdict {
+                Classification::Ours { .. } => {
+                    report.ours += 1;
+                    keep.push(event);
+                }
+                Classification::External { .. } => {
+                    report.external += 1;
+                    keep.push(event);
+                }
+                // DROPPED UNRECORDED. Other people's settlements are not ours to
+                // archive, and with a gapless cursor an unknown reference IS
+                // foreign: every settlement of ours passed through tier 1 with a
+                // row written before its extrinsic existed, so a reference we do
+                // not hold is one we never raised.
+                Classification::Foreign => report.foreign += 1,
+            }
+        }
+
+        report.harvested += commit_block(db, block, &keep).await?;
+    }
+
+    Ok(report)
+}
+
+/// TIER 2, for one unmatched reference.
+///
+/// Reads the settlement's legs from `SettlementLegs` — typed, through the
+/// generated accessor, rather than by walking the event's SCALE payload — and
+/// offers each to our seat key.
+///
+/// # A limitation, stated rather than discovered later
+///
+/// Chain-side settlement storage is cleaned up at finalization. A settlement
+/// already finalized when we reach it therefore has no legs to read, and tier 2
+/// cannot classify it. That is an argument for the watcher keeping UP rather
+/// than backfilling deeply, and it is why `backfill_start` bounds the start at
+/// our own first activity instead of reaching for the whole chain.
+pub async fn classify_by_key(
+    db: &crate::db::ChainDb,
+    api: &crate::Api,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &SeatCatalogue,
+    settlement_ref: &[u8; 32],
+) -> Result<Classification> {
+    let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
+        Decode::decode(&mut &polymesh_dart::SettlementRef(*settlement_ref).encode()[..])
+            .context("the reference as the chain's own type")?;
+
+    let legs = api
+        .query()
+        .confidential_assets()
+        .settlement_leg_count(chain_ref.clone())
+        .await
+        .context("read the settlement's leg count")?
+        .unwrap_or(0);
+
+    for leg_id in 0..legs.min(u32::from(MAX_LEGS_CEILING)) {
+        let id = u8::try_from(leg_id).context("leg id does not fit a u8")?;
+        let Some(encrypted) = api
+            .query()
+            .confidential_assets()
+            .settlement_legs(chain_ref.clone(), id)
+            .await
+            .context("read a settlement leg")?
+        else {
+            continue;
+        };
+        let ours: polymesh_dart::LegEncrypted =
+            Decode::decode(&mut &encrypted.encode()[..]).context("the leg as the prover's type")?;
+
+        let Some(opened) = try_open_leg(seat, catalogue, &ours) else {
+            continue;
+        };
+        let Some((tenant_id, chain_asset_id)) = owner_of_asset(db, opened.asset_id).await? else {
+            // Our seat opened it but the asset is not in our catalogue. That
+            // should be unreachable — the seat is per-asset — so it is reported
+            // rather than quietly treated as foreign.
+            anyhow::bail!(
+                "a leg decrypted under our seat key names asset {} which is not in our \
+                 catalogue — the seat and the catalogue disagree about what we issued",
+                opened.asset_id
+            );
+        };
+        return Ok(Classification::External {
+            tenant_id,
+            chain_asset_id,
+            on_chain_asset_id: opened.asset_id,
+        });
+    }
+    Ok(Classification::Foreign)
+}
+
+/// A belt on the leg loop, not the authority.
+///
+/// The authority is `MaxSettlementLegs`, read from the chain's constants — this
+/// only stops a corrupt or hostile leg count from spinning the loop. It is
+/// deliberately above the chain's own limit so it can never be the thing that
+/// refuses a legitimate settlement.
+const MAX_LEGS_CEILING: u8 = 64;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::{EnvMasterSeed, MasterKeySource as _};
     use polymesh_api_client::EnumInfo as _;
+
+    const MASTER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
     /// The runtime event's own SCALE shape, assembled by hand so the decoder can
     /// be exercised with no chain: `[pallet_index, variant_index, fields…]`.
@@ -436,7 +891,20 @@ mod tests {
 
     /// A block range above everything the table already holds AND above the
     /// cursor, so each run is fresh without deleting anything.
-    async fn fresh_base(db: &crate::db::ChainDb) -> i64 {
+    ///
+    /// `lane` SEPARATES CONCURRENT TESTS, and it is not optional. Two tests can
+    /// compute the same base at the same moment — cargo runs them in parallel and
+    /// the query is a snapshot, not a reservation — and then write to the same
+    /// blocks. Measured: without lanes,
+    /// `a_failed_cursor_takes_the_harvest_down_with_it` failed about one run in
+    /// six, because another test's rows landed in the range its residue check
+    /// counts, and the residue check then reported an atomicity failure that had
+    /// not happened. A guard that cries wolf one time in six is worse than no
+    /// guard: it teaches the reader to re-run.
+    ///
+    /// Lanes are 250 apart and the base steps by 1000, so lanes never overlap
+    /// within a run and runs never overlap each other.
+    async fn fresh_base(db: &crate::db::ChainDb, lane: i64) -> i64 {
         db.untenanted_transaction(move |tx| {
             Box::pin(async move {
                 let highest: Option<i64> =
@@ -448,7 +916,7 @@ mod tests {
                 )
                 .fetch_optional(&mut **tx)
                 .await?;
-                Ok(highest.unwrap_or(0).max(cursor.unwrap_or(0)) + 1_000)
+                Ok(highest.unwrap_or(0).max(cursor.unwrap_or(0)) + 1_000 + lane * 250)
             })
         })
         .await
@@ -482,7 +950,7 @@ mod tests {
             eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
-        let block = fresh_base(&db).await;
+        let block = fresh_base(&db, 0).await;
         let events = vec![
             at(block, 4, "ConfidentialAssets.SettlementCreated", 0xa1),
             at(block, 9, "ConfidentialAssets.SenderAffirmed", 0xa1),
@@ -521,7 +989,7 @@ mod tests {
             eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
-        let block = fresh_base(&db).await;
+        let block = fresh_base(&db, 1).await;
         let events = vec![at(block, 0, "ConfidentialAssets.ReceiverClaimed", 0xb2)];
 
         let err = commit_block(&db, -1, &events)
@@ -555,7 +1023,7 @@ mod tests {
             eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
-        let target = fresh_base(&db).await;
+        let target = fresh_base(&db, 2).await;
 
         let written = commit_block(&db, target, &[]).await.expect("empty block");
         assert_eq!(written, 0, "there was nothing to write");
@@ -570,6 +1038,376 @@ mod tests {
             cursor(&db).await.expect("read"),
             Some(target),
             "re-harvesting an older block must not move the frontier back"
+        );
+    }
+
+    // ── the two tiers, against a live database ─────────────────────────────
+    //
+    // EVERY QUERY IN THIS MODULE RUNS HERE. `sqlx::query` with a string literal
+    // is not checked at compile time, so a wrong column name builds cleanly and
+    // fails in production — `seat_index` was written as `slot_index` in the
+    // first draft and nothing but this class of test would have caught it.
+
+    async fn owner() -> Option<sqlx::PgPool> {
+        dotenvy::from_path("../.env").ok();
+        dotenvy::from_path(".env").ok();
+        let url = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty())?;
+        Some(sqlx::PgPool::connect(&url).await.expect("owner pool"))
+    }
+
+    /// A tenant with one tokenized asset, one seat and one settlement.
+    async fn seed_tier_fixture(owner: &sqlx::PgPool, n: u8) -> (Uuid, [u8; 32], i64) {
+        let f = |slot: u8| format!("11ffee00-{n:04}-4000-8000-{slot:012}");
+        let (tenant, entity, asset) = (f(1), f(2), f(3));
+        for t in [
+            // ORDER IS THE FOREIGN KEYS' ORDER, children first. `chain_evidence`
+            // joined this list when a test started planting one: without it the
+            // sweep failed on `chain_assets` with an FK violation, which is the
+            // sweep telling the truth about what it had not been told about.
+            "chain_evidence",
+            "chain_asset_seats",
+            "chain_settlements",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Tier Co',$2)")
+            .bind(&tenant)
+            .bind(format!("tier-24-{n}"))
+            .execute(owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Tier Ltd','company','GB',$3)")
+            .bind(&entity).bind(&tenant).bind(format!("TIER24{n:02}"))
+            .execute(owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Tier Ordinaries','equity_share',500)",
+        )
+        .bind(&asset)
+        .bind(&tenant)
+        .bind(&entity)
+        .execute(owner)
+        .await
+        .expect("asset");
+
+        let on_chain = 7_000_i64 + i64::from(n);
+        let chain_asset: Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,500,'complete',$4) returning id")
+            .bind(&tenant).bind(&asset).bind(format!("ZZTIER{n:04}")).bind(on_chain)
+            .fetch_one(owner).await.expect("chain asset");
+
+        // The seat as `read_asset_back` records it: one key, both roles, index 0.
+        sqlx::query(
+            "insert into chain_asset_seats
+                 (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+                  is_mediator, is_auditor, observed_at)
+             values ($1::uuid,$2::uuid,0,decode(repeat($3,32),'hex'),decode(repeat($3,32),'hex'),
+                     true,true,now())",
+        )
+        .bind(&tenant)
+        .bind(chain_asset)
+        .bind(format!("{:02x}", 0x40 + n))
+        .execute(owner)
+        .await
+        .expect("seat");
+
+        let mut r = [0u8; 32];
+        r[0] = 0x77;
+        r[1] = n;
+        let settlement_ref = r;
+        sqlx::query(
+            "insert into chain_settlements (tenant_id,origin,settlement_ref,domain_state)
+             values ($1::uuid,'external',$2,'pending')",
+        )
+        .bind(&tenant)
+        .bind(settlement_ref.to_vec())
+        .execute(owner)
+        .await
+        .expect("settlement");
+
+        (tenant.parse().unwrap(), settlement_ref, on_chain)
+    }
+
+    /// TIER 1 RECOGNISES OURS AND SAYS NOTHING ABOUT THE REST.
+    ///
+    /// And it does so across tenants without a tenant context — which is the
+    /// whole point of migration 0037 and was ZERO rows before it existed.
+    #[tokio::test]
+    async fn tier_one_matches_our_references_across_tenants() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (tenant, ours, _) = seed_tier_fixture(&owner, 1).await;
+        let stranger = [0x99u8; 32];
+
+        let found = classify_by_reference(&db, &[ours, stranger])
+            .await
+            .expect("tier 1");
+
+        assert_eq!(
+            found.get(&ours),
+            Some(&Classification::Ours {
+                tenant_id: tenant,
+                settlement_id: found
+                    .get(&ours)
+                    .and_then(|c| match c {
+                        Classification::Ours { settlement_id, .. } => Some(*settlement_id),
+                        _ => None,
+                    })
+                    .expect("ours"),
+            }),
+            "a reference we raised must come back as ours, with its tenant"
+        );
+        assert!(
+            !found.contains_key(&stranger),
+            "a reference we never raised must not be claimed"
+        );
+
+        // OVER-CLAIMING IS THE REAL HAZARD, and asserting only the two above
+        // could not see it: a query that returned EVERY settlement still passes
+        // both, because the stranger's reference is simply not a stored one.
+        // Proven by mutation — `where settlement_ref = any($1)` replaced with
+        // `where settlement_ref is not null` left this test green until the
+        // assertion below existed.
+        //
+        // It matters because tier 1's answer decides ownership: a settlement
+        // claimed as ours skips tier 2 entirely and is written against whatever
+        // tenant came back with it.
+        let asked: std::collections::HashSet<[u8; 32]> = [ours, stranger].into_iter().collect();
+        for key in found.keys() {
+            assert!(
+                asked.contains(key),
+                "tier 1 returned a reference nobody asked about: {}",
+                hex::encode(key)
+            );
+        }
+
+        // And a second tenant's settlement, never asked about, must not appear.
+        let (_, other, _) = seed_tier_fixture(&owner, 4).await;
+        let again = classify_by_reference(&db, &[ours]).await.expect("tier 1");
+        assert!(
+            !again.contains_key(&other),
+            "another tenant's settlement must not arrive with ours"
+        );
+        assert_eq!(
+            again.len(),
+            1,
+            "exactly what was asked for, and nothing else"
+        );
+    }
+
+    /// AN EMPTY QUERY IS NOT A QUERY. Tier 1 with nothing to look up must not
+    /// issue `= any('{}')` and must not error — the scan loop calls it on every
+    /// block, and most blocks carry nothing.
+    #[tokio::test]
+    async fn tier_one_on_an_empty_block_asks_nothing() {
+        let Some(db) = db().await else {
+            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
+            return;
+        };
+        assert!(classify_by_reference(&db, &[])
+            .await
+            .expect("an empty lookup is not an error")
+            .is_empty());
+    }
+
+    /// THE CATALOGUE IS READ, AND ITS COLUMN NAMES ARE REAL.
+    ///
+    /// `seat_index` was `slot_index` in the first draft — a name that built
+    /// cleanly and would have failed on the first scan. This is the test that
+    /// makes the query's column names part of the gate.
+    #[tokio::test]
+    async fn the_seat_catalogue_reads_what_we_actually_registered() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (_, _, on_chain) = seed_tier_fixture(&owner, 2).await;
+
+        let catalogue = seat_catalogue(&db).await.expect("catalogue");
+        assert!(
+            catalogue.key_indices.contains(&0),
+            "our seat sits at index 0 — one key, both roles: {:?}",
+            catalogue.key_indices
+        );
+        let max = catalogue
+            .max_asset_id
+            .expect("we have issued at least one asset");
+        assert!(
+            i64::from(max) >= on_chain,
+            "the bound must not exclude an asset we issued ({max} < {on_chain})"
+        );
+    }
+
+    /// AND THE DECRYPTED ASSET MAPS BACK TO WHOSE IT IS.
+    ///
+    /// Tier 2's last step: decryption says WHICH asset, this says WHOSE. Without
+    /// it there is no tenant to re-enter scope with, and nothing can be written.
+    #[tokio::test]
+    async fn an_on_chain_asset_id_maps_back_to_its_tenant() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (tenant, _, on_chain) = seed_tier_fixture(&owner, 3).await;
+
+        let got = owner_of_asset(&db, u32::try_from(on_chain).unwrap())
+            .await
+            .expect("lookup")
+            .expect("the asset is ours");
+        assert_eq!(
+            got.0, tenant,
+            "the tenant the write will re-enter scope with"
+        );
+
+        assert!(
+            owner_of_asset(&db, 4_294_967_295)
+                .await
+                .expect("lookup")
+                .is_none(),
+            "an asset we never issued belongs to nobody here"
+        );
+    }
+
+    /// TIER 2'S CLAIM, PROVEN BOTH WAYS AND OFFLINE.
+    ///
+    /// The claim is that our seat key opens legs in OUR assets and nothing else,
+    /// which is what makes "it decrypted" mean "this is in one of our assets".
+    /// A test that only checked the positive half would pass just as well if
+    /// `try_open_leg` returned the first thing it was handed.
+    ///
+    /// No chain and no proof: `Leg::encrypt` produces the ciphertext directly,
+    /// which is the same `LegEncrypted` the pallet stores.
+    #[test]
+    fn our_seat_opens_our_legs_and_nobody_else_s() {
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        crate::warm_dart_parameters();
+
+        let master = EnvMasterSeed::new(MASTER.into());
+        let ours = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("our platform seat");
+        let stranger = master
+            .confidential(&crate::keys::DerivationLabel::issuer("some-other-house"))
+            .expect("somebody else's seat");
+        let sender = master
+            .confidential(&crate::keys::DerivationLabel::issuer("sender"))
+            .expect("a sender");
+        let receiver = master
+            .confidential(&crate::keys::DerivationLabel::investor("receiver"))
+            .expect("a receiver");
+
+        const OUR_ASSET: u32 = 4_242;
+        const THEIR_ASSET: u32 = 9_999;
+        let amount = 250u64;
+
+        // A leg encrypted to an asset whose seats are OURS, exactly as
+        // `create_asset` registers them: one key at index 0, both roles.
+        let build = |seat: &crate::keys::ConfidentialKeys, asset_id: u32| {
+            let p = seat.inner().public_keys();
+            let state = AssetState::new::<PolymeshLimits>(asset_id, &[(p.acct, p.enc)], &[p.enc])
+                .expect("an asset state");
+            let (enc_keys, med_keys) = state
+                .get_encryption_and_mediator_keys()
+                .expect("the seat's keys");
+            let leg = Leg::new(
+                sender.inner().public_keys().enc,
+                receiver.inner().public_keys().enc,
+                asset_id,
+                amount,
+            )
+            .expect("a leg");
+            let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+            let (_, encrypted, _) = leg
+                .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+                .expect("encrypt the leg");
+            encrypted
+        };
+
+        let catalogue = SeatCatalogue {
+            key_indices: vec![0],
+            max_asset_id: Some(10_000),
+        };
+        let our_seat = &ours.inner().enc;
+
+        // POSITIVE — a leg in our asset opens, and yields the cleartext the
+        // watcher needs: which asset, and for how much.
+        let opened = try_open_leg(our_seat, &catalogue, &build(&ours, OUR_ASSET))
+            .expect("our seat must open a leg in our own asset");
+        assert_eq!(
+            opened.asset_id, OUR_ASSET,
+            "and the cleartext asset id is what maps the settlement to a tenant"
+        );
+        assert_eq!(opened.amount, amount, "with the amount in the clear too");
+
+        // NEGATIVE — a leg encrypted to somebody else's seats does not open.
+        // This is the ordinary case on a public chain and it must be silent.
+        assert!(
+            try_open_leg(our_seat, &catalogue, &build(&stranger, THEIR_ASSET)).is_none(),
+            "a leg encrypted to another house's seat must not open under ours — if it \
+             does, 'it decrypted' has stopped meaning 'this is in one of our assets'"
+        );
+    }
+
+    /// A BACKFILL STARTS AT OUR OWN FIRST ACTIVITY, NOT AT BLOCK ZERO.
+    ///
+    /// Before our first extrinsic there is nothing of ours on the chain by
+    /// definition, so scanning it would be reading twenty-five million blocks of
+    /// other people's traffic to find nothing.
+    #[tokio::test]
+    async fn a_backfill_starts_where_our_history_does() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (_, _, _) = seed_tier_fixture(&owner, 5).await;
+        let f = |slot: u8| format!("11ffee00-{:04}-4000-8000-{slot:012}", 5);
+        let chain_asset: Uuid =
+            sqlx::query_scalar("select id from chain_assets where tenant_id = $1::uuid")
+                .bind(f(1))
+                .fetch_one(&owner)
+                .await
+                .expect("the fixture's chain asset");
+
+        sqlx::query(
+            "insert into chain_evidence
+                 (tenant_id, chain_asset_id, step, extrinsic_hash, block_number, block_hash, events, observed_at)
+             values ($1::uuid, $2, 'create_asset', decode('aa','hex'), $3, '0xdead', '{}', now())",
+        )
+        .bind(f(1))
+        .bind(chain_asset)
+        .bind(25_581_035_i64)
+        .execute(&owner)
+        .await
+        .expect("evidence row");
+
+        let start = backfill_start(&db, 99_999_999)
+            .await
+            .expect("backfill start");
+        assert!(
+            start <= 25_581_035,
+            "the backfill must start at or before our earliest recorded activity, not at \
+             the head — got {start}"
+        );
+        assert!(
+            start > 0,
+            "and not at block zero, which is twenty-five million blocks of other \
+             people's traffic"
         );
     }
 }
