@@ -187,10 +187,18 @@ async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
         "a persisted verdict must be linked to its settlement before anything is signed"
     );
 
-    // The affirmation itself is not built yet, so the job is DEFERRED rather
-    // than done — an unfinished obligation reported as unfinished.
-    let (state, _) = job_row(&owner, job).await;
+    // THEN IT DEFERS, AND ON A NAMED PRECONDITION. This fixture records no
+    // mediator seat for the settlement's asset — seats are read back after a
+    // burst — so the runner waits rather than affirming under an assumed index.
+    // That is also what keeps this test network-free (C52): it stops before the
+    // node is ever dialled, while still proving the gate ran and linked.
+    let (state, why) = job_row(&owner, job).await;
     assert_eq!(state, "queued", "the gate passed; the work is not finished");
+    assert!(
+        why.unwrap_or_default()
+            .contains("no recorded mediator seat"),
+        "and it must wait for a NAMED precondition, not fail vaguely"
+    );
 }
 
 /// RED ARM — a verdict that exists nowhere fails the job, and NOTHING is signed.

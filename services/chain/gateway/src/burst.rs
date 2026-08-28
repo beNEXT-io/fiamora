@@ -1215,6 +1215,111 @@ pub async fn run(
     ))
 }
 
+/// BUILDS THE MEDIATOR'S AFFIRMATION — pure, and that is deliberate.
+///
+/// No chain, no submission, no database. Everything it needs is an argument, so
+/// the construction can be exercised in the deterministic gate exactly as tier
+/// 2's decryption is (C52), and only the submission needs a node.
+///
+/// # `accept` arrives already proven
+///
+/// The caller does not decide it. Ruling 26 puts the outcome in the job's params
+/// as a NAMED value and the widened key
+/// `chain_settlements_tenant_verdict_fk (tenant_id, verdict_id, verdict_allowed)`
+/// refuses the absent, the cross-tenant and the mismatched alike — so by the
+/// time a boolean reaches this function, the database has sworn a persisted
+/// verdict of this tenant's said exactly that. No truth value exists here that
+/// the schema has not already confirmed.
+///
+/// # The seat index is read, not assumed
+///
+/// `key_index` says WHICH mediator we are, and it indexes into the asset's
+/// registered encryption-key set. Our `create_asset` puts one platform key at
+/// index 0 holding both roles, but the caller reads that from
+/// `chain_asset_seats` rather than writing `0` here — the seats rider, and the
+/// reason an asset registered differently would otherwise affirm as the wrong
+/// mediator or fail to decrypt at all.
+pub fn build_mediator_affirmation(
+    leg_ref: &polymesh_dart::LegRef,
+    leg: &polymesh_dart::LegEncrypted,
+    seat: &crate::keys::ConfidentialKeys,
+    key_index: u8,
+    accept: bool,
+) -> Result<polymesh_dart::MediatorAffirmationProof<polymesh_dart::PolymeshLimits>> {
+    crate::warm_dart_parameters();
+
+    // THE MEDIATOR'S OWN SLICE OF THE LEG. A leg carries an encryption per
+    // registered mediator; this takes ours by index, and fails rather than
+    // guessing if the asset has no seat there.
+    let mine = leg.mediator_encryption(key_index).map_err(|e| {
+        anyhow::anyhow!(
+            "the leg carries no mediator encryption at seat {key_index}: {e:?} — the asset's \
+             registered seats and the index we affirmed under disagree"
+        )
+    })?;
+
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::MediatorAffirmationProof::new(
+        &mut rng,
+        leg_ref,
+        &mine,
+        seat.inner(),
+        key_index,
+        accept,
+    )
+    .map_err(|e| anyhow::anyhow!("build the mediator affirmation: {e:?}"))
+}
+
+/// Submits a mediator affirmation and confirms it.
+///
+/// The two-phase `submit` is used like every other extrinsic here, so a pool
+/// refusal and a lost result stay distinguishable (#113/#115) and an included
+/// dispatch failure is a decision rather than an unknown.
+pub async fn submit_mediator_affirmation(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::MediatorAffirmationProof<polymesh_dart::PolymeshLimits>,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &proof.encode()[..]).context("the affirmation into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .mediator_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "mediator_affirmation", call).await?;
+    confirm("mediator_affirmation", &mut res).await
+}
+
+/// Reads a settlement's leg ciphertext from the chain.
+///
+/// FROM THE CHAIN, NOT OUR TABLES. The mediator's encryption slice is carved out
+/// of this exact ciphertext, and the proof is built against it — a local copy
+/// could differ in a way only the verifier would notice, and by then a fee is
+/// spent.
+pub async fn read_settlement_leg(
+    ctx: &BurstContext,
+    settlement: polymesh_dart::SettlementRef,
+    leg_id: u8,
+) -> Result<polymesh_dart::LegEncrypted> {
+    let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
+        Decode::decode(&mut &settlement.encode()[..])
+            .context("the reference as the chain's own type")?;
+    let raw = ctx
+        .api
+        .query()
+        .confidential_assets()
+        .settlement_legs(chain_ref, leg_id)
+        .await
+        .context("read the settlement leg")?
+        .with_context(|| {
+            format!(
+                "the chain holds no leg {leg_id} for this settlement — it may already have been \
+                 finalized, which cleans its legs up"
+            )
+        })?;
+    Decode::decode(&mut &raw.encode()[..]).context("the leg as the prover's type")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1532,5 +1637,127 @@ mod tests {
         let contract = crate::jobs::tests_support::committed_contract();
         let label = subject_label_for(contract.get("params")).unwrap();
         assert_eq!(label.as_str(), format!("issuer/{ENTITY_A}"));
+    }
+
+    /// THE MEDIATOR'S AFFIRMATION, BUILT OFFLINE — the first proof this PR signs.
+    ///
+    /// No chain: a leg is encrypted to our seat directly, the mediator's slice is
+    /// taken out of it by index, and the proof is built and VERIFIED against that
+    /// same slice. `verify` is the crate's own check, so this is not a test that
+    /// the constructor returned something — it is a test that what it returned
+    /// satisfies the verifier the pallet will run.
+    ///
+    /// Both directions, because `accept` is the whole decision: an approval and a
+    /// rejection must each build and each verify, and a constructor that ignored
+    /// the flag would pass a test that only tried one.
+    #[test]
+    fn the_mediator_affirmation_builds_and_verifies_both_ways() {
+        use polymesh_dart::{AssetState, Leg, LegRef, PolymeshLimits, SettlementRef};
+        crate::warm_dart_parameters();
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let issuer = source
+            .confidential(&DerivationLabel::issuer("aff-e1"))
+            .expect("issuer");
+        let investor = source
+            .confidential(&DerivationLabel::investor("aff-p1"))
+            .expect("investor");
+
+        // The asset registers our platform key at index 0 holding BOTH roles,
+        // exactly as `create_asset` does.
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(11, &[(p.acct, p.enc)], &[p.enc])
+            .expect("an asset state");
+        let (enc_keys, med_keys) = asset
+            .get_encryption_and_mediator_keys()
+            .expect("the seat's keys");
+
+        let leg = Leg::new(
+            issuer.inner().public_keys().enc,
+            investor.inner().public_keys().enc,
+            11,
+            500,
+        )
+        .expect("a leg");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = leg
+            .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+
+        let leg_ref = LegRef::new(SettlementRef([9u8; 32]), 0);
+        let mine = encrypted
+            .mediator_encryption(0)
+            .expect("our seat's slice of the leg");
+
+        for accept in [true, false] {
+            let proof = build_mediator_affirmation(&leg_ref, &encrypted, &seat, 0, accept)
+                .unwrap_or_else(|e| panic!("build with accept={accept}: {e:#}"));
+            assert_eq!(
+                proof.accept, accept,
+                "the proof must carry the decision it was built with"
+            );
+            assert_eq!(proof.key_index, 0, "and the seat it was built under");
+            proof
+                .verify(&mine)
+                .unwrap_or_else(|e| panic!("verify with accept={accept}: {e:?}"));
+        }
+    }
+
+    /// A SEAT WE DO NOT OCCUPY REFUSES, rather than affirming as somebody else.
+    ///
+    /// `key_index` indexes the asset's registered encryption keys. Asking for an
+    /// index the leg has no mediator at must fail loudly — an affirmation built
+    /// under the wrong seat is either unverifiable or, worse, a signature
+    /// attributed to a mediator who did not make it.
+    #[test]
+    fn an_affirmation_under_a_seat_we_do_not_hold_refuses() {
+        use polymesh_dart::{AssetState, Leg, LegRef, PolymeshLimits, SettlementRef};
+        crate::warm_dart_parameters();
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(12, &[(p.acct, p.enc)], &[p.enc])
+            .expect("an asset state");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        // DISTINCT PARTIES. The crate refuses a leg from an account to itself
+        // (`SameSenderAndReceiverNotAllowed`) — a rule worth knowing, and one the
+        // first draft of this fixture tripped over.
+        let from = source
+            .confidential(&DerivationLabel::issuer("aff-e2"))
+            .expect("sender");
+        let to = source
+            .confidential(&DerivationLabel::investor("aff-p2"))
+            .expect("receiver");
+        let leg = Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            12,
+            1,
+        )
+        .expect("a leg");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = leg
+            .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+
+        let leg_ref = LegRef::new(SettlementRef([3u8; 32]), 0);
+        // The asset has ONE mediator, at index 0. Seat 7 is nobody's.
+        let err = build_mediator_affirmation(&leg_ref, &encrypted, &seat, 7, true)
+            .expect_err("a seat we do not hold must refuse");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("no mediator encryption at seat 7"),
+            "the refusal must name the seat: {text}"
+        );
     }
 }

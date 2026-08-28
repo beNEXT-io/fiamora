@@ -2578,8 +2578,8 @@ async fn link_verdict(
 /// the idempotency key (C24).
 async fn run_mediate_job(
     db: &crate::db::ChainDb,
-    _config: &Config,
-    _master: &crate::keys::EnvMasterSeed,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
     job: &crate::jobs::Job,
 ) -> Result<JobOutcome> {
     let (settlement, verdict) = job.domain_ref.split_once(':').with_context(|| {
@@ -2616,22 +2616,73 @@ async fn run_mediate_job(
     // happened. The gate is what ruling 25 settles; the mediator's proof and its
     // submission follow, and marking this `Done` now would report a signature
     // that does not exist — the exact class of untruth C48a forbids on the panel.
-    // NOT `Done`. The gate is what ruling 25 settles; the mediator's affirmation
-    // proof needs the verdict's OUTCOME — accept or reject — and the service
-    // holds no grant on `verdicts` to read it with. Marking this job done would
-    // report a signature that does not exist, which is the class of untruth
-    // C48a forbids on the panel and a worse one here, because a producer would
-    // believe a mediator had affirmed.
-    //
-    // Deferred re-queues it, so the obligation survives until the affirmation
-    // lands. See the deferral message: it names what is missing rather than
-    // reading as a transient fault.
-    // DEFERRED MEANS THE RUNNER RE-QUEUES IT. `JobOutcome::Deferred` only tells
-    // the caller not to mark the job done; `jobs::defer` is what actually puts
-    // it back. Returning the outcome without the call would leave the row
-    // `running` forever — claimed, unrunnable, and invisible to the next drain.
-    let why = "the verdict gate passed; the mediator affirmation is not implemented yet";
-    println!("  mediate: {why}");
-    crate::jobs::defer(db, job, why).await?;
-    Ok(JobOutcome::Deferred)
+    // WHAT THE AFFIRMATION NEEDS, read under the tenant's own scope: the
+    // settlement's on-chain reference, and the seat index we occupy on its asset.
+    let tenant = job.tenant_id;
+    let context: Option<(Vec<u8>, i16)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, seats.seat_index
+                       from chain_settlements cs
+                       join chain_asset_seats seats on seats.tenant_id = cs.tenant_id
+                      where cs.id = $1 and seats.is_mediator
+                      order by seats.seat_index
+                      limit 1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement reference and our mediator seat")?;
+                Ok(row)
+            })
+        })
+        .await?;
+
+    // THE SEAT IS READ, NOT ASSUMED. `create_asset` puts one platform key at
+    // index 0 holding both roles, but an asset registered otherwise would affirm
+    // as the wrong mediator — or fail to decrypt at all — and writing `0` here
+    // would make that silent. A settlement whose asset records no mediator seat
+    // is a WAIT: the seats arrive with the readback, which may not have run yet.
+    let Some((reference, seat_index)) = context else {
+        let why = format!(
+            "settlement {settlement_id} has no recorded mediator seat yet — the asset's \
+             seats are read back after its burst, so this is early rather than wrong"
+        );
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(JobOutcome::Deferred);
+    };
+    let seat_index = u8::try_from(seat_index).context("a seat index does not fit a u8")?;
+    let settlement_ref = crate::burst::settlement_ref_from(&reference)?;
+
+    // THE PROOF IS BUILT UNDER THE PLATFORM'S TIER-0 SEAT — one key for every
+    // asset, the same one `create_asset` registers as mediator and auditor.
+    let mut ctx = crate::burst::BurstContext::open(
+        config,
+        master,
+        &crate::keys::DerivationLabel::platform_tier0(),
+    )
+    .await?;
+
+    // ONE LEG IN THIS SLICE (C33's single-leg domain on a plural schema), so leg
+    // 0. The leg's ciphertext comes from the chain rather than from our tables:
+    // it is what the mediator's own encryption slice is carved out of, and a
+    // local copy could be stale in a way the proof would not survive.
+    let leg_id: u8 = 0;
+    let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id).await?;
+    let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id);
+
+    let proof = crate::burst::build_mediator_affirmation(
+        &leg_ref,
+        &leg,
+        &ctx.subject_keys,
+        seat_index,
+        accept,
+    )?;
+    let evidence = crate::burst::submit_mediator_affirmation(&mut ctx, proof).await?;
+    println!("  mediator affirmation — {}", evidence.subscan());
+
+    crate::reconcile::record_settlement_evidence(db, tenant, settlement_id, &evidence).await?;
+    Ok(JobOutcome::Done)
 }
