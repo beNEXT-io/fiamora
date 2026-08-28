@@ -77,6 +77,198 @@ pub struct Cached {
     pub observed_block: Option<i64>,
 }
 
+/// Which legs are this account's, and how it stands on each.
+///
+/// Keyed by `(settlement_ref, leg_id)` — the leg's own coordinates — and holding
+/// the side, the amount and the ciphertext replay will rebuild the proof from.
+type LegAttribution = std::collections::HashMap<(Vec<u8>, i32), (Role, u64, Vec<u8>)>;
+
+/// WHICH SIDE OF A LEG AN ACCOUNT IS ON.
+///
+/// Decided by the DECRYPTED PARTIES, never by position and never by guess. The
+/// same leg reads as one sender affirmation to one account, and as a receiver
+/// affirmation followed by a claim to the other — so "whose history is this"
+/// cannot be answered from the event stream alone. It is answered by opening the
+/// leg and comparing encryption keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Sender,
+    Receiver,
+}
+
+/// An account's history, assembled from the harvest — ruling 23's `ops`.
+///
+/// # Empty is not unknown
+///
+/// A returned empty list means one thing only: no harvested event touches this
+/// account, so its state is what registration produced. An assembly that could
+/// not attribute what it found returns an ERROR instead, because replaying from
+/// zero on a history we failed to read would produce a confident wrong state —
+/// and `is_current` would then blame the watcher for a gap that is ours.
+///
+/// # The fold is the assembly's auditor
+///
+/// Nothing here verifies the list it builds, and it does not need to. Replay
+/// folds these operations through the crate's own constructors, and a
+/// misassembled list — an operation attributed to the wrong side, or ordered
+/// wrongly — fails the crate's counter arithmetic or the final leaf comparison,
+/// loudly. Ruling 23's design makes assembly errors detectable by construction,
+/// which is why this function is allowed to be straightforward.
+///
+/// # What the harvest cannot supply
+///
+/// `opening` carries any operation that is NOT a settlement event. In practice
+/// that is the issuer's mint: `AssetMinted` is not one of the ten kinds the
+/// watcher harvests, so an issuer's history begins with something the harvest
+/// does not hold. An INVESTOR never mints, so its history is wholly
+/// harvest-derived and `opening` is `None`.
+pub async fn history_for(
+    db: &ChainDb,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    account_encryption_key: &[u8],
+    within: &[[u8; 32]],
+    opening: Option<Operation>,
+) -> Result<Vec<Operation>> {
+    if within.is_empty() {
+        return Ok(opening.into_iter().collect());
+    }
+    // SCOPED BY THE CALLER, not swept globally.
+    //
+    // The first draft read EVERY harvested `SettlementCreated`, which is wrong
+    // twice over: it is O(every settlement on the chain we hold) to answer a
+    // question about one account, and one undecodable row anywhere breaks every
+    // account's history. The caller supplies the settlements this account's
+    // tenant and asset could possibly appear in, and within that scope a payload
+    // that does not decode IS an assembly failure worth refusing on.
+    let scope: Vec<Vec<u8>> = within.iter().map(|r| r.to_vec()).collect();
+    let created: Vec<(i64, i32, Vec<u8>, Vec<u8>)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select block_number, event_index, settlement_ref, payload
+                       from chain_events
+                      where kind = 'ConfidentialAssets.SettlementCreated'
+                        and settlement_ref = any($1)
+                      order by block_number, event_index",
+                )
+                .bind(&scope)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the harvested settlements in scope")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    // WHOSE. Open each leg with our seat key and compare parties.
+    let mut mine: LegAttribution = std::collections::HashMap::new();
+    for (_, _, settlement_ref, payload) in &created {
+        let legs = crate::watcher::legs_of(payload)?;
+        for (leg_id, encrypted) in legs.iter().enumerate() {
+            let leg = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &encrypted[..])
+                .context("a harvested leg did not decode")?;
+            let Some(opened) = crate::watcher::try_open_leg(seat, catalogue, &leg) else {
+                // Not one of our assets. Not an attribution failure — the
+                // harvest holds only classified settlements, but a settlement in
+                // asset A is legitimately unreadable to asset B's seat.
+                continue;
+            };
+            let role = if opened.sender.encode() == account_encryption_key {
+                Role::Sender
+            } else if opened.receiver.encode() == account_encryption_key {
+                Role::Receiver
+            } else {
+                continue;
+            };
+            mine.insert(
+                (settlement_ref.clone(), leg_id as i32),
+                (role, opened.amount, encrypted.clone()),
+            );
+        }
+    }
+
+    if mine.is_empty() {
+        // EMPTY, AND IT MEANS EMPTY. No harvested settlement touches this
+        // account; its state is whatever registration produced, plus any opening.
+        return Ok(opening.into_iter().collect());
+    }
+
+    // ORDER IS (block_number, event_index) — the harvest's own coordinates, which
+    // exist precisely so chain order within a block is expressible.
+    let refs: Vec<Vec<u8>> = mine.keys().map(|(r, _)| r.clone()).collect();
+    let events: Vec<(String, Vec<u8>, Option<i32>)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select kind, settlement_ref, leg_id from chain_events
+                      where settlement_ref = any($1) and leg_id is not null
+                      order by block_number, event_index",
+                )
+                .bind(&refs)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read this account's settlement events in chain order")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    let mut ops: Vec<Operation> = opening.into_iter().collect();
+    for (kind, settlement_ref, leg_id) in events {
+        let Some(leg_id) = leg_id else { continue };
+        let Some((role, amount, encrypted)) = mine.get(&(settlement_ref.clone(), leg_id)) else {
+            continue;
+        };
+        let Ok(reference) = <[u8; 32]>::try_from(settlement_ref.as_slice()) else {
+            anyhow::bail!("a harvested settlement reference is not 32 bytes");
+        };
+        let operand = LegOperand {
+            settlement_ref: reference,
+            leg_id: u8::try_from(leg_id).context("a leg id does not fit a u8")?,
+            encrypted: encrypted.clone(),
+        };
+
+        // WHOSE, APPLIED. The same kind maps to different operations depending on
+        // which side of the leg this account is.
+        let op = match (kind.as_str(), role) {
+            ("ConfidentialAssets.SenderAffirmed", Role::Sender) => {
+                Some(Operation::SenderAffirmation {
+                    leg: operand,
+                    amount: *amount,
+                })
+            }
+            ("ConfidentialAssets.ReceiverAffirmed", Role::Receiver) => {
+                Some(Operation::ReceiverAffirmation { leg: operand })
+            }
+            ("ConfidentialAssets.ReceiverClaimed", Role::Receiver) => {
+                Some(Operation::ReceiverClaim {
+                    leg: operand,
+                    amount: *amount,
+                })
+            }
+            ("ConfidentialAssets.SenderAffirmationReverted", Role::Sender) => {
+                Some(Operation::SenderRevert { leg: operand })
+            }
+            ("ConfidentialAssets.ReceiverAffirmationReverted", Role::Receiver) => {
+                Some(Operation::ReceiverRevert { leg: operand })
+            }
+            ("ConfidentialAssets.SenderCounterUpdated", Role::Sender) => {
+                Some(Operation::SenderCounterUpdate { leg: operand })
+            }
+            // The other party's events, and the two settlement-level kinds, move
+            // nothing in THIS account. Skipped rather than refused: a sender's
+            // history legitimately contains the receiver's affirmations, and they
+            // are not its operations.
+            _ => None,
+        };
+        if let Some(op) = op {
+            ops.push(op);
+        }
+    }
+    Ok(ops)
+}
+
 /// Reads and opens the cached state, or says why it cannot be used.
 ///
 /// Does NOT verify against the chain — that needs a replica, and the caller
@@ -1302,5 +1494,229 @@ mod tests {
             !text.contains("INCOMPLETE HISTORY") && !text.contains("watcher's history is"),
             "and it must NOT blame the watcher, whose record is fine: {text}"
         );
+    }
+
+    /// THE SAME LEG READS DIFFERENTLY TO EACH SIDE — the assembly's whole point.
+    ///
+    /// One settlement, one leg, one set of harvested events. To the sender it is
+    /// a sender affirmation; to the receiver it is a receiver affirmation
+    /// followed by a claim. Nothing in the event stream says which — the answer
+    /// comes from opening the leg and comparing encryption keys, which is why
+    /// "whose history is this" cannot be answered by position or by guess.
+    ///
+    /// And a THIRD account, party to neither side, gets an EMPTY history rather
+    /// than somebody else's.
+    #[tokio::test]
+    async fn one_leg_reads_as_sender_to_one_account_and_receiver_to_the_other() {
+        let Some((chain_url, owner_url)) = urls_pair() else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        crate::warm_dart_parameters();
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let db = ChainDb::connect(&chain_url).await.expect("chain pool");
+
+        // FRESH IDENTITIES PER RUN, derived from a free block number.
+        //
+        // `chain_events` is append-only and nobody holds DELETE, so a FIXED
+        // derivation label means the SAME ACCOUNT across runs — and that account
+        // accumulates real settlements. The first draft asserted one affirmation
+        // and got two on its second run: not a bug, a correct history of an
+        // account that had genuinely settled twice. The fix is a fresh account,
+        // never a looser assertion.
+        let block: i64 =
+            sqlx::query_scalar("select coalesce(max(block_number),0) + 5000 from chain_events")
+                .fetch_one(&owner)
+                .await
+                .expect("a free block");
+
+        let master = EnvMasterSeed::new(MASTER.into());
+        let seat = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("seat");
+        let sender = master
+            .confidential(&crate::keys::DerivationLabel::issuer(&format!(
+                "hist-e{block}"
+            )))
+            .expect("sender");
+        let receiver = master
+            .confidential(&crate::keys::DerivationLabel::investor(&format!(
+                "hist-p{block}"
+            )))
+            .expect("receiver");
+        let stranger = master
+            .confidential(&crate::keys::DerivationLabel::investor(&format!(
+                "hist-x{block}"
+            )))
+            .expect("a third party to neither side");
+
+        const ASSET: u32 = 51;
+        const AMOUNT: u64 = 700;
+        let p = seat.inner().public_keys();
+        let asset_state = polymesh_dart::AssetState::new::<polymesh_dart::PolymeshLimits>(
+            ASSET,
+            &[(p.acct, p.enc)],
+            &[p.enc],
+        )
+        .expect("asset");
+        let (enc_keys, med_keys) = asset_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = polymesh_dart::Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        // A harvested SettlementCreated carrying that leg, then the per-leg
+        // events both sides produce, in chain order.
+        let mut reference = [0u8; 32];
+        reference[0] = 0xf1;
+        reference[24..32].copy_from_slice(&block.to_be_bytes());
+
+        let mut fields = reference.to_vec();
+        fields.push(0);
+        fields.extend_from_slice(&7u32.encode());
+        fields.push(1 << 2);
+        fields.extend_from_slice(&encrypted.encode());
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&fields);
+
+        let plant = |kind: &'static str, idx: i32, leg: Option<i32>, body: Vec<u8>| {
+            let owner = owner.clone();
+            let r = reference.to_vec();
+            async move {
+                sqlx::query(
+                    "insert into chain_events
+                         (block_number, event_index, kind, settlement_ref, leg_id, payload)
+                     values ($1,$2,$3,$4,$5,$6) on conflict do nothing",
+                )
+                .bind(block)
+                .bind(idx)
+                .bind(kind)
+                .bind(r)
+                .bind(leg)
+                .bind(body)
+                .execute(&owner)
+                .await
+                .expect("plant");
+            }
+        };
+        plant("ConfidentialAssets.SettlementCreated", 0, None, payload).await;
+        plant("ConfidentialAssets.SenderAffirmed", 1, Some(0), vec![70, 8]).await;
+        plant(
+            "ConfidentialAssets.ReceiverAffirmed",
+            2,
+            Some(0),
+            vec![70, 9],
+        )
+        .await;
+        plant(
+            "ConfidentialAssets.ReceiverClaimed",
+            3,
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+
+        let catalogue = crate::watcher::SeatCatalogue {
+            key_indices: vec![0],
+            max_asset_id: Some(100),
+        };
+        let enc_of = |k: &crate::keys::ConfidentialKeys| k.inner().public_keys().enc.encode();
+
+        // THE SENDER'S READING.
+        let his = history_for(
+            &db,
+            &seat.inner().enc,
+            &catalogue,
+            &enc_of(&sender),
+            &[reference],
+            None,
+        )
+        .await
+        .expect("the sender's history");
+        assert_eq!(
+            his.iter().map(|o| o.crate_api()).collect::<Vec<_>>(),
+            vec!["SenderAffirmationProof"],
+            "to the sender, this leg is one affirmation — the receiver's events are \
+             in the same stream and are not its operations"
+        );
+        assert!(matches!(
+            his[0],
+            Operation::SenderAffirmation { amount: AMOUNT, .. }
+        ));
+
+        // THE RECEIVER'S READING — the same events, a different history.
+        let hers = history_for(
+            &db,
+            &seat.inner().enc,
+            &catalogue,
+            &enc_of(&receiver),
+            &[reference],
+            None,
+        )
+        .await
+        .expect("the receiver's history");
+        assert_eq!(
+            hers.iter().map(|o| o.crate_api()).collect::<Vec<_>>(),
+            vec!["ReceiverAffirmationProof", "ReceiverClaimProof"],
+            "to the receiver, the same leg is an affirmation THEN a claim, in chain order"
+        );
+
+        // A THIRD PARTY. Empty means empty — not somebody else's history.
+        let none = history_for(
+            &db,
+            &seat.inner().enc,
+            &catalogue,
+            &enc_of(&stranger),
+            &[reference],
+            None,
+        )
+        .await
+        .expect("a stranger's history is readable, and it is empty");
+        assert!(
+            none.is_empty(),
+            "an account party to neither side has no operations here: {none:?}"
+        );
+
+        // AND AN OPENING IS CARRIED. The issuer's mint is not a settlement event
+        // — `AssetMinted` is not one of the ten kinds harvested — so it arrives
+        // as an opening rather than from the harvest.
+        let opened = history_for(
+            &db,
+            &seat.inner().enc,
+            &catalogue,
+            &enc_of(&sender),
+            &[reference],
+            Some(Operation::Mint { amount: 5_000 }),
+        )
+        .await
+        .expect("history with an opening");
+        assert_eq!(
+            opened.iter().map(|o| o.crate_api()).collect::<Vec<_>>(),
+            vec!["AssetMintingProof", "SenderAffirmationProof"],
+            "the opening comes FIRST — it is what the settlements act upon"
+        );
+    }
+
+    fn urls_pair() -> Option<(String, String)> {
+        dotenvy::from_path("../.env").ok();
+        dotenvy::from_path(".env").ok();
+        let chain = std::env::var("CHAIN_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
+            panic!("CI must provide both database URLs; the assembly must not skip here.");
+        }
+        Some((chain?, owner?))
     }
 }
