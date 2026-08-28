@@ -1949,6 +1949,22 @@ pub async fn serve() -> Result<()> {
             }
         }
 
+        // INTERPRETATION FOLLOWS THE HARVEST, in the same loop and after it.
+        // It never reads past the watcher's cursor, so a block half-harvested is
+        // never half-interpreted; and it is at-least-once, so a failure here
+        // costs a re-run rather than a gap.
+        match crate::interpret::interpret_pending(&db, 250).await {
+            Ok(r) if r.applied > 0 || r.deferred > 0 => {
+                println!(
+                    "interpreter: blocks {}..{} — {} events, {} applied, {} deferred, \
+                     {} recorded only",
+                    r.from, r.to, r.events, r.applied, r.deferred, r.uninterpreted
+                );
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("interpretation failed (will retry): {e:#}"),
+        }
+
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
@@ -2346,6 +2362,38 @@ pub async fn watch_once() -> Result<()> {
     match crate::watcher::cursor(&db).await? {
         Some(c) => println!("cursor  : block {c} (after)"),
         None => println!("cursor  : still none — nothing was consumed"),
+    }
+    Ok(())
+}
+
+/// `chain-gateway interpret-once` — ONE INTERPRETATION PASS, BY HAND.
+///
+/// The operator's door onto the transitions: it says which blocks it read, how
+/// many events it applied, and how many it deferred because their settlement is
+/// not one we hold a row for. Reads the harvest and writes the domain tables —
+/// it touches no node, so unlike `watch-once` this one COULD live in the gate.
+/// It does not, because it needs a database with a harvest in it, and the gate's
+/// database is replayed empty.
+#[tokio::main]
+pub async fn interpret_once() -> Result<()> {
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    println!("── interpreter, one pass ────────────────────────");
+    match crate::interpret::cursor(&db).await? {
+        Some(c) => println!("cursor  : block {c}"),
+        None => println!("cursor  : none — starts at the harvest's beginning"),
+    }
+    let r = crate::interpret::interpret_pending(&db, 250).await?;
+    println!(
+        "blocks {}..{} — {} events, {} applied, {} deferred, {} recorded only",
+        r.from, r.to, r.events, r.applied, r.deferred, r.uninterpreted
+    );
+    match crate::interpret::cursor(&db).await? {
+        Some(c) => println!("cursor  : block {c} (after)"),
+        None => println!("cursor  : still none"),
     }
     Ok(())
 }

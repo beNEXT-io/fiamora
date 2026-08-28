@@ -388,6 +388,38 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       expect(isRefusal(result) && result.code).toBe("AssetNotOnChain");
     });
 
+    it("refuses a leg that moves nothing, before the sidecar ever sees it", async () => {
+      // THE SEAM'S HALF OF A PAIR with migration 0039. The table now permits
+      // `amount >= 0`, because an EXTERNAL settlement's legs are the chain's
+      // business and refusing to record a leg the chain plainly holds would make
+      // our projection a lie about what happened.
+      //
+      // That relaxation removed the only thing stopping a PLATFORM settlement of
+      // zero tokens — the old `amount > 0` CHECK, which fired deep inside the
+      // sidecar at insert time, after the job was queued, in a process the
+      // caller cannot see. This is the refusal that replaces it, at the boundary
+      // where the caller can read it (C27).
+      for (const tokens of [0n, -5n]) {
+        const result = await seam.settle(
+          { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d7" },
+          {
+            assetId: ASSET_A,
+            legalEntityId: ENTITY_A,
+            legs: [{ participationId: PARTICIPATION, tokens }],
+          },
+        );
+        expect(isRefusal(result) && result.code, `tokens=${tokens}`).toBe("LegNotPositive");
+      }
+
+      // AND NOTHING WAS ENQUEUED. A refusal that still queues work is not a
+      // refusal — it is a delayed failure with a job row to prove it.
+      const { rows } = await owner.query(
+        `select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows).toHaveLength(0);
+    });
+
     it("refuses MultiLegNotSupported rather than settling part of the request", async () => {
       // C18: the schema is plural, the domain is singular, and the constraint
       // lives here. Two legs is not "one leg plus something to do later" — it is

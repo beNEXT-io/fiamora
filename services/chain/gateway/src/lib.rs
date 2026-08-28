@@ -56,6 +56,7 @@ pub mod code;
 pub mod config;
 pub mod db;
 pub mod identity;
+pub mod interpret;
 pub mod jobs;
 pub mod keys;
 pub mod metadata;

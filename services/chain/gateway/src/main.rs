@@ -35,6 +35,7 @@ fn main() -> Result<()> {
         // recognised. Dials a node, so it keeps the walkthrough's company and
         // stays out of the gate (C54).
         "watch-once" => fiamora_chain_gateway::chain::watch_once(),
+        "interpret-once" => fiamora_chain_gateway::chain::interpret_once(),
         "drain-once" => {
             // An OPTIONAL job id (#121). Absent, the drain takes the next job as a
             // worker does; present, it drains exactly that one — which is what a

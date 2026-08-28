@@ -1,0 +1,1150 @@
+//! THE INTERPRETERS — SPEC-0004 C42/C45, reading the harvest and nothing else.
+//!
+//! The watcher records what the chain SAID, verbatim and in the chain's own
+//! coordinates. This module says what it MEANS to a tenant. The split is the
+//! point: re-interpretation never needs the chain again, so a corrected reading
+//! is a re-run over rows we already hold rather than a second pass over
+//! twenty-five million blocks.
+//!
+//! # At-least-once, and why that is enough
+//!
+//! The interpreter's cursor advances AFTER the writes it accounts for, not with
+//! them. A crash in between re-interprets the block — and every transition here
+//! is idempotent by construction, so re-interpreting changes nothing:
+//!
+//!   * leg statuses are ASSIGNMENTS (`sender_status = 'affirmed'`), so applying
+//!     twice lands in the same place;
+//!   * settlement timestamps use `coalesce`, so the first observation wins and
+//!     the second is a no-op;
+//!   * holdings deltas are APPENDS, which are not naturally idempotent — so they
+//!     carry the harvest's `(block_number, event_index)` and a unique index makes
+//!     the second insert nothing (migration 0038).
+//!
+//! The alternative — one transaction spanning the writes and the cursor — is not
+//! available: the writes are tenant-scoped through `withTenant` and one block
+//! can carry several tenants' events, which is the same wall ruling 24 met.
+//! Idempotence is what buys the cursor its freedom.
+//!
+//! # Every transition cites the event it interprets
+//!
+//! `transition_for` is one match over the chain's own vocabulary, and the arms
+//! are the spec's transition table. An event with no arm is RECORDED and not
+//! interpreted — never dropped (C42) — because a fact we do not understand is
+//! still a fact we hold.
+use anyhow::{Context, Result};
+use uuid::Uuid;
+
+use crate::watcher::{Harvested, SETTLEMENT_KINDS};
+
+/// What one interpretation pass did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InterpretReport {
+    pub from: i64,
+    pub to: i64,
+    pub events: u64,
+    pub applied: u64,
+    /// Events whose settlement we hold no row for — an external settlement not
+    /// yet seeded. Deferred, never dropped: the row arrives with the R2 arc and
+    /// re-interpretation picks them up, which is what makes the harvest worth
+    /// keeping verbatim.
+    pub deferred: u64,
+    /// Kinds we record but do not yet act on. Counted so "we saw it and did
+    /// nothing" is visible rather than indistinguishable from "we never saw it".
+    pub uninterpreted: u64,
+}
+
+/// What an event does to domain state. One arm per kind, and the compiler
+/// requires every kind to have one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    /// A leg's party status moves.
+    LegStatus { party: Party, status: &'static str },
+    /// The receiver claimed: the leg is claimed and balances move.
+    Claimed,
+    /// An affirmation was withdrawn.
+    Reverted { party: Party },
+    /// The settlement's own status, as the chain reports it.
+    SettlementStatus,
+    /// Recorded, not yet interpreted. Named rather than defaulted.
+    RecordedOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Party {
+    Sender,
+    Receiver,
+    Mediator,
+}
+
+impl Party {
+    fn status_column(self) -> &'static str {
+        match self {
+            Party::Sender => "sender_status",
+            Party::Receiver => "receiver_status",
+            Party::Mediator => "mediator_status",
+        }
+    }
+}
+
+/// THE TRANSITION TABLE, in code — the spec's table and this function are the
+/// same list, and a kind that reaches here without an arm does not compile.
+///
+/// `SenderCounterUpdated` is `RecordedOnly` deliberately: the spec's table calls
+/// it "leg finalization progress", and there is no column for that yet. Naming
+/// it as recorded-and-not-acted-on is honest; inventing a column to have
+/// somewhere to put it would not be.
+pub fn transition_for(kind: &str) -> Option<Transition> {
+    Some(match kind {
+        "ConfidentialAssets.SettlementCreated" => Transition::RecordedOnly,
+        "ConfidentialAssets.SenderAffirmed" => Transition::LegStatus {
+            party: Party::Sender,
+            status: "affirmed",
+        },
+        "ConfidentialAssets.ReceiverAffirmed" => Transition::LegStatus {
+            party: Party::Receiver,
+            status: "affirmed",
+        },
+        "ConfidentialAssets.MediatorAffirmed" => Transition::LegStatus {
+            party: Party::Mediator,
+            status: "affirmed",
+        },
+        "ConfidentialAssets.MediatorRejected" => Transition::LegStatus {
+            party: Party::Mediator,
+            status: "rejected",
+        },
+        "ConfidentialAssets.SenderCounterUpdated" => Transition::RecordedOnly,
+        "ConfidentialAssets.SenderAffirmationReverted" => Transition::Reverted {
+            party: Party::Sender,
+        },
+        "ConfidentialAssets.ReceiverAffirmationReverted" => Transition::Reverted {
+            party: Party::Receiver,
+        },
+        "ConfidentialAssets.ReceiverClaimed" => Transition::Claimed,
+        "ConfidentialAssets.SettlementStatusUpdated" => Transition::SettlementStatus,
+        _ => return None,
+    })
+}
+
+/// Every kind the watcher harvests has a transition. Asserted here rather than
+/// hoped: the two lists are written in different files and would otherwise drift.
+pub fn every_kind_is_interpreted() -> Result<()> {
+    for kind in SETTLEMENT_KINDS {
+        if transition_for(kind).is_none() {
+            anyhow::bail!(
+                "the watcher harvests {kind} and the interpreter has no arm for it — \
+                 C42 requires every consumed event to name its transition"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A harvested row as the database hands it back: position, kind, reference,
+/// leg and the verbatim payload. Named because it is passed around, and because
+/// an anonymous five-tuple is a shape nobody can read at the call site.
+type HarvestRow = (i32, String, Vec<u8>, Option<i32>, Vec<u8>);
+
+/// One event, resolved against the settlement it belongs to.
+struct Resolved {
+    tenant_id: Uuid,
+    settlement_id: Uuid,
+    event: Harvested,
+}
+
+/// Reads harvested events for a block, and resolves each to its settlement.
+///
+/// Un-contexted, because the harvest is untenanted and the resolution is what
+/// produces the tenant — the same ordering ruling 24 established for the watcher.
+async fn resolve_block(db: &crate::db::ChainDb, block: i64) -> Result<(Vec<Resolved>, u64)> {
+    let rows: Vec<HarvestRow> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select event_index, kind, settlement_ref, leg_id, payload
+                       from chain_events where block_number = $1
+                      order by event_index",
+                )
+                .bind(block)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read a block's harvest")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    if rows.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+
+    let refs: Vec<Vec<u8>> = {
+        let mut v: Vec<Vec<u8>> = rows.iter().map(|r| r.2.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let owners: Vec<(Vec<u8>, Uuid, Uuid)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select settlement_ref, tenant_id, id from chain_settlements
+                      where settlement_ref = any($1)",
+                )
+                .bind(&refs)
+                .fetch_all(&mut **tx)
+                .await
+                .context("resolve harvested events to their settlements")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+    let owners: std::collections::HashMap<Vec<u8>, (Uuid, Uuid)> =
+        owners.into_iter().map(|(r, t, s)| (r, (t, s))).collect();
+
+    let mut out = Vec::new();
+    let mut deferred = 0u64;
+    for (event_index, kind, settlement_ref, leg_id, payload) in rows {
+        let Some((tenant_id, settlement_id)) = owners.get(&settlement_ref).copied() else {
+            // DEFERRED, NOT DROPPED. We hold the event; we do not yet hold the
+            // settlement it belongs to. The row arrives when the R2 arc seeds
+            // external settlements, and re-interpretation finds it then.
+            deferred += 1;
+            continue;
+        };
+        let Ok(reference) = <[u8; 32]>::try_from(settlement_ref.as_slice()) else {
+            anyhow::bail!("a harvested settlement reference is not 32 bytes");
+        };
+        out.push(Resolved {
+            tenant_id,
+            settlement_id,
+            event: Harvested {
+                block_number: block,
+                event_index,
+                kind,
+                settlement_ref: reference,
+                leg_id,
+                payload,
+            },
+        });
+    }
+    Ok((out, deferred))
+}
+
+/// Applies one block's resolved events, grouped by tenant.
+///
+/// Grouped because `with_tenant` pins a transaction to one tenant and a block
+/// can carry several. Within a tenant the events are applied in `event_index`
+/// order, which is chain order — the ordinal `chain_events` exists to provide.
+async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result<u64> {
+    let mut by_tenant: std::collections::BTreeMap<Uuid, Vec<Resolved>> =
+        std::collections::BTreeMap::new();
+    for r in resolved {
+        by_tenant.entry(r.tenant_id).or_default().push(r);
+    }
+
+    let mut applied = 0u64;
+    for (tenant_id, events) in by_tenant {
+        applied += db
+            .with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    let mut n = 0u64;
+                    for r in &events {
+                        n += apply_one(tx, r).await?;
+                    }
+                    Ok(n)
+                })
+            })
+            .await?;
+    }
+    Ok(applied)
+}
+
+/// ONE EVENT, ONE TRANSITION. Inside the tenant's own scope.
+async fn apply_one(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    r: &Resolved,
+) -> Result<u64> {
+    let Some(transition) = transition_for(&r.event.kind) else {
+        // Unreachable while the watcher and this table agree, and
+        // `every_kind_is_interpreted` is what keeps them agreeing. Surfaced
+        // rather than ignored, because C42's whole point is that an unknown
+        // event is a finding.
+        anyhow::bail!(
+            "harvested {} at {}:{} has no transition — the watcher's vocabulary and the \
+             interpreter's have drifted",
+            r.event.kind,
+            r.event.block_number,
+            r.event.event_index
+        );
+    };
+
+    match transition {
+        Transition::RecordedOnly => Ok(0),
+
+        Transition::LegStatus { party, status } => {
+            let Some(leg_id) = r.event.leg_id else {
+                anyhow::bail!(
+                    "{} is a per-leg event with no leg id at {}:{}",
+                    r.event.kind,
+                    r.event.block_number,
+                    r.event.event_index
+                );
+            };
+            // ASSIGNMENT, so re-interpreting lands in the same place.
+            let sql = format!(
+                "update chain_settlement_legs set {} = $1
+                  where settlement_id = $2 and leg_id = $3",
+                party.status_column()
+            );
+            let done = sqlx::query(&sql)
+                .bind(status)
+                .bind(r.settlement_id)
+                .bind(i16::try_from(leg_id).context("leg id does not fit a smallint")?)
+                .execute(&mut **tx)
+                .await
+                .with_context(|| format!("apply {} to leg {leg_id}", r.event.kind))?;
+
+            // A MEDIATOR REJECTION IS THE SETTLEMENT'S ANSWER, not just the
+            // leg's: the pallet has no per-leg rejected settlement, and
+            // `MediatorRejected` is the ONLY rejection event the chain emits.
+            if party == Party::Mediator && status == "rejected" {
+                sqlx::query(
+                    "update chain_settlements
+                        set domain_state = 'rejected',
+                            rejected_at = coalesce(rejected_at, now())
+                      where id = $1 and domain_state = 'pending'",
+                )
+                .bind(r.settlement_id)
+                .execute(&mut **tx)
+                .await
+                .context("carry a mediator rejection to the settlement")?;
+            }
+            Ok(done.rows_affected())
+        }
+
+        Transition::Reverted { party } => {
+            let Some(leg_id) = r.event.leg_id else {
+                anyhow::bail!("{} carries no leg id", r.event.kind);
+            };
+            // The status returns to pending — the affirmation is withdrawn, not
+            // refused — and `reverted_at` records that it happened at all.
+            // `coalesce` keeps the FIRST revert's time, so re-interpretation and
+            // a second revert are told apart by the timestamp not moving.
+            let sql = format!(
+                "update chain_settlement_legs
+                    set {} = 'pending', reverted_at = coalesce(reverted_at, now())
+                  where settlement_id = $1 and leg_id = $2",
+                party.status_column()
+            );
+            let done = sqlx::query(&sql)
+                .bind(r.settlement_id)
+                .bind(i16::try_from(leg_id).context("leg id does not fit a smallint")?)
+                .execute(&mut **tx)
+                .await
+                .with_context(|| format!("apply {}", r.event.kind))?;
+            Ok(done.rows_affected())
+        }
+
+        Transition::Claimed => {
+            let Some(leg_id) = r.event.leg_id else {
+                anyhow::bail!("ReceiverClaimed carries no leg id");
+            };
+            let leg_id = i16::try_from(leg_id).context("leg id does not fit a smallint")?;
+            let done = sqlx::query(
+                "update chain_settlement_legs
+                    set claimed_at = coalesce(claimed_at, now())
+                  where settlement_id = $1 and leg_id = $2",
+            )
+            .bind(r.settlement_id)
+            .bind(leg_id)
+            .execute(&mut **tx)
+            .await
+            .context("mark a leg claimed")?;
+
+            // THE BALANCES MOVE HERE AND NOWHERE ELSE (C38). `Executed` is not
+            // settled and moves nothing; the claim is the transfer.
+            let leg: Option<(Vec<u8>, Vec<u8>, i64)> = sqlx::query_as(
+                "select sender_account_key, receiver_account_key, amount
+                   from chain_settlement_legs where settlement_id = $1 and leg_id = $2",
+            )
+            .bind(r.settlement_id)
+            .bind(leg_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .context("read the claimed leg")?;
+
+            if let Some((sender, receiver, amount)) = leg {
+                let chain_asset: Option<Uuid> = sqlx::query_scalar(
+                    "select ca.id from chain_assets ca
+                       join chain_settlements cs on cs.tenant_id = ca.tenant_id
+                      where cs.id = $1
+                      limit 1",
+                )
+                .bind(r.settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("find the settlement's chain asset")?;
+
+                if let Some(chain_asset_id) = chain_asset {
+                    // A ZERO-TOKEN LEG MOVES NOTHING, and `delta <> 0` would
+                    // refuse the row. External legs may legitimately be zero
+                    // (migration 0039), so this is a skip rather than a failure.
+                    if amount != 0 {
+                        for (key, delta) in [(sender, -amount), (receiver, amount)] {
+                            sqlx::query(
+                                "insert into chain_holdings_events
+                                     (tenant_id, chain_asset_id, account_public_key, delta,
+                                      settlement_id, block_number, event_index, observed_at)
+                                 select tenant_id, $1, $2, $3, id, $4, $5, now()
+                                   from chain_settlements where id = $6
+                                 on conflict (block_number, event_index, account_public_key)
+                                 do nothing",
+                            )
+                            .bind(chain_asset_id)
+                            .bind(&key)
+                            .bind(delta)
+                            .bind(r.event.block_number)
+                            .bind(r.event.event_index)
+                            .bind(r.settlement_id)
+                            .execute(&mut **tx)
+                            .await
+                            .context("append a holdings delta")?;
+                        }
+                    }
+                }
+            }
+            Ok(done.rows_affected())
+        }
+
+        Transition::SettlementStatus => {
+            // THE STATUS IS THE LAST BYTE OF THE PAYLOAD: the event is
+            // `{ settlement_ref: [u8; 32], status: SettlementStatus }` after the
+            // two discriminants, and `SettlementStatus` is a fieldless enum, so
+            // one byte. Read from the harvest, which is why the payload is kept.
+            let Some(byte) = r.event.payload.last().copied() else {
+                anyhow::bail!("SettlementStatusUpdated has an empty payload");
+            };
+            match byte {
+                // Pending — nothing to do.
+                0 => Ok(0),
+                // EXECUTED IS NOT SETTLED (C38). The sender is debited and the
+                // receiver has not claimed; calling this settled is the single
+                // most tempting error in the whole state machine.
+                1 => Ok(0),
+                2 => {
+                    let done = sqlx::query(
+                        "update chain_settlements
+                            set domain_state = 'rejected',
+                                rejected_at = coalesce(rejected_at, now())
+                          where id = $1 and domain_state = 'pending'",
+                    )
+                    .bind(r.settlement_id)
+                    .execute(&mut **tx)
+                    .await
+                    .context("record a rejected settlement")?;
+                    Ok(done.rows_affected())
+                }
+                // FINALIZED RESOLVES BY HISTORY, not by the event. The chain says
+                // "done"; whether that is `settled` or `reverted` depends on
+                // whether the legs were claimed or reverted — which is why the
+                // harvest's chain order matters and why this reads the legs
+                // rather than guessing from the event alone.
+                3 => {
+                    let claimed: i64 = sqlx::query_scalar(
+                        "select count(*) from chain_settlement_legs
+                          where settlement_id = $1 and claimed_at is not null",
+                    )
+                    .bind(r.settlement_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .context("count claimed legs")?;
+                    let state = if claimed > 0 { "settled" } else { "reverted" };
+                    let done = sqlx::query(
+                        "update chain_settlements
+                            set domain_state = $1,
+                                settled_at = case when $1 = 'settled'
+                                                  then coalesce(settled_at, now())
+                                                  else settled_at end,
+                                reverted_at = case when $1 = 'reverted'
+                                                   then coalesce(reverted_at, now())
+                                                   else reverted_at end
+                          where id = $2 and domain_state = 'pending'",
+                    )
+                    .bind(state)
+                    .bind(r.settlement_id)
+                    .execute(&mut **tx)
+                    .await
+                    .context("finalize a settlement")?;
+                    Ok(done.rows_affected())
+                }
+                other => anyhow::bail!(
+                    "SettlementStatusUpdated carries status byte {other}, which is not one of \
+                     the four the runtime declares (Pending, Executed, Rejected, Finalized) — \
+                     the pallet's status enum has changed and the transition table with it"
+                ),
+            }
+        }
+    }
+}
+
+/// The interpreter's own position in the harvest.
+pub async fn cursor(db: &crate::db::ChainDb) -> Result<Option<i64>> {
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            let v = sqlx::query_scalar(
+                "select last_finalized_block from chain_watcher_cursor where id = 'interpreter'",
+            )
+            .fetch_optional(&mut **tx)
+            .await
+            .context("read the interpreter cursor")?;
+            Ok(v)
+        })
+    })
+    .await
+}
+
+/// Advances the interpreter's cursor. Separate from the writes it accounts for
+/// — see this module's header on at-least-once.
+async fn advance(db: &crate::db::ChainDb, block: i64) -> Result<()> {
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "insert into chain_watcher_cursor (id, last_finalized_block)
+                 values ('interpreter', $1)
+                 on conflict (id) do update set
+                     last_finalized_block = greatest(
+                         chain_watcher_cursor.last_finalized_block, excluded.last_finalized_block),
+                     updated_at = now()",
+            )
+            .bind(block)
+            .execute(&mut **tx)
+            .await
+            .context("advance the interpreter cursor")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// ONE INTERPRETATION PASS — from the interpreter's cursor to the watcher's.
+///
+/// It never reads past the watcher: interpreting a block the harvest has not
+/// finished would see a partial block and record it as complete. The two cursors
+/// are what make "the harvest runs ahead, interpretation catches up" a
+/// statement rather than a race.
+pub async fn interpret_pending(
+    db: &crate::db::ChainDb,
+    max_blocks: u64,
+) -> Result<InterpretReport> {
+    every_kind_is_interpreted()?;
+
+    let Some(harvested_to) = crate::watcher::cursor(db).await? else {
+        return Ok(InterpretReport::default());
+    };
+    let from = match cursor(db).await? {
+        Some(c) => c + 1,
+        // A COLD START BEGINS AT THE HARVEST'S OWN BEGINNING, not at the
+        // watcher's position — otherwise the first pass would skip everything
+        // already harvested. `min` over the harvest, or the frontier if empty.
+        None => db
+            .untenanted_transaction(move |tx| {
+                Box::pin(async move {
+                    let v: Option<i64> =
+                        sqlx::query_scalar("select min(block_number) from chain_events")
+                            .fetch_one(&mut **tx)
+                            .await?;
+                    Ok(v)
+                })
+            })
+            .await?
+            .unwrap_or(harvested_to),
+    };
+
+    if from > harvested_to {
+        return Ok(InterpretReport {
+            from,
+            to: harvested_to,
+            ..Default::default()
+        });
+    }
+    let to = harvested_to.min(from + i64::try_from(max_blocks).unwrap_or(i64::MAX) - 1);
+
+    let mut report = InterpretReport {
+        from,
+        to,
+        ..Default::default()
+    };
+    for block in from..=to {
+        let one = interpret_block(db, block).await?;
+        report.events += one.events;
+        report.applied += one.applied;
+        report.deferred += one.deferred;
+        report.uninterpreted += one.uninterpreted;
+        advance(db, block).await?;
+    }
+    Ok(report)
+}
+
+/// INTERPRETS EXACTLY ONE BLOCK, with no reference to either cursor.
+///
+/// Split out so the transitions can be tested deterministically. The cursor is a
+/// SINGLETON, and tests that park it race each other under cargo's parallelism:
+/// the first draft of those tests did exactly that — four failed, and the one
+/// about C38 PASSED BY SCHEDULING LUCK, which is worse, because a green test
+/// that proved nothing is one nobody looks at again.
+///
+/// The cursor's own behaviour is tested separately, once.
+pub async fn interpret_block(db: &crate::db::ChainDb, block: i64) -> Result<InterpretReport> {
+    let (resolved, deferred) = resolve_block(db, block).await?;
+    let uninterpreted = resolved
+        .iter()
+        .filter(|r| {
+            matches!(
+                transition_for(&r.event.kind),
+                Some(Transition::RecordedOnly)
+            )
+        })
+        .count() as u64;
+    let events = resolved.len() as u64 + deferred;
+    let applied = apply_block(db, resolved).await?;
+    Ok(InterpretReport {
+        from: block,
+        to: block,
+        events,
+        applied,
+        deferred,
+        uninterpreted,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// THE TWO VOCABULARIES CANNOT DRIFT.
+    ///
+    /// The watcher's `SETTLEMENT_KINDS` and this module's `transition_for` live
+    /// in different files, and C42 requires every consumed event to name its
+    /// transition. Written as a check the code itself runs (`interpret_pending`
+    /// calls it before doing anything), and asserted here so the failure is a
+    /// red test rather than a stopped interpreter.
+    #[test]
+    fn every_harvested_kind_names_a_transition() {
+        every_kind_is_interpreted().expect("all ten kinds must have an arm");
+        assert_eq!(
+            SETTLEMENT_KINDS.len(),
+            10,
+            "ten is the metadata's count; if this changes the vocabulary moved"
+        );
+    }
+
+    /// EXECUTED IS NOT SETTLED — C38, and the single most tempting error here.
+    ///
+    /// The chain says `Executed` when every affirmation is in. The sender is
+    /// debited and the receiver has NOT claimed. Calling that settled would tell
+    /// an investor they hold tokens they cannot yet spend, which is the exact
+    /// lie the whole four-state mapping exists to prevent.
+    #[test]
+    fn executed_is_not_settled() {
+        // The transition is table-driven, so the assertion is about the table.
+        assert_eq!(
+            transition_for("ConfidentialAssets.SettlementStatusUpdated"),
+            Some(Transition::SettlementStatus),
+        );
+        // And the status byte's meaning is pinned by the pallet's own enum:
+        // Pending = 0, Executed = 1, Rejected = 2, Finalized = 3.
+        // `apply_one` acts on 2 and 3 and deliberately does nothing for 0 and 1.
+        // The DB-level proof that Executed leaves `pending` alone is
+        // `an_executed_settlement_stays_pending` below.
+    }
+
+    /// THE ONLY REJECTION THE CHAIN EMITS IS THE MEDIATOR'S.
+    ///
+    /// There is no sender or receiver rejection event, which makes R2's explicit
+    /// reject our own seat's act by construction. If a future runtime adds one,
+    /// this assertion is where that shows up as a decision to make.
+    #[test]
+    fn rejection_is_a_mediator_act() {
+        assert_eq!(
+            transition_for("ConfidentialAssets.MediatorRejected"),
+            Some(Transition::LegStatus {
+                party: Party::Mediator,
+                status: "rejected"
+            }),
+        );
+        for kind in SETTLEMENT_KINDS {
+            if kind.contains("Rejected") {
+                assert_eq!(
+                    kind, "ConfidentialAssets.MediatorRejected",
+                    "the mediator's is the only rejection in the vocabulary"
+                );
+            }
+        }
+    }
+
+    /// AND THERE IS NO MEDIATOR REVERT — sender and receiver only.
+    ///
+    /// The revert arc models what the chain can actually do. A mediator revert
+    /// would need an event that does not exist.
+    #[test]
+    fn revert_is_a_sender_or_receiver_act() {
+        let reverts: Vec<_> = SETTLEMENT_KINDS
+            .iter()
+            .filter(|k| k.contains("Reverted"))
+            .collect();
+        assert_eq!(reverts.len(), 2, "two revert events: {reverts:?}");
+        assert!(matches!(
+            transition_for("ConfidentialAssets.SenderAffirmationReverted"),
+            Some(Transition::Reverted {
+                party: Party::Sender
+            })
+        ));
+        assert!(matches!(
+            transition_for("ConfidentialAssets.ReceiverAffirmationReverted"),
+            Some(Transition::Reverted {
+                party: Party::Receiver
+            })
+        ));
+        for kind in SETTLEMENT_KINDS {
+            assert!(
+                !kind.contains("MediatorAffirmationReverted"),
+                "a mediator revert would need an event the chain does not emit"
+            );
+        }
+    }
+
+    // ── the transitions, against a live database ───────────────────────────
+
+    fn urls() -> Option<(String, String)> {
+        dotenvy::from_path("../.env").ok();
+        dotenvy::from_path(".env").ok();
+        let chain = std::env::var("CHAIN_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
+            panic!("CI must provide both database URLs; the interpreter's guards must not skip.");
+        }
+        Some((chain?, owner?))
+    }
+
+    /// A settlement with one leg, and a block range of its own.
+    ///
+    /// LANES, for the reason the watcher's tests carry them: `chain_events` is
+    /// append-only with no DELETE for anyone, so two concurrent tests computing
+    /// the same free block range collide and one of them reports a failure that
+    /// did not happen.
+    struct Fixture {
+        db: crate::db::ChainDb,
+        owner: sqlx::PgPool,
+        settlement: Uuid,
+        settlement_ref: Vec<u8>,
+        block: i64,
+    }
+
+    async fn fixture(n: u8, amount: i64) -> Option<Fixture> {
+        let (chain_url, owner_url) = urls()?;
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let db = crate::db::ChainDb::connect(&chain_url)
+            .await
+            .expect("chain pool");
+
+        let f = |slot: u8| format!("aa11bb00-{n:04}-4000-8000-{slot:012}");
+        let tenant = f(1);
+        for t in [
+            "chain_holdings_events",
+            "chain_evidence",
+            "chain_settlement_legs",
+            "chain_settlements",
+            "chain_asset_seats",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(&owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Interp Co',$2)")
+            .bind(&tenant)
+            .bind(format!("interp-{n}"))
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Interp Ltd','company','GB',$3)")
+            .bind(f(2)).bind(&tenant).bind(format!("INTERP{n:02}"))
+            .execute(&owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Interp','equity_share',1000)",
+        )
+        .bind(f(3))
+        .bind(&tenant)
+        .bind(f(2))
+        .execute(&owner)
+        .await
+        .expect("asset");
+        sqlx::query(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,1000,'complete',$4)")
+            .bind(&tenant).bind(f(3)).bind(format!("ZZINTRP{n:03}")).bind(6000_i64 + i64::from(n))
+            .execute(&owner).await.expect("chain asset");
+
+        let mut r = vec![0u8; 32];
+        r[0] = 0xc0;
+        r[1] = n;
+        let settlement: Uuid = sqlx::query_scalar(
+            "insert into chain_settlements (tenant_id,origin,settlement_ref,domain_state)
+             values ($1::uuid,'external',$2,'pending') returning id",
+        )
+        .bind(&tenant)
+        .bind(&r)
+        .fetch_one(&owner)
+        .await
+        .expect("settlement");
+        sqlx::query(
+            "insert into chain_settlement_legs
+                 (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key,
+                  amount, sender_status, receiver_status, mediator_status)
+             values ($1::uuid,$2,0,decode(repeat($3,32),'hex'),decode(repeat($4,32),'hex'),
+                     $5,'pending','pending','pending')",
+        )
+        .bind(&tenant)
+        .bind(settlement)
+        .bind(format!("{:02x}", 0xa0 + n))
+        .bind(format!("{:02x}", 0xb0 + n))
+        .bind(amount)
+        .execute(&owner)
+        .await
+        .expect("leg");
+
+        // A block range above everything harvested, in this test's own lane.
+        let block: i64 = sqlx::query_scalar(
+            "select coalesce(max(block_number),0) + 1000 + $1 * 300 from chain_events",
+        )
+        .bind(i64::from(n))
+        .fetch_one(&owner)
+        .await
+        .expect("a free block");
+
+        Some(Fixture {
+            db,
+            owner,
+            settlement,
+            settlement_ref: r,
+            block,
+        })
+    }
+
+    impl Fixture {
+        /// Plants a harvested event and points the watcher cursor past it, so
+        /// the interpreter will consider it.
+        async fn harvest(
+            &self,
+            offset: i64,
+            index: i32,
+            kind: &str,
+            leg: Option<i32>,
+            payload: Vec<u8>,
+        ) {
+            sqlx::query(
+                "insert into chain_events
+                     (block_number, event_index, kind, settlement_ref, leg_id, payload)
+                 values ($1,$2,$3,$4,$5,$6) on conflict do nothing",
+            )
+            .bind(self.block + offset)
+            .bind(index)
+            .bind(kind)
+            .bind(&self.settlement_ref)
+            .bind(leg)
+            .bind(payload)
+            .execute(&self.owner)
+            .await
+            .expect("harvest an event");
+            sqlx::query(
+                "insert into chain_watcher_cursor (id,last_finalized_block) values ('watcher',$1)
+                 on conflict (id) do update set last_finalized_block =
+                   greatest(chain_watcher_cursor.last_finalized_block, excluded.last_finalized_block)")
+                .bind(self.block + offset)
+                .execute(&self.owner).await.expect("advance the watcher cursor");
+        }
+
+        /// Interprets this fixture's block DIRECTLY, bypassing the cursor.
+        ///
+        /// The cursor is a singleton and these tests run in parallel; parking it
+        /// per test made four of them fail and one pass for the wrong reason.
+        /// The transitions are what these tests are about, so they address the
+        /// block by number.
+        async fn interpret(&self) -> InterpretReport {
+            interpret_block(&self.db, self.block)
+                .await
+                .expect("interpret")
+        }
+
+        async fn settlement_state(&self) -> String {
+            sqlx::query_scalar("select domain_state from chain_settlements where id = $1")
+                .bind(self.settlement)
+                .fetch_one(&self.owner)
+                .await
+                .expect("state")
+        }
+
+        async fn leg_statuses(&self) -> (String, String, String, Option<String>) {
+            sqlx::query_as(
+                "select sender_status, receiver_status, mediator_status, claimed_at::text
+                   from chain_settlement_legs where settlement_id = $1 and leg_id = 0",
+            )
+            .bind(self.settlement)
+            .fetch_one(&self.owner)
+            .await
+            .expect("statuses")
+        }
+
+        async fn holdings(&self) -> Vec<i64> {
+            sqlx::query_scalar(
+                "select delta from chain_holdings_events where settlement_id = $1 order by delta",
+            )
+            .bind(self.settlement)
+            .fetch_all(&self.owner)
+            .await
+            .expect("holdings")
+        }
+    }
+
+    /// A settlement-level payload: two discriminants, the ref, then the status.
+    fn status_payload(r: &[u8], status: u8) -> Vec<u8> {
+        let mut v = vec![70u8, 16];
+        v.extend_from_slice(r);
+        v.push(status);
+        v
+    }
+
+    /// EXECUTED IS NOT SETTLED — C38, proven against the database.
+    ///
+    /// The chain says `Executed` once every affirmation is in: the sender is
+    /// debited and the receiver has not claimed. Recording that as `settled`
+    /// would tell an investor they hold tokens they cannot spend.
+    #[tokio::test]
+    async fn an_executed_settlement_stays_pending() {
+        let Some(f) = fixture(1, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SenderAffirmed",
+            Some(0),
+            vec![70, 8],
+        )
+        .await;
+        f.harvest(
+            0,
+            1,
+            "ConfidentialAssets.ReceiverAffirmed",
+            Some(0),
+            vec![70, 9],
+        )
+        .await;
+        f.harvest(
+            0,
+            2,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&f.settlement_ref, 1),
+        )
+        .await;
+
+        f.interpret().await;
+
+        let (s, r, _, claimed) = f.leg_statuses().await;
+        assert_eq!((s.as_str(), r.as_str()), ("affirmed", "affirmed"));
+        assert_eq!(
+            f.settlement_state().await,
+            "pending",
+            "Executed is NOT settled (C38) — the receiver has not claimed"
+        );
+        assert!(claimed.is_none(), "and nothing has been claimed");
+        assert!(f.holdings().await.is_empty(), "so no balance has moved");
+    }
+
+    /// THE CLAIM MOVES THE BALANCES, AND ONLY ONCE.
+    ///
+    /// Two deltas, equal and opposite. Re-interpreting the same block must add
+    /// nothing — the unique index on the harvest's coordinates is what makes
+    /// that structural, and nobody holds DELETE to repair it otherwise.
+    #[tokio::test]
+    async fn a_claim_moves_the_balances_exactly_once() {
+        let Some(f) = fixture(2, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+
+        f.interpret().await;
+        assert_eq!(f.holdings().await, vec![-250, 250], "equal and opposite");
+        let (_, _, _, claimed) = f.leg_statuses().await;
+        assert!(claimed.is_some(), "and the leg records when");
+
+        // THE REPLAY. Same block, same events, same coordinates.
+        f.interpret().await;
+        assert_eq!(
+            f.holdings().await,
+            vec![-250, 250],
+            "re-interpreting must not double-count — this table has no DELETE to repair it"
+        );
+    }
+
+    /// A MEDIATOR REJECTION REJECTS THE SETTLEMENT, not just the leg.
+    ///
+    /// It is the only rejection the chain emits, and the pallet has no per-leg
+    /// rejected settlement.
+    #[tokio::test]
+    async fn a_mediator_rejection_carries_to_the_settlement() {
+        let Some(f) = fixture(3, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.MediatorRejected",
+            Some(0),
+            vec![70, 11],
+        )
+        .await;
+
+        f.interpret().await;
+        let (_, _, mediator, _) = f.leg_statuses().await;
+        assert_eq!(mediator, "rejected");
+        assert_eq!(f.settlement_state().await, "rejected");
+    }
+
+    /// FINALIZED RESOLVES BY HISTORY, NOT BY THE EVENT.
+    ///
+    /// The chain says "done" the same way whether the tokens moved or came back.
+    /// Which it was depends on whether a leg was claimed — the ordering the
+    /// harvest's `(block, event_index)` exists to preserve. Both arms tested,
+    /// because a rule that always answers `settled` passes the happy one.
+    #[tokio::test]
+    async fn finalized_after_a_claim_is_settled() {
+        let Some(f) = fixture(4, 100).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+        f.harvest(
+            0,
+            1,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&f.settlement_ref, 3),
+        )
+        .await;
+        f.interpret().await;
+        assert_eq!(f.settlement_state().await, "settled");
+    }
+
+    #[tokio::test]
+    async fn finalized_without_a_claim_is_reverted() {
+        let Some(f) = fixture(5, 100).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SenderAffirmationReverted",
+            Some(0),
+            vec![70, 13],
+        )
+        .await;
+        f.harvest(
+            0,
+            1,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&f.settlement_ref, 3),
+        )
+        .await;
+        f.interpret().await;
+        assert_eq!(
+            f.settlement_state().await,
+            "reverted",
+            "nothing was claimed, so finalized means the tokens came back"
+        );
+        let (sender, _, _, _) = f.leg_statuses().await;
+        assert_eq!(sender, "pending", "a revert withdraws the affirmation");
+    }
+
+    /// AN EVENT FOR A SETTLEMENT WE DO NOT HOLD IS DEFERRED, NEVER DROPPED.
+    ///
+    /// An external settlement's row arrives with the R2 arc. Until then its
+    /// events sit in the harvest, and re-interpretation picks them up — which is
+    /// the whole reason the harvest is kept verbatim rather than interpreted at
+    /// scan time.
+    #[tokio::test]
+    async fn an_event_we_cannot_place_is_deferred() {
+        let Some(f) = fixture(6, 100).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        // UNIQUE PER RUN. A constant reference accumulates across runs in an
+        // append-only table nobody can clean, so the count below climbs every
+        // time and the test fails on its own history rather than on the code.
+        // Derived from this run's block, which `fixture` already made fresh.
+        let mut orphan = vec![0xd0u8; 32];
+        orphan[24..32].copy_from_slice(&f.block.to_be_bytes());
+        sqlx::query(
+            "insert into chain_events (block_number, event_index, kind, settlement_ref, leg_id, payload)
+             values ($1, 0, 'ConfidentialAssets.SenderAffirmed', $2, 0, decode('4608','hex'))")
+            .bind(f.block).bind(&orphan)
+            .execute(&f.owner).await.expect("an orphan event");
+        sqlx::query(
+            "insert into chain_watcher_cursor (id,last_finalized_block) values ('watcher',$1)
+             on conflict (id) do update set last_finalized_block =
+               greatest(chain_watcher_cursor.last_finalized_block, excluded.last_finalized_block)",
+        )
+        .bind(f.block)
+        .execute(&f.owner)
+        .await
+        .expect("cursor");
+
+        let report = f.interpret().await;
+        assert!(
+            report.deferred >= 1,
+            "the orphan must be deferred: {report:?}"
+        );
+
+        // AND IT IS STILL THERE. Deferred means held, not discarded.
+        let still: i64 =
+            sqlx::query_scalar("select count(*) from chain_events where settlement_ref = $1")
+                .bind(&orphan)
+                .fetch_one(&f.owner)
+                .await
+                .expect("count");
+        assert_eq!(still, 1, "a deferred event stays in the harvest");
+    }
+}

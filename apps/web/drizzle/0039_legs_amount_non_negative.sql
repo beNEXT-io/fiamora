@@ -1,0 +1,2 @@
+ALTER TABLE "chain_settlement_legs" DROP CONSTRAINT "chain_settlement_legs_amount_positive";--> statement-breakpoint
+ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_amount_non_negative" CHECK ("chain_settlement_legs"."amount" >= 0);

@@ -1588,7 +1588,21 @@ export const chainSettlementLegs = pgTable(
       foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
       name: "chain_settlement_legs_tenant_settlement_fk",
     }),
-    check("chain_settlement_legs_amount_positive", sql`${t.amount} > 0`),
+    /**
+     * NON-NEGATIVE, NOT POSITIVE — and the difference is who raised the leg.
+     *
+     * An EXTERNAL settlement's legs are the chain's business: a stranger may
+     * raise whatever the pallet accepts, and refusing to record a leg the chain
+     * plainly holds would make this projection a lie about what happened. So
+     * zero is representable here.
+     *
+     * A leg WE raise for no tokens is a mistake, and it is refused at the seam
+     * as `LegNotPositive` — where the caller can see it, rather than as a
+     * constraint violation inside the sidecar after the job is queued. The pair
+     * is deliberate: the table records what the chain did, the seam governs what
+     * we ask for. Negative stays refused everywhere; there is no such leg.
+     */
+    check("chain_settlement_legs_amount_non_negative", sql`${t.amount} >= 0`),
     check(
       "chain_settlement_legs_sender_status_check",
       sql`${t.senderStatus} in ('pending', 'affirmed', 'rejected', 'finalized')`,
@@ -1637,12 +1651,34 @@ export const chainHoldingsEvents = pgTable(
     /** Null for the mint — issuance is not a settlement. */
     settlementId: uuid("settlement_id"),
     blockNumber: bigint("block_number", { mode: "bigint" }).notNull(),
+    /**
+     * THE HARVEST'S OTHER COORDINATE, and the reason this table can be replayed.
+     *
+     * `block_number` alone cannot separate two events in one block, so a
+     * re-interpreted block appended its deltas a second time and the projection
+     * double-counted — permanently, since nobody holds DELETE here. Carrying the
+     * event index lets the unique index below make replay a no-op: the
+     * idempotency `chain_events` has by construction, inherited by referencing
+     * the same coordinates (ruling 24).
+     */
+    eventIndex: integer("event_index").notNull(),
     observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
     createdAt: createdAt(),
   },
   (t) => [
     index("chain_holdings_events_tenant_idx").on(t.tenantId),
     index("chain_holdings_events_account_idx").on(t.chainAssetId, t.accountPublicKey),
+    /**
+     * ONE DELTA PER ACCOUNT PER EVENT. A single `ReceiverClaimed` moves two
+     * balances — minus the sender, plus the receiver — so the account key is
+     * part of the key and the event's coordinates are the rest. Written with
+     * `on conflict do nothing`, re-interpreting a block changes nothing.
+     */
+    uniqueIndex("chain_holdings_events_coordinates_key").on(
+      t.blockNumber,
+      t.eventIndex,
+      t.accountPublicKey,
+    ),
     foreignKey({
       columns: [t.tenantId, t.chainAssetId],
       foreignColumns: [chainAssets.tenantId, chainAssets.id],
@@ -2161,7 +2197,15 @@ export const chainWatcherCursor = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    check("chain_watcher_cursor_singleton", sql`${t.id} = 'watcher'`),
+    /**
+     * A SMALL NAMED SET, not one row. The watcher's position and the
+     * interpreter's are different facts moving at different speeds: the harvest
+     * must be able to run ahead while interpretation catches up, and collapsing
+     * them would make a slow interpreter look like a stalled watcher. Still a
+     * CHECK rather than free text, so a typo is a refusal instead of a third
+     * cursor nobody advances.
+     */
+    check("chain_watcher_cursor_named", sql`${t.id} in ('watcher', 'interpreter')`),
     check("chain_watcher_cursor_block_positive", sql`${t.lastFinalizedBlock} >= 0`),
   ],
 );

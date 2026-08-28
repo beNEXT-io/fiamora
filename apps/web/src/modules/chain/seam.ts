@@ -235,6 +235,20 @@ export class ChainSeam {
       );
     }
 
+    // A PLATFORM LEG CARRIES TOKENS, and this is the seam's half of a pair with
+    // `chain_settlement_legs_amount_non_negative`. The table permits zero so an
+    // EXTERNAL settlement can be recorded exactly as the chain holds it; a
+    // settlement we RAISE for nothing is a mistake, and it is refused here where
+    // the caller can see it rather than as a constraint violation inside the
+    // sidecar after the job is already queued.
+    const first = intent.legs[0]!;
+    if (first.tokens <= 0n) {
+      return refuse(
+        "LegNotPositive",
+        `a settlement leg must move at least one token, got ${first.tokens}`,
+      );
+    }
+
     return withTenant(ref.tenantId, async (tx) => {
       const [chainAsset] = await tx
         .select({

@@ -116,12 +116,18 @@ describe("SPEC-0004: the seam's reads", () => {
 
     // Three events that sum to 70: a credit, a debit, and another credit. The
     // sum is the answer; no row anywhere holds it.
-    for (const delta of [100n, -50n, 20n]) {
+    // EACH EVENT GETS ITS OWN COORDINATES. `(block_number, event_index,
+    // account_public_key)` is unique from migration 0038 — the projection's
+    // idempotency under replay depends on it — so three deltas for one account
+    // in one block are three distinct event positions, exactly as they would be
+    // on chain.
+    for (const [index, delta] of [100n, -50n, 20n].entries()) {
       await owner.query(
         `insert into chain_holdings_events
-           (tenant_id, chain_asset_id, account_public_key, delta, block_number, observed_at)
-         values ($1, $2, $3, $4, 1, now())`,
-        [TENANT_A, chainAssetId, key, delta],
+           (tenant_id, chain_asset_id, account_public_key, delta, block_number,
+            event_index, observed_at)
+         values ($1, $2, $3, $4, 1, $5, now())`,
+        [TENANT_A, chainAssetId, key, delta, index],
       );
     }
 
@@ -155,12 +161,13 @@ describe("SPEC-0004: the seam's reads", () => {
        values ($1, $2, $3, $4, 'investor/test-2')`,
       [TENANT_A, participationId, key, Buffer.alloc(32, 10)],
     );
-    for (const delta of [40n, -40n]) {
+    for (const [index, delta] of [40n, -40n].entries()) {
       await owner.query(
         `insert into chain_holdings_events
-           (tenant_id, chain_asset_id, account_public_key, delta, block_number, observed_at)
-         values ($1, $2, $3, $4, 1, now())`,
-        [TENANT_A, asset[0].id, key, delta],
+           (tenant_id, chain_asset_id, account_public_key, delta, block_number,
+            event_index, observed_at)
+         values ($1, $2, $3, $4, 1, $5, now())`,
+        [TENANT_A, asset[0].id, key, delta, index],
       );
     }
 

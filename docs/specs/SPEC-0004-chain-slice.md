@@ -934,13 +934,30 @@ fails the gate rather than the watcher.
 | `MediatorAffirmed` | leg `mediator_status = affirmed` | `pending` |
 | `MediatorRejected` | leg `mediator_status = rejected` | `rejected`; enqueue revert (C40) |
 | `SettlementStatusUpdated(Executed)` | — | **still `pending`** (C38) |
+| `SettlementStatusUpdated(Rejected)` | `rejected_at` | `rejected` |
 | `ReceiverClaimed` | projection deltas: −sender, +receiver | `pending` until finalized |
-| `SenderCounterUpdated` | leg finalization progress | `pending` |
+| `SenderCounterUpdated` | *nothing yet — recorded, not interpreted* | `pending` |
 | `SenderAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
 | `ReceiverAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
 | `SettlementStatusUpdated(Finalized)` | settlement terminal timestamps | `settled` (after claim) or `reverted` (after revert) |
 | `AccountCurveTreeRootUpdated` | replica sync + root check (C44) | replica health |
 | `AssetCurveTreeRootUpdated` | replica sync + root check | replica health |
+
+**`SenderCounterUpdated` is recorded and not interpreted, and that is stated
+rather than papered over.** This row previously read "leg finalization
+progress"; `chain_settlement_legs` has no such column, and inventing one to have
+somewhere to put the event would have been worse than saying so. The
+interpreter names it `RecordedOnly` — an arm in the transition match, not a
+default — so it is counted in every pass's report and cannot be mistaken for an
+event we never saw. C42 is satisfied by holding the fact, not by acting on it.
+
+**Interpretation is at-least-once.** The interpreter's cursor advances after the
+writes it accounts for, not with them, because those writes are tenant-scoped
+and one block carries several tenants — ruling 24's wall again. What buys the
+cursor its freedom is that every transition is idempotent: leg statuses are
+assignments, settlement timestamps `coalesce`, and holdings deltas carry the
+harvest's `(block_number, event_index)` under a unique index (migration 0038).
+Re-interpreting a block changes nothing, which is C45 on the projection.
 
 ---
 
