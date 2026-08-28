@@ -31,6 +31,7 @@
 //! rather than against this comment.
 use anyhow::{Context, Result};
 use codec::{Decode, Encode};
+use polymesh_api_client::EnumInfo as _;
 use uuid::Uuid;
 
 /// The pallet every settlement-lifecycle event belongs to, as the generated
@@ -57,9 +58,14 @@ pub const SETTLEMENT_KINDS: [&str; 10] = [
     "ConfidentialAssets.SettlementStatusUpdated",
 ];
 
-/// The two that carry a `SettlementRef` directly. Every other kind carries a
-/// `LegRef`, whose first field IS a `SettlementRef` — which is what lets one
-/// decoder serve both.
+/// The two settlement-level kinds; the other eight are per-leg.
+///
+/// NO LONGER STEERS THE DECODER. It once did — the byte-offset version chose
+/// between a `SettlementRef` and a `LegRef` by consulting this list, so
+/// misclassifying a kind read a memo's length prefix as a leg id. The typed
+/// decoder destructures the variant instead, which makes that whole class of
+/// error unrepresentable rather than merely tested for. Kept because the
+/// distinction is real and downstream readers use it.
 pub const SETTLEMENT_LEVEL_KINDS: [&str; 2] = [
     "ConfidentialAssets.SettlementCreated",
     "ConfidentialAssets.SettlementStatusUpdated",
@@ -80,40 +86,89 @@ pub struct Harvested {
     pub payload: Vec<u8>,
 }
 
-/// Pulls the settlement reference (and leg, where there is one) out of an
-/// event's SCALE payload.
+/// THE CHAIN'S OWN EVENT, TYPED — the channel the system uses.
 ///
-/// # Why this decodes rather than matches
-///
-/// The generated `RuntimeEvent` and the pallet's own `Event` are both private in
-/// the codegen's output — reachable as a generic parameter, not nameable in a
-/// `match`. So the reference is decoded from the encoding instead, and the two
-/// things that makes load-bearing are both checked rather than assumed:
-///
-///   * the first two bytes are the pallet and variant discriminants, so the
-///     fields begin at offset 2; and
-///   * the FIRST field of all ten kinds is the reference — verified against the
-///     metadata for every one, and pinned by this module's tests.
-///
-/// The decode itself uses `polymesh_dart`'s own `SettlementRef` and `LegRef`
-/// implementations, never a hand-rolled byte walk: a hand decode would agree
-/// with itself while upstream moved.
-pub fn coordinates_of(kind: &str, payload: &[u8]) -> Result<([u8; 32], Option<i32>)> {
-    anyhow::ensure!(
-        payload.len() > 2,
-        "event payload is too short to carry a reference ({} bytes)",
-        payload.len()
-    );
-    let mut fields = &payload[2..];
+/// `crate::polymesh::types::runtime::events::ConfidentialAssetsEvent`. The
+/// codegen puts the variants here, publicly; the identical-looking
+/// `crate::api::revive::...` paths are private, which is what an earlier reading
+/// of this crate concluded was the whole story. It was not: decoding a harvested
+/// payload back into this enum and DESTRUCTURING it is available, and it is
+/// strictly better than reading fields at byte offsets — a renamed or reordered
+/// field becomes a compile error instead of a silent misread.
+pub type ChainEvent = crate::polymesh::types::runtime::events::ConfidentialAssetsEvent;
 
-    if SETTLEMENT_LEVEL_KINDS.contains(&kind) {
-        let r = polymesh_dart::SettlementRef::decode(&mut fields)
-            .with_context(|| format!("decode a settlement reference from {kind}"))?;
-        Ok((r.0, None))
-    } else {
-        let r = polymesh_dart::LegRef::decode(&mut fields)
-            .with_context(|| format!("decode a leg reference from {kind}"))?;
-        Ok((r.settlement.0, Some(i32::from(r.leg_id))))
+/// Decodes a harvested payload back into the chain's own typed event.
+///
+/// The payload is the SCALE encoding of the OUTER `RuntimeEvent`, so this decodes
+/// that and takes the ConfidentialAssets arm. An event from another pallet is a
+/// programming error rather than a data one — nothing else is ever harvested.
+pub fn typed_event(payload: &[u8]) -> Result<ChainEvent> {
+    use crate::polymesh::types::runtime::RuntimeEvent;
+    let outer = <RuntimeEvent as Decode>::decode(&mut &payload[..])
+        .context("a harvested payload did not decode as a runtime event")?;
+    match outer {
+        RuntimeEvent::ConfidentialAssets(inner) => Ok(inner),
+        other => anyhow::bail!(
+            "a harvested payload decoded to a {} event, which the watcher never records",
+            other.as_name()
+        ),
+    }
+}
+
+/// Pulls the settlement reference (and leg, where there is one) out of an
+/// event's payload, THROUGH THE TYPED PATH.
+///
+/// # Typed, not offsets
+///
+/// An earlier version walked the SCALE bytes: skip two discriminants, decode a
+/// `SettlementRef` or `LegRef`. It worked and it was tested — but it rested on
+/// the field ORDER holding, which no compiler was checking. This destructures
+/// the generated enum instead, so a variant that gains a field, loses one, or
+/// reorders them stops the build rather than yielding a plausible wrong answer.
+pub fn coordinates_of(_kind: &str, payload: &[u8]) -> Result<([u8; 32], Option<i32>)> {
+    use ChainEvent as E;
+    let settlement = |r: &crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef| r.0;
+    let leg = |r: &crate::polymesh::types::polymesh_dart::bp::leg::LegRef| {
+        (r.settlement.0, Some(i32::from(r.leg_id)))
+    };
+
+    Ok(match &typed_event(payload)? {
+        E::SettlementCreated { settlement_ref, .. } => (settlement(settlement_ref), None),
+        E::SettlementStatusUpdated { settlement_ref, .. } => (settlement(settlement_ref), None),
+        E::SenderAffirmed { leg_ref } => leg(leg_ref),
+        E::ReceiverAffirmed { leg_ref } => leg(leg_ref),
+        E::MediatorAffirmed { leg_ref, .. } => leg(leg_ref),
+        E::MediatorRejected { leg_ref, .. } => leg(leg_ref),
+        E::SenderCounterUpdated { leg_ref } => leg(leg_ref),
+        E::SenderAffirmationReverted { leg_ref } => leg(leg_ref),
+        E::ReceiverAffirmationReverted { leg_ref } => leg(leg_ref),
+        E::ReceiverClaimed { leg_ref } => leg(leg_ref),
+        other => anyhow::bail!(
+            "harvested {} carries no settlement coordinates — the vocabulary and this \
+             decoder disagree about what is worth holding",
+            other.as_name()
+        ),
+    })
+}
+
+/// THE LEGS OF A HARVESTED `SettlementCreated` — replay's only source.
+///
+/// `SettlementLegs` storage is cleaned up at finalization, so for any SETTLED
+/// account the chain has forgotten the ciphertext every affirmation and claim
+/// proof is built against. This payload is where it still exists, which is what
+/// makes the verbatim harvest necessary rather than merely tidy.
+///
+/// Two moments, two sources, no contradiction: at ACT time the settlement is
+/// live and the chain is authoritative; at REPLAY time the chain has forgotten.
+pub fn legs_of(payload: &[u8]) -> Result<Vec<Vec<u8>>> {
+    match typed_event(payload)? {
+        ChainEvent::SettlementCreated { legs, .. } => {
+            Ok(legs.into_iter().map(|l| l.encode()).collect())
+        }
+        other => anyhow::bail!(
+            "only SettlementCreated carries legs; this is a {}",
+            other.as_name()
+        ),
     }
 }
 
@@ -697,7 +752,6 @@ const MAX_LEGS_CEILING: u8 = 64;
 mod tests {
     use super::*;
     use crate::keys::{EnvMasterSeed, MasterKeySource as _};
-    use polymesh_api_client::EnumInfo as _;
 
     const MASTER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
@@ -1408,6 +1462,98 @@ mod tests {
             start > 0,
             "and not at block zero, which is twenty-five million blocks of other \
              people's traffic"
+        );
+    }
+
+    /// THE HARVEST YIELDS THE LEGS THE CHAIN WILL FORGET.
+    ///
+    /// `SettlementLegs` storage is cleaned up at finalization, so for any settled
+    /// account the harvested payload is the ONLY place the ciphertext every
+    /// affirmation and claim proof is built against still exists. This is the
+    /// test that says the verbatim decision was necessary rather than tidy.
+    ///
+    /// Round-tripped through the real types: a leg is encrypted, put into a real
+    /// `SettlementCreated`, encoded as the chain would encode it, and taken back
+    /// out — and the bytes must match, because replay decodes them into a
+    /// `LegEncrypted` and builds proofs from it.
+    #[test]
+    fn the_harvest_yields_the_legs_the_chain_forgets() {
+        use crate::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        crate::warm_dart_parameters();
+
+        let source = EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let from = source
+            .confidential(&DerivationLabel::issuer("legs-e1"))
+            .expect("sender");
+        let to = source
+            .confidential(&DerivationLabel::investor("legs-p1"))
+            .expect("receiver");
+
+        let p = seat.inner().public_keys();
+        let asset =
+            AssetState::new::<PolymeshLimits>(41, &[(p.acct, p.enc)], &[p.enc]).expect("asset");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            41,
+            600,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        // A real SettlementCreated, built by hand as the chain emits it: two
+        // discriminants, then the fields.
+        let mut fields = [0u8; 32].to_vec();
+        fields.push(0); // memo: empty
+        fields.extend_from_slice(&1234u32.encode()); // asset_root_block
+        fields.push(1 << 2); // legs: compact length 1
+        let leg_bytes = encrypted.encode();
+        fields.extend_from_slice(&leg_bytes);
+
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&fields);
+
+        let recovered = legs_of(&payload).expect("the harvest yields its legs");
+        assert_eq!(recovered.len(), 1, "one leg in, one leg out");
+        assert_eq!(
+            recovered[0], leg_bytes,
+            "and byte-for-byte, because replay decodes these into a LegEncrypted \
+             and builds proofs from it"
+        );
+
+        // AND IT IS USABLE. The whole point is that a proof can be built from
+        // what the harvest kept.
+        let back = <polymesh_dart::LegEncrypted as Decode>::decode(&mut &recovered[0][..])
+            .expect("the harvested bytes decode to a leg");
+        assert!(
+            back.mediator_encryption(0).is_ok(),
+            "and the mediator's slice is still reachable from it"
+        );
+    }
+
+    /// AN EVENT WITH NO LEGS SAYS SO, rather than yielding an empty list.
+    ///
+    /// An empty list and "this kind carries none" are different facts, and only
+    /// the second is true of a `SenderAffirmed`. Returning an empty vec would let
+    /// replay silently fold nothing where it should have refused.
+    #[test]
+    fn only_settlement_created_carries_legs() {
+        let mut payload = vec![70u8, 8]; // SenderAffirmed
+        payload.extend_from_slice(&[0u8; 32]);
+        payload.push(0); // leg_id
+        let err = legs_of(&payload).expect_err("a per-leg event has no legs of its own");
+        assert!(
+            format!("{err:#}").contains("only SettlementCreated carries legs"),
+            "and it must say which kinds do: {err:#}"
         );
     }
 }
