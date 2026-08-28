@@ -146,7 +146,10 @@ pub async fn read_cached(
 ///     the chain saying this state has been moved past.
 ///
 /// A state that fails the second half would build a proof the chain rejects with
-/// `NullifierAlreadyUsed` — a fee spent to learn what a storage read answers.
+/// `NullifierAlreadyUsed` — a round trip, a failed extrinsic in the record, and
+/// a refusal to interpret, to learn what one storage read answers. (Testnet fees
+/// are free; the cost here is the round trip and the evidence hygiene, and on
+/// mainnet it becomes a fee as well.)
 pub async fn is_current(
     tree: &crate::chain::Replica,
     spent: &dyn SpentNullifiers,
@@ -244,7 +247,7 @@ pub enum Operation {
 /// Uses the crate's OWN transitions — each operation replays by building the
 /// proof that produced it and taking its `&mut` advance, exactly as
 /// `decrypt-balance` does. The proofs are built and discarded; nothing is
-/// submitted and no fee is spent. Reimplementing the transitions from the
+/// submitted and nothing reaches the chain. Reimplementing the transitions from the
 /// crate's internals would be a hand-copy that agrees with itself while upstream
 /// moves — rule 15's mirror, in Rust.
 pub fn replay(

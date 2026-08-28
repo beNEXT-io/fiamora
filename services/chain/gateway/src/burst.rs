@@ -579,7 +579,7 @@ async fn submit(
             eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
             eprintln!("    reason            : {reason}");
             eprintln!(
-                "    THIS LANDED. The fee is spent and the refusal is the chain's own answer — \
+                "    THIS LANDED. The refusal is the chain's own answer, recorded on chain — \
                  it is a decision, not a fault, and a blind retry repeats it."
             );
             return Err(anyhow::Error::new(SubmitFailure::Refused {
@@ -1294,8 +1294,9 @@ pub async fn submit_mediator_affirmation(
 ///
 /// FROM THE CHAIN, NOT OUR TABLES. The mediator's encryption slice is carved out
 /// of this exact ciphertext, and the proof is built against it — a local copy
-/// could differ in a way only the verifier would notice, and by then a fee is
-/// spent.
+/// could differ in a way only the verifier would notice, by which point the
+/// failure is a round trip and a rejected extrinsic in the permanent record
+/// rather than a question we could have asked first.
 pub async fn read_settlement_leg(
     ctx: &BurstContext,
     settlement: polymesh_dart::SettlementRef,
@@ -1383,6 +1384,60 @@ pub fn build_receiver_affirmation(
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
     polymesh_dart::ReceiverAffirmationProof::new(&mut rng, keys.inner(), leg_ref, leg, state, tree)
         .map_err(|e| anyhow::anyhow!("build the receiver affirmation: {e:?}"))
+}
+
+/// BUILDS THE RECEIVER'S CLAIM — pure, and it advances the state like the rest.
+///
+/// # The receiver names an amount here, having named none when it affirmed
+///
+/// `ReceiverAffirmationProof` takes no amount: the receiver proves against what
+/// the SENDER encrypted, so it cannot name a different one. The claim is the
+/// other side of that — by now the receiver has decrypted the leg and is taking
+/// a specific quantity into its own balance, and the verifier checks the balance
+/// went UP and the counter came DOWN. Naming it is how the claim says what it is
+/// claiming; the leg is what stops it naming something else.
+///
+/// # Claiming is what "settled" means (C38)
+///
+/// `Executed` is not settled — the sender is debited and the receiver holds
+/// nothing spendable until this lands. This proof is the transition the
+/// investor's plain words wait for.
+pub fn build_receiver_claim(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    amount: u64,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::ReceiverClaimProof<polymesh_dart::PolymeshLimits, AccountTree>> {
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::ReceiverClaimProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        amount,
+        leg,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the receiver claim: {e:?}"))
+}
+
+/// Submits a receiver claim and confirms it.
+pub async fn submit_receiver_claim(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::ReceiverClaimProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &proof.encode()[..]).context("the claim into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .receiver_claim(chain_proof)?;
+    let mut res = submit(ctx, "receiver_claim", call).await?;
+    confirm("receiver_claim", &mut res).await
 }
 
 #[cfg(test)]
@@ -1966,6 +2021,103 @@ mod tests {
         assert!(
             receiver_state.pending_state.is_some(),
             "the receiver's advance is provisional too"
+        );
+    }
+
+    /// THE WHOLE ARC OFFLINE: affirm, promote, claim — and the promote is the
+    /// hinge ruling 23 turns on.
+    ///
+    /// Each proof advances the account into `pending_state`. Production promotes
+    /// that ONLY after inclusion is confirmed, and this test does the same
+    /// between steps — so the claim is built from a state the chain has
+    /// (notionally) accepted, exactly as the runner will do it.
+    ///
+    /// Building the claim without promoting first is the mutation below, and it
+    /// is the mistake that would otherwise be found on chain.
+    #[test]
+    fn the_receiver_affirms_then_claims_from_a_promoted_state() {
+        use polymesh_dart::{AssetState, Leg, LegRef, PolymeshLimits, SettlementRef};
+        crate::warm_dart_parameters();
+
+        const ASSET: u32 = 31;
+        const AMOUNT: u64 = 250;
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let sender = source
+            .confidential(&DerivationLabel::issuer("claim-e1"))
+            .expect("sender");
+        let receiver = source
+            .confidential(&DerivationLabel::investor("claim-p1"))
+            .expect("receiver");
+
+        let p = seat.inner().public_keys();
+        let asset =
+            AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc]).expect("asset");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        let did = [6u8; 32];
+        let (mut state, _) = receiver
+            .inner()
+            .init_asset_state(ASSET, 0, &did)
+            .expect("receiver state");
+
+        let mut tree: crate::chain::Replica = crate::chain::Replica::new(2).expect("tree");
+        let insert = |tree: &mut crate::chain::Replica, st: &polymesh_dart::AccountAssetState| {
+            let leaf = st
+                .current_commitment()
+                .expect("commitment")
+                .as_leaf_value()
+                .expect("leaf");
+            tree.insert(leaf).expect("insert");
+        };
+        insert(&mut tree, &state);
+        tree.set_block_number(101).expect("block");
+        let leg_ref = LegRef::new(SettlementRef([8u8; 32]), 0);
+
+        // STEP 1 — affirm. The successor is pending; current has not moved.
+        let affirmation =
+            build_receiver_affirmation(&receiver, &leg_ref, &encrypted, &mut state, &tree)
+                .expect("the receiver affirmation builds");
+        affirmation
+            .verify(&encrypted, tree.root().expect("root"), &mut rng)
+            .expect("and verifies");
+        assert!(state.pending_state.is_some(), "provisional until included");
+
+        // STEP 2 — INCLUSION CONFIRMED, so the advance is promoted and the new
+        // leaf joins the tree. This is the only place production writes the
+        // cache, and the only reason the claim below has a state to work from.
+        assert!(
+            state.commit_pending_state().expect("promote"),
+            "there was a pending state to promote"
+        );
+        insert(&mut tree, &state);
+        tree.set_block_number(102).expect("block");
+
+        // STEP 3 — claim, from the promoted state and a replica that holds it.
+        let claim =
+            build_receiver_claim(&receiver, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+                .expect("the claim builds from a promoted state");
+        claim
+            .verify(&encrypted, tree.root().expect("root"), &mut rng)
+            .expect("and the verifier the pallet runs accepts it");
+        assert!(
+            state.pending_state.is_some(),
+            "the claim's own advance is provisional too — the cache waits for inclusion again"
         );
     }
 }
