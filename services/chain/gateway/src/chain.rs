@@ -1248,7 +1248,15 @@ impl crate::burst::BurstProgress for DbProgress<'_> {
 ///
 /// A kind absent from this list is never claimed, which is why adding one to
 /// `JOB_KINDS` on the producer side does not silently start executing it.
-const DRAINABLE: &[&str] = &["tokenize", "provision_investor_account", "settle"];
+/// `mediate` comes AFTER `settle` for the same reason the others are ordered:
+/// there is nothing to mediate until a settlement exists, and a cycle that drained
+/// mediations first would fail work whose prerequisite was one row away.
+const DRAINABLE: &[&str] = &[
+    "tokenize",
+    "provision_investor_account",
+    "settle",
+    "mediate",
+];
 
 /// Claims the first available job across the drainable kinds, in their order.
 ///
@@ -1303,6 +1311,7 @@ async fn run_job(
             .await
             .map(|()| JobOutcome::Done),
         "settle" => run_settle_job(db, config, master, job).await,
+        "mediate" => run_mediate_job(db, config, master, job).await,
         other => anyhow::bail!(
             "no runner for job kind {other:?} — it is claimable but not executable, \
              which would mark work done that never ran"
@@ -2396,4 +2405,160 @@ pub async fn interpret_once() -> Result<()> {
         None => println!("cursor  : still none"),
     }
     Ok(())
+}
+
+/// THE VERDICT GATE — ruling 25, C33/C34.
+///
+/// Writes the job's verdict onto its settlement BEFORE any proof is built. If
+/// the verdict does not exist, or belongs to another tenant, the write is
+/// refused and this returns an error — so no proof is built and no signature is
+/// attempted.
+///
+/// # The FK is an existence oracle across a grant wall
+///
+/// `fiamora_chain` holds NOTHING on `verdicts` (C21) and must not: a service
+/// that can read judgments is a service that can be asked to make them. But
+/// referential integrity checks are performed by Postgres itself, so a writer
+/// can prove a row EXISTS in a table it cannot read — which is exactly the
+/// minimal fact C33 needs and exactly nothing more.
+///
+/// # Why here and not at the seam
+///
+/// Two other placements were tried and both were refused by the estate, which
+/// is why this one is a ruling rather than a preference. Asking `compliance`
+/// from the seam is a SIBLING edge — `module-boundaries` ranks the two modules
+/// equal and was written in advance to refuse exactly that import. Writing
+/// `verdict_id` from the seam needs UPDATE on `chain_settlements`, which the app
+/// does not have and must never be given (C23).
+///
+/// And beyond grants: both are ENQUEUE-time checks, and an enqueue-time
+/// precondition is a hope by run time (#122's doctrine). The check and the
+/// signature belong in the same breath.
+///
+/// # Decision, never a wait
+///
+/// The verdict precedes the intent by construction — a mediate job exists
+/// because something already judged. Its absence is therefore a DEFECT, not
+/// work that arrived early, so this never defers and never retries blindly.
+async fn link_verdict(
+    db: &crate::db::ChainDb,
+    tenant: uuid::Uuid,
+    settlement_id: uuid::Uuid,
+    verdict_id: uuid::Uuid,
+) -> Result<()> {
+    let outcome: std::result::Result<u64, String> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                // SAVEPOINT, because a constraint violation ABORTS the enclosing
+                // transaction: every later statement then fails with "current
+                // transaction is aborted", the commit included. Without this the
+                // refusal is replaced by an unrelated error at commit time and
+                // the real reason never reaches the caller.
+                use sqlx::Acquire as _;
+                let mut attempt = tx.begin().await.context("savepoint")?;
+                let done =
+                    sqlx::query("update chain_settlements set verdict_id = $1 where id = $2")
+                        .bind(verdict_id)
+                        .bind(settlement_id)
+                        .execute(&mut *attempt)
+                        .await;
+
+                match done {
+                    Ok(r) => {
+                        attempt.commit().await.context("release savepoint")?;
+                        Ok(Ok(r.rows_affected()))
+                    }
+                    Err(e) => {
+                        attempt.rollback().await.ok();
+                        // THE DRIVER'S OWN FIELD, not the message. sqlx renders a
+                        // violation's `message` as the failing statement; the
+                        // constraint's NAME is a structured field, and matching
+                        // prose would drift the day the renderer changes.
+                        let constraint = match &e {
+                            sqlx::Error::Database(db_err) => {
+                                db_err.constraint().map(|c| c.to_string())
+                            }
+                            _ => None,
+                        };
+                        match constraint.as_deref() {
+                            Some("chain_settlements_tenant_verdict_fk") => Ok(Err(format!(
+                                "verdict {verdict_id} does not exist in tenant {tenant}"
+                            ))),
+                            // Any other database error is a FAULT and must not be
+                            // dressed up as a domain answer (C27).
+                            _ => Err(anyhow::Error::new(e).context("link the verdict")),
+                        }
+                    }
+                }
+            })
+        })
+        .await?;
+
+    match outcome {
+        Ok(0) => anyhow::bail!(
+            "settlement {settlement_id} is not in tenant {tenant} — the mediate job names a \
+             settlement this tenant does not hold, and no signature will be attempted"
+        ),
+        Ok(_) => Ok(()),
+        Err(why) => anyhow::bail!(
+            "MEDIATION REFUSED: {why}. C33 — the mediator signs against a persisted verdict or \
+             not at all, and `chain_settlements_tenant_verdict_fk` is what makes that true \
+             rather than remembered. This is a DECISION, not a wait: the verdict precedes the \
+             intent, so its absence is a defect in whatever raised this job."
+        ),
+    }
+}
+
+/// Runs a `mediate` job — ruling 25's gate, then the affirmation.
+///
+/// `domain_ref` is `{settlementId}:{verdictId}`, composed by the seam so that
+/// `unique(kind, domain_ref)` makes "mediate this settlement with this verdict"
+/// the idempotency key (C24).
+async fn run_mediate_job(
+    db: &crate::db::ChainDb,
+    _config: &Config,
+    _master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+) -> Result<JobOutcome> {
+    let (settlement, verdict) = job.domain_ref.split_once(':').with_context(|| {
+        format!(
+            "domain_ref {:?} is not `{{settlementId}}:{{verdictId}}`",
+            job.domain_ref
+        )
+    })?;
+    let settlement_id: uuid::Uuid = settlement
+        .parse()
+        .with_context(|| format!("{settlement:?} is not a settlement uuid"))?;
+    let verdict_id: uuid::Uuid = verdict
+        .parse()
+        .with_context(|| format!("{verdict:?} is not a verdict uuid"))?;
+
+    // THE GATE, BEFORE ANYTHING ELSE. Nothing below this line may run without a
+    // persisted verdict, and nothing below builds a proof until it has.
+    link_verdict(db, job.tenant_id, settlement_id, verdict_id).await?;
+    println!("  mediate: verdict {verdict_id} linked to settlement {settlement_id}");
+
+    // THE AFFIRMATION ITSELF IS NOT BUILT YET, and this returns `Deferred`
+    // rather than `Done` so the job is not marked complete for work that has not
+    // happened. The gate is what ruling 25 settles; the mediator's proof and its
+    // submission follow, and marking this `Done` now would report a signature
+    // that does not exist — the exact class of untruth C48a forbids on the panel.
+    // NOT `Done`. The gate is what ruling 25 settles; the mediator's affirmation
+    // proof needs the verdict's OUTCOME — accept or reject — and the service
+    // holds no grant on `verdicts` to read it with. Marking this job done would
+    // report a signature that does not exist, which is the class of untruth
+    // C48a forbids on the panel and a worse one here, because a producer would
+    // believe a mediator had affirmed.
+    //
+    // Deferred re-queues it, so the obligation survives until the affirmation
+    // lands. See the deferral message: it names what is missing rather than
+    // reading as a transient fault.
+    // DEFERRED MEANS THE RUNNER RE-QUEUES IT. `JobOutcome::Deferred` only tells
+    // the caller not to mark the job done; `jobs::defer` is what actually puts
+    // it back. Returning the outcome without the call would leave the row
+    // `running` forever — claimed, unrunnable, and invisible to the next drain.
+    let why = "the verdict gate passed; the mediator affirmation is not implemented yet";
+    println!("  mediate: {why}");
+    crate::jobs::defer(db, job, why).await?;
+    Ok(JobOutcome::Deferred)
 }
