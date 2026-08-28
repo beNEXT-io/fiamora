@@ -452,3 +452,227 @@ async fn an_unrecognised_outcome_is_refused_rather_than_defaulted() {
             .expect("read back");
     assert!(linked.is_none(), "and nothing was recorded");
 }
+
+// ── C40's "not ours" arm — every leg, every custody table ──────────────────
+//
+// The arm decides whether a rejected settlement's balance is ours to unlock.
+// Getting it wrong in the quiet direction — reporting Done for a leg we
+// actually custody — leaves that balance encumbered forever, which is the harm
+// the `AMOUNT - 1` revert mutation dramatises, delivered silently.
+
+/// A rejected settlement whose leg `n` is sent by `sender_key`.
+async fn seed_rejected(
+    owner: &sqlx::PgPool,
+    n: u8,
+    legs: &[(i16, &str)],
+) -> (uuid::Uuid, uuid::Uuid) {
+    let f = |slot: u8| format!("6b005500-{n:04}-4000-8000-{slot:012}");
+    let tenant = f(1);
+    for t in [
+        "chain_jobs",
+        "chain_settlement_legs",
+        "chain_settlements",
+        "chain_investor_accounts",
+        "chain_issuer_accounts",
+        "chain_assets",
+        "participations",
+        "invitations",
+        "marketplaces",
+        "assets",
+        "legal_entities",
+        "tenants",
+    ] {
+        let col = if t == "tenants" { "id" } else { "tenant_id" };
+        sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+            .bind(&tenant)
+            .execute(owner)
+            .await
+            .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+    }
+    sqlx::query("delete from users where id::text like $1")
+        .bind(format!("{}%", &tenant[..13]))
+        .execute(owner)
+        .await
+        .ok();
+
+    sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Arm Co',$2)")
+        .bind(&tenant)
+        .bind(format!("arm-40-{n}"))
+        .execute(owner)
+        .await
+        .expect("tenant");
+    sqlx::query(
+        "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+         values ($1::uuid,$2::uuid,'Arm Ltd','company','GB',$3)")
+        .bind(f(2)).bind(&tenant).bind(format!("ARM40{n:03}"))
+        .execute(owner).await.expect("entity");
+    sqlx::query(
+        "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+         values ($1::uuid,$2::uuid,$3::uuid,'Arm','equity_share',500)",
+    )
+    .bind(f(3))
+    .bind(&tenant)
+    .bind(f(2))
+    .execute(owner)
+    .await
+    .expect("asset");
+    // Bound but unread: the settlement's asset must EXIST for the runner's join
+    // to find it, and the id itself is not needed by these arms.
+    let _chain_asset: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+         values ($1::uuid,$2::uuid,$3,500,'complete',$4) returning id",
+    )
+    .bind(&tenant)
+    .bind(f(3))
+    .bind(format!("ZZARM{n:05}"))
+    .bind(5500_i64 + i64::from(n))
+    .fetch_one(owner)
+    .await
+    .expect("chain asset");
+
+    let settlement: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_settlements (tenant_id,origin,settlement_ref,domain_state,rejected_at)
+         values ($1::uuid,'external',decode(repeat($2,32),'hex'),'rejected',now()) returning id",
+    )
+    .bind(&tenant)
+    .bind(format!("{:02x}", 0x60 + n))
+    .fetch_one(owner)
+    .await
+    .expect("settlement");
+
+    for (leg_id, sender_hex) in legs {
+        sqlx::query(
+            "insert into chain_settlement_legs
+                 (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key,
+                  amount, sender_status, receiver_status, mediator_status)
+             values ($1::uuid,$2,$3,decode(repeat($4,32),'hex'),decode(repeat('ee',32),'hex'),
+                     100,'affirmed','pending','rejected')",
+        )
+        .bind(&tenant)
+        .bind(settlement)
+        .bind(leg_id)
+        .bind(sender_hex)
+        .execute(owner)
+        .await
+        .expect("leg");
+    }
+    (tenant.parse().unwrap(), settlement)
+}
+
+async fn enqueue_revert(
+    owner: &sqlx::PgPool,
+    tenant: uuid::Uuid,
+    settlement: uuid::Uuid,
+) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
+         values ($1,'revert',$2::text,'queued') returning id",
+    )
+    .bind(tenant)
+    .bind(settlement.to_string())
+    .fetch_one(owner)
+    .await
+    .expect("revert job")
+}
+
+/// A SENDER IN NEITHER CUSTODY TABLE IS GENUINELY NOT OURS — and only then is
+/// the obligation discharged.
+#[tokio::test]
+async fn a_settlement_with_no_leg_of_ours_is_done() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (tenant, settlement) = seed_rejected(&owner, 1, &[(0, "a1"), (1, "a2")]).await;
+    let job = enqueue_revert(&owner, tenant, settlement).await;
+
+    drain(&chain_url, job).await;
+
+    let (state, _) = job_row(&owner, job).await;
+    assert_eq!(
+        state, "done",
+        "no leg is sent by a key we hold, so their reverts are their own"
+    );
+}
+
+/// LIMB 1 — OUR LEG IS NOT THE FIRST, and the arm must still find it.
+///
+/// A multi-leg settlement with a stranger on leg 0 and a key we custody on
+/// leg 1. Reading only the first leg concluded "not ours" and reported Done
+/// while our own leg stayed encumbered. Here the custodied key is an INVESTOR
+/// account, so the arm must reach limb 2's unbuilt-path halt — proving it
+/// examined past leg 0 to get there.
+#[tokio::test]
+async fn our_leg_is_found_even_when_it_is_not_the_first() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (tenant, settlement) = seed_rejected(&owner, 2, &[(0, "b1"), (1, "b2")]).await;
+
+    // Leg 1's sender is an investor account we custody. Leg 0's is a stranger.
+    let f = |slot: u8| format!("6b005500-{:04}-4000-8000-{slot:012}", 2);
+    sqlx::query("insert into users (id,email) values ($1::uuid,$2)")
+        .bind(f(6))
+        .bind("arm-40-2@fiamora.test")
+        .execute(&owner)
+        .await
+        .expect("user");
+    sqlx::query(
+        "insert into marketplaces (id,tenant_id,name,slug) values ($1::uuid,$2::uuid,'V',$3)",
+    )
+    .bind(f(7))
+    .bind(tenant.to_string())
+    .bind("arm-venue-2")
+    .execute(&owner)
+    .await
+    .expect("venue");
+    sqlx::query(
+        "insert into invitations (id,tenant_id,marketplace_id,email,token_hash,expires_at,invited_by)
+         values ($1::uuid,$2::uuid,$3::uuid,$4,$5, now() + interval '30 days', $6::uuid)")
+        .bind(f(8)).bind(tenant.to_string()).bind(f(7))
+        .bind("arm-40-2@fiamora.test").bind("arm-hash-2").bind(f(6))
+        .execute(&owner).await.expect("invitation");
+    sqlx::query(
+        "insert into participations (id,tenant_id,marketplace_id,user_id,invitation_id)
+         values ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)",
+    )
+    .bind(f(4))
+    .bind(tenant.to_string())
+    .bind(f(7))
+    .bind(f(6))
+    .bind(f(8))
+    .execute(&owner)
+    .await
+    .expect("participation");
+    sqlx::query(
+        "insert into chain_investor_accounts
+             (tenant_id, participation_id, account_public_key, encryption_public_key, derivation_label)
+         values ($1::uuid,$2::uuid,decode(repeat('b2',32),'hex'),decode(repeat('b2',32),'hex'),$3)")
+        .bind(tenant.to_string()).bind(f(4)).bind(format!("investor/{}", f(4)))
+        .execute(&owner).await.expect("investor account");
+
+    let job = enqueue_revert(&owner, tenant, settlement).await;
+    drain(&chain_url, job).await;
+
+    let (state, why) = job_row(&owner, job).await;
+    assert_eq!(
+        state, "failed",
+        "a leg we custody through an unbuilt path must HALT, never report done"
+    );
+    let why = why.unwrap_or_default();
+    assert!(
+        why.contains("RECOGNISED BUT NOT BUILT"),
+        "and it must name its own condition: {why}"
+    );
+    assert!(
+        why.contains("chain_investor_accounts"),
+        "naming the table it found the key in: {why}"
+    );
+    assert!(
+        why.contains("leg 1"),
+        "and the leg — which is only reachable by examining past leg 0: {why}"
+    );
+}
