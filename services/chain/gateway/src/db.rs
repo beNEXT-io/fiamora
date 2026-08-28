@@ -91,6 +91,36 @@ impl ChainDb {
         Ok(out)
     }
 
+    /// A TRANSACTION OVER THE UNTENANTED TABLES, and only those.
+    ///
+    /// Exists for one requirement, ruling 24's: the watcher's cursor must advance
+    /// in the SAME transaction as the harvest rows it accounts for — the cursor
+    /// commits with its harvest or neither does. Without that, "every event up to
+    /// block N is consumed" is a hope, and ruling 23's halt (which accuses the
+    /// watcher of an incomplete history) rests on it being a fact.
+    ///
+    /// `with_tenant` cannot serve: it pins a transaction to exactly one tenant,
+    /// and a finalized block carries events for several. That is also why the two
+    /// tables it writes carry no `tenant_id` — see migration 0036.
+    ///
+    /// NAMED TO BE OBVIOUS, like `untenanted_pool` beside it. Nothing
+    /// tenant-scoped may be touched in here: no `app.tenant_id` is set, so an
+    /// RLS-protected table would return nothing and report no error, which is the
+    /// worst failure shape available.
+    pub async fn untenanted_transaction<T, F>(&self, body: F) -> Result<T>
+    where
+        F: for<'a> FnOnce(
+            &'a mut Transaction<'static, Postgres>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'a>,
+        >,
+    {
+        let mut tx = self.pool.begin().await.context("begin")?;
+        let out = body(&mut tx).await?;
+        tx.commit().await.context("commit")?;
+        Ok(out)
+    }
+
     /// Escape hatch for queries against nothing tenant-scoped.
     ///
     /// Named so it is obvious at the call site, and used by nothing that touches

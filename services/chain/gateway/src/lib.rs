@@ -64,6 +64,7 @@ pub mod reconcile;
 pub mod replica;
 pub mod seats;
 pub mod version;
+pub mod watcher;
 pub mod widths;
 
 /// GENERATES THE DART PARAMETERS ONCE, SERIALLY, BEFORE ANYTHING RUNS IN PARALLEL.

@@ -338,6 +338,11 @@ pub fn investor_label_for(domain_ref: &str) -> Result<DerivationLabel> {
 /// Idempotent by asking the chain, not by a local flag (C30). A retry after an
 /// ambiguous failure reads the account's state and adopts it if present.
 pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence>> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{AccountRegistrationProof, PolymeshLimits};
 
     // BOTH ACCOUNTS, and the second one is a lesson paid for on chain.
@@ -757,6 +762,11 @@ pub fn build_settlement_proof(
     amount: u64,
     asset_root: &AssetRootAtBlock,
 ) -> Result<BuiltSettlement> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits, SettlementBuilder};
 
     // The asset's seats as the burst created them: ONE platform key holding both
@@ -994,6 +1004,11 @@ pub async fn register_account_assets(
     ctx: &mut BurstContext,
     asset_id: u32,
 ) -> Result<(Vec<polymesh_dart::AccountAssetState>, Option<Evidence>)> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{BatchedAccountAssetRegistrationProof, PolymeshLimits};
 
     // ChaCha20 seeded from the OS, not `thread_rng()`. `thread_rng` is `Rc`-backed
@@ -1041,6 +1056,11 @@ pub async fn mint_asset(
     asset_id: u32,
     supply: u64,
 ) -> Result<Option<Evidence>> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{AssetMintingProof, PolymeshLimits};
 
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();

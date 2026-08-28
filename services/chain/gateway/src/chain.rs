@@ -943,6 +943,11 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
 /// never key bytes — and no new derivation path is introduced.
 #[tokio::main]
 pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use crate::keys::DerivationLabel;
     use polymesh_dart::{AccountStateUpdate as _, AssetMintingProof, PolymeshLimits};
 

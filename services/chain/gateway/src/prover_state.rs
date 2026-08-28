@@ -254,6 +254,11 @@ pub fn replay(
     tree: &crate::chain::Replica,
     ops: &[Operation],
 ) -> Result<AccountAssetState> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{AssetMintingProof, PolymeshLimits};
 
     let (mut state, _) = keys
