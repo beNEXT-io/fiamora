@@ -318,6 +318,44 @@ async fn apply_one(
                 .execute(&mut **tx)
                 .await
                 .context("carry a mediator rejection to the settlement")?;
+
+                // AND THE REVERT IS RAISED IN THE SAME BREATH — C40. A refusal
+                // that leaves a balance locked is not a refusal, and the gap
+                // between "rejected" and "someone remembers to unlock it" is
+                // exactly where an encumbrance would sit forever.
+                //
+                // IN THIS TRANSACTION, so the rejection and its obligation
+                // commit together: a crash between them would record a refusal
+                // with nothing driving its cleanup, and nothing downstream would
+                // ever notice the difference.
+                //
+                // `on conflict do nothing` against `chain_jobs_idempotency_key`
+                // — C24's idempotency — so re-interpreting the block raises one
+                // obligation, not one per pass.
+                //
+                // THE PREDICATE IS REPEATED because the index is PARTIAL: ruling
+                // 20 drops failed rows out of the key so a failed obligation can
+                // be raised again. `on conflict (kind, domain_ref)` alone does
+                // not match a partial index and Postgres refuses it outright —
+                // which is the error this arrived as, rather than a silent
+                // duplicate.
+                // NO PARAMS, AND THAT IS C21 AT WORK. The first draft joined
+                // `assets` to carry the entity in the intent, and Postgres
+                // refused it — the service reaches chain tables and nothing of
+                // SPEC-0003. The runner resolves the sender from the LEG'S OWN
+                // sender key instead, through `chain_issuer_accounts`, which is
+                // both permitted and more precise: it names the party that
+                // actually sent rather than the entity the asset belongs to.
+                sqlx::query(
+                    "insert into chain_jobs (tenant_id, kind, domain_ref, state)
+                     values ($1, 'revert', $2::text, 'queued')
+                     on conflict (kind, domain_ref) where state <> 'failed' do nothing",
+                )
+                .bind(r.tenant_id)
+                .bind(r.settlement_id)
+                .execute(&mut **tx)
+                .await
+                .context("raise the revert a rejection obliges")?;
             }
             Ok(done.rows_affected())
         }
@@ -754,6 +792,7 @@ mod tests {
         let f = |slot: u8| format!("aa11bb00-{n:04}-4000-8000-{slot:012}");
         let tenant = f(1);
         for t in [
+            "chain_jobs",
             "chain_holdings_events",
             "chain_evidence",
             "chain_settlement_legs",
@@ -1033,6 +1072,39 @@ mod tests {
         let (_, _, mediator, _) = f.leg_statuses().await;
         assert_eq!(mediator, "rejected");
         assert_eq!(f.settlement_state().await, "rejected");
+
+        // AND THE REVERT IS RAISED IN THE SAME BREATH — C40. A refusal that
+        // leaves a balance locked is not a refusal, and the gap between
+        // "rejected" and "someone remembers to unlock it" is exactly where an
+        // encumbrance would sit forever.
+        let raised: Vec<(String, String)> = sqlx::query_as(
+            "select kind, state from chain_jobs where domain_ref = $1::text and kind = 'revert'",
+        )
+        .bind(f.settlement.to_string())
+        .fetch_all(&f.owner)
+        .await
+        .expect("read the raised jobs");
+        assert_eq!(
+            raised,
+            vec![("revert".to_string(), "queued".to_string())],
+            "a rejection must raise exactly one queued revert"
+        );
+
+        // RE-INTERPRETING RAISES NO SECOND ONE. The obligation is idempotent
+        // against `chain_jobs_idempotency_key`, whose predicate this repeats —
+        // a partial index that `on conflict` must match or Postgres refuses.
+        f.interpret().await;
+        let again: i64 = sqlx::query_scalar(
+            "select count(*) from chain_jobs where domain_ref = $1::text and kind = 'revert'",
+        )
+        .bind(f.settlement.to_string())
+        .fetch_one(&f.owner)
+        .await
+        .expect("count");
+        assert_eq!(
+            again, 1,
+            "one obligation, however many times it is interpreted"
+        );
     }
 
     /// FINALIZED RESOLVES BY HISTORY, NOT BY THE EVENT.

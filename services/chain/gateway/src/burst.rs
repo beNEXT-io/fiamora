@@ -1440,6 +1440,64 @@ pub async fn submit_receiver_claim(
     confirm("receiver_claim", &mut res).await
 }
 
+/// BUILDS THE SENDER'S REVERT — C40, and the other end of an affirmation.
+///
+/// # What a revert is, in the balance
+///
+/// The crate generates this from `with_balance!` with
+/// `verifier_has_balance_decreased: Some(false)` and
+/// `verifier_has_counter_decreased: Some(true)` — the balance goes back UP and
+/// the counter comes back DOWN. It is the sender's affirmation undone, not a
+/// second movement, which is why the amount is the same one the affirmation
+/// committed.
+///
+/// # Why the platform drives it
+///
+/// A refusal that leaves a balance locked is not a refusal. When the mediator
+/// rejects, the sender's tokens stay encumbered until someone reverts, and for
+/// every sender whose keys we hold — by the closed-holder invariant, every
+/// sender with a balance on our assets — that someone is us. A keyless-to-us
+/// sender's revert is their own; ours is issued promptly and on-chain precisely
+/// so theirs is unblocked (C36a).
+pub fn build_sender_revert(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    amount: u64,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>>
+{
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::SenderRevertAffirmationProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        amount,
+        leg,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the sender revert: {e:?}"))
+}
+
+/// Submits a sender revert and confirms it.
+pub async fn submit_sender_revert(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &proof.encode()[..]).context("the revert into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .sender_revert_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "sender_revert_affirmation", call).await?;
+    confirm("sender_revert_affirmation", &mut res).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2118,6 +2176,110 @@ mod tests {
         assert!(
             state.pending_state.is_some(),
             "the claim's own advance is provisional too — the cache waits for inclusion again"
+        );
+    }
+
+    /// THE REFUSAL ARC, OFFLINE: affirm, promote, revert — and the revert
+    /// verifies against the same leg the affirmation committed.
+    ///
+    /// A refusal that leaves a balance locked is not a refusal (C40), so this is
+    /// the proof that unlocks it. The crate generates it with
+    /// `verifier_has_balance_decreased: Some(false)` — the balance comes back —
+    /// and the amount is the SAME one the affirmation committed, because a
+    /// revert is an affirmation undone rather than a second movement.
+    ///
+    /// The mutation naming a different amount is the one that matters: a revert
+    /// for less would leave part of the balance encumbered forever, and a revert
+    /// for more would be a mint by another name. Both fail verification.
+    #[test]
+    fn a_sender_affirms_then_reverts_the_same_amount() {
+        use polymesh_dart::{AssetState, Leg, LegRef, SettlementRef};
+        crate::warm_dart_parameters();
+
+        const ASSET: u32 = 61;
+        const AMOUNT: u64 = 320;
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let sender = source
+            .confidential(&DerivationLabel::issuer("rev-e1"))
+            .expect("sender");
+        let receiver = source
+            .confidential(&DerivationLabel::investor("rev-p1"))
+            .expect("receiver");
+
+        let p = seat.inner().public_keys();
+        let asset =
+            AssetState::new::<polymesh_dart::PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc])
+                .expect("asset");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        let did = [9u8; 32];
+        let (state, _) = sender
+            .inner()
+            .init_asset_state(ASSET, 0, &did)
+            .expect("sender state");
+        let mut tree: crate::chain::Replica = crate::chain::Replica::new(2).expect("tree");
+        let insert = |tree: &mut crate::chain::Replica, st: &polymesh_dart::AccountAssetState| {
+            let leaf = st
+                .current_commitment()
+                .expect("commitment")
+                .as_leaf_value()
+                .expect("leaf");
+            tree.insert(leaf).expect("insert");
+        };
+        insert(&mut tree, &state);
+
+        // Fund the sender through the crate's own mint, so what it affirms from
+        // is a state the protocol produced.
+        let mut state = crate::prover_state::replay(
+            &sender,
+            &did,
+            ASSET,
+            &tree,
+            &[crate::prover_state::Operation::Mint { amount: 1_000 }],
+        )
+        .expect("mint");
+        insert(&mut tree, &state);
+        tree.set_block_number(201).expect("block");
+
+        let leg_ref = LegRef::new(SettlementRef([7u8; 32]), 0);
+
+        // AFFIRM, then promote as inclusion would.
+        let affirmed =
+            build_sender_affirmation(&sender, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+                .expect("the sender affirmation builds");
+        affirmed
+            .verify(&encrypted, tree.root().expect("root"), &mut rng)
+            .expect("and verifies");
+        assert!(state.commit_pending_state().expect("promote"));
+        insert(&mut tree, &state);
+        tree.set_block_number(202).expect("block");
+
+        // REVERT the same amount, from the promoted state.
+        let reverted =
+            build_sender_revert(&sender, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+                .expect("the revert builds from the affirmed state");
+        reverted
+            .verify(&encrypted, tree.root().expect("root"), &mut rng)
+            .expect("and the verifier the pallet runs accepts it");
+        assert!(
+            state.pending_state.is_some(),
+            "the revert's advance is provisional too — the cache waits for inclusion"
         );
     }
 }

@@ -1256,6 +1256,9 @@ const DRAINABLE: &[&str] = &[
     "provision_investor_account",
     "settle",
     "mediate",
+    // LAST: a revert undoes a refusal, so it cannot precede the mediation that
+    // produced one.
+    "revert",
 ];
 
 /// Claims the first available job across the drainable kinds, in their order.
@@ -1312,6 +1315,7 @@ async fn run_job(
             .map(|()| JobOutcome::Done),
         "settle" => run_settle_job(db, config, master, job).await,
         "mediate" => run_mediate_job(db, config, master, job).await,
+        "revert" => run_revert_job(db, config, master, job).await,
         other => anyhow::bail!(
             "no runner for job kind {other:?} — it is claimable but not executable, \
              which would mark work done that never ran"
@@ -2682,6 +2686,212 @@ async fn run_mediate_job(
     )?;
     let evidence = crate::burst::submit_mediator_affirmation(&mut ctx, proof).await?;
     println!("  mediator affirmation — {}", evidence.subscan());
+
+    crate::reconcile::record_settlement_evidence(db, tenant, settlement_id, &evidence).await?;
+    Ok(JobOutcome::Done)
+}
+
+/// Runs a `revert` job — C40's obligation, and the custody chain's first caller.
+///
+/// # The obligation
+///
+/// A refusal that leaves a balance locked is not a refusal. When the mediator
+/// rejects, the sender's tokens stay encumbered until someone reverts, and for
+/// every sender whose keys we hold — by the closed-holder invariant, every
+/// sender with a balance on our assets — that someone is us. This drives
+/// `sender_revert_affirmation` until it lands.
+///
+/// # The chain of custody, walked once
+///
+/// Scope from our rows, history from the harvest, opening from the mint record,
+/// state from the fold, proof from the state — and the cache written ONLY after
+/// the chain says yes. Every link is `prover_state`'s; this is the first place
+/// they run in order against a live node.
+async fn run_revert_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+) -> Result<JobOutcome> {
+    let settlement_id: uuid::Uuid = job
+        .domain_ref
+        .parse()
+        .with_context(|| format!("domain_ref {:?} is not a settlement uuid", job.domain_ref))?;
+    let tenant = job.tenant_id;
+
+    // WHAT THE REVERT NEEDS, re-read at RUN time rather than trusted from
+    // enqueue time (#122's doctrine). A revert job may arrive long after the
+    // rejection that raised it.
+    #[allow(clippy::type_complexity)]
+    let found: Option<(Vec<u8>, i16, i64, uuid::Uuid, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, l.leg_id, l.amount, ca.id, ca.on_chain_asset_id,
+                            cs.domain_state
+                       from chain_settlements cs
+                       join chain_settlement_legs l
+                         on l.tenant_id = cs.tenant_id and l.settlement_id = cs.id
+                       join chain_assets ca on ca.tenant_id = cs.tenant_id
+                      where cs.id = $1
+                      order by l.leg_id
+                      limit 1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement this revert is for")?;
+                Ok(row)
+            })
+        })
+        .await?;
+
+    let Some((reference, leg_id, amount, chain_asset_id, on_chain, domain_state)) = found else {
+        anyhow::bail!(
+            "settlement {settlement_id} is not in tenant {tenant}, or carries no leg — a revert \
+             names a settlement this tenant holds or it names nothing"
+        );
+    };
+
+    // ONLY A REJECTED SETTLEMENT IS REVERTED. A revert against a live settlement
+    // would undo an affirmation nobody refused — so this WAITS rather than
+    // failing, because a revert enqueued the instant a rejection is interpreted
+    // may legitimately arrive before the domain state has caught up.
+    if domain_state != "rejected" {
+        let why = format!(
+            "settlement {settlement_id} is {domain_state}, not rejected — a revert undoes a \
+             refusal, and there is not yet one to undo"
+        );
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(JobOutcome::Deferred);
+    }
+
+    let Some(on_chain) = on_chain else {
+        anyhow::bail!("the settlement's asset has no on-chain id — its burst never completed");
+    };
+    let on_chain = crate::widths::asset_id(on_chain)?;
+    let settlement_ref = crate::burst::settlement_ref_from(&reference)?;
+    let leg_id = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
+    let amount = crate::widths::tokens(amount)?;
+
+    // THE SENDER IS RESOLVED FROM THE LEG'S OWN KEY, through chain tables only.
+    //
+    // Not from the asset's entity — C21 grants this service nothing on `assets`
+    // or `legal_entities`, and the attempt was refused by Postgres, correctly.
+    // `chain_issuer_accounts` maps the account key we already hold on the leg to
+    // the derivation label that produced it, which is more precise anyway: it
+    // names the party that actually sent, not the entity the asset belongs to
+    // (F2's lesson, one layer deeper).
+    let sender_key: Vec<u8> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let key: Option<Vec<u8>> = sqlx::query_scalar(
+                    "select sender_account_key from chain_settlement_legs
+                      where settlement_id = $1 order by leg_id limit 1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the leg's sender")?;
+                Ok(key)
+            })
+        })
+        .await?
+        .context("the settlement has no leg to revert")?;
+
+    // THE ENTITY, NOT THE STORED LABEL TEXT. `DerivationLabel` has no
+    // `from_string` and should not: its constructors are the only way one is
+    // built, so a label always has the shape its kind promises. Reading the
+    // entity id and calling `issuer()` keeps that invariant rather than routing
+    // around it — and `chain_issuer_accounts.legal_entity_id` is a chain column,
+    // so C21 is satisfied too.
+    let entity: Option<uuid::Uuid> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let v = sqlx::query_scalar(
+                    "select legal_entity_id from chain_issuer_accounts
+                      where account_public_key = $1",
+                )
+                .bind(&sender_key)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("resolve the sender's legal entity")?;
+                Ok(v)
+            })
+        })
+        .await?;
+
+    // A SENDER WHOSE KEYS WE DO NOT HOLD IS NOT OURS TO REVERT (C40's scope).
+    // Their revert is their own; ours was the prompt on-chain reject that
+    // unblocked it. Reported as done rather than failed — the obligation was
+    // discharged by the rejection, and there is nothing further we can do.
+    let Some(entity) = entity else {
+        println!(
+            "  revert: settlement {settlement_id}'s sender is not an account we hold — its \
+             revert is its own, and our reject is what unblocked it (C40)"
+        );
+        return Ok(JobOutcome::Done);
+    };
+    let label = crate::keys::DerivationLabel::issuer(&entity.to_string());
+    let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
+
+    // THE REPLICA IS FRESH PER PROOF (F-A). Built here, once, immediately before
+    // the state it judges and the proof it binds.
+    let tree = build_account_replica(&ctx.api).await?;
+    let catalogue = crate::watcher::seat_catalogue(db).await?;
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+
+    let spent = crate::prover_state::ChainNullifiers(&ctx.api);
+    let mut resolved = crate::prover_state::resolve_for_proof(
+        db,
+        master,
+        &ctx.subject_keys,
+        &seat.inner().enc,
+        &catalogue,
+        &ctx.did,
+        tenant,
+        chain_asset_id,
+        on_chain,
+        &tree,
+        &spent,
+        // THE SENDER HERE IS AN ISSUER, so its history opens with the mint
+        // (ruling 28). An investor-sender would pass false.
+        true,
+    )
+    .await?;
+    println!("  revert: prover state resolved from {:?}", resolved.source);
+
+    let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id).await?;
+    let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id);
+    let proof = crate::burst::build_sender_revert(
+        &ctx.subject_keys,
+        &leg_ref,
+        amount,
+        &leg,
+        &mut resolved.state,
+        &tree,
+    )?;
+
+    let evidence = crate::burst::submit_sender_revert(&mut ctx, proof).await?;
+    println!("  sender revert — {}", evidence.subscan());
+
+    // THE CACHE, AND ONLY NOW. The advance above was provisional until this
+    // line; written before, a lost acknowledgement would leave it AHEAD of the
+    // chain, which nothing can heal.
+    crate::prover_state::commit_after_inclusion(
+        db,
+        master,
+        &ctx.subject_keys,
+        tenant,
+        chain_asset_id,
+        &mut resolved.state,
+        evidence.block_number,
+    )
+    .await?;
 
     crate::reconcile::record_settlement_evidence(db, tenant, settlement_id, &evidence).await?;
     Ok(JobOutcome::Done)
