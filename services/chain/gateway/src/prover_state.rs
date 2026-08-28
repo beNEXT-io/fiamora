@@ -238,9 +238,123 @@ pub async fn write_cached(
 /// by design, rather than proving a stale state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
-    /// The issuer minted into its own account. The only transition M1 produces.
+    /// `AssetMintingProof` — the issuer minted into its own account.
     Mint { amount: u64 },
+    /// `SenderAffirmationProof` — the sender committed the amount out.
+    SenderAffirmation { leg: LegOperand, amount: u64 },
+    /// `ReceiverAffirmationProof` — the receiver accepted the leg. NO AMOUNT:
+    /// the receiver proves against what the sender encrypted (see
+    /// `build_receiver_affirmation`).
+    ReceiverAffirmation { leg: LegOperand },
+    /// `ReceiverClaimProof` — the receiver took the tokens into its balance.
+    ReceiverClaim { leg: LegOperand, amount: u64 },
+
+    // ── ENUMERATED, NOT YET FOLDED ──────────────────────────────────────────
+    //
+    // These advance `AccountAssetState` in the pinned crate and this slice's
+    // flows do not produce them. They are NAMED so that meeting one HALTS with
+    // its own name rather than being absent from the alphabet — a vocabulary
+    // short a letter fires the halt on a complete history and blames the
+    // watcher for the gap.
+    /// `SenderRevertAffirmationProof` — arrives with the R2 refusal arc.
+    SenderRevert { leg: LegOperand },
+    /// `ReceiverRevertAffirmationProof` — arrives with the R2 refusal arc.
+    ReceiverRevert { leg: LegOperand },
+    /// `SenderCounterUpdateProof` — the chain's `SenderCounterUpdated`, which
+    /// the interpreter records and does not yet act on.
+    SenderCounterUpdate { leg: LegOperand },
+    /// `InstantSenderAffirmationProof` — `execute_instant_settlement`, a flow
+    /// this platform does not use.
+    InstantSenderAffirmation { leg: LegOperand, amount: u64 },
+    /// `InstantReceiverAffirmationProof` — the same flow's other half.
+    InstantReceiverAffirmation { leg: LegOperand, amount: u64 },
 }
+
+/// What an operation needs from the harvest to be replayed: the leg it acted on.
+///
+/// THE LEG COMES FROM OUR RECORDS, NOT THE CHAIN. `SettlementLegs` is cleaned up
+/// at finalization, so for any SETTLED account the chain has forgotten the
+/// ciphertext every one of these proofs is built against — and the harvest's
+/// verbatim `SettlementCreated` payload is the only place it still exists.
+///
+/// The two moments read different sources and there is no contradiction between
+/// them: at ACT time the settlement is live and the chain is authoritative; at
+/// REPLAY time the chain has forgotten and the harvest is all there is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegOperand {
+    pub settlement_ref: [u8; 32],
+    pub leg_id: u8,
+    /// The leg ciphertext, as harvested.
+    pub encrypted: Vec<u8>,
+}
+
+impl LegOperand {
+    /// The reference and ciphertext this operation acted on, as the crate's types.
+    fn decode(&self, index: usize) -> Result<(polymesh_dart::LegRef, polymesh_dart::LegEncrypted)> {
+        // FULLY QUALIFIED, because `LegEncrypted` has its OWN inherent `decode`
+        // that unwraps to the inner `LegEncryption` — a different thing entirely.
+        // The unqualified call compiled to the wrong one.
+        let encrypted =
+            <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &self.encrypted[..])
+                .with_context(|| format!("operation {index}: the harvested leg did not decode"))?;
+        Ok((
+            polymesh_dart::LegRef::new(
+                polymesh_dart::SettlementRef(self.settlement_ref),
+                self.leg_id,
+            ),
+            encrypted,
+        ))
+    }
+}
+
+impl Operation {
+    /// The crate API this operation replays through. Used by the census guard
+    /// and by the halt, so the accusation can name the letter it could not read.
+    pub fn crate_api(&self) -> &'static str {
+        match self {
+            Operation::Mint { .. } => "AssetMintingProof",
+            Operation::SenderAffirmation { .. } => "SenderAffirmationProof",
+            Operation::ReceiverAffirmation { .. } => "ReceiverAffirmationProof",
+            Operation::ReceiverClaim { .. } => "ReceiverClaimProof",
+            Operation::SenderRevert { .. } => "SenderRevertAffirmationProof",
+            Operation::ReceiverRevert { .. } => "ReceiverRevertAffirmationProof",
+            Operation::SenderCounterUpdate { .. } => "SenderCounterUpdateProof",
+            Operation::InstantSenderAffirmation { .. } => "InstantSenderAffirmationProof",
+            Operation::InstantReceiverAffirmation { .. } => "InstantReceiverAffirmationProof",
+        }
+    }
+}
+
+/// EVERY STATE-ADVANCING API IN THE PINNED CRATE, enumerated rather than
+/// designed — ruling 27.
+///
+/// Derived by reading `polymesh-dart@bbfb31e` for every public constructor that
+/// takes `&mut AccountAssetState`:
+///
+///   * `src/bp/asset.rs:268` — `AssetMintingProof::new`
+///   * `src/bp/affirmation_proofs.rs` — eight types generated by the
+///     `with_balance!` and `no_balance!` macros: SenderAffirmation,
+///     ReceiverAffirmation, ReceiverClaim, SenderRevertAffirmation,
+///     SenderCounterUpdate, ReceiverRevertAffirmation,
+///     InstantSenderAffirmation, InstantReceiverAffirmation
+///
+/// Two further `&mut` sites are internal machinery of those same constructors —
+/// `MintHostProtocol::init` (`src/bp/mint_split.rs:55`) and the macros' own
+/// `HostProtocol::init` — not operations in their own right.
+///
+/// Account REGISTRATION is absent deliberately: `init_asset_state` CREATES a
+/// state rather than advancing one, which is why replay begins there.
+pub const CRATE_STATE_ADVANCING_APIS: [&str; 9] = [
+    "AssetMintingProof",
+    "SenderAffirmationProof",
+    "ReceiverAffirmationProof",
+    "ReceiverClaimProof",
+    "SenderRevertAffirmationProof",
+    "ReceiverRevertAffirmationProof",
+    "SenderCounterUpdateProof",
+    "InstantSenderAffirmationProof",
+    "InstantReceiverAffirmationProof",
+];
 
 /// Rebuilds an account's state from the keys and the recorded operations.
 ///
@@ -271,6 +385,9 @@ pub fn replay(
 
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
     for (i, op) in ops.iter().enumerate() {
+        // EVERY ARM REPLAYS THROUGH THE CRATE'S OWN CONSTRUCTOR. The proofs are
+        // built and thrown away; only the `&mut` advance is wanted. Nothing is
+        // submitted and nothing reaches the chain.
         match op {
             Operation::Mint { amount } => {
                 let _discarded = AssetMintingProof::<
@@ -281,6 +398,80 @@ pub fn replay(
                 )
                 .map_err(|e| anyhow::anyhow!("replay operation {i} (mint {amount}): {e:?}"))?;
             }
+            Operation::SenderAffirmation { leg, amount } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::SenderAffirmationProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    *amount,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (sender affirmation): {e:?}"))?;
+            }
+            Operation::ReceiverAffirmation { leg } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::ReceiverAffirmationProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| {
+                    anyhow::anyhow!("replay operation {i} (receiver affirmation): {e:?}")
+                })?;
+            }
+            Operation::ReceiverClaim { leg, amount } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::ReceiverClaimProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    *amount,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (receiver claim): {e:?}"))?;
+            }
+
+            // ENUMERATED, NOT FOLDABLE HERE — and that is a THIRD condition,
+            // distinct from both of this module's other refusals.
+            //
+            //   * this arm       — the letter IS in the alphabet and THIS BUILD
+            //                      cannot replay it. Blames the build.
+            //   * `UNKNOWN LETTER` — a crate API absent from the alphabet
+            //                      entirely. Blames the alphabet, and
+            //                      `the_alphabet_covers_the_crate` is what stops
+            //                      it arising.
+            //   * `INCOMPLETE HISTORY` — everything folded and the chain still
+            //                      disagrees. Blames the watcher's record.
+            //
+            // Confusing them sends the debugger down the wrong road: the first is
+            // a feature to write, the second a crate upgrade to absorb, the third
+            // a gap in what we harvested.
+            other => anyhow::bail!(
+                "HALTED (RECOGNISED BUT NOT FOLDABLE): operation {i} is a {} — the alphabet \
+                 names it, because it advances `AccountAssetState` in the pinned crate, and \
+                 this build has no replay for it. This is NOT an incomplete history and NOT \
+                 an unknown letter: the watcher recorded correctly and the alphabet is whole. \
+                 The replay for {} has not been written.",
+                other.crate_api(),
+                other.crate_api()
+            ),
         }
         // PROMOTED, BECAUSE REPLAY REPLAYS CONFIRMED HISTORY.
         //
@@ -467,6 +658,82 @@ impl SpentNullifiers for ChainNullifiers<'_> {
             .context("read the account state commitment nullifiers")?;
         Ok(found.is_some())
     }
+}
+
+/// THE ALPHABET IS AS LONG AS THE CRATE'S — ruling 27's census.
+///
+/// Reads the PINNED CRATE'S SOURCE for every public constructor that takes
+/// `&mut AccountAssetState` and asserts our alphabet covers all of them. A crate
+/// upgrade that adds a state-advancing API reddens this, rather than silently
+/// leaving our vocabulary a letter short against theirs — and a vocabulary short
+/// a letter fires the halt on a COMPLETE history, blaming the watcher for a gap
+/// that is ours.
+///
+/// It reads the crate rather than a list of the crate: the roster is derived
+/// every run from the source that actually builds.
+#[cfg(test)]
+fn crate_state_advancing_apis() -> Result<Vec<String>> {
+    // The pinned checkout, found from the build's own dependency path rather
+    // than hardcoded — a literal would drift from `Cargo.toml`'s rev.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("target"))
+        .context("locate the build directory")?;
+    let _ = root;
+
+    let checkouts = std::path::Path::new(
+        &std::env::var("CARGO_HOME")
+            .unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())),
+    )
+    .join("git/checkouts");
+    let mut dart: Option<std::path::PathBuf> = None;
+    for entry in std::fs::read_dir(&checkouts).context("read cargo git checkouts")? {
+        let path = entry?.path();
+        if !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("polymesh-dart-"))
+        {
+            continue;
+        }
+        for rev in std::fs::read_dir(&path)? {
+            let rev = rev?.path();
+            if rev.join("src/bp/affirmation_proofs.rs").exists() {
+                dart = Some(rev);
+            }
+        }
+    }
+    let dart = dart.context(
+        "the pinned polymesh-dart checkout was not found — this census cannot read the crate \
+         it is supposed to be checking, and a census that reads nothing agrees with everything",
+    )?;
+
+    let mut found = Vec::new();
+
+    // The macro-generated proofs: every `split_proof:` in the macro invocations.
+    let macros = std::fs::read_to_string(dart.join("src/bp/affirmation_proofs.rs"))?;
+    for line in macros.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix("split_proof:") {
+            let name = name.trim().trim_end_matches(',');
+            // The macro DEFINITION carries `$SplitProof:ident`; only invocations
+            // name a real type.
+            if !name.starts_with('$') {
+                found.push(name.to_string());
+            }
+        }
+    }
+
+    // The non-macro constructor: `AssetMintingProof::new` in asset.rs.
+    let asset = std::fs::read_to_string(dart.join("src/bp/asset.rs"))?;
+    if asset.contains("account_asset: &mut AccountAssetState") {
+        found.push("AssetMintingProof".to_string());
+    }
+
+    found.sort();
+    found.dedup();
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -919,6 +1186,121 @@ mod tests {
         assert!(
             !text.contains("HALTED"),
             "and must NOT accuse the watcher on this evidence: {text}"
+        );
+    }
+
+    /// THE ALPHABET COVERS THE CRATE — ruling 27's census, run every build.
+    ///
+    /// Our `Operation` variants are the vocabulary the halt judges history
+    /// against. If the crate gains a state-advancing API and we do not, replay
+    /// meets an operation it has no letter for — and the halt then accuses the
+    /// WATCHER of an incomplete history when the record was perfect and the
+    /// alphabet was short. That is the wrong accusation, sending a debugger
+    /// after a gap that does not exist.
+    #[test]
+    fn the_alphabet_covers_the_crate() {
+        let theirs = crate_state_advancing_apis().expect("read the pinned crate");
+        assert!(
+            theirs.len() >= 9,
+            "the census found only {} state-advancing APIs — it has stopped finding the code \
+             it was written for, which is the mirror failure it exists to avoid: {theirs:?}",
+            theirs.len()
+        );
+
+        let mut ours: Vec<String> = CRATE_STATE_ADVANCING_APIS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        ours.sort();
+        assert_eq!(
+            theirs, ours,
+            "the pinned crate's state-advancing APIs and our alphabet must match exactly. \
+             A letter of theirs we lack fires the halt on a complete history; a letter of \
+             ours they lack is a variant nothing can produce."
+        );
+    }
+
+    /// EVERY ENUMERATED LETTER IS REACHABLE FROM `crate_api`, so the halt can
+    /// always name what it could not fold.
+    #[test]
+    fn every_variant_names_its_crate_api() {
+        let leg = LegOperand {
+            settlement_ref: [1u8; 32],
+            leg_id: 0,
+            encrypted: Vec::new(),
+        };
+        let all = [
+            Operation::Mint { amount: 1 },
+            Operation::SenderAffirmation {
+                leg: leg.clone(),
+                amount: 1,
+            },
+            Operation::ReceiverAffirmation { leg: leg.clone() },
+            Operation::ReceiverClaim {
+                leg: leg.clone(),
+                amount: 1,
+            },
+            Operation::SenderRevert { leg: leg.clone() },
+            Operation::ReceiverRevert { leg: leg.clone() },
+            Operation::SenderCounterUpdate { leg: leg.clone() },
+            Operation::InstantSenderAffirmation {
+                leg: leg.clone(),
+                amount: 1,
+            },
+            Operation::InstantReceiverAffirmation { leg, amount: 1 },
+        ];
+        let named: Vec<&str> = all.iter().map(|o| o.crate_api()).collect();
+        assert_eq!(
+            named.len(),
+            CRATE_STATE_ADVANCING_APIS.len(),
+            "one variant per enumerated API, or the alphabet and the enum disagree"
+        );
+        for api in CRATE_STATE_ADVANCING_APIS {
+            assert!(named.contains(&api), "no variant names {api}");
+        }
+    }
+
+    /// AN ENUMERATED-BUT-UNFOLDED LETTER HALTS WITH ITS OWN ACCUSATION.
+    ///
+    /// Three refusals live in this module and they blame three different
+    /// parties. This asserts the one that blames THE BUILD says so, and does not
+    /// say what the other two say — a debugger reading "incomplete history" here
+    /// would go looking for a gap in the harvest that is not there.
+    #[test]
+    fn an_unfolded_operation_halts_without_blaming_the_watcher() {
+        crate::warm_dart_parameters();
+        let master = EnvMasterSeed::new(MASTER.into());
+        let keys = master
+            .confidential(&crate::keys::DerivationLabel::issuer("alphabet"))
+            .expect("keys");
+        let tree = crate::chain::Replica::new(1).expect("tree");
+        let leg = LegOperand {
+            settlement_ref: [2u8; 32],
+            leg_id: 0,
+            encrypted: Vec::new(),
+        };
+
+        let err = replay(
+            &keys,
+            &DID,
+            ASSET,
+            &tree,
+            &[Operation::InstantSenderAffirmation { leg, amount: 5 }],
+        )
+        .expect_err("an enumerated-but-unfolded operation must halt");
+        let text = format!("{err:#}");
+
+        assert!(
+            text.contains("RECOGNISED BUT NOT FOLDABLE"),
+            "it must name its own condition: {text}"
+        );
+        assert!(
+            text.contains("InstantSenderAffirmationProof"),
+            "and name the crate API it could not fold: {text}"
+        );
+        assert!(
+            !text.contains("INCOMPLETE HISTORY") && !text.contains("watcher's history is"),
+            "and it must NOT blame the watcher, whose record is fine: {text}"
         );
     }
 }

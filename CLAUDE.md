@@ -80,7 +80,9 @@ failure that had nothing to do with the code (#82).
 
 **`pnpm chain:walkthrough` is not part of the chain and never will be.** It
 drives M1 from nothing — a new legal entity, a new asset, then the burst — and
-it mints on Polymesh testnet, spends fees and takes minutes. C57 keeps it out of
+it mints on Polymesh testnet and takes minutes (testnet fees are free —
+founder's correction, PR 8; the cost is round trips, real on-chain records and
+an operator's attention, and it becomes a fee only on mainnet). C57 keeps it out of
 the deterministic gate, and `scripts/__tests__/gate-boundary.test.mjs` is what
 enforces that rather than this paragraph. It refuses to start on a non-testnet
 network, and refuses while a `chain-gateway serve` is draining the queue —
