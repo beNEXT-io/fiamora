@@ -77,6 +77,71 @@ pub struct Cached {
     pub observed_block: Option<i64>,
 }
 
+/// THE ISSUER'S OPENING — ruling 28: the first letter is ours by construction.
+///
+/// The mint does NOT come from the harvest, and that is a ruling rather than a
+/// concession. The harvest exists to keep two things: what other people do, and
+/// what the chain forgets. Minting is neither — it is issuer-linked and ours
+/// alone, so `AssetMinted` stays outside the watcher's ten kinds, and the
+/// opening comes from the domain's own per-step mint record instead.
+///
+/// That record was born chain-anchored for exactly this moment (#116): a
+/// `mint_asset` row in `chain_evidence` carries the block and extrinsic hash of
+/// the mint that landed, so "did we mint" is answered by a fact the chain
+/// witnessed rather than by a local flag.
+///
+/// AND THE LEAF STILL AUDITS IT. A wrong opening is not trusted any further than
+/// a misassembled letter: replay folds it through `AssetMintingProof` like
+/// everything else, and `is_current` compares the result against the chain. An
+/// opening with the wrong amount fails that comparison exactly as loudly.
+///
+/// # Two triggers reopen this
+///
+/// A SECOND non-harvest letter ever appearing — two sources is a pattern, three
+/// is a fault line — or minting ceasing to be ours alone, which is welded to the
+/// existing mint-target watch item. Either one, and the opening's provenance is
+/// a live question again rather than a settled one.
+pub async fn opening_for(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+) -> Result<Option<Operation>> {
+    let row: Option<(i64,)> = db
+        .with_tenant(tenant_id, move |tx| {
+            Box::pin(async move {
+                // THE EVIDENCE IS THE GATE, not the supply column. A `supply`
+                // value exists from the moment the operator asks; only the
+                // `mint_asset` evidence row says the chain accepted it, and
+                // replaying a mint that never landed would advance the state
+                // past where the chain is.
+                let row = sqlx::query_as(
+                    "select ca.supply
+                       from chain_assets ca
+                      where ca.id = $1
+                        and exists (
+                          select 1 from chain_evidence e
+                           where e.chain_asset_id = ca.id and e.step = 'mint_asset'
+                        )",
+                )
+                .bind(chain_asset_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the issuer's mint record")?;
+                Ok(row)
+            })
+        })
+        .await?;
+
+    match row {
+        Some((supply,)) => Ok(Some(Operation::Mint {
+            amount: crate::widths::tokens(supply)?,
+        })),
+        // No mint landed. Not an error: an asset registered but not yet minted
+        // has an issuer account whose state is exactly what registration made.
+        None => Ok(None),
+    }
+}
+
 /// Which legs are this account's, and how it stands on each.
 ///
 /// Keyed by `(settlement_ref, leg_id)` — the leg's own coordinates — and holding
@@ -928,6 +993,138 @@ fn crate_state_advancing_apis() -> Result<Vec<String>> {
     Ok(found)
 }
 
+/// THE CHAIN OF CUSTODY, END TO END — ruling 23's production caller.
+///
+/// Scope from the rows, history from the harvest, opening from the mint record,
+/// state from the fold, and — the caller's job — proof from the state, cache
+/// only after the chain says yes.
+///
+/// # Why this is one function
+///
+/// Every step depends on the one before, and each has a distinct failure that
+/// must not be confused with its neighbours: a missing scope is a settlement we
+/// never raised, an unreadable history is our record's fault, an unfoldable
+/// letter is this build's, and a state the chain does not recognise is the
+/// watcher's. Spread across call sites, those four collapse into "it didn't
+/// work". Together, each one names itself.
+///
+/// # What it deliberately does NOT do
+///
+/// It does not write the cache. The advance a proof makes is provisional until
+/// inclusion, so the cache is written by the caller AFTER the chain has
+/// confirmed — per step, never in a batch. That is the single discipline ruling
+/// 23 exists to protect, and putting it here would hide it inside a resolve.
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_for_proof(
+    db: &ChainDb,
+    master: &EnvMasterSeed,
+    account: &crate::keys::ConfidentialKeys,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    did: &[u8; 32],
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    on_chain_asset: polymesh_dart::AssetId,
+    tree: &crate::chain::Replica,
+    spent: &dyn SpentNullifiers,
+    is_issuer: bool,
+) -> Result<Resolved> {
+    // 1 — SCOPE, from our own rows. Which settlements could this account appear
+    //     in at all. Caller-supplied scope is what keeps the assembly from
+    //     sweeping every settlement we hold to answer one account's question.
+    let scope: Vec<[u8; 32]> = db
+        .with_tenant(tenant_id, move |tx| {
+            Box::pin(async move {
+                let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
+                    "select cs.settlement_ref
+                       from chain_settlements cs
+                       join chain_settlement_legs l
+                         on l.tenant_id = cs.tenant_id and l.settlement_id = cs.id
+                      where cs.settlement_ref is not null",
+                )
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlements this account could appear in")?;
+                Ok(rows)
+            })
+        })
+        .await?
+        .into_iter()
+        .filter_map(|(r,)| <[u8; 32]>::try_from(r.as_slice()).ok())
+        .collect();
+
+    // 2 — THE OPENING, from the mint record (ruling 28) and only for an issuer.
+    //     An investor never mints, so its history is wholly harvest-derived.
+    let opening = if is_issuer {
+        opening_for(db, tenant_id, chain_asset_id).await?
+    } else {
+        None
+    };
+
+    // 3 — THE HISTORY, from the harvest, attributed by decrypted parties.
+    let (account_key, account_enc) = account.public_key_bytes()?;
+    let ops = history_for(db, seat, catalogue, &account_enc, &scope, opening).await?;
+
+    // 4 — THE STATE, from the fold — cache first, replay if the chain disagrees,
+    //     halt if replay cannot reach it.
+    let resolved = state_for(
+        db,
+        master,
+        account,
+        did,
+        tenant_id,
+        chain_asset_id,
+        on_chain_asset,
+        tree,
+        spent,
+        &ops,
+    )
+    .await?;
+    let _ = account_key;
+    Ok(resolved)
+}
+
+/// WRITES THE CACHE, AFTER THE CHAIN HAS SAID YES.
+///
+/// The last link, and the one that must not move. A proof's advance lands in
+/// `pending_state`; this promotes it and seals the result — and it is called
+/// only once inclusion is confirmed, per step.
+///
+/// Written after rather than before for a reason that has been measured: #115's
+/// window loses a submission's acknowledgement without losing the submission, so
+/// a cache written at build time can be AHEAD of the chain, which no check can
+/// heal — the state is real, the chain has not seen it, and nothing local knows
+/// which. Written after, the worst case is BEHIND, and behind is exactly what
+/// the leaf-and-nullifier check heals by replay.
+pub async fn commit_after_inclusion(
+    db: &ChainDb,
+    master: &EnvMasterSeed,
+    account: &crate::keys::ConfidentialKeys,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    state: &mut AccountAssetState,
+    block: i64,
+) -> Result<()> {
+    anyhow::ensure!(
+        state
+            .commit_pending_state()
+            .map_err(|e| anyhow::anyhow!("promote the confirmed advance: {e:?}"))?,
+        "there was no pending advance to promote — this state did not come from a proof \
+         that was just submitted, and caching it would record a step that never happened"
+    );
+    let (account_key, _) = account.public_key_bytes()?;
+    write_cached(
+        db,
+        master,
+        tenant_id,
+        chain_asset_id,
+        &account_key,
+        state,
+        Some(block),
+    )
+    .await
+}
+
 #[cfg(test)]
 /// THE PROVER'S CACHE, AND THE LEAF THAT ARBITRATES IT — ruling 23.
 //
@@ -1718,5 +1915,134 @@ mod tests {
             panic!("CI must provide both database URLs; the assembly must not skip here.");
         }
         Some((chain?, owner?))
+    }
+
+    /// RULING 28 — THE OPENING IS GATED BY THE MINT'S CHAIN EVIDENCE.
+    ///
+    /// `supply` exists from the moment an operator asks. Only the `mint_asset`
+    /// evidence row says the CHAIN accepted it, and replaying a mint that never
+    /// landed would advance the state past where the chain is — which
+    /// `is_current` would then report as an incomplete history, blaming the
+    /// watcher for our own optimism.
+    #[tokio::test]
+    async fn the_opening_waits_for_the_mint_to_have_landed() {
+        let Some((chain_url, owner_url)) = urls_pair() else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let db = ChainDb::connect(&chain_url).await.expect("chain pool");
+
+        let n: u8 = 7;
+        let f = |slot: u8| format!("dd11ee00-{n:04}-4000-8000-{slot:012}");
+        let tenant = f(1);
+        for t in [
+            "chain_evidence",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(&owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Open Co',$2)")
+            .bind(&tenant)
+            .bind(format!("open-28-{n}"))
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Open Ltd','company','GB',$3)")
+            .bind(f(2)).bind(&tenant).bind(format!("OPEN28{n:02}"))
+            .execute(&owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Open','equity_share',900)",
+        )
+        .bind(f(3))
+        .bind(&tenant)
+        .bind(f(2))
+        .execute(&owner)
+        .await
+        .expect("asset");
+        let chain_asset: Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,'ZZOPEN0028',900,'complete',9280) returning id")
+            .bind(&tenant).bind(f(3))
+            .fetch_one(&owner).await.expect("chain asset");
+
+        let tenant_id: Uuid = tenant.parse().unwrap();
+
+        // SUPPLY IS SET, NO EVIDENCE YET. The operator asked; the chain has not
+        // confirmed. There is no opening.
+        assert_eq!(
+            opening_for(&db, tenant_id, chain_asset)
+                .await
+                .expect("read"),
+            None,
+            "a supply with no mint evidence is a request, not a mint"
+        );
+
+        // THE MINT LANDS, chain-anchored (#116).
+        sqlx::query(
+            "insert into chain_evidence
+                 (tenant_id, chain_asset_id, step, extrinsic_hash, block_number, block_hash,
+                  events, observed_at)
+             values ($1::uuid,$2,'mint_asset',decode('bb','hex'),4242,'0xbeef','{}',now())",
+        )
+        .bind(&tenant)
+        .bind(chain_asset)
+        .execute(&owner)
+        .await
+        .expect("mint evidence");
+
+        assert_eq!(
+            opening_for(&db, tenant_id, chain_asset)
+                .await
+                .expect("read"),
+            Some(Operation::Mint { amount: 900 }),
+            "once the chain has witnessed the mint, the opening is the supply it minted"
+        );
+    }
+
+    /// THE CACHE IS WRITTEN ONLY AFTER INCLUSION — and only from a state that
+    /// actually came from a submitted proof.
+    ///
+    /// `commit_after_inclusion` refuses a state with no pending advance. Caching
+    /// one would record a step that never happened, and the cache would then be
+    /// AHEAD of the chain — the one direction the leaf-and-nullifier check
+    /// cannot heal, because the state is real and nothing local knows the chain
+    /// has not seen it.
+    #[tokio::test]
+    async fn the_cache_refuses_a_state_that_no_proof_advanced() {
+        let Some((chain_url, _)) = urls_pair() else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        crate::warm_dart_parameters();
+        let db = ChainDb::connect(&chain_url).await.expect("chain pool");
+        let master = EnvMasterSeed::new(MASTER.into());
+        let keys = master
+            .confidential(&crate::keys::DerivationLabel::issuer("no-advance"))
+            .expect("keys");
+        let (mut state, _) = keys
+            .inner()
+            .init_asset_state(ASSET, 0, &DID)
+            .expect("a registered state, never proved against");
+
+        let err =
+            commit_after_inclusion(&db, &master, &keys, Uuid::nil(), Uuid::nil(), &mut state, 1)
+                .await
+                .expect_err("a state with nothing pending must not be cached");
+        assert!(
+            format!("{err:#}").contains("no pending advance"),
+            "and it must say why: {err:#}"
+        );
     }
 }
