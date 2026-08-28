@@ -114,6 +114,15 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # exception to C8 for the M1 decrypt check — and the exception is bounded partly
 # by this.
 zeroize = "1"
+
+# THE SEAL — ruling 23's amendment. Authenticated encryption for the prover's
+# cached state, under a key derived from the master seed with its own label.
+#
+# AEAD rather than a bare cipher, and that is the point: a blob that fails to
+# AUTHENTICATE must be indistinguishable from one that fails to decrypt, because
+# both are treated as absent and healed by replay. A cipher without a tag would
+# hand back plausible garbage instead, and the replay would never fire.
+chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"

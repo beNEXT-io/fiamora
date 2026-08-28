@@ -1002,8 +1002,8 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
 
     let on_chain = row
         .on_chain_asset_id
-        .context("the chain asset has no on-chain id — the burst did not get past create_asset")?
-        as u32;
+        .context("the chain asset has no on-chain id — the burst did not get past create_asset")
+        .and_then(crate::widths::asset_id)?;
 
     let master = crate::keys::EnvMasterSeed::new(
         std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
@@ -1080,7 +1080,7 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
                 &ctx.did,
                 &mut state,
                 &tree,
-                *candidate as u64,
+                crate::widths::tokens(*candidate)?,
             )
             .map_err(|e| anyhow::anyhow!("reconstruct the post-mint state: {e:?}"))?;
 
@@ -1501,7 +1501,7 @@ async fn run_settle_job(
                 .await?;
 
                 let ready_asset = match asset {
-                    Some((state, Some(id))) if state == "complete" => id as u32,
+                    Some((state, Some(id))) if state == "complete" => crate::widths::asset_id(id)?,
                     Some((state, _)) => {
                         return Ok(SettlePrecondition::Wait(format!(
                             "asset {asset_id} chain half is {state}, not complete-with-id"
@@ -1626,7 +1626,7 @@ async fn run_settle_job(
                     &ctx,
                     on_chain_asset_id,
                     &receiver,
-                    tokens as u64,
+                    crate::widths::tokens(tokens)?,
                     &asset_root,
                 )?;
                 let persisted = crate::reconcile::record_settlement_ref(
@@ -1746,10 +1746,13 @@ async fn run_tokenize_job(
     let (on_chain, evidence) = crate::burst::run(
         &mut ctx,
         &chain_asset.code,
-        chain_asset.supply as u64,
+        crate::widths::tokens(chain_asset.supply)?,
         // THE ADOPTION (C10). A persisted id means step 2 is already done, and
         // the burst skips it rather than minting a second asset (#113).
-        chain_asset.on_chain_asset_id.map(|v| v as u32),
+        chain_asset
+            .on_chain_asset_id
+            .map(crate::widths::asset_id)
+            .transpose()?,
         &mut progress,
     )
     .await?;
@@ -2196,7 +2199,7 @@ async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> 
 
     let api = Api::new(&config.node_ws).await?;
     for (chain_asset_id, tenant_id, on_chain) in unhealed {
-        match read_asset_back(&api, on_chain as u32).await {
+        match read_asset_back(&api, crate::widths::asset_id(on_chain)?).await {
             Ok(readback) => {
                 crate::reconcile::record_chain_supply(
                     db,

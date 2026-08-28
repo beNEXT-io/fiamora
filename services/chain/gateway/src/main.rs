@@ -10,6 +10,13 @@
 use anyhow::Result;
 
 fn main() -> Result<()> {
+    // ONE GATE, AT THE PROCESS ENTRY — before any command, before tokio, before
+    // anything can run two DART operations at once. See `warm_dart_parameters`
+    // for the rayon deadlock this prevents and how it was measured. Here rather
+    // than in each of the eight `#[tokio::main]` command bodies, because a fix
+    // applied in eight places is rule 9's fourth copy waiting to be missed.
+    fiamora_chain_gateway::warm_dart_parameters();
+
     let command = std::env::args().nth(1).unwrap_or_else(|| "help".into());
 
     match command.as_str() {

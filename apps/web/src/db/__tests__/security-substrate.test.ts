@@ -279,6 +279,15 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        tbl: "chain_account_states",
+        polname: "chain_account_states_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         tbl: "chain_asset_seats",
         polname: "chain_asset_seats_tenant_isolation",
         cmd: "*",
@@ -295,6 +304,35 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // THE HARVEST (ruling 24). No tenant column, for the reason migration
+        // 0036 gives at length: the cursor must commit in the SAME transaction
+        // as the harvest it accounts for, one finalized block spans tenants, and
+        // `withTenant` pins a transaction to exactly one. Role-scoped, like
+        // `chain_service_status`.
+        //
+        // `cmd: "r"` for the app is C23 on this table. If it ever reads `"*"`,
+        // the app can write chain history it did not observe.
+        tbl: "chain_events",
+        polname: "chain_events_app_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "true",
+        checkExpr: "",
+      },
+      {
+        // FOR ALL at the policy layer, APPEND-ONLY at the grant layer — the
+        // `chain_evidence` arrangement. A policy cannot say "insert but never
+        // update"; the absent UPDATE grant does.
+        tbl: "chain_events",
+        polname: "chain_events_service_write",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "true",
       },
       {
         tbl: "chain_evidence",
@@ -406,6 +444,20 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // THE CURSOR (ruling 24). FOR ALL rather than append-only: "how far I
+        // have read" is a what-I-see-now fact maintained by overwriting, the
+        // `chain_service_status` class, not a what-happened one. There is
+        // deliberately NO app policy — the cursor is this service's own
+        // bookkeeping and answers no question a request handler has.
+        tbl: "chain_watcher_cursor",
+        polname: "chain_watcher_cursor_service_write",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "true",
       },
       {
         tbl: "events",
@@ -631,11 +683,19 @@ describe("security substrate", () => {
       // SPEC-0004 #103. The queue's drain must see the queue: discovery is
       // cross-tenant, action is tenant-scoped. SELECT-only, which is what keeps
       // it inside this list's own second assertion.
+      // RULING 24's harvest and cursor. All three widen for the same reason
+      // `chain_service_status`'s two do: the tables have no tenant column to
+      // narrow on, so there is no isolation for a widening to escape. The
+      // write-widening assertion below re-derives that from the live catalogue
+      // rather than trusting this comment.
+      "chain_events_app_read",
+      "chain_events_service_write",
       "chain_jobs_service_drain",
       // #108's service self-report. Both of its policies widen, because the
       // table has no tenant column to narrow on — see the census entry above.
       "chain_service_status_app_read",
       "chain_service_status_service_write",
+      "chain_watcher_cursor_service_write",
       "invitations_token_read",
       "kyc_cases_provider_ref_read",
       "kyc_cases_self_read",
@@ -974,6 +1034,7 @@ describe("security substrate", () => {
         //   `chain_holdings_events.settlement_id` — null for a holdings movement
         //     with no settlement behind it (the issuer's own mint).
         // In each case a row that HAS the parent has a same-tenant one.
+        "chain_account_states: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_asset_seats: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_assets: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
         "chain_evidence: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
@@ -1456,7 +1517,7 @@ describe("security substrate", () => {
      * evidence table (#104). Both hold facts that a correction ADDS to rather
      * than rewrites, and both carry that as a grant rather than a convention.
      */
-    const APPEND_ONLY = ["chain_evidence", "chain_holdings_events"] as const;
+    const APPEND_ONLY = ["chain_evidence", "chain_events", "chain_holdings_events"] as const;
     /** The outbox — the one table the app writes to, and only by INSERT. */
     const OUTBOX = "chain_jobs";
     /**
@@ -1466,6 +1527,22 @@ describe("security substrate", () => {
      * accumulated. See the migration's header for why that class differs.
      */
     const SELF_REPORT = "chain_service_status";
+    /**
+     * THE ONE TABLE THE APP CANNOT SEE AT ALL — ruling 23, migration 0034.
+     *
+     * `chain_account_states` holds the prover's cached account state: sealed at
+     * the application layer, but plaintext-equivalent BALANCE STATE once opened,
+     * and openable by anything holding the master seed. Every other chain table
+     * is a fact about what happened; this one is the material a proof is built
+     * from, so it sits inside the sidecar's custody boundary and the request
+     * handler is not in it.
+     *
+     * So the app gets NOTHING — not INSERT, and deliberately not even SELECT,
+     * which is the exception that makes this its own class rather than a
+     * reconciliation table. If a `fiamora_app` row ever appears for this table,
+     * the boundary has moved and it was not this ruling that moved it.
+     */
+    const CHAIN_ONLY = ["chain_account_states", "chain_watcher_cursor"] as const;
 
     it("holds exactly the ruled matrix on the chain tables, and the app holds SELECT alone", async () => {
       const { rows } = await owner.query<{
@@ -1505,7 +1582,10 @@ describe("security substrate", () => {
             // acquired a second writer of its state machine.
             privs: t === OUTBOX ? "INSERT,SELECT" : "SELECT",
           })),
-        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT]
+        // NO `fiamora_app` ENTRY FOR `CHAIN_ONLY` — the absence is the assertion.
+        // The query sweeps every `chain\_%` table for both roles, so a grant
+        // appearing there shows up as an unexpected row rather than as silence.
+        ...[...RECONCILIATION, ...APPEND_ONLY, ...CHAIN_ONLY, SELF_REPORT]
           .slice()
           .sort()
           .map((t) => ({

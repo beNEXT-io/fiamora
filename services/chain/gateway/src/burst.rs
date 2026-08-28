@@ -429,6 +429,69 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
 /// So this records the tracked nonce before, and reads it back after: the client
 /// writes `nonce + 1` on a successful submission, which is what the submission
 /// actually used.
+/// HOW A SUBMISSION FAILED, typed — because the three ways differ in what the
+/// caller is allowed to do next, and a string cannot carry that.
+///
+/// | outcome | did it land? | is a retry safe? |
+/// |---|---|---|
+/// | `PoolRefused` | no — nothing was accepted | yes, freely |
+/// | `Refused` | YES, and the chain named its reason | no — a blind retry repeats it |
+/// | `ResultLost` | unknown (#115's window) | not before checking the on-chain nonce |
+///
+/// # Why `Refused` is not classified further here
+///
+/// The tempting next step is to parse the reason for `NullifierAlreadyUsed` and
+/// branch on it. That would be rule 15's mirror in prose: `as_short_doc()` returns
+/// the error's first DOC LINE, so the matcher would be pinned to upstream's
+/// wording and would drift silently the day it is reworded — agreeing with itself
+/// forever.
+///
+/// So the caller does not ask the string what happened. It RE-RESOLVES the prover
+/// state (`prover_state::state_for`), and the leaf-and-nullifier pair answers
+/// directly: still current means the refusal was something else and is a typed
+/// domain refusal; superseded means the cache was overtaken between check and
+/// submit, and the heal is the reply. Asking the chain instead of the message is
+/// the same discipline the currency check already rests on.
+#[derive(Debug, thiserror::Error)]
+pub enum SubmitFailure {
+    #[error("{step}: the pool refused the submission ({detail})")]
+    PoolRefused { step: String, detail: String },
+    #[error("{step}: included, and the chain refused it — {reason}")]
+    Refused { step: String, reason: String },
+    #[error(
+        "{step}: submitted, but the result was not retrieved (may have landed — #115): {detail}"
+    )]
+    ResultLost { step: String, detail: String },
+}
+
+impl SubmitFailure {
+    /// Did this definitely NOT land? Only the pool refusal can promise that.
+    ///
+    /// EXHAUSTIVE ON PURPOSE, not `matches!`. Getting this wrong lets a caller
+    /// retry something that landed — a double submission of a money-moving
+    /// extrinsic. A `matches!` would answer `false` for a variant added later and
+    /// say nothing about it; an exhaustive `match` makes that addition a COMPILE
+    /// ERROR, so the next person has to decide rather than inherit a default.
+    pub fn nothing_landed(&self) -> bool {
+        match self {
+            SubmitFailure::PoolRefused { .. } => true,
+            SubmitFailure::Refused { .. } => false,
+            SubmitFailure::ResultLost { .. } => false,
+        }
+    }
+
+    /// Did the chain answer with a decision, rather than the answer being lost?
+    /// The caller re-resolves on this; see the type's own note on why it is not
+    /// classified further here. Exhaustive for the same reason as above.
+    pub fn is_decision(&self) -> bool {
+        match self {
+            SubmitFailure::Refused { .. } => true,
+            SubmitFailure::PoolRefused { .. } => false,
+            SubmitFailure::ResultLost { .. } => false,
+        }
+    }
+}
+
 async fn submit(
     ctx: &mut BurstContext,
     step: &str,
@@ -453,8 +516,10 @@ async fn submit(
             eprintln!("    error Display : {e}");
             eprintln!("    error Debug   : {e:?}");
             // Nothing was accepted, so nothing can have landed. Safe to retry.
-            return Err(anyhow::anyhow!("{e}"))
-                .with_context(|| format!("{step}: the pool refused the submission"));
+            return Err(anyhow::Error::new(SubmitFailure::PoolRefused {
+                step: step.to_string(),
+                detail: format!("{e}"),
+            }));
         }
     };
 
@@ -481,18 +546,59 @@ async fn submit(
     // Measured, not assumed: on the reproduction the client advanced its nonce to
     // 64 (so the node accepted at 63) and the ON-CHAIN nonce stayed 63 — accepted
     // into the pool, never included. The distinction is the whole diagnosis.
-    if let Err(e) = res.ok().await {
-        eprintln!("  {step}: SUBMITTED, BUT THE RESULT WAS NOT RETRIEVED");
-        eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
-        eprintln!("    error Display     : {e}");
-        eprintln!("    error Debug       : {e:?}");
-        eprintln!(
-            "    THE NODE TOOK THIS EXTRINSIC. Whether it landed is unknown from here — \
-             compare the signer's ON-CHAIN nonce before retrying (#115)."
-        );
-        return Err(anyhow::anyhow!("{e}")).with_context(|| {
-            format!("{step}: submitted, but the result was not retrieved (may have landed — #115)")
-        });
+    // PHASE 2 IS ITSELF TWO OUTCOMES, and `res.ok()` collapses them.
+    //
+    // `ok()` returns `Err` both when the result could not be retrieved (`None` —
+    // #115's window, where landing is genuinely unknown) and when the extrinsic
+    // was INCLUDED AND DISPATCHED WITH AN ERROR (`Failed`). Those are opposites.
+    // A dispatch failure is the most certain outcome there is: it landed, the fee
+    // is spent, and the chain named its reason. Reporting it under "whether it
+    // landed is unknown" is the same conflation phase 1 and phase 2 were split to
+    // end (#113/#115) — surviving one level further in.
+    //
+    // The distinction is load-bearing rather than cosmetic: an unknown result must
+    // not be retried without checking the on-chain nonce, whereas a named refusal
+    // must not be retried BLINDLY at all. It is decision-class, and it routes to
+    // re-resolve-and-heal (ruling 15).
+    match res.extrinsic_result().await {
+        Ok(Some(r)) if r.is_success() => {}
+        Ok(Some(r)) => {
+            let reason = match r.ok() {
+                Err(e) => format!("{e}"),
+                // `is_success` was false, so `ok()` is an `Err` — but the
+                // compiler cannot know that and a lie here would be worse than
+                // a clumsy sentence.
+                Ok(()) => "the chain reported a failure it did not name".to_string(),
+            };
+            eprintln!("  {step}: INCLUDED, AND THE CHAIN REFUSED IT");
+            eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
+            eprintln!("    reason            : {reason}");
+            eprintln!(
+                "    THIS LANDED. The fee is spent and the refusal is the chain's own answer — \
+                 it is a decision, not a fault, and a blind retry repeats it."
+            );
+            return Err(anyhow::Error::new(SubmitFailure::Refused {
+                step: step.to_string(),
+                reason,
+            }));
+        }
+        Ok(None) | Err(_) => {
+            let detail = match res.extrinsic_result().await {
+                Err(e) => format!("{e}"),
+                _ => "the node returned no extrinsic result".to_string(),
+            };
+            eprintln!("  {step}: SUBMITTED, BUT THE RESULT WAS NOT RETRIEVED");
+            eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
+            eprintln!("    error             : {detail}");
+            eprintln!(
+                "    THE NODE TOOK THIS EXTRINSIC. Whether it landed is unknown from here — \
+                 compare the signer's ON-CHAIN nonce before retrying (#115)."
+            );
+            return Err(anyhow::Error::new(SubmitFailure::ResultLost {
+                step: step.to_string(),
+                detail,
+            }));
+        }
     }
 
     Ok(res)
@@ -1220,7 +1326,9 @@ mod tests {
     fn probe_leg() -> (polymesh_dart::LegBuilder, rand_chacha::ChaCha20Rng) {
         use crate::keys::MasterKeySource as _;
         use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits};
-        polymesh_dart::init::init_params().expect("parameters initialise offline");
+        // THE ONE GATE (see `warm_dart_parameters`). A bare `init_params()` here
+        // raced the prover-state tests' proof work and deadlocked rayon.
+        crate::warm_dart_parameters();
         // 32 bytes of nothing — the keys only have to be well-formed.
         const MASTER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let source = crate::keys::EnvMasterSeed::new(MASTER.into());

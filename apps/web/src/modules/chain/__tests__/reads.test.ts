@@ -308,6 +308,70 @@ describe("SPEC-0004: the seam's reads", () => {
       ).toContain(SUPPLY_CEILING.toString());
     }
   });
+
+  it("refuses an on-chain asset id that does not fit the u32 it mirrors", async () => {
+    // THE IDENTITY, NOT A QUANTITY. `on_chain_asset_id` is the chain's `u32` for
+    // this asset, and it lived in an unbounded `bigint`: the column could hold a
+    // value the type it mirrors cannot. The sidecar narrowed it with `as u32`,
+    // which TRUNCATES — 2^32 + 1 becomes 1, a valid id for a DIFFERENT asset,
+    // with no error and nothing to grep for. `widths::asset_id` refuses at the
+    // boundary; this is the belt, and this test is what says the belt is on.
+    //
+    // ROLLED BACK, rule 10: the assertion here IS the refusal, so the attempt has
+    // to be made — and if the CHECK regresses the attempt SUCCEEDS and leaves an
+    // out-of-range row behind, which then blocks the constraint from being
+    // restored. That has cost a hunt twice (ADR-0015's FK, ADR-0016's status).
+    // BOTH ENDS, EACH ON ITS OWN SAVEPOINT. A rejected statement poisons the
+    // whole transaction — "current transaction is aborted" — so without the
+    // savepoint the second attempt fails for a reason that has nothing to do
+    // with the constraint, and would keep "passing" if the CHECK were removed.
+    const client = await owner.connect();
+    try {
+      await client.query("begin");
+      for (const [code, value] of [
+        ["ZZZZU32OVR", 2 ** 32 + 1],
+        // A negative id is not a small id; it is not an id.
+        ["ZZZZU32NEG", -1],
+      ] as const) {
+        await client.query("savepoint attempt");
+        await expect(
+          client.query(
+            `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+             values ($1, $2, $3, 100, 'complete', $4)`,
+            [TENANT_A, ASSET_A, code, value],
+          ),
+          `${value} must be refused by the CHECK, by name`,
+        ).rejects.toThrow(/chain_assets_on_chain_id_fits_u32/);
+        await client.query("rollback to savepoint attempt");
+      }
+
+      // AND THE RANGE'S EDGES ARE ACCEPTED — otherwise a CHECK of `false` would
+      // pass every assertion above while refusing every real asset.
+      for (const [code, value] of [
+        ["ZZZZU32MIN", 0],
+        ["ZZZZU32MAX", 2 ** 32 - 1],
+      ] as const) {
+        await client.query("savepoint ok");
+        await client.query(
+          `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+           values ($1, $2, $3, 100, 'complete', $4)`,
+          [TENANT_A, ASSET_A, code, value],
+        );
+        await client.query("rollback to savepoint ok");
+      }
+    } finally {
+      await client.query("rollback").catch(() => {});
+      client.release();
+    }
+
+    // ZERO RESIDUE — rule 10's second half. A rollback that did not happen is
+    // exactly the failure this arrangement exists to prevent, so it is checked
+    // rather than assumed.
+    const { rows: left } = await owner.query(
+      `select count(*)::int as n from chain_assets where code like 'ZZZZU32%'`,
+    );
+    expect(left[0].n, "the attempts must leave nothing behind").toBe(0);
+  });
 });
 
 /**

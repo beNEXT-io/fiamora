@@ -59,7 +59,56 @@ pub mod identity;
 pub mod jobs;
 pub mod keys;
 pub mod metadata;
+pub mod prover_state;
 pub mod reconcile;
 pub mod replica;
 pub mod seats;
 pub mod version;
+pub mod widths;
+
+/// GENERATES THE DART PARAMETERS ONCE, SERIALLY, BEFORE ANYTHING RUNS IN PARALLEL.
+///
+/// # A deadlock, measured
+///
+/// The curve-tree and Bulletproofs parameters live behind `lazy_static`, and
+/// generating them uses **rayon** internally. That combination deadlocks as soon
+/// as two threads do DART work concurrently for the first time:
+///
+///   * thread A enters the `Once` for `CURVE_TREE_PARAMETERS_PALLAS` and submits
+///     its generation work to rayon, then waits on the latch;
+///   * thread B is already inside rayon-parallel proof work, occupying workers;
+///   * a rayon worker running B's work touches the same `lazy_static`, blocks on
+///     A's `Once` — and now no worker is left to finish A's job.
+///
+/// Every thread waits and nothing progresses. Observed exactly: `cargo test
+/// --lib` hung past ten minutes with `sample` showing two tests parked on
+/// `once::queue::wait`, the rest on rayon latches, and every rayon worker idle in
+/// `no_work_found`. The same suite passes in **3.68s** when only one test does
+/// DART work.
+///
+/// # Why one gate fixes it
+///
+/// The hazard is that different callers race on DIFFERENT lazy parameters with
+/// rayon already busy. Funnelling every entry through ONE gate means the first
+/// caller generates all of them while every other caller waits OUTSIDE rayon —
+/// so the workers are free, the generation completes, and the rest proceed to a
+/// warm cache. `init_params()` touches all five, which is why it is the body.
+///
+/// # Not only a test concern
+///
+/// Nothing called this before, in tests or in production: the parameters were
+/// always initialised lazily by whoever needed them first. That was safe only
+/// because the sidecar did one thing at a time. A watcher running beside the
+/// drain loop is the second concurrent DART user, so the gate goes in now, at
+/// startup, rather than after the first hang in a live process.
+pub fn warm_dart_parameters() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // A failure here is fatal to anything that would use them, but it is not
+        // this function's job to decide that — the caller's first proof will fail
+        // with its own context. Reported, not swallowed.
+        if let Err(e) = polymesh_dart::init::init_params() {
+            eprintln!("WARNING: the DART parameters did not initialise: {e:?}");
+        }
+    });
+}

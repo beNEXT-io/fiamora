@@ -29,6 +29,7 @@ import {
   boolean,
   customType,
   foreignKey,
+  primaryKey,
   char,
   check,
   index,
@@ -1330,6 +1331,19 @@ export const chainAssets = pgTable(
       .on(t.onChainAssetId)
       .where(sql`${t.onChainAssetId} is not null`),
     check("chain_assets_decimals_zero", sql`${t.decimals} = 0`),
+    /**
+     * THE IDENTITY FITS THE IDENTITY'S WIDTH. `on_chain_asset_id` is documented
+     * above as the chain's `u32`, and was stored in an unbounded `bigint` with
+     * nothing but a unique index on it — so the column could hold a value the
+     * type it mirrors cannot. Narrowing one in the sidecar TRUNCATES: `2^32 + 1`
+     * becomes `1`, a perfectly valid id for a DIFFERENT asset, with no error to
+     * notice. `widths::asset_id` refuses at the boundary; this is the belt, the
+     * same pairing `supply` already has with `SUPPLY_CEILING`.
+     */
+    check(
+      "chain_assets_on_chain_id_fits_u32",
+      sql`${t.onChainAssetId} is null or (${t.onChainAssetId} >= 0 and ${t.onChainAssetId} <= 4294967295)`,
+    ),
     check(
       "chain_assets_supply_within_ceiling",
       sql`${t.supply} > 0 and ${t.supply} <= 100000000`,
@@ -1915,6 +1929,96 @@ export const chainAssetSeats = pgTable(
  * stale ("last seen Ns ago") and none as three distinct things — C48a's rule
  * carries over: staleness is stated, never dressed as health.
  */
+/**
+ * THE PROVER'S WORKING STATE, SEALED — ruling 23, and the amendment that seals it.
+ *
+ * # Two classes of holdings fact, and this is the private one
+ *
+ * `AccountAssetState` is what the PROVER needs to build a proof at all: the
+ * balance, the counter, and the commitment openings (`rho`, `randomness`) that
+ * let an affirmation prove membership of the account's committed state. The
+ * chain stores only commitments and nullifiers — there is no plaintext state to
+ * fetch — so a prover that cannot remember cannot affirm.
+ *
+ * That is NOT the holdings projection. PR 11 owns what the world can observe;
+ * this is what the service needs privately to act, and the line between them is
+ * drawn by the grants: `fiamora_app` gets NOTHING here, not even SELECT. A
+ * display surface that could read this would make the private class public by
+ * accident, which is exactly the blur this comment exists to prevent.
+ *
+ * # A cache of a derivation, never an authority
+ *
+ * The state is derivable — `decrypt-balance` proved it — so this table is an
+ * optimisation over replay, and the CHAIN is the arbiter. On every use the
+ * cached state's commitment is checked against the account's current
+ * `AccountStateCommitment` leaf; a mismatch or an absence rebuilds by replaying
+ * the recorded operations in chain order and refreshes the row. A mismatch that
+ * survives replay halts loud: that is an unrecorded operation or a defect, and a
+ * finding either way.
+ *
+ * Deliberately stricter than the reference implementation, which persists the
+ * blob and trusts it. We persist and verify.
+ *
+ * # SENSITIVE: sealed at the application layer
+ *
+ * The opening material is plaintext-equivalent balance state. It sits inside the
+ * existing custodial boundary — this service already derives every key — but the
+ * blob is encrypted under a key derived from the master seed with its own
+ * derivation label, a domain distinct from every account and encryption key, and
+ * never stored. The table holds ciphertext and identifiers only.
+ *
+ * A blob that fails to decrypt or authenticate is treated exactly as an absent
+ * one: replay, refresh, log. That is a heal, not an error to paper over.
+ *
+ * What the seal buys: a database dump reveals nothing the domain tables do not
+ * already say. The amounts were always in `orders`, `chain_settlement_legs` and
+ * the ledger; what is now opaque at rest is the opening material.
+ */
+export const chainAccountStates = pgTable(
+  "chain_account_states",
+  {
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    /** The confidential account, by its public key — issuer or investor alike. */
+    accountPublicKey: bytea("account_public_key").notNull(),
+    chainAssetId: uuid("chain_asset_id").notNull(),
+    /**
+     * The sealed `AccountAssetState`. Ciphertext; never read by the app.
+     *
+     * No plaintext commitment column beside it: the commitment is derivable from
+     * the state, and a second copy would be a fact that could disagree with
+     * itself. Verification decrypts and recomputes.
+     */
+    sealedState: bytea("sealed_state").notNull(),
+    /**
+     * The block whose operation this state last folded in — provenance, not
+     * authority. Replay orders by the evidence rows' block numbers; this says
+     * how far the cache believes it has got.
+     */
+    observedBlock: bigint("observed_block", { mode: "number" }),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({
+      name: "chain_account_states_pk",
+      columns: [t.chainAssetId, t.accountPublicKey],
+    }),
+    index("chain_account_states_tenant_idx").on(t.tenantId),
+    unique("chain_account_states_tenant_id_key").on(t.tenantId, t.chainAssetId, t.accountPublicKey),
+    check(
+      "chain_account_states_account_key_width",
+      sql`octet_length(${t.accountPublicKey}) = 32`,
+    ),
+    foreignKey({
+      name: "chain_account_states_tenant_asset_fk",
+      columns: [t.tenantId, t.chainAssetId],
+      foreignColumns: [chainAssets.tenantId, chainAssets.id],
+    }),
+  ],
+);
+
 export const chainServiceStatus = pgTable("chain_service_status", {
   /**
    * Which service instance this is.
@@ -1939,3 +2043,125 @@ export const chainServiceStatus = pgTable("chain_service_status", {
   heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * THE WATCHER'S HARVEST — SPEC-0004 C23/C42/C45, per ruling 24.
+ *
+ * Every settlement-lifecycle event the watcher keeps, recorded in the chain's own
+ * coordinates and in the chain's own words. It is the substrate three other
+ * things stand on, and it exists because none of them worked without it.
+ *
+ * # `(block_number, event_index)` is the whole design
+ *
+ * That key is simultaneously the DEDUPE, the ORDINAL and the ORDER. Written with
+ * `on conflict do nothing`, reprocessing a block is idempotent by construction
+ * rather than by care — which is what C45 asks for and what nothing we owned
+ * could deliver: `chain_holdings_events` and `chain_evidence` carry surrogate
+ * keys only, no natural key, no `ON CONFLICT`, and nobody holds DELETE, so a
+ * replayed block double-counted them permanently and irreversibly.
+ *
+ * It is also the answer to a subtler gap: ruling 23's replay folds "recorded
+ * operations in chain order", and `block_number` ALONE cannot order two events
+ * in the same block. Chain order was not expressible before this column existed.
+ * The halt that accuses the watcher of an incomplete history is only as sound as
+ * this table is complete.
+ *
+ * # Verbatim, and only then interpreted
+ *
+ * `kind` is the chain's own event name and `payload` is the SCALE encoding,
+ * unaltered. There is deliberately NO CHECK pinning `kind` to the ten names we
+ * know: an eleventh is a fact we hold before it is a fact we understand, and a
+ * constraint here would stop the watcher on a runtime upgrade rather than
+ * surface the novelty. Interpretation happens downstream, where refusing is
+ * cheap and reversible (C42's "surfaced, never dropped").
+ *
+ * # Why this one carries no `tenant_id`
+ *
+ * Two reasons, and the first is structural. Ruling 24 requires the cursor to
+ * advance in the SAME TRANSACTION as the harvest it accounts for — but one
+ * finalized block carries events for several tenants, and `withTenant` pins a
+ * transaction to exactly one. A tenant-scoped harvest could not be written
+ * atomically with its cursor, which is the property the whole arrangement is for.
+ *
+ * The second is that there is nothing here to scope. Block number, event index,
+ * event name, settlement reference, SCALE bytes — every one is published on a
+ * public chain and readable by anyone. The tenant-meaningful facts (who, how
+ * much, which asset) are recovered by DECRYPTION and land in the derived,
+ * tenant-scoped tables. The harvest is what the chain said; the projections are
+ * what it means to a tenant. `chain_service_status` set this precedent (0031)
+ * and carries the same role-scoped policy shape.
+ *
+ * Foreign traffic never reaches this table at all: ruling 24 drops it unrecorded
+ * at classification, because other people's settlements are not ours to archive.
+ */
+export const chainEvents = pgTable(
+  "chain_events",
+  {
+    id: id(),
+    /** The finalized block. Only finalized blocks are consumed (ruling 24). */
+    blockNumber: bigint("block_number", { mode: "number" }).notNull(),
+    /** Position within that block's event list — the intra-block ordinal. */
+    eventIndex: integer("event_index").notNull(),
+    /** The chain's own name for it. Unconstrained, deliberately — see above. */
+    kind: text("kind").notNull(),
+    /**
+     * The settlement this event belongs to. Present for all ten settlement-
+     * lifecycle kinds: carried directly by `SettlementCreated` and
+     * `SettlementStatusUpdated`, and reached through `LegRef.settlement` by the
+     * eight per-leg kinds.
+     */
+    settlementRef: bytea("settlement_ref").notNull(),
+    /** The leg, for the eight per-leg kinds. Null for the two settlement-level ones. */
+    legId: integer("leg_id"),
+    /** The SCALE-encoded event, unaltered. The fact, as opposed to our reading of it. */
+    payload: bytea("payload").notNull(),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    /**
+     * THE IDEMPOTENCY. `on conflict do nothing` against this index is what makes
+     * reprocessing a block a no-op instead of a duplicate.
+     */
+    uniqueIndex("chain_events_block_position_key").on(t.blockNumber, t.eventIndex),
+    /** The join every downstream reader makes, in chain order. */
+    index("chain_events_settlement_idx").on(t.settlementRef, t.blockNumber, t.eventIndex),
+    check("chain_events_settlement_ref_width", sql`octet_length(${t.settlementRef}) = 32`),
+    check("chain_events_leg_id_range", sql`${t.legId} is null or (${t.legId} >= 0 and ${t.legId} < 256)`),
+    check("chain_events_block_positive", sql`${t.blockNumber} >= 0 and ${t.eventIndex} >= 0`),
+  ],
+);
+
+/**
+ * HOW FAR THE WATCHER HAS READ — ruling 24's cursor.
+ *
+ * One row. It advances in the SAME TRANSACTION as the harvest rows it accounts
+ * for, so the cursor commits with its harvest or neither does. That is the only
+ * arrangement under which "we have consumed every event up to block N" is a
+ * statement rather than a hope — and ruling 23's halt depends on it being a
+ * statement.
+ *
+ * NOT `chain_service_status.last_synced_block`, which was already taken and means
+ * something else: that column reports the block at which the CHAIN last moved its
+ * account-tree root, is overwritten every sixty-second report cycle, and is
+ * written outside any transaction. Bending it would have produced a cursor that
+ * silently went backwards.
+ *
+ * FINALIZED BLOCKS ONLY. Polymesh finalizes under GRANDPA, and a finalized block
+ * cannot be reorganized short of chain catastrophe — so the reorg question is
+ * answered by declining to consume anything reorganizable, at a cost of seconds
+ * of lag this system already pays elsewhere.
+ */
+export const chainWatcherCursor = pgTable(
+  "chain_watcher_cursor",
+  {
+    /** Exactly one row, and the CHECK is what makes that structural. */
+    id: text("id").primaryKey(),
+    /** The last finalized block whose events are fully harvested. */
+    lastFinalizedBlock: bigint("last_finalized_block", { mode: "number" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("chain_watcher_cursor_singleton", sql`${t.id} = 'watcher'`),
+    check("chain_watcher_cursor_block_positive", sql`${t.lastFinalizedBlock} >= 0`),
+  ],
+);
