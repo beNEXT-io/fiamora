@@ -265,6 +265,78 @@ async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
     );
 }
 
+/// RULING 31 END TO END — THE RUNNER ACCEPTS A REFUSAL SHAPED AS RULED.
+///
+/// `REFUSE_SETTLEMENT` carries NO SUBJECT and NO RULESET VERSION, which is a
+/// row shape that could not exist before 0043. The widened FK
+/// `(tenant_id, verdict_id, verdict_allowed)` is what the runner leans on, and
+/// it says nothing about `subject_id` — but "says nothing" is a claim, and an
+/// unexercised claim about a foreign key is exactly the kind that turns out to
+/// be false at the worst moment.
+///
+/// So this drives the whole seam the platform's refusal opens: a null-subject,
+/// null-version, `allowed = false` verdict, a mediate job naming `rejected`,
+/// and the gate that must link them. `accept` is DERIVED from the linked
+/// outcome, never carried as a bare boolean — so proving `verdict_allowed`
+/// lands as `false` is proving the mediator would sign a REJECTION.
+#[tokio::test]
+async fn a_settlement_refusal_passes_the_gate_and_links_as_rejected() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (tenant, settlement, _) = seed(&owner, 9, false).await;
+
+    // THE ROW AS RULING 31 SHAPES IT — no defendant, no rulebook, never yes.
+    // Written here rather than through the seam because this test is about
+    // what the RUNNER does with such a row; `settlement-refusal.test.ts` is
+    // what proves the platform authors it this way.
+    let verdict: uuid::Uuid = sqlx::query_scalar(
+        "insert into verdicts (tenant_id, subject_id, action, allowed, reasons,
+                               ruleset_version, context, reference)
+         values ($1::uuid, null, 'REFUSE_SETTLEMENT', false,
+                 '[\"UNKNOWN_COUNTERPARTY\"]'::jsonb, null, '{}'::jsonb, $2)
+         returning id",
+    )
+    .bind(tenant)
+    .bind(format!("settlement.refused:{settlement}"))
+    .fetch_one(&owner)
+    .await
+    .expect("the settlement refusal");
+
+    let job = enqueue_mediate(&owner, &tenant.to_string(), settlement, verdict, "rejected").await;
+    drain(&chain_url, job).await;
+
+    let (linked_id, allowed): (Option<uuid::Uuid>, Option<bool>) =
+        sqlx::query_as("select verdict_id, verdict_allowed from chain_settlements where id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("read back");
+    let linked_id = linked_id.expect("the refusal must be linked before anything is signed");
+    let allowed = allowed.expect("the pair is inseparable — CHECK chain_settlements_verdict_pair");
+    assert_eq!(linked_id, verdict, "and linked to THIS verdict");
+    assert!(
+        !allowed,
+        "the mediator's authority here is to REJECT — a true here would sign an affirmation"
+    );
+
+    // Then it waits, on the same named precondition as the green arm: this
+    // fixture records no mediator seat for the settlement's own asset. That is
+    // what keeps this test network-free while still proving the gate ran.
+    let (state, why) = job_row(&owner, job).await;
+    assert_eq!(
+        state, "queued",
+        "the gate passed; the signature has not happened"
+    );
+    assert!(
+        why.unwrap_or_default()
+            .contains("no recorded mediator seat"),
+        "and it waits for a NAMED precondition rather than failing vaguely"
+    );
+}
+
 /// RULING 30 §3 — THE MEDIATOR SEAT IS READ ON THE SETTLEMENT'S OWN ASSET.
 ///
 /// This read joined `chain_asset_seats` on TENANT alone, so it returned the
