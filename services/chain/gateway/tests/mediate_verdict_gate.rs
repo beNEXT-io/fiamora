@@ -435,7 +435,7 @@ async fn a_verdict_that_does_not_exist_fails_the_job_and_signs_nothing() {
         "the refusal must name itself: {why}"
     );
     assert!(
-        why.contains("C33"),
+        why.contains("C34"),
         "and cite the criterion it enforces: {why}"
     );
 
