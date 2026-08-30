@@ -1,4 +1,4 @@
-import type { IngestedSettlementView } from "@/modules/chain";
+import type { IngestedForRefusal } from "@/modules/platform";
 import { Banner, type BannerCode } from "./shared";
 
 /**
@@ -25,13 +25,26 @@ import { Banner, type BannerCode } from "./shared";
  *
  * "Awaiting a verdict" means no verdict row, not a chain state. The panel reads
  * only our database, so it never claims what the chain currently thinks.
+ *
+ * # BOTH TRUTHS, each shown as itself — ruling 31
+ *
+ * Clicking refuse does not empty this queue, and that is the architecture being
+ * honest rather than a gap. The refusal is OURS to record; the signature is the
+ * CHAIN'S to land; the row leaves only when the runner writes `verdict_id`, on
+ * the chain's say-so, under ruling 25's gate.
+ *
+ * So a settlement whose refusal we have recorded is still listed — and says so.
+ * THE MARK REPLACES THE FORM: the fact replaces the invitation, because an
+ * operator offered the same button twice cannot tell whether the first press
+ * worked. Nothing here is a new state; `refusalRecorded` is derived from a
+ * verdict row that exists.
  */
 export function IngestedSection({
   settlements,
   refuse,
   msg,
 }: {
-  settlements: readonly IngestedSettlementView[];
+  settlements: readonly IngestedForRefusal[];
   refuse: (formData: FormData) => Promise<void>;
   msg: BannerCode | undefined;
 }) {
@@ -57,7 +70,7 @@ export function IngestedSection({
         </p>
       ) : (
         <ul className="flex flex-col gap-3">
-          {settlements.map((s) => (
+          {settlements.map(({ settlement: s, refusalRecorded }) => (
             <li
               key={s.id}
               className="flex flex-col gap-2 rounded border border-neutral-300 bg-neutral-50 p-3"
@@ -106,6 +119,15 @@ export function IngestedSection({
                 </ul>
               )}
 
+              {refusalRecorded ? (
+                /* THE FACT REPLACES THE INVITATION. Our half is done and the
+                   chain's half is not, so the row says exactly that — and
+                   offers no second button, because a button that does nothing
+                   new reads as one that did nothing at all. */
+                <p className="text-xs text-neutral-700">
+                  Refusal recorded — awaiting the chain.
+                </p>
+              ) : (
               <form action={refuse} className="flex items-baseline gap-2">
                 {/* EVERY VALUE FROM THE FORM, never closed over. A captured
                     render value BINDS the action, and Next then omits the
@@ -124,6 +146,7 @@ export function IngestedSection({
                   Refuse this settlement
                 </button>
               </form>
+              )}
             </li>
           ))}
         </ul>

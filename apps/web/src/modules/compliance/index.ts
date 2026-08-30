@@ -1569,6 +1569,37 @@ export interface VerdictView {
  * whatever gets added to it next, which is not a decision this function should
  * make on a page's behalf.
  */
+/**
+ * WHICH OF THESE REFERENCES ALREADY HAVE A VERDICT — ruling 31's display half.
+ *
+ * A caller that authored verdicts under known references needs to know which
+ * ones landed, without holding their ids. `verdicts_tenant_reference_key` makes
+ * a reference unique per tenant, so this is a set membership question and is
+ * answered as one: the references present, nothing more.
+ *
+ * Deliberately returns REFERENCES rather than rows. The caller asking this is
+ * asking "did I already record that?", and handing back grounds and outcomes
+ * would let a display surface start rendering judgment detail it has no
+ * business showing — `platform` composes this into "recorded" and stops.
+ *
+ * An empty input short-circuits rather than issuing `in ()`.
+ */
+export async function verdictReferencesPresent(
+  tenantId: string,
+  references: readonly string[],
+): Promise<Set<string>> {
+  if (references.length === 0) return new Set();
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({ reference: verdicts.reference })
+      .from(verdicts)
+      .where(and(eq(verdicts.tenantId, tenantId), inArray(verdicts.reference, [...references])));
+    const present = new Set<string>();
+    for (const row of rows) if (row.reference) present.add(row.reference);
+    return present;
+  });
+}
+
 export async function readVerdict(tenantId: string, verdictId: string): Promise<VerdictView | null> {
   return withTenant(tenantId, async (tx) => {
     const rows = await tx

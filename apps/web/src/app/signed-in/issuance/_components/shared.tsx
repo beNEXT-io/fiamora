@@ -204,6 +204,13 @@ export const BANNERS = {
     tone: "refusal",
     text: "That settlement is no longer awaiting a verdict. It may already have been judged.",
   },
+  // A STALE FORM's answer. Not a fault and not a fresh success: the operator
+  // pressed a button that had already done its work, and the honest reply is to
+  // say so rather than repeat the first line.
+  settlement_already_refused: {
+    tone: "plain",
+    text: "That refusal was already recorded. The chain service will sign it — nothing was recorded twice.",
+  },
   settlement_refuse_invalid: {
     tone: "refusal",
     text: "Check the form: a settlement must be named.",

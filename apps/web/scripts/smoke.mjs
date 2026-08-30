@@ -518,6 +518,11 @@ try {
     );
     log("✓ a stranger's settlement is listed, and the page offers its refusal");
 
+    // KEPT, so the stale-form window below has genuinely stale markup to post.
+    // Re-reading the page would produce markup that already carries the mark,
+    // which is a different case and the easier one.
+    const beforeRefusal = issuance;
+
     // Driven as a browser drives it — the hidden field travels from the markup,
     // never supplied by this harness. A test that hands a form its own answer
     // is asserting against itself.
@@ -542,30 +547,36 @@ try {
     );
     log("✓ the refusal is recorded — no defendant, no rulebook, never yes");
 
-    // IT STAYS IN THE QUEUE UNTIL THE SIDECAR LINKS THE VERDICT, and that is
-    // correct rather than a gap. `ingestedAwaitingVerdict` keys on
-    // `chain_settlements.verdict_id`, which only the mediate runner writes —
-    // under ruling 25's FK gate — and no sidecar runs in this deterministic
-    // smoke. Asserting the row disappears here would be asserting a fact this
-    // process does not own.
+    // ASSERT ONLY FACTS THIS PROCESS OWNS. The row does NOT leave the queue on
+    // a click: `ingestedAwaitingVerdict` keys on `chain_settlements.verdict_id`,
+    // which only the mediate runner writes — under ruling 25's FK gate — and no
+    // sidecar runs in a deterministic smoke. Asserting the row disappears would
+    // assert a fact this process does not own.
+    //
+    // BOTH TRUTHS, so both are checked. It is still listed (the chain has not
+    // spoken) AND it now says our half is done, AND its form is gone — the mark
+    // REPLACES the invitation, because an operator offered the same button
+    // twice cannot tell whether the first press worked.
     issuance = await readIssuance();
     assert(
-      issuance.includes('value="' + planted.id + '"'),
-      "the settlement should still be listed until the runner links its verdict",
+      issuance.includes("Refusal recorded"),
+      "a recorded refusal is not marked on the settlement it was recorded for",
+    );
+    assert(
+      !issuance.includes('name="refuseSettlementId"'),
+      "the refusal form is still offered for a settlement already refused",
     );
 
-    // SO THE PROPERTY THAT MATTERS IS CONVERGENCE, not disappearance. An
-    // operator who clicks twice — or reloads and clicks again — must not create
-    // a second judgment or a second signature instruction. `recordVerdict`
-    // dedupes on its reference and `mediate` is keyed on
-    // `(kind, settlement:verdict)`, and this is what proves both hold together
-    // through the real form rather than in principle.
-    const secondRefusal = await submitForm(issuance, cookie, {}, issuanceUrl, {
+    // THE STALE FORM — the one window the mark cannot reach, because that
+    // markup predates the fact. Driven from the EARLIER page, deliberately: a
+    // form painted before the first click landed is exactly what an operator
+    // holds in a second tab. It must say "already recorded" and converge.
+    const secondRefusal = await submitForm(beforeRefusal, cookie, {}, issuanceUrl, {
       near: 'name="refuseSettlementId"',
     });
     assert(
-      secondRefusal.location.includes("msg=settlement_refused"),
-      `a repeated refusal redirected to ${secondRefusal.location}`,
+      secondRefusal.location.includes("msg=settlement_already_refused"),
+      `a stale repeated refusal redirected to ${secondRefusal.location}`,
     );
     const [{ n: verdictCount }] = await sql(
       `select count(*)::int as n from verdicts where reference = $1`,

@@ -216,6 +216,39 @@ regression.
     rewritten to the end of the heap — a decoy an unordered pick would not
     return proves nothing, so assert that the guessing query would in fact
     reach it. Ruling 30.
+17. **Assert only facts this process owns.** A test that asserts an outcome
+    another process produces is asserting a wish. The refusal queue does not
+    empty when an operator clicks it: the row leaves only when the sidecar
+    writes `verdict_id`, on the chain's say-so — so a smoke with no sidecar
+    asserting the row disappears was asserting someone else's work. The
+    assertion failed, correctly, and the property that replaced it is better:
+    CONVERGENCE, driven through the real form. When the boundary runs through
+    the middle of a behaviour, say where it runs rather than claiming the whole
+    of it — and prefer the property you can own to the one you wanted. Ruling 31.
+18. **A guard only sees what renders — so plant the state that makes the
+    guarded thing exist.** `assertActionsUnbound` catches the bound-action trap
+    that has fired three times here, and it catches nothing on a form that is
+    not on the page. The refusal form renders only when a settlement is awaiting
+    one, so with an empty queue the new server action sat entirely outside the
+    guard's reach while the page reported green. Planting the row is what puts
+    the form inside it. Standing pattern for every new gated form: plant the
+    state, render the thing, then let the guard see it. Ruling 31.
+19. **The payload is part of the page, and only a negative assertion proves
+    absence.** A server-component prop is PUBLISHED even when nothing renders
+    it: Next serialises it into the RSC payload, so a page's true surface is its
+    source, not its pixels. The investor surface was handed a raw
+    `SettlementState` and mapped it in the component — correct on screen, with
+    `"reverted"` sitting in the page source. **Domain vocabulary stops at the
+    server boundary**: translate there, so only the reader's word ever crosses,
+    and give every such surface a NEGATIVE sweep asserting the domain words
+    never appear. The positive check — that "Returned" is present — passed
+    throughout and could not have caught it. Ruling 31.
+20. **Test the pair that diverges most.** A mapping is only provably present
+    where its input and output differ. `settled → "Settled"` can never catch a
+    dropped mapping, because the raw value reads as the translation; only
+    `reverted → "Returned"` can. Pick the fixture whose translation is
+    unmistakable, and mutation-prove it. The same logic as rule 16's decoy: a
+    fixture that would pass either way tests nothing. Ruling 31.
 
 ## Framework traps (Next.js App Router)
 

@@ -9,6 +9,7 @@ import {
   listLegalEntities,
   listMarketplaces,
   listOfferings,
+  listIngestedForRefusal,
   listOrdersForOffering,
   refuseIngestedSettlement,
   SettlementNotRefusableError,
@@ -97,10 +98,14 @@ export default async function IssuancePage({
     }),
   );
 
-  // SPEC-0004 R2 — settlements someone else raised in our assets, unjudged.
+  // SPEC-0004 R2 — settlements someone else raised in our assets, unjudged,
+  // each with whether WE have already recorded a refusal for it (ruling 31).
+  // Through `platform` rather than the seam directly: the question spans
+  // `chain` and `compliance`, which are siblings and cannot ask each other.
+  //
   // Tenant-scoped rather than per-asset: they arrive from outside, so they hang
   // off the venue rather than off any one asset's panel.
-  const ingested = await seam.ingestedAwaitingVerdict(tenant.id);
+  const ingested = await listIngestedForRefusal(tenant.id);
 
   /**
    * THE REFUSAL — ruling 31, and the only act this queue offers.
@@ -126,10 +131,14 @@ export default async function IssuancePage({
     const settlementId = String(formData.get("refuseSettlementId") ?? "");
     if (!settlementId) redirect("/signed-in/issuance?msg=settlement_refuse_invalid");
 
-    let outcome: "refused" | "not_refusable" | "failed";
+    let outcome: "refused" | "already" | "not_refusable" | "failed";
     try {
-      await refuseIngestedSettlement({ tenantId: owned.id, settlementId });
-      outcome = "refused";
+      const result = await refuseIngestedSettlement({ tenantId: owned.id, settlementId });
+      // A STALE FORM — painted in another tab before the first click landed —
+      // is the one window the listing's mark cannot reach, because that markup
+      // predates the fact. Reporting a second success line there would tell an
+      // operator they had done something twice.
+      outcome = result.deduplicated ? "already" : "refused";
     } catch (cause) {
       // A settlement that is not awaiting a verdict is an ANSWER, not a fault:
       // the tenant scope was consulted and it said no.
@@ -137,6 +146,7 @@ export default async function IssuancePage({
     }
 
     if (outcome === "refused") redirect("/signed-in/issuance?msg=settlement_refused");
+    if (outcome === "already") redirect("/signed-in/issuance?msg=settlement_already_refused");
     if (outcome === "not_refusable") {
       redirect("/signed-in/issuance?msg=settlement_not_refusable");
     }

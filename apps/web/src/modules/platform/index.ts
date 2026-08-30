@@ -33,12 +33,14 @@ import {
   recordVerdict,
   resolveForPublish,
   startVerification,
+  verdictReferencesPresent,
 } from "@/modules/compliance";
 // THE FIRST platform -> chain IMPORT, and it lands against a declared edge
 // rather than picking a direction in silence. `module-boundaries.test.ts` ranked
 // `chain` at 2 and `platform` at 3 before either needed the other, precisely so
 // this edge would either fit or fail loudly. It fits: strictly below.
 import { ChainSeam, SUPPLY_CEILING, isRefusal } from "@/modules/chain";
+import type { IngestedSettlementView } from "@/modules/chain";
 import type { Money } from "@/modules/ledger";
 import {
   assertCurrency,
@@ -3329,6 +3331,59 @@ export interface SettlementRefusalResult {
   readonly jobId: string | null;
   /** Machine-readable reason codes, in the order they were determined. */
   readonly reasons: readonly string[];
+  /**
+   * True when this refusal converged on one already recorded — ruling 31.
+   *
+   * The queue does not empty when an operator clicks: the row leaves it only
+   * when the runner writes `verdict_id`, on the chain's say-so, under ruling
+   * 25's gate. The listing marks settlements whose refusal is already recorded
+   * and withdraws their form, which closes most of that window — but a form
+   * painted in another tab BEFORE the first click landed is stale and no mark
+   * can reach it. This flag is what lets that one submission say "already
+   * recorded" rather than repeat a success line.
+   */
+  readonly deduplicated: boolean;
+}
+
+/**
+ * An ingested settlement with what WE have already decided about it.
+ *
+ * Two truths, each shown as itself: the chain's — no verdict linked, so it is
+ * still awaiting one — and ours, that a refusal is recorded and waiting to be
+ * signed. Neither is a status column and neither is invented; `refusalRecorded`
+ * is derived from a verdict row that exists.
+ */
+export interface IngestedForRefusal {
+  readonly settlement: IngestedSettlementView;
+  readonly refusalRecorded: boolean;
+}
+
+/** The reference a settlement's refusal is recorded under. ONE definition,
+ *  because the writer and the reader must agree and two copies would not. */
+function refusalReference(settlementId: string): string {
+  return `settlement.refused:${settlementId}`;
+}
+
+/**
+ * THE OPERATOR'S QUEUE — ruling 31, composed where both halves are legal.
+ *
+ * `chain` reports which settlements await a verdict; `compliance` owns whether
+ * we have already recorded a refusal. They are siblings at rank 2 and cannot
+ * import each other, so this composition is `platform`'s and can be nowhere
+ * else.
+ */
+export async function listIngestedForRefusal(
+  tenantId: string,
+): Promise<readonly IngestedForRefusal[]> {
+  const settlements = await new ChainSeam().ingestedAwaitingVerdict(tenantId);
+  const recorded = await verdictReferencesPresent(
+    tenantId,
+    settlements.map((s) => refusalReference(s.id)),
+  );
+  return settlements.map((settlement) => ({
+    settlement,
+    refusalRecorded: recorded.has(refusalReference(settlement.id)),
+  }));
 }
 
 /** Raised when the settlement named is not one this refusal can act on. */
@@ -3415,7 +3470,7 @@ export async function refuseIngestedSettlement(input: {
 
   // 3 — the verdict. NO SUBJECT, NO VERSION, NEVER YES (ruling 31) — all three
   // enforced in DDL, so this call cannot drift from the letter's meaning.
-  const { verdictId } = await recordVerdict({
+  const { verdictId, deduplicated } = await recordVerdict({
     tenantId: input.tenantId,
     subjectId: null,
     action: "REFUSE_SETTLEMENT",
@@ -3440,7 +3495,7 @@ export async function refuseIngestedSettlement(input: {
         receiverParticipationId: l.receiverParticipationId,
       })),
     },
-    reference: `settlement.refused:${settlement.id}`,
+    reference: refusalReference(settlement.id),
   });
 
   // 4 — the signature's instruction. `rejected` BY NAME, never a bare boolean:
@@ -3458,5 +3513,6 @@ export async function refuseIngestedSettlement(input: {
     // half: the judgment is recorded and the job can be raised again.
     jobId: isRefusal(raised) ? null : raised.job.id,
     reasons,
+    deduplicated,
   };
 }
