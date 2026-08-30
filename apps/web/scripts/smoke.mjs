@@ -1720,7 +1720,7 @@ try {
   );
   log("an investor sees their own orders, and no grounds for any of them");
 
-  // ─── C50 — SETTLEMENT IN PLAIN WORDS, and ONLY plain words ────────────────
+  // ─── C52 — SETTLEMENT IN PLAIN WORDS, and ONLY plain words ────────────────
   //
   // Planted, because a settlement is the watcher's to write and no journey this
   // script drives produces one. What is being tested is the SURFACE: that an

@@ -74,7 +74,7 @@ const ORDER_WORDS: Record<string, string> = {
 };
 
 /**
- * C50 — SETTLEMENT IN PLAIN WORDS, and only plain words.
+ * C52 — SETTLEMENT IN PLAIN WORDS, and only plain words.
  *
  * The same discipline as `ORDER_WORDS` one level down: an investor learns WHAT
  * is happening to their order, never WHY or by what mechanism. No settlement
@@ -498,7 +498,7 @@ export default async function InvestPage({
       ? await listOwnOrders(session.userId, slug)
       : { rows: [], truncated: false };
 
-  // C50 — what the chain has done with their own orders, in plain words.
+  // C52 — what the chain has done with their own orders, in plain words.
   // Scoped by ids they already hold: `listOwnOrders` admitted these under
   // `orders_participant_read` with no tenant context, so this asks only about
   // rows the caller could already name.

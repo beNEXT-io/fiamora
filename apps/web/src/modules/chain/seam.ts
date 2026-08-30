@@ -567,7 +567,7 @@ export class ChainSeam {
   }
 
   /**
-   * SETTLEMENT STATE FOR ORDERS THE CALLER ALREADY HOLDS — C50's input.
+   * SETTLEMENT STATE FOR ORDERS THE CALLER ALREADY HOLDS — C52's input.
    *
    * Batched because the alternative is one query per order on a page that lists
    * several, and an N+1 on an investor's own screen is a cost paid by the
