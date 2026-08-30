@@ -34,6 +34,7 @@ import type {
   HoldingsView,
   IngestedSettlementView,
   ServiceHealth,
+  SettlementState,
   SeatView,
   ServiceObservation,
   SettlementSummary,
@@ -562,6 +563,49 @@ export class ChainSeam {
         .limit(1);
 
       return row ?? null;
+    });
+  }
+
+  /**
+   * SETTLEMENT STATE FOR ORDERS THE CALLER ALREADY HOLDS — C50's input.
+   *
+   * Batched because the alternative is one query per order on a page that lists
+   * several, and an N+1 on an investor's own screen is a cost paid by the
+   * person least able to explain it.
+   *
+   * # The caller supplies the scope, and that is safe HERE for one reason
+   *
+   * `orderIds` are ids the caller has ALREADY read under its own authority —
+   * on the investor surface, their own rows admitted by `orders_participant_read`
+   * with no tenant context anywhere. This read does not widen that: it answers
+   * only about ids handed to it, so it can reveal nothing the caller could not
+   * already name. It is emphatically NOT a lookup by an id from a URL or a form.
+   *
+   * An empty list short-circuits rather than issuing `in ()`, which some drivers
+   * render as a match-nothing and others as a syntax error.
+   */
+  async settlementStatesFor(
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<Map<string, SettlementState>> {
+    if (orderIds.length === 0) return new Map();
+    return withTenant(tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          orderId: chainSettlements.orderId,
+          domainState: chainSettlements.domainState,
+        })
+        .from(chainSettlements)
+        .where(inArray(chainSettlements.orderId, [...orderIds]));
+
+      const byOrder = new Map<string, SettlementState>();
+      for (const row of rows) {
+        // `order_id` is nullable in the table (external settlements carry
+        // none), so the type is nullable even though this filter cannot return
+        // one — narrowed rather than asserted.
+        if (row.orderId) byOrder.set(row.orderId, row.domainState);
+      }
+      return byOrder;
     });
   }
 

@@ -92,5 +92,6 @@ export type {
   HoldingPosition,
   HoldingsView,
   ServiceHealth,
+  SettlementState,
   SettlementView,
 } from "./views";

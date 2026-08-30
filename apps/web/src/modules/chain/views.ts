@@ -21,6 +21,16 @@
  */
 
 /** `chainAssetFor(assetRef)` — the chain identity of a domain asset. */
+/**
+ * THE FOUR DOMAIN STATES, named once.
+ *
+ * Was written inline in two places, which is two copies of one fact — and two
+ * copies agree with each other forever. `Executed` IS NOT `settled`: the chain's
+ * four states collapse to these four, and the collapse is where the honesty
+ * lives (C38).
+ */
+export type SettlementState = "pending" | "settled" | "rejected" | "reverted";
+
 export interface ChainAssetView {
   /** `chain_assets.id`, this system's stable handle. */
   readonly id: string;
@@ -58,7 +68,7 @@ export interface SettlementView {
    * and the receiver has not claimed, so nothing is settled. The mapping is the
    * watcher's, in PR 8; this view reports what the watcher wrote.
    */
-  readonly domainState: "pending" | "settled" | "rejected" | "reverted";
+  readonly domainState: SettlementState;
   /** The settlement-time verdict, when one has been reached. */
   readonly verdictId: string | null;
   readonly createdAt: Date;
@@ -273,7 +283,7 @@ export interface SettlementIntent {
 export interface SettlementSummary {
   readonly id: string;
   readonly orderId: string;
-  readonly domainState: "pending" | "settled" | "rejected" | "reverted";
+  readonly domainState: SettlementState;
   /** The chain's own identity for it, hex. `null` until a proof has been built. */
   readonly settlementRef: string | null;
   readonly createdAt: Date;

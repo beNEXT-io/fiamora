@@ -1709,6 +1709,58 @@ try {
   );
   log("an investor sees their own orders, and no grounds for any of them");
 
+  // ─── C50 — SETTLEMENT IN PLAIN WORDS, and ONLY plain words ────────────────
+  //
+  // Planted, because a settlement is the watcher's to write and no journey this
+  // script drives produces one. What is being tested is the SURFACE: that an
+  // investor is told what is happening to their own order without being handed
+  // the operator's evidence.
+  //
+  // `reverted` deliberately, rather than `pending`: it is the state whose plain
+  // word differs most from its domain name, so a page rendering the raw value
+  // would be caught here and nowhere else. "Settling" would have passed against
+  // `pending` even if the mapping had been dropped entirely, because the word
+  // and the state share a stem.
+  const [investorChainAsset] = await sql(
+    `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+     select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
+     on conflict (asset_id) do update set code = chain_assets.code
+     returning id, tenant_id`,
+    [assetId, `ZZINV${runId.slice(0, 5)}`],
+  );
+  if (investorChainAsset) {
+    await sql(
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, chain_asset_id, reverted_at)
+       values ($1, 'platform', $2, 'reverted', $3, now())
+       on conflict (order_id) where order_id is not null do nothing`,
+      [investorChainAsset.tenant_id, orderRow.id, investorChainAsset.id],
+    );
+    const withSettlement = await (
+      await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
+    ).text();
+    assert(
+      withSettlement.includes("Returned"),
+      "a reverted settlement did not reach the investor in plain words",
+    );
+    // AND THE DOMAIN WORD ITSELF NEVER APPEARS. This is the half that catches a
+    // page rendering the raw state alongside — or instead of — the plain one.
+    assert(
+      !withSettlement.includes("reverted"),
+      "the investor surface leaked the domain state word",
+    );
+    // NOR ANY OF THE OPERATOR'S EVIDENCE. Grounds, references and mechanisms
+    // stay on the operator's screen — ADR-0013's default-deny failing from the
+    // inside out is what this prevents.
+    for (const leaked of ["settlement_ref", "verdict", "subscan", "extrinsic"]) {
+      assert(
+        !withSettlement.toLowerCase().includes(leaked),
+        `the investor surface leaked operator evidence: ${leaked}`,
+      );
+    }
+    log("✓ an investor is told their settlement in plain words, and nothing more");
+  }
+
   // The OPERATOR's half: from the offering to its orders to the evidence chain.
   const operatorOrders = await (
     await fetch(`${ORIGIN}/signed-in/orders/${orderRow.offering_id}`, { headers: { cookie } })
