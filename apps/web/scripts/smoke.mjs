@@ -460,6 +460,126 @@ try {
     "the tokenize form still renders a supply input — ruling 21 removes it, it does not ignore it",
   );
 
+  // ─── SPEC-0004 R2 / ruling 31 — a stranger's settlement, and its refusal ───
+  //
+  // WHY THIS IS PLANTED. No journey this script can drive produces an ingested
+  // settlement: it arrives from the chain, through the watcher, into a table
+  // the web app may only read. So the row is planted — which the `sql` helper
+  // exists for — and the PAGE is then asked what it does with it.
+  //
+  // WHAT IT ACTUALLY PROVES, and why it earns its place: the refusal form is
+  // rendered ONLY when a settlement is awaiting one, so without a planted row
+  // the section shows "None awaiting a verdict" and `assertActionsUnbound`
+  // never sees the form at all. Its server action's closure discipline would be
+  // entirely unverified — and a bound action is the trap that has fired THREE
+  // times in this repo. `readIssuance()` runs that guard on every read, so the
+  // plant is what puts this form inside its reach.
+  const [smokeChainAsset] = await sql(
+    `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+     select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
+     on conflict (asset_id) do update set code = chain_assets.code
+     returning id, tenant_id`,
+    [assetId, `ZZSMK${runId.slice(0, 5)}`],
+  );
+  if (smokeChainAsset) {
+    const [planted] = await sql(
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+       values ($1, 'external', null, 'pending', decode($2, 'hex'), $3)
+       returning id`,
+      [smokeChainAsset.tenant_id, "ab".repeat(32), smokeChainAsset.id],
+    );
+    await sql(
+      `insert into chain_settlement_legs
+         (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount)
+       values ($1, $2, 0, decode($3,'hex'), decode($4,'hex'), 100)`,
+      [smokeChainAsset.tenant_id, planted.id, "cd".repeat(32), "ef".repeat(32)],
+    );
+
+    issuance = await readIssuance();
+    assert(
+      issuance.includes("Settlements raised by others"),
+      "the ingested-settlements section did not render",
+    );
+    // THE FORM ITSELF, not merely the heading. A section that renders its title
+    // and no form would pass a heading check while offering the operator
+    // nothing — and would keep the action out of the unbound guard's reach,
+    // which is the whole reason this plant exists.
+    assert(
+      issuance.includes('name="refuseSettlementId"'),
+      "the refusal form did not render for a settlement awaiting a verdict",
+    );
+    // AND IT SAYS WHO IS ON THE LEGS IN WORDS. Both parties here are strangers,
+    // which is R2's whole case; an operator must be told that rather than shown
+    // a raw key.
+    assert(
+      issuance.includes("someone not on your books"),
+      "the legs do not say, in plain words, that a party is not one of ours",
+    );
+    log("✓ a stranger's settlement is listed, and the page offers its refusal");
+
+    // Driven as a browser drives it — the hidden field travels from the markup,
+    // never supplied by this harness. A test that hands a form its own answer
+    // is asserting against itself.
+    const refusalDone = await submitForm(issuance, cookie, {}, issuanceUrl, {
+      near: 'name="refuseSettlementId"',
+    });
+    assert(
+      refusalDone.location.includes("msg=settlement_refused"),
+      `refusing redirected to ${refusalDone.location}`,
+    );
+    const [verdict] = await sql(
+      `select action, allowed, subject_id, ruleset_version from verdicts
+        where reference = $1`,
+      [`settlement.refused:${planted.id}`],
+    );
+    assert(
+      verdict?.action === "REFUSE_SETTLEMENT" &&
+        verdict.allowed === false &&
+        verdict.subject_id === null &&
+        verdict.ruleset_version === null,
+      `the refusal verdict is shaped wrong: ${JSON.stringify(verdict)}`,
+    );
+    log("✓ the refusal is recorded — no defendant, no rulebook, never yes");
+
+    // IT STAYS IN THE QUEUE UNTIL THE SIDECAR LINKS THE VERDICT, and that is
+    // correct rather than a gap. `ingestedAwaitingVerdict` keys on
+    // `chain_settlements.verdict_id`, which only the mediate runner writes —
+    // under ruling 25's FK gate — and no sidecar runs in this deterministic
+    // smoke. Asserting the row disappears here would be asserting a fact this
+    // process does not own.
+    issuance = await readIssuance();
+    assert(
+      issuance.includes('value="' + planted.id + '"'),
+      "the settlement should still be listed until the runner links its verdict",
+    );
+
+    // SO THE PROPERTY THAT MATTERS IS CONVERGENCE, not disappearance. An
+    // operator who clicks twice — or reloads and clicks again — must not create
+    // a second judgment or a second signature instruction. `recordVerdict`
+    // dedupes on its reference and `mediate` is keyed on
+    // `(kind, settlement:verdict)`, and this is what proves both hold together
+    // through the real form rather than in principle.
+    const secondRefusal = await submitForm(issuance, cookie, {}, issuanceUrl, {
+      near: 'name="refuseSettlementId"',
+    });
+    assert(
+      secondRefusal.location.includes("msg=settlement_refused"),
+      `a repeated refusal redirected to ${secondRefusal.location}`,
+    );
+    const [{ n: verdictCount }] = await sql(
+      `select count(*)::int as n from verdicts where reference = $1`,
+      [`settlement.refused:${planted.id}`],
+    );
+    assert(verdictCount === 1, `refusing twice wrote ${verdictCount} verdicts; it must write one`);
+    const [{ n: jobCount }] = await sql(
+      `select count(*)::int as n from chain_jobs where kind = 'mediate' and domain_ref like $1`,
+      [`${planted.id}:%`],
+    );
+    assert(jobCount === 1, `refusing twice raised ${jobCount} mediate jobs; it must raise one`);
+    log("✓ refusing twice converges — one verdict, one signature instruction");
+  }
+
   const rulesetDone = await submitForm(
     issuance,
     cookie,

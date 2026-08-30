@@ -187,6 +187,27 @@ export const BANNERS = {
     tone: "refusal",
     text: "That offering's currency does not match the asset's denomination. Price it in the asset's currency.",
   },
+  // SPEC-0004 R2 / ruling 31 — the settlement refusal's answers.
+  //
+  // "Recorded" and not "rejected": the verdict is written and the mediator has
+  // been instructed, but nothing is refused ON CHAIN until the job drains and
+  // the affirmation lands. A banner claiming the chain state would be claiming
+  // something this page cannot see (C49).
+  settlement_refused: {
+    tone: "plain",
+    text: "Refusal recorded. The chain service will sign the rejection — this page shows its progress.",
+  },
+  // The settlement is gone from the awaiting list: already judged, not this
+  // tenant's, or not external. A refusal rather than a fault — the question was
+  // asked and answered.
+  settlement_not_refusable: {
+    tone: "refusal",
+    text: "That settlement is no longer awaiting a verdict. It may already have been judged.",
+  },
+  settlement_refuse_invalid: {
+    tone: "refusal",
+    text: "Check the form: a settlement must be named.",
+  },
 } as const;
 
 export type BannerCode = keyof typeof BANNERS;

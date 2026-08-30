@@ -10,8 +10,11 @@ import {
   listMarketplaces,
   listOfferings,
   listOrdersForOffering,
+  refuseIngestedSettlement,
+  SettlementNotRefusableError,
 } from "@/modules/platform";
 import { AssetSection } from "./_components/asset-section";
+import { IngestedSection } from "./_components/ingested-section";
 import { ChainSeam } from "@/modules/chain";
 import { LegalEntitySection } from "./_components/legal-entity-section";
 import { InvitationSection } from "./_components/invitation-section";
@@ -94,6 +97,52 @@ export default async function IssuancePage({
     }),
   );
 
+  // SPEC-0004 R2 — settlements someone else raised in our assets, unjudged.
+  // Tenant-scoped rather than per-asset: they arrive from outside, so they hang
+  // off the venue rather than off any one asset's panel.
+  const ingested = await seam.ingestedAwaitingVerdict(tenant.id);
+
+  /**
+   * THE REFUSAL — ruling 31, and the only act this queue offers.
+   *
+   * Nothing is closed over. The session, the tenant and the settlement are all
+   * resolved INSIDE, because a captured render value binds the action and Next
+   * then omits the `$ACTION_ID_…` field `pnpm smoke` selects forms by. Three
+   * occurrences in this repo already; this is not a fourth.
+   *
+   * The refusal is DECIDED BEFORE THE TRY. `redirect()` works by throwing, so a
+   * designed refusal raised inside a `try` is caught by that block's `catch`
+   * and rewritten into a generic fault — a refusal turned into a shrug. The
+   * only thing inside the `try` is the call that can genuinely fault.
+   */
+  async function refuse(formData: FormData) {
+    "use server";
+
+    const actor = await getSession();
+    if (!actor) redirect("/sign-in");
+    const owned = await getTenantForUser(actor.userId);
+    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+
+    const settlementId = String(formData.get("refuseSettlementId") ?? "");
+    if (!settlementId) redirect("/signed-in/issuance?msg=settlement_refuse_invalid");
+
+    let outcome: "refused" | "not_refusable" | "failed";
+    try {
+      await refuseIngestedSettlement({ tenantId: owned.id, settlementId });
+      outcome = "refused";
+    } catch (cause) {
+      // A settlement that is not awaiting a verdict is an ANSWER, not a fault:
+      // the tenant scope was consulted and it said no.
+      outcome = cause instanceof SettlementNotRefusableError ? "not_refusable" : "failed";
+    }
+
+    if (outcome === "refused") redirect("/signed-in/issuance?msg=settlement_refused");
+    if (outcome === "not_refusable") {
+      redirect("/signed-in/issuance?msg=settlement_not_refusable");
+    }
+    redirect("/signed-in/issuance?msg=failed");
+  }
+
   const chainPanels = new Map(
     await Promise.all(
       assets
@@ -138,6 +187,7 @@ export default async function IssuancePage({
           chainPanels={chainPanels}
           msg={msg}
         />
+      <IngestedSection settlements={ingested} refuse={refuse} msg={msg} />
       <RulesetSection rulesets={rulesets} msg={msg} />
       <InvitationSection marketplaces={marketplaces} msg={msg} issuedLink={issuedLink} />
       <OfferingSection
