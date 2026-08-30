@@ -64,7 +64,7 @@ export interface SettlementView {
   /**
    * The DOMAIN state, which is not the chain's state.
    *
-   * `Executed` on-chain maps to `pending` here (C37) — the sender is debited
+   * `Executed` on-chain maps to `pending` here (C38) — the sender is debited
    * and the receiver has not claimed, so nothing is settled. The mapping is the
    * watcher's, in PR 8; this view reports what the watcher wrote.
    */
@@ -181,7 +181,7 @@ export interface SidecarHealth {
  */
 export interface ChainPanelView {
   readonly identity: ChainAssetView;
-  /** The domain's own supply, for the comparison C47 asks for. */
+  /** The domain's own supply, for the comparison C49 asks for. */
   readonly domainSupply: bigint;
   /**
    * The chain's own `totalSupply`, or null because nothing records it (#108).

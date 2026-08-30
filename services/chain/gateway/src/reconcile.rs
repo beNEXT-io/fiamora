@@ -294,7 +294,7 @@ pub struct ServiceStatus {
     pub asset_root_age_seconds: Option<i64>,
 }
 
-/// Records what the chain says this asset's total supply is — C47, #108.
+/// Records what the chain says this asset's total supply is — C49, #108.
 ///
 /// A CHAIN READBACK, never derived from `params`. `chain_assets.supply` is the
 /// figure the operator requested; this is the ledger's answer. The panel puts

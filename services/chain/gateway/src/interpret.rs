@@ -29,7 +29,7 @@
 //!
 //! `transition_for` is one match over the chain's own vocabulary, and the arms
 //! are the spec's transition table. An event with no arm is RECORDED and not
-//! interpreted — never dropped (C42) — because a fact we do not understand is
+//! interpreted — never dropped (C43) — because a fact we do not understand is
 //! still a fact we hold.
 use anyhow::{Context, Result};
 use uuid::Uuid;
@@ -132,7 +132,7 @@ pub fn every_kind_is_interpreted() -> Result<()> {
         if transition_for(kind).is_none() {
             anyhow::bail!(
                 "the watcher harvests {kind} and the interpreter has no arm for it — \
-                 C42 requires every consumed event to name its transition"
+                 C43 requires every consumed event to name its transition"
             );
         }
     }
@@ -165,7 +165,7 @@ struct Resolved {
 /// So the interpreter decrypts, learns the tenant, writes the row, and raises
 /// the job that fills the legs. All of it is OFFLINE: `try_open_leg` needs only
 /// the harvested ciphertext and a derived key, so the gate stays network-free
-/// (C52). The part that needs the chain — resolving a stranger's encryption key
+/// (C54). The part that needs the chain — resolving a stranger's encryption key
 /// to an account key — is the job's, and is the "read once" the row then
 /// remembers.
 ///
@@ -339,7 +339,7 @@ async fn resolve_block(
     // defer once for nothing.
     //
     // `seat` is `None` in the deterministic gate: ingesting needs a derived key
-    // but no chain (C52), and the tests that exercise transitions have no
+    // but no chain (C54), and the tests that exercise transitions have no
     // external settlements to ingest.
     if let Some((seat, catalogue)) = seat {
         for (_, kind, settlement_ref, _, payload) in &rows {
@@ -829,7 +829,7 @@ mod tests {
     /// THE TWO VOCABULARIES CANNOT DRIFT.
     ///
     /// The watcher's `SETTLEMENT_KINDS` and this module's `transition_for` live
-    /// in different files, and C42 requires every consumed event to name its
+    /// in different files, and C43 requires every consumed event to name its
     /// transition. Written as a check the code itself runs (`interpret_pending`
     /// calls it before doing anything), and asserted here so the failure is a
     /// red test rather than a stopped interpreter.

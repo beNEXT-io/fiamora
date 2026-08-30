@@ -1,4 +1,4 @@
-//! THE VERDICT GATE — ruling 25, C33/C34.
+//! THE VERDICT GATE — ruling 25, C34.
 //!
 //! "No verdict row → no signature, structurally." The enforcement is
 //! `chain_settlements_tenant_verdict_fk`, a same-tenant composite FK into
@@ -254,7 +254,7 @@ async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
     // THEN IT DEFERS, AND ON A NAMED PRECONDITION. This fixture records no
     // mediator seat for the settlement's asset — seats are read back after a
     // burst — so the runner waits rather than affirming under an assumed index.
-    // That is also what keeps this test network-free (C52): it stops before the
+    // That is also what keeps this test network-free (C54): it stops before the
     // node is ever dialled, while still proving the gate ran and linked.
     let (state, why) = job_row(&owner, job).await;
     assert_eq!(state, "queued", "the gate passed; the work is not finished");

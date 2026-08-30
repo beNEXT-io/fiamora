@@ -1351,7 +1351,7 @@ export const chainAssets = pgTable(
     /**
      * What the CHAIN says the total supply is — read back, never derived.
      *
-     * THE SECOND COLUMN EXISTS TO DISAGREE WITH THE FIRST (C47, #108). `supply`
+     * THE SECOND COLUMN EXISTS TO DISAGREE WITH THE FIRST (C49, #108). `supply`
      * above is the figure the operator requested; this is what the ledger
      * reports afterwards. Rendering the first in both places would have produced
      * an agreement indicator that agrees with itself, and an audit that cannot
@@ -2222,7 +2222,7 @@ export const chainServiceStatus = pgTable("chain_service_status", {
 });
 
 /**
- * THE WATCHER'S HARVEST — SPEC-0004 C23/C42/C45, per ruling 24.
+ * THE WATCHER'S HARVEST — SPEC-0004 C23/C43/C47, per ruling 24.
  *
  * Every settlement-lifecycle event the watcher keeps, recorded in the chain's own
  * coordinates and in the chain's own words. It is the substrate three other
@@ -2232,7 +2232,7 @@ export const chainServiceStatus = pgTable("chain_service_status", {
  *
  * That key is simultaneously the DEDUPE, the ORDINAL and the ORDER. Written with
  * `on conflict do nothing`, reprocessing a block is idempotent by construction
- * rather than by care — which is what C45 asks for and what nothing we owned
+ * rather than by care — which is what C47 asks for and what nothing we owned
  * could deliver: `chain_holdings_events` and `chain_evidence` carry surrogate
  * keys only, no natural key, no `ON CONFLICT`, and nobody holds DELETE, so a
  * replayed block double-counted them permanently and irreversibly.
@@ -2250,7 +2250,7 @@ export const chainServiceStatus = pgTable("chain_service_status", {
  * know: an eleventh is a fact we hold before it is a fact we understand, and a
  * constraint here would stop the watcher on a runtime upgrade rather than
  * surface the novelty. Interpretation happens downstream, where refusing is
- * cheap and reversible (C42's "surfaced, never dropped").
+ * cheap and reversible (C43's "surfaced, never dropped").
  *
  * # Why this one carries no `tenant_id`
  *

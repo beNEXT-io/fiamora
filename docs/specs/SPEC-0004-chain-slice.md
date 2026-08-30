@@ -1033,7 +1033,7 @@ progress"; `chain_settlement_legs` has no such column, and inventing one to have
 somewhere to put the event would have been worse than saying so. The
 interpreter names it `RecordedOnly` — an arm in the transition match, not a
 default — so it is counted in every pass's report and cannot be mistaken for an
-event we never saw. C42 is satisfied by holding the fact, not by acting on it.
+event we never saw. C43 is satisfied by holding the fact, not by acting on it.
 
 **Interpretation is at-least-once.** The interpreter's cursor advances after the
 writes it accounts for, not with them, because those writes are tenant-scoped
@@ -1041,7 +1041,7 @@ and one block carries several tenants — ruling 24's wall again. What buys the
 cursor its freedom is that every transition is idempotent: leg statuses are
 assignments, settlement timestamps `coalesce`, and holdings deltas carry the
 harvest's `(block_number, event_index)` under a unique index (migration 0038).
-Re-interpreting a block changes nothing, which is C45 on the projection.
+Re-interpreting a block changes nothing, which is C47 on the projection.
 
 ---
 
@@ -1352,7 +1352,7 @@ The spine's twelve entries stand. This expansion adds:
 18. **The refusal's on-chain half** — everything up to the signature is proven
     deterministically; the extrinsic is not. Building the mediator affirmation
     with `accept = false`, submitting it, observing `MediatorRejected` and
-    watching the revert land are the walkthrough's, because C52's network-free
+    watching the revert land are the walkthrough's, because C54's network-free
     rule (and C57's gate boundary) keep a node out of `pnpm chain`. The
     deterministic side stops where the job waits on `no recorded mediator seat`.
     Trigger: the M1 walkthrough run.

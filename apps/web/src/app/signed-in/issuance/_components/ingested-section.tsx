@@ -21,7 +21,7 @@ import { Banner, type BannerCode } from "./shared";
  * arrive from outside and are only ever tenant-scoped — they are grouped under
  * the asset they name, but the queue itself belongs to the venue.
  *
- * # It says what it knows and no more (C49)
+ * # It says what it knows and no more (C48a)
  *
  * "Awaiting a verdict" means no verdict row, not a chain state. The panel reads
  * only our database, so it never claims what the chain currently thinks.

@@ -2505,7 +2505,7 @@ impl VerdictOutcome {
     }
 }
 
-/// THE VERDICT GATE — ruling 25, C33/C34.
+/// THE VERDICT GATE — ruling 25, C34.
 ///
 /// Writes the job's verdict onto its settlement BEFORE any proof is built. If
 /// the verdict does not exist, or belongs to another tenant, the write is
@@ -2518,7 +2518,7 @@ impl VerdictOutcome {
 /// that can read judgments is a service that can be asked to make them. But
 /// referential integrity checks are performed by Postgres itself, so a writer
 /// can prove a row EXISTS in a table it cannot read — which is exactly the
-/// minimal fact C33 needs and exactly nothing more.
+/// minimal fact C34 needs and exactly nothing more.
 ///
 /// # Why here and not at the seam
 ///
@@ -2622,7 +2622,7 @@ async fn link_verdict(
         // appear, and it is that one.
         Ok(_) => Ok(claimed),
         Err(why) => anyhow::bail!(
-            "MEDIATION REFUSED: {why}. C33 — the mediator signs against a persisted verdict or \
+            "MEDIATION REFUSED: {why}. C34 — the mediator signs against a persisted verdict or \
              not at all, and `chain_settlements_tenant_verdict_fk` is what makes that true \
              rather than remembered. This is a DECISION, not a wait: the verdict precedes the \
              intent, so its absence is a defect in whatever raised this job."

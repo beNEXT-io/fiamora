@@ -992,7 +992,7 @@ mod tests {
         .expect("count")
     }
 
-    /// REPROCESSING A BLOCK IS A NO-OP — C45, by construction.
+    /// REPROCESSING A BLOCK IS A NO-OP — C47, by construction.
     ///
     /// The same block harvested twice writes its rows once: not because the
     /// caller remembered to check, but because `(block_number, event_index)` is a

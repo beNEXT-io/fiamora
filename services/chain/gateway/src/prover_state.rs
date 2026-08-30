@@ -443,7 +443,7 @@ pub async fn is_current(
 
 /// The chain's answer to "has this state been spent?", behind a trait.
 ///
-/// A trait rather than a direct query for one reason: C52 keeps `pnpm chain`
+/// A trait rather than a direct query for one reason: C54 keeps `pnpm chain`
 /// network-free, and the ruled stale-cache test has to advance the chain past a
 /// cached state. With the node behind this seam a test can say "this nullifier
 /// is now published" in one line, and the production implementation is the
@@ -1141,7 +1141,7 @@ pub async fn commit_after_inclusion(
 /// THE PROVER'S CACHE, AND THE LEAF THAT ARBITRATES IT — ruling 23.
 //
 /// Four tests, ruled by name: cache-hit, stale-cache heal, cold-start replay,
-/// and the mismatch that survives replay and halts. Network-free (C52): the
+/// and the mismatch that survives replay and halts. Network-free (C54): the
 /// chain is an in-memory account tree plus a set of published nullifiers, which
 /// is exactly the pair the production check reads.
 //

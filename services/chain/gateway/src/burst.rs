@@ -1219,7 +1219,7 @@ pub async fn run(
 ///
 /// No chain, no submission, no database. Everything it needs is an argument, so
 /// the construction can be exercised in the deterministic gate exactly as tier
-/// 2's decryption is (C52), and only the submission needs a node.
+/// 2's decryption is (C54), and only the submission needs a node.
 ///
 /// # `accept` arrives already proven
 ///

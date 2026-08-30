@@ -66,7 +66,7 @@ CREATE POLICY chain_events_service_write ON chain_events
   USING (true)
   WITH CHECK (true);--> statement-breakpoint
 
--- The app reads it to render per-settlement chain detail (C46). SELECT only: it
+-- The app reads it to render per-settlement chain detail (C48). SELECT only: it
 -- observes nothing itself and must never write what it did not see (C23).
 CREATE POLICY chain_events_app_read ON chain_events
   FOR SELECT

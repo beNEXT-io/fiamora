@@ -206,7 +206,7 @@ export class ChainSeam {
   }
 
   /**
-   * C24/C32/C18 — ask for an accepted order to be settled on-chain.
+   * C24/C32/C18/C33 — ask for an accepted order to be settled on-chain.
    *
    * "An accepted order raises exactly one settlement, idempotent on the order
    * reference" (C32). The idempotency is the enqueue's — `on conflict do
@@ -214,7 +214,7 @@ export class ChainSeam {
    * the service's own `on conflict` on `chain_settlements.order_id` converges on
    * one row even if two workers somehow both ran.
    *
-   * # Single-leg domain on a plural schema (C18)
+   * # Single-leg domain on a plural schema (C18 the table, C33 the constraint)
    *
    * `chain_settlement_legs` models the general case because the chain permits
    * ten, and a one-leg assumption baked into column shapes is a migration
@@ -298,11 +298,11 @@ export class ChainSeam {
   }
 
   /**
-   * C24/C33 — ask the mediator to affirm a settlement against a persisted verdict.
+   * C24/C34 — ask the mediator to affirm a settlement against a persisted verdict.
    *
    * THE VERDICT REFERENCE IS PASSED, NOT READ (C28). This method does not open
    * the verdict, does not check what it decided, and has no opinion about
-   * whether it permits the settlement. C33's structural rule — no verdict row,
+   * whether it permits the settlement. C34's structural rule — no verdict row,
    * no signature — is enforced by the settlement's own FK to `verdicts` and by
    * the service that signs, not by an eligibility question asked here. The one
    * thing checked is that the settlement exists in this tenant.
