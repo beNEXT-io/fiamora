@@ -295,6 +295,13 @@
       "when": 1788097734960,
       "tag": "0041_the_seventh_job_kind",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1788102239512,
+      "tag": "0042_the_settlement_names_its_asset",
+      "breakpoints": true
     }
   ]
 }

@@ -201,7 +201,10 @@ async fn ingest_external(
         );
     };
 
-    let Some((tenant_id, _chain_asset_id)) =
+    // THE ASSET IS RESOLVED HERE AND KEPT — ruling 30. This call already knew
+    // which chain asset the opened leg names; discarding it was what forced
+    // every downstream consumer to guess by tenant-join.
+    let Some((tenant_id, chain_asset_id)) =
         crate::prover_state::owner_of_asset_public(db, leg.asset_id).await?
     else {
         anyhow::bail!(
@@ -219,8 +222,8 @@ async fn ingest_external(
             Box::pin(async move {
                 let id: Option<uuid::Uuid> = sqlx::query_scalar(
                     "insert into chain_settlements
-                         (tenant_id, origin, settlement_ref, domain_state)
-                     values ($1, 'external', $2, 'pending')
+                         (tenant_id, origin, settlement_ref, domain_state, chain_asset_id)
+                     values ($1, 'external', $2, 'pending', $3)
                      -- THE PREDICATE REPEATED. `chain_settlements_ref_key` is
                      -- PARTIAL (`where settlement_ref is not null`), and a
                      -- conflict target must match a partial index or Postgres
@@ -231,6 +234,7 @@ async fn ingest_external(
                 )
                 .bind(tenant_id)
                 .bind(&reference)
+                .bind(chain_asset_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .context("ingest the external settlement's row")?;
@@ -563,11 +567,12 @@ async fn apply_one(
             .context("read the claimed leg")?;
 
             if let Some((sender, receiver, amount)) = leg {
+                // THE SETTLEMENT'S OWN ASSET — ruling 30. This read used to
+                // join `chain_assets` on tenant alone and take `limit 1`, which
+                // attributed the delta to an arbitrary asset of the tenant
+                // whenever it held more than one. No join is needed at all now.
                 let chain_asset: Option<Uuid> = sqlx::query_scalar(
-                    "select ca.id from chain_assets ca
-                       join chain_settlements cs on cs.tenant_id = ca.tenant_id
-                      where cs.id = $1
-                      limit 1",
+                    "select chain_asset_id from chain_settlements where id = $1",
                 )
                 .bind(r.settlement_id)
                 .fetch_optional(&mut **tx)
@@ -942,6 +947,11 @@ mod tests {
         settlement: Uuid,
         settlement_ref: Vec<u8>,
         block: i64,
+        /// The asset the settlement is actually in.
+        chain_asset: Uuid,
+        /// A second asset of the SAME tenant that this settlement has nothing
+        /// to do with — ruling 30 §4's planted second possession.
+        decoy_chain_asset: Uuid,
     }
 
     async fn fixture(n: u8, amount: i64) -> Option<Fixture> {
@@ -993,21 +1003,47 @@ mod tests {
         .execute(&owner)
         .await
         .expect("asset");
+        // THE FIXTURE IS POLYCULTURAL BY LAW — ruling 30 §4.
+        //
+        // Every fixture here used to give its tenant exactly ONE chain asset,
+        // which made an arbitrary `limit 1` pick RIGHT BY ACCIDENT and left the
+        // whole suite blind to a real misattribution. A tenant now always holds
+        // a second asset, and the DECOY IS INSERTED FIRST so an unordered scan
+        // reaches it before the real one. Any query that reverts to picking by
+        // tenant reddens here rather than passing quietly. The per-tenant sweep
+        // above carries the decoy without naming it.
         sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Decoy','equity_share',1000)",
+        )
+        .bind(f(4))
+        .bind(&tenant)
+        .bind(f(2))
+        .execute(&owner)
+        .await
+        .expect("decoy asset");
+        let decoy_chain_asset: Uuid = sqlx::query_scalar(
             "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
-             values ($1::uuid,$2::uuid,$3,1000,'complete',$4)")
+             values ($1::uuid,$2::uuid,$3,1000,'complete',$4) returning id")
+            .bind(&tenant).bind(f(4)).bind(format!("ZZDECOY{n:03}")).bind(6500_i64 + i64::from(n))
+            .fetch_one(&owner).await.expect("decoy chain asset");
+        let chain_asset: Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,1000,'complete',$4) returning id")
             .bind(&tenant).bind(f(3)).bind(format!("ZZINTRP{n:03}")).bind(6000_i64 + i64::from(n))
-            .execute(&owner).await.expect("chain asset");
+            .fetch_one(&owner).await.expect("chain asset");
 
         let mut r = vec![0u8; 32];
         r[0] = 0xc0;
         r[1] = n;
         let settlement: Uuid = sqlx::query_scalar(
-            "insert into chain_settlements (tenant_id,origin,settlement_ref,domain_state)
-             values ($1::uuid,'external',$2,'pending') returning id",
+            "insert into chain_settlements
+                 (tenant_id,origin,settlement_ref,domain_state,chain_asset_id)
+             values ($1::uuid,'external',$2,'pending',$3) returning id",
         )
         .bind(&tenant)
         .bind(&r)
+        .bind(chain_asset)
         .fetch_one(&owner)
         .await
         .expect("settlement");
@@ -1042,6 +1078,8 @@ mod tests {
             settlement,
             settlement_ref: r,
             block,
+            chain_asset,
+            decoy_chain_asset,
         })
     }
 
@@ -1120,6 +1158,60 @@ mod tests {
             .await
             .expect("holdings")
         }
+    }
+
+    /// THE HOLDINGS DELTA MUST NAME THE SETTLEMENT'S OWN ASSET — ruling 30.
+    ///
+    /// The delta used to be attributed by joining `chain_assets` on TENANT
+    /// alone and taking `limit 1`, so a tenant holding two assets got an
+    /// arbitrary one. The fixture plants a decoy ahead of the real asset in
+    /// scan order, so a query that reverts to picking by tenant fails here.
+    ///
+    /// The decoy check is asserted rather than assumed: if the decoy ever stops
+    /// being what an unordered pick returns, this test would go green without
+    /// testing anything, and that silence is the failure mode worth refusing.
+    #[tokio::test]
+    async fn a_claim_attributes_its_delta_to_the_right_asset() {
+        let Some(f) = fixture(9, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let arbitrary: Uuid = sqlx::query_scalar(
+            "select ca.id from chain_assets ca
+               join chain_settlements cs on cs.tenant_id = ca.tenant_id
+              where cs.id = $1 limit 1",
+        )
+        .bind(f.settlement)
+        .fetch_one(&f.owner)
+        .await
+        .expect("what the old guessing join would pick");
+        assert_eq!(
+            arbitrary, f.decoy_chain_asset,
+            "the plant is only decisive while the DECOY is what an unordered pick returns"
+        );
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+        f.interpret().await;
+
+        let attributed: Vec<Uuid> = sqlx::query_scalar(
+            "select distinct chain_asset_id from chain_holdings_events where settlement_id = $1",
+        )
+        .bind(f.settlement)
+        .fetch_all(&f.owner)
+        .await
+        .expect("attribution");
+        assert_eq!(
+            attributed,
+            vec![f.chain_asset],
+            "the settlement's own asset, not the tenant's first"
+        );
     }
 
     /// A settlement-level payload: two discriminants, the ref, then the status.

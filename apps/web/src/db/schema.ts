@@ -1494,6 +1494,29 @@ export const chainSettlements = pgTable(
     origin: text("origin", { enum: ["platform", "external"] }).notNull(),
     /** Null exactly when `origin = 'external'` — see the biconditional. */
     orderId: uuid("order_id"),
+    /**
+     * THE SETTLEMENT NAMES ITS OWN ASSET — ruling 30.
+     *
+     * Before this column a settlement recorded no asset at all, and every
+     * consumer that needed one invented the same join:
+     * `join chain_assets ca on ca.tenant_id = cs.tenant_id ... limit 1`.
+     * That is correct only when a tenant holds exactly one tokenized asset —
+     * and nothing enforces that, since `chain_assets` is unique on `asset_id`,
+     * never on `tenant_id`. Two live queries guessed: the holdings delta on
+     * `ReceiverClaimed`, and the revert job's header, which took
+     * `on_chain_asset_id` from an arbitrary row and built a proof against it.
+     *
+     * The guess was not laziness. `fiamora_chain` holds no grant whatsoever on
+     * `orders`, `offerings` or `assets`, so the domain path that would answer
+     * the question is unreachable from the sidecar for BOTH origins. The only
+     * lawful answer is for the settlement to carry it, which is what this is.
+     *
+     * NOT NULL: a settlement whose asset is unknown is exactly the state that
+     * produced the defect. The value is in hand at both write sites — the
+     * ingest resolves it from the opened leg, the settle path from its own
+     * precondition — so nothing has to go looking for it.
+     */
+    chainAssetId: uuid("chain_asset_id").notNull(),
     /** The chain's 32-byte ref. Null until `SettlementCreated`. */
     settlementRef: bytea("settlement_ref"),
     /**
@@ -1559,6 +1582,18 @@ export const chainSettlements = pgTable(
       foreignColumns: [orders.tenantId, orders.id],
       name: "chain_settlements_tenant_order_fk",
     }),
+    /**
+     * SAME-TENANT BY KEY (ADR-0015). The target
+     * `chain_assets_tenant_id_key` already existed — ruling 26's redundant
+     * unique, earning its second use — so a settlement cannot name an asset
+     * belonging to another tenant even if the id were guessed correctly.
+     */
+    foreignKey({
+      columns: [t.tenantId, t.chainAssetId],
+      foreignColumns: [chainAssets.tenantId, chainAssets.id],
+      name: "chain_settlements_tenant_chain_asset_fk",
+    }),
+    index("chain_settlements_chain_asset_idx").on(t.chainAssetId),
     foreignKey({
       // THREE COLUMNS — ruling 26. `(tenant_id, verdict_id)` proved a verdict
       // EXISTS and was this tenant's; adding the outcome makes the same key

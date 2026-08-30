@@ -634,21 +634,33 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
     await owner.end();
   });
 
-  async function aTokenizedAsset() {
-    await owner.query(
+  async function aTokenizedAsset(): Promise<string> {
+    const { rows } = await owner.query(
       `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
-       values ($1, $2, 'ZZREADS001', 1000, 'complete', 55)`,
+       values ($1, $2, 'ZZREADS001', 1000, 'complete', 55) returning id`,
       [TENANT_A, ASSET_A],
     );
+    return rows[0].id as string;
+  }
+
+  /** Tenant B's own tokenized asset — its settlement must name ITS asset. */
+  async function bTokenizedAsset(): Promise<string> {
+    const { rows } = await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+       values ($1, $2, 'ZZREADS002', 1000, 'complete', 56) returning id`,
+      [TENANT_B, ASSET_B],
+    );
+    return rows[0].id as string;
   }
 
   it("maps a settlement row through — reference as 0x-hex, state as written", async () => {
-    await aTokenizedAsset();
+    const chainAssetId = await aTokenizedAsset();
     await anOrder(TENANT_A, ASSET_A, ORDER_A, "aaaa");
     await owner.query(
-      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, settlement_ref)
-       values ($1,'platform',$2,'pending',decode($3,'hex'))`,
-      [TENANT_A, ORDER_A, REF],
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+       values ($1,'platform',$2,'pending',decode($3,'hex'),$4)`,
+      [TENANT_A, ORDER_A, REF, chainAssetId],
     );
 
     const panel = await seam.chainPanelFor(
@@ -673,12 +685,13 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
     // The asset HAS a settlement; the caller simply asked about no orders. The
     // early return must not be reachable only when the table is empty — that
     // would pass for the wrong reason and hide a query that ran anyway.
-    await aTokenizedAsset();
+    const chainAssetId = await aTokenizedAsset();
     await anOrder(TENANT_A, ASSET_A, ORDER_A, "bbbb");
     await owner.query(
-      `insert into chain_settlements (tenant_id, origin, order_id, domain_state)
-       values ($1,'platform',$2,'pending')`,
-      [TENANT_A, ORDER_A],
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, chain_asset_id)
+       values ($1,'platform',$2,'pending',$3)`,
+      [TENANT_A, ORDER_A, chainAssetId],
     );
 
     const panel = await seam.chainPanelFor(
@@ -694,11 +707,13 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
     // RLS, asked at the seam. The order id is a uuid a caller could hold — the
     // panel must not become a way to read across the boundary by naming one.
     await aTokenizedAsset();
+    const bChainAssetId = await bTokenizedAsset();
     await anOrder(TENANT_B, ASSET_B, ORDER_B, "cccc");
     await owner.query(
-      `insert into chain_settlements (tenant_id, origin, order_id, domain_state)
-       values ($1,'platform',$2,'pending')`,
-      [TENANT_B, ORDER_B],
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, chain_asset_id)
+       values ($1,'platform',$2,'pending',$3)`,
+      [TENANT_B, ORDER_B, bChainAssetId],
     );
 
     const panel = await seam.chainPanelFor(

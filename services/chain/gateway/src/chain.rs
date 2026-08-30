@@ -1451,6 +1451,8 @@ async fn run_provision_investor_account_job(
 /// What a settle job's preconditions found. A wait is not a failure.
 enum SettlePrecondition {
     Ready {
+        /// The `chain_assets` row this order's asset resolves to (ruling 30).
+        chain_asset_id: uuid::Uuid,
         on_chain_asset_id: u32,
         participation: uuid::Uuid,
         settlement_ref: Option<Vec<u8>>,
@@ -1517,16 +1519,22 @@ async fn run_settle_job(
     let checked: SettlePrecondition = db
         .with_tenant(tenant, move |tx| {
             Box::pin(async move {
-                let asset: Option<(String, Option<i64>)> = sqlx::query_as(
-                    "select burst_state, on_chain_asset_id from chain_assets where asset_id = $1",
+                // `id` RIDES ALONG — ruling 30. This read already keyed on
+                // `asset_id` precisely; carrying the row's own id is what lets
+                // the settlement name its asset instead of a consumer guessing.
+                let asset: Option<(uuid::Uuid, String, Option<i64>)> = sqlx::query_as(
+                    "select id, burst_state, on_chain_asset_id from chain_assets
+                      where asset_id = $1",
                 )
                 .bind(asset_id)
                 .fetch_optional(&mut **tx)
                 .await?;
 
-                let ready_asset = match asset {
-                    Some((state, Some(id))) if state == "complete" => crate::widths::asset_id(id)?,
-                    Some((state, _)) => {
+                let (ready_chain_asset, ready_asset) = match asset {
+                    Some((row_id, state, Some(id))) if state == "complete" => {
+                        (row_id, crate::widths::asset_id(id)?)
+                    }
+                    Some((_, state, _)) => {
                         return Ok(SettlePrecondition::Wait(format!(
                             "asset {asset_id} chain half is {state}, not complete-with-id"
                         )));
@@ -1577,6 +1585,7 @@ async fn run_settle_job(
                 .await?;
 
                 Ok(SettlePrecondition::Ready {
+                    chain_asset_id: ready_chain_asset,
                     on_chain_asset_id: ready_asset,
                     participation,
                     settlement_ref: settlement.and_then(|s| s.settlement_ref),
@@ -1585,22 +1594,29 @@ async fn run_settle_job(
         })
         .await?;
 
-    let (on_chain_asset_id, participation, mut settlement_ref) = match checked {
+    let (chain_asset_id, on_chain_asset_id, participation, mut settlement_ref) = match checked {
         SettlePrecondition::Wait(why) => {
             println!("  waiting: {why}");
             crate::jobs::defer(db, job, &why).await?;
             return Ok(JobOutcome::Deferred);
         }
         SettlePrecondition::Ready {
+            chain_asset_id,
             on_chain_asset_id,
             participation,
             settlement_ref,
-        } => (on_chain_asset_id, participation, settlement_ref),
+        } => (
+            chain_asset_id,
+            on_chain_asset_id,
+            participation,
+            settlement_ref,
+        ),
     };
 
     // THE ROW BEFORE THE EXTRINSIC (C32, and #116's discipline). `origin =
     // 'platform'` with the order id — the biconditional CHECK's first live rows.
-    let settlement = crate::reconcile::begin_settlement(db, tenant, order_id).await?;
+    let settlement =
+        crate::reconcile::begin_settlement(db, tenant, order_id, chain_asset_id).await?;
     settlement_ref = settlement.settlement_ref.clone().or(settlement_ref);
     println!("  chain_settlements {} — order {order_id}", settlement.id);
 
@@ -2665,10 +2681,28 @@ async fn run_mediate_job(
     let context: Option<(Vec<u8>, i16)> = db
         .with_tenant(tenant, move |tx| {
             Box::pin(async move {
+                // KEYED ON THE SETTLEMENT'S OWN ASSET — ruling 30 §3.
+                //
+                // This joined `chain_asset_seats` on TENANT alone, so it read
+                // the lowest mediator seat of ANY asset the tenant holds. The
+                // comment above always said "the seat index we occupy on ITS
+                // asset"; the predicate said the tenant's. `seat_index` becomes
+                // `key_index` in `build_mediator_affirmation`, selecting
+                // `leg.mediator_encryption(key_index)` — so a wrong index
+                // affirms as the wrong mediator or cannot decrypt at all.
+                //
+                // It also defeated the defer branch below: an asset with no
+                // seats read back yet would still return a row borrowed from a
+                // sibling asset, and the runner would build and submit instead
+                // of waiting. `chain_asset_seats_slot_key` is UNIQUE
+                // (chain_asset_id, seat_index) — per asset, never per tenant —
+                // so only this predicate makes the row the one asked for.
                 let row = sqlx::query_as(
                     "select cs.settlement_ref, seats.seat_index
                        from chain_settlements cs
-                       join chain_asset_seats seats on seats.tenant_id = cs.tenant_id
+                       join chain_asset_seats seats
+                         on seats.tenant_id = cs.tenant_id
+                        and seats.chain_asset_id = cs.chain_asset_id
                       where cs.id = $1 and seats.is_mediator
                       order by seats.seat_index
                       limit 1",
@@ -2846,12 +2880,17 @@ async fn run_revert_job(
     let header: Option<(Vec<u8>, uuid::Uuid, Option<i64>, String)> = db
         .with_tenant(tenant, move |tx| {
             Box::pin(async move {
+                // KEYED ON THE SETTLEMENT'S OWN ASSET — ruling 30. This join
+                // was on tenant alone with `limit 1`, so a tenant holding two
+                // assets could have this revert built against the wrong
+                // `on_chain_asset_id` — a proof aimed at an asset the
+                // settlement has nothing to do with.
                 let row = sqlx::query_as(
                     "select cs.settlement_ref, ca.id, ca.on_chain_asset_id, cs.domain_state
                        from chain_settlements cs
-                       join chain_assets ca on ca.tenant_id = cs.tenant_id
-                      where cs.id = $1
-                      limit 1",
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
                 )
                 .bind(settlement_id)
                 .fetch_optional(&mut **tx)

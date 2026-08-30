@@ -1184,11 +1184,13 @@ mod tests {
         r[1] = n;
         let settlement_ref = r;
         sqlx::query(
-            "insert into chain_settlements (tenant_id,origin,settlement_ref,domain_state)
-             values ($1::uuid,'external',$2,'pending')",
+            "insert into chain_settlements
+                 (tenant_id,origin,settlement_ref,domain_state,chain_asset_id)
+             values ($1::uuid,'external',$2,'pending',$3)",
         )
         .bind(&tenant)
         .bind(settlement_ref.to_vec())
+        .bind(chain_asset)
         .execute(owner)
         .await
         .expect("settlement");

@@ -640,10 +640,25 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
     });
 
     it("enqueues a mediate keyed on the settlement AND the verdict", async () => {
+      // A settlement names its asset (ruling 30). This test is about the
+      // mediate job's idempotency key, so the asset only has to be real.
+      // Whether an earlier test in this describe already tokenized ASSET_A
+      // depends on ordering, so this takes the existing row when there is one
+      // rather than assuming either way.
+      await owner.query(
+        `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+         values ($1, $2, 'ZZMEDIATE1', 1000, 'complete')
+         on conflict (asset_id) do nothing`,
+        [TENANT_A, ASSET_A],
+      );
+      const { rows: ca } = await owner.query(
+        `select id from chain_assets where tenant_id = $1 and asset_id = $2`,
+        [TENANT_A, ASSET_A],
+      );
       const { rows: settlement } = await owner.query(
-        `insert into chain_settlements (tenant_id, origin, order_id)
-         values ($1, 'external', null) returning id`,
-        [TENANT_A],
+        `insert into chain_settlements (tenant_id, origin, order_id, chain_asset_id)
+         values ($1, 'external', null, $2) returning id`,
+        [TENANT_A, ca[0].id as string],
       );
       const settlementId = settlement[0].id as string;
       const verdictId = "0d000000-0000-4000-8000-00000000000d";

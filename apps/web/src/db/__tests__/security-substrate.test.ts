@@ -1108,6 +1108,13 @@ describe("security substrate", () => {
         "chain_investor_accounts: FOREIGN KEY (tenant_id, participation_id) REFERENCES participations(tenant_id, id)",
         "chain_issuer_accounts: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
         "chain_settlement_legs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
+        // RULING 30 — the settlement names its own asset, and names it
+        // same-tenant. Before this edge a settlement recorded no asset at all,
+        // so every consumer reached one by joining on TENANT alone and taking
+        // `limit 1` — right only while a tenant held exactly one tokenized
+        // asset, which nothing enforced. NOT NULL, so unlike the two nullable
+        // edges below there is no MATCH SIMPLE gap: this one is checked always.
+        "chain_settlements: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_settlements: FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
         // THREE COLUMNS — ruling 26. The tenant still rides the key (that is what
         // this guard is about), and the OUTCOME rides it too: the same
@@ -1796,19 +1803,39 @@ describe("security substrate", () => {
          values ($1, $2, $3, 1, 100, 'GBP', $4) returning id`,
         [base.tenantId, (o.rows[0] as { id: string }).id, (p.rows[0] as { id: string }).id, `c17-${tag}`],
       );
-      return { tenantId: base.tenantId, orderId: (ord.rows[0] as { id: string }).id };
+      // A settlement names its asset (ruling 30), so the parents now include a
+      // chain asset. These tests are about the origin/order biconditional, and
+      // the asset must be VALID throughout so that the only thing a refusal can
+      // be about is the pair under test.
+      const ca = await client.query<{ id: string }>(
+        `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+         values ($1, $2, $3, 1000, 'complete') returning id`,
+        [base.tenantId, base.assetId, `ZZC17${tag.slice(0, 5).toUpperCase()}`],
+      );
+      return {
+        tenantId: base.tenantId,
+        orderId: (ord.rows[0] as { id: string }).id,
+        chainAssetId: (ca.rows[0] as { id: string }).id,
+      };
     }
 
-    const insert = (client: PoolClient, tenantId: string, origin: string, orderId: string | null) =>
+    const insert = (
+      client: PoolClient,
+      tenantId: string,
+      origin: string,
+      orderId: string | null,
+      chainAssetId: string,
+    ) =>
       client.query(
-        `insert into chain_settlements (tenant_id, origin, order_id) values ($1, $2, $3)`,
-        [tenantId, origin, orderId],
+        `insert into chain_settlements (tenant_id, origin, order_id, chain_asset_id)
+         values ($1, $2, $3, $4)`,
+        [tenantId, origin, orderId, chainAssetId],
       );
 
     it("REFUSES a platform settlement with no order behind it", async () => {
       await rolledBack(async (client) => {
-        const { tenantId } = await seedSettlementParents(client, "plat-null");
-        await expect(insert(client, tenantId, "platform", null)).rejects.toThrow(
+        const { tenantId, chainAssetId } = await seedSettlementParents(client, "plat-null");
+        await expect(insert(client, tenantId, "platform", null, chainAssetId)).rejects.toThrow(
           /chain_settlements_origin_order_biconditional/,
         );
       });
@@ -1816,8 +1843,8 @@ describe("security substrate", () => {
 
     it("REFUSES an external settlement that claims one of our orders", async () => {
       await rolledBack(async (client) => {
-        const { tenantId, orderId } = await seedSettlementParents(client, "ext-order");
-        await expect(insert(client, tenantId, "external", orderId)).rejects.toThrow(
+        const { tenantId, orderId, chainAssetId } = await seedSettlementParents(client, "ext-order");
+        await expect(insert(client, tenantId, "external", orderId, chainAssetId)).rejects.toThrow(
           /chain_settlements_origin_order_biconditional/,
         );
       });
@@ -1827,9 +1854,9 @@ describe("security substrate", () => {
       // The half a refusal-only test cannot state. A CHECK of `false` passes
       // both tests above and makes the table useless.
       await rolledBack(async (client) => {
-        const { tenantId, orderId } = await seedSettlementParents(client, "both");
-        await expect(insert(client, tenantId, "platform", orderId)).resolves.toBeDefined();
-        await expect(insert(client, tenantId, "external", null)).resolves.toBeDefined();
+        const { tenantId, orderId, chainAssetId } = await seedSettlementParents(client, "both");
+        await expect(insert(client, tenantId, "platform", orderId, chainAssetId)).resolves.toBeDefined();
+        await expect(insert(client, tenantId, "external", null, chainAssetId)).resolves.toBeDefined();
       });
     });
 
@@ -1837,10 +1864,10 @@ describe("security substrate", () => {
       const before = await owner.query<{ n: string }>(`select count(*) as n from chain_settlements`);
 
       await rolledBack(async (client) => {
-        const { tenantId, orderId } = await seedSettlementParents(client, "sweep");
-        await insert(client, tenantId, "platform", null).catch(() => {});
-        await insert(client, tenantId, "external", orderId).catch(() => {});
-        await insert(client, tenantId, "platform", orderId).catch(() => {});
+        const { tenantId, orderId, chainAssetId } = await seedSettlementParents(client, "sweep");
+        await insert(client, tenantId, "platform", null, chainAssetId).catch(() => {});
+        await insert(client, tenantId, "external", orderId, chainAssetId).catch(() => {});
+        await insert(client, tenantId, "platform", orderId, chainAssetId).catch(() => {});
       });
 
       const after = await owner.query<{ n: string }>(`select count(*) as n from chain_settlements`);

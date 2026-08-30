@@ -57,7 +57,20 @@ async fn seed(
 ) -> (uuid::Uuid, uuid::Uuid, uuid::Uuid) {
     let f = |slot: u8| format!("77aa5500-{n:04}-4000-8000-{slot:012}");
     let tenant = f(1);
-    for t in ["chain_jobs", "chain_settlements", "verdicts", "tenants"] {
+    // `chain_asset_seats` BEFORE `chain_assets` — a seat holds an FK to its
+    // asset, so the sweep passed on a clean database and failed on the second
+    // run once a test planted one. A fixture that only tidies what today's
+    // tests happen to write is a fixture that breaks the next one.
+    for t in [
+        "chain_jobs",
+        "chain_settlements",
+        "verdicts",
+        "chain_asset_seats",
+        "chain_assets",
+        "assets",
+        "legal_entities",
+        "tenants",
+    ] {
         let col = if t == "tenants" { "id" } else { "tenant_id" };
         sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
             .bind(&tenant)
@@ -78,12 +91,61 @@ async fn seed(
         .await
         .expect("tenant");
 
+    // THE SETTLEMENT NAMES ITS ASSET (ruling 30), so the asset must exist
+    // before it. Two of them, decoy first — this fixture does not itself pick
+    // among a tenant's possessions, but keeping every settlement fixture
+    // polycultural means a future query that starts to pick reddens on arrival
+    // rather than after a founder finds it in production.
+    sqlx::query(
+        "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+         values ($1::uuid,$2::uuid,'Gate Ltd','company','GB',$3)")
+        .bind(f(2)).bind(&tenant).bind(format!("GATE25{n:03}"))
+        .execute(owner).await.expect("entity");
+    for (slot, name) in [(4u8, "Decoy"), (3u8, "Gate")] {
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,$4,'equity_share',500)",
+        )
+        .bind(f(slot))
+        .bind(&tenant)
+        .bind(f(2))
+        .bind(name)
+        .execute(owner)
+        .await
+        .expect("asset");
+    }
+    let decoy_asset: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+         values ($1::uuid,$2::uuid,$3,500,'complete',$4) returning id",
+    )
+    .bind(&tenant)
+    .bind(f(4))
+    .bind(format!("ZZGDEC{n:05}"))
+    .bind(5700_i64 + i64::from(n))
+    .fetch_one(owner)
+    .await
+    .expect("decoy chain asset");
+    let _ = decoy_asset;
+    let chain_asset: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+         values ($1::uuid,$2::uuid,$3,500,'complete',$4) returning id",
+    )
+    .bind(&tenant)
+    .bind(f(3))
+    .bind(format!("ZZGATE{n:05}"))
+    .bind(5600_i64 + i64::from(n))
+    .fetch_one(owner)
+    .await
+    .expect("chain asset");
+
     let settlement: uuid::Uuid = sqlx::query_scalar(
-        "insert into chain_settlements (tenant_id, origin, settlement_ref, domain_state)
-         values ($1::uuid,'external',decode(repeat($2,32),'hex'),'pending') returning id",
+        "insert into chain_settlements
+             (tenant_id, origin, settlement_ref, domain_state, chain_asset_id)
+         values ($1::uuid,'external',decode(repeat($2,32),'hex'),'pending',$3) returning id",
     )
     .bind(&tenant)
     .bind(format!("{:02x}", 0x50 + n))
+    .bind(chain_asset)
     .fetch_one(owner)
     .await
     .expect("settlement");
@@ -198,6 +260,77 @@ async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
         why.unwrap_or_default()
             .contains("no recorded mediator seat"),
         "and it must wait for a NAMED precondition, not fail vaguely"
+    );
+}
+
+/// RULING 30 §3 — THE MEDIATOR SEAT IS READ ON THE SETTLEMENT'S OWN ASSET.
+///
+/// This read joined `chain_asset_seats` on TENANT alone, so it returned the
+/// lowest mediator seat of ANY asset the tenant held. Its own comment always
+/// said "the seat index we occupy on ITS asset"; the predicate said otherwise.
+/// `seat_index` becomes `key_index` in the mediator affirmation, selecting
+/// which encryption slice the proof is built against.
+///
+/// The pin exploits the defer branch, so it needs no node. A mediator seat is
+/// planted on the DECOY asset only. Reading the right asset finds no seat and
+/// WAITS; reading the tenant's first asset borrows the decoy's seat and sails
+/// on to build a proof under an index that belongs to another asset.
+///
+/// This is deliberately distinct from the green arm above, which reaches the
+/// same defer with NO seats anywhere. A tenant-join passes that one and fails
+/// this one — which is the whole point of planting a second possession.
+#[tokio::test]
+async fn the_mediator_seat_is_not_borrowed_from_a_sibling_asset() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (tenant, settlement, job) = seed(&owner, 8, true).await;
+
+    let decoy: uuid::Uuid = sqlx::query_scalar("select id from chain_assets where code = $1")
+        .bind(format!("ZZGDEC{:05}", 8))
+        .fetch_one(&owner)
+        .await
+        .expect("the decoy asset");
+    sqlx::query(
+        "insert into chain_asset_seats
+             (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+              is_mediator, is_auditor, observed_at)
+         values ($1,$2,0,decode(repeat('5a',32),'hex'),decode(repeat('5a',32),'hex'),
+                 true,true,now())",
+    )
+    .bind(tenant)
+    .bind(decoy)
+    .execute(&owner)
+    .await
+    .expect("a mediator seat on the DECOY asset only");
+
+    // The plant is only decisive while a tenant-join would in fact find it.
+    let borrowed: Option<i16> = sqlx::query_scalar(
+        "select seats.seat_index from chain_settlements cs
+           join chain_asset_seats seats on seats.tenant_id = cs.tenant_id
+          where cs.id = $1 and seats.is_mediator
+          order by seats.seat_index limit 1",
+    )
+    .bind(settlement)
+    .fetch_optional(&owner)
+    .await
+    .expect("what the old guessing join would pick");
+    assert_eq!(
+        borrowed,
+        Some(0),
+        "a tenant-join must be able to reach the decoy's seat, or this pins nothing"
+    );
+
+    drain(&chain_url, job).await;
+
+    let (state, why) = job_row(&owner, job).await;
+    let why = why.unwrap_or_default();
+    assert_eq!(state, "queued", "the gate passed; the seat has not arrived");
+    assert!(
+        why.contains("no recorded mediator seat"),
+        "it must wait on ITS OWN asset's seat, never borrow a sibling's. got: {why}"
     );
 }
 
@@ -516,9 +649,32 @@ async fn seed_rejected(
     .execute(owner)
     .await
     .expect("asset");
-    // Bound but unread: the settlement's asset must EXIST for the runner's join
-    // to find it, and the id itself is not needed by these arms.
-    let _chain_asset: uuid::Uuid = sqlx::query_scalar(
+    // A DECOY AHEAD OF THE REAL ASSET — ruling 30 §4. The revert header used to
+    // reach its asset by joining on TENANT alone with `limit 1`, so this second
+    // possession is what makes a return to that join fail rather than pass.
+    // Inserted first so an unordered scan reaches it before the real one.
+    sqlx::query(
+        "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+         values ($1::uuid,$2::uuid,$3::uuid,'Arm Decoy','equity_share',500)",
+    )
+    .bind(f(4))
+    .bind(&tenant)
+    .bind(f(2))
+    .execute(owner)
+    .await
+    .expect("decoy asset");
+    let _decoy_chain_asset: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+         values ($1::uuid,$2::uuid,$3,500,'complete',$4) returning id",
+    )
+    .bind(&tenant)
+    .bind(f(4))
+    .bind(format!("ZZADEC{n:05}"))
+    .bind(5800_i64 + i64::from(n))
+    .fetch_one(owner)
+    .await
+    .expect("decoy chain asset");
+    let chain_asset: uuid::Uuid = sqlx::query_scalar(
         "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
          values ($1::uuid,$2::uuid,$3,500,'complete',$4) returning id",
     )
@@ -531,11 +687,13 @@ async fn seed_rejected(
     .expect("chain asset");
 
     let settlement: uuid::Uuid = sqlx::query_scalar(
-        "insert into chain_settlements (tenant_id,origin,settlement_ref,domain_state,rejected_at)
-         values ($1::uuid,'external',decode(repeat($2,32),'hex'),'rejected',now()) returning id",
+        "insert into chain_settlements
+             (tenant_id,origin,settlement_ref,domain_state,rejected_at,chain_asset_id)
+         values ($1::uuid,'external',decode(repeat($2,32),'hex'),'rejected',now(),$3) returning id",
     )
     .bind(&tenant)
     .bind(format!("{:02x}", 0x60 + n))
+    .bind(chain_asset)
     .fetch_one(owner)
     .await
     .expect("settlement");
@@ -603,6 +761,69 @@ async fn a_settlement_with_no_leg_of_ours_is_done() {
 /// while our own leg stayed encumbered. Here the custodied key is an INVESTOR
 /// account, so the arm must reach limb 2's unbuilt-path halt — proving it
 /// examined past leg 0 to get there.
+/// RULING 30 §4 — THE REVERT HEADER READS THE SETTLEMENT'S OWN ASSET.
+///
+/// The header used to reach the asset by `join chain_assets ca on
+/// ca.tenant_id = cs.tenant_id ... limit 1`, taking `on_chain_asset_id` from an
+/// arbitrary row and building a revert proof against it.
+///
+/// The pin is built so the two answers DIFFER OBSERVABLY without a node. The
+/// settlement's real asset is stripped of its on-chain id — a burst that never
+/// finished — while the decoy keeps one. Reading the right asset therefore
+/// stops on a named refusal; reading the tenant's first asset sails past it
+/// into the prover with a borrowed id. The refusal IS the assertion.
+#[tokio::test]
+async fn the_revert_header_refuses_on_its_own_asset_not_the_tenants_first() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (tenant, settlement) = seed_rejected(&owner, 7, &[(0, "b1")]).await;
+
+    // Strip the REAL asset's on-chain id; the decoy keeps its 5800-series one.
+    sqlx::query(
+        "update chain_assets set on_chain_asset_id = null, burst_state = 'pending'
+          where id = (select chain_asset_id from chain_settlements where id = $1)",
+    )
+    .bind(settlement)
+    .execute(&owner)
+    .await
+    .expect("strip the real asset's on-chain id");
+
+    // THE PLANT IS ONLY DECISIVE WHILE THE DECOY IS WHAT A TENANT-JOIN RETURNS.
+    // Asserted, because if that ever stopped holding this test would go green
+    // while proving nothing — the silence being the failure mode worth refusing.
+    let arbitrary: Option<i64> = sqlx::query_scalar(
+        "select ca.on_chain_asset_id from chain_settlements cs
+           join chain_assets ca on ca.tenant_id = cs.tenant_id
+          where cs.id = $1 limit 1",
+    )
+    .bind(settlement)
+    .fetch_one(&owner)
+    .await
+    .expect("what the old guessing join would pick");
+    assert_eq!(
+        arbitrary,
+        Some(5807),
+        "the decoy must be what an unordered tenant-join returns, or this pins nothing"
+    );
+
+    let job = enqueue_revert(&owner, tenant, settlement).await;
+    drain(&chain_url, job).await;
+
+    let (state, why) = job_row(&owner, job).await;
+    let why = why.unwrap_or_default();
+    assert_eq!(
+        state, "failed",
+        "a revert with no on-chain id cannot proceed"
+    );
+    assert!(
+        why.contains("no on-chain id"),
+        "it must stop on ITS OWN asset's missing id, not borrow the decoy's. got: {why}"
+    );
+}
+
 #[tokio::test]
 async fn our_leg_is_found_even_when_it_is_not_the_first() {
     let Some((chain_url, owner_url)) = urls() else {

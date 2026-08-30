@@ -203,6 +203,19 @@ regression.
     written list checked against another. A guard nobody has watched fail is a
     guard nobody has tested — and one that reads a mirror will agree with the
     mirror forever.
+16. **Wherever a query picks among a tenant's possessions, at least one test
+    keeps a second possession planted.** A fixture monoculture makes an
+    arbitrary pick RIGHT BY ACCIDENT; the suite stays polycultural at every such
+    site. `chain_settlements` recorded no asset, so three separate reads reached
+    one by `join ... on ca.tenant_id = cs.tenant_id ... limit 1` — correct only
+    while a tenant held exactly one tokenized asset. Every fixture created
+    exactly one, so all three passed while misattributing holdings, and building
+    a revert proof and a mediator affirmation against an asset the settlement
+    had nothing to do with. Nothing was wrong with the tests except the shape of
+    what they seeded. **And plant the decoy so it WINS**: inserted first, or
+    rewritten to the end of the heap — a decoy an unordered pick would not
+    return proves nothing, so assert that the guessing query would in fact
+    reach it. Ruling 30.
 
 ## Framework traps (Next.js App Router)
 
