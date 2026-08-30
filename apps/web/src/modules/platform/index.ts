@@ -3317,3 +3317,146 @@ export async function readOrderForOperator(
     };
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* R2 — the settlement refusal                                         */
+/* ------------------------------------------------------------------ */
+
+/** What a caller learns about one refusal attempt. */
+export interface SettlementRefusalResult {
+  readonly settlementId: string;
+  readonly verdictId: string;
+  readonly jobId: string | null;
+  /** Machine-readable reason codes, in the order they were determined. */
+  readonly reasons: readonly string[];
+}
+
+/** Raised when the settlement named is not one this refusal can act on. */
+export class SettlementNotRefusableError extends Error {
+  constructor(settlementId: string, why: string) {
+    super(`settlement ${settlementId} cannot be refused: ${why}`);
+    this.name = "SettlementNotRefusableError";
+  }
+}
+
+/**
+ * REFUSES AN INGESTED SETTLEMENT — R2's default-refuse, ruling 31.
+ *
+ * A stranger raised a settlement in one of our assets. We hold a mediator seat
+ * on it, so it cannot execute without our affirmation — and the ruled posture
+ * is to withhold that affirmation unless every party resolves to someone we
+ * know. THERE IS NO APPROVE PATH FOR EXTERNAL SETTLEMENTS IN THIS SLICE: this
+ * function only ever refuses, which is what makes the default a POSTURE rather
+ * than a timer waiting to expire.
+ *
+ * # Why this lives in `platform` and can live nowhere else
+ *
+ * The decision needs what `chain` knows (which parties resolve to accounts we
+ * provisioned) AND what `compliance` owns (the verdict). Those are siblings at
+ * rank 2 and cannot import each other, so only rank 3 may hold both. `chain`
+ * reports facts and never authors a verdict (C28).
+ *
+ * # No evaluation happens here
+ *
+ * `evaluate()` is not called and `EvaluationContext` is untouched: there is no
+ * ruleset that judges a stranger's settlement, so there is nothing to evaluate
+ * against. This is the administrative authoring path the grants use — a
+ * decision recorded, not a judgment computed. The reasons are determined facts,
+ * not rule outputs.
+ *
+ * # Order is the safety property
+ *
+ * The verdict is persisted BEFORE the mediate job is raised, and that ordering
+ * is not stylistic. Ruling 25 put the gate where the signature happens and made
+ * `chain_settlements_tenant_verdict_fk` its oracle: the runner cannot record —
+ * therefore cannot sign — an outcome no persisted verdict authorises. A crash
+ * between the two leaves a verdict nobody acted on, which is inert and visible;
+ * the reverse would be a signature reaching for a verdict that does not exist,
+ * and the FK would refuse it anyway.
+ */
+export async function refuseIngestedSettlement(input: {
+  tenantId: string;
+  settlementId: string;
+}): Promise<SettlementRefusalResult> {
+  const seam = new ChainSeam();
+
+  // 1 — the facts, from the module that owns them. Reading the awaiting list
+  // rather than the settlement by id is deliberate: the same read that offers
+  // the refusal is the one that authorises it, so a settlement that has been
+  // judged, or is ours, or belongs to another tenant, is simply not here.
+  const awaiting = await seam.ingestedAwaitingVerdict(input.tenantId);
+  const settlement = awaiting.find((s) => s.id === input.settlementId);
+  if (!settlement) {
+    throw new SettlementNotRefusableError(
+      input.settlementId,
+      "it is not an external settlement of this tenant awaiting a verdict",
+    );
+  }
+
+  // 2 — the grounds. Determined facts, in a fixed order so the same settlement
+  // always yields the same row.
+  const reasons: string[] = [];
+  if (settlement.legs.length === 0) {
+    // AWAITING ITS LEGS IS NOT THE SAME AS HAVING STRANGERS ON THEM, and the
+    // record must not blur them: a settlement refused before its parties were
+    // ever read was refused for THAT, and someone reading this row in a year
+    // must be able to tell which of the two happened.
+    reasons.push("LEGS_NOT_YET_INGESTED");
+  } else if (!settlement.allPartiesKnown) {
+    reasons.push("UNKNOWN_COUNTERPARTY");
+  } else {
+    // Every party resolves to an account we provisioned — and this slice STILL
+    // refuses, because standing is `compliance`'s question and no approve path
+    // is chartered. Recorded under its own code so the day an approve path
+    // arrives, these rows are findable rather than indistinguishable from the
+    // stranger refusals.
+    reasons.push("NO_APPROVAL_PATH_FOR_EXTERNAL_SETTLEMENTS");
+  }
+
+  // 3 — the verdict. NO SUBJECT, NO VERSION, NEVER YES (ruling 31) — all three
+  // enforced in DDL, so this call cannot drift from the letter's meaning.
+  const { verdictId } = await recordVerdict({
+    tenantId: input.tenantId,
+    subjectId: null,
+    action: "REFUSE_SETTLEMENT",
+    allowed: false,
+    reasons,
+    rulesetVersion: null,
+    // The whole settlement as it stood when refused, so the decision can be
+    // read years later without reconstructing it from tables that have moved
+    // on. The parties are recorded as PARTICIPATION IDS where they resolve —
+    // the subject column names nobody, but the context may say who was on the
+    // legs, because that is a fact about the settlement rather than an
+    // accusation against a person.
+    context: {
+      settlementId: settlement.id,
+      settlementRef: settlement.settlementRef,
+      assetId: settlement.assetId,
+      allPartiesKnown: settlement.allPartiesKnown,
+      legs: settlement.legs.map((l) => ({
+        legId: l.legId,
+        amount: l.amount.toString(),
+        senderParticipationId: l.senderParticipationId,
+        receiverParticipationId: l.receiverParticipationId,
+      })),
+    },
+    reference: `settlement.refused:${settlement.id}`,
+  });
+
+  // 4 — the signature's instruction. `rejected` BY NAME, never a bare boolean:
+  // the runner derives `accept` from the outcome the FK already swore to.
+  const raised = await seam.mediate(
+    { tenantId: input.tenantId, settlementId: settlement.id },
+    { tenantId: input.tenantId, verdictId },
+    "rejected",
+  );
+
+  return {
+    settlementId: settlement.id,
+    verdictId,
+    // A refused raise leaves the verdict standing, which is the survivable
+    // half: the judgment is recorded and the job can be raised again.
+    jobId: isRefusal(raised) ? null : raised.job.id,
+    reasons,
+  };
+}

@@ -1877,4 +1877,122 @@ describe("security substrate", () => {
       ).toBe(before.rows[0]!.n);
     });
   });
+
+  /*
+   * SPEC-0004 R2 / ruling 31 — REFUSE_SETTLEMENT's whole semantics live in DDL.
+   *
+   * NO DEFENDANT, NO RULEBOOK, NEVER YES. The letter was given three CHECKs
+   * rather than three conventions precisely so no writer — this PR's, or one
+   * nobody has written yet — can mint a refusal that means something else. That
+   * makes the constraints the guard, and rule 15 says a guard nobody has
+   * watched fail is a guard nobody has tested.
+   *
+   * Attempted rather than asserted, for the reason the block above gives: the
+   * refusal IS the assertion, so the attempt has to be made. Every one runs
+   * inside `rolledBack`, and the last arm counts what survived. It must be ZERO
+   * — a regressed CHECK lets the attempt succeed, and the surviving row then
+   * blocks the constraint from being restored.
+   */
+  describe("SPEC-0004 R2: the settlement refusal names nobody, cites nothing, never allows", () => {
+    /** A tenant and one user of its own, so a subject EXISTS to wrongly name. */
+    async function refusalParents(client: PoolClient, tag: string) {
+      const t = await client.query<{ id: string }>(
+        `insert into tenants (name, slug) values ($1, $1) returning id`,
+        [`r31-${tag}`],
+      );
+      const u = await client.query<{ id: string }>(
+        `insert into users (email) values ($1) returning id`,
+        [`r31-${tag}@f.test`],
+      );
+      return { tenantId: t.rows[0]!.id, userId: u.rows[0]!.id };
+    }
+
+    const write = (
+      client: PoolClient,
+      tenantId: string,
+      subjectId: string | null,
+      action: string,
+      allowed: boolean,
+      rulesetVersion: string | null,
+    ) =>
+      client.query(
+        `insert into verdicts (tenant_id, subject_id, action, allowed, reasons,
+                               ruleset_version, context)
+         values ($1, $2, $3, $4, '[]'::jsonb, $5, '{}'::jsonb)`,
+        [tenantId, subjectId, action, allowed, rulesetVersion],
+      );
+
+    it("REFUSES a refusal that names a defendant", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId, userId } = await refusalParents(client, "named");
+        await expect(
+          write(client, tenantId, userId, "REFUSE_SETTLEMENT", false, null),
+        ).rejects.toThrow(/verdicts_settlement_refusal_has_no_subject/);
+      });
+    });
+
+    it("REFUSES a refusal that cites a rulebook", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await refusalParents(client, "cited");
+        await expect(
+          write(client, tenantId, null, "REFUSE_SETTLEMENT", false, "2026-01.1"),
+        ).rejects.toThrow(/verdicts_unjudged_has_no_ruleset/);
+      });
+    });
+
+    it("REFUSES a refusal that allows", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await refusalParents(client, "allows");
+        await expect(
+          write(client, tenantId, null, "REFUSE_SETTLEMENT", true, null),
+        ).rejects.toThrow(/verdicts_settlement_refusal_never_allows/);
+      });
+    });
+
+    /*
+     * THE OTHER HALF OF THE BICONDITIONAL, and the reason `subject_id` losing
+     * its NOT NULL is a STRENGTHENING rather than a relaxation: the column
+     * could only refuse a missing subject, and this refuses both mistakes.
+     * Without this arm, dropping NOT NULL would be an unguarded widening for
+     * every action in the table.
+     */
+    it("REFUSES any OTHER action that names nobody — the NOT NULL guarantee survives", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await refusalParents(client, "unnamed");
+        await expect(
+          write(client, tenantId, null, "INVEST", true, "2026-01.1"),
+        ).rejects.toThrow(/verdicts_settlement_refusal_has_no_subject/);
+      });
+    });
+
+    it("ACCEPTS the lawful refusal — or the letter is unusable", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await refusalParents(client, "lawful");
+        await expect(
+          write(client, tenantId, null, "REFUSE_SETTLEMENT", false, null),
+        ).resolves.toBeDefined();
+      });
+    });
+
+    it("leaves ZERO rows behind — every attempt above rolled back (rule 10)", async () => {
+      const before = await owner.query<{ n: string }>(
+        `select count(*) as n from verdicts where action = 'REFUSE_SETTLEMENT'`,
+      );
+      await rolledBack(async (client) => {
+        const { tenantId, userId } = await refusalParents(client, "sweep");
+        await write(client, tenantId, userId, "REFUSE_SETTLEMENT", false, null).catch(() => {});
+        await write(client, tenantId, null, "REFUSE_SETTLEMENT", false, "2026-01.1").catch(() => {});
+        await write(client, tenantId, null, "REFUSE_SETTLEMENT", true, null).catch(() => {});
+        await write(client, tenantId, null, "INVEST", true, "2026-01.1").catch(() => {});
+      });
+
+      const after = await owner.query<{ n: string }>(
+        `select count(*) as n from verdicts where action = 'REFUSE_SETTLEMENT'`,
+      );
+      expect(
+        after.rows[0]!.n,
+        "a regressed CHECK leaves the row that blocks its own repair",
+      ).toBe(before.rows[0]!.n);
+    });
+  });
 });

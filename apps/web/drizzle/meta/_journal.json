@@ -302,6 +302,13 @@
       "when": 1788102239512,
       "tag": "0042_the_settlement_names_its_asset",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1788105295831,
+      "tag": "0043_the_refusal_has_no_defendant",
+      "breakpoints": true
     }
   ]
 }

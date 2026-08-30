@@ -724,4 +724,174 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
     );
     expect(panel?.settlements, "a tenant's panel shows only its own").toEqual([]);
   });
+
+  /**
+   * C36a / R2's first half — what the ingest recorded and nothing has judged.
+   *
+   * The read reports facts and holds no policy (C28): whether a party resolves
+   * to an account WE PROVISIONED is a different question from whether it has
+   * standing, and only `platform` may ask both.
+   */
+  describe("ingested settlements awaiting a verdict", () => {
+    /** An external settlement in TENANT_A's asset, optionally with legs. */
+    async function anIngested(
+      chainAssetId: string,
+      ref: string,
+      legs: { sender: string; receiver: string }[],
+    ) {
+      const { rows } = await owner.query(
+        `insert into chain_settlements
+           (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+         values ($1,'external',null,'pending',decode($2,'hex'),$3) returning id`,
+        [TENANT_A, ref, chainAssetId],
+      );
+      const id = rows[0].id as string;
+      for (const [i, leg] of legs.entries()) {
+        await owner.query(
+          `insert into chain_settlement_legs
+             (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount)
+           values ($1,$2,$3,decode($4,'hex'),decode($5,'hex'),100)`,
+          [TENANT_A, id, i, leg.sender.repeat(32), leg.receiver.repeat(32)],
+        );
+      }
+      return id;
+    }
+
+    /**
+     * An investor account we provisioned, so its key resolves to a party.
+     *
+     * BUILT, NEVER FOUND. An earlier draft selected whatever participation
+     * happened to exist and returned null when there was none — and there was
+     * none, so the test skipped its own assertions and reported green. The
+     * whole chain (user, invitation, participation) is created here.
+     */
+    async function aProvisionedInvestor(keyByte: string): Promise<string> {
+      // ITS OWN VENUE. `afterEach` sweeps marketplaces, so selecting "the
+      // tenant's venue" finds one only in the first test of the file — the
+      // same shape of assumption that made this helper skip in the first place.
+      const stamp = `${keyByte}-${Date.now()}`;
+      const { rows: venue } = await owner.query(
+        `insert into marketplaces (tenant_id, name, slug) values ($1,'R2 Venue',$2) returning id`,
+        [TENANT_A, `r2-venue-${stamp}`],
+      );
+      const marketplaceId = venue[0].id as string;
+      const email = `r2-read-${stamp}@f.test`;
+      const { rows: u } = await owner.query(
+        `insert into users (email) values ($1) returning id`,
+        [email],
+      );
+      const { rows: inv } = await owner.query(
+        `insert into invitations
+           (tenant_id, marketplace_id, email, token_hash, expires_at, invited_by)
+         values ($1,$2,$3,$4, now() + interval '30 days', $5) returning id`,
+        [TENANT_A, marketplaceId, email, `r2-read-${stamp}`, u[0].id as string],
+      );
+      const { rows: p } = await owner.query(
+        `insert into participations (tenant_id, marketplace_id, user_id, invitation_id)
+         values ($1,$2,$3,$4) returning id`,
+        [TENANT_A, marketplaceId, u[0].id as string, inv[0].id as string],
+      );
+      const participationId = p[0].id as string;
+      await owner.query(
+        `insert into chain_investor_accounts
+           (tenant_id, participation_id, account_public_key, encryption_public_key,
+            derivation_label)
+         values ($1,$2,decode($3,'hex'),decode($3,'hex'),$4)`,
+        [TENANT_A, participationId, keyByte.repeat(32), `investor:${participationId}`],
+      );
+      return participationId;
+    }
+
+    it("reports a stranger's settlement, and does not claim its parties are known", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, "a1".repeat(32), [{ sender: "f1", receiver: "f2" }]);
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+
+      expect(awaiting).toHaveLength(1);
+      expect(awaiting[0]!.assetId).toBe(ASSET_A);
+      expect(awaiting[0]!.settlementRef).toBe(`0x${"a1".repeat(32)}`);
+      expect(awaiting[0]!.legs).toHaveLength(1);
+      expect(awaiting[0]!.legs[0]!.senderParticipationId).toBeNull();
+      expect(awaiting[0]!.legs[0]!.receiverParticipationId).toBeNull();
+      expect(
+        awaiting[0]!.allPartiesKnown,
+        "two strangers are not parties we know — this is R2's whole case",
+      ).toBe(false);
+    });
+
+    it("names a party that resolves to an account we provisioned", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const participation = await aProvisionedInvestor("c1");
+      await anIngested(chainAssetId, "a2".repeat(32), [{ sender: "f1", receiver: "c1" }]);
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+
+      expect(awaiting).toHaveLength(1);
+      const leg = awaiting[0]!.legs[0]!;
+      expect(leg.receiverParticipationId).toBe(participation);
+      expect(leg.senderParticipationId, "the sender is still a stranger").toBeNull();
+      expect(
+        awaiting[0]!.allPartiesKnown,
+        "ONE known party is not all of them — the fold must be an AND",
+      ).toBe(false);
+    });
+
+    /**
+     * THE DANGEROUS DEFAULT. Folding `&&` from `true` over an empty leg list
+     * yields `true` — "all parties known" for a settlement whose parties have
+     * not been read yet. For a gate whose purpose is refusing strangers that is
+     * the worst possible default, so it starts false and every leg earns it.
+     */
+    it("does not call a legless settlement's parties known", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, "a3".repeat(32), []);
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+
+      expect(awaiting).toHaveLength(1);
+      expect(awaiting[0]!.legs, "the ingest has not filled them yet").toEqual([]);
+      expect(
+        awaiting[0]!.allPartiesKnown,
+        "no legs read means nothing is known, never that everything is",
+      ).toBe(false);
+    });
+
+    it("says nothing about a settlement that has already been judged", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const id = await anIngested(chainAssetId, "a4".repeat(32), [
+        { sender: "f1", receiver: "f2" },
+      ]);
+      // A subject of our own, created here: `afterEach` sweeps `%@f.test`
+      // users, so selecting "any user" finds none after the first test.
+      const { rows: u } = await owner.query(
+        `insert into users (email) values ($1) returning id`,
+        [`r2-judged-${Date.now()}@f.test`],
+      );
+      const { rows: v } = await owner.query(
+        `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version,
+                               context, reference)
+         values ($1,$2,'INVEST',false,'[]'::jsonb,'r2.test','{}'::jsonb,$3) returning id`,
+        [TENANT_A, u[0].id as string, `r2.judged:${id}`],
+      );
+      await owner.query(
+        `update chain_settlements set verdict_id = $1, verdict_allowed = false where id = $2`,
+        [v[0].id as string, id],
+      );
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+      expect(
+        awaiting,
+        "awaiting means UNJUDGED — a rejected settlement has been decided",
+      ).toEqual([]);
+    });
+
+    it("does not leak another tenant's ingested settlement", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, "a5".repeat(32), [{ sender: "f1", receiver: "f2" }]);
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_B);
+      expect(awaiting, "RLS, asked at the seam").toEqual([]);
+    });
+  });
 });

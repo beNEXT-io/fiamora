@@ -30,7 +30,7 @@ import {
 } from "@/modules/ledger";
 
 /**
- * Actions come in two kinds, and the kind decides the shape of the judgment.
+ * Actions come in three kinds, and the kind decides the shape of the judgment.
  *
  * RULESET-JUDGED actions are measured against a tenant's compiled ruleset, so
  * they carry a definition and the version that names it. GRANT actions are
@@ -40,9 +40,17 @@ import {
  * otherwise (pinning some ambient "current" policy) would put a number in the
  * audit trail that answers no question anyone will ask.
  *
+ * SETTLEMENT actions are the third family (ruling 31), and they are the reason
+ * the versionless rule is no longer "the grants". It always meant "versioned
+ * IFF ruleset-judged"; `GRANT_` was simply that family's first genus. The
+ * database CHECK now says both halves aloud — the grants by prefix, the
+ * settlement letter by name.
+ *
  * The `GRANT_` prefix is load-bearing, not decorative: it is the structural
- * marker the database CHECK keys on, so the two families stay distinguishable
- * from the stored row alone.
+ * marker the database CHECK keys on, so the families stay distinguishable from
+ * the stored row alone. `REFUSE_SETTLEMENT` deliberately does NOT borrow that
+ * prefix — it is not a grant, and a vocabulary that lies at its edges rots from
+ * them — so it is enumerated by name instead, in both places, on purpose.
  */
 export const GRANT_ACTIONS = ["GRANT_PARTICIPATION", "GRANT_VERIFICATION"] as const;
 export type GrantAction = (typeof GRANT_ACTIONS)[number];
@@ -50,11 +58,49 @@ export type GrantAction = (typeof GRANT_ACTIONS)[number];
 export const RULESET_JUDGED_ACTIONS = ["VIEW_OFFERING", "INVEST", "SELL", "WITHDRAW"] as const;
 export type RulesetJudgedAction = (typeof RULESET_JUDGED_ACTIONS)[number];
 
-export type Action = RulesetJudgedAction | GrantAction;
+/**
+ * SETTLEMENT-TIME ACTIONS — its own family, deliberately (ruling 31).
+ *
+ * `REFUSE_SETTLEMENT` is the platform declining to affirm a settlement. It is
+ * NOT dressed as a `GRANT_`, because it is not one, and a vocabulary that lies
+ * at its edges rots from them; it is NOT in `RULESET_JUDGED_ACTIONS`, because
+ * no ruleset judges it, and never will be.
+ *
+ * Three properties, all of them enforced in DDL rather than here — no
+ * defendant, no rulebook, never yes:
+ *
+ *   - `subject_id` IS NULL, always, even when a party resolves to one of ours.
+ *     The refusal judges the SETTLEMENT, never a person.
+ *   - `ruleset_version` IS NULL. A version names the rules that judged, and no
+ *     ruleset judges the default-refuse.
+ *   - `allowed` is false. A refusal that allows must not parse.
+ *
+ * The affected parties remain recoverable through the settlement's legs, so the
+ * row gives up no information by naming nobody.
+ *
+ * WHEN AN APPROVE PATH FOR EXTERNALS IS CHARTERED it gets its OWN letter, with
+ * a real subject and a real version. `REFUSE_SETTLEMENT` never grows an approve
+ * meaning.
+ */
+export const SETTLEMENT_ACTIONS = ["REFUSE_SETTLEMENT"] as const;
+export type SettlementAction = (typeof SETTLEMENT_ACTIONS)[number];
+
+export type Action = RulesetJudgedAction | GrantAction | SettlementAction;
 
 /** True for actions judged by platform gating rules rather than by a ruleset. */
 export function isGrantAction(action: string): action is GrantAction {
   return action.startsWith("GRANT_");
+}
+
+/**
+ * True for actions that carry no ruleset version — the versionless family.
+ *
+ * The grants join by PREFIX and the settlement letter by NAME, which mirrors
+ * `verdicts_unjudged_has_no_ruleset` exactly. Both halves are spelled out so
+ * this predicate and that constraint cannot drift apart silently.
+ */
+export function isUnjudgedAction(action: string): boolean {
+  return isGrantAction(action) || (SETTLEMENT_ACTIONS as readonly string[]).includes(action);
 }
 
 export interface EvaluationContext {
@@ -1374,12 +1420,21 @@ export async function decideCase(request: unknown): Promise<DecidedCase> {
 
 export interface RecordVerdictRequest {
   tenantId: string;
-  /** The user the decision is about. */
-  subjectId: string;
+  /**
+   * The user the decision is about — NULL exactly for `REFUSE_SETTLEMENT`.
+   *
+   * That one letter judges a settlement rather than a person, so it names
+   * nobody; every other action still requires a subject, and the database
+   * biconditional refuses both mistakes rather than only the missing one.
+   */
+  subjectId: string | null;
   action: Action;
   allowed: boolean;
   reasons: readonly string[];
-  /** NULL exactly for grants — the database enforces the biconditional. */
+  /**
+   * NULL exactly for the versionless family — the grants and
+   * `REFUSE_SETTLEMENT`. The database enforces the biconditional.
+   */
   rulesetVersion: string | null;
   /** Full input snapshot, so the decision is replayable. */
   context: Record<string, unknown>;
@@ -1395,16 +1450,34 @@ export interface RecordVerdictResult {
   deduplicated: boolean;
 }
 
-const recordVerdictSchema = z.object({
-  tenantId: z.string().uuid(),
-  subjectId: z.string().uuid(),
-  action: z.enum([...RULESET_JUDGED_ACTIONS, ...GRANT_ACTIONS]),
-  allowed: z.boolean(),
-  reasons: z.array(z.string()),
-  rulesetVersion: z.string().min(1).nullable(),
-  context: z.record(z.unknown()),
-  reference: z.string().min(1).max(200).optional(),
-});
+const recordVerdictSchema = z
+  .object({
+    tenantId: z.string().uuid(),
+    // NULLABLE FOR ONE LETTER ONLY — ruling 31, and the refinement below is
+    // what keeps that "one letter only" rather than "sometimes optional".
+    subjectId: z.string().uuid().nullable(),
+    action: z.enum([...RULESET_JUDGED_ACTIONS, ...GRANT_ACTIONS, ...SETTLEMENT_ACTIONS]),
+    allowed: z.boolean(),
+    reasons: z.array(z.string()),
+    rulesetVersion: z.string().min(1).nullable(),
+    context: z.record(z.unknown()),
+    reference: z.string().min(1).max(200).optional(),
+  })
+  // THE SAME THREE RULES THE DATABASE ENFORCES, said here so a caller gets a
+  // typed refusal instead of a constraint violation surfacing as a 500. The
+  // database remains the authority — this is a nearer error, never the guard.
+  .refine((v) => (v.action === "REFUSE_SETTLEMENT") === (v.subjectId === null), {
+    message: "REFUSE_SETTLEMENT names no subject, and every other action must",
+    path: ["subjectId"],
+  })
+  .refine((v) => isUnjudgedAction(v.action) === (v.rulesetVersion === null), {
+    message: "a ruleset version is carried by exactly the ruleset-judged actions",
+    path: ["rulesetVersion"],
+  })
+  .refine((v) => v.action !== "REFUSE_SETTLEMENT" || v.allowed === false, {
+    message: "a refusal that allows is not a verdict",
+    path: ["allowed"],
+  });
 
 /**
  * Appends a verdict. INSERT-only by grant; a correction is a new row.

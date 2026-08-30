@@ -85,6 +85,8 @@ export type {
   ChainAssetView,
   ChainPanelView,
   EvidenceRow,
+  IngestedLegView,
+  IngestedSettlementView,
   SeatView,
   ServiceObservation,
   HoldingPosition,

@@ -321,7 +321,8 @@ export interface IngestedLegView {
  */
 export interface IngestedSettlementView {
   readonly id: string;
-  readonly settlementRef: string;
+  /** `0x`-prefixed hex, or null until `SettlementCreated` names it. */
+  readonly settlementRef: string | null;
   readonly assetId: string;
   readonly createdAt: Date;
   readonly legs: readonly IngestedLegView[];

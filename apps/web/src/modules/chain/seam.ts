@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, notLike, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, notLike, sql } from "drizzle-orm";
 import { db, withTenant } from "@/db";
 import {
   chainAssets,
@@ -9,6 +9,7 @@ import {
   chainInvestorAccounts,
   chainJobs,
   chainServiceStatus,
+  chainSettlementLegs,
   chainSettlements,
 } from "@/db/schema";
 import { SUPPLY_CEILING } from "./ceiling";
@@ -31,6 +32,7 @@ import type {
   EvidenceRow,
   HoldingPosition,
   HoldingsView,
+  IngestedSettlementView,
   ServiceHealth,
   SeatView,
   ServiceObservation,
@@ -625,6 +627,129 @@ export class ChainSeam {
    * when the sidecar is unreachable, because "40 queued and the sidecar is down"
    * is the sentence an operator needs and either half alone is not.
    */
+  /**
+   * INGESTED SETTLEMENTS AWAITING A VERDICT — C36a, R2's first half.
+   *
+   * Strangers' settlements in our assets that the ingest recorded and nothing
+   * has judged yet. `platform` reads this to do the judging, because R2's
+   * decision needs both what this module knows — which parties resolve to
+   * accounts we provisioned — and what `compliance` knows about standing, and
+   * only rank 3 may hold both.
+   *
+   * # This is a report, not a decision
+   *
+   * The chain module cannot make R2's call and must not appear to. It states
+   * facts; the refusal is a persisted verdict followed by `mediate` with
+   * `outcome: "rejected"` — ruling 26's mechanism, the SAME oath for a
+   * stranger's settlement as for one of our own.
+   *
+   * `allPartiesKnown` is deliberately NOT "has standing". A party can resolve to
+   * a participation we provisioned and still fail every eligibility question
+   * there is. Answering the second half here would be `chain` holding policy,
+   * which C28 forbids.
+   *
+   * # Awaiting means unjudged, not "pending"
+   *
+   * Keyed on `verdict_id is null` rather than on domain state: a settlement can
+   * be judged and still be pending, and one already rejected has been judged.
+   * The question is "has anything decided", and only the verdict answers it.
+   */
+  async ingestedAwaitingVerdict(tenantId: string): Promise<readonly IngestedSettlementView[]> {
+    return withTenant(tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: chainSettlements.id,
+          settlementRef: chainSettlements.settlementRef,
+          assetId: chainAssets.assetId,
+          createdAt: chainSettlements.createdAt,
+          legId: chainSettlementLegs.legId,
+          amount: chainSettlementLegs.amount,
+          senderKey: chainSettlementLegs.senderAccountKey,
+          receiverKey: chainSettlementLegs.receiverAccountKey,
+        })
+        .from(chainSettlements)
+        // THE SETTLEMENT'S OWN ASSET — ruling 30. This is the join that used to
+        // be written on tenant alone, three times, and misattributed everything
+        // downstream of it whenever a tenant held more than one asset.
+        .innerJoin(
+          chainAssets,
+          and(
+            eq(chainAssets.tenantId, chainSettlements.tenantId),
+            eq(chainAssets.id, chainSettlements.chainAssetId),
+          ),
+        )
+        // LEFT, so a settlement whose legs the ingest has not filled yet still
+        // appears — awaiting a verdict and awaiting its legs are different
+        // waits, and a caller must be able to tell them apart.
+        .leftJoin(
+          chainSettlementLegs,
+          and(
+            eq(chainSettlementLegs.tenantId, chainSettlements.tenantId),
+            eq(chainSettlementLegs.settlementId, chainSettlements.id),
+          ),
+        )
+        .where(
+          and(
+            eq(chainSettlements.origin, "external"),
+            isNull(chainSettlements.verdictId),
+          ),
+        )
+        .orderBy(asc(chainSettlements.createdAt), asc(chainSettlementLegs.legId));
+
+      // The accounts we provisioned, so a party key can be named. This module's
+      // OWN table, so it is not a reach across a boundary.
+      const provisioned = await tx
+        .select({
+          key: chainInvestorAccounts.accountPublicKey,
+          participationId: chainInvestorAccounts.participationId,
+        })
+        .from(chainInvestorAccounts);
+      const known = new Map(
+        provisioned.map((p) => [p.key.toString("hex"), p.participationId] as const),
+      );
+
+      const bySettlement = new Map<string, IngestedSettlementView>();
+      for (const row of rows) {
+        let view = bySettlement.get(row.id);
+        if (!view) {
+          view = {
+            id: row.id,
+            settlementRef: row.settlementRef ? `0x${row.settlementRef.toString("hex")}` : null,
+            assetId: row.assetId,
+            createdAt: row.createdAt,
+            legs: [],
+            allPartiesKnown: false,
+          };
+          bySettlement.set(row.id, view);
+        }
+        if (row.legId === null) continue;
+
+        const sender = known.get(row.senderKey?.toString("hex") ?? "") ?? null;
+        const receiver = known.get(row.receiverKey?.toString("hex") ?? "") ?? null;
+        bySettlement.set(row.id, {
+          ...view,
+          legs: [
+            ...view.legs,
+            {
+              legId: row.legId,
+              amount: row.amount ?? 0n,
+              senderParticipationId: sender,
+              receiverParticipationId: receiver,
+            },
+          ],
+          // A LEGLESS SETTLEMENT IS NOT "ALL PARTIES KNOWN". Folding from `true`
+          // over an empty list yields `true`, which would read as "everyone
+          // checks out" for a settlement whose parties have not been read yet —
+          // the most dangerous possible default for a gate that refuses
+          // strangers. It starts false and every leg must earn it.
+          allPartiesKnown:
+            (view.legs.length === 0 || view.allPartiesKnown) && sender !== null && receiver !== null,
+        });
+      }
+      return [...bySettlement.values()];
+    });
+  }
+
   async serviceHealth(tenantId: string): Promise<ServiceHealth> {
     const queue = await withTenant(tenantId, async (tx) => {
       const [counts] = await tx

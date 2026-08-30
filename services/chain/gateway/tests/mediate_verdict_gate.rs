@@ -150,8 +150,10 @@ async fn seed(
     .await
     .expect("settlement");
 
-    // The verdict, when the test wants one. `verdicts_grant_has_no_ruleset`
-    // requires a ruleset-judged action to carry a version.
+    // The verdict, when the test wants one. `verdicts_unjudged_has_no_ruleset`
+    // (renamed by ruling 31) requires a ruleset-judged action to carry a
+    // version, and `INVEST` is one — the action here is a fixture choice, not a
+    // claim that a settlement is judged as an investment.
     let verdict: uuid::Uuid = if with_verdict {
         let user: uuid::Uuid =
             sqlx::query_scalar("insert into users (id, email) values ($1::uuid, $2) returning id")

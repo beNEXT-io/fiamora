@@ -811,7 +811,7 @@ export const orders = pgTable(
       name: "orders_tenant_verdict_fk",
     }),
     /**
-     * BOTH DIRECTIONS, on `verdicts_grant_has_no_ruleset`'s precedent — and the
+     * BOTH DIRECTIONS, on `verdicts_unjudged_has_no_ruleset`'s precedent — and the
      * precedent is the point. An implication (`status = 'submitted' OR
      * verdict_id IS NOT NULL`) would permit a SUBMITTED row CARRYING a verdict,
      * a state the sequence never produces and nothing downstream expects. A
@@ -1170,9 +1170,24 @@ export const verdicts = pgTable(
     id: id(),
     tenantId: tenantId(),
     /** The user the decision is about. */
-    subjectId: uuid("subject_id")
-      .notNull()
-      .references(() => users.id),
+    /**
+     * WHO WAS JUDGED — null exactly for `REFUSE_SETTLEMENT` (ruling 31).
+     *
+     * NOT NULL for every other action, and that guarantee is not weakened: it
+     * moved from the column to the biconditional below, which is stricter than
+     * the column was — it also refuses a settlement refusal that NAMES someone.
+     *
+     * A settlement refusal judges the SETTLEMENT, never a person. An investor we
+     * custody who appears on a leg of a stranger's settlement is not accused of
+     * anything, and a verdicts row bearing their id would hang an
+     * adverse-looking record on a user nobody judged. Several of our parties on
+     * one settlement would also force a pick among a tenant's possessions —
+     * precisely the pattern ruling 30 buried.
+     *
+     * Nothing is lost: the affected parties stay fully recoverable through
+     * `chain_settlement_legs` → `chain_investor_accounts` → `participations`.
+     */
+    subjectId: uuid("subject_id").references(() => users.id),
     action: text("action").notNull(),
     allowed: boolean("allowed").notNull(),
     /** Machine-readable reason codes, in `compliance`'s declared order. */
@@ -1213,7 +1228,12 @@ export const verdicts = pgTable(
      * cannot say what it was judged against is not evidence of anything.
      */
     check(
-      "verdicts_grant_has_no_ruleset",
+      // RENAMED — ruling 31. The old name said `grant`, and the rule is no
+      // longer about grants: it always meant "versioned IFF ruleset-judged",
+      // and `GRANT_` was merely that family's first genus. A constraint whose
+      // name describes a narrower rule than it enforces is a constraint the
+      // next reader will misjudge.
+      "verdicts_unjudged_has_no_ruleset",
       // `\\_`, not `\_`. In a template literal `\_` is not an escape sequence, so
       // it collapses to a bare `_` before drizzle ever sees it — and `_` is
       // LIKE's single-character WILDCARD. The constraint then read "GRANT plus
@@ -1221,7 +1241,39 @@ export const verdicts = pgTable(
       // `isGrantAction`'s `startsWith("GRANT_")` all describe: `GRANTED` would
       // have been treated as a grant by the database and as an ordinary action
       // by the code.
-      sql`(${t.action} like 'GRANT\\_%') = (${t.rulesetVersion} is null)`,
+      //
+      // `REFUSE_SETTLEMENT` joins by NAME, never by pattern. It is deliberately
+      // not dressed as a `GRANT_`, because it is not one and a vocabulary that
+      // lies at its edges rots from them. A version names the rules that
+      // judged; no ruleset judges the default-refuse, and minting one would be
+      // "whatever is current" wearing a number — what `rulesets` already
+      // outlaws.
+      sql`(${t.action} like 'GRANT\\_%' or ${t.action} = 'REFUSE_SETTLEMENT') = (${t.rulesetVersion} is null)`,
+    ),
+    /**
+     * NO DEFENDANT — ruling 31, and BOTH directions.
+     *
+     * A settlement refusal names nobody, and nothing else may go unnamed. The
+     * `=` is what carries the second half: this is also the constraint that
+     * keeps `subject_id` mandatory everywhere it was before the column stopped
+     * saying so.
+     */
+    check(
+      "verdicts_settlement_refusal_has_no_subject",
+      sql`(${t.action} = 'REFUSE_SETTLEMENT') = (${t.subjectId} is null)`,
+    ),
+    /**
+     * NEVER YES — ruling 31.
+     *
+     * A refusal that allows is not an error state to be tested for; it is a
+     * sentence that must not parse. With this, the letter's whole semantics
+     * live in DDL: no defendant, no rulebook, never yes. An implication rather
+     * than an equivalence on purpose — plenty of OTHER actions are legitimately
+     * `allowed = false`.
+     */
+    check(
+      "verdicts_settlement_refusal_never_allows",
+      sql`${t.action} <> 'REFUSE_SETTLEMENT' or ${t.allowed} = false`,
     ),
   ],
 );
