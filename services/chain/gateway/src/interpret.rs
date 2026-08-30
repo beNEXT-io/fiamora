@@ -44,7 +44,7 @@ pub struct InterpretReport {
     pub events: u64,
     pub applied: u64,
     /// Events whose settlement we hold no row for — an external settlement not
-    /// yet seeded. Deferred, never dropped: the row arrives with the R2 arc and
+    /// yet ingested. Deferred, never dropped: the row arrives with the R2 arc and
     /// re-interpretation picks them up, which is what makes the harvest worth
     /// keeping verbatim.
     pub deferred: u64,
@@ -151,11 +151,134 @@ struct Resolved {
     event: Harvested,
 }
 
+/// INGESTS AN EXTERNAL SETTLEMENT'S ROW — C36a/C43, the interpreter's half.
+///
+/// # Why the classification happens HERE and not at watch time
+///
+/// An ingest that failed after harvest-and-cursor committed would strand a
+/// classified settlement looking foreign forever. And the row cannot be raised
+/// at watch time regardless: the watch transaction is untenanted, and both
+/// `chain_settlements` and `chain_jobs` are tenant-scoped — there is no tenant
+/// to enter scope with until the leg is opened, which is the very thing that
+/// determines it.
+///
+/// So the interpreter decrypts, learns the tenant, writes the row, and raises
+/// the job that fills the legs. All of it is OFFLINE: `try_open_leg` needs only
+/// the harvested ciphertext and a derived key, so the gate stays network-free
+/// (C52). The part that needs the chain — resolving a stranger's encryption key
+/// to an account key — is the job's, and is the "read once" the row then
+/// remembers.
+///
+/// # Deferred is not dropped, and unclassifiable is not foreign
+///
+/// A `SettlementCreated` this cannot open is one in an asset we hold no seat on
+/// — genuinely not ours, and the watcher should never have harvested it. It is
+/// reported rather than skipped, because the alternative is a settlement sitting
+/// deferred forever with nothing saying why.
+async fn ingest_external(
+    db: &crate::db::ChainDb,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    settlement_ref: &[u8],
+    payload: &[u8],
+) -> Result<Option<(Uuid, Uuid)>> {
+    let legs = crate::watcher::legs_of(payload)?;
+    let mut opened = None;
+    for leg in &legs {
+        let encrypted = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &leg[..])
+            .context("a harvested leg did not decode")?;
+        if let Some(leg) = crate::watcher::try_open_leg(seat, catalogue, &encrypted) {
+            opened = Some(leg);
+            break;
+        }
+    }
+    let Some(leg) = opened else {
+        anyhow::bail!(
+            "harvested settlement {} opens under none of our seat keys — the watcher \
+             classified it as ours and the interpreter cannot, which is a disagreement \
+             between tier 2 and this ingest rather than a foreign settlement",
+            hex::encode(settlement_ref)
+        );
+    };
+
+    let Some((tenant_id, _chain_asset_id)) =
+        crate::prover_state::owner_of_asset_public(db, leg.asset_id).await?
+    else {
+        anyhow::bail!(
+            "a leg opened under our seat names asset {} which is not in our catalogue — \
+             the seat and the catalogue disagree about what we issued",
+            leg.asset_id
+        );
+    };
+
+    // THE ROW, AND THE OBLIGATION TO FILL IT, IN ONE TRANSACTION. A row with no
+    // job would sit legless forever; a job with no row would fail on every drain.
+    let reference = settlement_ref.to_vec();
+    let row = db
+        .with_tenant(tenant_id, move |tx| {
+            Box::pin(async move {
+                let id: Option<uuid::Uuid> = sqlx::query_scalar(
+                    "insert into chain_settlements
+                         (tenant_id, origin, settlement_ref, domain_state)
+                     values ($1, 'external', $2, 'pending')
+                     -- THE PREDICATE REPEATED. `chain_settlements_ref_key` is
+                     -- PARTIAL (`where settlement_ref is not null`), and a
+                     -- conflict target must match a partial index or Postgres
+                     -- refuses outright — the same lesson `chain_jobs`'
+                     -- idempotency key taught, in a second table.
+                     on conflict (settlement_ref) where settlement_ref is not null do nothing
+                     returning id",
+                )
+                .bind(tenant_id)
+                .bind(&reference)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("ingest the external settlement's row")?;
+
+                if let Some(id) = id {
+                    sqlx::query(
+                        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
+                         values ($1, 'ingest', $2::text, 'queued')
+                         on conflict (kind, domain_ref) where state <> 'failed' do nothing",
+                    )
+                    .bind(tenant_id)
+                    .bind(id.to_string())
+                    .execute(&mut **tx)
+                    .await
+                    .context("raise the obligation to fill the legs")?;
+                }
+                // THE ROW EITHER WAY. `on conflict do nothing` yields no id
+                // when the row already exists, and re-interpretation must still
+                // resolve it — so it is read back rather than reported absent.
+                let id = match id {
+                    Some(id) => Some(id),
+                    None => sqlx::query_scalar(
+                        "select id from chain_settlements where settlement_ref = $1",
+                    )
+                    .bind(&reference)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .context("read back the settlement we just ingested")?,
+                };
+                Ok(id.map(|id| (tenant_id, id)))
+            })
+        })
+        .await?;
+    Ok(row)
+}
+
 /// Reads harvested events for a block, and resolves each to its settlement.
 ///
 /// Un-contexted, because the harvest is untenanted and the resolution is what
 /// produces the tenant — the same ordering ruling 24 established for the watcher.
-async fn resolve_block(db: &crate::db::ChainDb, block: i64) -> Result<(Vec<Resolved>, u64)> {
+async fn resolve_block(
+    db: &crate::db::ChainDb,
+    seat: Option<(
+        &polymesh_dart::EncryptionKeyPair,
+        &crate::watcher::SeatCatalogue,
+    )>,
+    block: i64,
+) -> Result<(Vec<Resolved>, u64)> {
     let rows: Vec<HarvestRow> = db
         .untenanted_transaction(move |tx| {
             Box::pin(async move {
@@ -203,10 +326,38 @@ async fn resolve_block(db: &crate::db::ChainDb, block: i64) -> Result<(Vec<Resol
 
     let mut out = Vec::new();
     let mut deferred = 0u64;
+    let mut ingested: std::collections::HashMap<Vec<u8>, (Uuid, Uuid)> =
+        std::collections::HashMap::new();
+
+    // INGEST BEFORE RESOLVING, so a settlement created and acted on in the SAME
+    // block is resolvable by the time its per-leg events are read. Without this
+    // the row would arrive a pass later and every event in its own block would
+    // defer once for nothing.
+    //
+    // `seat` is `None` in the deterministic gate: ingesting needs a derived key
+    // but no chain (C52), and the tests that exercise transitions have no
+    // external settlements to ingest.
+    if let Some((seat, catalogue)) = seat {
+        for (_, kind, settlement_ref, _, payload) in &rows {
+            if kind != "ConfidentialAssets.SettlementCreated" || owners.contains_key(settlement_ref)
+            {
+                continue;
+            }
+            if let Some(row) = ingest_external(db, seat, catalogue, settlement_ref, payload).await?
+            {
+                ingested.insert(settlement_ref.clone(), row);
+            }
+        }
+    }
+
     for (event_index, kind, settlement_ref, leg_id, payload) in rows {
-        let Some((tenant_id, settlement_id)) = owners.get(&settlement_ref).copied() else {
+        let Some((tenant_id, settlement_id)) = owners
+            .get(&settlement_ref)
+            .or_else(|| ingested.get(&settlement_ref))
+            .copied()
+        else {
             // DEFERRED, NOT DROPPED. We hold the event; we do not yet hold the
-            // settlement it belongs to. The row arrives when the R2 arc seeds
+            // settlement it belongs to. The row arrives when the R2 arc ingests
             // external settlements, and re-interpretation finds it then.
             deferred += 1;
             continue;
@@ -572,6 +723,10 @@ async fn advance(db: &crate::db::ChainDb, block: i64) -> Result<()> {
 /// statement rather than a race.
 pub async fn interpret_pending(
     db: &crate::db::ChainDb,
+    seat: Option<(
+        &polymesh_dart::EncryptionKeyPair,
+        &crate::watcher::SeatCatalogue,
+    )>,
     max_blocks: u64,
 ) -> Result<InterpretReport> {
     every_kind_is_interpreted()?;
@@ -613,7 +768,7 @@ pub async fn interpret_pending(
         ..Default::default()
     };
     for block in from..=to {
-        let one = interpret_block(db, block).await?;
+        let one = interpret_block(db, seat, block).await?;
         report.events += one.events;
         report.applied += one.applied;
         report.deferred += one.deferred;
@@ -632,8 +787,15 @@ pub async fn interpret_pending(
 /// that proved nothing is one nobody looks at again.
 ///
 /// The cursor's own behaviour is tested separately, once.
-pub async fn interpret_block(db: &crate::db::ChainDb, block: i64) -> Result<InterpretReport> {
-    let (resolved, deferred) = resolve_block(db, block).await?;
+pub async fn interpret_block(
+    db: &crate::db::ChainDb,
+    seat: Option<(
+        &polymesh_dart::EncryptionKeyPair,
+        &crate::watcher::SeatCatalogue,
+    )>,
+    block: i64,
+) -> Result<InterpretReport> {
+    let (resolved, deferred) = resolve_block(db, seat, block).await?;
     let uninterpreted = resolved
         .iter()
         .filter(|r| {
@@ -923,7 +1085,9 @@ mod tests {
         /// The transitions are what these tests are about, so they address the
         /// block by number.
         async fn interpret(&self) -> InterpretReport {
-            interpret_block(&self.db, self.block)
+            // `None`: these tests exercise TRANSITIONS, and have no external
+            // settlement to ingest. Ingesting has its own coverage.
+            interpret_block(&self.db, None, self.block)
                 .await
                 .expect("interpret")
         }
@@ -1218,5 +1382,200 @@ mod tests {
                 .await
                 .expect("count");
         assert_eq!(still, 1, "a deferred event stays in the harvest");
+    }
+
+    /// AN EXTERNAL SETTLEMENT IS INGESTED, AND ITS OBLIGATION RAISED WITH IT —
+    /// ruling 29.
+    ///
+    /// A `SettlementCreated` we hold no row for, whose leg opens under our seat.
+    /// The interpreter classifies it offline — `try_open_leg` needs only the
+    /// harvested ciphertext and a derived key, so the gate stays network-free —
+    /// writes the `origin='external'` row, and raises the `ingest` job IN THE SAME
+    /// TRANSACTION. A row with no job sits legless forever; a job with no row
+    /// fails every drain.
+    #[tokio::test]
+    async fn an_external_settlement_is_ingested_with_its_obligation() {
+        let (Some((chain_url, owner_url)), ()) = (urls(), ()) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        use codec::Encode as _;
+        crate::warm_dart_parameters();
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let db = crate::db::ChainDb::connect(&chain_url)
+            .await
+            .expect("chain pool");
+
+        // A tenant with a tokenized asset whose seat is our platform key.
+        let n: u8 = 11;
+        let f = |slot: u8| format!("5eed0000-{n:04}-4000-8000-{slot:012}");
+        let tenant = f(1);
+        for t in [
+            "chain_jobs",
+            "chain_settlement_legs",
+            "chain_settlements",
+            "chain_asset_seats",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(&owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Ingest Co',$2)")
+            .bind(&tenant)
+            .bind(format!("ingest-29-{n}"))
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Ingest Ltd','company','GB',$3)")
+            .bind(f(2)).bind(&tenant).bind(format!("INGEST29{n:02}"))
+            .execute(&owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Ingest','equity_share',900)",
+        )
+        .bind(f(3))
+        .bind(&tenant)
+        .bind(f(2))
+        .execute(&owner)
+        .await
+        .expect("asset");
+
+        const ASSET: u32 = 7_129;
+        let chain_asset: Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,900,'complete',$4) returning id")
+            .bind(&tenant).bind(f(3)).bind(format!("ZZINGST{n:04}")).bind(i64::from(ASSET))
+            .fetch_one(&owner).await.expect("chain asset");
+        sqlx::query(
+            "insert into chain_asset_seats
+                 (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+                  is_mediator, is_auditor, observed_at)
+             values ($1::uuid,$2,0,decode(repeat('7a',32),'hex'),decode(repeat('7a',32),'hex'),
+                     true,true,now())",
+        )
+        .bind(&tenant)
+        .bind(chain_asset)
+        .execute(&owner)
+        .await
+        .expect("seat");
+
+        // A STRANGER'S SETTLEMENT in our asset, encrypted to our seat.
+        let master = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        use crate::keys::MasterKeySource as _;
+        let seat = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("seat");
+        let from = master
+            .confidential(&crate::keys::DerivationLabel::issuer("ingest-stranger"))
+            .expect("stranger sender");
+        let to = master
+            .confidential(&crate::keys::DerivationLabel::investor("ingest-recipient"))
+            .expect("stranger receiver");
+        let p = seat.inner().public_keys();
+        let asset_state = polymesh_dart::AssetState::new::<polymesh_dart::PolymeshLimits>(
+            ASSET,
+            &[(p.acct, p.enc)],
+            &[p.enc],
+        )
+        .expect("asset state");
+        let (enc_keys, med_keys) = asset_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = polymesh_dart::Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            ASSET,
+            450,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        let block: i64 =
+            sqlx::query_scalar("select coalesce(max(block_number),0) + 7000 from chain_events")
+                .fetch_one(&owner)
+                .await
+                .expect("a free block");
+        let mut reference = [0u8; 32];
+        reference[0] = 0x5e;
+        reference[24..32].copy_from_slice(&block.to_be_bytes());
+
+        let mut fields = reference.to_vec();
+        fields.push(0);
+        fields.extend_from_slice(&11u32.encode());
+        fields.push(1 << 2);
+        fields.extend_from_slice(&encrypted.encode());
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&fields);
+
+        sqlx::query(
+            "insert into chain_events (block_number, event_index, kind, settlement_ref, leg_id, payload)
+             values ($1, 0, 'ConfidentialAssets.SettlementCreated', $2, null, $3)")
+            .bind(block).bind(reference.to_vec()).bind(payload)
+            .execute(&owner).await.expect("harvest the settlement");
+
+        let catalogue = crate::watcher::SeatCatalogue {
+            key_indices: vec![0],
+            max_asset_id: Some(10_000),
+        };
+        let report = interpret_block(&db, Some((&seat.inner().enc, &catalogue)), block)
+            .await
+            .expect("interpret with ingesting");
+        assert_eq!(
+            report.deferred, 0,
+            "an ingested settlement is not deferred: {report:?}"
+        );
+
+        // THE ROW.
+        let row: Option<(Uuid, String, String)> = sqlx::query_as(
+            "select id, origin, domain_state from chain_settlements where settlement_ref = $1",
+        )
+        .bind(reference.to_vec())
+        .fetch_optional(&owner)
+        .await
+        .expect("read the ingested row");
+        let (settlement_id, origin, state) = row.expect("the settlement was ingested");
+        assert_eq!(
+            origin, "external",
+            "a settlement we did not raise is external"
+        );
+        assert_eq!(state, "pending");
+
+        // AND THE OBLIGATION, RAISED WITH IT.
+        let jobs: Vec<(String, String)> =
+            sqlx::query_as("select kind, state from chain_jobs where domain_ref = $1::text")
+                .bind(settlement_id.to_string())
+                .fetch_all(&owner)
+                .await
+                .expect("read jobs");
+        assert_eq!(
+            jobs,
+            vec![("ingest".to_string(), "queued".to_string())],
+            "the row and its obligation arrive together"
+        );
+
+        // RE-INTERPRETING RAISES NEITHER AGAIN.
+        interpret_block(&db, Some((&seat.inner().enc, &catalogue)), block)
+            .await
+            .expect("re-interpret");
+        let again: i64 =
+            sqlx::query_scalar("select count(*) from chain_jobs where domain_ref = $1::text")
+                .bind(settlement_id.to_string())
+                .fetch_one(&owner)
+                .await
+                .expect("count");
+        assert_eq!(again, 1, "one row, one obligation, however many passes");
     }
 }

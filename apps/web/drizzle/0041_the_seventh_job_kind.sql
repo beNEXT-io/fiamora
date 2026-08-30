@@ -1,0 +1,47 @@
+ALTER TABLE "chain_jobs" DROP CONSTRAINT "chain_jobs_kind_check";--> statement-breakpoint
+ALTER TABLE "chain_jobs" ADD CONSTRAINT "chain_jobs_kind_check" CHECK ("chain_jobs"."kind" in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest'));
+-- ════════════════════════════════════════════════════════════════════════════
+--  THE SEVENTH WORD — ruling 29: ingesting is an obligation, not a side effect
+-- ════════════════════════════════════════════════════════════════════════════
+--
+-- An EXTERNAL settlement — one a stranger raised in an asset we hold a seat on —
+-- needs a row and legs before anything can act on it. Recording it is a JOB
+-- rather than a side effect of some other flow, for three reasons:
+--
+--   * A row with no job sits legless forever; a job with no row fails every
+--     drain. Both are raised in ONE transaction by the interpreter, so neither
+--     can exist alone.
+--   * Another mediator's `MediatorRejected` on such a settlement raises OUR
+--     revert, and the revert walks LEGS — so legs must exist before we ever
+--     mediate, and may be needed if we never do.
+--   * Ruling 25's mediate runner does exactly one thing, the verdict-gated
+--     signature. A chain-read precondition bolted onto it would dilute the gate
+--     it exists to be.
+--
+-- THE WORD IS 'ingest', AND THAT IS A C8 DECISION. The first draft called it
+-- 'seed', and `seam-scans.test.ts` refused it: that guard scans seam files for
+-- /seed/i as a SUBSTRING, deliberately un-word-bounded, because a word-bounded
+-- version let `signerMnemonic` through. It cannot tell a job kind from a seed
+-- phrase — and that inability is the point, so the thing was renamed rather
+-- than the rule. "Seed" now means key material, everywhere, in code and in
+-- prose.
+--
+-- THE VOCABULARY, so no future word lands on an occupied meaning:
+--   harvest — events, verbatim, watch-side.
+--   ingest  — another's settlement into our rows; interpreter-raised,
+--             runner-filled.
+--   adopt   — C10's resume of OUR OWN after a lost acknowledgement.
+--   settle  — we raise our own.
+--
+-- THE PRODUCER IS THE INTERPRETER ALONE. The tenant is what decryption
+-- determines, so nothing upstream of that can name one — which is also why this
+-- cannot be raised at watch time, where the transaction is untenanted.
+--
+-- THE RUNNER SIGNS NOTHING. It reads the chain once (a stranger's account key,
+-- via `EncryptionKeyAccount`; our own parties resolve from the custody tables
+-- with no read) and records. That is why it stands outside the verdict FK gate
+-- BY NATURE rather than by exemption — if it ever grows a reason to touch a
+-- signature, that is a finding, not an edit.
+--
+-- The word and its meaning land together: there is no commit at which 'ingest'
+-- is claimable but not executable, which is what `DRAINABLE`'s docblock demands.

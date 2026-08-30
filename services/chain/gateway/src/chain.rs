@@ -1259,6 +1259,11 @@ const DRAINABLE: &[&str] = &[
     // LAST: a revert undoes a refusal, so it cannot precede the mediation that
     // produced one.
     "revert",
+    // FIRST AMONG EQUALS, LAST IN THE LIST — ruling 29. An ingest records an
+    // external settlement's legs, and everything else that touches such a
+    // settlement needs them; but an ingest raised in this cycle is drained in the
+    // next, so its position here costs one cycle of latency and no correctness.
+    "ingest",
 ];
 
 /// Claims the first available job across the drainable kinds, in their order.
@@ -1316,6 +1321,7 @@ async fn run_job(
         "settle" => run_settle_job(db, config, master, job).await,
         "mediate" => run_mediate_job(db, config, master, job).await,
         "revert" => run_revert_job(db, config, master, job).await,
+        "ingest" => run_ingest_job(db, config, master, job).await,
         other => anyhow::bail!(
             "no runner for job kind {other:?} — it is claimable but not executable, \
              which would mark work done that never ran"
@@ -1966,7 +1972,29 @@ pub async fn serve() -> Result<()> {
         // It never reads past the watcher's cursor, so a block half-harvested is
         // never half-interpreted; and it is at-least-once, so a failure here
         // costs a re-run rather than a gap.
-        match crate::interpret::interpret_pending(&db, 250).await {
+        // THE SEAT IS WHAT LETS THE INTERPRETER INGEST. It classifies an external
+        // settlement by opening a leg — offline, from the harvested ciphertext
+        // and a derived key — which is the only way the tenant is knowable, and
+        // therefore the only place the row can be raised.
+        let ingesting = {
+            use crate::keys::MasterKeySource as _;
+            match master.confidential(&crate::keys::DerivationLabel::platform_tier0()) {
+                Ok(seat) => match crate::watcher::seat_catalogue(&db).await {
+                    Ok(catalogue) => Some((seat, catalogue)),
+                    Err(e) => {
+                        eprintln!("seat catalogue unavailable, ingesting paused: {e:#}");
+                        None
+                    }
+                },
+                Err(e) => {
+                    eprintln!("platform seat unavailable, ingesting paused: {e:#}");
+                    None
+                }
+            }
+        };
+        let seat_ref = ingesting.as_ref().map(|(s, c)| (&s.inner().enc, c));
+
+        match crate::interpret::interpret_pending(&db, seat_ref, 250).await {
             Ok(r) if r.applied > 0 || r.deferred > 0 => {
                 println!(
                     "interpreter: blocks {}..{} — {} events, {} applied, {} deferred, \
@@ -2399,7 +2427,18 @@ pub async fn interpret_once() -> Result<()> {
         Some(c) => println!("cursor  : block {c}"),
         None => println!("cursor  : none — starts at the harvest's beginning"),
     }
-    let r = crate::interpret::interpret_pending(&db, 250).await?;
+    // `interpret-once` reads the harvest and writes the domain tables; ingesting
+    // needs the platform seat, which this command has no reason to withhold.
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        let master = crate::keys::EnvMasterSeed::new(
+            std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+        );
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    let r = crate::interpret::interpret_pending(&db, Some((&seat.inner().enc, &catalogue)), 250)
+        .await?;
     println!(
         "blocks {}..{} — {} events, {} applied, {} deferred, {} recorded only",
         r.from, r.to, r.events, r.applied, r.deferred, r.uninterpreted
@@ -2782,7 +2821,7 @@ async fn sender_of(
 ///
 /// Not reachable today — external settlements have no `chain_settlements` row
 /// yet, so their events are deferred and no revert is raised for them — and it
-/// arms the moment external seeding lands. Fixed before the thing that arms it.
+/// arms the moment external ingest lands. Fixed before the thing that arms it.
 ///
 /// # The chain of custody, walked once per leg of ours
 ///
@@ -2967,5 +3006,236 @@ async fn run_revert_job(
              obligation was discharged by the reject that unblocked their own reverts"
         );
     }
+    Ok(JobOutcome::Done)
+}
+
+/// Resolves one party's ENCRYPTION key to the ACCOUNT key the legs table stores.
+///
+/// # Our parties cost no read
+///
+/// Both custody tables hold the pair, so an account we provisioned is answered
+/// from Postgres. Only a STRANGER needs the chain — and every external
+/// settlement has at least one, or we would have raised it ourselves.
+///
+/// `EncryptionKeyAccount` returning `None` is WAIT-NOT-FAIL: a key the chain has
+/// not yet indexed is a settlement that arrived ahead of its registration, which
+/// is early rather than wrong.
+async fn account_key_for(
+    db: &crate::db::ChainDb,
+    api: &Api,
+    tenant: uuid::Uuid,
+    encryption_key: &polymesh_dart::EncryptionPublicKey,
+) -> Result<Option<Vec<u8>>> {
+    let ours = encryption_key.encode();
+    let probe = ours.clone();
+    let held: Option<Vec<u8>> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let v = sqlx::query_scalar(
+                    "select account_public_key from chain_issuer_accounts
+                      where encryption_public_key = $1
+                     union all
+                     select account_public_key from chain_investor_accounts
+                      where encryption_public_key = $1
+                     limit 1",
+                )
+                .bind(&probe)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("look a party up among the accounts we custody")?;
+                Ok(v)
+            })
+        })
+        .await?;
+    if held.is_some() {
+        return Ok(held);
+    }
+
+    // THE ONE READ. A stranger's mapping lives only on chain, and the row we
+    // write from it is what stops anything reading it again.
+    let key: crate::polymesh::types::polymesh_dart::bp::keys::EncryptionPublicKey =
+        Decode::decode(&mut &ours[..]).context("the encryption key as the chain's own type")?;
+    let found = api
+        .query()
+        .confidential_assets()
+        .encryption_key_account(key)
+        .await
+        .context("read EncryptionKeyAccount")?;
+    Ok(found.map(|k| k.encode()))
+}
+
+/// Runs an `ingest` job — ruling 29. Records an external settlement's legs.
+///
+/// # It signs nothing
+///
+/// A read-and-record job: it resolves party keys, writes legs, and stops. That
+/// is why it stands outside the verdict FK gate BY NATURE rather than by
+/// exemption — there is no signature here for a verdict to gate. If it ever
+/// grows a reason to touch one, that is a finding, not an edit.
+///
+/// # Idempotent
+///
+/// Legs already filled is DONE, not an error. The obligation is "this settlement
+/// has its legs", not "this job did the filling".
+async fn run_ingest_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+) -> Result<JobOutcome> {
+    let settlement_id: uuid::Uuid = job
+        .domain_ref
+        .parse()
+        .with_context(|| format!("domain_ref {:?} is not a settlement uuid", job.domain_ref))?;
+    let tenant = job.tenant_id;
+
+    let existing: i64 = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let n: i64 = sqlx::query_scalar(
+                    "select count(*) from chain_settlement_legs where settlement_id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_one(&mut **tx)
+                .await
+                .context("count the settlement's legs")?;
+                Ok(n)
+            })
+        })
+        .await?;
+    if existing > 0 {
+        println!("  ingest: settlement {settlement_id} already has its legs");
+        return Ok(JobOutcome::Done);
+    }
+
+    // The harvested `SettlementCreated` is where the legs are — the chain has
+    // forgotten them if this settlement has finalized, and the harvest has not.
+    let reference: Option<Vec<u8>> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let v = sqlx::query_scalar(
+                    "select settlement_ref from chain_settlements where id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement's reference")?;
+                Ok(v)
+            })
+        })
+        .await?;
+    let Some(reference) = reference else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+
+    let payload: Option<Vec<u8>> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let v = sqlx::query_scalar(
+                    "select payload from chain_events
+                      where kind = 'ConfidentialAssets.SettlementCreated'
+                        and settlement_ref = $1
+                      order by block_number, event_index
+                      limit 1",
+                )
+                .bind(&reference)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the harvested SettlementCreated")?;
+                Ok(v)
+            })
+        })
+        .await?;
+    let Some(payload) = payload else {
+        let why = format!(
+            "settlement {settlement_id} has no harvested SettlementCreated yet — the watcher \
+             has not reached its block, which is early rather than wrong"
+        );
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(JobOutcome::Deferred);
+    };
+
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+    let catalogue = crate::watcher::seat_catalogue(db).await?;
+    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
+        .await
+        .context("connecting to the node timed out")??;
+
+    let legs = crate::watcher::legs_of(&payload)?;
+    let mut rows: Vec<(i16, Vec<u8>, Vec<u8>, i64)> = Vec::new();
+    for (index, raw) in legs.iter().enumerate() {
+        let encrypted = <polymesh_dart::LegEncrypted as Decode>::decode(&mut &raw[..])
+            .context("a harvested leg did not decode")?;
+        let Some(opened) = crate::watcher::try_open_leg(&seat.inner().enc, &catalogue, &encrypted)
+        else {
+            // A leg of a settlement that spans assets: this one is not in an
+            // asset we hold a seat on, so we cannot read it and do not record
+            // it. Skipped rather than failed — the settlement is still ours to
+            // the extent of the legs we CAN open.
+            println!("  ingest: leg {index} opens under none of our seats — not recorded");
+            continue;
+        };
+
+        let sender = account_key_for(db, &api, tenant, &opened.sender).await?;
+        let receiver = account_key_for(db, &api, tenant, &opened.receiver).await?;
+        let (Some(sender), Some(receiver)) = (sender, receiver) else {
+            let why = format!(
+                "leg {index}'s parties are not yet indexed by the chain — a settlement can \
+                 reach us before `EncryptionKeyAccount` has both, which is early rather \
+                 than wrong"
+            );
+            println!("  waiting: {why}");
+            crate::jobs::defer(db, job, &why).await?;
+            return Ok(JobOutcome::Deferred);
+        };
+        rows.push((
+            i16::try_from(index).context("a leg index does not fit a smallint")?,
+            sender,
+            receiver,
+            i64::try_from(opened.amount).context("a leg amount does not fit an i64")?,
+        ));
+    }
+
+    anyhow::ensure!(
+        !rows.is_empty(),
+        "settlement {settlement_id} yielded no readable leg — the interpreter classified it as \
+         ours and this job cannot open any of it, which is a disagreement rather than an \
+         empty settlement"
+    );
+
+    let written = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let mut n = 0u64;
+                for (leg_id, sender, receiver, amount) in &rows {
+                    let r = sqlx::query(
+                        "insert into chain_settlement_legs
+                             (tenant_id, settlement_id, leg_id, sender_account_key,
+                              receiver_account_key, amount, sender_status, receiver_status,
+                              mediator_status)
+                         values ($1, $2, $3, $4, $5, $6, 'pending', 'pending', 'pending')
+                         on conflict (settlement_id, leg_id) do nothing",
+                    )
+                    .bind(tenant)
+                    .bind(settlement_id)
+                    .bind(leg_id)
+                    .bind(sender)
+                    .bind(receiver)
+                    .bind(amount)
+                    .execute(&mut **tx)
+                    .await
+                    .context("record an external settlement's leg")?;
+                    n += r.rows_affected();
+                }
+                Ok(n)
+            })
+        })
+        .await?;
+
+    println!("  ingest: settlement {settlement_id} recorded with {written} leg(s)");
     Ok(JobOutcome::Done)
 }

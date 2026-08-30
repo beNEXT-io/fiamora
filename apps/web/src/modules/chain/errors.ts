@@ -167,6 +167,15 @@ export const JOB_KINDS = [
   "mediate",
   "claim",
   "revert",
+  /**
+   * RULING 29 — an external settlement's row and legs, recorded.
+   *
+   * Raised ONLY by the interpreter's external classification, never by the app:
+   * the tenant is what decryption determines, so nothing upstream of that can
+   * name one. It reads the chain once for a stranger's account key and records;
+   * it signs nothing.
+   */
+  "ingest",
 ] as const;
 
 export type JobKind = (typeof JOB_KINDS)[number];

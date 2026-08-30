@@ -1769,7 +1769,11 @@ export const chainJobs = pgTable(
     id: id(),
     tenantId: tenantId(),
     kind: text("kind", {
-      enum: ["tokenize", "provision_investor_account", "settle", "mediate", "claim", "revert"],
+      enum: ["tokenize", "provision_investor_account", "settle", "mediate", "claim", "revert",
+      // RULING 29 — ingesting is an obligation, not a side effect. An external
+      // settlement's row and its legs are recorded by a job, because a row with
+      // no job sits legless forever and a job with no row fails every drain.
+      "ingest"],
     }).notNull(),
     domainRef: text("domain_ref").notNull(),
     /**
@@ -1832,7 +1836,7 @@ export const chainJobs = pgTable(
       .where(sql`${t.state} <> 'failed'`),
     check(
       "chain_jobs_kind_check",
-      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert')`,
+      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest')`,
     ),
     check(
       "chain_jobs_state_check",

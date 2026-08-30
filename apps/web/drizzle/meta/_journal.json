@@ -288,6 +288,13 @@
       "when": 1787919781258,
       "tag": "0040_verdict_key_binds_the_outcome",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1788097734960,
+      "tag": "0041_the_seventh_job_kind",
+      "breakpoints": true
     }
   ]
 }

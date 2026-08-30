@@ -334,6 +334,18 @@ pub async fn history_for(
     Ok(ops)
 }
 
+/// `owner_of_asset` under a name the interpreter can call.
+///
+/// A thin re-export rather than a second query: the interpreter needs the same
+/// mapping the watcher's tier 2 uses, and two copies of one lookup is the mirror
+/// this estate has ruled against more than once.
+pub async fn owner_of_asset_public(
+    db: &ChainDb,
+    on_chain_asset_id: u32,
+) -> Result<Option<(Uuid, Uuid)>> {
+    crate::watcher::owner_of_asset(db, on_chain_asset_id).await
+}
+
 /// Reads and opens the cached state, or says why it cannot be used.
 ///
 /// Does NOT verify against the chain — that needs a replica, and the caller
