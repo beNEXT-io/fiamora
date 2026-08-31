@@ -60,6 +60,17 @@ fn main() -> Result<()> {
             }
             fiamora_chain_gateway::chain::decrypt_balance(&asset)
         }
+        // C41'S READER — read-only, and the one instrument the refusal arc's
+        // three measurements need. Dials a node to check freshness, so it keeps
+        // the walkthrough's company and stays out of the gate (C54).
+        "sender-state" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway sender-state <domain-settlement-uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::sender_state(&settlement)
+        }
         "export-observer" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
             if asset.is_empty() {
@@ -102,6 +113,9 @@ fn main() -> Result<()> {
             eprintln!("  drain-once [job]  claim and run ONE job (any kind, or the one named)");
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
+            eprintln!(
+                "  sender-state <settlement>  a settlement's sender: balance, counter, leg amount"
+            );
             eprintln!("  onboard           ask testnet onboarding for an identity");
             eprintln!("  tokenize <id> <n> <entity>  run one burst by hand (development driver)");
             std::process::exit(2);

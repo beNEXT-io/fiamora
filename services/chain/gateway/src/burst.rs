@@ -2282,4 +2282,145 @@ mod tests {
             "the revert's advance is provisional too — the cache waits for inclusion"
         );
     }
+
+    /// C41'S FOUR READINGS, OFFLINE — the gate's measurement proven in miniature.
+    ///
+    /// `sender-state` prints `balance` and `counter` for a settlement's sender.
+    /// This drives the same affirm → reject → revert arc the gate performs and
+    /// asserts the relationships the founder will read off the screen, so the
+    /// measurement is proven before it is ever performed live.
+    ///
+    ///   R0  before the affirmation
+    ///   R1  after it            — balance down by EXACTLY the leg amount, counter +1
+    ///   R2  after the rejection — MUST EQUAL R1
+    ///   R3  after the revert    — MUST EQUAL R0, both figures, to the digit
+    ///
+    /// R2 IS THE ONE WORTH EXPLAINING. `MediatorAffirmationProof` takes no
+    /// `AccountAssetState`, so a rejection cannot touch any account — there is
+    /// no call to make between R1 and R2, and the assertion is that nothing
+    /// moved. An invariance is a measurement: it proves the rejection alone
+    /// releases nothing, and that only the revert does.
+    ///
+    /// This is the arithmetic, not the plumbing. The reader's node-dialling and
+    /// database halves are the walkthrough's; what can be proven deterministically
+    /// is that the figures it reports stand in these relations (C54).
+    #[test]
+    fn the_refusal_arc_restores_the_sender_to_the_digit() {
+        use polymesh_dart::{AssetState, Leg, LegRef, SettlementRef};
+        crate::warm_dart_parameters();
+
+        const ASSET: u32 = 62;
+        const AMOUNT: u64 = 320;
+        const MINTED: u64 = 1_000;
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let sender = source
+            .confidential(&DerivationLabel::issuer("c41-e1"))
+            .expect("sender");
+        let receiver = source
+            .confidential(&DerivationLabel::investor("c41-p1"))
+            .expect("receiver");
+
+        let p = seat.inner().public_keys();
+        let asset =
+            AssetState::new::<polymesh_dart::PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc])
+                .expect("asset");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        let did = [9u8; 32];
+        let (state, _) = sender
+            .inner()
+            .init_asset_state(ASSET, 0, &did)
+            .expect("sender state");
+        let mut tree: crate::chain::Replica = crate::chain::Replica::new(2).expect("tree");
+        let insert = |tree: &mut crate::chain::Replica, st: &polymesh_dart::AccountAssetState| {
+            let leaf = st
+                .current_commitment()
+                .expect("commitment")
+                .as_leaf_value()
+                .expect("leaf");
+            tree.insert(leaf).expect("insert");
+        };
+        insert(&mut tree, &state);
+
+        let mut state = crate::prover_state::replay(
+            &sender,
+            &did,
+            ASSET,
+            &tree,
+            &[crate::prover_state::Operation::Mint { amount: MINTED }],
+        )
+        .expect("mint");
+        insert(&mut tree, &state);
+        tree.set_block_number(301).expect("block");
+
+        // R0 — what the reader prints before anything is affirmed.
+        let r0 = (state.current_state.balance, state.current_state.counter);
+        assert_eq!(
+            r0.0, MINTED,
+            "the mint is the sender's whole balance before the arc begins"
+        );
+
+        let leg_ref = LegRef::new(SettlementRef([8u8; 32]), 0);
+
+        // R1 — the sender affirms, and inclusion promotes.
+        build_sender_affirmation(&sender, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+            .expect("the sender affirmation builds");
+        assert!(state.commit_pending_state().expect("promote"));
+        insert(&mut tree, &state);
+        tree.set_block_number(302).expect("block");
+        let r1 = (state.current_state.balance, state.current_state.counter);
+
+        assert_eq!(
+            r1.0,
+            r0.0 - AMOUNT,
+            "the send DEBITS the balance by exactly the leg amount — there is no separate \
+             encumbrance field, which is why the leg amount is printed beside it"
+        );
+        assert_eq!(
+            r1.1,
+            r0.1 + 1,
+            "and raises the pending-transaction counter by one"
+        );
+
+        // R2 — the mediator rejects. THERE IS NO CALL TO MAKE HERE, and that is
+        // the point: `MediatorAffirmationProof` takes no `AccountAssetState`, so
+        // a rejection cannot reach an account. The assertion is that nothing
+        // moved, which is what proves the rejection alone releases nothing.
+        let r2 = (state.current_state.balance, state.current_state.counter);
+        assert_eq!(
+            r2, r1,
+            "a rejection must not move the sender's balance or counter — if this ever \
+             differs, the mediator has grown a reach into accounts that it must not have"
+        );
+
+        // R3 — the revert, promoted as inclusion would.
+        build_sender_revert(&sender, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+            .expect("the revert builds from the affirmed state");
+        assert!(state.commit_pending_state().expect("promote"));
+        let r3 = (state.current_state.balance, state.current_state.counter);
+
+        assert_eq!(
+            r3, r0,
+            "the revert restores the sender to the digit — `get_state_for_reversing_send` is \
+             the exact inverse of `get_state_for_send`, and A1 discharges on this equality"
+        );
+        assert_eq!(r3.0, MINTED, "balance back to the mint");
+        assert_eq!(r3.1, r0.1, "and the counter back to where it started");
+    }
 }

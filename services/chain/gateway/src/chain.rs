@@ -2778,6 +2778,235 @@ enum LegSender {
     Foreign,
 }
 
+/// THE SENDER'S STATE FOR ONE SETTLEMENT — C41's reader, A1's instrument.
+///
+/// # It reads and does nothing else
+///
+/// No signature, no submission, no database write, no cache write. `state_for`
+/// is deliberately NOT used: it writes the cache on a miss, and a measurement
+/// instrument that mutates what it measures is not one. This composes
+/// `read_cached` with `is_current` instead — the first reads, the second only
+/// asks the tree and the nullifier set.
+///
+/// # What the chain actually keeps, in the crate's words
+///
+/// There is NO "encumbered" field. `AccountState` carries `balance: Balance`
+/// and `counter: PendingTxnCounter`, and the send debits the balance outright:
+///
+/// ```text
+/// get_state_for_send(amount):            balance -= amount;  counter += 1
+/// get_state_for_reversing_send(amount):  balance += amount;  counter -= 1
+/// ```
+///
+/// The second is the exact inverse of the first, and that inversion IS the
+/// measurement. The encumbered AMOUNT is not in the account state at all — it
+/// lives in the settlement's leg — so this prints the leg amount beside the two
+/// figures, and one invocation carries every fact the reconciliation needs.
+///
+/// # The four readings this serves
+///
+/// R0 before the sender affirms · R1 after it (balance down by exactly the leg
+/// amount, counter up one) · R2 after the rejection, which MUST EQUAL R1
+/// because `MediatorAffirmationProof` takes no `AccountAssetState` and so
+/// touches no account · R3 after the revert, which MUST EQUAL R0 in both
+/// figures. R2 = R1 is a measurement, not a gap: it proves the rejection alone
+/// releases nothing.
+///
+/// # Three senders, and none of them printed as a number it does not know
+///
+/// A leg's sender is ours, custodied-but-unbuilt, or foreign. Only the first
+/// has a balance we can decrypt. The other two are SAID, never rendered as
+/// zero — a reader prints what it cannot know as unknown.
+///
+/// # Staleness is reported, never silently served
+///
+/// `is_current` asks whether the cached state is still the chain's: leaf
+/// present AND nullifier absent. When it is not, this says so and names the
+/// remedy rather than printing a number that was true yesterday.
+#[tokio::main]
+pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
+    crate::warm_dart_parameters();
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let settlement_id: uuid::Uuid = settlement_uuid
+        .parse()
+        .with_context(|| format!("{settlement_uuid:?} is not a uuid"))?;
+
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    // THE TENANT, THROUGH THE QUEUE. `chain_settlements` is tenant-scoped with
+    // FORCE RLS, so reading it un-contexted returns zero rows and NO error —
+    // the silent-empty hazard. `chain_jobs` is the one table this role may read
+    // without a context (#103), and every job naming this settlement carries
+    // its tenant: `revert` keys on the settlement id, `mediate` on
+    // `settlement:verdict`.
+    //
+    // DISTINCT, NOT `limit 1`. If two tenants' jobs ever named one settlement
+    // id, taking the first would be a guess — ruling 30's pattern, one table
+    // over. There can only be one, so proving it costs nothing and assuming it
+    // costs everything.
+    let tenants: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select distinct tenant_id from chain_jobs
+          where domain_ref = $1::text or domain_ref like $1::text || ':%'",
+    )
+    .bind(settlement_id.to_string())
+    .fetch_all(db.untenanted_pool())
+    .await
+    .context("find the settlement's tenant through its jobs")?;
+    let tenant = match tenants.as_slice() {
+        [one] => *one,
+        [] => anyhow::bail!(
+            "no chain job names settlement {settlement_id}, so its tenant cannot be              established — this command reads a settlement that has been acted on"
+        ),
+        many => anyhow::bail!(
+            "settlement {settlement_id} is named by jobs in {} different tenants; refusing              to pick one",
+            many.len()
+        ),
+    };
+
+    #[allow(clippy::type_complexity)]
+    let header: Option<(Option<Vec<u8>>, uuid::Uuid, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, ca.id, ca.on_chain_asset_id, cs.domain_state
+                       from chain_settlements cs
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((settlement_ref, chain_asset_id, on_chain, domain_state)) = header else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+    let Some(on_chain) = on_chain else {
+        anyhow::bail!("the settlement's asset has no on-chain id — its burst never completed");
+    };
+    let on_chain = crate::widths::asset_id(on_chain)?;
+
+    let legs: Vec<(i16, Vec<u8>, i64)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select leg_id, sender_account_key, amount from chain_settlement_legs
+                      where settlement_id = $1 order by leg_id",
+                )
+                .bind(settlement_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlement's legs")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    println!("\n── the sender's state ───────────────────────────");
+    println!("settlement : {settlement_id}");
+    println!("domain     : {domain_state}");
+    println!(
+        "reference  : {}",
+        settlement_ref
+            .as_ref()
+            .map(|r| format!("0x{}", hex::encode(r)))
+            .unwrap_or_else(|| "not yet recorded".into())
+    );
+    println!("asset      : on-chain {on_chain}");
+    if legs.is_empty() {
+        println!("\nlegs       : none recorded — there is no sender to read");
+        return Ok(());
+    }
+
+    for (leg_id, sender_key, amount) in legs {
+        println!("\nleg {leg_id}");
+        println!("  leg amount : {amount}");
+        println!("  sender key : 0x{}", hex::encode(&sender_key));
+
+        let label = match sender_of(&db, tenant, sender_key).await? {
+            LegSender::Ours(label) => label,
+            // SAID, NOT ZEROED. We custody this key and have no reader for its
+            // account kind; printing 0 would be a number where there is none.
+            LegSender::Unbuilt(table) => {
+                println!(
+                    "  balance    : UNKNOWN — sent by a key we custody in {table}, for which \
+                     no state reader exists. Not foreign, and not zero."
+                );
+                continue;
+            }
+            LegSender::Foreign => {
+                println!(
+                    "  balance    : UNKNOWN — sent by a key we do not hold. A stranger's \
+                     balance is not ours to decrypt (C8), and no figure can be reported."
+                );
+                continue;
+            }
+        };
+
+        let ctx = crate::burst::BurstContext::open(&config, &master, &label).await?;
+        let (account_key, _) = ctx.subject_keys.public_key_bytes()?;
+        let cached =
+            crate::prover_state::read_cached(&db, &master, tenant, chain_asset_id, &account_key)
+                .await?;
+        let cached = match cached {
+            Ok(c) => c,
+            Err(miss) => {
+                println!(
+                    "  balance    : UNKNOWN — no cached account state ({miss:?}). This reader \
+                     does not build one, deliberately: resolving would WRITE the cache, and a \
+                     measurement that mutates its subject is not one. Run a job that resolves \
+                     it, then read again."
+                );
+                continue;
+            }
+        };
+
+        // STALENESS IS REPORTED, NEVER SILENTLY SERVED. `is_current` is the
+        // leaf-and-nullifier pair: present in the tree AND unspent.
+        let tree = build_account_replica(&ctx.api).await?;
+        let spent = crate::prover_state::ChainNullifiers(&ctx.api);
+        let current = crate::prover_state::is_current(&tree, &spent, &cached.state).await?;
+
+        let state = &cached.state.current_state;
+        println!("  balance    : {}", state.balance);
+        println!(
+            "  counter    : {}  (pending transactions outstanding)",
+            state.counter
+        );
+        println!(
+            "  pending    : {}",
+            match &cached.state.pending_state {
+                Some(p) => format!(
+                    "provisional state present — balance {}, counter {}",
+                    p.balance, p.counter
+                ),
+                None => "none — the committed state is the whole story".into(),
+            }
+        );
+        if current {
+            println!("  freshness  : CURRENT — this state is the chain's, checked just now");
+        } else {
+            println!(
+                "  freshness  : STALE — the chain has moved past this cached state. The \
+                 figures above are NOT current; run `chain-gateway watch-once` and \
+                 `chain-gateway drain-once` until the queue is empty, then read again."
+            );
+        }
+    }
+
+    Ok(())
+}
+
 /// Looks one leg's sender up across every table that holds custody keys.
 async fn sender_of(
     db: &crate::db::ChainDb,
