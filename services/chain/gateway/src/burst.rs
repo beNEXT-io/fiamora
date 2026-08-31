@@ -1493,6 +1493,105 @@ pub fn build_sender_revert(
 ///
 /// The pallet call is `sender_affirmation`, read from the committed metadata
 /// rather than remembered.
+/// H1'S DOOR — submits a `create_settlement` whose reference was NEVER recorded.
+///
+/// # Why this exists, and why it is fenced
+///
+/// Production's `submit_settlement` demands a `ReferencePersisted` token that
+/// only `reconcile::record_settlement_ref` can mint, so "submitting before
+/// recording does not compile" (F1). F1's guarantee is precisely: **a settlement
+/// THE PLATFORM raises is recorded before it is submitted.**
+///
+/// A stranger's settlement is not platform-raised — that is the entire point of
+/// H1. The watcher must classify it `origin='external'` on its OWN evidence,
+/// which it can only do if no row of ours anticipates it. So this door does not
+/// breach F1's guarantee; it exists so the gate can simulate a party F1 never
+/// governed.
+///
+/// THE FENCE EXISTS BECAUSE A DOOR IS A DOOR. Built without `--features
+/// harness`, this function is not in the binary, so no argument about who may
+/// call it can arise.
+#[cfg(feature = "harness")]
+pub async fn submit_unrecorded_settlement(
+    ctx: &mut BurstContext,
+    built: &BuiltSettlement,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &built.encoded[..]).context("proof into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .create_settlement(chain_proof)?;
+    let mut res = submit(ctx, "create_settlement (UNRECORDED, harness)", call).await?;
+    confirm("create_settlement (UNRECORDED, harness)", &mut res).await
+}
+
+/// H1'S PROOF — a settlement built from a STRANGER's keys against OUR asset.
+///
+/// Mirrors `build_settlement` with two differences that are the whole point:
+/// the sender and receiver are the stranger's own keys, and the asset's seats
+/// are READ FROM THE CHAIN rather than assumed from our platform key. A real
+/// stranger has no access to our database; it reads the asset's registered
+/// mediator and auditor keys off the ledger, which is public, and encrypts to
+/// them. That is what makes our watcher able to open the leg at all.
+#[cfg(feature = "harness")]
+#[allow(clippy::too_many_arguments)]
+pub fn build_stranger_settlement(
+    sender: &crate::keys::ConfidentialKeys,
+    receiver: &crate::keys::ConfidentialKeys,
+    asset_id: u32,
+    amount: u64,
+    mediator_keys: &[polymesh_dart::EncryptionPublicKey],
+    auditor_keys: &[polymesh_dart::EncryptionPublicKey],
+    mediator_accounts: &[polymesh_dart::AccountPublicKey],
+    asset_root: &AssetRootAtBlock,
+) -> Result<BuiltSettlement> {
+    crate::warm_dart_parameters();
+    use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits, SettlementBuilder};
+
+    let pairs: Vec<_> = mediator_accounts
+        .iter()
+        .zip(mediator_keys.iter())
+        .map(|(a, e)| (*a, *e))
+        .collect();
+    let asset_state = AssetState::new::<PolymeshLimits>(asset_id, &pairs, auditor_keys)
+        .map_err(|e| anyhow::anyhow!("asset state for {asset_id} from chain-read seats: {e:?}"))?;
+
+    let mut leg = LegBuilder::new(
+        sender.inner().public_keys(),
+        receiver.inner().public_keys(),
+        asset_state,
+        amount,
+        Vec::new(),
+    );
+    leg.config.reveal_asset_id = true;
+
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    let proof = SettlementBuilder::<PolymeshLimits>::new_root(
+        b"fiamora",
+        asset_root.block_number,
+        asset_root.root.clone(),
+    )
+    .leg(leg)
+    .build(&mut rng)
+    .map_err(|e| anyhow::anyhow!("build stranger settlement proof: {e:?}"))?;
+
+    let settlement_ref = proof.settlement_ref().0.to_vec();
+    let encoded = proof.encode();
+    println!(
+        "  stranger settlement proof: {} bytes, bound to asset root at block {} ({}s old) — ref 0x{}",
+        encoded.len(),
+        asset_root.block_number,
+        asset_root.age.as_secs(),
+        hex::encode(&settlement_ref)
+    );
+    Ok(BuiltSettlement {
+        settlement_ref,
+        encoded,
+    })
+}
+
 pub async fn submit_sender_affirmation(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,

@@ -162,6 +162,26 @@ unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("ink", "d
 default = ["serde"]
 serde = ["dep:serde", "polymesh-api-client/serde", "codec/serde", "dep:serde-big-array"]
 
+# `harness` — THE GATE'S HANDS, ABSENT FROM THE PRODUCTION BINARY (ruling 32a).
+#
+# OFF BY DEFAULT, and that is the whole mechanism. The gate needs to raise a
+# settlement the platform did NOT raise — a stranger's — which means submitting
+# a `create_settlement` whose reference was never recorded. Production's
+# `submit_settlement` cannot do that: it demands a `ReferencePersisted` token
+# only `reconcile::record_settlement_ref` can mint, so "submitting before
+# recording does not compile" (F1).
+#
+# F1's guarantee is "a settlement THE PLATFORM raises is recorded before it is
+# submitted". A stranger's settlement is not platform-raised — that is the
+# entire point of the act — so this door does not breach that guarantee; it
+# exists so the gate can simulate a party F1 never governed.
+#
+# THE FENCE EXISTS BECAUSE A DOOR IS A DOOR. Built without this feature, the
+# binary does not contain the unrecorded-submission path at all, so no argument
+# about who may call it can arise. Build the gate's copy with
+# `--features harness`; ship without it.
+harness = []
+
 # ISSUE #95 REMOVED THE FEATURE THAT USED TO LIVE HERE.
 #
 # `live-metadata` switched `polymesh-api` to `download_metadata` — codegen from a

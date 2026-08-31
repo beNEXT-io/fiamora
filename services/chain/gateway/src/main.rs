@@ -60,6 +60,47 @@ fn main() -> Result<()> {
             }
             fiamora_chain_gateway::chain::decrypt_balance(&asset)
         }
+        // H1 STEP 1 — BEHIND THE `harness` FEATURE (ruling 32a decision 2).
+        // Built without it, this arm does not exist and neither does the
+        // unrecorded-submission path it leads to.
+        #[cfg(feature = "harness")]
+        "stranger-raise" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            let asset = std::env::args().nth(3).unwrap_or_default();
+            let tokens = std::env::args().nth(4).unwrap_or_default();
+            if tag.is_empty() || asset.is_empty() || tokens.is_empty() {
+                eprintln!("usage: chain-gateway stranger-raise <tag> <on-chain-asset-id> <tokens>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_raise(&tag, &asset, &tokens)
+        }
+        #[cfg(feature = "harness")]
+        "stranger-onboard" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            if tag.is_empty() {
+                eprintln!("usage: chain-gateway stranger-onboard <tag>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_onboard(&tag)
+        }
+        #[cfg(feature = "harness")]
+        "stranger-status" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            if tag.is_empty() {
+                eprintln!("usage: chain-gateway stranger-status <tag>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_status(&tag)
+        }
+        #[cfg(feature = "harness")]
+        "stranger-keys" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            if tag.is_empty() {
+                eprintln!("usage: chain-gateway stranger-keys <tag>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_keys(&tag)
+        }
         // H2 — A TEST-HARNESS ACT (ruling 32). Builds and SUBMITS our leg's
         // sender affirmation, the one act Part 4 needs and the drain does not
         // provide: there is no sender-affirm runner on this branch, and the
@@ -131,6 +172,8 @@ fn main() -> Result<()> {
             eprintln!(
                 "  sender-affirm <settlement>  HARNESS: build and submit our leg's affirmation"
             );
+            #[cfg(feature = "harness")]
+            eprintln!("  stranger-keys <tag>  HARNESS: mint a stranger, print its address only");
             eprintln!("  onboard           ask testnet onboarding for an identity");
             eprintln!("  tokenize <id> <n> <entity>  run one burst by hand (development driver)");
             std::process::exit(2);

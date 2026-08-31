@@ -2778,6 +2778,489 @@ enum LegSender {
     Foreign,
 }
 
+/// H1 STEP 3 — the stranger raises a settlement in OUR asset (ruling 32a, D3).
+///
+/// # What is being measured
+///
+/// D3 asked whether `create_settlement` accepts a sender whose CONFIDENTIAL
+/// account was never registered in the pallet. **MEASURED, AND THE ANSWER IS
+/// YES** — accepted first try, `SettlementCreated` + `ExtrinsicSuccess`,
+/// extrinsic `0xaf2da6d0…` in block 25667898.
+///
+/// So the calibration now reads in full: **creation is permitted toward an
+/// unregistered receiver (Phase-0) and from an unregistered sender (D3) — the
+/// platform's preconditions are ours alone, by design, measured on both sides.
+/// That is the reason the refusal arc exists.** The chain will let anyone raise
+/// a settlement in our asset; what it will not do is move the tokens without
+/// our mediator, and the refusal is how we decline.
+///
+/// THE TARGET ASSET IS A PARAMETER, never a constant. D3 was measured against
+/// abandoned asset 31, but Part 3 runs against whatever asset the sitting
+/// tokenized — an act hardwired to one id is a tool that cannot perform its own
+/// step.
+///
+/// # Why the settlement is honestly external
+///
+/// No `chain_settlements` row is written, so tier 1 cannot match it and the
+/// watcher must classify it on its own evidence — trial decryption under our
+/// seat key. That is why `submit_unrecorded_settlement` exists and why it is
+/// fenced.
+///
+/// Both leg parties are the STRANGER's own keys, so `UNKNOWN_COUNTERPARTY` is
+/// the truth rather than a simulation. The asset's seats are READ FROM THE
+/// CHAIN, as a stranger with no access to our database would read them.
+///
+/// The stranger signs and pays throughout. Our platform signer is not touched.
+#[cfg(feature = "harness")]
+#[tokio::main]
+pub async fn stranger_raise(tag: &str, on_chain_asset: &str, tokens: &str) -> Result<()> {
+    crate::warm_dart_parameters();
+    use crate::keys::{DerivationLabel, MasterKeySource};
+
+    let config = Config::from_env()?;
+    let stranger = load_stranger(tag)?;
+    let amount: u64 = tokens.parse().context("tokens is not a whole number")?;
+    anyhow::ensure!(amount > 0, "a settlement of zero tokens measures nothing");
+    // THE ON-CHAIN ASSET ID, NOT A DOMAIN UUID — and this is a correction worth
+    // recording. The first draft resolved the asset through `chain_jobs` and
+    // `chain_assets`, which is how every OTHER command finds an asset. That was
+    // wrong here for a reason that goes past convenience: A STRANGER HAS NO
+    // ACCESS TO OUR DATABASE. Requiring one made the harness depend on rows a
+    // real external party could never see, and would have quietly made this act
+    // less external than it claims to be.
+    //
+    // It now takes what is public — the on-chain id — and reads everything else
+    // off the ledger. The command touches no database at all.
+    let on_chain = crate::widths::asset_id(
+        on_chain_asset
+            .parse::<i64>()
+            .context("the on-chain asset id is not a number")?,
+    )?;
+
+    let sender_label = DerivationLabel::issuer(tag);
+    let mut ctx = crate::burst::BurstContext::open(&config, &stranger, &sender_label).await?;
+    // A SECOND PARTY, ALSO NOT OURS. Both ends must fail to resolve for
+    // UNKNOWN_COUNTERPARTY to be the truth about this settlement.
+    let receiver = stranger.confidential(&DerivationLabel::investor(tag))?;
+
+    println!("── the stranger raises (HARNESS, D3) ────────────");
+    println!("tag        : {tag}");
+    println!(
+        "signer     : {}  (the stranger's own)",
+        ctx.signer.address()
+    );
+    println!("asset      : on-chain {on_chain}  (read from the ledger, not our database)");
+    println!("amount     : {amount}");
+
+    // THE SEATS, FROM THE CHAIN. A stranger cannot read our database.
+    let readback = read_asset_back(&ctx.api, on_chain).await?;
+    let mut mediator_keys = Vec::new();
+    let mut mediator_accounts = Vec::new();
+    let mut auditor_keys = Vec::new();
+    for seat in &readback.seats {
+        let enc: polymesh_dart::EncryptionPublicKey =
+            Decode::decode(&mut &seat.encryption_key[..]).context("seat encryption key")?;
+        if seat.is_mediator {
+            let acct_bytes = seat
+                .account_key
+                .as_ref()
+                .context("a mediator seat with no account key")?;
+            let acct: polymesh_dart::AccountPublicKey =
+                Decode::decode(&mut &acct_bytes[..]).context("seat account key")?;
+            mediator_keys.push(enc);
+            mediator_accounts.push(acct);
+        }
+        if seat.is_auditor {
+            auditor_keys.push(enc);
+        }
+    }
+    println!(
+        "seats      : {} read from chain — {} mediator, {} auditor",
+        readback.seats.len(),
+        mediator_keys.len(),
+        auditor_keys.len()
+    );
+    anyhow::ensure!(
+        !mediator_keys.is_empty(),
+        "the asset registers no mediator seat on chain — our key could not gate this settlement, \
+         and the watcher could not open its legs"
+    );
+
+    // D3's STARTING STATE, reported before the attempt so the record is honest
+    // about what was tried.
+    let encoded = ctx.subject_keys.inner().public_keys().acct.encode();
+    let chain_key = Decode::decode(&mut &encoded[..]).context("sender key into the chain type")?;
+    let sender_registered = ctx
+        .api
+        .query()
+        .confidential_assets()
+        .account_did(chain_key)
+        .await
+        .context("read AccountDid for the stranger's sender account")?;
+    println!(
+        "sender acct: {}",
+        match &sender_registered {
+            Some(d) => format!("REGISTERED to 0x{}", hex::encode(d.0)),
+            None => "UNREGISTERED — this is what D3 asks about".into(),
+        }
+    );
+
+    let root = crate::burst::current_asset_root(&ctx).await?;
+    let built = crate::burst::build_stranger_settlement(
+        &ctx.subject_keys,
+        &receiver,
+        on_chain,
+        amount,
+        &mediator_keys,
+        &auditor_keys,
+        &mediator_accounts,
+        &root,
+    )?;
+
+    println!("\nattempting create_settlement, UNRECORDED and unregistered…");
+    match crate::burst::submit_unrecorded_settlement(&mut ctx, &built).await {
+        Ok(evidence) => {
+            println!("\n✓ THE CHAIN ACCEPTED IT — D3's answer is YES");
+            println!(
+                "  create_settlement accepts a sender whose confidential account is unregistered."
+            );
+            println!("  ref       : 0x{}", hex::encode(&built.settlement_ref));
+            println!("  extrinsic : 0x{}", hex::encode(&evidence.extrinsic_hash));
+            println!(
+                "  block     : {} ({})",
+                evidence.block_number, evidence.block_hash
+            );
+            println!("  subscan   : {}", evidence.subscan());
+            println!("  events    : {}", evidence.events.len());
+            for e in &evidence.events {
+                println!("    {e}");
+            }
+            println!(
+                "\nNo chain_settlements row was written. The watcher must classify this on its \
+                 own evidence:\n    chain-gateway watch-once\n    chain-gateway interpret-once"
+            );
+        }
+        Err(e) => {
+            println!("\n✗ THE CHAIN REFUSED IT — D3's answer is NO");
+            println!("  create_settlement requires the sender's confidential account registered.");
+            println!("  refusal   : {e}");
+            println!("  refusal   : {e:?}");
+            println!(
+                "\nThe ruled next step is the stranger registering ITS OWN account, with its own \
+                 signer and its own nonce, then retrying:\n    chain-gateway stranger-register {tag} {on_chain_asset}"
+            );
+            anyhow::bail!("D3 measured: create_settlement refused an unregistered sender");
+        }
+    }
+    Ok(())
+}
+
+/// H1 STEP 2b — onboard the stranger, AS THE STRANGER (ruling 32a).
+///
+/// Reached only when `stranger-status` reports the identity layer unsettled:
+/// the funding was a bare transfer, so the key holds POLYX and no DID, and
+/// Polymesh will not accept an extrinsic from an account it has no identity
+/// for.
+///
+/// # As the stranger, never as us
+///
+/// The ruling's words, and they are load-bearing. This calls the SAME public
+/// testnet onboarding endpoint any participant would use, with the STRANGER's
+/// own signing key. Nothing of ours signs, sponsors or vouches for it — an
+/// identity we procured on its behalf would make the stranger our creature
+/// again, and the detection it exists to exercise would be theatre.
+///
+/// Onboarding also grants POLYX of its own, so the funding hand-act may prove
+/// to have been unnecessary. That is recorded rather than hidden: the next
+/// gate's runbook should know which step actually pays.
+#[cfg(feature = "harness")]
+#[tokio::main]
+pub async fn stranger_onboard(tag: &str) -> Result<()> {
+    use crate::keys::{DerivationLabel, MasterKeySource};
+    use std::time::Duration;
+
+    let config = Config::from_env()?;
+    let stranger = load_stranger(tag)?;
+    // `platform_tier0` under the stranger's root — the key `BurstContext` signs
+    // with, which is the only key whose identity matters for the raise.
+    let key = stranger.signing(&DerivationLabel::platform_tier0())?;
+    let api = Api::new(&config.node_ws).await?;
+
+    println!("── onboarding the stranger (HARNESS) ────────────");
+    println!("tag        : {tag}");
+    println!("address    : {}", key.address());
+
+    if let Some(did) = did_for(&api, key.account_id()).await? {
+        println!("already onboarded: {}", did.hex());
+        return Ok(());
+    }
+
+    let before = api
+        .query()
+        .system()
+        .account(key.account_id().into())
+        .await?
+        .data
+        .free;
+    println!("balance before: {before}");
+
+    println!("requesting an identity from the public testnet endpoint, as the stranger");
+    crate::identity::onboard(&key).await?;
+
+    for attempt in 1..=10 {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        if let Some(did) = did_for(&api, key.account_id()).await? {
+            let after = api
+                .query()
+                .system()
+                .account(key.account_id().into())
+                .await?
+                .data
+                .free;
+            println!("\n✓ the chain confirms: {}", did.hex());
+            println!(
+                "balance after : {after}  (delta {})",
+                after as i128 - before as i128
+            );
+            return Ok(());
+        }
+        println!("  not on chain yet (attempt {attempt}/10)");
+    }
+    anyhow::bail!(
+        "onboarding did not land within a minute. The endpoint accepted the request but the \
+         chain shows no identity — report this rather than retrying blindly."
+    )
+}
+
+/// H1 STEP 2 — what the chain knows about the stranger (ruling 32a, D3).
+///
+/// # Two layers, deliberately not conflated
+///
+/// The IDENTITY layer is a substrate key plus a DID. Polymesh will not accept
+/// an extrinsic from an account it has no identity for — `BurstContext::open`
+/// already encodes that fact for our own signer, and it applies to a stranger
+/// identically. Whether the funding hand-act settled this layer is a question
+/// about what that extrinsic WAS: a bare transfer leaves the key unable to act
+/// at all; an onboarding grants a DID along with the POLYX.
+///
+/// The CONFIDENTIAL-ACCOUNT layer is registration in the confidential-assets
+/// pallet, and it is D3's actual open question: whether `create_settlement`
+/// accepts a sender whose confidential account was never registered.
+///
+/// This reports the first so the second can be measured rather than assumed.
+#[cfg(feature = "harness")]
+#[tokio::main]
+pub async fn stranger_status(tag: &str) -> Result<()> {
+    use crate::keys::{DerivationLabel, MasterKeySource};
+    let config = Config::from_env()?;
+    let stranger = load_stranger(tag)?;
+    // The same two labels the raise will use: the context signs with
+    // `platform_tier0` under this root, and the sender is `issuer(tag)`.
+    let signing = stranger.signing(&DerivationLabel::platform_tier0())?;
+    let confidential = stranger.confidential(&DerivationLabel::issuer(tag))?;
+
+    let api = Api::new(&config.node_ws)
+        .await
+        .with_context(|| format!("connect to {}", config.node_ws))?;
+
+    println!("── the stranger's chain status (HARNESS) ────────");
+    println!("tag        : {tag}");
+    println!("address    : {}", signing.address());
+
+    let account = api
+        .query()
+        .system()
+        .account(signing.account_id().into())
+        .await
+        .context("read System::Account for the stranger")?;
+    let free = account.data.free;
+    println!(
+        "balance    : {}.{:06} POLYX  (raw {free})",
+        free / 1_000_000,
+        free % 1_000_000
+    );
+    println!("nonce      : {}", account.nonce);
+
+    // LAYER ONE — the identity. This is what the funding act did or did not do.
+    let did = crate::chain::did_for(&api, signing.account_id()).await?;
+    match &did {
+        Some(d) => println!(
+            "DID        : 0x{}  — the identity layer IS settled",
+            hex::encode(d.0)
+        ),
+        None => println!(
+            "DID        : NONE — the identity layer is NOT settled. The funding was a bare \
+             transfer, and Polymesh will not accept an extrinsic from an account it has no \
+             identity for. The stranger cannot act until it is onboarded."
+        ),
+    }
+
+    // LAYER TWO — the confidential account. D3's question is whether a
+    // settlement may NAME this key as a sender while the pallet holds no
+    // registration for it. Reported, never assumed: the answer is the chain's.
+    // Encoded then decoded into the chain's own type, exactly as
+    // `register_accounts` does — the two crates carry distinct types for one key.
+    let encoded = confidential.inner().public_keys().acct.encode();
+    let chain_key = Decode::decode(&mut &encoded[..]).context("account key into the chain type")?;
+    let registered = api
+        .query()
+        .confidential_assets()
+        .account_did(chain_key)
+        .await
+        .context("read ConfidentialAssets::AccountDid for the stranger")?;
+    match registered {
+        Some(d) => println!(
+            "conf acct  : REGISTERED to DID 0x{} — D3 cannot be measured on this key",
+            hex::encode(d.0)
+        ),
+        None => println!(
+            "conf acct  : UNREGISTERED — this is the state D3 asks about, and the state the \
+             raise will attempt from"
+        ),
+    }
+
+    println!();
+    match did {
+        Some(_) => println!("READY: the stranger can sign. Proceed to the raise."),
+        None => println!(
+            "BLOCKED: the stranger holds POLYX but no identity. This is a FINDING, not a \
+             detail to work around — report it before going further."
+        ),
+    }
+    Ok(())
+}
+
+/// Reads a stranger's material back from its 0600 file. The seed never prints.
+#[cfg(feature = "harness")]
+fn load_stranger(tag: &str) -> Result<crate::keys::EnvMasterSeed> {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.local")
+        .join(format!("stranger-{tag}.env"));
+    let body = std::fs::read_to_string(&file).with_context(|| {
+        format!(
+            "read {} — has `stranger-keys {tag}` been run?",
+            file.display()
+        )
+    })?;
+    for line in body.lines() {
+        if let Some(v) = line.strip_prefix("STRANGER_SEED=") {
+            return Ok(crate::keys::EnvMasterSeed::new(v.trim().to_string()));
+        }
+    }
+    anyhow::bail!("{} holds no STRANGER_SEED", file.display())
+}
+
+/// H1 STEP 1 — mint a stranger, print only its address (ruling 32a).
+///
+/// # A stranger must actually be a stranger
+///
+/// The gate needs a settlement whose sender is a party we do not custody, so
+/// that `UNKNOWN_COUNTERPARTY` is the TRUTH rather than a simulation. That
+/// requires key material with no relationship to `CHAIN_MASTER_SEED`: derived
+/// from it, however obscurely, and `sender_of` would eventually be able to
+/// recognise its own — the finding would be theatre.
+///
+/// So the root here is 32 bytes from the OS RNG, and the SAME derivation
+/// machinery hangs off it. Different root, identical mechanism: the stranger is
+/// a peer of the platform, not a puppet of it.
+///
+/// # The secret never crosses the terminal
+///
+/// C8's law, and the one `export-observer` already lives under: key material
+/// leaves only into a file, created 0600 AT CREATION rather than chmod'ed
+/// afterwards — a file born 0644 has already been readable. The address is the
+/// only thing printed, because the address is the only thing the funding
+/// hand-act needs.
+///
+/// Treat the stranger as BURNED after the gate, exactly as the observer keys are.
+#[cfg(feature = "harness")]
+#[tokio::main]
+pub async fn stranger_keys(tag: &str) -> Result<()> {
+    use crate::keys::{DerivationLabel, MasterKeySource};
+    use std::io::Write as _;
+
+    // FIRST, AND FOR C4. This command writes secret key material to disk, so it
+    // is the last place that guard should be skipped.
+    let config = Config::from_env()?;
+    anyhow::ensure!(
+        !tag.is_empty(),
+        "a tag is required — it names the stranger's file, and a gate that ran twice \
+         must not overwrite the first stranger's material"
+    );
+
+    // INDEPENDENT ENTROPY. Not HKDF of ours, not a constant, not a seed with a
+    // memorable shape: 32 bytes from the OS.
+    let mut seed = [0u8; 32];
+    {
+        use rand::RngCore as _;
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+    }
+    let seed_hex = hex::encode(seed);
+    let stranger = crate::keys::EnvMasterSeed::new(seed_hex.clone());
+
+    // The stranger's own two key classes, under its own root. The label is
+    // `issuer` because on ITS side of the world it is the sender of its own
+    // asset movement — the namespace is the stranger's, not ours.
+    // THE SIGNER IS `platform_tier0` UNDER THE STRANGER'S ROOT, and this cost a
+    // funding hand-act to learn. `BurstContext::open` derives its signer from
+    // `DerivationLabel::platform_tier0()` REGARDLESS of the label it is handed —
+    // the label selects `subject_keys`, not the signer. So the first draft
+    // printed `issuer(tag)`'s address, the founder funded it, and the raise then
+    // refused because the key it would actually sign with had no identity.
+    //
+    // The address printed here is now the one the context will use. Different
+    // roots, same machinery: this is the stranger's Tier-0 seat.
+    let signer_label = DerivationLabel::platform_tier0();
+    let subject_label = DerivationLabel::issuer(tag);
+    let signing = stranger.signing(&signer_label)?;
+    let confidential = stranger.confidential(&subject_label)?;
+    let address = signing.address();
+    let acct = hex::encode(confidential.inner().public_keys().acct.encode());
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.local");
+    std::fs::create_dir_all(&dir).context("create services/chain/.local")?;
+    let file = dir.join(format!("stranger-{tag}.env"));
+    anyhow::ensure!(
+        !file.exists(),
+        "{} already exists — refusing to overwrite a stranger's material, which would \
+         orphan whatever was funded under it",
+        file.display()
+    );
+
+    // 0600 AT CREATION. A file created 0644 and chmod'ed afterwards was
+    // world-readable for the width of that window.
+    let mut f = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&file)
+            .with_context(|| format!("create {} at 0600", file.display()))?
+    };
+    writeln!(
+        f,
+        "# THE STRANGER — ruling 32a H1. Independent of CHAIN_MASTER_SEED.\n\
+         # Testnet only. Treat as BURNED after the gate; never reuse.\n\
+         STRANGER_TAG={tag}\n\
+         STRANGER_SEED={seed_hex}\n\
+         STRANGER_ADDRESS={address}\n\
+         STRANGER_ACCOUNT_KEY=0x{acct}\n"
+    )
+    .context("write the stranger's material")?;
+
+    println!("── the stranger (TEST-HARNESS ACT) ──────────────");
+    println!("network    : {:?}", config.network);
+    println!("tag        : {tag}");
+    println!("address    : {address}");
+    println!("material   : {} (0600, never printed)", file.display());
+    println!();
+    println!("NEXT — a founder hand-act, as ruled: fund this address at the testnet faucet.");
+    println!("  https://faucet.polymesh.live/  (or the testnet faucet in use)");
+    println!("Then run:  chain-gateway stranger-raise {tag} <domain-asset-uuid> <tokens>");
+    Ok(())
+}
+
 /// THE TENANT A SETTLEMENT BELONGS TO, established through the queue.
 ///
 /// `chain_settlements` is tenant-scoped with FORCE RLS, so reading it
