@@ -60,6 +60,18 @@ fn main() -> Result<()> {
             }
             fiamora_chain_gateway::chain::decrypt_balance(&asset)
         }
+        // H2 — A TEST-HARNESS ACT (ruling 32). Builds and SUBMITS our leg's
+        // sender affirmation, the one act Part 4 needs and the drain does not
+        // provide: there is no sender-affirm runner on this branch, and the
+        // claim/affirm wiring is PR 9's. `serve` must be off.
+        "sender-affirm" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway sender-affirm <domain-settlement-uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::sender_affirm(&settlement)
+        }
         // C41'S READER — read-only, and the one instrument the refusal arc's
         // three measurements need. Dials a node to check freshness, so it keeps
         // the walkthrough's company and stays out of the gate (C54).
@@ -115,6 +127,9 @@ fn main() -> Result<()> {
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!(
                 "  sender-state <settlement>  a settlement's sender: balance, counter, leg amount"
+            );
+            eprintln!(
+                "  sender-affirm <settlement>  HARNESS: build and submit our leg's affirmation"
             );
             eprintln!("  onboard           ask testnet onboarding for an identity");
             eprintln!("  tokenize <id> <n> <entity>  run one burst by hand (development driver)");

@@ -1483,6 +1483,31 @@ pub fn build_sender_revert(
 }
 
 /// Submits a sender revert and confirms it.
+/// Submits a sender affirmation — the act that ENCUMBERS the sender's balance.
+///
+/// A TEST-HARNESS SUBMITTER, and the only caller is `chain::sender_affirm`.
+/// There is no runner for the sender side (register entry 17 carries the
+/// claim/affirm wiring to PR 9); this exists so the gate can perform by hand
+/// the one act Part 4's four readings measure, and nothing in the production
+/// drain reaches it.
+///
+/// The pallet call is `sender_affirmation`, read from the committed metadata
+/// rather than remembered.
+pub async fn submit_sender_affirmation(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::SenderAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof = Decode::decode(&mut &proof.encode()[..])
+        .context("the sender affirmation into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .sender_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "sender_affirmation", call).await?;
+    confirm("sender_affirmation", &mut res).await
+}
+
 pub async fn submit_sender_revert(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,

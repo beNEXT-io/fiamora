@@ -2778,6 +2778,259 @@ enum LegSender {
     Foreign,
 }
 
+/// THE TENANT A SETTLEMENT BELONGS TO, established through the queue.
+///
+/// `chain_settlements` is tenant-scoped with FORCE RLS, so reading it
+/// un-contexted returns zero rows and NO error — the silent-empty hazard.
+/// `chain_jobs` is the one table this role may read without a context (#103),
+/// and every job naming a settlement carries its tenant: `revert` keys on the
+/// settlement id, `mediate` on `settlement:verdict`.
+///
+/// DISTINCT, NOT `limit 1`. If two tenants' jobs ever named one settlement id,
+/// taking the first would be a guess — ruling 30's pattern, one table over.
+/// There can only be one, so proving it costs nothing and assuming it costs
+/// everything.
+///
+/// ONE DEFINITION because two commands need it, and two copies of one lookup
+/// agree with each other forever.
+async fn tenant_of_settlement(
+    db: &crate::db::ChainDb,
+    settlement_id: uuid::Uuid,
+) -> Result<uuid::Uuid> {
+    let tenants: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select distinct tenant_id from chain_jobs
+          where domain_ref = $1::text or domain_ref like $1::text || ':%'",
+    )
+    .bind(settlement_id.to_string())
+    .fetch_all(db.untenanted_pool())
+    .await
+    .context("find the settlement's tenant through its jobs")?;
+    match tenants.as_slice() {
+        [one] => Ok(*one),
+        [] => anyhow::bail!(
+            "no chain job names settlement {settlement_id}, so its tenant cannot be \
+             established — these commands act on a settlement that has been acted on"
+        ),
+        many => anyhow::bail!(
+            "settlement {settlement_id} is named by jobs in {} different tenants; refusing \
+             to pick one",
+            many.len()
+        ),
+    }
+}
+
+/// H2 — A TEST-HARNESS ACT: build and submit OUR leg's sender affirmation.
+///
+/// # Why this is a hand act and not a runner
+///
+/// There is no sender-affirm runner on this branch and deliberately so: the
+/// claim/affirm wiring is PR 9's, carried there by ADR-0009 register entry 17.
+/// Part 4 of the gate runbook nevertheless needs the sender's balance to move,
+/// because R1 = R0 − leg amount is the measurement A1 discharges on. So this is
+/// the hand that performs the one act the gate needs and the drain does not
+/// provide. It is named a harness act here, in its doc, and in its output.
+///
+/// `serve` must be OFF while this runs, exactly as for `drain-once`: a worker
+/// holding the same asset would race this command's replica and cache.
+///
+/// # Ruling 23's discipline, verbatim
+///
+/// The proof advances the account into `pending_state` and `current_state` does
+/// NOT move. `commit_after_inclusion` is called only after the chain confirms a
+/// block, so a proof built and lost leaves the cache BEHIND the chain — the one
+/// direction that heals, because a replay can catch up while nothing can undo a
+/// cache that ran ahead.
+///
+/// # It asserts nothing about the balance
+///
+/// The debit is the GATE's reading, not this command's claim. It submits and
+/// reports; `sender-state` is what measures, and a founder reads R1 there. A
+/// command that asserted its own effect would be marking its own homework.
+#[tokio::main]
+pub async fn sender_affirm(settlement_uuid: &str) -> Result<()> {
+    crate::warm_dart_parameters();
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let settlement_id: uuid::Uuid = settlement_uuid
+        .parse()
+        .with_context(|| format!("{settlement_uuid:?} is not a uuid"))?;
+
+    let db = crate::db::ChainDb::connect(
+        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
+    )
+    .await?;
+
+    let tenant = tenant_of_settlement(&db, settlement_id).await?;
+
+    #[allow(clippy::type_complexity)]
+    let header: Option<(Option<Vec<u8>>, uuid::Uuid, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, ca.id, ca.on_chain_asset_id, cs.domain_state
+                       from chain_settlements cs
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((settlement_ref, chain_asset_id, on_chain, domain_state)) = header else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+    let Some(reference) = settlement_ref else {
+        anyhow::bail!(
+            "settlement {settlement_id} has no on-chain reference yet — its create_settlement \
+             has not confirmed, so there is no leg to affirm"
+        );
+    };
+    let Some(on_chain) = on_chain else {
+        anyhow::bail!("the settlement's asset has no on-chain id — its burst never completed");
+    };
+    let on_chain = crate::widths::asset_id(on_chain)?;
+    let settlement_ref = crate::burst::settlement_ref_from(&reference)?;
+
+    println!("── sender affirmation (TEST-HARNESS ACT) ────────");
+    println!("settlement : {settlement_id}");
+    println!("domain     : {domain_state}");
+    println!("reference  : 0x{}", hex::encode(&reference));
+    println!("asset      : on-chain {on_chain}");
+
+    let legs: Vec<(i16, Vec<u8>, i64)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select leg_id, sender_account_key, amount from chain_settlement_legs
+                      where settlement_id = $1 order by leg_id",
+                )
+                .bind(settlement_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlement's legs")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+    anyhow::ensure!(
+        !legs.is_empty(),
+        "settlement {settlement_id} carries no leg — there is nothing to affirm"
+    );
+
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+    let mut affirmed = 0usize;
+
+    for (leg_id, sender_key, amount) in legs {
+        let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
+        let tokens = crate::widths::tokens(amount)?;
+        println!("\nleg {leg_id}");
+        println!("  amount     : {amount}");
+
+        let label = match sender_of(&db, tenant, sender_key).await? {
+            LegSender::Ours(label) => label,
+            LegSender::Unbuilt(table) => {
+                println!(
+                    "  skipped    : sent by a key we custody in {table}, for which no sender \
+                     path exists. NOT foreign — the act simply is not built for that kind."
+                );
+                continue;
+            }
+            LegSender::Foreign => {
+                println!(
+                    "  skipped    : sent by a key we do not hold. A stranger affirms their own \
+                     leg; we cannot and must not."
+                );
+                continue;
+            }
+        };
+
+        let mut ctx = crate::burst::BurstContext::open(&config, &master, &label).await?;
+        // FRESH PER PROOF (F-A) — the proof binds to the tree as it stands now.
+        let tree = build_account_replica(&ctx.api).await?;
+        let spent = crate::prover_state::ChainNullifiers(&ctx.api);
+        let mut resolved = crate::prover_state::resolve_for_proof(
+            &db,
+            &master,
+            &ctx.subject_keys,
+            &seat.inner().enc,
+            &catalogue,
+            &ctx.did,
+            tenant,
+            chain_asset_id,
+            on_chain,
+            &tree,
+            &spent,
+            // An issuer sender opens with the mint (ruling 28).
+            true,
+        )
+        .await?;
+        println!("  state      : resolved from {:?}", resolved.source);
+
+        let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id_u8).await?;
+        let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id_u8);
+        let proof = crate::burst::build_sender_affirmation(
+            &ctx.subject_keys,
+            &leg_ref,
+            tokens,
+            &leg,
+            &mut resolved.state,
+            &tree,
+        )?;
+        let evidence = crate::burst::submit_sender_affirmation(&mut ctx, proof).await?;
+
+        println!("  extrinsic  : 0x{}", hex::encode(&evidence.extrinsic_hash));
+        println!(
+            "  block      : {} ({})",
+            evidence.block_number, evidence.block_hash
+        );
+        println!("  subscan    : {}", evidence.subscan());
+        println!("  events     : {}", evidence.events.len());
+        for e in &evidence.events {
+            println!("    {e}");
+        }
+
+        // THE CACHE, AND ONLY NOW — ruling 23. Written before, a lost
+        // acknowledgement leaves it AHEAD of the chain, which nothing heals.
+        crate::prover_state::commit_after_inclusion(
+            &db,
+            &master,
+            &ctx.subject_keys,
+            tenant,
+            chain_asset_id,
+            &mut resolved.state,
+            evidence.block_number,
+        )
+        .await?;
+        crate::reconcile::record_settlement_evidence(&db, tenant, settlement_id, &evidence).await?;
+        println!(
+            "  cache      : committed at block {}",
+            evidence.block_number
+        );
+        affirmed += 1;
+    }
+
+    anyhow::ensure!(
+        affirmed > 0,
+        "no leg of settlement {settlement_id} is sent by a key we hold — there was nothing \
+         for this act to affirm"
+    );
+    println!(
+        "\n✓ {affirmed} leg(s) affirmed. Read the debit with:\n    chain-gateway sender-state {settlement_id}"
+    );
+    Ok(())
+}
+
 /// THE SENDER'S STATE FOR ONE SETTLEMENT — C41's reader, A1's instrument.
 ///
 /// # It reads and does nothing else
@@ -2839,35 +3092,7 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
     )
     .await?;
 
-    // THE TENANT, THROUGH THE QUEUE. `chain_settlements` is tenant-scoped with
-    // FORCE RLS, so reading it un-contexted returns zero rows and NO error —
-    // the silent-empty hazard. `chain_jobs` is the one table this role may read
-    // without a context (#103), and every job naming this settlement carries
-    // its tenant: `revert` keys on the settlement id, `mediate` on
-    // `settlement:verdict`.
-    //
-    // DISTINCT, NOT `limit 1`. If two tenants' jobs ever named one settlement
-    // id, taking the first would be a guess — ruling 30's pattern, one table
-    // over. There can only be one, so proving it costs nothing and assuming it
-    // costs everything.
-    let tenants: Vec<uuid::Uuid> = sqlx::query_scalar(
-        "select distinct tenant_id from chain_jobs
-          where domain_ref = $1::text or domain_ref like $1::text || ':%'",
-    )
-    .bind(settlement_id.to_string())
-    .fetch_all(db.untenanted_pool())
-    .await
-    .context("find the settlement's tenant through its jobs")?;
-    let tenant = match tenants.as_slice() {
-        [one] => *one,
-        [] => anyhow::bail!(
-            "no chain job names settlement {settlement_id}, so its tenant cannot be              established — this command reads a settlement that has been acted on"
-        ),
-        many => anyhow::bail!(
-            "settlement {settlement_id} is named by jobs in {} different tenants; refusing              to pick one",
-            many.len()
-        ),
-    };
+    let tenant = tenant_of_settlement(&db, settlement_id).await?;
 
     #[allow(clippy::type_complexity)]
     let header: Option<(Option<Vec<u8>>, uuid::Uuid, Option<i64>, String)> = db
