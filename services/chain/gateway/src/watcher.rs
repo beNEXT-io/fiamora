@@ -315,19 +315,41 @@ pub enum Classification {
     },
     /// Neither. Other people's settlements are not ours to archive.
     Foreign,
-    /// COULD NOT BE DECIDED, and that is a state rather than a failure.
+    /// THE READ FAILED, and that is a state rather than a failure of ours.
     ///
     /// Tier 2 needs a leg to open. A `SettlementCreated` always carries its legs
-    /// in the harvested payload, so it is always decidable; any OTHER event
-    /// carries none, and the live `SettlementLegs` storage it would otherwise be
-    /// read from is cleaned up at finalization. When that read finds nothing —
-    /// or nothing decodable — the settlement is undecided, NOT foreign and NOT
-    /// an error.
+    /// in the harvested payload, so it is always decidable without a chain read.
+    /// Any OTHER event carries none and falls back to live `SettlementLegs`.
     ///
-    /// It is kept, so the interpreter can defer it, because dropping it would be
-    /// unrecoverable if the settlement is one of ours by adoption whose ingest
-    /// has not yet written its row. A foreign event kept is inert; a real event
-    /// dropped is gone.
+    /// # Absence and failure are different answers, and only one lands here
+    ///
+    /// An earlier draft of this doc said a read that "finds nothing" is
+    /// undecided. The code has never done that and should not: `Ok(None)` is the
+    /// chain ANSWERING — an observed absence — and it falls through to `Foreign`.
+    /// Only a read that FAILS (`Err`) is undecided. Doc and code are aligned here
+    /// deliberately, because a comment promising a graceful path the caller never
+    /// gets is the exact species of defect ruling 34 was about.
+    ///
+    /// Treating an observed absence as foreign is safe on four legs, and the
+    /// first is a condition rather than an argument:
+    ///
+    /// 1. THE CURSOR IS GAPLESS. Every block in our window is consumed, so a
+    ///    settlement's `SettlementCreated` is always seen — and always decidable
+    ///    from its own harvest. Were the cursor ever to gain a gap, a missed
+    ///    creation would make its follow-ups look foreign, and this reasoning
+    ///    would need revisiting with it.
+    /// 2. Ours match tier 1 regardless, adoption included: the row is written
+    ///    before the extrinsic exists.
+    /// 3. An external settlement classified at its creation already has a row by
+    ///    the time its follow-ups arrive, so those match tier 1 too.
+    /// 4. A settlement past `Finalized` is beyond refusal anyway — rejection is
+    ///    possible only while pending (DART), and nothing expires.
+    ///
+    /// # Why a failed read is kept rather than dropped
+    ///
+    /// The interpreter can defer it. Dropping would be unrecoverable if the
+    /// settlement is one of ours by adoption whose ingest has not yet written its
+    /// row; a foreign event kept is inert, and a real event dropped is gone.
     Undecided { why: String },
 }
 
@@ -707,15 +729,34 @@ pub async fn scan_once(
 ///
 /// # The defect this replaced, because it is worth not repeating
 ///
-/// This read the settlement's legs from LIVE `SettlementLegs` storage. The rest
-/// of the watcher already knew that storage is cleaned up at finalization —
-/// `legs_of` exists for exactly that reason, and this function's own doc said
-/// "tier 2 cannot classify it". But the code did not skip; it `?`-propagated a
-/// decode error from an emptied key, and because the cursor is GAPLESS that
-/// error wedged the watcher permanently on the stranger's block. It bit only
-/// EXTERNAL settlements — ours match by reference in tier 1 and never read a
-/// leg — which is why nothing caught it until the gate's first live external
-/// run.
+/// This read the settlement's legs from LIVE `SettlementLegs` storage, and
+/// `?`-propagated whatever came back. At the gate that read failed with
+/// `parity-scale-codec: Not enough data to fill buffer`, and because the cursor
+/// is GAPLESS the error wedged the watcher permanently on the stranger's block.
+/// It bit only EXTERNAL settlements — ours match by reference in tier 1 and
+/// never read a leg — which is why nothing caught it until the first live
+/// external run.
+///
+/// # What that failure was NOT, since the first account of it was wrong
+///
+/// The obvious story was "the legs were cleaned up at finalization, so the read
+/// hit an emptied key". It does not hold, on two counts. The stranger's
+/// settlement was PENDING — created at Part 3.1, affirmed by nobody, and the
+/// DART team confirm there is no expiry logic — so its legs were presumably in
+/// storage the whole time. And an absent key surfaces here as `Ok(None)`, which
+/// is why `unwrap_or(0)` exists; "not enough data to fill buffer" means bytes
+/// CAME BACK and would not parse.
+///
+/// The true cause is OPEN — plausibly the generated `settlement_leg_count`
+/// value type disagreeing with the runtime — and its probe belongs to PR 9,
+/// first checked against our own pending ref. It is left open here rather than
+/// guessed at, because a comment that names the wrong cause is worse than one
+/// that names none: the next reader stops looking.
+///
+/// THE FIX IS CORRECT UNDER EVERY CANDIDATE CAUSE, which is why it stands while
+/// the cause does not. The harvest really is the durable source — legs really
+/// are removed at `Finalized`, DART-confirmed — and never halting the cursor on
+/// a failed read is right whatever made the read fail.
 ///
 /// The limitation was documented and its consequence was not. A stated
 /// limitation that the code turns into a hard error is worse than an unstated
@@ -729,9 +770,27 @@ pub async fn scan_once(
 /// authoritative; at REPLAY time the chain has forgotten and the event is all
 /// there is, which is the same reasoning the harvest itself rests on.
 ///
-/// Any other event kind carries no legs. Those fall back to the live read, and
-/// when it finds nothing decodable they are `Undecided` — kept for the
-/// interpreter to defer, never a halt.
+/// Any other event kind carries no legs and falls back to the live read.
+///
+/// # Exactly which failures degrade, because "never a halt" was too broad
+///
+/// The first version of this doc said the fallback could never halt. It could:
+/// `settlement_leg_count` was made non-fatal while the per-leg read and the leg
+/// decode kept their `?`. F2's species, in the commit that fixed F2 — which is
+/// why the rule is now stated as a partition rather than a slogan.
+///
+/// * EVERY CHAIN-FACING FAILURE DEGRADES. The leg-count read, the per-leg read
+///   and the decode of a leg into our own type all yield `Undecided` with the
+///   error in the string. These are the chain telling us something we cannot
+///   act on, and one settlement we cannot read must never stop the cursor for
+///   every settlement behind it.
+/// * OUR OWN DATABASE STILL HALTS. `owner_of_asset` is a read of our store, and
+///   if that is failing, harvesting onward would write into a broken one. A halt
+///   there is correct and is not what ruling 34 forbade.
+/// * LOCAL CONVERSIONS STILL HALT — a settlement reference that will not encode
+///   into the chain's own type, a leg count that will not fit a `u32`. Those are
+///   our types disagreeing with themselves, which no retry and no deferral can
+///   heal.
 /// # The API is OPTIONAL, and that is the fix made structural
 ///
 /// A `SettlementCreated` classifies from its harvested payload and must never
@@ -792,17 +851,24 @@ pub async fn classify_by_key(
             .await
         {
             Ok(c) => Some(c.unwrap_or(0)),
-            // STORAGE GONE, AND THIS IS THE WEDGE'S GRAVE. Cleaned up at
-            // finalization, so the read decode-errors on an emptied key. It is
-            // not our business to halt the whole cursor over it.
+            // THIS IS THE WEDGE'S GRAVE — and what is buried here is the HALT,
+            // not a diagnosis. The read failed; why it failed is open (see this
+            // function's doc). Whatever the cause, one settlement we cannot read
+            // must not stop the cursor for every settlement after it.
             Err(e) => {
                 return Ok(Classification::Undecided {
+                    // THE OBSERVATION, NOT A CAUSE. This string is read by a
+                    // person at 3am; testifying to a cleanup nobody observed
+                    // would send them to the wrong place. Report what happened
+                    // and name cleanup as one possibility among others.
                     why: format!(
-                        "{} at block {} carries no legs and live SettlementLegs storage is gone \
-                         (cleaned up at finalization): {e}",
+                        "{} at block {} carries no legs, and reading live SettlementLegs \
+                         failed: {e}. Cause unknown — the settlement may be finalized (legs \
+                         are removed then), or the stored value may not decode into our \
+                         generated type. The reference is in the harvest either way.",
                         event.kind, event.block_number
                     ),
-                })
+                });
             }
         },
     };
@@ -819,20 +885,49 @@ pub async fn classify_by_key(
             Some(legs) => legs[leg_id as usize].clone(),
             None => {
                 let Some(api) = api else { continue };
-                let Some(encrypted) = api
+                // THE SECOND READ DEGRADES TOO — and the first version of this
+                // fix forgot it. `settlement_leg_count` was made non-fatal while
+                // THIS read kept its `?`, so a failure here still halted the
+                // gapless cursor and the doc above still promised it could not.
+                // That is F2's species exactly, introduced by the commit that
+                // fixed F2. Ruling 34's rule is about the harvest path, not
+                // about one call in it.
+                match api
                     .query()
                     .confidential_assets()
                     .settlement_legs(chain_ref.clone(), id)
                     .await
-                    .context("read a settlement leg")?
-                else {
-                    continue;
-                };
-                encrypted.encode()
+                {
+                    Ok(Some(encrypted)) => encrypted.encode(),
+                    // An observed absence, mid-loop. The count said there were
+                    // legs and this one is not there — odd, but the chain's
+                    // answer, and the remaining legs may still decide it.
+                    Ok(None) => continue,
+                    Err(e) => {
+                        return Ok(Classification::Undecided {
+                            why: format!(
+                                "{} at block {}: reading leg {id} of its settlement failed: {e}",
+                                event.kind, event.block_number
+                            ),
+                        })
+                    }
+                }
             }
         };
-        let ours: polymesh_dart::LegEncrypted =
-            Decode::decode(&mut &encoded[..]).context("the leg as the prover's type")?;
+        // AND THE DECODE. Bytes that will not parse into our type are the
+        // gate's own symptom, and halting on them is the defect being fixed.
+        let ours: polymesh_dart::LegEncrypted = match Decode::decode(&mut &encoded[..]) {
+            Ok(leg) => leg,
+            Err(e) => {
+                return Ok(Classification::Undecided {
+                    why: format!(
+                        "{} at block {}: leg {id} did not decode into our LegEncrypted type: \
+                         {e}. This is the shape of the failure that wedged the gate.",
+                        event.kind, event.block_number
+                    ),
+                })
+            }
+        };
 
         let Some(opened) = try_open_leg(seat, catalogue, &ours) else {
             continue;
@@ -1662,20 +1757,24 @@ mod tests {
     ///
     /// # What wedged the gate
     ///
-    /// Tier 2 read the legs from LIVE `SettlementLegs` storage, which the chain
-    /// cleans up at finalization. Reaching a stranger's already-final settlement,
-    /// the leg-count read decode-errored on an emptied key and `?`-propagated —
-    /// and because the cursor is GAPLESS, that error wedged the watcher forever
-    /// on that block. It bit only EXTERNAL settlements: ours match by reference
-    /// in tier 1 and never read a leg.
+    /// Tier 2 read the legs from LIVE `SettlementLegs` storage and `?`-propagated
+    /// the result. At the gate that read failed — `Not enough data to fill
+    /// buffer` — and because the cursor is GAPLESS the error wedged the watcher
+    /// forever on that block. It bit only EXTERNAL settlements: ours match by
+    /// reference in tier 1 and never read a leg.
     ///
-    /// # How this reproduces it
+    /// The settlement was PENDING, not finalized, so this was not a cleaned-up
+    /// key; the cause is open and belongs to PR 9's probe. The fixture needs no
+    /// story about it, which is the point of the next paragraph.
     ///
-    /// The API handle points at a port nothing listens on. Any read of live
-    /// storage therefore fails exactly as an emptied key does — worse, in fact,
-    /// which makes it the stricter test. Under the old code this call could not
-    /// even reach a classification; under the fix it never dials at all, because
-    /// a `SettlementCreated` carries its legs in the harvested payload.
+    /// # How this reproduces it, without needing the cause
+    ///
+    /// No API at all. Live storage is not merely empty but UNREACHABLE, so a
+    /// classification that succeeds cannot have read it — a strictly stronger
+    /// condition than any particular failure, and one that holds whatever the
+    /// real cause turns out to be. Under the old code this could not reach a
+    /// classification; under the fix it never dials, because a
+    /// `SettlementCreated` carries its legs in the harvested payload.
     ///
     /// So this asserts the property the gate needed: **an external settlement is
     /// classified from the harvested event alone, with live storage
