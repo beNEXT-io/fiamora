@@ -1966,7 +1966,9 @@ pub async fn serve() -> Result<()> {
             // Said ONCE, not every five seconds. A halt that floods the log is a
             // halt nobody reads.
         } else if let Err(e) = watch_cycle(&db, &config, &master).await.map(|r| {
-            if r.blocks > 0 && (r.harvested > 0 || r.foreign > 0) {
+            // `undecided` joins the reasons to speak: a cycle that could not
+            // decide something is a cycle worth a line, even if nothing landed.
+            if r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0) {
                 report_cycle(&r);
             }
         }) {
@@ -2374,14 +2376,15 @@ async fn watch_cycle(
 /// typed the command is owed an answer either way.
 fn report_cycle(report: &crate::watcher::ScanReport) {
     println!(
-        "watcher: blocks {}..{} ({} consumed) — harvested {} (ours {}, external {}), \
-         foreign {} dropped",
+        "watcher: blocks {}..{} ({} consumed) — harvested {} (ours {}, external {}, \
+         undecided {}), foreign {} dropped",
         report.from,
         report.to,
         report.blocks,
         report.harvested,
         report.ours,
         report.external,
+        report.undecided,
         report.foreign
     );
 }

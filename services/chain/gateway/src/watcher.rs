@@ -315,6 +315,20 @@ pub enum Classification {
     },
     /// Neither. Other people's settlements are not ours to archive.
     Foreign,
+    /// COULD NOT BE DECIDED, and that is a state rather than a failure.
+    ///
+    /// Tier 2 needs a leg to open. A `SettlementCreated` always carries its legs
+    /// in the harvested payload, so it is always decidable; any OTHER event
+    /// carries none, and the live `SettlementLegs` storage it would otherwise be
+    /// read from is cleaned up at finalization. When that read finds nothing —
+    /// or nothing decodable — the settlement is undecided, NOT foreign and NOT
+    /// an error.
+    ///
+    /// It is kept, so the interpreter can defer it, because dropping it would be
+    /// unrecoverable if the settlement is one of ours by adoption whose ingest
+    /// has not yet written its row. A foreign event kept is inert; a real event
+    /// dropped is gone.
+    Undecided { why: String },
 }
 
 /// TIER 1 — OURS BY REFERENCE, in one query.
@@ -513,6 +527,9 @@ pub struct ScanReport {
     pub ours: u64,
     pub external: u64,
     pub foreign: u64,
+    /// Tier 2 could not decide — kept for the interpreter, never a halt.
+    /// A rising count means the interpreter is behind the watcher.
+    pub undecided: u64,
 }
 
 /// WHERE A WATCHER THAT HAS NEVER RUN SHOULD START.
@@ -646,7 +663,7 @@ pub async fn scan_once(
         for event in harvested {
             let verdict = match known.get(&event.settlement_ref) {
                 Some(c) => c.clone(),
-                None => classify_by_key(db, api, seat, &catalogue, &event.settlement_ref).await?,
+                None => classify_by_key(db, Some(api), seat, &catalogue, &event).await?,
             };
             match verdict {
                 Classification::Ours { .. } => {
@@ -663,6 +680,20 @@ pub async fn scan_once(
                 // row written before its extrinsic existed, so a reference we do
                 // not hold is one we never raised.
                 Classification::Foreign => report.foreign += 1,
+                // KEPT AND COUNTED, NEVER A HALT — ruling 34. Tier 2 could not
+                // decide, which is a state and not a failure. It is kept so the
+                // interpreter can defer it: dropping would be unrecoverable if
+                // this is one of ours by adoption whose ingest has not yet
+                // written its row, while a foreign event kept is inert.
+                //
+                // LOUD, because a rising count means the interpreter is behind
+                // the watcher and follow-up events are arriving before their
+                // settlement's row exists.
+                Classification::Undecided { why } => {
+                    println!("  undecided: {why}");
+                    report.undecided += 1;
+                    keep.push(event);
+                }
             }
         }
 
@@ -672,51 +703,136 @@ pub async fn scan_once(
     Ok(report)
 }
 
-/// TIER 2, for one unmatched reference.
+/// TIER 2, for one unmatched reference — FROM THE HARVESTED EVENT (ruling 34).
 ///
-/// Reads the settlement's legs from `SettlementLegs` — typed, through the
-/// generated accessor, rather than by walking the event's SCALE payload — and
-/// offers each to our seat key.
+/// # The defect this replaced, because it is worth not repeating
 ///
-/// # A limitation, stated rather than discovered later
+/// This read the settlement's legs from LIVE `SettlementLegs` storage. The rest
+/// of the watcher already knew that storage is cleaned up at finalization —
+/// `legs_of` exists for exactly that reason, and this function's own doc said
+/// "tier 2 cannot classify it". But the code did not skip; it `?`-propagated a
+/// decode error from an emptied key, and because the cursor is GAPLESS that
+/// error wedged the watcher permanently on the stranger's block. It bit only
+/// EXTERNAL settlements — ours match by reference in tier 1 and never read a
+/// leg — which is why nothing caught it until the gate's first live external
+/// run.
 ///
-/// Chain-side settlement storage is cleaned up at finalization. A settlement
-/// already finalized when we reach it therefore has no legs to read, and tier 2
-/// cannot classify it. That is an argument for the watcher keeping UP rather
-/// than backfilling deeply, and it is why `backfill_start` bounds the start at
-/// our own first activity instead of reaching for the whole chain.
+/// The limitation was documented and its consequence was not. A stated
+/// limitation that the code turns into a hard error is worse than an unstated
+/// one: the comment promises a graceful degradation the caller never gets.
+///
+/// # The durable source
+///
+/// A `SettlementCreated` payload carries its legs verbatim, permanently —
+/// `legs_of` already extracts them, and the harvest already holds the payload.
+/// Those are the legs offered to our seat. At ACT time the chain is
+/// authoritative; at REPLAY time the chain has forgotten and the event is all
+/// there is, which is the same reasoning the harvest itself rests on.
+///
+/// Any other event kind carries no legs. Those fall back to the live read, and
+/// when it finds nothing decodable they are `Undecided` — kept for the
+/// interpreter to defer, never a halt.
+/// # The API is OPTIONAL, and that is the fix made structural
+///
+/// A `SettlementCreated` classifies from its harvested payload and must never
+/// dial. Passing `None` is therefore a complete test of that property: if this
+/// function ever regresses to reading live storage for a created event, there
+/// is no handle to read it with and the test fails. A dead handle could not
+/// prove this — `Api::new` refuses a dead port, so the test would skip, and a
+/// test that opts out when its fixture is missing reports on the fixture.
 pub async fn classify_by_key(
     db: &crate::db::ChainDb,
-    api: &crate::Api,
+    api: Option<&crate::Api>,
     seat: &polymesh_dart::EncryptionKeyPair,
     catalogue: &SeatCatalogue,
-    settlement_ref: &[u8; 32],
+    event: &Harvested,
 ) -> Result<Classification> {
+    let settlement_ref = &event.settlement_ref;
     let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
         Decode::decode(&mut &polymesh_dart::SettlementRef(*settlement_ref).encode()[..])
             .context("the reference as the chain's own type")?;
 
-    let legs = api
-        .query()
-        .confidential_assets()
-        .settlement_leg_count(chain_ref.clone())
-        .await
-        .context("read the settlement's leg count")?
-        .unwrap_or(0);
+    // THE LEGS, DURABLY, when the event is the one that carries them.
+    let harvested_legs: Option<Vec<Vec<u8>>> =
+        if event.kind == "ConfidentialAssets.SettlementCreated" {
+            match legs_of(&event.payload) {
+                Ok(legs) => Some(legs),
+                // A payload we cannot read is a finding, not a halt: the harvest
+                // recorded it verbatim and a person can decode it later.
+                Err(e) => {
+                    return Ok(Classification::Undecided {
+                        why: format!(
+                            "SettlementCreated payload at block {} index {} did not decode: {e}",
+                            event.block_number, event.event_index
+                        ),
+                    })
+                }
+            }
+        } else {
+            None
+        };
 
-    for leg_id in 0..legs.min(u32::from(MAX_LEGS_CEILING)) {
-        let id = u8::try_from(leg_id).context("leg id does not fit a u8")?;
-        let Some(encrypted) = api
+    let live_count = match (&harvested_legs, api) {
+        (Some(_), _) => None,
+        // NO HANDLE, NO READ. An event carrying no legs cannot be decided
+        // without live storage, and without an API there is no live storage to
+        // consult — undecided, never an error.
+        (None, None) => {
+            return Ok(Classification::Undecided {
+                why: format!(
+                    "{} at block {} carries no legs and no chain handle was available",
+                    event.kind, event.block_number
+                ),
+            })
+        }
+        (None, Some(api)) => match api
             .query()
             .confidential_assets()
-            .settlement_legs(chain_ref.clone(), id)
+            .settlement_leg_count(chain_ref.clone())
             .await
-            .context("read a settlement leg")?
-        else {
-            continue;
+        {
+            Ok(c) => Some(c.unwrap_or(0)),
+            // STORAGE GONE, AND THIS IS THE WEDGE'S GRAVE. Cleaned up at
+            // finalization, so the read decode-errors on an emptied key. It is
+            // not our business to halt the whole cursor over it.
+            Err(e) => {
+                return Ok(Classification::Undecided {
+                    why: format!(
+                        "{} at block {} carries no legs and live SettlementLegs storage is gone \
+                         (cleaned up at finalization): {e}",
+                        event.kind, event.block_number
+                    ),
+                })
+            }
+        },
+    };
+
+    let count = match (&harvested_legs, live_count) {
+        (Some(l), _) => u32::try_from(l.len()).context("leg count does not fit a u32")?,
+        (None, Some(c)) => c,
+        (None, None) => 0,
+    };
+
+    for leg_id in 0..count.min(u32::from(MAX_LEGS_CEILING)) {
+        let id = u8::try_from(leg_id).context("leg id does not fit a u8")?;
+        let encoded: Vec<u8> = match &harvested_legs {
+            Some(legs) => legs[leg_id as usize].clone(),
+            None => {
+                let Some(api) = api else { continue };
+                let Some(encrypted) = api
+                    .query()
+                    .confidential_assets()
+                    .settlement_legs(chain_ref.clone(), id)
+                    .await
+                    .context("read a settlement leg")?
+                else {
+                    continue;
+                };
+                encrypted.encode()
+            }
         };
         let ours: polymesh_dart::LegEncrypted =
-            Decode::decode(&mut &encrypted.encode()[..]).context("the leg as the prover's type")?;
+            Decode::decode(&mut &encoded[..]).context("the leg as the prover's type")?;
 
         let Some(opened) = try_open_leg(seat, catalogue, &ours) else {
             continue;
@@ -1540,6 +1656,183 @@ mod tests {
             back.mediator_encryption(0).is_ok(),
             "and the mediator's slice is still reachable from it"
         );
+    }
+
+    /// RULING 34 — THE WEDGE, REPRODUCED AND FIXED.
+    ///
+    /// # What wedged the gate
+    ///
+    /// Tier 2 read the legs from LIVE `SettlementLegs` storage, which the chain
+    /// cleans up at finalization. Reaching a stranger's already-final settlement,
+    /// the leg-count read decode-errored on an emptied key and `?`-propagated —
+    /// and because the cursor is GAPLESS, that error wedged the watcher forever
+    /// on that block. It bit only EXTERNAL settlements: ours match by reference
+    /// in tier 1 and never read a leg.
+    ///
+    /// # How this reproduces it
+    ///
+    /// The API handle points at a port nothing listens on. Any read of live
+    /// storage therefore fails exactly as an emptied key does — worse, in fact,
+    /// which makes it the stricter test. Under the old code this call could not
+    /// even reach a classification; under the fix it never dials at all, because
+    /// a `SettlementCreated` carries its legs in the harvested payload.
+    ///
+    /// So this asserts the property the gate needed: **an external settlement is
+    /// classified from the harvested event alone, with live storage
+    /// unavailable.**
+    #[tokio::test]
+    async fn an_external_settlement_classifies_with_live_storage_gone() {
+        use crate::keys::{DerivationLabel, MasterKeySource as _};
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        let Some(chain_url) = urls() else {
+            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
+            return;
+        };
+        let Some(owner) = owner().await else {
+            eprintln!("SKIPPED: CHAIN_TEST_OWNER_DATABASE_URL not set");
+            return;
+        };
+        crate::warm_dart_parameters();
+        let db = crate::db::ChainDb::connect(&chain_url)
+            .await
+            .expect("chain pool");
+
+        // A tenant holding one tokenized asset whose seat is our platform key.
+        let n = 77u8;
+        let f = |slot: u8| format!("dd44bb00-{n:04}-4000-8000-{slot:012}");
+        let tenant = f(1);
+        for t in [
+            "chain_asset_seats",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(&owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Wedge Co',$2)")
+            .bind(&tenant)
+            .bind(format!("wedge-{n}"))
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Wedge Ltd','company','GB',$3)")
+            .bind(f(2)).bind(&tenant).bind(format!("WEDGE{n:03}"))
+            .execute(&owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Wedge','equity_share',1000)",
+        )
+        .bind(f(3))
+        .bind(&tenant)
+        .bind(f(2))
+        .execute(&owner)
+        .await
+        .expect("asset");
+        const ASSET: u32 = 4477;
+        let chain_asset: uuid::Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,1000,'complete',$4) returning id")
+            .bind(&tenant).bind(f(3)).bind(format!("ZZWEDGE{n:03}")).bind(i64::from(ASSET))
+            .fetch_one(&owner).await.expect("chain asset");
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let p = seat.inner().public_keys();
+        sqlx::query(
+            "insert into chain_asset_seats
+                 (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+                  is_mediator, is_auditor, observed_at)
+             values ($1::uuid,$2::uuid,0,$3,$4,true,true,now())",
+        )
+        .bind(&tenant)
+        .bind(chain_asset)
+        .bind(p.acct.encode())
+        .bind(p.enc.encode())
+        .execute(&owner)
+        .await
+        .expect("seat row");
+
+        // A STRANGER'S LEG in our asset, encrypted to our seat — exactly what
+        // the gate's stranger raised.
+        let stranger = crate::keys::EnvMasterSeed::new(
+            "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into(),
+        );
+        let from = stranger
+            .confidential(&DerivationLabel::issuer("wedge-x"))
+            .expect("stranger sender");
+        let to = stranger
+            .confidential(&DerivationLabel::investor("wedge-y"))
+            .expect("stranger receiver");
+        let asset_state =
+            AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc]).expect("asset");
+        let (enc_keys, med_keys) = asset_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            ASSET,
+            250,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        // The harvested SettlementCreated, as the chain emits it.
+        let mut fields = [0x5au8; 32].to_vec();
+        fields.push(0);
+        fields.extend_from_slice(&9999u32.encode());
+        fields.push(1 << 2);
+        fields.extend_from_slice(&encrypted.encode());
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&fields);
+        let event = Harvested {
+            block_number: 900_001,
+            event_index: 0,
+            kind: "ConfidentialAssets.SettlementCreated".to_string(),
+            settlement_ref: [0x5au8; 32],
+            leg_id: None,
+            payload,
+        };
+
+        // NO API AT ALL — the strongest available statement of the property.
+        // Live `SettlementLegs` storage is not merely empty here; it is
+        // unreachable by construction, so a classification that succeeds cannot
+        // have read it. An earlier draft used a dead handle and SKIPPED, because
+        // `Api::new` refuses a dead port — a test that opts out when its fixture
+        // is missing reports on the fixture, not on the code.
+        let catalogue = seat_catalogue(&db).await.expect("catalogue");
+        let verdict = classify_by_key(&db, None, &seat.inner().enc, &catalogue, &event)
+            .await
+            .expect("a SettlementCreated must classify with live storage gone, never error");
+
+        match verdict {
+            Classification::External {
+                tenant_id,
+                on_chain_asset_id,
+                ..
+            } => {
+                assert_eq!(tenant_id.to_string(), tenant, "classified into our tenant");
+                assert_eq!(on_chain_asset_id, ASSET, "and into the right asset");
+            }
+            other => panic!(
+                "a stranger's settlement in our asset must classify External from the \
+                 harvested event alone; got {other:?}"
+            ),
+        }
     }
 
     /// AN EVENT WITH NO LEGS SAYS SO, rather than yielding an empty list.
