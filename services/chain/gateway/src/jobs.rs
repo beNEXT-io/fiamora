@@ -247,6 +247,30 @@ pub async fn requeue_due(db: &ChainDb) -> Result<u64> {
 /// `last_error` carries the reason. On a `queued` row it reads as "waiting
 /// because", not "failed because" — the state column is what disambiguates, and
 /// an operator with psql needs to see why a job keeps coming back.
+pub async fn defer(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
+    let id = job.id;
+    let why = why.to_string();
+    db.with_tenant(job.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "update chain_jobs
+                    set state = 'queued',
+                        attempts = greatest(attempts - 1, 0),
+                        next_attempt_at = now() + interval '30 seconds',
+                        last_error = $2
+                  where id = $1",
+            )
+            .bind(id)
+            .bind(&why)
+            .execute(&mut **tx)
+            .await
+            .context("defer a job whose precondition is not met")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// Records the settlement a job produced — ruling 38.
 ///
 /// # Why a job needs to name its own outcome
@@ -282,30 +306,6 @@ pub async fn record_settlement(db: &ChainDb, job: &Job, settlement_id: Uuid) -> 
                 .execute(&mut **tx)
                 .await
                 .context("record the settlement this job produced")?;
-            Ok(())
-        })
-    })
-    .await
-}
-
-pub async fn defer(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
-    let id = job.id;
-    let why = why.to_string();
-    db.with_tenant(job.tenant_id, move |tx| {
-        Box::pin(async move {
-            sqlx::query(
-                "update chain_jobs
-                    set state = 'queued',
-                        attempts = greatest(attempts - 1, 0),
-                        next_attempt_at = now() + interval '30 seconds',
-                        last_error = $2
-                  where id = $1",
-            )
-            .bind(id)
-            .bind(&why)
-            .execute(&mut **tx)
-            .await
-            .context("defer a job whose precondition is not met")?;
             Ok(())
         })
     })
