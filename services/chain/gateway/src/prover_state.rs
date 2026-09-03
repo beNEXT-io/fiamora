@@ -1041,6 +1041,53 @@ pub async fn resolve_for_proof(
     spent: &dyn SpentNullifiers,
     is_issuer: bool,
 ) -> Result<Resolved> {
+    let ops = operations_for(
+        db,
+        account,
+        seat,
+        catalogue,
+        tenant_id,
+        chain_asset_id,
+        is_issuer,
+    )
+    .await?;
+
+    // 4 — THE STATE, from the fold — cache first, replay if the chain disagrees,
+    //     halt if replay cannot reach it.
+    let resolved = state_for(
+        db,
+        master,
+        account,
+        did,
+        tenant_id,
+        chain_asset_id,
+        on_chain_asset,
+        tree,
+        spent,
+        &ops,
+    )
+    .await?;
+    Ok(resolved)
+}
+
+/// THE ACCOUNT'S RECORDED HISTORY — steps 1 to 3, and nothing that writes.
+///
+/// Extracted from `resolve_for_proof` so a READ-ONLY caller can have the same
+/// operations without the fold that persists them (ruling 39). `state_for`
+/// writes the cache on a heal, which is right for a prover and wrong for a
+/// reader; everything before it only reads.
+///
+/// One definition because two callers need it, and two copies of the scope query
+/// would agree with each other forever.
+pub async fn operations_for(
+    db: &ChainDb,
+    account: &crate::keys::ConfidentialKeys,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    is_issuer: bool,
+) -> Result<Vec<Operation>> {
     // 1 — SCOPE, from our own rows. Which settlements could this account appear
     //     in at all. Caller-supplied scope is what keeps the assembly from
     //     sweeping every settlement we hold to answer one account's question.
@@ -1074,26 +1121,8 @@ pub async fn resolve_for_proof(
     };
 
     // 3 — THE HISTORY, from the harvest, attributed by decrypted parties.
-    let (account_key, account_enc) = account.public_key_bytes()?;
-    let ops = history_for(db, seat, catalogue, &account_enc, &scope, opening).await?;
-
-    // 4 — THE STATE, from the fold — cache first, replay if the chain disagrees,
-    //     halt if replay cannot reach it.
-    let resolved = state_for(
-        db,
-        master,
-        account,
-        did,
-        tenant_id,
-        chain_asset_id,
-        on_chain_asset,
-        tree,
-        spent,
-        &ops,
-    )
-    .await?;
-    let _ = account_key;
-    Ok(resolved)
+    let (_account_key, account_enc) = account.public_key_bytes()?;
+    history_for(db, seat, catalogue, &account_enc, &scope, opening).await
 }
 
 /// WRITES THE CACHE, AFTER THE CHAIN HAS SAID YES.
@@ -1366,6 +1395,135 @@ mod tests {
         .await
         .expect("read back");
         assert!(cached.is_ok(), "the rebuild must be written back");
+    }
+
+    /// RULING 39 — A READER DERIVES ON `Absent` AND WRITES NOTHING.
+    ///
+    /// # The reading that could not be taken
+    ///
+    /// The cache is written only by `commit_after_inclusion`, so before an
+    /// account's FIRST affirmation there is no row and `sender-state` printed
+    /// "balance: UNKNOWN … this reader does not build one, deliberately". That
+    /// deliberateness was right about the CACHE and wrong about the ANSWER: R0,
+    /// the baseline C41's arc measures against, was unreachable.
+    ///
+    /// # What this asserts
+    ///
+    /// The exact path the reader now takes on `Absent` — `operations_for` to
+    /// read the history, `replay` to fold it IN MEMORY — and then the property
+    /// that makes it a measurement rather than a mutation: `chain_account_states`
+    /// holds exactly as many rows after as before.
+    ///
+    /// The decisive comparison is against `state_for`, which answers the same
+    /// question and DOES write. Both are run here, in that order, so the
+    /// assertion is not "nothing wrote" in the abstract but "this path does not
+    /// write where the prover's path does".
+    ///
+    /// # What it does not cover, stated rather than implied
+    ///
+    /// `sender_state` itself dials a node — `BurstContext::open`,
+    /// `build_account_replica` — so the command end to end is the walkthrough's.
+    /// What is deterministic is the assembly it performs, and that is what runs
+    /// here.
+    #[tokio::test]
+    async fn a_reader_derives_an_absent_state_and_persists_nothing() {
+        let Some((db, tenant, chain_asset)) = dbs(9).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let w = world(9);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let account_key = w.keys.public_key_bytes().unwrap().0;
+
+        // COLD, and asserted so — a warm cache would make the whole test vacuous.
+        assert!(
+            read_cached(&db, &master, tenant_id, chain_asset, &account_key)
+                .await
+                .expect("read back")
+                .is_err(),
+            "this test is about the Absent path; a cached row would bypass it"
+        );
+        // COUNTED INSIDE THE TENANT. `chain_account_states` is FORCE-RLS'd, so
+        // an un-contexted count returns 0 no matter what the table holds — the
+        // silent-empty hazard, and the first draft of this test counted that way
+        // and passed vacuously at 0 == 0. The prover contrast below is what
+        // exposed it.
+        async fn rows(db: &ChainDb, tenant_id: Uuid) -> i64 {
+            db.with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    let n: i64 = sqlx::query_scalar("select count(*) from chain_account_states")
+                        .fetch_one(&mut **tx)
+                        .await?;
+                    Ok(n)
+                })
+            })
+            .await
+            .expect("count chain_account_states")
+        }
+        let before = rows(&db, tenant_id).await;
+
+        // THE READER'S PATH: read the history, fold it in memory. No `state_for`.
+        let seat = {
+            use crate::keys::MasterKeySource as _;
+            EnvMasterSeed::new(MASTER.into())
+                .confidential(&crate::keys::DerivationLabel::platform_tier0())
+                .expect("seat")
+        };
+        let catalogue = crate::watcher::seat_catalogue(&db)
+            .await
+            .expect("catalogue");
+        let ops = operations_for(
+            &db,
+            &w.keys,
+            &seat.inner().enc,
+            &catalogue,
+            tenant_id,
+            chain_asset,
+            true,
+        )
+        .await
+        .expect("the recorded history reads");
+        let derived = replay(&w.keys, &DID, ASSET, &w.tree, &ops).expect("the fold");
+
+        assert_eq!(
+            derived.current_commitment().unwrap().encode(),
+            w.initial.current_commitment().unwrap().encode(),
+            "with no recorded operations the fold reproduces the registered state — \
+             the baseline R0 needs"
+        );
+
+        let after = rows(&db, tenant_id).await;
+        assert_eq!(
+            after, before,
+            "A MEASUREMENT THAT MUTATES ITS SUBJECT IS NOT ONE — deriving a state must \
+             leave chain_account_states exactly as it found it"
+        );
+
+        // THE CONTRAST THAT GIVES THE ASSERTION ITS MEANING. `state_for` answers
+        // the same question and WRITES; if it did not, "after == before" would
+        // hold for a path that simply never had the chance to persist.
+        state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &ops,
+        )
+        .await
+        .expect("the prover's path resolves");
+        let after_prover = rows(&db, tenant_id).await;
+        assert_eq!(
+            after_prover,
+            before + 1,
+            "the prover's path DOES write — which is what makes the reader's silence a \
+             property rather than an accident"
+        );
     }
 
     /// CACHE HIT — the row is there and the chain agrees. The ordinary path,

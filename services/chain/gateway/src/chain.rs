@@ -1055,6 +1055,12 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
     }
 
     let mut confirmed: Option<i64> = None;
+    // THE COUNTER BESIDE THE BALANCE — ruling 39. A balance alone cannot say
+    // whether tokens are merely held or already committed to a settlement
+    // nobody has claimed or reverted, and that is the difference the refusal
+    // arc turns on. Captured from the state that CONFIRMED, so it is the
+    // chain's answer rather than an assumption about a fresh mint.
+    let mut confirmed_counter: Option<u64> = None;
     for (what, candidate) in &candidates {
         let Some(candidate) = candidate else {
             println!("  {what}: not recorded — nothing to check");
@@ -1094,6 +1100,9 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
         if leaves.contains(&needle) {
             println!("  balance {candidate}: CONFIRMED by the chain's committed account state");
             confirmed = Some(*candidate);
+            // The post-mint state this candidate reconstructed — the same state
+            // whose commitment the chain just matched.
+            confirmed_counter = Some(state.current_state.counter);
             break;
         }
         println!("  balance {candidate} ({what}): NOT confirmed — no such leaf on chain");
@@ -1106,6 +1115,12 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
         row.chain_total_supply
             .map(|v| v.to_string())
             .unwrap_or_else(|| "not recorded".into())
+    );
+    println!(
+        "issuer counter (confirmed)    : {}",
+        confirmed_counter
+            .map(|c| format!("{c}  (outstanding sends not yet claimed or reverted)"))
+            .unwrap_or_else(|| "not established — no candidate matched".into())
     );
     println!(
         "issuer balance (confirmed)    : {}",
@@ -3633,6 +3648,15 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
         })
         .await?;
 
+    // THE SEAT AND THE CATALOGUE — needed only to derive a history when the
+    // cache is Absent (ruling 39), and read here so the loop stays a loop.
+    // Both are reads; neither writes.
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+
     println!("\n── the sender's state ───────────────────────────");
     println!("settlement : {settlement_id}");
     println!("domain     : {domain_state}");
@@ -3679,34 +3703,89 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
         let cached =
             crate::prover_state::read_cached(&db, &master, tenant, chain_asset_id, &account_key)
                 .await?;
-        let cached = match cached {
-            Ok(c) => c,
-            Err(miss) => {
-                println!(
-                    "  balance    : UNKNOWN — no cached account state ({miss:?}). This reader \
-                     does not build one, deliberately: resolving would WRITE the cache, and a \
-                     measurement that mutates its subject is not one. Run a job that resolves \
-                     it, then read again."
-                );
-                continue;
-            }
-        };
-
         // STALENESS IS REPORTED, NEVER SILENTLY SERVED. `is_current` is the
         // leaf-and-nullifier pair: present in the tree AND unspent.
         let tree = build_account_replica(&ctx.api).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
-        let current = crate::prover_state::is_current(&tree, &spent, &cached.state).await?;
 
-        let state = &cached.state.current_state;
+        // ABSENT IS NOT UNKNOWABLE — ruling 39.
+        //
+        // The cache is written only by `commit_after_inclusion`, so before an
+        // account's FIRST affirmation there is no row and this printed "balance:
+        // UNKNOWN … this reader does not build one, deliberately". The
+        // deliberateness was right about the CACHE and wrong about the ANSWER: a
+        // baseline that cannot be taken is exactly the reading C41's arc needs
+        // first, and R0 was unreachable.
+        //
+        // The mechanism was already here. `resolve_for_proof` answers the same
+        // question by replaying the recorded operations, and the gate watched it
+        // do so — "resolved from Replay(Absent)". This takes that half and stops
+        // before the half that persists: `operations_for` reads, `replay` folds
+        // IN MEMORY, and `state_for` — the one that writes — is never called.
+        //
+        // Unsealable and Diverged keep their wording. A blob that will not open
+        // and a state the chain has moved past are findings about the cache; an
+        // absent row is merely a history nobody has folded yet.
+        let (derived, provenance) = match &cached {
+            Ok(c) => (c.state.clone(), "cached"),
+            Err(crate::prover_state::CacheMiss::Absent) => {
+                let ops = crate::prover_state::operations_for(
+                    &db,
+                    &ctx.subject_keys,
+                    &seat.inner().enc,
+                    &catalogue,
+                    tenant,
+                    chain_asset_id,
+                    // ALWAYS AN ISSUER HERE. `sender_of` returns `Ours` only
+                    // for a key in `chain_issuer_accounts`; an investor's key
+                    // comes back `Unbuilt` and never reaches this branch. So the
+                    // opening is the mint (ruling 28), exactly as
+                    // `sender-affirm` passes it.
+                    true,
+                )
+                .await?;
+                let state = crate::prover_state::replay(
+                    &ctx.subject_keys,
+                    &ctx.did,
+                    on_chain,
+                    &tree,
+                    &ops,
+                )?;
+                println!(
+                    "  provenance : derived by replay — not cached ({} recorded operation(s))",
+                    ops.len()
+                );
+                (state, "replayed")
+            }
+            Err(miss) => {
+                println!(
+                    "  balance    : UNKNOWN — {} ({miss:?}). This reader does not rebuild a \
+                     cache it cannot trust: a blob that will not open, or a state the chain \
+                     has moved past, is a finding about the cache rather than a history \
+                     waiting to be folded. Run a job that resolves it, then read again.",
+                    miss.as_str()
+                );
+                continue;
+            }
+        };
+        let _ = provenance;
+
+        let current = crate::prover_state::is_current(&tree, &spent, &derived).await?;
+
+        let state = &derived.current_state;
         println!("  balance    : {}", state.balance);
+        // REWORDED — ruling 39. "pending transactions outstanding" sat directly
+        // above "pending: none", which read as a contradiction. `counter` counts
+        // SENDS the account has made that nobody has claimed or reverted;
+        // `pending_state` is a provisional successor awaiting inclusion. Two
+        // different things that both wanted the word "pending".
         println!(
-            "  counter    : {}  (pending transactions outstanding)",
+            "  counter    : {}  (outstanding sends not yet claimed or reverted)",
             state.counter
         );
         println!(
             "  pending    : {}",
-            match &cached.state.pending_state {
+            match &derived.pending_state {
                 Some(p) => format!(
                     "provisional state present — balance {}, counter {}",
                     p.balance, p.counter
