@@ -1107,6 +1107,14 @@ describe("security substrate", () => {
         "chain_holdings_events: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "chain_investor_accounts: FOREIGN KEY (tenant_id, participation_id) REFERENCES participations(tenant_id, id)",
         "chain_issuer_accounts: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
+        // RULING 38 — a settle job records the settlement it produced, so that
+        // `tenant_of_settlement` can find it. That lookup reads `chain_jobs`
+        // UN-CONTEXTED (it is the one table this role may, #103), which is
+        // exactly why this edge has to be same-tenant: the tenant it returns is
+        // trusted to BE the settlement's, and the key is what makes that true.
+        // Nullable, so MATCH SIMPLE leaves it unenforced until the runner writes
+        // it — the same shape as the two nullable edges below.
+        "chain_jobs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "chain_settlement_legs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         // RULING 30 — the settlement names its own asset, and names it
         // same-tenant. Before this edge a settlement recorded no asset at all,

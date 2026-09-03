@@ -1611,6 +1611,18 @@ async fn run_settle_job(
     settlement_ref = settlement.settlement_ref.clone().or(settlement_ref);
     println!("  chain_settlements {} — order {order_id}", settlement.id);
 
+    // THE JOB NAMES WHAT IT PRODUCED — ruling 38. `domain_ref` is this job's
+    // identity and for `settle` that is the ORDER; nothing else would ever name
+    // the settlement, so `tenant_of_settlement` — which must read `chain_jobs`
+    // un-contexted, because `chain_settlements` is FORCE-RLS'd — could not find
+    // a freshly settled row and refused it.
+    //
+    // Written HERE, immediately after the row exists and before the extrinsic,
+    // so a crash between them leaves a job that names a settlement that exists.
+    // Idempotent by construction: `begin_settlement` converges on one row, so a
+    // retry writes the same id.
+    crate::jobs::record_settlement(db, job, settlement.id).await?;
+
     let issuer_label = crate::keys::DerivationLabel::issuer(&entity.to_string());
     let mut ctx = crate::burst::BurstContext::open(config, master, &issuer_label).await?;
     let receiver = {
@@ -3267,15 +3279,31 @@ pub async fn stranger_keys(tag: &str) -> Result<()> {
 ///
 /// ONE DEFINITION because two commands need it, and two copies of one lookup
 /// agree with each other forever.
-async fn tenant_of_settlement(
+/// `pub` so the ruling-38 regression can drive the real lookup rather than a
+/// copy of its query — a test that reimplements what it checks is a mirror.
+pub async fn tenant_of_settlement(
     db: &crate::db::ChainDb,
     settlement_id: uuid::Uuid,
 ) -> Result<uuid::Uuid> {
     let tenants: Vec<uuid::Uuid> = sqlx::query_scalar(
+        // THREE WAYS A JOB CAN NAME A SETTLEMENT, and ruling 38 added the third.
+        // `revert` and `ingest` key their `domain_ref` on the settlement itself;
+        // `mediate` on `settlement:verdict`; and `settle` on the ORDER, which is
+        // why it recorded nothing here until `settlement_id` existed. A platform
+        // settlement's only job is the settle job, so before this column the
+        // platform path was the one path this lookup could not serve.
+        // BOUND AS A UUID, cast to text where the comparison is textual.
+        // `domain_ref` is text and `settlement_id` is a uuid, so one parameter
+        // serves both only if it enters as the uuid — binding the string form
+        // instead made `settlement_id = $1` a uuid-to-text comparison and the
+        // query errored rather than returning nothing, which is at least the
+        // loud failure of the two.
         "select distinct tenant_id from chain_jobs
-          where domain_ref = $1::text or domain_ref like $1::text || ':%'",
+          where settlement_id = $1
+             or domain_ref = $1::text
+             or domain_ref like $1::text || ':%'",
     )
-    .bind(settlement_id.to_string())
+    .bind(settlement_id)
     .fetch_all(db.untenanted_pool())
     .await
     .context("find the settlement's tenant through its jobs")?;

@@ -1881,6 +1881,29 @@ export const chainJobs = pgTable(
      * per command would be four nullable columns, three of them always null.
      */
     params: jsonb("params"),
+    /**
+     * WHAT THIS JOB PRODUCED, when what it produced was a settlement — ruling 38.
+     *
+     * `domain_ref` is the job's IDENTITY: the reference it is idempotent on, and
+     * for a `settle` job that is the ORDER's id. So a platform settlement's only
+     * job names its order and nothing names the settlement, and the two commands
+     * that resolve a tenant from a settlement id — `sender-state` and
+     * `sender-affirm` — refused a freshly settled row with "no chain job names
+     * settlement …". `revert`, `mediate` and `ingest` happen to key on the
+     * settlement, which is why the gap showed only on the platform path.
+     *
+     * NOT `params`, DELIBERATELY. That column carries the producer's INTENT,
+     * authored at enqueue inside RLS (ruling 13). A settlement id is an OUTCOME
+     * the runner mints at run time, and writing it there would have the runner
+     * editing the intent it was handed — a boundary this schema is careful about
+     * everywhere else.
+     *
+     * Null until the runner creates the row, and null forever for every kind
+     * that produces no settlement. The composite FK is therefore MATCH SIMPLE
+     * and unenforced while null — the same shape and the same reason as
+     * `chain_settlements.order_id`.
+     */
+    settlementId: uuid("settlement_id"),
     state: text("state", { enum: ["queued", "running", "done", "failed"] })
       .notNull()
       .default("queued"),
@@ -1893,6 +1916,19 @@ export const chainJobs = pgTable(
   },
   (t) => [
     index("chain_jobs_tenant_idx").on(t.tenantId),
+    /** The lookup ruling 38 adds: settlement id → the tenant that holds it. */
+    index("chain_jobs_settlement_idx").on(t.settlementId),
+    /**
+     * SAME-TENANT BY KEY (ADR-0015). A job cannot record a settlement belonging
+     * to another tenant even if the id were guessed correctly — and since this
+     * column exists precisely so an UNCONTEXTED read can find a tenant from it,
+     * that guarantee is the point rather than a formality.
+     */
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "chain_jobs_tenant_settlement_fk",
+    }),
     index("chain_jobs_state_idx").on(t.state, t.nextAttemptAt),
     /**
      * THE IDEMPOTENCY KEY, AND A FAILED JOB FALLS OUT OF IT (rider 2 on #119).
