@@ -47,6 +47,21 @@ pub struct ChainDb {
 }
 
 impl ChainDb {
+    /// THE ONE DOOR TO A DATABASE for every subcommand — ruling 35.
+    ///
+    /// `interpret-once` reached `CHAIN_DATABASE_URL` straight from the process
+    /// environment without calling `Config::from_env()`, which is this service's
+    /// only `.env` loader. It therefore ran in a shell that had sourced `.env`
+    /// by hand and failed in a clean one, reporting the variable's absence
+    /// rather than the omission that caused it.
+    ///
+    /// Taking a `&Config` is what makes the omission unrepresentable: the
+    /// environment is loaded by the act of having one. `connect` remains for the
+    /// tests, which build URLs directly and deliberately.
+    pub async fn from_config(config: &crate::config::Config) -> Result<Self> {
+        Self::connect(&config.database_url).await
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new()
             // Small on purpose. The sidecar is one process doing one thing at a

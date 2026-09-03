@@ -634,10 +634,7 @@ pub async fn drain_once(only: Option<uuid::Uuid>) -> Result<()> {
     );
     let salt = std::env::var("CHAIN_CODE_SALT")
         .context("CHAIN_CODE_SALT is not set — the neutral code generator needs it (C12)")?;
-    let db = crate::db::ChainDb::connect(
-        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
-    )
-    .await?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
 
     // The heartbeat and the chain-derived status, so the panel the walkthrough
     // reads next has something honest to show. `serve` writes these every cycle;
@@ -777,10 +774,7 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
         .parse()
         .with_context(|| format!("{asset_uuid:?} is not a uuid"))?;
 
-    let db = crate::db::ChainDb::connect(
-        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
-    )
-    .await?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
 
     // THROUGH THE QUEUE, not `chain_assets` directly. That table is tenant-scoped
     // with FORCE RLS, so an untenanted read of it returns zero rows and no error —
@@ -958,10 +952,7 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
         .parse()
         .with_context(|| format!("{asset_uuid:?} is not a uuid"))?;
 
-    let db = crate::db::ChainDb::connect(
-        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
-    )
-    .await?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
 
     // THROUGH THE QUEUE. `chain_jobs` is the one table this role may read without
     // a tenant context (#103); `chain_assets` is tenant-scoped with FORCE RLS, and
@@ -1891,10 +1882,7 @@ pub async fn serve() -> Result<()> {
     );
     let salt = std::env::var("CHAIN_CODE_SALT")
         .context("CHAIN_CODE_SALT is not set — the neutral code generator needs it (C12)")?;
-    let db = crate::db::ChainDb::connect(
-        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
-    )
-    .await?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
 
     println!("── chain gateway, serving ───────────────────────");
     println!("network : {}", config.network);
@@ -2404,10 +2392,7 @@ pub async fn watch_once() -> Result<()> {
     let master = crate::keys::EnvMasterSeed::new(
         std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
     );
-    let db = crate::db::ChainDb::connect(
-        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
-    )
-    .await?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
 
     println!("── watcher, one cycle ───────────────────────────");
     println!("network : {}", config.network);
@@ -2436,10 +2421,13 @@ pub async fn watch_once() -> Result<()> {
 /// database is replayed empty.
 #[tokio::main]
 pub async fn interpret_once() -> Result<()> {
-    let db = crate::db::ChainDb::connect(
-        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
-    )
-    .await?;
+    // FIRST, AND THIS IS THE FIX. Every sibling subcommand opens with
+    // `Config::from_env()`; this one did not, and `Config::from_env` is the only
+    // `.env` loader in the service. So `interpret-once` alone required a shell
+    // that had already sourced `.env`, and in a clean one it failed naming the
+    // variable rather than the omission.
+    let config = Config::from_env()?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
 
     println!("── interpreter, one pass ────────────────────────");
     match crate::interpret::cursor(&db).await? {
@@ -3343,10 +3331,7 @@ pub async fn sender_affirm(settlement_uuid: &str) -> Result<()> {
         .parse()
         .with_context(|| format!("{settlement_uuid:?} is not a uuid"))?;
 
-    let db = crate::db::ChainDb::connect(
-        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
-    )
-    .await?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
 
     let tenant = tenant_of_settlement(&db, settlement_id).await?;
 
@@ -3573,10 +3558,7 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
         .parse()
         .with_context(|| format!("{settlement_uuid:?} is not a uuid"))?;
 
-    let db = crate::db::ChainDb::connect(
-        &std::env::var("CHAIN_DATABASE_URL").context("CHAIN_DATABASE_URL is not set")?,
-    )
-    .await?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
 
     let tenant = tenant_of_settlement(&db, settlement_id).await?;
 
