@@ -408,6 +408,32 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   engine, same shape, same append-only table, linked to the settlement — the
   verdict runs twice (ADR-0020 §1), and the second run is evidence in exactly
   the way the first is.
+
+  **Amended per ruling 31 (2026-08-30).** "Same shape" held for our own
+  settlements and could not hold for a stranger's. Three things in `verdicts`
+  made the refusal of an external settlement unwritable: `subject_id` was NOT
+  NULL with an FK to `users` (two strangers give no user of ours to name); no
+  settlement-time action existed; and the version CHECK was a biconditional, so
+  a non-GRANT action HAD to carry a ruleset version — and versions are pinned
+  per offering, while an external settlement has none.
+
+  The letter is **`REFUSE_SETTLEMENT`**, its own family: not dressed as a
+  `GRANT_`, and never in `RULESET_JUDGED_ACTIONS`. Its whole semantics live in
+  DDL (migration 0043) — **no defendant, no rulebook, never yes**:
+
+  | CHECK | Rule |
+  |---|---|
+  | `verdicts_settlement_refusal_has_no_subject` | `(action = 'REFUSE_SETTLEMENT') = (subject_id IS NULL)` |
+  | `verdicts_unjudged_has_no_ruleset` | the versionless family, grants by prefix and this letter by name |
+  | `verdicts_settlement_refusal_never_allows` | `action <> 'REFUSE_SETTLEMENT' OR allowed = false` |
+
+  The subject guarantee **moved rather than weakened**: the column could only
+  refuse a missing subject, while the biconditional also refuses a refusal that
+  NAMES one. The refusal judges the SETTLEMENT, never a person — a custodied
+  investor on a leg of a stranger's settlement is not accused of anything, and
+  the parties stay recoverable through the legs. `verdicts_grant_has_no_ruleset`
+  was renamed with the widening; its old name described a narrower rule than it
+  enforced.
 - **C36 — Counterparties without standing are refused by default (R2) [A2].** The
   mediator affirms a leg only when **both** parties resolve to participations
   holding the required standing under the asset's tenant. A leg whose
@@ -416,11 +442,69 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   refusal is itself a persisted verdict with its grounds. **Cites A2**: resolving
   a leg's parties depends on what the mediator vantage exposes at affirmation
   time, which C53 measures.
+
+  **Amended per ruling 31 (2026-08-30) — one code became three, and the
+  difference is load-bearing.** This criterion named a single
+  `CounterpartyWithoutStanding`. As built, `refuseIngestedSettlement` records
+  one of:
+
+  - `LEGS_NOT_YET_INGESTED` — the ingest has not filled the legs, so who is on
+    them is not known. Refusing this as though it carried strangers would say
+    something untrue about parties nobody examined.
+  - `UNKNOWN_COUNTERPARTY` — a party does not resolve to an account we
+    provisioned. R2's own case.
+  - `NO_APPROVAL_PATH_FOR_EXTERNAL_SETTLEMENTS` — every party is ours, and it is
+    STILL refused. This is what makes the default a **posture** and not a
+    filter, and it is recorded separately so these rows are findable the day an
+    approve path is chartered.
+
+  **Standing is not what is checked.** `allPartiesKnown` asks whether a party
+  resolves to an account WE PROVISIONED; whether it has standing is
+  `compliance`'s question, and `chain` holding it would breach C28. The refusal
+  is authored on the administrative path the grants use — `evaluate()` is never
+  called and `EvaluationContext` is untouched, because no ruleset judges this.
 - **C36a — External settlements get the full R2 path, and are rejected
   explicitly.** Mediator scope is per-asset and **global**: anyone holding one of
   our assets can raise a settlement our key gates. The watcher therefore
-  **follows the asset, not our own orders** — every `SettlementCreated` touching
-  one of our chain asset ids, whoever raised it.
+  **follows the asset, not our own orders** — whoever raised it.
+
+  **Amended per ruling 24.** This criterion previously said the watcher follows
+  every `SettlementCreated` "touching one of our chain asset ids". *There is no
+  such field.* `SettlementCreated` carries `settlement_ref`, `memo`,
+  `asset_root_block` and `legs: BoundedVec<LegEncrypted>` — no asset id and no
+  DID — and `SettlementLegs` storage returns `Option<LegEncrypted>`, also with no
+  asset id. The absence is not an oversight in the pallet; it *is* the privacy
+  the platform sells. A filter on a cleartext asset id was never available to
+  anyone, us included.
+
+  The watcher therefore recognises settlements **by what it holds**, in two tiers:
+
+  1. **Ours by reference.** Every settlement we originate has its
+     `settlement_ref` in `chain_settlements` before the extrinsic exists (C32's
+     row-before-submit). A ref that matches is ours by origin — O(1), no
+     cryptography, and it catches the adopted and the acknowledgement-lost alike.
+  2. **External by key.** An unmatched ref gets one trial decryption per leg with
+     our seat key: `key_index` passed **explicitly** (we know our seat; never
+     scan someone else's key set) and `max_asset_id` read from our own catalogue
+     at scan time, because a limit read beats a limit believed. It decrypts → an
+     external settlement in one of our assets, and this criterion's R2 path owns
+     it. It does not → foreign traffic, dropped **unrecorded**: other people's
+     settlements are not ours to archive.
+
+  Tier 2 is sound because a leg in our asset **cannot be constructed without
+  encrypting to our seat**. The asset curve tree's leaf commits the asset id
+  *together with* its registered key set (`AssetState::commitment() =
+  keys.commitment(asset_id)`), so a membership proof binds the leg's encryption
+  to that asset's registered auditors and mediators; revealed-asset legs are
+  bound directly, the pallet loading `Keys::<T>::get(asset_id)` into the
+  verifier. Source-verified against the deployed testnet branch
+  (`spec_version 8_001_000`): `pallets/confidential-assets/src/lib.rs:1975-1988`,
+  and `polymesh-dart@bbfb31e src/bp/asset.rs:228-230`, `src/bp/leg.rs:971-1005`.
+  Witnessed live from a foreign vantage at PR 9a.
+
+  Decrypted legs yield **encryption** public keys, while
+  `chain_settlement_legs` stores **account** public keys; the pallet's
+  `EncryptionKeyAccount` map is the bridge, at two extra storage reads per leg.
 
   An external settlement is evaluated exactly as a platform one: standing
   resolved, verdict persisted, and — absent standing — refused. **The rejection
@@ -525,6 +609,20 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
 - **C52 — The investor surface gains plain words only.** Settlement status in
   plain language ("tokens delivered"), and with M2 a holdings line. Grounds,
   reason codes and chain identifiers stay operator-side (rule 12).
+
+  **Built 2026-08-30.** `pending → Settling`, `settled → Settled`,
+  `rejected → Not completed`, `reverted → Returned`. "Settling" carries chain
+  `Pending` AND chain `Executed` — C38's collapse honoured where it matters
+  most, since `Executed` means every affirmation is in and NOT that the asset
+  moved. "Returned" over "Reverted": the investor's word is the money's story,
+  not the mechanism's name. Copy is founder-tunable; the semantics are fixed.
+
+  **The payload is part of the page.** The first version passed the raw
+  `SettlementState` as a server-component prop and mapped it in the component —
+  correct on screen, with `"reverted"` serialised into the RSC payload and so
+  present in the page source. Domain vocabulary now stops at the server
+  boundary. It was the NEGATIVE assertion that caught this; the positive check
+  passed throughout (CLAUDE.md rules 19 and 20).
 
 ### Vantage (M2)
 
@@ -684,7 +782,30 @@ so opacity would cost recovery legibility and buy nothing.
 | `settlement_ref` | bytea | 32 bytes; null until `SettlementCreated`; unique where not null |
 | `domain_state` | text not null | `pending \| settled \| rejected \| reverted` — CHECK pins the domain |
 | `verdict_id` | uuid | FK → `verdicts(id)`; the settlement-time verdict (C35) |
+| `chain_asset_id` | uuid not null | composite FK → `chain_assets(tenant_id, id)` — **added by ruling 30** |
 | `created_at`, `settled_at`, `rejected_at`, `reverted_at` | timestamptz | |
+
+**The settlement names its asset — ruling 30 (2026-08-30), migration 0042.**
+It previously recorded none, so every consumer needing one reached it by
+`join chain_assets ca on ca.tenant_id = cs.tenant_id ... limit 1` — correct only
+while a tenant held exactly ONE tokenized asset, which nothing enforces. Three
+live reads guessed: the holdings delta on `ReceiverClaimed`, the revert job's
+header (which took `on_chain_asset_id` from an arbitrary row and built a proof
+against it), and the mediator seat read (which returned the lowest mediator seat
+of ANY asset the tenant held, and borrowed a sibling's seat instead of waiting).
+
+The guess was not laziness: `fiamora_chain` holds no grant on `orders`,
+`offerings` or `assets` (C21), so the domain path is unreachable from the
+sidecar for both origins. The lawful answer is the settlement carrying it.
+
+**The ban, by travel and not by table**: no read that starts from a settlement
+may reach any asset-scoped possession by tenant-join. Catalogue reads — all of a
+tenant's assets, as a set — remain legal; they answer a different question.
+
+Every test fixture created exactly one chain asset per tenant, so the arbitrary
+pick was right by accident and the suite was blind. Fixtures are now
+polycultural with the decoy inserted first, and each test asserts the decoy
+would win (CLAUDE.md rule 16).
 
 **The biconditional CHECK**: `origin = 'platform'` **⟺** `order_id IS NOT NULL`.
 One table and one state machine for both provenances — what differs is where the
@@ -861,6 +982,28 @@ carries the sentinel and no refusal does.
 Exhaustive and declared (C43). An event not in this table is surfaced as a
 finding, never dropped.
 
+**Event names are READ FROM THE METADATA, never remembered — per ruling 24.**
+Six names were once written from plausibility and the vendored metadata refuted
+every one: `SettlementExecuted`, `SettlementRejected`, `AffirmedSettlement`,
+`SettlementFinalized`, `SettlementReverted` and `LegExecuted` have **zero**
+occurrences. The settlement lifecycle is exactly ten kinds, at variant indices
+7-16 of `pallet_confidential_assets::Event` (pallet index 70), and the watcher
+records **all ten verbatim, interpreted or not** — `SenderCounterUpdated`
+included. An event we do not yet understand is still a fact we hold;
+interpretation is derived downstream, where refusing is cheap.
+
+Two of the ten are settlement-level (`SettlementCreated`,
+`SettlementStatusUpdated`); the other eight are **per-leg**, keyed by
+`LegRef { settlement, leg_id }`. Three consequences follow. "Settled" is
+`ReceiverClaimed` on *every* leg, so the investor's plain words wait for the
+last one. `MediatorRejected` is the **only** rejection event, which makes R2's
+explicit reject our own seat's act by construction. And there is **no mediator
+revert** — the revert arc models sender and receiver only.
+
+The vocabulary is pinned by a test that decodes a real `EventRecord` through the
+same generated type `block_events` returns, so a renamed or renumbered variant
+fails the gate rather than the watcher.
+
 | Chain event | Writes | Resulting domain state |
 |---|---|---|
 | `AccountRegistered` | account row `registered_at` + extrinsic | account usable |
@@ -875,12 +1018,30 @@ finding, never dropped.
 | `MediatorAffirmed` | leg `mediator_status = affirmed` | `pending` |
 | `MediatorRejected` | leg `mediator_status = rejected` | `rejected`; enqueue revert (C40) |
 | `SettlementStatusUpdated(Executed)` | — | **still `pending`** (C38) |
+| `SettlementStatusUpdated(Rejected)` | `rejected_at` | `rejected` |
 | `ReceiverClaimed` | projection deltas: −sender, +receiver | `pending` until finalized |
-| `SenderCounterUpdated` | leg finalization progress | `pending` |
+| `SenderCounterUpdated` | *nothing yet — recorded, not interpreted* | `pending` |
 | `SenderAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
+| `ReceiverAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
 | `SettlementStatusUpdated(Finalized)` | settlement terminal timestamps | `settled` (after claim) or `reverted` (after revert) |
 | `AccountCurveTreeRootUpdated` | replica sync + root check (C44) | replica health |
 | `AssetCurveTreeRootUpdated` | replica sync + root check | replica health |
+
+**`SenderCounterUpdated` is recorded and not interpreted, and that is stated
+rather than papered over.** This row previously read "leg finalization
+progress"; `chain_settlement_legs` has no such column, and inventing one to have
+somewhere to put the event would have been worse than saying so. The
+interpreter names it `RecordedOnly` — an arm in the transition match, not a
+default — so it is counted in every pass's report and cannot be mistaken for an
+event we never saw. C43 is satisfied by holding the fact, not by acting on it.
+
+**Interpretation is at-least-once.** The interpreter's cursor advances after the
+writes it accounts for, not with them, because those writes are tenant-scoped
+and one block carries several tenants — ruling 24's wall again. What buys the
+cursor its freedom is that every transition is idempotent: leg statuses are
+assignments, settlement timestamps `coalesce`, and holdings deltas carry the
+harvest's `(block_number, event_index)` under a unique index (migration 0038).
+Re-interpreting a block changes nothing, which is C47 on the projection.
 
 ---
 
@@ -1113,8 +1274,11 @@ says is the only case that can carry a balance.
 
 ### Q2 — settlements we did not create — **RULED: expand, the watcher follows the asset**
 
-**Ruled**: the watcher follows every `SettlementCreated` touching our chain asset
-ids, whoever raised it. Schema takes an **origin discriminator** (`platform |
+**Ruled**: the watcher follows settlements on our assets, whoever raised it.
+(The original wording said "every `SettlementCreated` touching our chain asset
+ids"; **withdrawn per ruling 24** — the event carries no asset id, and
+recognition is by reference then by trial decryption. See C36a.) Schema takes an
+**origin discriminator** (`platform |
 external`, CHECK-pinned) with a **biconditional CHECK** — `origin = 'platform'`
 ⟺ `order_id IS NOT NULL` — rather than a bare nullable column, so provenance is
 declared rather than inferred from a null. One table, one state machine (C36a).
@@ -1165,13 +1329,54 @@ The spine's twelve entries stand. This expansion adds:
     names the case that breaks it.
 14. **Third-party settlement scope** — **CLOSED, ruled 2026-08-23**: the watcher
     follows the asset; external settlements walk the full R2 path and are
-    rejected explicitly (C36a).
+    rejected explicitly (C36a). **Built 2026-08-30** (rulings 29, 30, 31): the
+    ingest records the row and its obligation in one transaction, the operator's
+    queue lists what awaits a verdict, and the refusal is a persisted
+    `REFUSE_SETTLEMENT` verdict followed by `mediate` with `outcome: "rejected"`
+    — the SAME oath for a stranger's settlement as for one of our own. What
+    remains is the on-chain half, entry 18.
 15. **Multi-leg settlements** — the schema is plural, the domain is single-leg
     (C33). Trigger: the first product need for an atomic swap.
 16. **Projection recovery by ledger scanning** — upstream claims state is
     "recoverable by ledger scanning"; unverified. If real, projection loss
     downgrades from "knowledge gone" to "recovery procedure". Trigger: the CA
     team's answer.
+17. **An approve path for external settlements** — anticipated by ruling 31 and
+    deliberately NOT ruled. `REFUSE_SETTLEMENT` never grows an approve meaning;
+    the future letter is its own word, ruleset-judged, with a real subject and a
+    real version — plausibly pinned through the asset's own offering, since
+    `chain_assets.offering_id` already exists. Until then the default-refuse is
+    a **posture**: settlements between parties who are all ours are still
+    refused, under `NO_APPROVAL_PATH_FOR_EXTERNAL_SETTLEMENTS` so those rows are
+    findable on the day. Trigger: the charter.
+18. **The refusal's on-chain half** — everything up to the signature is proven
+    deterministically; the extrinsic is not. Building the mediator affirmation
+    with `accept = false`, submitting it, observing `MediatorRejected` and
+    watching the revert land are the walkthrough's, because C54's network-free
+    rule (and C57's gate boundary) keep a node out of `pnpm chain`. The
+    deterministic side stops where the job waits on `no recorded mediator seat`.
+    Trigger: the M1 walkthrough run.
+19. **The misattribution hygiene query** — ruling 30 §5. After 0042's backfill,
+    every holdings row can be checked against its settlement's now-recorded
+    asset:
+
+    ```sql
+    select count(*) filter (where h.chain_asset_id is distinct from cs.chain_asset_id)
+             as misattributed,
+           count(*) as total
+      from chain_holdings_events h join chain_settlements cs on cs.id = h.settlement_id;
+    ```
+
+    Locally it is vacuous — `0` of `0`, because `pnpm chain` replays from `0000`
+    and the only rows were a proof test's own. It belongs to the gate runbook
+    and the instance where history actually lives. Trigger: the next audit.
+20. **A settlement's refusal is visible before the chain signs it, and that
+    window is displayed rather than closed** — ruling 31's display half. The row
+    leaves the queue only when the runner writes `verdict_id`. The listing marks
+    recorded refusals and withdraws their form; a stale form from another tab
+    banners "already recorded". Nothing here is deferred — the entry exists so
+    the *shape* is on the record: **our truth and the chain's, each shown as
+    itself**, never one faked to look like the other.
 
 ## Out of scope
 

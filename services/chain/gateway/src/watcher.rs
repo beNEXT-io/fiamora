@@ -1,0 +1,1953 @@
+//! THE WATCHER — SPEC-0004 C23/C36a/C42/C45, built on ruling 24.
+//!
+//! # A wallet with a ledger
+//!
+//! The charter's original sentence — follow every settlement "touching our chain
+//! asset ids" — names a cleartext field a confidential chain shows nobody, us
+//! included. `SettlementCreated` carries `legs: BoundedVec<LegEncrypted>` and no
+//! asset id; `SettlementLegs` storage returns `Option<LegEncrypted>` and no asset
+//! id. The absence IS the privacy the platform sells.
+//!
+//! So the watcher recognises settlements by what it HOLDS, in two tiers:
+//!
+//!   * **Tier 1 — ours by reference.** Every settlement we originate has its
+//!     `settlement_ref` in `chain_settlements` before the extrinsic exists
+//!     (C32's row-before-submit). Matching the event's ref against that table is
+//!     O(1) and involves no cryptography. It catches the adopted and the
+//!     acknowledgement-lost alike.
+//!   * **Tier 2 — external by key.** An unmatched ref gets one trial decryption
+//!     per leg with our seat key. It decrypts → an external settlement in one of
+//!     our assets, and R2's default-refuse pipeline owns it. It does not →
+//!     foreign traffic, dropped unrecorded, because other people's settlements
+//!     are not ours to archive.
+//!
+//! # The vocabulary is read, never remembered
+//!
+//! Six event names were once written from plausibility and every one of them was
+//! refuted by the metadata: `SettlementExecuted`, `SettlementRejected`,
+//! `AffirmedSettlement`, `SettlementFinalized`, `SettlementReverted`,
+//! `LegExecuted` — zero occurrences each. The ten below are the metadata's, and
+//! `the_vocabulary_is_the_chain_s_own` pins them against the generated bindings
+//! rather than against this comment.
+use anyhow::{Context, Result};
+use codec::{Decode, Encode};
+use polymesh_api_client::EnumInfo as _;
+use uuid::Uuid;
+
+/// The pallet every settlement-lifecycle event belongs to, as the generated
+/// bindings name it. `EventRecord::name()` renders `"{pallet}.{variant}"`.
+pub const PALLET: &str = "ConfidentialAssets";
+
+/// THE TEN, in the chain's own words and the metadata's own order (variant
+/// indices 7 through 16).
+///
+/// Eight are per-LEG, keyed by `LegRef { settlement, leg_id }`; only
+/// `SettlementCreated` and `SettlementStatusUpdated` are settlement-level. That
+/// asymmetry is why "settled" is `ReceiverClaimed` on EVERY leg rather than one
+/// event, and why the harvest carries a nullable `leg_id`.
+pub const SETTLEMENT_KINDS: [&str; 10] = [
+    "ConfidentialAssets.SettlementCreated",
+    "ConfidentialAssets.SenderAffirmed",
+    "ConfidentialAssets.ReceiverAffirmed",
+    "ConfidentialAssets.MediatorAffirmed",
+    "ConfidentialAssets.MediatorRejected",
+    "ConfidentialAssets.SenderCounterUpdated",
+    "ConfidentialAssets.SenderAffirmationReverted",
+    "ConfidentialAssets.ReceiverAffirmationReverted",
+    "ConfidentialAssets.ReceiverClaimed",
+    "ConfidentialAssets.SettlementStatusUpdated",
+];
+
+/// The two settlement-level kinds; the other eight are per-leg.
+///
+/// NO LONGER STEERS THE DECODER. It once did — the byte-offset version chose
+/// between a `SettlementRef` and a `LegRef` by consulting this list, so
+/// misclassifying a kind read a memo's length prefix as a leg id. The typed
+/// decoder destructures the variant instead, which makes that whole class of
+/// error unrepresentable rather than merely tested for. Kept because the
+/// distinction is real and downstream readers use it.
+pub const SETTLEMENT_LEVEL_KINDS: [&str; 2] = [
+    "ConfidentialAssets.SettlementCreated",
+    "ConfidentialAssets.SettlementStatusUpdated",
+];
+
+/// One harvested event, in the chain's own coordinates.
+///
+/// `payload` is the SCALE encoding of the runtime event, unaltered — the fact,
+/// as distinct from our reading of it. Ruling 24: an event we do not yet
+/// understand is still an event we hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Harvested {
+    pub block_number: i64,
+    pub event_index: i32,
+    pub kind: String,
+    pub settlement_ref: [u8; 32],
+    pub leg_id: Option<i32>,
+    pub payload: Vec<u8>,
+}
+
+/// THE CHAIN'S OWN EVENT, TYPED — the channel the system uses.
+///
+/// `crate::polymesh::types::runtime::events::ConfidentialAssetsEvent`. The
+/// codegen puts the variants here, publicly; the identical-looking
+/// `crate::api::revive::...` paths are private, which is what an earlier reading
+/// of this crate concluded was the whole story. It was not: decoding a harvested
+/// payload back into this enum and DESTRUCTURING it is available, and it is
+/// strictly better than reading fields at byte offsets — a renamed or reordered
+/// field becomes a compile error instead of a silent misread.
+pub type ChainEvent = crate::polymesh::types::runtime::events::ConfidentialAssetsEvent;
+
+/// Decodes a harvested payload back into the chain's own typed event.
+///
+/// The payload is the SCALE encoding of the OUTER `RuntimeEvent`, so this decodes
+/// that and takes the ConfidentialAssets arm. An event from another pallet is a
+/// programming error rather than a data one — nothing else is ever harvested.
+pub fn typed_event(payload: &[u8]) -> Result<ChainEvent> {
+    use crate::polymesh::types::runtime::RuntimeEvent;
+    let outer = <RuntimeEvent as Decode>::decode(&mut &payload[..])
+        .context("a harvested payload did not decode as a runtime event")?;
+    match outer {
+        RuntimeEvent::ConfidentialAssets(inner) => Ok(inner),
+        other => anyhow::bail!(
+            "a harvested payload decoded to a {} event, which the watcher never records",
+            other.as_name()
+        ),
+    }
+}
+
+/// Pulls the settlement reference (and leg, where there is one) out of an
+/// event's payload, THROUGH THE TYPED PATH.
+///
+/// # Typed, not offsets
+///
+/// An earlier version walked the SCALE bytes: skip two discriminants, decode a
+/// `SettlementRef` or `LegRef`. It worked and it was tested — but it rested on
+/// the field ORDER holding, which no compiler was checking. This destructures
+/// the generated enum instead, so a variant that gains a field, loses one, or
+/// reorders them stops the build rather than yielding a plausible wrong answer.
+pub fn coordinates_of(_kind: &str, payload: &[u8]) -> Result<([u8; 32], Option<i32>)> {
+    use ChainEvent as E;
+    let settlement = |r: &crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef| r.0;
+    let leg = |r: &crate::polymesh::types::polymesh_dart::bp::leg::LegRef| {
+        (r.settlement.0, Some(i32::from(r.leg_id)))
+    };
+
+    Ok(match &typed_event(payload)? {
+        E::SettlementCreated { settlement_ref, .. } => (settlement(settlement_ref), None),
+        E::SettlementStatusUpdated { settlement_ref, .. } => (settlement(settlement_ref), None),
+        E::SenderAffirmed { leg_ref } => leg(leg_ref),
+        E::ReceiverAffirmed { leg_ref } => leg(leg_ref),
+        E::MediatorAffirmed { leg_ref, .. } => leg(leg_ref),
+        E::MediatorRejected { leg_ref, .. } => leg(leg_ref),
+        E::SenderCounterUpdated { leg_ref } => leg(leg_ref),
+        E::SenderAffirmationReverted { leg_ref } => leg(leg_ref),
+        E::ReceiverAffirmationReverted { leg_ref } => leg(leg_ref),
+        E::ReceiverClaimed { leg_ref } => leg(leg_ref),
+        other => anyhow::bail!(
+            "harvested {} carries no settlement coordinates — the vocabulary and this \
+             decoder disagree about what is worth holding",
+            other.as_name()
+        ),
+    })
+}
+
+/// THE LEGS OF A HARVESTED `SettlementCreated` — replay's only source.
+///
+/// `SettlementLegs` storage is cleaned up at finalization, so for any SETTLED
+/// account the chain has forgotten the ciphertext every affirmation and claim
+/// proof is built against. This payload is where it still exists, which is what
+/// makes the verbatim harvest necessary rather than merely tidy.
+///
+/// Two moments, two sources, no contradiction: at ACT time the settlement is
+/// live and the chain is authoritative; at REPLAY time the chain has forgotten.
+pub fn legs_of(payload: &[u8]) -> Result<Vec<Vec<u8>>> {
+    match typed_event(payload)? {
+        ChainEvent::SettlementCreated { legs, .. } => {
+            Ok(legs.into_iter().map(|l| l.encode()).collect())
+        }
+        other => anyhow::bail!(
+            "only SettlementCreated carries legs; this is a {}",
+            other.as_name()
+        ),
+    }
+}
+
+/// Turns one block's event list into the settlement-lifecycle events worth
+/// holding, keeping each one's position in the block as its ordinal.
+///
+/// `event_index` is the position in the block's FULL event list, not in the
+/// filtered result — it is a coordinate on the chain, and renumbering it would
+/// make `(block_number, event_index)` a statement about our filter instead of
+/// about the block.
+pub fn harvest_block<E>(
+    block_number: i64,
+    records: &[polymesh_api_client::EventRecord<E>],
+) -> Result<Vec<Harvested>>
+where
+    E: polymesh_api_client::EnumInfo + Encode,
+{
+    let mut out = Vec::new();
+    for (position, record) in records.iter().enumerate() {
+        let kind = record.event.as_name();
+        if !SETTLEMENT_KINDS.contains(&kind) {
+            continue;
+        }
+        let payload = record.event.encode();
+        let (settlement_ref, leg_id) = coordinates_of(kind, &payload)?;
+        out.push(Harvested {
+            block_number,
+            event_index: i32::try_from(position).context("event index does not fit an i32")?,
+            kind: kind.to_string(),
+            settlement_ref,
+            leg_id,
+            payload,
+        });
+    }
+    Ok(out)
+}
+
+/// WRITES A BLOCK'S HARVEST AND ADVANCES THE CURSOR, ATOMICALLY — ruling 24.
+///
+/// One transaction covers both, so the cursor commits with its harvest or
+/// neither does. Anything less and a crash between them either loses events the
+/// cursor claims (a gap the halt would later blame on the chain) or replays
+/// events the harvest already holds (harmless here, but only because of the
+/// unique key below).
+///
+/// # A block with nothing in it still advances
+///
+/// `events` is routinely empty — most blocks carry no settlement of ours. The
+/// cursor still moves, because "consumed block N and found nothing" and "have
+/// not consumed block N" are different facts and only an explicit cursor can
+/// tell them apart. That distinction is what gapless means, and gaplessness is
+/// what lets an unknown `leg_ref` be classified foreign rather than unknown.
+///
+/// # `on conflict do nothing`
+///
+/// `(block_number, event_index)` is a coordinate on the chain, so a re-harvested
+/// block presents the same rows and the insert is a no-op. Idempotency by
+/// construction rather than by care — C45 on the only shape we own that can
+/// deliver it.
+pub async fn commit_block(
+    db: &crate::db::ChainDb,
+    block_number: i64,
+    events: &[Harvested],
+) -> Result<u64> {
+    let events = events.to_vec();
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            let mut written = 0u64;
+            for e in &events {
+                let r = sqlx::query(
+                    "insert into chain_events
+                         (block_number, event_index, kind, settlement_ref, leg_id, payload)
+                     values ($1, $2, $3, $4, $5, $6)
+                     on conflict (block_number, event_index) do nothing",
+                )
+                .bind(e.block_number)
+                .bind(e.event_index)
+                .bind(&e.kind)
+                .bind(e.settlement_ref.to_vec())
+                .bind(e.leg_id)
+                .bind(&e.payload)
+                .execute(&mut **tx)
+                .await
+                .with_context(|| {
+                    format!("harvest {} at {}:{}", e.kind, e.block_number, e.event_index)
+                })?;
+                written += r.rows_affected();
+            }
+
+            // THE CURSOR NEVER GOES BACKWARDS. `greatest` rather than a bare
+            // assignment: a re-harvest of an older block is legitimate (a manual
+            // backfill, a retry) and must not rewind the frontier and cause every
+            // block between to be consumed twice.
+            sqlx::query(
+                "insert into chain_watcher_cursor (id, last_finalized_block)
+                 values ('watcher', $1)
+                 on conflict (id) do update set
+                     last_finalized_block = greatest(chain_watcher_cursor.last_finalized_block, excluded.last_finalized_block),
+                     updated_at = now()",
+            )
+            .bind(block_number)
+            .execute(&mut **tx)
+            .await
+            .context("advance the watcher cursor")?;
+
+            Ok(written)
+        })
+    })
+    .await
+}
+
+/// How far the watcher has read. `None` means it has never read anything —
+/// distinct from block zero, and the difference decides whether a backfill runs.
+pub async fn cursor(db: &crate::db::ChainDb) -> Result<Option<i64>> {
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            let row: Option<i64> = sqlx::query_scalar(
+                "select last_finalized_block from chain_watcher_cursor where id = 'watcher'",
+            )
+            .fetch_optional(&mut **tx)
+            .await
+            .context("read the watcher cursor")?;
+            Ok(row)
+        })
+    })
+    .await
+}
+
+/// What a settlement turned out to be. Ruling 24's two tiers, plus the answer
+/// that means "not ours".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Classification {
+    /// TIER 1 — ours by reference. We raised it, and the row proves it.
+    Ours {
+        tenant_id: Uuid,
+        settlement_id: Uuid,
+    },
+    /// TIER 2 — external, in one of our assets, found by decrypting a leg with
+    /// our own seat key. R2's default-refuse pipeline owns it from here.
+    External {
+        tenant_id: Uuid,
+        chain_asset_id: Uuid,
+        on_chain_asset_id: u32,
+    },
+    /// Neither. Other people's settlements are not ours to archive.
+    Foreign,
+    /// THE READ FAILED, and that is a state rather than a failure of ours.
+    ///
+    /// Tier 2 needs a leg to open. A `SettlementCreated` always carries its legs
+    /// in the harvested payload, so it is always decidable without a chain read.
+    /// Any OTHER event carries none and falls back to live `SettlementLegs`.
+    ///
+    /// # Absence and failure are different answers, and only one lands here
+    ///
+    /// An earlier draft of this doc said a read that "finds nothing" is
+    /// undecided. The code has never done that and should not: `Ok(None)` is the
+    /// chain ANSWERING — an observed absence — and it falls through to `Foreign`.
+    /// Only a read that FAILS (`Err`) is undecided. Doc and code are aligned here
+    /// deliberately, because a comment promising a graceful path the caller never
+    /// gets is the exact species of defect ruling 34 was about.
+    ///
+    /// Treating an observed absence as foreign is safe on four legs, and the
+    /// first is a condition rather than an argument:
+    ///
+    /// 1. THE CURSOR IS GAPLESS. Every block in our window is consumed, so a
+    ///    settlement's `SettlementCreated` is always seen — and always decidable
+    ///    from its own harvest. Were the cursor ever to gain a gap, a missed
+    ///    creation would make its follow-ups look foreign, and this reasoning
+    ///    would need revisiting with it.
+    /// 2. Ours match tier 1 regardless, adoption included: the row is written
+    ///    before the extrinsic exists.
+    /// 3. An external settlement classified at its creation already has a row by
+    ///    the time its follow-ups arrive, so those match tier 1 too.
+    /// 4. A settlement past `Finalized` is beyond refusal anyway — rejection is
+    ///    possible only while pending (DART), and nothing expires.
+    ///
+    /// # Why a failed read is kept rather than dropped
+    ///
+    /// The interpreter can defer it. Dropping would be unrecoverable if the
+    /// settlement is one of ours by adoption whose ingest has not yet written its
+    /// row; a foreign event kept is inert, and a real event dropped is gone.
+    Undecided { why: String },
+}
+
+/// TIER 1 — OURS BY REFERENCE, in one query.
+///
+/// Every settlement we originate has its `settlement_ref` in `chain_settlements`
+/// BEFORE the extrinsic exists — C32's row-before-submit, which was built so a
+/// lost acknowledgement could be adopted rather than duplicated, and pays off a
+/// second time here. A ref that matches is ours by origin, and that covers the
+/// adopted and the acknowledgement-lost alike.
+///
+/// O(1) per reference and no cryptography at all, which is the whole reason this
+/// tier goes first: tier 2 costs a trial decryption per leg.
+///
+/// # Cross-tenant by necessity
+///
+/// A chain event carries no tenant, so this read cannot be inside `with_tenant`
+/// — there is nothing yet to scope it to. `chain_settlements_service_discovery`
+/// (migration 0037) is what makes it possible, SELECT-only and role-scoped, and
+/// every write afterwards re-enters tenant scope with the tenant this read
+/// returned. Measured before it existed: the service saw ZERO rows.
+pub async fn classify_by_reference(
+    db: &crate::db::ChainDb,
+    refs: &[[u8; 32]],
+) -> Result<std::collections::HashMap<[u8; 32], Classification>> {
+    if refs.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let owned: Vec<Vec<u8>> = refs.iter().map(|r| r.to_vec()).collect();
+
+    let rows: Vec<(Vec<u8>, Uuid, Uuid)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select settlement_ref, tenant_id, id from chain_settlements
+                      where settlement_ref = any($1)",
+                )
+                .bind(&owned)
+                .fetch_all(&mut **tx)
+                .await
+                .context("tier 1: match settlement references")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    let mut out = std::collections::HashMap::new();
+    for (raw, tenant_id, settlement_id) in rows {
+        let Ok(key) = <[u8; 32]>::try_from(raw.as_slice()) else {
+            // The column has a 32-byte CHECK, so this is unreachable short of a
+            // constraint regression — reported rather than silently skipped,
+            // because a reference of the wrong width matches nothing forever.
+            anyhow::bail!(
+                "a stored settlement reference is {} bytes, not 32",
+                raw.len()
+            );
+        };
+        out.insert(
+            key,
+            Classification::Ours {
+                tenant_id,
+                settlement_id,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// What tier 2 needs to try, read from our own catalogue at scan time.
+///
+/// Ruling 24: "a limit read beats a belief". Both fields come from the database
+/// rather than from a constant, because both are facts about what we have
+/// actually issued and both move when we issue more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatCatalogue {
+    /// The key indices our seats occupy across every asset we have tokenized.
+    ///
+    /// In practice this is `{0}` — `create_asset` puts one platform key at index
+    /// 0 holding both the mediator and the auditor role, costing one of the two
+    /// available slots. It is READ rather than written as `0` because the rider
+    /// says the seat is read, and because an asset created differently would
+    /// otherwise be invisible to the watcher with nothing to notice.
+    pub key_indices: Vec<usize>,
+    /// The highest on-chain asset id we have issued.
+    ///
+    /// Bounds the decryption's search for the asset id. Too low and our own legs
+    /// stop decrypting; too high and every foreign leg costs more to reject. It
+    /// is `max(on_chain_asset_id)` over our assets — the smallest bound that
+    /// cannot exclude one of ours.
+    pub max_asset_id: Option<u32>,
+}
+
+/// Reads the catalogue tier 2 works from.
+///
+/// Cross-tenant, and necessarily so: the watcher does not yet know whose
+/// settlement it is looking at — that is the question tier 2 answers. The two
+/// discovery policies of migration 0037 are what permit it, SELECT-only.
+pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            let indices: Vec<i16> = sqlx::query_scalar(
+                "select distinct seat_index from chain_asset_seats
+                  where is_mediator or is_auditor
+                  order by seat_index",
+            )
+            .fetch_all(&mut **tx)
+            .await
+            .context("read the seat indices we occupy")?;
+
+            let max_asset_id: Option<i64> = sqlx::query_scalar(
+                "select max(on_chain_asset_id) from chain_assets
+                  where on_chain_asset_id is not null",
+            )
+            .fetch_one(&mut **tx)
+            .await
+            .context("read the highest on-chain asset id we have issued")?;
+
+            Ok(SeatCatalogue {
+                key_indices: indices
+                    .into_iter()
+                    .filter(|i| *i >= 0)
+                    .map(|i| i as usize)
+                    .collect(),
+                max_asset_id: max_asset_id.map(crate::widths::asset_id).transpose()?,
+            })
+        })
+    })
+    .await
+}
+
+/// TIER 2 — EXTERNAL BY KEY. One trial decryption per leg, with our seat key.
+///
+/// Returns the cleartext leg if one of our seats can open it, which is the same
+/// thing as "this settlement is in one of our assets": the asset tree's leaf
+/// commits the asset id TOGETHER WITH its registered key set, so a leg in our
+/// asset cannot be constructed without encrypting to our seat. The privacy path
+/// and the enforcement path are the same membership proof.
+///
+/// # `key_index` is passed, never scanned
+///
+/// `try_decrypt_with_key` accepts `None` and will then "try all key indices
+/// until one works" — a loop over somebody else's key set, on every foreign leg
+/// on the chain. We know which seats are ours, so we say. `max_asset_id` is
+/// passed for the same reason: it bounds the decryption's search, and the bound
+/// comes from our own catalogue rather than from a guess.
+pub fn try_open_leg(
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &SeatCatalogue,
+    leg: &polymesh_dart::LegEncrypted,
+) -> Option<polymesh_dart::Leg> {
+    for index in &catalogue.key_indices {
+        // A leg we cannot open is the ORDINARY case — most traffic on a public
+        // chain is not ours — so a failure here is not logged and not an error.
+        // It is the answer "not ours", which is what tier 2 exists to give.
+        if let Ok((opened, _role)) =
+            leg.try_decrypt_with_key(seat, Some(*index), catalogue.max_asset_id)
+        {
+            return Some(opened);
+        }
+    }
+    None
+}
+
+/// Maps an opened leg's cleartext asset id back to whose asset it is.
+///
+/// The last step of tier 2: decryption says WHICH asset, this says WHOSE. Both
+/// halves are needed before anything can be written, because every write from
+/// here re-enters `with_tenant` and needs a tenant to enter with.
+pub async fn owner_of_asset(
+    db: &crate::db::ChainDb,
+    on_chain_asset_id: u32,
+) -> Result<Option<(Uuid, Uuid)>> {
+    let id = i64::from(on_chain_asset_id);
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "select tenant_id, id from chain_assets where on_chain_asset_id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .context("map an on-chain asset id back to its tenant")?;
+            Ok(row)
+        })
+    })
+    .await
+}
+
+/// What one scan cycle did. Printed by `serve`, so an operator can see the
+/// watcher keeping up — or not — without reading the database.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    pub from: i64,
+    pub to: i64,
+    pub blocks: u64,
+    pub harvested: u64,
+    pub ours: u64,
+    pub external: u64,
+    pub foreign: u64,
+    /// Tier 2 could not decide — kept for the interpreter, never a halt.
+    /// A rising count means the interpreter is behind the watcher.
+    pub undecided: u64,
+}
+
+/// WHERE A WATCHER THAT HAS NEVER RUN SHOULD START.
+///
+/// Not block zero. Ruling 24 bounds the backfill at our own first recorded
+/// activity, and `chain_evidence` knows it: every confirmed extrinsic we have
+/// ever submitted wrote a row with its block number. Before that block there is
+/// nothing of ours on the chain by definition, so scanning it would be reading
+/// twenty-five million blocks of other people's traffic to find nothing.
+///
+/// No evidence at all means we have never submitted anything, so there is
+/// nothing behind us and the watcher starts at the head.
+pub async fn backfill_start(db: &crate::db::ChainDb, head: i64) -> Result<i64> {
+    let first: Option<i64> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let v = sqlx::query_scalar(
+                    "select min(block_number) from chain_evidence where block_number > 0",
+                )
+                .fetch_one(&mut **tx)
+                .await
+                .context("find our first recorded activity")?;
+                Ok(v)
+            })
+        })
+        .await?;
+    Ok(first.unwrap_or(head))
+}
+
+/// ONE SCAN CYCLE — finalized blocks only, cursor-driven, bounded.
+///
+/// # Finalized only, which answers the reorg question by declining it
+///
+/// Polymesh finalizes under GRANDPA, and a finalized block cannot be
+/// reorganized short of chain catastrophe. So rather than detecting and undoing
+/// reorgs — into an append-only harvest, where undoing is not available — the
+/// watcher consumes nothing that could still be reorganized. The cost is seconds
+/// of lag, which this system already pays everywhere.
+///
+/// # Bounded per cycle
+///
+/// A watcher that has been down for a day must not try to consume a day in one
+/// transaction. `max_blocks` caps the cycle; the cursor makes the next cycle
+/// resume exactly where this one stopped, and each block commits with its own
+/// cursor advance so a crash mid-catch-up loses at most one block's work.
+pub async fn scan_once(
+    db: &crate::db::ChainDb,
+    api: &crate::Api,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    max_blocks: u64,
+) -> Result<ScanReport> {
+    use crate::ChainApi as _;
+
+    let head_hash = api
+        .client()
+        .get_finalized_block()
+        .await
+        .context("read the finalized head")?;
+    let head = api
+        .client()
+        .get_block_header(Some(head_hash))
+        .await
+        .context("read the finalized head's header")?
+        .context("the finalized head has no header")?
+        .number;
+    let head = i64::from(head);
+
+    let from = match cursor(db).await? {
+        Some(c) => c + 1,
+        None => backfill_start(db, head).await?,
+    };
+    if from > head {
+        return Ok(ScanReport {
+            from,
+            to: head,
+            ..Default::default()
+        });
+    }
+    let to = head.min(from + i64::try_from(max_blocks).unwrap_or(i64::MAX) - 1);
+
+    let catalogue = seat_catalogue(db).await?;
+    let mut report = ScanReport {
+        from,
+        to,
+        ..Default::default()
+    };
+
+    for block in from..=to {
+        let number = u32::try_from(block).context("block number does not fit a u32")?;
+        let Some(hash) = api
+            .client()
+            .get_block_hash(number)
+            .await
+            .context("resolve a block hash")?
+        else {
+            // HALTS LOUD, never skips. A block the node cannot give us is either
+            // beneath a pruning horizon or a node fault, and both mean the
+            // harvest would acquire a GAP — which is exactly the thing ruling 23's
+            // halt later blames on the watcher. Skipping would hide it.
+            anyhow::bail!(
+                "HALTED: block {block} is not available from this node (finalized head is \
+                 {head}). The cursor is beneath the node's retention horizon, or the node is \
+                 faulty. Point the watcher at an archive node, or — if that block predates \
+                 our first recorded activity — move the cursor forward deliberately. Do NOT \
+                 let it skip: a gap in the harvest is a gap in the replay history."
+            );
+        };
+
+        let records = api
+            .block_events(Some(hash))
+            .await
+            .with_context(|| format!("read events for block {block}"))?;
+        let harvested = harvest_block(block, &records)?;
+        report.blocks += 1;
+
+        if harvested.is_empty() {
+            // Still commits: the cursor must move, or the block is consumed again.
+            commit_block(db, block, &[]).await?;
+            continue;
+        }
+
+        let refs: Vec<[u8; 32]> = {
+            let mut v: Vec<[u8; 32]> = harvested.iter().map(|h| h.settlement_ref).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let known = classify_by_reference(db, &refs).await?;
+
+        let mut keep = Vec::new();
+        for event in harvested {
+            let verdict = match known.get(&event.settlement_ref) {
+                Some(c) => c.clone(),
+                None => classify_by_key(db, Some(api), seat, &catalogue, &event).await?,
+            };
+            match verdict {
+                Classification::Ours { .. } => {
+                    report.ours += 1;
+                    keep.push(event);
+                }
+                Classification::External { .. } => {
+                    report.external += 1;
+                    keep.push(event);
+                }
+                // DROPPED UNRECORDED. Other people's settlements are not ours to
+                // archive, and with a gapless cursor an unknown reference IS
+                // foreign: every settlement of ours passed through tier 1 with a
+                // row written before its extrinsic existed, so a reference we do
+                // not hold is one we never raised.
+                Classification::Foreign => report.foreign += 1,
+                // KEPT AND COUNTED, NEVER A HALT — ruling 34. Tier 2 could not
+                // decide, which is a state and not a failure. It is kept so the
+                // interpreter can defer it: dropping would be unrecoverable if
+                // this is one of ours by adoption whose ingest has not yet
+                // written its row, while a foreign event kept is inert.
+                //
+                // LOUD, because a rising count means the interpreter is behind
+                // the watcher and follow-up events are arriving before their
+                // settlement's row exists.
+                Classification::Undecided { why } => {
+                    println!("  undecided: {why}");
+                    report.undecided += 1;
+                    keep.push(event);
+                }
+            }
+        }
+
+        report.harvested += commit_block(db, block, &keep).await?;
+    }
+
+    Ok(report)
+}
+
+/// TIER 2, for one unmatched reference — FROM THE HARVESTED EVENT (ruling 34).
+///
+/// # The defect this replaced, because it is worth not repeating
+///
+/// This read the settlement's legs from LIVE `SettlementLegs` storage, and
+/// `?`-propagated whatever came back. At the gate that read failed with
+/// `parity-scale-codec: Not enough data to fill buffer`, and because the cursor
+/// is GAPLESS the error wedged the watcher permanently on the stranger's block.
+/// It bit only EXTERNAL settlements — ours match by reference in tier 1 and
+/// never read a leg — which is why nothing caught it until the first live
+/// external run.
+///
+/// # What that failure was NOT, since the first account of it was wrong
+///
+/// The obvious story was "the legs were cleaned up at finalization, so the read
+/// hit an emptied key". It does not hold, on two counts. The stranger's
+/// settlement was PENDING — created at Part 3.1, affirmed by nobody, and the
+/// DART team confirm there is no expiry logic — so its legs were presumably in
+/// storage the whole time. And an absent key surfaces here as `Ok(None)`, which
+/// is why `unwrap_or(0)` exists; "not enough data to fill buffer" means bytes
+/// CAME BACK and would not parse.
+///
+/// The true cause is OPEN — plausibly the generated `settlement_leg_count`
+/// value type disagreeing with the runtime — and its probe belongs to PR 9,
+/// first checked against our own pending ref. It is left open here rather than
+/// guessed at, because a comment that names the wrong cause is worse than one
+/// that names none: the next reader stops looking.
+///
+/// THE FIX IS CORRECT UNDER EVERY CANDIDATE CAUSE, which is why it stands while
+/// the cause does not. The harvest really is the durable source — legs really
+/// are removed at `Finalized`, DART-confirmed — and never halting the cursor on
+/// a failed read is right whatever made the read fail.
+///
+/// The limitation was documented and its consequence was not. A stated
+/// limitation that the code turns into a hard error is worse than an unstated
+/// one: the comment promises a graceful degradation the caller never gets.
+///
+/// # The durable source
+///
+/// A `SettlementCreated` payload carries its legs verbatim, permanently —
+/// `legs_of` already extracts them, and the harvest already holds the payload.
+/// Those are the legs offered to our seat. At ACT time the chain is
+/// authoritative; at REPLAY time the chain has forgotten and the event is all
+/// there is, which is the same reasoning the harvest itself rests on.
+///
+/// Any other event kind carries no legs and falls back to the live read.
+///
+/// # Exactly which failures degrade, because "never a halt" was too broad
+///
+/// The first version of this doc said the fallback could never halt. It could:
+/// `settlement_leg_count` was made non-fatal while the per-leg read and the leg
+/// decode kept their `?`. F2's species, in the commit that fixed F2 — which is
+/// why the rule is now stated as a partition rather than a slogan.
+///
+/// * EVERY CHAIN-FACING FAILURE DEGRADES. The leg-count read, the per-leg read
+///   and the decode of a leg into our own type all yield `Undecided` with the
+///   error in the string. These are the chain telling us something we cannot
+///   act on, and one settlement we cannot read must never stop the cursor for
+///   every settlement behind it.
+/// * OUR OWN DATABASE STILL HALTS. `owner_of_asset` is a read of our store, and
+///   if that is failing, harvesting onward would write into a broken one. A halt
+///   there is correct and is not what ruling 34 forbade.
+/// * LOCAL CONVERSIONS STILL HALT — a settlement reference that will not encode
+///   into the chain's own type, a leg count that will not fit a `u32`. Those are
+///   our types disagreeing with themselves, which no retry and no deferral can
+///   heal.
+/// # The API is OPTIONAL, and that is the fix made structural
+///
+/// A `SettlementCreated` classifies from its harvested payload and must never
+/// dial. Passing `None` is therefore a complete test of that property: if this
+/// function ever regresses to reading live storage for a created event, there
+/// is no handle to read it with and the test fails. A dead handle could not
+/// prove this — `Api::new` refuses a dead port, so the test would skip, and a
+/// test that opts out when its fixture is missing reports on the fixture.
+pub async fn classify_by_key(
+    db: &crate::db::ChainDb,
+    api: Option<&crate::Api>,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &SeatCatalogue,
+    event: &Harvested,
+) -> Result<Classification> {
+    let settlement_ref = &event.settlement_ref;
+    let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
+        Decode::decode(&mut &polymesh_dart::SettlementRef(*settlement_ref).encode()[..])
+            .context("the reference as the chain's own type")?;
+
+    // THE LEGS, DURABLY, when the event is the one that carries them.
+    let harvested_legs: Option<Vec<Vec<u8>>> =
+        if event.kind == "ConfidentialAssets.SettlementCreated" {
+            match legs_of(&event.payload) {
+                Ok(legs) => Some(legs),
+                // A payload we cannot read is a finding, not a halt: the harvest
+                // recorded it verbatim and a person can decode it later.
+                Err(e) => {
+                    return Ok(Classification::Undecided {
+                        why: format!(
+                            "SettlementCreated payload at block {} index {} did not decode: {e}",
+                            event.block_number, event.event_index
+                        ),
+                    })
+                }
+            }
+        } else {
+            None
+        };
+
+    let live_count = match (&harvested_legs, api) {
+        (Some(_), _) => None,
+        // NO HANDLE, NO READ. An event carrying no legs cannot be decided
+        // without live storage, and without an API there is no live storage to
+        // consult — undecided, never an error.
+        (None, None) => {
+            return Ok(Classification::Undecided {
+                why: format!(
+                    "{} at block {} carries no legs and no chain handle was available",
+                    event.kind, event.block_number
+                ),
+            })
+        }
+        (None, Some(api)) => match api
+            .query()
+            .confidential_assets()
+            .settlement_leg_count(chain_ref.clone())
+            .await
+        {
+            Ok(c) => Some(c.unwrap_or(0)),
+            // THIS IS THE WEDGE'S GRAVE — and what is buried here is the HALT,
+            // not a diagnosis. The read failed; why it failed is open (see this
+            // function's doc). Whatever the cause, one settlement we cannot read
+            // must not stop the cursor for every settlement after it.
+            Err(e) => {
+                return Ok(Classification::Undecided {
+                    // THE OBSERVATION, NOT A CAUSE. This string is read by a
+                    // person at 3am; testifying to a cleanup nobody observed
+                    // would send them to the wrong place. Report what happened
+                    // and name cleanup as one possibility among others.
+                    why: format!(
+                        "{} at block {} carries no legs, and reading live SettlementLegs \
+                         failed: {e}. Cause unknown — the settlement may be finalized (legs \
+                         are removed then), or the stored value may not decode into our \
+                         generated type. The reference is in the harvest either way.",
+                        event.kind, event.block_number
+                    ),
+                });
+            }
+        },
+    };
+
+    let count = match (&harvested_legs, live_count) {
+        (Some(l), _) => u32::try_from(l.len()).context("leg count does not fit a u32")?,
+        (None, Some(c)) => c,
+        (None, None) => 0,
+    };
+
+    for leg_id in 0..count.min(u32::from(MAX_LEGS_CEILING)) {
+        let id = u8::try_from(leg_id).context("leg id does not fit a u8")?;
+        let encoded: Vec<u8> = match &harvested_legs {
+            Some(legs) => legs[leg_id as usize].clone(),
+            None => {
+                let Some(api) = api else { continue };
+                // THE SECOND READ DEGRADES TOO — and the first version of this
+                // fix forgot it. `settlement_leg_count` was made non-fatal while
+                // THIS read kept its `?`, so a failure here still halted the
+                // gapless cursor and the doc above still promised it could not.
+                // That is F2's species exactly, introduced by the commit that
+                // fixed F2. Ruling 34's rule is about the harvest path, not
+                // about one call in it.
+                match api
+                    .query()
+                    .confidential_assets()
+                    .settlement_legs(chain_ref.clone(), id)
+                    .await
+                {
+                    Ok(Some(encrypted)) => encrypted.encode(),
+                    // An observed absence, mid-loop. The count said there were
+                    // legs and this one is not there — odd, but the chain's
+                    // answer, and the remaining legs may still decide it.
+                    Ok(None) => continue,
+                    Err(e) => {
+                        return Ok(Classification::Undecided {
+                            why: format!(
+                                "{} at block {}: reading leg {id} of its settlement failed: {e}",
+                                event.kind, event.block_number
+                            ),
+                        })
+                    }
+                }
+            }
+        };
+        // AND THE DECODE. Bytes that will not parse into our type are the
+        // gate's own symptom, and halting on them is the defect being fixed.
+        let ours: polymesh_dart::LegEncrypted = match Decode::decode(&mut &encoded[..]) {
+            Ok(leg) => leg,
+            Err(e) => {
+                return Ok(Classification::Undecided {
+                    why: format!(
+                        "{} at block {}: leg {id} did not decode into our LegEncrypted type: \
+                         {e}. This is the shape of the failure that wedged the gate.",
+                        event.kind, event.block_number
+                    ),
+                })
+            }
+        };
+
+        let Some(opened) = try_open_leg(seat, catalogue, &ours) else {
+            continue;
+        };
+        let Some((tenant_id, chain_asset_id)) = owner_of_asset(db, opened.asset_id).await? else {
+            // Our seat opened it but the asset is not in our catalogue. That
+            // should be unreachable — the seat is per-asset — so it is reported
+            // rather than quietly treated as foreign.
+            anyhow::bail!(
+                "a leg decrypted under our seat key names asset {} which is not in our \
+                 catalogue — the seat and the catalogue disagree about what we issued",
+                opened.asset_id
+            );
+        };
+        return Ok(Classification::External {
+            tenant_id,
+            chain_asset_id,
+            on_chain_asset_id: opened.asset_id,
+        });
+    }
+    Ok(Classification::Foreign)
+}
+
+/// A belt on the leg loop, not the authority.
+///
+/// The authority is `MaxSettlementLegs`, read from the chain's constants — this
+/// only stops a corrupt or hostile leg count from spinning the loop. It is
+/// deliberately above the chain's own limit so it can never be the thing that
+/// refuses a legitimate settlement.
+const MAX_LEGS_CEILING: u8 = 64;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::{EnvMasterSeed, MasterKeySource as _};
+
+    const MASTER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    /// The runtime event's own SCALE shape, assembled by hand so the decoder can
+    /// be exercised with no chain: `[pallet_index, variant_index, fields…]`.
+    ///
+    /// 70 is `ConfidentialAssets`' index in the runtime's event enum, read from
+    /// the vendored metadata. If a runtime upgrade moves it, the first assertion
+    /// below fails by NAME — which is the failure we want, because the name is
+    /// what the watcher keys on and the index is only scaffolding for this test.
+    const CONFIDENTIAL_ASSETS_INDEX: u8 = 70;
+
+    fn event_bytes(variant: u8, fields: &[u8]) -> Vec<u8> {
+        let mut v = vec![CONFIDENTIAL_ASSETS_INDEX, variant];
+        v.extend_from_slice(fields);
+        v
+    }
+
+    /// A whole `EventRecord`, so the generated types do the decoding.
+    ///
+    /// phase = `ApplyExtrinsic(0)`, then the event, then no topics.
+    fn record_bytes(variant: u8, fields: &[u8]) -> Vec<u8> {
+        let mut v = vec![0u8]; // Phase::ApplyExtrinsic
+        v.extend_from_slice(&0u32.encode()); // extrinsic index
+        v.extend_from_slice(&event_bytes(variant, fields));
+        v.push(0u8); // topics: compact length 0
+        v
+    }
+
+    /// THE RUNTIME EVENT, NAMED THROUGH A PUBLIC DOOR.
+    ///
+    /// The codegen's `RuntimeEvent` is private, but `ChainApi` — which is public
+    /// and re-exported by this crate — carries it as an associated type. So the
+    /// tests decode through the SAME type `block_events` returns, which is the
+    /// point: a guard that read anything else would be checking a stand-in.
+    type RuntimeEvent = <crate::Api as polymesh_api_client::ChainApi>::RuntimeEvent;
+
+    fn decode_record(bytes: &[u8]) -> Result<polymesh_api_client::EventRecord<RuntimeEvent>> {
+        polymesh_api_client::EventRecord::<RuntimeEvent>::decode(&mut &bytes[..])
+            .context("decode an EventRecord through the generated bindings")
+    }
+
+    fn a_ref() -> [u8; 32] {
+        let mut r = [0u8; 32];
+        for (i, b) in r.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        r
+    }
+
+    /// THE VOCABULARY IS THE CHAIN'S OWN, asked of the generated bindings.
+    ///
+    /// Six names were once invented from plausibility and all six were refuted by
+    /// the metadata. This is the guard that stops that recurring: it decodes a
+    /// real `EventRecord` through the codegen's own types and asserts the name
+    /// they render. A wrong constant in `SETTLEMENT_KINDS` fails here, and so
+    /// does a runtime that renames or renumbers the variant.
+    #[test]
+    fn the_vocabulary_is_the_chain_s_own() {
+        // SettlementCreated is variant 7: ref, memo (empty), root_block, legs (empty).
+        let mut fields = a_ref().to_vec();
+        fields.push(0); // memo: compact length 0
+        fields.extend_from_slice(&7_777u32.encode()); // asset_root_block
+        fields.push(0); // legs: compact length 0
+
+        let bytes = record_bytes(7, &fields);
+        let record = decode_record(&bytes).expect("the record decodes");
+
+        assert_eq!(
+            record.event.as_name(),
+            "ConfidentialAssets.SettlementCreated",
+            "the generated bindings name this event; SETTLEMENT_KINDS must match them"
+        );
+        assert!(
+            SETTLEMENT_KINDS.contains(&record.event.as_name()),
+            "and the name must be one we are watching for"
+        );
+    }
+
+    /// EVERY ONE OF THE TEN, round-tripped through the real decoder.
+    ///
+    /// Not just the first: the per-leg kinds take a different first field, and a
+    /// classification that put a `LegRef` decoder on a settlement-level event
+    /// would read the memo's length prefix as a leg id.
+    #[test]
+    fn all_ten_kinds_decode_to_their_coordinates() {
+        let r = a_ref();
+
+        // The eight per-leg kinds: LegRef { settlement, leg_id }.
+        for (variant, kind) in [
+            (8u8, "ConfidentialAssets.SenderAffirmed"),
+            (9, "ConfidentialAssets.ReceiverAffirmed"),
+            (10, "ConfidentialAssets.MediatorAffirmed"),
+            (11, "ConfidentialAssets.MediatorRejected"),
+            (12, "ConfidentialAssets.SenderCounterUpdated"),
+            (13, "ConfidentialAssets.SenderAffirmationReverted"),
+            (14, "ConfidentialAssets.ReceiverAffirmationReverted"),
+            (15, "ConfidentialAssets.ReceiverClaimed"),
+        ] {
+            let mut fields = r.to_vec();
+            fields.push(3); // leg_id
+                            // MediatorAffirmed and MediatorRejected carry a trailing key_index.
+            if variant == 10 || variant == 11 {
+                fields.push(0);
+            }
+            let bytes = record_bytes(variant, &fields);
+            let record = decode_record(&bytes).unwrap_or_else(|e| panic!("{kind} decodes: {e:?}"));
+            assert_eq!(record.event.as_name(), kind, "variant {variant}");
+
+            let (got_ref, leg) = coordinates_of(kind, &record.event.encode()).expect("coordinates");
+            assert_eq!(got_ref, r, "{kind} must yield its settlement reference");
+            assert_eq!(
+                leg,
+                Some(3),
+                "{kind} is a per-leg event and must carry its leg"
+            );
+        }
+
+        // SettlementStatusUpdated: SettlementRef + status.
+        let mut fields = r.to_vec();
+        fields.push(1); // SettlementStatus::Executed
+        let bytes = record_bytes(16, &fields);
+        let record = decode_record(&bytes).expect("status event decodes");
+        assert_eq!(
+            record.event.as_name(),
+            "ConfidentialAssets.SettlementStatusUpdated"
+        );
+        let (got_ref, leg) =
+            coordinates_of(record.event.as_name(), &record.event.encode()).expect("coordinates");
+        assert_eq!(got_ref, r);
+        assert_eq!(leg, None, "a settlement-level event has no leg");
+    }
+
+    // ── the harvest writer, against a live database ────────────────────────
+    //
+    // These need a database because the property under test IS a database
+    // property: one transaction, one unique key, one cursor that cannot rewind.
+    //
+    // TWO ISOLATION HAZARDS, both met head-on rather than hoped away.
+    //
+    // `chain_events` is append-only BY GRANT — nobody, including these tests,
+    // holds DELETE. So a test cannot clean up after itself and a fixed block
+    // range works exactly once; the second run finds its own rows and fails.
+    // Every test therefore takes a range ABOVE everything already stored, so a
+    // run is fresh by construction. (Learned the hard way: the first draft used
+    // a constant base and went red on its second invocation, in this session.)
+    //
+    // `chain_watcher_cursor` is a SINGLETON, so cursor assertions cannot run
+    // concurrently — cargo runs a file's tests in parallel and two tests reading
+    // "the" cursor race. Everything that asserts on the cursor lives in ONE test
+    // rather than being spread across several that would interfere.
+
+    fn urls() -> Option<String> {
+        dotenvy::from_path("../.env").ok();
+        dotenvy::from_path(".env").ok();
+        let chain = std::env::var("CHAIN_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        if chain.is_none() && std::env::var("CI").is_ok() {
+            panic!("CI must provide CHAIN_DATABASE_URL; this guard must not skip here.");
+        }
+        chain
+    }
+
+    fn at(block: i64, index: i32, kind: &str, tag: u8) -> Harvested {
+        let mut r = [0u8; 32];
+        r[0] = tag;
+        r[1] = (block % 251) as u8;
+        Harvested {
+            block_number: block,
+            event_index: index,
+            kind: kind.to_string(),
+            settlement_ref: r,
+            leg_id: if SETTLEMENT_LEVEL_KINDS.contains(&kind) {
+                None
+            } else {
+                Some(0)
+            },
+            payload: vec![70, 7, tag],
+        }
+    }
+
+    async fn db() -> Option<crate::db::ChainDb> {
+        let url = urls()?;
+        Some(
+            crate::db::ChainDb::connect(&url)
+                .await
+                .expect("connect as fiamora_chain"),
+        )
+    }
+
+    /// A block range above everything the table already holds AND above the
+    /// cursor, so each run is fresh without deleting anything.
+    ///
+    /// `lane` SEPARATES CONCURRENT TESTS, and it is not optional. Two tests can
+    /// compute the same base at the same moment — cargo runs them in parallel and
+    /// the query is a snapshot, not a reservation — and then write to the same
+    /// blocks. Measured: without lanes,
+    /// `a_failed_cursor_takes_the_harvest_down_with_it` failed about one run in
+    /// six, because another test's rows landed in the range its residue check
+    /// counts, and the residue check then reported an atomicity failure that had
+    /// not happened. A guard that cries wolf one time in six is worse than no
+    /// guard: it teaches the reader to re-run.
+    ///
+    /// Lanes are 250 apart and the base steps by 1000, so lanes never overlap
+    /// within a run and runs never overlap each other.
+    async fn fresh_base(db: &crate::db::ChainDb, lane: i64) -> i64 {
+        db.untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let highest: Option<i64> =
+                    sqlx::query_scalar("select max(block_number) from chain_events")
+                        .fetch_one(&mut **tx)
+                        .await?;
+                let cursor: Option<i64> = sqlx::query_scalar(
+                    "select last_finalized_block from chain_watcher_cursor where id = 'watcher'",
+                )
+                .fetch_optional(&mut **tx)
+                .await?;
+                Ok(highest.unwrap_or(0).max(cursor.unwrap_or(0)) + 1_000 + lane * 250)
+            })
+        })
+        .await
+        .expect("find a fresh range")
+    }
+
+    async fn count_at(db: &crate::db::ChainDb, block: i64) -> i64 {
+        db.untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let n: i64 =
+                    sqlx::query_scalar("select count(*) from chain_events where block_number = $1")
+                        .bind(block)
+                        .fetch_one(&mut **tx)
+                        .await?;
+                Ok(n)
+            })
+        })
+        .await
+        .expect("count")
+    }
+
+    /// REPROCESSING A BLOCK IS A NO-OP — C47, by construction.
+    ///
+    /// The same block harvested twice writes its rows once: not because the
+    /// caller remembered to check, but because `(block_number, event_index)` is a
+    /// coordinate on the chain and `on conflict do nothing` makes the second
+    /// insert nothing.
+    #[tokio::test]
+    async fn harvesting_a_block_twice_writes_it_once() {
+        let Some(db) = db().await else {
+            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
+            return;
+        };
+        let block = fresh_base(&db, 0).await;
+        let events = vec![
+            at(block, 4, "ConfidentialAssets.SettlementCreated", 0xa1),
+            at(block, 9, "ConfidentialAssets.SenderAffirmed", 0xa1),
+        ];
+
+        assert_eq!(count_at(&db, block).await, 0, "the range must start empty");
+        let first = commit_block(&db, block, &events).await.expect("first");
+        assert_eq!(first, 2, "both events are new the first time");
+
+        let second = commit_block(&db, block, &events).await.expect("second");
+        assert_eq!(
+            second, 0,
+            "the second harvest of the same block must write nothing"
+        );
+        assert_eq!(
+            count_at(&db, block).await,
+            2,
+            "and the table must not have grown"
+        );
+    }
+
+    /// THE CURSOR COMMITS WITH ITS HARVEST, OR NEITHER DOES.
+    ///
+    /// Ruling 24's central claim, tested by making the cursor half fail while the
+    /// harvest half would have succeeded: a negative cursor block violates
+    /// `chain_watcher_cursor_block_positive`, and the events — perfectly valid on
+    /// their own — must not survive it.
+    ///
+    /// ATTEMPT-BASED, so rule 10 applies: if atomicity regresses, the rows
+    /// PERSIST. The residue check is explicit below rather than left to a sweep,
+    /// because nobody holds DELETE on an append-only table and a leftover row
+    /// could not be cleaned up even if we wanted to.
+    #[tokio::test]
+    async fn a_failed_cursor_takes_the_harvest_down_with_it() {
+        let Some(db) = db().await else {
+            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
+            return;
+        };
+        let block = fresh_base(&db, 1).await;
+        let events = vec![at(block, 0, "ConfidentialAssets.ReceiverClaimed", 0xb2)];
+
+        let err = commit_block(&db, -1, &events)
+            .await
+            .expect_err("a negative cursor must be refused");
+        assert!(
+            format!("{err:#}").contains("chain_watcher_cursor_block_positive"),
+            "the refusal must come from the cursor's own CHECK: {err:#}"
+        );
+
+        assert_eq!(
+            count_at(&db, block).await,
+            0,
+            "ZERO RESIDUE: the harvest must not survive a transaction whose cursor failed"
+        );
+    }
+
+    /// THE CURSOR'S TWO PROPERTIES, IN ONE TEST BECAUSE IT IS A SINGLETON.
+    ///
+    /// An empty block still advances it — "consumed block N and found nothing"
+    /// and "have not consumed block N" are different facts, and only an explicit
+    /// cursor separates them. That separation is what gapless means, and
+    /// gaplessness is what lets an unknown `leg_ref` be classified foreign.
+    ///
+    /// And it never rewinds — a backfill or retry may legitimately re-harvest an
+    /// older block, and a frontier that moved backwards would silently re-consume
+    /// everything between while looking like progress.
+    #[tokio::test]
+    async fn the_cursor_advances_on_empty_blocks_and_never_rewinds() {
+        let Some(db) = db().await else {
+            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
+            return;
+        };
+        let target = fresh_base(&db, 2).await;
+
+        let written = commit_block(&db, target, &[]).await.expect("empty block");
+        assert_eq!(written, 0, "there was nothing to write");
+        assert_eq!(
+            cursor(&db).await.expect("read"),
+            Some(target),
+            "an empty block is still consumed, and the cursor must say so"
+        );
+
+        commit_block(&db, target - 100, &[]).await.expect("older");
+        assert_eq!(
+            cursor(&db).await.expect("read"),
+            Some(target),
+            "re-harvesting an older block must not move the frontier back"
+        );
+    }
+
+    // ── the two tiers, against a live database ─────────────────────────────
+    //
+    // EVERY QUERY IN THIS MODULE RUNS HERE. `sqlx::query` with a string literal
+    // is not checked at compile time, so a wrong column name builds cleanly and
+    // fails in production — `seat_index` was written as `slot_index` in the
+    // first draft and nothing but this class of test would have caught it.
+
+    async fn owner() -> Option<sqlx::PgPool> {
+        dotenvy::from_path("../.env").ok();
+        dotenvy::from_path(".env").ok();
+        let url = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty())?;
+        Some(sqlx::PgPool::connect(&url).await.expect("owner pool"))
+    }
+
+    /// A tenant with one tokenized asset, one seat and one settlement.
+    async fn seed_tier_fixture(owner: &sqlx::PgPool, n: u8) -> (Uuid, [u8; 32], i64) {
+        let f = |slot: u8| format!("11ffee00-{n:04}-4000-8000-{slot:012}");
+        let (tenant, entity, asset) = (f(1), f(2), f(3));
+        for t in [
+            // ORDER IS THE FOREIGN KEYS' ORDER, children first. `chain_evidence`
+            // joined this list when a test started planting one: without it the
+            // sweep failed on `chain_assets` with an FK violation, which is the
+            // sweep telling the truth about what it had not been told about.
+            "chain_evidence",
+            "chain_asset_seats",
+            "chain_settlements",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Tier Co',$2)")
+            .bind(&tenant)
+            .bind(format!("tier-24-{n}"))
+            .execute(owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Tier Ltd','company','GB',$3)")
+            .bind(&entity).bind(&tenant).bind(format!("TIER24{n:02}"))
+            .execute(owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Tier Ordinaries','equity_share',500)",
+        )
+        .bind(&asset)
+        .bind(&tenant)
+        .bind(&entity)
+        .execute(owner)
+        .await
+        .expect("asset");
+
+        let on_chain = 7_000_i64 + i64::from(n);
+        let chain_asset: Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,500,'complete',$4) returning id")
+            .bind(&tenant).bind(&asset).bind(format!("ZZTIER{n:04}")).bind(on_chain)
+            .fetch_one(owner).await.expect("chain asset");
+
+        // The seat as `read_asset_back` records it: one key, both roles, index 0.
+        sqlx::query(
+            "insert into chain_asset_seats
+                 (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+                  is_mediator, is_auditor, observed_at)
+             values ($1::uuid,$2::uuid,0,decode(repeat($3,32),'hex'),decode(repeat($3,32),'hex'),
+                     true,true,now())",
+        )
+        .bind(&tenant)
+        .bind(chain_asset)
+        .bind(format!("{:02x}", 0x40 + n))
+        .execute(owner)
+        .await
+        .expect("seat");
+
+        let mut r = [0u8; 32];
+        r[0] = 0x77;
+        r[1] = n;
+        let settlement_ref = r;
+        sqlx::query(
+            "insert into chain_settlements
+                 (tenant_id,origin,settlement_ref,domain_state,chain_asset_id)
+             values ($1::uuid,'external',$2,'pending',$3)",
+        )
+        .bind(&tenant)
+        .bind(settlement_ref.to_vec())
+        .bind(chain_asset)
+        .execute(owner)
+        .await
+        .expect("settlement");
+
+        (tenant.parse().unwrap(), settlement_ref, on_chain)
+    }
+
+    /// TIER 1 RECOGNISES OURS AND SAYS NOTHING ABOUT THE REST.
+    ///
+    /// And it does so across tenants without a tenant context — which is the
+    /// whole point of migration 0037 and was ZERO rows before it existed.
+    #[tokio::test]
+    async fn tier_one_matches_our_references_across_tenants() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (tenant, ours, _) = seed_tier_fixture(&owner, 1).await;
+        let stranger = [0x99u8; 32];
+
+        let found = classify_by_reference(&db, &[ours, stranger])
+            .await
+            .expect("tier 1");
+
+        assert_eq!(
+            found.get(&ours),
+            Some(&Classification::Ours {
+                tenant_id: tenant,
+                settlement_id: found
+                    .get(&ours)
+                    .and_then(|c| match c {
+                        Classification::Ours { settlement_id, .. } => Some(*settlement_id),
+                        _ => None,
+                    })
+                    .expect("ours"),
+            }),
+            "a reference we raised must come back as ours, with its tenant"
+        );
+        assert!(
+            !found.contains_key(&stranger),
+            "a reference we never raised must not be claimed"
+        );
+
+        // OVER-CLAIMING IS THE REAL HAZARD, and asserting only the two above
+        // could not see it: a query that returned EVERY settlement still passes
+        // both, because the stranger's reference is simply not a stored one.
+        // Proven by mutation — `where settlement_ref = any($1)` replaced with
+        // `where settlement_ref is not null` left this test green until the
+        // assertion below existed.
+        //
+        // It matters because tier 1's answer decides ownership: a settlement
+        // claimed as ours skips tier 2 entirely and is written against whatever
+        // tenant came back with it.
+        let asked: std::collections::HashSet<[u8; 32]> = [ours, stranger].into_iter().collect();
+        for key in found.keys() {
+            assert!(
+                asked.contains(key),
+                "tier 1 returned a reference nobody asked about: {}",
+                hex::encode(key)
+            );
+        }
+
+        // And a second tenant's settlement, never asked about, must not appear.
+        let (_, other, _) = seed_tier_fixture(&owner, 4).await;
+        let again = classify_by_reference(&db, &[ours]).await.expect("tier 1");
+        assert!(
+            !again.contains_key(&other),
+            "another tenant's settlement must not arrive with ours"
+        );
+        assert_eq!(
+            again.len(),
+            1,
+            "exactly what was asked for, and nothing else"
+        );
+    }
+
+    /// AN EMPTY QUERY IS NOT A QUERY. Tier 1 with nothing to look up must not
+    /// issue `= any('{}')` and must not error — the scan loop calls it on every
+    /// block, and most blocks carry nothing.
+    #[tokio::test]
+    async fn tier_one_on_an_empty_block_asks_nothing() {
+        let Some(db) = db().await else {
+            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
+            return;
+        };
+        assert!(classify_by_reference(&db, &[])
+            .await
+            .expect("an empty lookup is not an error")
+            .is_empty());
+    }
+
+    /// THE CATALOGUE IS READ, AND ITS COLUMN NAMES ARE REAL.
+    ///
+    /// `seat_index` was `slot_index` in the first draft — a name that built
+    /// cleanly and would have failed on the first scan. This is the test that
+    /// makes the query's column names part of the gate.
+    #[tokio::test]
+    async fn the_seat_catalogue_reads_what_we_actually_registered() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (_, _, on_chain) = seed_tier_fixture(&owner, 2).await;
+
+        let catalogue = seat_catalogue(&db).await.expect("catalogue");
+        assert!(
+            catalogue.key_indices.contains(&0),
+            "our seat sits at index 0 — one key, both roles: {:?}",
+            catalogue.key_indices
+        );
+        let max = catalogue
+            .max_asset_id
+            .expect("we have issued at least one asset");
+        assert!(
+            i64::from(max) >= on_chain,
+            "the bound must not exclude an asset we issued ({max} < {on_chain})"
+        );
+    }
+
+    /// AND THE DECRYPTED ASSET MAPS BACK TO WHOSE IT IS.
+    ///
+    /// Tier 2's last step: decryption says WHICH asset, this says WHOSE. Without
+    /// it there is no tenant to re-enter scope with, and nothing can be written.
+    #[tokio::test]
+    async fn an_on_chain_asset_id_maps_back_to_its_tenant() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (tenant, _, on_chain) = seed_tier_fixture(&owner, 3).await;
+
+        let got = owner_of_asset(&db, u32::try_from(on_chain).unwrap())
+            .await
+            .expect("lookup")
+            .expect("the asset is ours");
+        assert_eq!(
+            got.0, tenant,
+            "the tenant the write will re-enter scope with"
+        );
+
+        assert!(
+            owner_of_asset(&db, 4_294_967_295)
+                .await
+                .expect("lookup")
+                .is_none(),
+            "an asset we never issued belongs to nobody here"
+        );
+    }
+
+    /// TIER 2'S CLAIM, PROVEN BOTH WAYS AND OFFLINE.
+    ///
+    /// The claim is that our seat key opens legs in OUR assets and nothing else,
+    /// which is what makes "it decrypted" mean "this is in one of our assets".
+    /// A test that only checked the positive half would pass just as well if
+    /// `try_open_leg` returned the first thing it was handed.
+    ///
+    /// No chain and no proof: `Leg::encrypt` produces the ciphertext directly,
+    /// which is the same `LegEncrypted` the pallet stores.
+    #[test]
+    fn our_seat_opens_our_legs_and_nobody_else_s() {
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        crate::warm_dart_parameters();
+
+        let master = EnvMasterSeed::new(MASTER.into());
+        let ours = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("our platform seat");
+        let stranger = master
+            .confidential(&crate::keys::DerivationLabel::issuer("some-other-house"))
+            .expect("somebody else's seat");
+        let sender = master
+            .confidential(&crate::keys::DerivationLabel::issuer("sender"))
+            .expect("a sender");
+        let receiver = master
+            .confidential(&crate::keys::DerivationLabel::investor("receiver"))
+            .expect("a receiver");
+
+        const OUR_ASSET: u32 = 4_242;
+        const THEIR_ASSET: u32 = 9_999;
+        let amount = 250u64;
+
+        // A leg encrypted to an asset whose seats are OURS, exactly as
+        // `create_asset` registers them: one key at index 0, both roles.
+        let build = |seat: &crate::keys::ConfidentialKeys, asset_id: u32| {
+            let p = seat.inner().public_keys();
+            let state = AssetState::new::<PolymeshLimits>(asset_id, &[(p.acct, p.enc)], &[p.enc])
+                .expect("an asset state");
+            let (enc_keys, med_keys) = state
+                .get_encryption_and_mediator_keys()
+                .expect("the seat's keys");
+            let leg = Leg::new(
+                sender.inner().public_keys().enc,
+                receiver.inner().public_keys().enc,
+                asset_id,
+                amount,
+            )
+            .expect("a leg");
+            let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+            let (_, encrypted, _) = leg
+                .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+                .expect("encrypt the leg");
+            encrypted
+        };
+
+        let catalogue = SeatCatalogue {
+            key_indices: vec![0],
+            max_asset_id: Some(10_000),
+        };
+        let our_seat = &ours.inner().enc;
+
+        // POSITIVE — a leg in our asset opens, and yields the cleartext the
+        // watcher needs: which asset, and for how much.
+        let opened = try_open_leg(our_seat, &catalogue, &build(&ours, OUR_ASSET))
+            .expect("our seat must open a leg in our own asset");
+        assert_eq!(
+            opened.asset_id, OUR_ASSET,
+            "and the cleartext asset id is what maps the settlement to a tenant"
+        );
+        assert_eq!(opened.amount, amount, "with the amount in the clear too");
+
+        // NEGATIVE — a leg encrypted to somebody else's seats does not open.
+        // This is the ordinary case on a public chain and it must be silent.
+        assert!(
+            try_open_leg(our_seat, &catalogue, &build(&stranger, THEIR_ASSET)).is_none(),
+            "a leg encrypted to another house's seat must not open under ours — if it \
+             does, 'it decrypted' has stopped meaning 'this is in one of our assets'"
+        );
+    }
+
+    /// A BACKFILL STARTS AT OUR OWN FIRST ACTIVITY, NOT AT BLOCK ZERO.
+    ///
+    /// Before our first extrinsic there is nothing of ours on the chain by
+    /// definition, so scanning it would be reading twenty-five million blocks of
+    /// other people's traffic to find nothing.
+    #[tokio::test]
+    async fn a_backfill_starts_where_our_history_does() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (_, _, _) = seed_tier_fixture(&owner, 5).await;
+        let f = |slot: u8| format!("11ffee00-{:04}-4000-8000-{slot:012}", 5);
+        let chain_asset: Uuid =
+            sqlx::query_scalar("select id from chain_assets where tenant_id = $1::uuid")
+                .bind(f(1))
+                .fetch_one(&owner)
+                .await
+                .expect("the fixture's chain asset");
+
+        sqlx::query(
+            "insert into chain_evidence
+                 (tenant_id, chain_asset_id, step, extrinsic_hash, block_number, block_hash, events, observed_at)
+             values ($1::uuid, $2, 'create_asset', decode('aa','hex'), $3, '0xdead', '{}', now())",
+        )
+        .bind(f(1))
+        .bind(chain_asset)
+        .bind(25_581_035_i64)
+        .execute(&owner)
+        .await
+        .expect("evidence row");
+
+        let start = backfill_start(&db, 99_999_999)
+            .await
+            .expect("backfill start");
+        assert!(
+            start <= 25_581_035,
+            "the backfill must start at or before our earliest recorded activity, not at \
+             the head — got {start}"
+        );
+        assert!(
+            start > 0,
+            "and not at block zero, which is twenty-five million blocks of other \
+             people's traffic"
+        );
+    }
+
+    /// THE HARVEST YIELDS THE LEGS THE CHAIN WILL FORGET.
+    ///
+    /// `SettlementLegs` storage is cleaned up at finalization, so for any settled
+    /// account the harvested payload is the ONLY place the ciphertext every
+    /// affirmation and claim proof is built against still exists. This is the
+    /// test that says the verbatim decision was necessary rather than tidy.
+    ///
+    /// Round-tripped through the real types: a leg is encrypted, put into a real
+    /// `SettlementCreated`, encoded as the chain would encode it, and taken back
+    /// out — and the bytes must match, because replay decodes them into a
+    /// `LegEncrypted` and builds proofs from it.
+    #[test]
+    fn the_harvest_yields_the_legs_the_chain_forgets() {
+        use crate::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        crate::warm_dart_parameters();
+
+        let source = EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let from = source
+            .confidential(&DerivationLabel::issuer("legs-e1"))
+            .expect("sender");
+        let to = source
+            .confidential(&DerivationLabel::investor("legs-p1"))
+            .expect("receiver");
+
+        let p = seat.inner().public_keys();
+        let asset =
+            AssetState::new::<PolymeshLimits>(41, &[(p.acct, p.enc)], &[p.enc]).expect("asset");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            41,
+            600,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        // A real SettlementCreated, built by hand as the chain emits it: two
+        // discriminants, then the fields.
+        let mut fields = [0u8; 32].to_vec();
+        fields.push(0); // memo: empty
+        fields.extend_from_slice(&1234u32.encode()); // asset_root_block
+        fields.push(1 << 2); // legs: compact length 1
+        let leg_bytes = encrypted.encode();
+        fields.extend_from_slice(&leg_bytes);
+
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&fields);
+
+        let recovered = legs_of(&payload).expect("the harvest yields its legs");
+        assert_eq!(recovered.len(), 1, "one leg in, one leg out");
+        assert_eq!(
+            recovered[0], leg_bytes,
+            "and byte-for-byte, because replay decodes these into a LegEncrypted \
+             and builds proofs from it"
+        );
+
+        // AND IT IS USABLE. The whole point is that a proof can be built from
+        // what the harvest kept.
+        let back = <polymesh_dart::LegEncrypted as Decode>::decode(&mut &recovered[0][..])
+            .expect("the harvested bytes decode to a leg");
+        assert!(
+            back.mediator_encryption(0).is_ok(),
+            "and the mediator's slice is still reachable from it"
+        );
+    }
+
+    /// RULING 34 — THE WEDGE, REPRODUCED AND FIXED.
+    ///
+    /// # What wedged the gate
+    ///
+    /// Tier 2 read the legs from LIVE `SettlementLegs` storage and `?`-propagated
+    /// the result. At the gate that read failed — `Not enough data to fill
+    /// buffer` — and because the cursor is GAPLESS the error wedged the watcher
+    /// forever on that block. It bit only EXTERNAL settlements: ours match by
+    /// reference in tier 1 and never read a leg.
+    ///
+    /// The settlement was PENDING, not finalized, so this was not a cleaned-up
+    /// key; the cause is open and belongs to PR 9's probe. The fixture needs no
+    /// story about it, which is the point of the next paragraph.
+    ///
+    /// # How this reproduces it, without needing the cause
+    ///
+    /// No API at all. Live storage is not merely empty but UNREACHABLE, so a
+    /// classification that succeeds cannot have read it — a strictly stronger
+    /// condition than any particular failure, and one that holds whatever the
+    /// real cause turns out to be. Under the old code this could not reach a
+    /// classification; under the fix it never dials, because a
+    /// `SettlementCreated` carries its legs in the harvested payload.
+    ///
+    /// So this asserts the property the gate needed: **an external settlement is
+    /// classified from the harvested event alone, with live storage
+    /// unavailable.**
+    #[tokio::test]
+    async fn an_external_settlement_classifies_with_live_storage_gone() {
+        use crate::keys::{DerivationLabel, MasterKeySource as _};
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        let Some(chain_url) = urls() else {
+            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
+            return;
+        };
+        let Some(owner) = owner().await else {
+            eprintln!("SKIPPED: CHAIN_TEST_OWNER_DATABASE_URL not set");
+            return;
+        };
+        crate::warm_dart_parameters();
+        let db = crate::db::ChainDb::connect(&chain_url)
+            .await
+            .expect("chain pool");
+
+        // A tenant holding one tokenized asset whose seat is our platform key.
+        let n = 77u8;
+        let f = |slot: u8| format!("dd44bb00-{n:04}-4000-8000-{slot:012}");
+        let tenant = f(1);
+        for t in [
+            "chain_asset_seats",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(&owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Wedge Co',$2)")
+            .bind(&tenant)
+            .bind(format!("wedge-{n}"))
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Wedge Ltd','company','GB',$3)")
+            .bind(f(2)).bind(&tenant).bind(format!("WEDGE{n:03}"))
+            .execute(&owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Wedge','equity_share',1000)",
+        )
+        .bind(f(3))
+        .bind(&tenant)
+        .bind(f(2))
+        .execute(&owner)
+        .await
+        .expect("asset");
+        const ASSET: u32 = 4477;
+        let chain_asset: uuid::Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,1000,'complete',$4) returning id")
+            .bind(&tenant).bind(f(3)).bind(format!("ZZWEDGE{n:03}")).bind(i64::from(ASSET))
+            .fetch_one(&owner).await.expect("chain asset");
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let p = seat.inner().public_keys();
+        sqlx::query(
+            "insert into chain_asset_seats
+                 (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+                  is_mediator, is_auditor, observed_at)
+             values ($1::uuid,$2::uuid,0,$3,$4,true,true,now())",
+        )
+        .bind(&tenant)
+        .bind(chain_asset)
+        .bind(p.acct.encode())
+        .bind(p.enc.encode())
+        .execute(&owner)
+        .await
+        .expect("seat row");
+
+        // A STRANGER'S LEG in our asset, encrypted to our seat — exactly what
+        // the gate's stranger raised.
+        let stranger = crate::keys::EnvMasterSeed::new(
+            "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into(),
+        );
+        let from = stranger
+            .confidential(&DerivationLabel::issuer("wedge-x"))
+            .expect("stranger sender");
+        let to = stranger
+            .confidential(&DerivationLabel::investor("wedge-y"))
+            .expect("stranger receiver");
+        let asset_state =
+            AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc]).expect("asset");
+        let (enc_keys, med_keys) = asset_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            ASSET,
+            250,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        // The harvested SettlementCreated, as the chain emits it.
+        let mut fields = [0x5au8; 32].to_vec();
+        fields.push(0);
+        fields.extend_from_slice(&9999u32.encode());
+        fields.push(1 << 2);
+        fields.extend_from_slice(&encrypted.encode());
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&fields);
+        let event = Harvested {
+            block_number: 900_001,
+            event_index: 0,
+            kind: "ConfidentialAssets.SettlementCreated".to_string(),
+            settlement_ref: [0x5au8; 32],
+            leg_id: None,
+            payload,
+        };
+
+        // NO API AT ALL — the strongest available statement of the property.
+        // Live `SettlementLegs` storage is not merely empty here; it is
+        // unreachable by construction, so a classification that succeeds cannot
+        // have read it. An earlier draft used a dead handle and SKIPPED, because
+        // `Api::new` refuses a dead port — a test that opts out when its fixture
+        // is missing reports on the fixture, not on the code.
+        let catalogue = seat_catalogue(&db).await.expect("catalogue");
+        let verdict = classify_by_key(&db, None, &seat.inner().enc, &catalogue, &event)
+            .await
+            .expect("a SettlementCreated must classify with live storage gone, never error");
+
+        match verdict {
+            Classification::External {
+                tenant_id,
+                on_chain_asset_id,
+                ..
+            } => {
+                assert_eq!(tenant_id.to_string(), tenant, "classified into our tenant");
+                assert_eq!(on_chain_asset_id, ASSET, "and into the right asset");
+            }
+            other => panic!(
+                "a stranger's settlement in our asset must classify External from the \
+                 harvested event alone; got {other:?}"
+            ),
+        }
+    }
+
+    /// AN EVENT WITH NO LEGS SAYS SO, rather than yielding an empty list.
+    ///
+    /// An empty list and "this kind carries none" are different facts, and only
+    /// the second is true of a `SenderAffirmed`. Returning an empty vec would let
+    /// replay silently fold nothing where it should have refused.
+    #[test]
+    fn only_settlement_created_carries_legs() {
+        let mut payload = vec![70u8, 8]; // SenderAffirmed
+        payload.extend_from_slice(&[0u8; 32]);
+        payload.push(0); // leg_id
+        let err = legs_of(&payload).expect_err("a per-leg event has no legs of its own");
+        assert!(
+            format!("{err:#}").contains("only SettlementCreated carries legs"),
+            "and it must say which kinds do: {err:#}"
+        );
+    }
+}

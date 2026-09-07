@@ -556,6 +556,19 @@ describe("verification", () => {
     });
   });
 
+  /*
+   * RENAMED, NOT RELAXED — ruling 31. The constraint was
+   * `verdicts_grant_has_no_ruleset`; it is now
+   * `verdicts_unjudged_has_no_ruleset`, because the rule was never about grants.
+   * It always meant "versioned IFF ruleset-judged", and `GRANT_` was simply that
+   * family's first genus — `REFUSE_SETTLEMENT` joined it by name.
+   *
+   * These two tests failed on the rename, which is them working: they pin the
+   * constraint by NAME, so a rule quietly re-homed under a different constraint
+   * would not have satisfied them. Everything they assert about grants still
+   * holds unchanged — a grant carrying a version is refused, and a
+   * ruleset-judged action missing one is refused.
+   */
   describe("the verdict biconditional holds in BOTH directions", () => {
     it("refuses a grant that carries a ruleset version", async () => {
       const client = await owner.connect();
@@ -567,7 +580,7 @@ describe("verification", () => {
              values ($1, $2, 'GRANT_VERIFICATION', true, '[]'::jsonb, '2026-08-19.1', '{}'::jsonb)`,
             [TENANT_X, OPERATOR],
           ),
-        ).rejects.toThrow(/verdicts_grant_has_no_ruleset/);
+        ).rejects.toThrow(/verdicts_unjudged_has_no_ruleset/);
       } finally {
         await client.query("rollback");
         client.release();
@@ -621,7 +634,7 @@ describe("verification", () => {
              values ($1, $2, 'VIEW_OFFERING', true, '[]'::jsonb, null, '{}'::jsonb)`,
             [TENANT_X, OPERATOR],
           ),
-        ).rejects.toThrow(/verdicts_grant_has_no_ruleset/);
+        ).rejects.toThrow(/verdicts_unjudged_has_no_ruleset/);
       } finally {
         await client.query("rollback");
         client.release();

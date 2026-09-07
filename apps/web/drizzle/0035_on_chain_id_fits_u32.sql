@@ -1,0 +1,1 @@
+ALTER TABLE "chain_assets" ADD CONSTRAINT "chain_assets_on_chain_id_fits_u32" CHECK ("chain_assets"."on_chain_asset_id" is null or ("chain_assets"."on_chain_asset_id" >= 0 and "chain_assets"."on_chain_asset_id" <= 4294967295));

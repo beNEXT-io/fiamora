@@ -8,6 +8,8 @@ import { logDriverError } from "@/app/_lib/log";
 import { logRefusal } from "@/log";
 import { getSession } from "@/auth";
 import { INVESTOR_CATEGORIES, verificationEnv } from "@/modules/compliance";
+import { ChainSeam } from "@/modules/chain";
+import type { SettlementState } from "@/modules/chain";
 import { InvalidAmountError, assertCurrency, formatMoney } from "@/modules/ledger";
 import {
   type VisibleOffering,
@@ -71,7 +73,46 @@ const ORDER_WORDS: Record<string, string> = {
   unfilled: "Fully subscribed",
 };
 
-function OwnOrders({ page }: { page: OrderPage<OwnOrder> }) {
+/**
+ * C52 — SETTLEMENT IN PLAIN WORDS, and only plain words.
+ *
+ * The same discipline as `ORDER_WORDS` one level down: an investor learns WHAT
+ * is happening to their order, never WHY or by what mechanism. No settlement
+ * reference, no extrinsic hash, no verdict, no subscan link — those are the
+ * operator's evidence and they stay on the operator's screen.
+ *
+ * "Settling" carries chain `Pending` AND chain `Executed`, which is C38's
+ * collapse showing through: `Executed` means every affirmation is in, NOT that
+ * the asset moved, so telling an investor it had settled would be the one lie
+ * this whole state machine exists to prevent.
+ *
+ * `reverted` reads as "Returned" rather than "Reverted": the word an investor
+ * needs is what happened to their money, not the name of the mechanism that
+ * did it.
+ */
+const SETTLEMENT_WORDS: Record<SettlementState, string> = {
+  pending: "Settling",
+  settled: "Settled",
+  rejected: "Not completed",
+  reverted: "Returned",
+};
+
+function OwnOrders({
+  page,
+  settlementWords,
+}: {
+  page: OrderPage<OwnOrder>;
+  /**
+   * ALREADY IN PLAIN WORDS, mapped on the server before it ever gets here.
+   *
+   * Passing the domain state and mapping it in the component would put
+   * "reverted" into the RSC payload Next serialises into the page — invisible
+   * to a reader, present in the source, and exactly the vocabulary this surface
+   * is supposed not to carry. Smoke asserts the word's absence, which is how
+   * that was found rather than reasoned about.
+   */
+  settlementWords: Map<string, string>;
+}) {
   if (page.rows.length === 0) return null;
 
   return (
@@ -84,6 +125,14 @@ function OwnOrders({ page }: { page: OrderPage<OwnOrder> }) {
             className="flex flex-wrap items-baseline justify-between gap-2 rounded border border-neutral-300 p-3"
           >
             <span className="font-medium">{ORDER_WORDS[order.status] ?? order.status}</span>
+            {/* ABSENT, NOT BLANK. An order with no settlement yet shows nothing
+                here rather than a hopeful word — an accepted order whose chain
+                work has not been raised has genuinely not begun settling, and
+                saying "Settling" would be describing a state that does not
+                exist. */}
+            {settlementWords.has(order.id) ? (
+              <span className="text-neutral-600">{settlementWords.get(order.id)}</span>
+            ) : null}
             <span className="text-neutral-600">
               {order.tokens.toString()} tokens ·{" "}
               {/* Through the registry, like every other amount on this page. */}
@@ -449,6 +498,24 @@ export default async function InvestPage({
       ? await listOwnOrders(session.userId, slug)
       : { rows: [], truncated: false };
 
+  // C52 — what the chain has done with their own orders, in plain words.
+  // Scoped by ids they already hold: `listOwnOrders` admitted these under
+  // `orders_participant_read` with no tenant context, so this asks only about
+  // rows the caller could already name.
+  const settlementStates =
+    ownOrders.rows.length > 0
+      ? await new ChainSeam().settlementStatesFor(
+          standing.tenantId,
+          ownOrders.rows.map((o) => o.id),
+        )
+      : new Map<string, SettlementState>();
+  // TRANSLATED HERE, not in the component. What crosses into the rendered tree
+  // is the plain word and nothing else, so the domain vocabulary never reaches
+  // the page — not in its markup and not in its serialised props.
+  const settlementWords = new Map(
+    [...settlementStates].map(([orderId, state]) => [orderId, SETTLEMENT_WORDS[state]] as const),
+  );
+
   const isStub = verificationEnv().KYC_PROVIDER === "stub";
   const simulationRef = isStub ? await readVerificationRef() : null;
 
@@ -465,7 +532,7 @@ export default async function InvestPage({
       {standing.verifiedAt && standing.investorCategory ? (
         <>
           <OfferingList offerings={offerings} slug={slug} action={placeOrder} />
-          <OwnOrders page={ownOrders} />
+          <OwnOrders page={ownOrders} settlementWords={settlementWords} />
         </>
       ) : standing.verifiedAt ? (
         /* THE DECLARATION GATE. Verified, but we do not yet know what they are —

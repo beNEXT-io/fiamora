@@ -388,6 +388,38 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       expect(isRefusal(result) && result.code).toBe("AssetNotOnChain");
     });
 
+    it("refuses a leg that moves nothing, before the sidecar ever sees it", async () => {
+      // THE SEAM'S HALF OF A PAIR with migration 0039. The table now permits
+      // `amount >= 0`, because an EXTERNAL settlement's legs are the chain's
+      // business and refusing to record a leg the chain plainly holds would make
+      // our projection a lie about what happened.
+      //
+      // That relaxation removed the only thing stopping a PLATFORM settlement of
+      // zero tokens — the old `amount > 0` CHECK, which fired deep inside the
+      // sidecar at insert time, after the job was queued, in a process the
+      // caller cannot see. This is the refusal that replaces it, at the boundary
+      // where the caller can read it (C27).
+      for (const tokens of [0n, -5n]) {
+        const result = await seam.settle(
+          { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d7" },
+          {
+            assetId: ASSET_A,
+            legalEntityId: ENTITY_A,
+            legs: [{ participationId: PARTICIPATION, tokens }],
+          },
+        );
+        expect(isRefusal(result) && result.code, `tokens=${tokens}`).toBe("LegNotPositive");
+      }
+
+      // AND NOTHING WAS ENQUEUED. A refusal that still queues work is not a
+      // refusal — it is a delayed failure with a job row to prove it.
+      const { rows } = await owner.query(
+        `select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows).toHaveLength(0);
+    });
+
     it("refuses MultiLegNotSupported rather than settling part of the request", async () => {
       // C18: the schema is plural, the domain is singular, and the constraint
       // lives here. Two legs is not "one leg plus something to do later" — it is
@@ -608,10 +640,25 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
     });
 
     it("enqueues a mediate keyed on the settlement AND the verdict", async () => {
+      // A settlement names its asset (ruling 30). This test is about the
+      // mediate job's idempotency key, so the asset only has to be real.
+      // Whether an earlier test in this describe already tokenized ASSET_A
+      // depends on ordering, so this takes the existing row when there is one
+      // rather than assuming either way.
+      await owner.query(
+        `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+         values ($1, $2, 'ZZMEDIATE1', 1000, 'complete')
+         on conflict (asset_id) do nothing`,
+        [TENANT_A, ASSET_A],
+      );
+      const { rows: ca } = await owner.query(
+        `select id from chain_assets where tenant_id = $1 and asset_id = $2`,
+        [TENANT_A, ASSET_A],
+      );
       const { rows: settlement } = await owner.query(
-        `insert into chain_settlements (tenant_id, origin, order_id)
-         values ($1, 'external', null) returning id`,
-        [TENANT_A],
+        `insert into chain_settlements (tenant_id, origin, order_id, chain_asset_id)
+         values ($1, 'external', null, $2) returning id`,
+        [TENANT_A, ca[0].id as string],
       );
       const settlementId = settlement[0].id as string;
       const verdictId = "0d000000-0000-4000-8000-00000000000d";
@@ -619,6 +666,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       const mediated = await seam.mediate(
         { tenantId: TENANT_A, settlementId },
         { tenantId: TENANT_A, verdictId },
+        "approved",
       );
       expect(isAccepted(mediated), JSON.stringify(mediated)).toBe(true);
 
@@ -627,12 +675,23 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
         [TENANT_A],
       );
       expect(rows).toEqual([{ domain_ref: `${settlementId}:${verdictId}` }]);
+
+      // AND THE OUTCOME IS IN THE PARAMS, as a named value. The runner derives
+      // its `accept` from this after the FK has confirmed the verdict said it
+      // (ruling 26) — so if this ever stops being written, the gate has nothing
+      // to check and the mediation cannot proceed at all.
+      const { rows: params } = await owner.query(
+        `select params from chain_jobs where kind = 'mediate' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(params[0].params).toMatchObject({ outcome: "approved", verdictId });
     });
 
     it("mediate refuses an unknown settlement — a table the seam DOES own", async () => {
       const result = await seam.mediate(
         { tenantId: TENANT_A, settlementId: "0d000000-0000-4000-8000-0000000000ff" },
         { tenantId: TENANT_A, verdictId: "0d000000-0000-4000-8000-00000000000d" },
+        "approved",
       );
       expect(isRefusal(result)).toBe(true);
       if (!isRefusal(result)) return;

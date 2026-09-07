@@ -1,4 +1,3 @@
-import type { Fault } from "./errors";
 
 /**
  * READ VIEWS — SPEC-0004's "Reads — synchronous, from Postgres only".
@@ -22,6 +21,16 @@ import type { Fault } from "./errors";
  */
 
 /** `chainAssetFor(assetRef)` — the chain identity of a domain asset. */
+/**
+ * THE FOUR DOMAIN STATES, named once.
+ *
+ * Was written inline in two places, which is two copies of one fact — and two
+ * copies agree with each other forever. `Executed` IS NOT `settled`: the chain's
+ * four states collapse to these four, and the collapse is where the honesty
+ * lives (C38).
+ */
+export type SettlementState = "pending" | "settled" | "rejected" | "reverted";
+
 export interface ChainAssetView {
   /** `chain_assets.id`, this system's stable handle. */
   readonly id: string;
@@ -55,11 +64,11 @@ export interface SettlementView {
   /**
    * The DOMAIN state, which is not the chain's state.
    *
-   * `Executed` on-chain maps to `pending` here (C37) — the sender is debited
+   * `Executed` on-chain maps to `pending` here (C38) — the sender is debited
    * and the receiver has not claimed, so nothing is settled. The mapping is the
    * watcher's, in PR 8; this view reports what the watcher wrote.
    */
-  readonly domainState: "pending" | "settled" | "rejected" | "reverted";
+  readonly domainState: SettlementState;
   /** The settlement-time verdict, when one has been reached. */
   readonly verdictId: string | null;
   readonly createdAt: Date;
@@ -172,7 +181,7 @@ export interface SidecarHealth {
  */
 export interface ChainPanelView {
   readonly identity: ChainAssetView;
-  /** The domain's own supply, for the comparison C47 asks for. */
+  /** The domain's own supply, for the comparison C49 asks for. */
   readonly domainSupply: bigint;
   /**
    * The chain's own `totalSupply`, or null because nothing records it (#108).
@@ -274,8 +283,65 @@ export interface SettlementIntent {
 export interface SettlementSummary {
   readonly id: string;
   readonly orderId: string;
-  readonly domainState: "pending" | "settled" | "rejected" | "reverted";
+  readonly domainState: SettlementState;
   /** The chain's own identity for it, hex. `null` until a proof has been built. */
   readonly settlementRef: string | null;
   readonly createdAt: Date;
+}
+
+/**
+ * ONE LEG OF AN INGESTED SETTLEMENT, AND WHOSE IT IS — R2's first half.
+ *
+ * R2 asks whether the parties "resolve to participations with the required
+ * standing under the asset's tenant", and that is TWO questions belonging to
+ * two modules. This view answers only the half the chain module can:
+ *
+ *   * `senderParticipationId` / `receiverParticipationId` — the participation
+ *     an account we provisioned belongs to, or `null` for a counterparty we
+ *     have never provisioned. The `chain` module owns
+ *     `chain_investor_accounts`, so this is its own table, not a reach across
+ *     the boundary.
+ *
+ * STANDING IS NOT HERE, and its absence is deliberate. Standing is
+ * `compliance`'s judgment, and `compliance` and `chain` are SIBLINGS at rank 2
+ * — `module-boundaries` refuses the edge in either direction. The caller that
+ * can ask both is `platform`, at rank 3, and R2's decision is therefore its.
+ */
+export interface IngestedLegView {
+  readonly legId: number;
+  readonly amount: bigint;
+  /** Null when the sender is a counterparty we have never provisioned. */
+  readonly senderParticipationId: string | null;
+  /** Null when the receiver is a counterparty we have never provisioned. */
+  readonly receiverParticipationId: string | null;
+}
+
+/**
+ * AN INGESTED SETTLEMENT AWAITING ITS VERDICT — C36a.
+ *
+ * A stranger raised it in an asset we hold a seat on, the ingest recorded it,
+ * and nothing has judged it yet. This is what `platform` reads to do the
+ * judging.
+ *
+ * IGNORING ONE IS NOT A REFUSAL. C36a is explicit: silence leaves the raiser's
+ * lock unsignalled, and a prompt on-chain reject is what frees their own
+ * revert. So an entry here is an obligation to decide, not a queue to drain at
+ * leisure — and the decision, either way, is a persisted verdict followed by
+ * `mediate`.
+ */
+export interface IngestedSettlementView {
+  readonly id: string;
+  /** `0x`-prefixed hex, or null until `SettlementCreated` names it. */
+  readonly settlementRef: string | null;
+  readonly assetId: string;
+  readonly createdAt: Date;
+  readonly legs: readonly IngestedLegView[];
+  /**
+   * True when EVERY party on EVERY leg resolves to an account we provisioned.
+   *
+   * False is R2's default-refuse trigger — an unknown counterparty — but it is
+   * a FACT here rather than a decision: the refusal is `platform`'s to make and
+   * `compliance`'s to judge, recorded as a verdict like any other.
+   */
+  readonly allPartiesKnown: boolean;
 }

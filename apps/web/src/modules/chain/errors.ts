@@ -88,6 +88,22 @@ export const REFUSAL_CODES = [
   "CounterpartyWithoutStanding",
   /** More than one leg requested (C33). */
   "MultiLegNotSupported",
+  /**
+   * A platform leg of zero or fewer tokens.
+   *
+   * THE SEAM'S HALF OF A PAIR. `chain_settlement_legs.amount` permits zero,
+   * because an EXTERNAL settlement's legs are the chain's business and a
+   * stranger may raise whatever the pallet accepts — refusing to record what the
+   * chain plainly holds would make our projection a lie. But a settlement WE
+   * raise for no tokens is a mistake at the point it is asked for, and the
+   * typed refusal is where a caller can see it.
+   *
+   * Before this existed the only control was the table CHECK (`amount > 0`),
+   * which fires deep inside the sidecar at insert time — after the job is
+   * queued, in a process the caller cannot see. A refusal is not a constraint
+   * violation two layers away.
+   */
+  "LegNotPositive",
   /** Provisioning has not run for the issuer. */
   "NoIssuerAccount",
   /** Provisioning has not run for the investor. */
@@ -151,6 +167,15 @@ export const JOB_KINDS = [
   "mediate",
   "claim",
   "revert",
+  /**
+   * RULING 29 — an external settlement's row and legs, recorded.
+   *
+   * Raised ONLY by the interpreter's external classification, never by the app:
+   * the tenant is what decryption determines, so nothing upstream of that can
+   * name one. It reads the chain once for a stranger's account key and records;
+   * it signs nothing.
+   */
+  "ingest",
 ] as const;
 
 export type JobKind = (typeof JOB_KINDS)[number];

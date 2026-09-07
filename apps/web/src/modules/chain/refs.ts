@@ -71,3 +71,12 @@ export function domainRefOf(
   if ("orderId" in ref) return ref.orderId;
   return ref.settlementId;
 }
+
+/**
+ * A VERDICT'S ANSWER, AS A VALUE — ruling 26.
+ *
+ * Crosses the seam by name, never as a boolean. The chain service derives its
+ * `accept` from this after the database has confirmed the verdict actually said
+ * it, so no truth value exists anywhere that the schema has not sworn to.
+ */
+export type VerdictOutcome = "approved" | "rejected";

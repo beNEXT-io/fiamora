@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, notLike, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, notLike, sql } from "drizzle-orm";
 import { db, withTenant } from "@/db";
 import {
   chainAssets,
@@ -9,13 +9,21 @@ import {
   chainInvestorAccounts,
   chainJobs,
   chainServiceStatus,
+  chainSettlementLegs,
   chainSettlements,
 } from "@/db/schema";
 import { SUPPLY_CEILING } from "./ceiling";
 import { ONE_SHOT_LIKE } from "./instances";
 import type { Accepted, CommandResult, JobKind, Refusal } from "./errors";
-import { fault, refuse } from "./errors";
-import type { AssetRef, OrderRef, ParticipationRef, SettlementRef, VerdictRef } from "./refs";
+import { refuse } from "./errors";
+import type {
+  AssetRef,
+  OrderRef,
+  ParticipationRef,
+  SettlementRef,
+  VerdictOutcome,
+  VerdictRef,
+} from "./refs";
 import type { SettlementIntent } from "./views";
 import { domainRefOf } from "./refs";
 import type {
@@ -24,7 +32,9 @@ import type {
   EvidenceRow,
   HoldingPosition,
   HoldingsView,
+  IngestedSettlementView,
   ServiceHealth,
+  SettlementState,
   SeatView,
   ServiceObservation,
   SettlementSummary,
@@ -196,7 +206,7 @@ export class ChainSeam {
   }
 
   /**
-   * C24/C32/C18 — ask for an accepted order to be settled on-chain.
+   * C24/C32/C18/C33 — ask for an accepted order to be settled on-chain.
    *
    * "An accepted order raises exactly one settlement, idempotent on the order
    * reference" (C32). The idempotency is the enqueue's — `on conflict do
@@ -204,7 +214,7 @@ export class ChainSeam {
    * the service's own `on conflict` on `chain_settlements.order_id` converges on
    * one row even if two workers somehow both ran.
    *
-   * # Single-leg domain on a plural schema (C18)
+   * # Single-leg domain on a plural schema (C18 the table, C33 the constraint)
    *
    * `chain_settlement_legs` models the general case because the chain permits
    * ten, and a one-leg assumption baked into column shapes is a migration
@@ -232,6 +242,20 @@ export class ChainSeam {
       return refuse(
         "MultiLegNotSupported",
         `this slice settles exactly one leg, issuer to investor; got ${intent.legs.length}`,
+      );
+    }
+
+    // A PLATFORM LEG CARRIES TOKENS, and this is the seam's half of a pair with
+    // `chain_settlement_legs_amount_non_negative`. The table permits zero so an
+    // EXTERNAL settlement can be recorded exactly as the chain holds it; a
+    // settlement we RAISE for nothing is a mistake, and it is refused here where
+    // the caller can see it rather than as a constraint violation inside the
+    // sidecar after the job is already queued.
+    const first = intent.legs[0]!;
+    if (first.tokens <= 0n) {
+      return refuse(
+        "LegNotPositive",
+        `a settlement leg must move at least one token, got ${first.tokens}`,
       );
     }
 
@@ -274,16 +298,20 @@ export class ChainSeam {
   }
 
   /**
-   * C24/C33 — ask the mediator to affirm a settlement against a persisted verdict.
+   * C24/C34 — ask the mediator to affirm a settlement against a persisted verdict.
    *
    * THE VERDICT REFERENCE IS PASSED, NOT READ (C28). This method does not open
    * the verdict, does not check what it decided, and has no opinion about
-   * whether it permits the settlement. C33's structural rule — no verdict row,
+   * whether it permits the settlement. C34's structural rule — no verdict row,
    * no signature — is enforced by the settlement's own FK to `verdicts` and by
    * the service that signs, not by an eligibility question asked here. The one
    * thing checked is that the settlement exists in this tenant.
    */
-  async mediate(ref: SettlementRef, verdict: VerdictRef): Promise<CommandResult> {
+  async mediate(
+    ref: SettlementRef,
+    verdict: VerdictRef,
+    outcome: VerdictOutcome,
+  ): Promise<CommandResult> {
     return withTenant(ref.tenantId, async (tx) => {
       const [settlement] = await tx
         .select({ id: chainSettlements.id })
@@ -302,8 +330,21 @@ export class ChainSeam {
       // Composed rather than nested: `unique(kind, domain_ref)` then makes
       // "mediate this settlement with this verdict" the idempotency key, which
       // is what C24 means by the reference BEING the key.
+      // THE OUTCOME TRAVELS AS A NAMED VALUE — ruling 26, and ruling 13's law
+      // that the outbox carries the WHOLE intent. Never a bare boolean: `true`
+      // in a params blob reads the same whether it meant "approved", "the caller
+      // defaulted it", or "somebody flipped a flag".
+      //
+      // AUTHORED, NOT TRUSTED. The caller is `platform` — the only rank that may
+      // read both `compliance` and `chain` — and what it writes here is checked
+      // at the gate by `chain_settlements_tenant_verdict_fk`, which now carries
+      // the outcome as its third column. A job claiming "approved" against a
+      // verdict that refused cannot be recorded, so it cannot be signed.
       const ref_ = `${domainRefOf(ref)}:${verdict.verdictId}`;
-      return this.enqueue(tx, ref.tenantId, "mediate", ref_);
+      return this.enqueue(tx, ref.tenantId, "mediate", ref_, {
+        verdictId: verdict.verdictId,
+        outcome,
+      });
     });
   }
 
@@ -526,6 +567,49 @@ export class ChainSeam {
   }
 
   /**
+   * SETTLEMENT STATE FOR ORDERS THE CALLER ALREADY HOLDS — C52's input.
+   *
+   * Batched because the alternative is one query per order on a page that lists
+   * several, and an N+1 on an investor's own screen is a cost paid by the
+   * person least able to explain it.
+   *
+   * # The caller supplies the scope, and that is safe HERE for one reason
+   *
+   * `orderIds` are ids the caller has ALREADY read under its own authority —
+   * on the investor surface, their own rows admitted by `orders_participant_read`
+   * with no tenant context anywhere. This read does not widen that: it answers
+   * only about ids handed to it, so it can reveal nothing the caller could not
+   * already name. It is emphatically NOT a lookup by an id from a URL or a form.
+   *
+   * An empty list short-circuits rather than issuing `in ()`, which some drivers
+   * render as a match-nothing and others as a syntax error.
+   */
+  async settlementStatesFor(
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<Map<string, SettlementState>> {
+    if (orderIds.length === 0) return new Map();
+    return withTenant(tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          orderId: chainSettlements.orderId,
+          domainState: chainSettlements.domainState,
+        })
+        .from(chainSettlements)
+        .where(inArray(chainSettlements.orderId, [...orderIds]));
+
+      const byOrder = new Map<string, SettlementState>();
+      for (const row of rows) {
+        // `order_id` is nullable in the table (external settlements carry
+        // none), so the type is nullable even though this filter cannot return
+        // one — narrowed rather than asserted.
+        if (row.orderId) byOrder.set(row.orderId, row.domainState);
+      }
+      return byOrder;
+    });
+  }
+
+  /**
    * C19 — holdings DERIVED from the append-only projection, never stored.
    *
    * `sum(delta)` over the events, grouped by chain asset.
@@ -587,6 +671,129 @@ export class ChainSeam {
    * when the sidecar is unreachable, because "40 queued and the sidecar is down"
    * is the sentence an operator needs and either half alone is not.
    */
+  /**
+   * INGESTED SETTLEMENTS AWAITING A VERDICT — C36a, R2's first half.
+   *
+   * Strangers' settlements in our assets that the ingest recorded and nothing
+   * has judged yet. `platform` reads this to do the judging, because R2's
+   * decision needs both what this module knows — which parties resolve to
+   * accounts we provisioned — and what `compliance` knows about standing, and
+   * only rank 3 may hold both.
+   *
+   * # This is a report, not a decision
+   *
+   * The chain module cannot make R2's call and must not appear to. It states
+   * facts; the refusal is a persisted verdict followed by `mediate` with
+   * `outcome: "rejected"` — ruling 26's mechanism, the SAME oath for a
+   * stranger's settlement as for one of our own.
+   *
+   * `allPartiesKnown` is deliberately NOT "has standing". A party can resolve to
+   * a participation we provisioned and still fail every eligibility question
+   * there is. Answering the second half here would be `chain` holding policy,
+   * which C28 forbids.
+   *
+   * # Awaiting means unjudged, not "pending"
+   *
+   * Keyed on `verdict_id is null` rather than on domain state: a settlement can
+   * be judged and still be pending, and one already rejected has been judged.
+   * The question is "has anything decided", and only the verdict answers it.
+   */
+  async ingestedAwaitingVerdict(tenantId: string): Promise<readonly IngestedSettlementView[]> {
+    return withTenant(tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: chainSettlements.id,
+          settlementRef: chainSettlements.settlementRef,
+          assetId: chainAssets.assetId,
+          createdAt: chainSettlements.createdAt,
+          legId: chainSettlementLegs.legId,
+          amount: chainSettlementLegs.amount,
+          senderKey: chainSettlementLegs.senderAccountKey,
+          receiverKey: chainSettlementLegs.receiverAccountKey,
+        })
+        .from(chainSettlements)
+        // THE SETTLEMENT'S OWN ASSET — ruling 30. This is the join that used to
+        // be written on tenant alone, three times, and misattributed everything
+        // downstream of it whenever a tenant held more than one asset.
+        .innerJoin(
+          chainAssets,
+          and(
+            eq(chainAssets.tenantId, chainSettlements.tenantId),
+            eq(chainAssets.id, chainSettlements.chainAssetId),
+          ),
+        )
+        // LEFT, so a settlement whose legs the ingest has not filled yet still
+        // appears — awaiting a verdict and awaiting its legs are different
+        // waits, and a caller must be able to tell them apart.
+        .leftJoin(
+          chainSettlementLegs,
+          and(
+            eq(chainSettlementLegs.tenantId, chainSettlements.tenantId),
+            eq(chainSettlementLegs.settlementId, chainSettlements.id),
+          ),
+        )
+        .where(
+          and(
+            eq(chainSettlements.origin, "external"),
+            isNull(chainSettlements.verdictId),
+          ),
+        )
+        .orderBy(asc(chainSettlements.createdAt), asc(chainSettlementLegs.legId));
+
+      // The accounts we provisioned, so a party key can be named. This module's
+      // OWN table, so it is not a reach across a boundary.
+      const provisioned = await tx
+        .select({
+          key: chainInvestorAccounts.accountPublicKey,
+          participationId: chainInvestorAccounts.participationId,
+        })
+        .from(chainInvestorAccounts);
+      const known = new Map(
+        provisioned.map((p) => [p.key.toString("hex"), p.participationId] as const),
+      );
+
+      const bySettlement = new Map<string, IngestedSettlementView>();
+      for (const row of rows) {
+        let view = bySettlement.get(row.id);
+        if (!view) {
+          view = {
+            id: row.id,
+            settlementRef: row.settlementRef ? `0x${row.settlementRef.toString("hex")}` : null,
+            assetId: row.assetId,
+            createdAt: row.createdAt,
+            legs: [],
+            allPartiesKnown: false,
+          };
+          bySettlement.set(row.id, view);
+        }
+        if (row.legId === null) continue;
+
+        const sender = known.get(row.senderKey?.toString("hex") ?? "") ?? null;
+        const receiver = known.get(row.receiverKey?.toString("hex") ?? "") ?? null;
+        bySettlement.set(row.id, {
+          ...view,
+          legs: [
+            ...view.legs,
+            {
+              legId: row.legId,
+              amount: row.amount ?? 0n,
+              senderParticipationId: sender,
+              receiverParticipationId: receiver,
+            },
+          ],
+          // A LEGLESS SETTLEMENT IS NOT "ALL PARTIES KNOWN". Folding from `true`
+          // over an empty list yields `true`, which would read as "everyone
+          // checks out" for a settlement whose parties have not been read yet —
+          // the most dangerous possible default for a gate that refuses
+          // strangers. It starts false and every leg must earn it.
+          allPartiesKnown:
+            (view.legs.length === 0 || view.allPartiesKnown) && sender !== null && receiver !== null,
+        });
+      }
+      return [...bySettlement.values()];
+    });
+  }
+
   async serviceHealth(tenantId: string): Promise<ServiceHealth> {
     const queue = await withTenant(tenantId, async (tx) => {
       const [counts] = await tx

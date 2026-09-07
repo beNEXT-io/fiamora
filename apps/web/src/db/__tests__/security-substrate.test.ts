@@ -279,6 +279,27 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        tbl: "chain_account_states",
+        polname: "chain_account_states_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // RULING 24, TIER 2. Which key index our seat occupies, read rather than
+        // assumed. SELECT-only and role-scoped, the `chain_jobs_service_drain`
+        // containment: discovery is cross-tenant, action re-enters tenant scope.
+        tbl: "chain_asset_seats",
+        polname: "chain_asset_seats_service_discovery",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
+      },
+      {
         tbl: "chain_asset_seats",
         polname: "chain_asset_seats_tenant_isolation",
         cmd: "*",
@@ -288,6 +309,18 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // RULING 24, TIER 2. `max_asset_id` bounds the trial decryption and is
+        // read from our own catalogue at scan time; a decrypted asset id is
+        // mapped back through `on_chain_asset_id` to learn whose asset it is.
+        tbl: "chain_assets",
+        polname: "chain_assets_service_discovery",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
+      },
+      {
         tbl: "chain_assets",
         polname: "chain_assets_tenant_isolation",
         cmd: "*",
@@ -295,6 +328,47 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // THE HARVEST (ruling 24). No tenant column, for the reason migration
+        // 0036 gives at length: the cursor must commit in the SAME transaction
+        // as the harvest it accounts for, one finalized block spans tenants, and
+        // `withTenant` pins a transaction to exactly one. Role-scoped, like
+        // `chain_service_status`.
+        //
+        // `cmd: "r"` for the app is C23 on this table. If it ever reads `"*"`,
+        // the app can write chain history it did not observe.
+        tbl: "chain_events",
+        polname: "chain_events_app_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "true",
+        checkExpr: "",
+      },
+      {
+        // FOR ALL at the policy layer, APPEND-ONLY at the grant layer — the
+        // `chain_evidence` arrangement. A policy cannot say "insert but never
+        // update"; the absent UPDATE grant does.
+        tbl: "chain_events",
+        polname: "chain_events_service_write",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "true",
+      },
+      {
+        // RULING 24. Where a cold start begins: our own first recorded activity,
+        // which only this table knows. Un-contexted it returned NULL and the
+        // watcher silently chose the head — "not an error, an empty result".
+        tbl: "chain_evidence",
+        polname: "chain_evidence_service_discovery",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
       },
       {
         tbl: "chain_evidence",
@@ -399,6 +473,20 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // RULING 24, TIER 1. A chain event carries no tenant, so the watcher
+        // cannot enter tenant scope until it knows whose the event is — and
+        // working that out is a read. Measured: without this the service saw
+        // ZERO settlements. If this ever reads `cmd: "*"`, the containment that
+        // makes a cross-tenant read safe has gone.
+        tbl: "chain_settlements",
+        polname: "chain_settlements_service_discovery",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "",
+      },
+      {
         tbl: "chain_settlements",
         polname: "chain_settlements_tenant_isolation",
         cmd: "*",
@@ -406,6 +494,20 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // THE CURSOR (ruling 24). FOR ALL rather than append-only: "how far I
+        // have read" is a what-I-see-now fact maintained by overwriting, the
+        // `chain_service_status` class, not a what-happened one. There is
+        // deliberately NO app policy — the cursor is this service's own
+        // bookkeeping and answers no question a request handler has.
+        tbl: "chain_watcher_cursor",
+        polname: "chain_watcher_cursor_service_write",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_chain",
+        usingExpr: "true",
+        checkExpr: "true",
       },
       {
         tbl: "events",
@@ -631,11 +733,26 @@ describe("security substrate", () => {
       // SPEC-0004 #103. The queue's drain must see the queue: discovery is
       // cross-tenant, action is tenant-scoped. SELECT-only, which is what keeps
       // it inside this list's own second assertion.
+      // RULING 24's harvest and cursor. All three widen for the same reason
+      // `chain_service_status`'s two do: the tables have no tenant column to
+      // narrow on, so there is no isolation for a widening to escape. The
+      // write-widening assertion below re-derives that from the live catalogue
+      // rather than trusting this comment.
+      // RULING 24's three discovery reads. Same containment as
+      // `chain_jobs_service_drain` below: FOR SELECT, TO fiamora_chain, and
+      // every mutation afterwards re-enters `with_tenant`.
+      "chain_asset_seats_service_discovery",
+      "chain_assets_service_discovery",
+      "chain_events_app_read",
+      "chain_events_service_write",
+      "chain_evidence_service_discovery",
       "chain_jobs_service_drain",
       // #108's service self-report. Both of its policies widen, because the
       // table has no tenant column to narrow on — see the census entry above.
       "chain_service_status_app_read",
       "chain_service_status_service_write",
+      "chain_settlements_service_discovery",
+      "chain_watcher_cursor_service_write",
       "invitations_token_read",
       "kyc_cases_provider_ref_read",
       "kyc_cases_self_read",
@@ -946,13 +1063,20 @@ describe("security substrate", () => {
       // it belongs to the same tenant. Pinned by name so replacing one with a
       // plain FK — which still passes every behavioural test, because the module
       // layer looks parents up under tenant context anyway — fails here.
+      //
+      // `>= 2`, NOT `= 2`. The census asked for exactly two columns, and when
+      // ruling 26 widened the verdict key to three the edge SILENTLY LEFT the
+      // census — a security-relevant FK that this guard had stopped watching,
+      // with nothing red to say so. A later replacement with a single-column key
+      // would then have gone unnoticed, because one column is not two either.
+      // The predicate has to be broader than the shape it was written for.
       const { rows } = await owner.query<{ def: string }>(
         `select src.relname || ': ' || pg_get_constraintdef(con.oid) as def
            from pg_constraint con
            join pg_class src on src.oid = con.conrelid
           where con.contype = 'f'
             and src.relnamespace = 'public'::regnamespace
-            and array_length(con.conkey, 1) = 2
+            and array_length(con.conkey, 1) >= 2
           order by 1`,
       );
       expect(rows.map((r) => r.def)).toEqual([
@@ -974,6 +1098,7 @@ describe("security substrate", () => {
         //   `chain_holdings_events.settlement_id` — null for a holdings movement
         //     with no settlement behind it (the issuer's own mint).
         // In each case a row that HAS the parent has a same-tenant one.
+        "chain_account_states: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_asset_seats: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_assets: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
         "chain_evidence: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
@@ -982,9 +1107,29 @@ describe("security substrate", () => {
         "chain_holdings_events: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "chain_investor_accounts: FOREIGN KEY (tenant_id, participation_id) REFERENCES participations(tenant_id, id)",
         "chain_issuer_accounts: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
+        // RULING 38 — a settle job records the settlement it produced, so that
+        // `tenant_of_settlement` can find it. That lookup reads `chain_jobs`
+        // UN-CONTEXTED (it is the one table this role may, #103), which is
+        // exactly why this edge has to be same-tenant: the tenant it returns is
+        // trusted to BE the settlement's, and the key is what makes that true.
+        // Nullable, so MATCH SIMPLE leaves it unenforced until the runner writes
+        // it — the same shape as the two nullable edges below.
+        "chain_jobs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "chain_settlement_legs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
+        // RULING 30 — the settlement names its own asset, and names it
+        // same-tenant. Before this edge a settlement recorded no asset at all,
+        // so every consumer reached one by joining on TENANT alone and taking
+        // `limit 1` — right only while a tenant held exactly one tokenized
+        // asset, which nothing enforced. NOT NULL, so unlike the two nullable
+        // edges below there is no MATCH SIMPLE gap: this one is checked always.
+        "chain_settlements: FOREIGN KEY (tenant_id, chain_asset_id) REFERENCES chain_assets(tenant_id, id)",
         "chain_settlements: FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
-        "chain_settlements: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
+        // THREE COLUMNS — ruling 26. The tenant still rides the key (that is what
+        // this guard is about), and the OUTCOME rides it too: the same
+        // constraint now refuses a mediate job claiming an answer the verdict
+        // did not give. RI checks are RLS-exempt, so this is the chain service
+        // proving facts about `verdicts` while holding no grant on it at all.
+        "chain_settlements: FOREIGN KEY (tenant_id, verdict_id, verdict_allowed) REFERENCES verdicts(tenant_id, id, allowed)",
         "invitations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
         "ledger_entries: FOREIGN KEY (tenant_id, account_id) REFERENCES ledger_accounts(tenant_id, id)",
         "offerings: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
@@ -1456,7 +1601,7 @@ describe("security substrate", () => {
      * evidence table (#104). Both hold facts that a correction ADDS to rather
      * than rewrites, and both carry that as a grant rather than a convention.
      */
-    const APPEND_ONLY = ["chain_evidence", "chain_holdings_events"] as const;
+    const APPEND_ONLY = ["chain_evidence", "chain_events", "chain_holdings_events"] as const;
     /** The outbox — the one table the app writes to, and only by INSERT. */
     const OUTBOX = "chain_jobs";
     /**
@@ -1466,6 +1611,22 @@ describe("security substrate", () => {
      * accumulated. See the migration's header for why that class differs.
      */
     const SELF_REPORT = "chain_service_status";
+    /**
+     * THE ONE TABLE THE APP CANNOT SEE AT ALL — ruling 23, migration 0034.
+     *
+     * `chain_account_states` holds the prover's cached account state: sealed at
+     * the application layer, but plaintext-equivalent BALANCE STATE once opened,
+     * and openable by anything holding the master seed. Every other chain table
+     * is a fact about what happened; this one is the material a proof is built
+     * from, so it sits inside the sidecar's custody boundary and the request
+     * handler is not in it.
+     *
+     * So the app gets NOTHING — not INSERT, and deliberately not even SELECT,
+     * which is the exception that makes this its own class rather than a
+     * reconciliation table. If a `fiamora_app` row ever appears for this table,
+     * the boundary has moved and it was not this ruling that moved it.
+     */
+    const CHAIN_ONLY = ["chain_account_states", "chain_watcher_cursor"] as const;
 
     it("holds exactly the ruled matrix on the chain tables, and the app holds SELECT alone", async () => {
       const { rows } = await owner.query<{
@@ -1505,7 +1666,10 @@ describe("security substrate", () => {
             // acquired a second writer of its state machine.
             privs: t === OUTBOX ? "INSERT,SELECT" : "SELECT",
           })),
-        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT]
+        // NO `fiamora_app` ENTRY FOR `CHAIN_ONLY` — the absence is the assertion.
+        // The query sweeps every `chain\_%` table for both roles, so a grant
+        // appearing there shows up as an unexpected row rather than as silence.
+        ...[...RECONCILIATION, ...APPEND_ONLY, ...CHAIN_ONLY, SELF_REPORT]
           .slice()
           .sort()
           .map((t) => ({
@@ -1647,19 +1811,39 @@ describe("security substrate", () => {
          values ($1, $2, $3, 1, 100, 'GBP', $4) returning id`,
         [base.tenantId, (o.rows[0] as { id: string }).id, (p.rows[0] as { id: string }).id, `c17-${tag}`],
       );
-      return { tenantId: base.tenantId, orderId: (ord.rows[0] as { id: string }).id };
+      // A settlement names its asset (ruling 30), so the parents now include a
+      // chain asset. These tests are about the origin/order biconditional, and
+      // the asset must be VALID throughout so that the only thing a refusal can
+      // be about is the pair under test.
+      const ca = await client.query<{ id: string }>(
+        `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+         values ($1, $2, $3, 1000, 'complete') returning id`,
+        [base.tenantId, base.assetId, `ZZC17${tag.slice(0, 5).toUpperCase()}`],
+      );
+      return {
+        tenantId: base.tenantId,
+        orderId: (ord.rows[0] as { id: string }).id,
+        chainAssetId: (ca.rows[0] as { id: string }).id,
+      };
     }
 
-    const insert = (client: PoolClient, tenantId: string, origin: string, orderId: string | null) =>
+    const insert = (
+      client: PoolClient,
+      tenantId: string,
+      origin: string,
+      orderId: string | null,
+      chainAssetId: string,
+    ) =>
       client.query(
-        `insert into chain_settlements (tenant_id, origin, order_id) values ($1, $2, $3)`,
-        [tenantId, origin, orderId],
+        `insert into chain_settlements (tenant_id, origin, order_id, chain_asset_id)
+         values ($1, $2, $3, $4)`,
+        [tenantId, origin, orderId, chainAssetId],
       );
 
     it("REFUSES a platform settlement with no order behind it", async () => {
       await rolledBack(async (client) => {
-        const { tenantId } = await seedSettlementParents(client, "plat-null");
-        await expect(insert(client, tenantId, "platform", null)).rejects.toThrow(
+        const { tenantId, chainAssetId } = await seedSettlementParents(client, "plat-null");
+        await expect(insert(client, tenantId, "platform", null, chainAssetId)).rejects.toThrow(
           /chain_settlements_origin_order_biconditional/,
         );
       });
@@ -1667,8 +1851,8 @@ describe("security substrate", () => {
 
     it("REFUSES an external settlement that claims one of our orders", async () => {
       await rolledBack(async (client) => {
-        const { tenantId, orderId } = await seedSettlementParents(client, "ext-order");
-        await expect(insert(client, tenantId, "external", orderId)).rejects.toThrow(
+        const { tenantId, orderId, chainAssetId } = await seedSettlementParents(client, "ext-order");
+        await expect(insert(client, tenantId, "external", orderId, chainAssetId)).rejects.toThrow(
           /chain_settlements_origin_order_biconditional/,
         );
       });
@@ -1678,9 +1862,9 @@ describe("security substrate", () => {
       // The half a refusal-only test cannot state. A CHECK of `false` passes
       // both tests above and makes the table useless.
       await rolledBack(async (client) => {
-        const { tenantId, orderId } = await seedSettlementParents(client, "both");
-        await expect(insert(client, tenantId, "platform", orderId)).resolves.toBeDefined();
-        await expect(insert(client, tenantId, "external", null)).resolves.toBeDefined();
+        const { tenantId, orderId, chainAssetId } = await seedSettlementParents(client, "both");
+        await expect(insert(client, tenantId, "platform", orderId, chainAssetId)).resolves.toBeDefined();
+        await expect(insert(client, tenantId, "external", null, chainAssetId)).resolves.toBeDefined();
       });
     });
 
@@ -1688,16 +1872,134 @@ describe("security substrate", () => {
       const before = await owner.query<{ n: string }>(`select count(*) as n from chain_settlements`);
 
       await rolledBack(async (client) => {
-        const { tenantId, orderId } = await seedSettlementParents(client, "sweep");
-        await insert(client, tenantId, "platform", null).catch(() => {});
-        await insert(client, tenantId, "external", orderId).catch(() => {});
-        await insert(client, tenantId, "platform", orderId).catch(() => {});
+        const { tenantId, orderId, chainAssetId } = await seedSettlementParents(client, "sweep");
+        await insert(client, tenantId, "platform", null, chainAssetId).catch(() => {});
+        await insert(client, tenantId, "external", orderId, chainAssetId).catch(() => {});
+        await insert(client, tenantId, "platform", orderId, chainAssetId).catch(() => {});
       });
 
       const after = await owner.query<{ n: string }>(`select count(*) as n from chain_settlements`);
       expect(
         after.rows[0]!.n,
         "chain_settlements rows surviving the attempt tests — a regressed CHECK leaves the row that blocks its own repair",
+      ).toBe(before.rows[0]!.n);
+    });
+  });
+
+  /*
+   * SPEC-0004 R2 / ruling 31 — REFUSE_SETTLEMENT's whole semantics live in DDL.
+   *
+   * NO DEFENDANT, NO RULEBOOK, NEVER YES. The letter was given three CHECKs
+   * rather than three conventions precisely so no writer — this PR's, or one
+   * nobody has written yet — can mint a refusal that means something else. That
+   * makes the constraints the guard, and rule 15 says a guard nobody has
+   * watched fail is a guard nobody has tested.
+   *
+   * Attempted rather than asserted, for the reason the block above gives: the
+   * refusal IS the assertion, so the attempt has to be made. Every one runs
+   * inside `rolledBack`, and the last arm counts what survived. It must be ZERO
+   * — a regressed CHECK lets the attempt succeed, and the surviving row then
+   * blocks the constraint from being restored.
+   */
+  describe("SPEC-0004 R2: the settlement refusal names nobody, cites nothing, never allows", () => {
+    /** A tenant and one user of its own, so a subject EXISTS to wrongly name. */
+    async function refusalParents(client: PoolClient, tag: string) {
+      const t = await client.query<{ id: string }>(
+        `insert into tenants (name, slug) values ($1, $1) returning id`,
+        [`r31-${tag}`],
+      );
+      const u = await client.query<{ id: string }>(
+        `insert into users (email) values ($1) returning id`,
+        [`r31-${tag}@f.test`],
+      );
+      return { tenantId: t.rows[0]!.id, userId: u.rows[0]!.id };
+    }
+
+    const write = (
+      client: PoolClient,
+      tenantId: string,
+      subjectId: string | null,
+      action: string,
+      allowed: boolean,
+      rulesetVersion: string | null,
+    ) =>
+      client.query(
+        `insert into verdicts (tenant_id, subject_id, action, allowed, reasons,
+                               ruleset_version, context)
+         values ($1, $2, $3, $4, '[]'::jsonb, $5, '{}'::jsonb)`,
+        [tenantId, subjectId, action, allowed, rulesetVersion],
+      );
+
+    it("REFUSES a refusal that names a defendant", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId, userId } = await refusalParents(client, "named");
+        await expect(
+          write(client, tenantId, userId, "REFUSE_SETTLEMENT", false, null),
+        ).rejects.toThrow(/verdicts_settlement_refusal_has_no_subject/);
+      });
+    });
+
+    it("REFUSES a refusal that cites a rulebook", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await refusalParents(client, "cited");
+        await expect(
+          write(client, tenantId, null, "REFUSE_SETTLEMENT", false, "2026-01.1"),
+        ).rejects.toThrow(/verdicts_unjudged_has_no_ruleset/);
+      });
+    });
+
+    it("REFUSES a refusal that allows", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await refusalParents(client, "allows");
+        await expect(
+          write(client, tenantId, null, "REFUSE_SETTLEMENT", true, null),
+        ).rejects.toThrow(/verdicts_settlement_refusal_never_allows/);
+      });
+    });
+
+    /*
+     * THE OTHER HALF OF THE BICONDITIONAL, and the reason `subject_id` losing
+     * its NOT NULL is a STRENGTHENING rather than a relaxation: the column
+     * could only refuse a missing subject, and this refuses both mistakes.
+     * Without this arm, dropping NOT NULL would be an unguarded widening for
+     * every action in the table.
+     */
+    it("REFUSES any OTHER action that names nobody — the NOT NULL guarantee survives", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await refusalParents(client, "unnamed");
+        await expect(
+          write(client, tenantId, null, "INVEST", true, "2026-01.1"),
+        ).rejects.toThrow(/verdicts_settlement_refusal_has_no_subject/);
+      });
+    });
+
+    it("ACCEPTS the lawful refusal — or the letter is unusable", async () => {
+      await rolledBack(async (client) => {
+        const { tenantId } = await refusalParents(client, "lawful");
+        await expect(
+          write(client, tenantId, null, "REFUSE_SETTLEMENT", false, null),
+        ).resolves.toBeDefined();
+      });
+    });
+
+    it("leaves ZERO rows behind — every attempt above rolled back (rule 10)", async () => {
+      const before = await owner.query<{ n: string }>(
+        `select count(*) as n from verdicts where action = 'REFUSE_SETTLEMENT'`,
+      );
+      await rolledBack(async (client) => {
+        const { tenantId, userId } = await refusalParents(client, "sweep");
+        await write(client, tenantId, userId, "REFUSE_SETTLEMENT", false, null).catch(() => {});
+        await write(client, tenantId, null, "REFUSE_SETTLEMENT", false, "2026-01.1").catch(() => {});
+        await write(client, tenantId, null, "REFUSE_SETTLEMENT", true, null).catch(() => {});
+        await write(client, tenantId, null, "INVEST", true, "2026-01.1").catch(() => {});
+      });
+
+      const after = await owner.query<{ n: string }>(
+        `select count(*) as n from verdicts where action = 'REFUSE_SETTLEMENT'`,
+      );
+      expect(
+        after.rows[0]!.n,
+        "a regressed CHECK leaves the row that blocks its own repair",
       ).toBe(before.rows[0]!.n);
     });
   });

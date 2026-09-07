@@ -13,7 +13,6 @@ import {
   seedTwoTenants,
 } from "@/db/__tests__/helpers";
 import { SUPPLY_CEILING } from "../ceiling";
-import { isFault } from "../errors";
 import { ChainSeam } from "../seam";
 
 /**
@@ -116,12 +115,18 @@ describe("SPEC-0004: the seam's reads", () => {
 
     // Three events that sum to 70: a credit, a debit, and another credit. The
     // sum is the answer; no row anywhere holds it.
-    for (const delta of [100n, -50n, 20n]) {
+    // EACH EVENT GETS ITS OWN COORDINATES. `(block_number, event_index,
+    // account_public_key)` is unique from migration 0038 — the projection's
+    // idempotency under replay depends on it — so three deltas for one account
+    // in one block are three distinct event positions, exactly as they would be
+    // on chain.
+    for (const [index, delta] of [100n, -50n, 20n].entries()) {
       await owner.query(
         `insert into chain_holdings_events
-           (tenant_id, chain_asset_id, account_public_key, delta, block_number, observed_at)
-         values ($1, $2, $3, $4, 1, now())`,
-        [TENANT_A, chainAssetId, key, delta],
+           (tenant_id, chain_asset_id, account_public_key, delta, block_number,
+            event_index, observed_at)
+         values ($1, $2, $3, $4, 1, $5, now())`,
+        [TENANT_A, chainAssetId, key, delta, index],
       );
     }
 
@@ -155,12 +160,13 @@ describe("SPEC-0004: the seam's reads", () => {
        values ($1, $2, $3, $4, 'investor/test-2')`,
       [TENANT_A, participationId, key, Buffer.alloc(32, 10)],
     );
-    for (const delta of [40n, -40n]) {
+    for (const [index, delta] of [40n, -40n].entries()) {
       await owner.query(
         `insert into chain_holdings_events
-           (tenant_id, chain_asset_id, account_public_key, delta, block_number, observed_at)
-         values ($1, $2, $3, $4, 1, now())`,
-        [TENANT_A, asset[0].id, key, delta],
+           (tenant_id, chain_asset_id, account_public_key, delta, block_number,
+            event_index, observed_at)
+         values ($1, $2, $3, $4, 1, $5, now())`,
+        [TENANT_A, asset[0].id, key, delta, index],
       );
     }
 
@@ -307,6 +313,70 @@ describe("SPEC-0004: the seam's reads", () => {
         `${conname} must hold the same ceiling as SUPPLY_CEILING`,
       ).toContain(SUPPLY_CEILING.toString());
     }
+  });
+
+  it("refuses an on-chain asset id that does not fit the u32 it mirrors", async () => {
+    // THE IDENTITY, NOT A QUANTITY. `on_chain_asset_id` is the chain's `u32` for
+    // this asset, and it lived in an unbounded `bigint`: the column could hold a
+    // value the type it mirrors cannot. The sidecar narrowed it with `as u32`,
+    // which TRUNCATES — 2^32 + 1 becomes 1, a valid id for a DIFFERENT asset,
+    // with no error and nothing to grep for. `widths::asset_id` refuses at the
+    // boundary; this is the belt, and this test is what says the belt is on.
+    //
+    // ROLLED BACK, rule 10: the assertion here IS the refusal, so the attempt has
+    // to be made — and if the CHECK regresses the attempt SUCCEEDS and leaves an
+    // out-of-range row behind, which then blocks the constraint from being
+    // restored. That has cost a hunt twice (ADR-0015's FK, ADR-0016's status).
+    // BOTH ENDS, EACH ON ITS OWN SAVEPOINT. A rejected statement poisons the
+    // whole transaction — "current transaction is aborted" — so without the
+    // savepoint the second attempt fails for a reason that has nothing to do
+    // with the constraint, and would keep "passing" if the CHECK were removed.
+    const client = await owner.connect();
+    try {
+      await client.query("begin");
+      for (const [code, value] of [
+        ["ZZZZU32OVR", 2 ** 32 + 1],
+        // A negative id is not a small id; it is not an id.
+        ["ZZZZU32NEG", -1],
+      ] as const) {
+        await client.query("savepoint attempt");
+        await expect(
+          client.query(
+            `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+             values ($1, $2, $3, 100, 'complete', $4)`,
+            [TENANT_A, ASSET_A, code, value],
+          ),
+          `${value} must be refused by the CHECK, by name`,
+        ).rejects.toThrow(/chain_assets_on_chain_id_fits_u32/);
+        await client.query("rollback to savepoint attempt");
+      }
+
+      // AND THE RANGE'S EDGES ARE ACCEPTED — otherwise a CHECK of `false` would
+      // pass every assertion above while refusing every real asset.
+      for (const [code, value] of [
+        ["ZZZZU32MIN", 0],
+        ["ZZZZU32MAX", 2 ** 32 - 1],
+      ] as const) {
+        await client.query("savepoint ok");
+        await client.query(
+          `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+           values ($1, $2, $3, 100, 'complete', $4)`,
+          [TENANT_A, ASSET_A, code, value],
+        );
+        await client.query("rollback to savepoint ok");
+      }
+    } finally {
+      await client.query("rollback").catch(() => {});
+      client.release();
+    }
+
+    // ZERO RESIDUE — rule 10's second half. A rollback that did not happen is
+    // exactly the failure this arrangement exists to prevent, so it is checked
+    // rather than assumed.
+    const { rows: left } = await owner.query(
+      `select count(*)::int as n from chain_assets where code like 'ZZZZU32%'`,
+    );
+    expect(left[0].n, "the attempts must leave nothing behind").toBe(0);
   });
 });
 
@@ -564,21 +634,33 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
     await owner.end();
   });
 
-  async function aTokenizedAsset() {
-    await owner.query(
+  async function aTokenizedAsset(): Promise<string> {
+    const { rows } = await owner.query(
       `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
-       values ($1, $2, 'ZZREADS001', 1000, 'complete', 55)`,
+       values ($1, $2, 'ZZREADS001', 1000, 'complete', 55) returning id`,
       [TENANT_A, ASSET_A],
     );
+    return rows[0].id as string;
+  }
+
+  /** Tenant B's own tokenized asset — its settlement must name ITS asset. */
+  async function bTokenizedAsset(): Promise<string> {
+    const { rows } = await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+       values ($1, $2, 'ZZREADS002', 1000, 'complete', 56) returning id`,
+      [TENANT_B, ASSET_B],
+    );
+    return rows[0].id as string;
   }
 
   it("maps a settlement row through — reference as 0x-hex, state as written", async () => {
-    await aTokenizedAsset();
+    const chainAssetId = await aTokenizedAsset();
     await anOrder(TENANT_A, ASSET_A, ORDER_A, "aaaa");
     await owner.query(
-      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, settlement_ref)
-       values ($1,'platform',$2,'pending',decode($3,'hex'))`,
-      [TENANT_A, ORDER_A, REF],
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+       values ($1,'platform',$2,'pending',decode($3,'hex'),$4)`,
+      [TENANT_A, ORDER_A, REF, chainAssetId],
     );
 
     const panel = await seam.chainPanelFor(
@@ -603,12 +685,13 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
     // The asset HAS a settlement; the caller simply asked about no orders. The
     // early return must not be reachable only when the table is empty — that
     // would pass for the wrong reason and hide a query that ran anyway.
-    await aTokenizedAsset();
+    const chainAssetId = await aTokenizedAsset();
     await anOrder(TENANT_A, ASSET_A, ORDER_A, "bbbb");
     await owner.query(
-      `insert into chain_settlements (tenant_id, origin, order_id, domain_state)
-       values ($1,'platform',$2,'pending')`,
-      [TENANT_A, ORDER_A],
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, chain_asset_id)
+       values ($1,'platform',$2,'pending',$3)`,
+      [TENANT_A, ORDER_A, chainAssetId],
     );
 
     const panel = await seam.chainPanelFor(
@@ -624,11 +707,13 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
     // RLS, asked at the seam. The order id is a uuid a caller could hold — the
     // panel must not become a way to read across the boundary by naming one.
     await aTokenizedAsset();
+    const bChainAssetId = await bTokenizedAsset();
     await anOrder(TENANT_B, ASSET_B, ORDER_B, "cccc");
     await owner.query(
-      `insert into chain_settlements (tenant_id, origin, order_id, domain_state)
-       values ($1,'platform',$2,'pending')`,
-      [TENANT_B, ORDER_B],
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, chain_asset_id)
+       values ($1,'platform',$2,'pending',$3)`,
+      [TENANT_B, ORDER_B, bChainAssetId],
     );
 
     const panel = await seam.chainPanelFor(
@@ -638,5 +723,175 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
       [ORDER_B],
     );
     expect(panel?.settlements, "a tenant's panel shows only its own").toEqual([]);
+  });
+
+  /**
+   * C36a / R2's first half — what the ingest recorded and nothing has judged.
+   *
+   * The read reports facts and holds no policy (C28): whether a party resolves
+   * to an account WE PROVISIONED is a different question from whether it has
+   * standing, and only `platform` may ask both.
+   */
+  describe("ingested settlements awaiting a verdict", () => {
+    /** An external settlement in TENANT_A's asset, optionally with legs. */
+    async function anIngested(
+      chainAssetId: string,
+      ref: string,
+      legs: { sender: string; receiver: string }[],
+    ) {
+      const { rows } = await owner.query(
+        `insert into chain_settlements
+           (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+         values ($1,'external',null,'pending',decode($2,'hex'),$3) returning id`,
+        [TENANT_A, ref, chainAssetId],
+      );
+      const id = rows[0].id as string;
+      for (const [i, leg] of legs.entries()) {
+        await owner.query(
+          `insert into chain_settlement_legs
+             (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount)
+           values ($1,$2,$3,decode($4,'hex'),decode($5,'hex'),100)`,
+          [TENANT_A, id, i, leg.sender.repeat(32), leg.receiver.repeat(32)],
+        );
+      }
+      return id;
+    }
+
+    /**
+     * An investor account we provisioned, so its key resolves to a party.
+     *
+     * BUILT, NEVER FOUND. An earlier draft selected whatever participation
+     * happened to exist and returned null when there was none — and there was
+     * none, so the test skipped its own assertions and reported green. The
+     * whole chain (user, invitation, participation) is created here.
+     */
+    async function aProvisionedInvestor(keyByte: string): Promise<string> {
+      // ITS OWN VENUE. `afterEach` sweeps marketplaces, so selecting "the
+      // tenant's venue" finds one only in the first test of the file — the
+      // same shape of assumption that made this helper skip in the first place.
+      const stamp = `${keyByte}-${Date.now()}`;
+      const { rows: venue } = await owner.query(
+        `insert into marketplaces (tenant_id, name, slug) values ($1,'R2 Venue',$2) returning id`,
+        [TENANT_A, `r2-venue-${stamp}`],
+      );
+      const marketplaceId = venue[0].id as string;
+      const email = `r2-read-${stamp}@f.test`;
+      const { rows: u } = await owner.query(
+        `insert into users (email) values ($1) returning id`,
+        [email],
+      );
+      const { rows: inv } = await owner.query(
+        `insert into invitations
+           (tenant_id, marketplace_id, email, token_hash, expires_at, invited_by)
+         values ($1,$2,$3,$4, now() + interval '30 days', $5) returning id`,
+        [TENANT_A, marketplaceId, email, `r2-read-${stamp}`, u[0].id as string],
+      );
+      const { rows: p } = await owner.query(
+        `insert into participations (tenant_id, marketplace_id, user_id, invitation_id)
+         values ($1,$2,$3,$4) returning id`,
+        [TENANT_A, marketplaceId, u[0].id as string, inv[0].id as string],
+      );
+      const participationId = p[0].id as string;
+      await owner.query(
+        `insert into chain_investor_accounts
+           (tenant_id, participation_id, account_public_key, encryption_public_key,
+            derivation_label)
+         values ($1,$2,decode($3,'hex'),decode($3,'hex'),$4)`,
+        [TENANT_A, participationId, keyByte.repeat(32), `investor:${participationId}`],
+      );
+      return participationId;
+    }
+
+    it("reports a stranger's settlement, and does not claim its parties are known", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, "a1".repeat(32), [{ sender: "f1", receiver: "f2" }]);
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+
+      expect(awaiting).toHaveLength(1);
+      expect(awaiting[0]!.assetId).toBe(ASSET_A);
+      expect(awaiting[0]!.settlementRef).toBe(`0x${"a1".repeat(32)}`);
+      expect(awaiting[0]!.legs).toHaveLength(1);
+      expect(awaiting[0]!.legs[0]!.senderParticipationId).toBeNull();
+      expect(awaiting[0]!.legs[0]!.receiverParticipationId).toBeNull();
+      expect(
+        awaiting[0]!.allPartiesKnown,
+        "two strangers are not parties we know — this is R2's whole case",
+      ).toBe(false);
+    });
+
+    it("names a party that resolves to an account we provisioned", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const participation = await aProvisionedInvestor("c1");
+      await anIngested(chainAssetId, "a2".repeat(32), [{ sender: "f1", receiver: "c1" }]);
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+
+      expect(awaiting).toHaveLength(1);
+      const leg = awaiting[0]!.legs[0]!;
+      expect(leg.receiverParticipationId).toBe(participation);
+      expect(leg.senderParticipationId, "the sender is still a stranger").toBeNull();
+      expect(
+        awaiting[0]!.allPartiesKnown,
+        "ONE known party is not all of them — the fold must be an AND",
+      ).toBe(false);
+    });
+
+    /**
+     * THE DANGEROUS DEFAULT. Folding `&&` from `true` over an empty leg list
+     * yields `true` — "all parties known" for a settlement whose parties have
+     * not been read yet. For a gate whose purpose is refusing strangers that is
+     * the worst possible default, so it starts false and every leg earns it.
+     */
+    it("does not call a legless settlement's parties known", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, "a3".repeat(32), []);
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+
+      expect(awaiting).toHaveLength(1);
+      expect(awaiting[0]!.legs, "the ingest has not filled them yet").toEqual([]);
+      expect(
+        awaiting[0]!.allPartiesKnown,
+        "no legs read means nothing is known, never that everything is",
+      ).toBe(false);
+    });
+
+    it("says nothing about a settlement that has already been judged", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const id = await anIngested(chainAssetId, "a4".repeat(32), [
+        { sender: "f1", receiver: "f2" },
+      ]);
+      // A subject of our own, created here: `afterEach` sweeps `%@f.test`
+      // users, so selecting "any user" finds none after the first test.
+      const { rows: u } = await owner.query(
+        `insert into users (email) values ($1) returning id`,
+        [`r2-judged-${Date.now()}@f.test`],
+      );
+      const { rows: v } = await owner.query(
+        `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version,
+                               context, reference)
+         values ($1,$2,'INVEST',false,'[]'::jsonb,'r2.test','{}'::jsonb,$3) returning id`,
+        [TENANT_A, u[0].id as string, `r2.judged:${id}`],
+      );
+      await owner.query(
+        `update chain_settlements set verdict_id = $1, verdict_allowed = false where id = $2`,
+        [v[0].id as string, id],
+      );
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+      expect(
+        awaiting,
+        "awaiting means UNJUDGED — a rejected settlement has been decided",
+      ).toEqual([]);
+    });
+
+    it("does not leak another tenant's ingested settlement", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, "a5".repeat(32), [{ sender: "f1", receiver: "f2" }]);
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_B);
+      expect(awaiting, "RLS, asked at the seam").toEqual([]);
+    });
   });
 });

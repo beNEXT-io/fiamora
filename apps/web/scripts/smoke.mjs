@@ -460,6 +460,137 @@ try {
     "the tokenize form still renders a supply input — ruling 21 removes it, it does not ignore it",
   );
 
+  // ─── SPEC-0004 R2 / ruling 31 — a stranger's settlement, and its refusal ───
+  //
+  // WHY THIS IS PLANTED. No journey this script can drive produces an ingested
+  // settlement: it arrives from the chain, through the watcher, into a table
+  // the web app may only read. So the row is planted — which the `sql` helper
+  // exists for — and the PAGE is then asked what it does with it.
+  //
+  // WHAT IT ACTUALLY PROVES, and why it earns its place: the refusal form is
+  // rendered ONLY when a settlement is awaiting one, so without a planted row
+  // the section shows "None awaiting a verdict" and `assertActionsUnbound`
+  // never sees the form at all. Its server action's closure discipline would be
+  // entirely unverified — and a bound action is the trap that has fired THREE
+  // times in this repo. `readIssuance()` runs that guard on every read, so the
+  // plant is what puts this form inside its reach.
+  const [smokeChainAsset] = await sql(
+    `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+     select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
+     on conflict (asset_id) do update set code = chain_assets.code
+     returning id, tenant_id`,
+    [assetId, `ZZSMK${runId.slice(0, 5)}`],
+  );
+  if (smokeChainAsset) {
+    const [planted] = await sql(
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+       values ($1, 'external', null, 'pending', decode($2, 'hex'), $3)
+       returning id`,
+      [smokeChainAsset.tenant_id, "ab".repeat(32), smokeChainAsset.id],
+    );
+    await sql(
+      `insert into chain_settlement_legs
+         (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount)
+       values ($1, $2, 0, decode($3,'hex'), decode($4,'hex'), 100)`,
+      [smokeChainAsset.tenant_id, planted.id, "cd".repeat(32), "ef".repeat(32)],
+    );
+
+    issuance = await readIssuance();
+    assert(
+      issuance.includes("Settlements raised by others"),
+      "the ingested-settlements section did not render",
+    );
+    // THE FORM ITSELF, not merely the heading. A section that renders its title
+    // and no form would pass a heading check while offering the operator
+    // nothing — and would keep the action out of the unbound guard's reach,
+    // which is the whole reason this plant exists.
+    assert(
+      issuance.includes('name="refuseSettlementId"'),
+      "the refusal form did not render for a settlement awaiting a verdict",
+    );
+    // AND IT SAYS WHO IS ON THE LEGS IN WORDS. Both parties here are strangers,
+    // which is R2's whole case; an operator must be told that rather than shown
+    // a raw key.
+    assert(
+      issuance.includes("someone not on your books"),
+      "the legs do not say, in plain words, that a party is not one of ours",
+    );
+    log("✓ a stranger's settlement is listed, and the page offers its refusal");
+
+    // KEPT, so the stale-form window below has genuinely stale markup to post.
+    // Re-reading the page would produce markup that already carries the mark,
+    // which is a different case and the easier one.
+    const beforeRefusal = issuance;
+
+    // Driven as a browser drives it — the hidden field travels from the markup,
+    // never supplied by this harness. A test that hands a form its own answer
+    // is asserting against itself.
+    const refusalDone = await submitForm(issuance, cookie, {}, issuanceUrl, {
+      near: 'name="refuseSettlementId"',
+    });
+    assert(
+      refusalDone.location.includes("msg=settlement_refused"),
+      `refusing redirected to ${refusalDone.location}`,
+    );
+    const [verdict] = await sql(
+      `select action, allowed, subject_id, ruleset_version from verdicts
+        where reference = $1`,
+      [`settlement.refused:${planted.id}`],
+    );
+    assert(
+      verdict?.action === "REFUSE_SETTLEMENT" &&
+        verdict.allowed === false &&
+        verdict.subject_id === null &&
+        verdict.ruleset_version === null,
+      `the refusal verdict is shaped wrong: ${JSON.stringify(verdict)}`,
+    );
+    log("✓ the refusal is recorded — no defendant, no rulebook, never yes");
+
+    // ASSERT ONLY FACTS THIS PROCESS OWNS. The row does NOT leave the queue on
+    // a click: `ingestedAwaitingVerdict` keys on `chain_settlements.verdict_id`,
+    // which only the mediate runner writes — under ruling 25's FK gate — and no
+    // sidecar runs in a deterministic smoke. Asserting the row disappears would
+    // assert a fact this process does not own.
+    //
+    // BOTH TRUTHS, so both are checked. It is still listed (the chain has not
+    // spoken) AND it now says our half is done, AND its form is gone — the mark
+    // REPLACES the invitation, because an operator offered the same button
+    // twice cannot tell whether the first press worked.
+    issuance = await readIssuance();
+    assert(
+      issuance.includes("Refusal recorded"),
+      "a recorded refusal is not marked on the settlement it was recorded for",
+    );
+    assert(
+      !issuance.includes('name="refuseSettlementId"'),
+      "the refusal form is still offered for a settlement already refused",
+    );
+
+    // THE STALE FORM — the one window the mark cannot reach, because that
+    // markup predates the fact. Driven from the EARLIER page, deliberately: a
+    // form painted before the first click landed is exactly what an operator
+    // holds in a second tab. It must say "already recorded" and converge.
+    const secondRefusal = await submitForm(beforeRefusal, cookie, {}, issuanceUrl, {
+      near: 'name="refuseSettlementId"',
+    });
+    assert(
+      secondRefusal.location.includes("msg=settlement_already_refused"),
+      `a stale repeated refusal redirected to ${secondRefusal.location}`,
+    );
+    const [{ n: verdictCount }] = await sql(
+      `select count(*)::int as n from verdicts where reference = $1`,
+      [`settlement.refused:${planted.id}`],
+    );
+    assert(verdictCount === 1, `refusing twice wrote ${verdictCount} verdicts; it must write one`);
+    const [{ n: jobCount }] = await sql(
+      `select count(*)::int as n from chain_jobs where kind = 'mediate' and domain_ref like $1`,
+      [`${planted.id}:%`],
+    );
+    assert(jobCount === 1, `refusing twice raised ${jobCount} mediate jobs; it must raise one`);
+    log("✓ refusing twice converges — one verdict, one signature instruction");
+  }
+
   const rulesetDone = await submitForm(
     issuance,
     cookie,
@@ -1588,6 +1719,58 @@ try {
     "a submitted order was invisible to the person who placed it",
   );
   log("an investor sees their own orders, and no grounds for any of them");
+
+  // ─── C52 — SETTLEMENT IN PLAIN WORDS, and ONLY plain words ────────────────
+  //
+  // Planted, because a settlement is the watcher's to write and no journey this
+  // script drives produces one. What is being tested is the SURFACE: that an
+  // investor is told what is happening to their own order without being handed
+  // the operator's evidence.
+  //
+  // `reverted` deliberately, rather than `pending`: it is the state whose plain
+  // word differs most from its domain name, so a page rendering the raw value
+  // would be caught here and nowhere else. "Settling" would have passed against
+  // `pending` even if the mapping had been dropped entirely, because the word
+  // and the state share a stem.
+  const [investorChainAsset] = await sql(
+    `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
+     select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
+     on conflict (asset_id) do update set code = chain_assets.code
+     returning id, tenant_id`,
+    [assetId, `ZZINV${runId.slice(0, 5)}`],
+  );
+  if (investorChainAsset) {
+    await sql(
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, chain_asset_id, reverted_at)
+       values ($1, 'platform', $2, 'reverted', $3, now())
+       on conflict (order_id) where order_id is not null do nothing`,
+      [investorChainAsset.tenant_id, orderRow.id, investorChainAsset.id],
+    );
+    const withSettlement = await (
+      await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
+    ).text();
+    assert(
+      withSettlement.includes("Returned"),
+      "a reverted settlement did not reach the investor in plain words",
+    );
+    // AND THE DOMAIN WORD ITSELF NEVER APPEARS. This is the half that catches a
+    // page rendering the raw state alongside — or instead of — the plain one.
+    assert(
+      !withSettlement.includes("reverted"),
+      "the investor surface leaked the domain state word",
+    );
+    // NOR ANY OF THE OPERATOR'S EVIDENCE. Grounds, references and mechanisms
+    // stay on the operator's screen — ADR-0013's default-deny failing from the
+    // inside out is what this prevents.
+    for (const leaked of ["settlement_ref", "verdict", "subscan", "extrinsic"]) {
+      assert(
+        !withSettlement.toLowerCase().includes(leaked),
+        `the investor surface leaked operator evidence: ${leaked}`,
+      );
+    }
+    log("✓ an investor is told their settlement in plain words, and nothing more");
+  }
 
   // The OPERATOR's half: from the offering to its orders to the evidence chain.
   const operatorOrders = await (

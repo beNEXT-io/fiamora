@@ -117,6 +117,19 @@ pub struct Config {
     pub node_ws: String,
     /// Whether one master seed may serve every purpose. Testnet only.
     pub allow_single_master_seed: bool,
+    /// THE SERVICE'S DATABASE, read here so it is read at all — ruling 35.
+    ///
+    /// `interpret-once` used to take this straight from the process environment
+    /// without calling `Config::from_env()` first. Every sibling subcommand
+    /// calls it, and this is the ONLY `.env` loader, so `interpret-once` alone
+    /// worked only in a shell that had already sourced `.env` by hand — and
+    /// failed in a clean one for a reason that named the variable rather than
+    /// the omission.
+    ///
+    /// Putting the URL in the config makes the loader unskippable: a subcommand
+    /// cannot reach a database without a `Config`, and it cannot build a
+    /// `Config` without loading the environment.
+    pub database_url: String,
 }
 
 impl Config {
@@ -148,7 +161,13 @@ impl Config {
             ),
         };
 
-        Self::validate(network, node_ws, allow_single_master_seed)
+        // READ HERE, so that reaching a database requires having loaded the
+        // environment — ruling 35. The message names the file a person would
+        // fix, because the failure this replaces named only the variable.
+        let database_url = std::env::var("CHAIN_DATABASE_URL")
+            .context("CHAIN_DATABASE_URL is not set — see services/chain/.env.example")?;
+
+        Self::validate(network, node_ws, allow_single_master_seed, database_url)
     }
 
     /// The C4 refusal, in one place, reachable from a test without an environment.
@@ -156,10 +175,15 @@ impl Config {
     /// Separated from `from_env` precisely so it IS testable: a validation that
     /// can only be reached by mutating process-global environment variables is a
     /// validation whose tests race each other.
+    /// `database_url` rides along so a `Config` is never half-built. It has
+    /// nothing to do with C4 — the tests below pass a placeholder — but a type
+    /// that can exist without its database is a type someone will build that
+    /// way, and the trap would surface as a connection error far from here.
     pub fn validate(
         network: Network,
         node_ws: String,
         allow_single_master_seed: bool,
+        database_url: String,
     ) -> Result<Self> {
         if allow_single_master_seed && !network.is_testnet() {
             bail!(
@@ -185,6 +209,7 @@ impl Config {
             network,
             node_ws,
             allow_single_master_seed,
+            database_url,
         })
     }
 }
@@ -193,11 +218,51 @@ impl Config {
 mod tests {
     use super::*;
 
+    /// These tests are about C4, not about databases. The placeholder says so
+    /// rather than looking like a URL somebody might believe.
+    const NO_DB: &str = "postgres://unused-by-this-test";
+
+    /// RULING 35 — the database url is part of a validated config, not a thing
+    /// a subcommand fetches for itself.
+    ///
+    /// `interpret-once` read `CHAIN_DATABASE_URL` from the process environment
+    /// without calling `from_env`, which is this service's only `.env` loader —
+    /// so it worked only where a shell had already sourced `.env`.
+    ///
+    /// WHAT THIS TEST CAN AND CANNOT SHOW, stated rather than implied. It proves
+    /// the field is carried through validation, so `ChainDb::from_config` has
+    /// something real to connect with. It does NOT prove `interpret-once` loads
+    /// the environment — that property is structural (a subcommand cannot reach
+    /// a database without a `Config`, and cannot build one without `from_env`)
+    /// and is evidenced by there being exactly ONE production read of the
+    /// variable, in `from_env` above. A test that asserted the loading would
+    /// have to mutate process-global environment variables, which is the race
+    /// `validate` was split out to avoid.
+    #[test]
+    fn a_validated_config_carries_its_database() {
+        let config = Config::validate(
+            Network::PolymeshTestnet,
+            "wss://x".into(),
+            true,
+            "postgres://carried-through".into(),
+        )
+        .expect("a testnet config with a single master seed is permitted");
+        assert_eq!(
+            config.database_url, "postgres://carried-through",
+            "the url must survive validation — `from_config` connects with exactly this"
+        );
+    }
+
     /// C4's refusal, which is the whole reason this module exists.
     #[test]
     fn refuses_a_single_master_seed_on_mainnet() {
-        let err = Config::validate(Network::PolymeshMainnet, "wss://x".into(), true)
-            .expect_err("a single master seed on mainnet must refuse");
+        let err = Config::validate(
+            Network::PolymeshMainnet,
+            "wss://x".into(),
+            true,
+            NO_DB.into(),
+        )
+        .expect_err("a single master seed on mainnet must refuse");
         let message = format!("{err}");
         assert!(message.contains("REFUSING TO START"), "{message}");
         assert!(message.contains("SPEC-0004 C4"), "{message}");
@@ -208,7 +273,7 @@ mod tests {
         // The other half. A refusal that refused everything would pass the test
         // above and make the service unusable.
         for network in [Network::PolymeshTestnet, Network::PolymeshLocal] {
-            Config::validate(network, "wss://x".into(), true)
+            Config::validate(network, "wss://x".into(), true, NO_DB.into())
                 .unwrap_or_else(|e| panic!("{network} must permit a single master: {e}"));
         }
     }
@@ -217,8 +282,13 @@ mod tests {
     fn permits_mainnet_when_the_flag_is_off() {
         // C4 forbids the COMBINATION, not the network. A service with separate
         // roots is exactly what mainnet is supposed to run.
-        Config::validate(Network::PolymeshMainnet, "wss://x".into(), false)
-            .expect("mainnet with separate roots is the production shape");
+        Config::validate(
+            Network::PolymeshMainnet,
+            "wss://x".into(),
+            false,
+            NO_DB.into(),
+        )
+        .expect("mainnet with separate roots is the production shape");
     }
 
     #[test]
@@ -247,6 +317,8 @@ mod tests {
 
     #[test]
     fn refuses_an_empty_node_endpoint() {
-        assert!(Config::validate(Network::PolymeshTestnet, "  ".into(), true).is_err());
+        assert!(
+            Config::validate(Network::PolymeshTestnet, "  ".into(), true, NO_DB.into()).is_err()
+        );
     }
 }

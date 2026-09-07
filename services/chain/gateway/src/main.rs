@@ -10,6 +10,13 @@
 use anyhow::Result;
 
 fn main() -> Result<()> {
+    // ONE GATE, AT THE PROCESS ENTRY — before any command, before tokio, before
+    // anything can run two DART operations at once. See `warm_dart_parameters`
+    // for the rayon deadlock this prevents and how it was measured. Here rather
+    // than in each of the eight `#[tokio::main]` command bodies, because a fix
+    // applied in eight places is rule 9's fourth copy waiting to be missed.
+    fiamora_chain_gateway::warm_dart_parameters();
+
     let command = std::env::args().nth(1).unwrap_or_else(|| "help".into());
 
     match command.as_str() {
@@ -23,6 +30,12 @@ fn main() -> Result<()> {
         // THE WALKTHROUGH'S THREE (PR 6). All three dial a node or a database and
         // none of them belongs in the gate — `pnpm chain` stays network-free (C54).
         "emit-signer-json" => fiamora_chain_gateway::chain::emit_signer_json(),
+        // THE WATCHER, ONE CYCLE — ruling 24. The founder's checkpoint for this
+        // PR: run it, and it reports the block range it consumed and what it
+        // recognised. Dials a node, so it keeps the walkthrough's company and
+        // stays out of the gate (C54).
+        "watch-once" => fiamora_chain_gateway::chain::watch_once(),
+        "interpret-once" => fiamora_chain_gateway::chain::interpret_once(),
         "drain-once" => {
             // An OPTIONAL job id (#121). Absent, the drain takes the next job as a
             // worker does; present, it drains exactly that one — which is what a
@@ -46,6 +59,70 @@ fn main() -> Result<()> {
                 std::process::exit(2);
             }
             fiamora_chain_gateway::chain::decrypt_balance(&asset)
+        }
+        // H1 STEP 1 — BEHIND THE `harness` FEATURE (ruling 32a decision 2).
+        // Built without it, this arm does not exist and neither does the
+        // unrecorded-submission path it leads to.
+        #[cfg(feature = "harness")]
+        "stranger-raise" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            let asset = std::env::args().nth(3).unwrap_or_default();
+            let tokens = std::env::args().nth(4).unwrap_or_default();
+            if tag.is_empty() || asset.is_empty() || tokens.is_empty() {
+                eprintln!("usage: chain-gateway stranger-raise <tag> <on-chain-asset-id> <tokens>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_raise(&tag, &asset, &tokens)
+        }
+        #[cfg(feature = "harness")]
+        "stranger-onboard" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            if tag.is_empty() {
+                eprintln!("usage: chain-gateway stranger-onboard <tag>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_onboard(&tag)
+        }
+        #[cfg(feature = "harness")]
+        "stranger-status" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            if tag.is_empty() {
+                eprintln!("usage: chain-gateway stranger-status <tag>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_status(&tag)
+        }
+        #[cfg(feature = "harness")]
+        "stranger-keys" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            if tag.is_empty() {
+                eprintln!("usage: chain-gateway stranger-keys <tag>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_keys(&tag)
+        }
+        // H2 — A TEST-HARNESS ACT (ruling 32). Builds and SUBMITS our leg's
+        // sender affirmation, the one act Part 4 needs and the drain does not
+        // provide: there is no sender-affirm runner on this branch, and the
+        // claim/affirm wiring is PR 9's. `serve` must be off.
+        "sender-affirm" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway sender-affirm <domain-settlement-uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::sender_affirm(&settlement)
+        }
+        // C41'S READER — read-only, and the one instrument the refusal arc's
+        // three measurements need. Dials a node to check freshness, so it keeps
+        // the walkthrough's company and stays out of the gate (C54).
+        "sender-state" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway sender-state <domain-settlement-uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::sender_state(&settlement)
         }
         "export-observer" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
@@ -89,6 +166,14 @@ fn main() -> Result<()> {
             eprintln!("  drain-once [job]  claim and run ONE job (any kind, or the one named)");
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
+            eprintln!(
+                "  sender-state <settlement>  a settlement's sender: balance, counter, leg amount"
+            );
+            eprintln!(
+                "  sender-affirm <settlement>  HARNESS: build and submit our leg's affirmation"
+            );
+            #[cfg(feature = "harness")]
+            eprintln!("  stranger-keys <tag>  HARNESS: mint a stranger, print its address only");
             eprintln!("  onboard           ask testnet onboarding for an identity");
             eprintln!("  tokenize <id> <n> <entity>  run one burst by hand (development driver)");
             std::process::exit(2);

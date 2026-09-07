@@ -109,7 +109,11 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
     // first, always, and a sweep that does not know about a table is a sweep that
     // blocks every run after it.
     for (const table of ["chain_evidence", "chain_asset_seats", "chain_holdings_events",
-                         "chain_settlement_legs", "chain_settlements", "chain_jobs",
+                         // JOBS BEFORE SETTLEMENTS — reversed by ruling 38's
+                         // `chain_jobs.settlement_id` FK. The old order deletes
+                         // a settlement a job still names, and the sweep aborts
+                         // exactly as it did on `chain_jobs_tenant_id_tenants_id_fk`.
+                         "chain_settlement_legs", "chain_jobs", "chain_settlements",
                          "chain_investor_accounts", "chain_issuer_accounts", "chain_assets",
                          "ledger_entries", "ledger_accounts", "orders",
                          "events", "verdicts", "kyc_cases", "participations", "invitations",

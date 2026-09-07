@@ -446,7 +446,7 @@ try {
     log(`${e.step.padEnd(24)} https://polymesh-testnet.subscan.io/block/0x${e.block_hash}`);
   }
 
-  // SUPPLY TWICE, FROM TWO SOURCES (C47). `supply` is what the operator asked
+  // SUPPLY TWICE, FROM TWO SOURCES (C49). `supply` is what the operator asked
   // for; `chain_total_supply` is what the ledger says afterwards. They exist to
   // be able to disagree.
   assert(

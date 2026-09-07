@@ -271,6 +271,47 @@ pub async fn defer(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
     .await
 }
 
+/// Records the settlement a job produced — ruling 38.
+///
+/// # Why a job needs to name its own outcome
+///
+/// `tenant_of_settlement` must find a settlement's tenant from `chain_jobs`,
+/// because that is the only table this role reads without a tenant context
+/// (#103) — `chain_settlements` is FORCE-RLS'd, so an un-contexted read of it
+/// returns zero rows and no error at all.
+///
+/// A job's `domain_ref` is its IDENTITY, the reference it is idempotent on.
+/// `revert` and `ingest` key theirs on the settlement and `mediate` on
+/// `settlement:verdict`, so those are findable by accident of their idempotency.
+/// `settle` keys on the ORDER — correctly, since one order raises exactly one
+/// settlement (C32) — so nothing named the settlement and the lookup refused a
+/// freshly settled row.
+///
+/// # Written inside the tenant, read outside it
+///
+/// The write goes through `with_tenant` like every other job write; the read is
+/// un-contexted by necessity. The composite FK `(tenant_id, settlement_id)` is
+/// what makes that safe: a job cannot name another tenant's settlement, so the
+/// tenant this lookup returns is the settlement's own.
+///
+/// Idempotent: `begin_settlement` converges on one row, so a retried settle job
+/// records the same id.
+pub async fn record_settlement(db: &ChainDb, job: &Job, settlement_id: Uuid) -> Result<()> {
+    let id = job.id;
+    db.with_tenant(job.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query("update chain_jobs set settlement_id = $2 where id = $1")
+                .bind(id)
+                .bind(settlement_id)
+                .execute(&mut **tx)
+                .await
+                .context("record the settlement this job produced")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// Reads the supply a `tokenize` job carries — the worker's half of the
 /// outbox's type contract.
 ///

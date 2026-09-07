@@ -294,7 +294,7 @@ pub struct ServiceStatus {
     pub asset_root_age_seconds: Option<i64>,
 }
 
-/// Records what the chain says this asset's total supply is — C47, #108.
+/// Records what the chain says this asset's total supply is — C49, #108.
 ///
 /// A CHAIN READBACK, never derived from `params`. `chain_assets.supply` is the
 /// figure the operator requested; this is the ledger's answer. The panel puts
@@ -496,6 +496,7 @@ pub async fn begin_settlement(
     db: &ChainDb,
     tenant_id: Uuid,
     order_id: Uuid,
+    chain_asset_id: Uuid,
 ) -> Result<SettlementRow> {
     db.with_tenant(tenant_id, move |tx| {
         Box::pin(async move {
@@ -511,12 +512,14 @@ pub async fn begin_settlement(
             }
 
             let row = sqlx::query_as::<_, SettlementRow>(
-                "insert into chain_settlements (tenant_id, origin, order_id, domain_state)
-                 values ($1, 'platform', $2, 'pending')
+                "insert into chain_settlements
+                     (tenant_id, origin, order_id, domain_state, chain_asset_id)
+                 values ($1, 'platform', $2, 'pending', $3)
                  returning id, settlement_ref, domain_state",
             )
             .bind(tenant_id)
             .bind(order_id)
+            .bind(chain_asset_id)
             .fetch_one(&mut **tx)
             .await
             .context("insert chain_settlements")?;

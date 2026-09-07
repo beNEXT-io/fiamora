@@ -56,6 +56,10 @@ fn dead_config() -> Config {
         network: Network::PolymeshLocal,
         node_ws: "ws://127.0.0.1:1".into(),
         allow_single_master_seed: true,
+        // These tests connect through `urls()`, not through the config — this
+        // field exists so a `Config` is never half-built (ruling 35) and is
+        // deliberately not a URL anything here dials.
+        database_url: "postgres://unused-by-these-tests".into(),
     }
 }
 
@@ -74,12 +78,22 @@ async fn sweep(owner: &sqlx::PgPool, tenant: &str) {
     for t in [
         "chain_evidence",
         "chain_settlement_legs",
-        "chain_settlements",
+        // JOBS BEFORE SETTLEMENTS — reversed by ruling 38. `chain_jobs` now
+        // FKs to `chain_settlements` via `(tenant_id, settlement_id)`, so the
+        // old order deletes a settlement a job still names.
         "chain_jobs",
+        "chain_settlements",
         "chain_investor_accounts",
         "chain_issuer_accounts",
         "chain_assets",
         "orders",
+        // OFFERINGS BETWEEN ORDERS AND MARKETPLACES, in FK order. The
+        // ruling-38 regression is the first test here to need one — a platform
+        // settlement FKs to an order, and an order FKs to an offering — and its
+        // absence surfaced as marketplaces refusing to delete. A sweep that
+        // tidies only what today's tests write is the sweep that breaks
+        // tomorrow's.
+        "offerings",
         "participations",
         "invitations",
         "marketplaces",
@@ -430,4 +444,163 @@ async fn the_settle_job_resolves_the_issuer_of_its_own_entity() {
     );
 
     sweep(&owner, &tenant).await;
+}
+
+/// RULING 38 — A SETTLE JOB KEYED BY ORDER ID STILL NAMES ITS SETTLEMENT.
+///
+/// # The gap this closes
+///
+/// `tenant_of_settlement` must find a settlement's tenant through `chain_jobs`,
+/// the one table this role reads without a tenant context (#103), because
+/// `chain_settlements` is FORCE-RLS'd and an un-contexted read of it returns
+/// zero rows and no error.
+///
+/// It matched only `domain_ref`. A job's `domain_ref` is its IDENTITY — the
+/// reference it is idempotent on — and `settle` keys that on the ORDER, quite
+/// correctly, since one order raises exactly one settlement (C32). `revert` and
+/// `ingest` key theirs on the settlement and `mediate` on `settlement:verdict`,
+/// so those were findable BY ACCIDENT of their idempotency shape. A platform
+/// settlement's only job is the settle job, so the platform path was the one
+/// this lookup could not serve — and only until a rejection created a job that
+/// happened to name it.
+///
+/// # What this asserts, and the decoy that makes it mean something
+///
+/// The settle job's `domain_ref` is the ORDER id, exactly as production writes
+/// it, and its `settlement_id` is the new column. A SECOND tenant holds its own
+/// settle job at the same time, so a lookup that stopped scoping correctly would
+/// have two tenants to choose between and must refuse rather than pick — the
+/// `distinct` arm this function has always had.
+#[tokio::test]
+async fn a_settle_job_keyed_by_order_resolves_its_settlement_tenant() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let db = ChainDb::connect(&chain_url).await.expect("chain pool");
+
+    // Two tenants, each with a complete asset — the second is the decoy.
+    // LANES 5 AND 6, not 91 and 92: `seed` builds a key byte as `0xc0 + n`, so
+    // any lane above 63 overflows a u8. Found by the first run panicking on it.
+    let (tenant_a, _) = seed(&owner, 5, true, true).await;
+    let (tenant_b, _) = seed(&owner, 6, true, true).await;
+
+    let mut settlements = Vec::new();
+    for (n, tenant) in [(5u8, &tenant_a), (6u8, &tenant_b)] {
+        let (_, _, _, _, order) = ids(n);
+        let chain_asset: uuid::Uuid =
+            sqlx::query_scalar("select id from chain_assets where tenant_id = $1::uuid")
+                .bind(tenant)
+                .fetch_one(&owner)
+                .await
+                .expect("the seeded chain asset");
+        // THE ORDER THE SETTLEMENT BELONGS TO. `seed` builds everything up to a
+        // participation but no offering or order, and `chain_settlements` FKs to
+        // `orders` — so a platform settlement cannot exist without one.
+        let (marketplace, participation): (uuid::Uuid, uuid::Uuid) = sqlx::query_as(
+            "select m.id, p.id from marketplaces m
+               join participations p on p.marketplace_id = m.id
+              where m.tenant_id = $1::uuid limit 1",
+        )
+        .bind(tenant)
+        .fetch_one(&owner)
+        .await
+        .expect("the seeded venue and participation");
+        let asset: uuid::Uuid =
+            sqlx::query_scalar("select asset_id from chain_assets where tenant_id = $1::uuid")
+                .bind(tenant)
+                .fetch_one(&owner)
+                .await
+                .expect("the seeded domain asset");
+        let offering: uuid::Uuid = sqlx::query_scalar(
+            "insert into offerings
+                 (tenant_id, marketplace_id, name, price_per_token_minor, asset_id, tokens_offered)
+             values ($1::uuid,$2,$3,100,$4,1000) returning id",
+        )
+        .bind(tenant)
+        .bind(marketplace)
+        .bind(format!("Settle 38 offer {n}"))
+        .bind(asset)
+        .fetch_one(&owner)
+        .await
+        .expect("offering");
+        sqlx::query(
+            "insert into orders
+                 (id, tenant_id, participation_id, offering_id, tokens,
+                  price_per_token_minor, currency, client_ref)
+             values ($1::uuid,$2::uuid,$3,$4,10,100,'GBP',$5)",
+        )
+        .bind(&order)
+        .bind(tenant)
+        .bind(participation)
+        .bind(offering)
+        .bind(format!("R38-{n}"))
+        .execute(&owner)
+        .await
+        .expect("order");
+
+        // The settlement exactly as `begin_settlement` writes it.
+        let settlement: uuid::Uuid = sqlx::query_scalar(
+            "insert into chain_settlements
+                 (tenant_id, origin, order_id, domain_state, chain_asset_id)
+             values ($1::uuid,'platform',$2::uuid,'pending',$3) returning id",
+        )
+        .bind(tenant)
+        .bind(&order)
+        .bind(chain_asset)
+        .fetch_one(&owner)
+        .await
+        .expect("settlement");
+        // `seed` ALREADY PLANTED THE SETTLE JOB, keyed on the order exactly as
+        // the seam enqueues it — so this is an UPDATE, which is also what the
+        // runner does: `record_settlement` writes the outcome onto the job it is
+        // already running. Inserting a second would have collided with
+        // `chain_jobs_idempotency_key`, which is the constraint telling us the
+        // fixture was already right.
+        let updated = sqlx::query(
+            "update chain_jobs set settlement_id = $3
+              where tenant_id = $1::uuid and kind = 'settle' and domain_ref = $2::text",
+        )
+        .bind(tenant)
+        .bind(&order)
+        .bind(settlement)
+        .execute(&owner)
+        .await
+        .expect("record the settlement on its settle job");
+        assert_eq!(
+            updated.rows_affected(),
+            1,
+            "the fixture must find the settle job `seed` planted, or it is testing nothing"
+        );
+        settlements.push((tenant.clone(), settlement));
+    }
+
+    for (tenant, settlement) in &settlements {
+        // THE DOMAIN_REF NAMES THE ORDER, NOT THIS — the old lookup's whole
+        // problem, asserted so the fixture cannot drift into naming it.
+        let named: Option<String> =
+            sqlx::query_scalar("select domain_ref from chain_jobs where settlement_id = $1")
+                .bind(settlement)
+                .fetch_optional(&owner)
+                .await
+                .expect("read the job back");
+        assert_ne!(
+            named.as_deref(),
+            Some(settlement.to_string().as_str()),
+            "the fixture must key domain_ref on the ORDER, or it proves nothing"
+        );
+
+        let found = fiamora_chain_gateway::chain::tenant_of_settlement(&db, *settlement)
+            .await
+            .expect("a settle job's settlement must resolve its tenant");
+        assert_eq!(
+            found.to_string(),
+            *tenant,
+            "and resolve to ITS OWN tenant, with another tenant's settle job planted"
+        );
+    }
+
+    sweep(&owner, &tenant_a).await;
+    sweep(&owner, &tenant_b).await;
 }

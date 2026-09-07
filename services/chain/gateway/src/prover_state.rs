@@ -1,0 +1,2218 @@
+//! THE PROVER'S MEMORY — ruling 23, and the amendment that seals it.
+//!
+//! # Why a prover needs to remember at all
+//!
+//! An affirmation proves membership of the account's committed state, so it needs
+//! that state's OPENINGS — the balance, the counter, `rho`, `randomness`. The
+//! chain stores commitments and nullifiers and nothing else, so there is no
+//! plaintext state to fetch: a prover that cannot remember cannot affirm.
+//!
+//! # A cache of a derivation, and the leaf is the arbiter
+//!
+//! The state is derivable — `decrypt-balance` proved that — so this is an
+//! optimisation over replay and never an authority. Every use verifies:
+//!
+//!   1. read the row and open the seal;
+//!   2. ask whether that state is the account's CURRENT one — its commitment is
+//!      a leaf, AND its nullifier is unpublished. Both halves; see `is_current`
+//!      for why presence alone is not currency;
+//!   3. current → use it. Absent, unopenable, or superseded → REPLAY from the
+//!      keys and the recorded operations in chain order, verify again, refresh;
+//!   4. a mismatch that survives replay HALTS LOUD. That is an unrecorded
+//!      operation or a defect, and a finding either way — never a retry.
+//!
+//! STRICTER THAN THE REFERENCE IMPLEMENTATION, deliberately. `dart-testing-cli`
+//! persists the blob and trusts it. We persist and verify, because a trusted
+//! cache that has silently diverged builds a proof the chain will reject for a
+//! reason nothing local can see.
+//!
+//! # Provisional advances
+//!
+//! A proof's `&mut` advance happens at BUILD time, before the extrinsic is
+//! confirmed. The cache is written only after inclusion (#116), so a submission
+//! lost in #115's window leaves the cache behind the chain rather than ahead of
+//! it — and the currency check catches that on next use, where replay heals it.
+//!
+//! The same distinction is why `replay` promotes each operation's pending state:
+//! it folds history the chain has already accepted, so every step is confirmed
+//! by construction.
+use anyhow::{Context, Result};
+use codec::{Decode, Encode};
+use polymesh_dart::AccountAssetState;
+use uuid::Uuid;
+
+use crate::db::ChainDb;
+use crate::keys::EnvMasterSeed;
+
+/// Why a cached state was not usable. Reported so an operator can tell the two
+/// ordinary heals apart from the one that is a finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheMiss {
+    /// No row for this (asset, account).
+    Absent,
+    /// A row that would not open — truncated, tampered, or sealed elsewhere.
+    ///
+    /// Treated EXACTLY as absent (ruling 23): replay, refresh, log. It is a heal,
+    /// not an error to paper over.
+    Unsealable,
+    /// It opened, and the chain has moved past it.
+    Diverged,
+}
+
+impl CacheMiss {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CacheMiss::Absent => "no cached state",
+            CacheMiss::Unsealable => "the cached state would not open",
+            CacheMiss::Diverged => "the chain has moved past the cached state",
+        }
+    }
+}
+
+/// A cached state and the provenance stored beside it.
+pub struct Cached {
+    pub state: AccountAssetState,
+    /// The tree block this row was written against. `None` for rows written
+    /// before provenance was recorded; treated as "unknown", never as "old".
+    pub observed_block: Option<i64>,
+}
+
+/// THE ISSUER'S OPENING — ruling 28: the first letter is ours by construction.
+///
+/// The mint does NOT come from the harvest, and that is a ruling rather than a
+/// concession. The harvest exists to keep two things: what other people do, and
+/// what the chain forgets. Minting is neither — it is issuer-linked and ours
+/// alone, so `AssetMinted` stays outside the watcher's ten kinds, and the
+/// opening comes from the domain's own per-step mint record instead.
+///
+/// That record was born chain-anchored for exactly this moment (#116): a
+/// `mint_asset` row in `chain_evidence` carries the block and extrinsic hash of
+/// the mint that landed, so "did we mint" is answered by a fact the chain
+/// witnessed rather than by a local flag.
+///
+/// AND THE LEAF STILL AUDITS IT. A wrong opening is not trusted any further than
+/// a misassembled letter: replay folds it through `AssetMintingProof` like
+/// everything else, and `is_current` compares the result against the chain. An
+/// opening with the wrong amount fails that comparison exactly as loudly.
+///
+/// # Two triggers reopen this
+///
+/// A SECOND non-harvest letter ever appearing — two sources is a pattern, three
+/// is a fault line — or minting ceasing to be ours alone, which is welded to the
+/// existing mint-target watch item. Either one, and the opening's provenance is
+/// a live question again rather than a settled one.
+pub async fn opening_for(
+    db: &ChainDb,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+) -> Result<Option<Operation>> {
+    let row: Option<(i64,)> = db
+        .with_tenant(tenant_id, move |tx| {
+            Box::pin(async move {
+                // THE EVIDENCE IS THE GATE, not the supply column. A `supply`
+                // value exists from the moment the operator asks; only the
+                // `mint_asset` evidence row says the chain accepted it, and
+                // replaying a mint that never landed would advance the state
+                // past where the chain is.
+                let row = sqlx::query_as(
+                    "select ca.supply
+                       from chain_assets ca
+                      where ca.id = $1
+                        and exists (
+                          select 1 from chain_evidence e
+                           where e.chain_asset_id = ca.id and e.step = 'mint_asset'
+                        )",
+                )
+                .bind(chain_asset_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the issuer's mint record")?;
+                Ok(row)
+            })
+        })
+        .await?;
+
+    match row {
+        Some((supply,)) => Ok(Some(Operation::Mint {
+            amount: crate::widths::tokens(supply)?,
+        })),
+        // No mint landed. Not an error: an asset registered but not yet minted
+        // has an issuer account whose state is exactly what registration made.
+        None => Ok(None),
+    }
+}
+
+/// Which legs are this account's, and how it stands on each.
+///
+/// Keyed by `(settlement_ref, leg_id)` — the leg's own coordinates — and holding
+/// the side, the amount and the ciphertext replay will rebuild the proof from.
+type LegAttribution = std::collections::HashMap<(Vec<u8>, i32), (Role, u64, Vec<u8>)>;
+
+/// WHICH SIDE OF A LEG AN ACCOUNT IS ON.
+///
+/// Decided by the DECRYPTED PARTIES, never by position and never by guess. The
+/// same leg reads as one sender affirmation to one account, and as a receiver
+/// affirmation followed by a claim to the other — so "whose history is this"
+/// cannot be answered from the event stream alone. It is answered by opening the
+/// leg and comparing encryption keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Sender,
+    Receiver,
+}
+
+/// An account's history, assembled from the harvest — ruling 23's `ops`.
+///
+/// # Empty is not unknown
+///
+/// A returned empty list means one thing only: no harvested event touches this
+/// account, so its state is what registration produced. An assembly that could
+/// not attribute what it found returns an ERROR instead, because replaying from
+/// zero on a history we failed to read would produce a confident wrong state —
+/// and `is_current` would then blame the watcher for a gap that is ours.
+///
+/// # The fold is the assembly's auditor
+///
+/// Nothing here verifies the list it builds, and it does not need to. Replay
+/// folds these operations through the crate's own constructors, and a
+/// misassembled list — an operation attributed to the wrong side, or ordered
+/// wrongly — fails the crate's counter arithmetic or the final leaf comparison,
+/// loudly. Ruling 23's design makes assembly errors detectable by construction,
+/// which is why this function is allowed to be straightforward.
+///
+/// # What the harvest cannot supply
+///
+/// `opening` carries any operation that is NOT a settlement event. In practice
+/// that is the issuer's mint: `AssetMinted` is not one of the ten kinds the
+/// watcher harvests, so an issuer's history begins with something the harvest
+/// does not hold. An INVESTOR never mints, so its history is wholly
+/// harvest-derived and `opening` is `None`.
+pub async fn history_for(
+    db: &ChainDb,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    account_encryption_key: &[u8],
+    within: &[[u8; 32]],
+    opening: Option<Operation>,
+) -> Result<Vec<Operation>> {
+    if within.is_empty() {
+        return Ok(opening.into_iter().collect());
+    }
+    // SCOPED BY THE CALLER, not swept globally.
+    //
+    // The first draft read EVERY harvested `SettlementCreated`, which is wrong
+    // twice over: it is O(every settlement on the chain we hold) to answer a
+    // question about one account, and one undecodable row anywhere breaks every
+    // account's history. The caller supplies the settlements this account's
+    // tenant and asset could possibly appear in, and within that scope a payload
+    // that does not decode IS an assembly failure worth refusing on.
+    let scope: Vec<Vec<u8>> = within.iter().map(|r| r.to_vec()).collect();
+    let created: Vec<(i64, i32, Vec<u8>, Vec<u8>)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select block_number, event_index, settlement_ref, payload
+                       from chain_events
+                      where kind = 'ConfidentialAssets.SettlementCreated'
+                        and settlement_ref = any($1)
+                      order by block_number, event_index",
+                )
+                .bind(&scope)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the harvested settlements in scope")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    // WHOSE. Open each leg with our seat key and compare parties.
+    let mut mine: LegAttribution = std::collections::HashMap::new();
+    for (_, _, settlement_ref, payload) in &created {
+        let legs = crate::watcher::legs_of(payload)?;
+        for (leg_id, encrypted) in legs.iter().enumerate() {
+            let leg = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &encrypted[..])
+                .context("a harvested leg did not decode")?;
+            let Some(opened) = crate::watcher::try_open_leg(seat, catalogue, &leg) else {
+                // Not one of our assets. Not an attribution failure — the
+                // harvest holds only classified settlements, but a settlement in
+                // asset A is legitimately unreadable to asset B's seat.
+                continue;
+            };
+            let role = if opened.sender.encode() == account_encryption_key {
+                Role::Sender
+            } else if opened.receiver.encode() == account_encryption_key {
+                Role::Receiver
+            } else {
+                continue;
+            };
+            mine.insert(
+                (settlement_ref.clone(), leg_id as i32),
+                (role, opened.amount, encrypted.clone()),
+            );
+        }
+    }
+
+    if mine.is_empty() {
+        // EMPTY, AND IT MEANS EMPTY. No harvested settlement touches this
+        // account; its state is whatever registration produced, plus any opening.
+        return Ok(opening.into_iter().collect());
+    }
+
+    // ORDER IS (block_number, event_index) — the harvest's own coordinates, which
+    // exist precisely so chain order within a block is expressible.
+    let refs: Vec<Vec<u8>> = mine.keys().map(|(r, _)| r.clone()).collect();
+    let events: Vec<(String, Vec<u8>, Option<i32>)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select kind, settlement_ref, leg_id from chain_events
+                      where settlement_ref = any($1) and leg_id is not null
+                      order by block_number, event_index",
+                )
+                .bind(&refs)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read this account's settlement events in chain order")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    let mut ops: Vec<Operation> = opening.into_iter().collect();
+    for (kind, settlement_ref, leg_id) in events {
+        let Some(leg_id) = leg_id else { continue };
+        let Some((role, amount, encrypted)) = mine.get(&(settlement_ref.clone(), leg_id)) else {
+            continue;
+        };
+        let Ok(reference) = <[u8; 32]>::try_from(settlement_ref.as_slice()) else {
+            anyhow::bail!("a harvested settlement reference is not 32 bytes");
+        };
+        let operand = LegOperand {
+            settlement_ref: reference,
+            leg_id: u8::try_from(leg_id).context("a leg id does not fit a u8")?,
+            encrypted: encrypted.clone(),
+        };
+
+        // WHOSE, APPLIED. The same kind maps to different operations depending on
+        // which side of the leg this account is.
+        let op = match (kind.as_str(), role) {
+            ("ConfidentialAssets.SenderAffirmed", Role::Sender) => {
+                Some(Operation::SenderAffirmation {
+                    leg: operand,
+                    amount: *amount,
+                })
+            }
+            ("ConfidentialAssets.ReceiverAffirmed", Role::Receiver) => {
+                Some(Operation::ReceiverAffirmation { leg: operand })
+            }
+            ("ConfidentialAssets.ReceiverClaimed", Role::Receiver) => {
+                Some(Operation::ReceiverClaim {
+                    leg: operand,
+                    amount: *amount,
+                })
+            }
+            ("ConfidentialAssets.SenderAffirmationReverted", Role::Sender) => {
+                Some(Operation::SenderRevert { leg: operand })
+            }
+            ("ConfidentialAssets.ReceiverAffirmationReverted", Role::Receiver) => {
+                Some(Operation::ReceiverRevert { leg: operand })
+            }
+            ("ConfidentialAssets.SenderCounterUpdated", Role::Sender) => {
+                Some(Operation::SenderCounterUpdate { leg: operand })
+            }
+            // The other party's events, and the two settlement-level kinds, move
+            // nothing in THIS account. Skipped rather than refused: a sender's
+            // history legitimately contains the receiver's affirmations, and they
+            // are not its operations.
+            _ => None,
+        };
+        if let Some(op) = op {
+            ops.push(op);
+        }
+    }
+    Ok(ops)
+}
+
+/// `owner_of_asset` under a name the interpreter can call.
+///
+/// A thin re-export rather than a second query: the interpreter needs the same
+/// mapping the watcher's tier 2 uses, and two copies of one lookup is the mirror
+/// this estate has ruled against more than once.
+pub async fn owner_of_asset_public(
+    db: &ChainDb,
+    on_chain_asset_id: u32,
+) -> Result<Option<(Uuid, Uuid)>> {
+    crate::watcher::owner_of_asset(db, on_chain_asset_id).await
+}
+
+/// Reads and opens the cached state, or says why it cannot be used.
+///
+/// Does NOT verify against the chain — that needs a replica, and the caller
+/// already holds one. Separated so the read is testable without a node.
+pub async fn read_cached(
+    db: &ChainDb,
+    master: &EnvMasterSeed,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    account_key: &[u8],
+) -> Result<Result<Cached, CacheMiss>> {
+    let key = account_key.to_vec();
+    let row: Option<(Vec<u8>, Option<i64>)> = db
+        .with_tenant(tenant_id, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select sealed_state, observed_block from chain_account_states
+                      where chain_asset_id = $1 and account_public_key = $2",
+                )
+                .bind(chain_asset_id)
+                .bind(&key)
+                .fetch_optional(&mut **tx)
+                .await?;
+                Ok(row)
+            })
+        })
+        .await?;
+
+    let Some((sealed, observed_block)) = row else {
+        return Ok(Err(CacheMiss::Absent));
+    };
+    let Some(plain) = master.open_state(&sealed)? else {
+        return Ok(Err(CacheMiss::Unsealable));
+    };
+    match AccountAssetState::decode(&mut &plain[..]) {
+        Ok(state) => Ok(Ok(Cached {
+            state,
+            observed_block,
+        })),
+        // A blob that opens but does not DECODE is the same class of problem as
+        // one that does not open: something we wrote is no longer something we
+        // can read. Healed the same way rather than failing the job.
+        Err(_) => Ok(Err(CacheMiss::Unsealable)),
+    }
+}
+
+/// Is this state the account's CURRENT one, as the chain sees it?
+///
+/// # Presence is not currency — the finding that shaped this function
+///
+/// The obvious check is "is the commitment a leaf in the account tree?", and it
+/// is WRONG. `AccountLeaves` is documented immutable — *"the leaves are
+/// immutable, so we use a simple storage map"* — so a superseded state's leaf
+/// stays in the tree forever. Every historical state passes a presence test.
+/// A cache one mint behind would have been pronounced current, the ruled
+/// stale-cache test could never have gone red, and the guard would have agreed
+/// with the cache for as long as it was wrong: rule 15's mirror, exactly.
+///
+/// Currency needs BOTH halves, and the second is where the chain actually keeps
+/// the answer:
+///
+///   * the commitment is a leaf — this state was committed at some point, and a
+///     membership proof for it exists; and
+///   * its nullifier is **absent** from `AccountStateCommitmentNullifiers` —
+///     *"used to ensure that the same account state commitment cannot be used
+///     twice"*. Spending a state publishes its nullifier, so a published one is
+///     the chain saying this state has been moved past.
+///
+/// A state that fails the second half would build a proof the chain rejects with
+/// `NullifierAlreadyUsed` — a round trip, a failed extrinsic in the record, and
+/// a refusal to interpret, to learn what one storage read answers. (Testnet fees
+/// are free; the cost here is the round trip and the evidence hygiene, and on
+/// mainnet it becomes a fee as well.)
+pub async fn is_current(
+    tree: &crate::chain::Replica,
+    spent: &dyn SpentNullifiers,
+    state: &AccountAssetState,
+) -> Result<bool> {
+    use polymesh_dart::curve_tree::CurveTreeLookup as _;
+    let commitment = state
+        .current_commitment()
+        .map_err(|e| anyhow::anyhow!("commit the cached state: {e:?}"))?;
+    let leaf = commitment
+        .as_leaf_value()
+        .map_err(|e| anyhow::anyhow!("commitment as a leaf value: {e:?}"))?;
+    if tree.get_path_to_leaf(leaf).is_err() {
+        return Ok(false);
+    }
+    let nullifier = state
+        .current_state
+        .nullifier()
+        .map_err(|e| anyhow::anyhow!("the state's nullifier: {e:?}"))?;
+    Ok(!spent.is_spent(&nullifier).await?)
+}
+
+/// The chain's answer to "has this state been spent?", behind a trait.
+///
+/// A trait rather than a direct query for one reason: C54 keeps `pnpm chain`
+/// network-free, and the ruled stale-cache test has to advance the chain past a
+/// cached state. With the node behind this seam a test can say "this nullifier
+/// is now published" in one line, and the production implementation is the
+/// storage read it stands for.
+#[async_trait::async_trait]
+pub trait SpentNullifiers: Sync {
+    async fn is_spent(&self, nullifier: &polymesh_dart::AccountStateNullifier) -> Result<bool>;
+}
+
+/// Writes the cache — AFTER inclusion is confirmed, never before (#116).
+///
+/// Sealed on the way in. `observed_block` is provenance, not authority: it says
+/// how far this row believes it has folded operations in, and nothing reads it
+/// as truth.
+pub async fn write_cached(
+    db: &ChainDb,
+    master: &EnvMasterSeed,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    account_key: &[u8],
+    state: &AccountAssetState,
+    observed_block: Option<i64>,
+) -> Result<()> {
+    let sealed = master.seal_state(&state.encode())?;
+    let key = account_key.to_vec();
+    db.with_tenant(tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "insert into chain_account_states
+                     (tenant_id, chain_asset_id, account_public_key, sealed_state, observed_block)
+                 values ($1, $2, $3, $4, $5)
+                 on conflict (chain_asset_id, account_public_key) do update set
+                     sealed_state = excluded.sealed_state,
+                     observed_block = excluded.observed_block,
+                     updated_at = now()",
+            )
+            .bind(tenant_id)
+            .bind(chain_asset_id)
+            .bind(&key)
+            .bind(&sealed)
+            .bind(observed_block)
+            .execute(&mut **tx)
+            .await
+            .context("write the sealed prover state")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// An operation that moved an account's state, in the order the chain saw it.
+///
+/// Replay's alphabet. It is deliberately an ENUM rather than a closure: every
+/// transition the prover can fold has to be nameable, so that "we cannot rebuild
+/// this account" is a compile-time shape rather than a silent gap. C42's
+/// exhaustiveness discipline, applied to state rather than to events.
+///
+/// **Replay is only as complete as this list**, and keeping it complete is the
+/// watcher's job (ruling 23). A transition that reaches the chain without a
+/// variant here produces a mismatch that survives replay — which halts loud,
+/// by design, rather than proving a stale state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Operation {
+    /// `AssetMintingProof` — the issuer minted into its own account.
+    Mint { amount: u64 },
+    /// `SenderAffirmationProof` — the sender committed the amount out.
+    SenderAffirmation { leg: LegOperand, amount: u64 },
+    /// `ReceiverAffirmationProof` — the receiver accepted the leg. NO AMOUNT:
+    /// the receiver proves against what the sender encrypted (see
+    /// `build_receiver_affirmation`).
+    ReceiverAffirmation { leg: LegOperand },
+    /// `ReceiverClaimProof` — the receiver took the tokens into its balance.
+    ReceiverClaim { leg: LegOperand, amount: u64 },
+
+    // ── ENUMERATED, NOT YET FOLDED ──────────────────────────────────────────
+    //
+    // These advance `AccountAssetState` in the pinned crate and this slice's
+    // flows do not produce them. They are NAMED so that meeting one HALTS with
+    // its own name rather than being absent from the alphabet — a vocabulary
+    // short a letter fires the halt on a complete history and blames the
+    // watcher for the gap.
+    /// `SenderRevertAffirmationProof` — arrives with the R2 refusal arc.
+    SenderRevert { leg: LegOperand },
+    /// `ReceiverRevertAffirmationProof` — arrives with the R2 refusal arc.
+    ReceiverRevert { leg: LegOperand },
+    /// `SenderCounterUpdateProof` — the chain's `SenderCounterUpdated`, which
+    /// the interpreter records and does not yet act on.
+    SenderCounterUpdate { leg: LegOperand },
+    /// `InstantSenderAffirmationProof` — `execute_instant_settlement`, a flow
+    /// this platform does not use.
+    InstantSenderAffirmation { leg: LegOperand, amount: u64 },
+    /// `InstantReceiverAffirmationProof` — the same flow's other half.
+    InstantReceiverAffirmation { leg: LegOperand, amount: u64 },
+}
+
+/// What an operation needs from the harvest to be replayed: the leg it acted on.
+///
+/// THE LEG COMES FROM OUR RECORDS, NOT THE CHAIN. `SettlementLegs` is cleaned up
+/// at finalization, so for any SETTLED account the chain has forgotten the
+/// ciphertext every one of these proofs is built against — and the harvest's
+/// verbatim `SettlementCreated` payload is the only place it still exists.
+///
+/// The two moments read different sources and there is no contradiction between
+/// them: at ACT time the settlement is live and the chain is authoritative; at
+/// REPLAY time the chain has forgotten and the harvest is all there is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegOperand {
+    pub settlement_ref: [u8; 32],
+    pub leg_id: u8,
+    /// The leg ciphertext, as harvested.
+    pub encrypted: Vec<u8>,
+}
+
+impl LegOperand {
+    /// The reference and ciphertext this operation acted on, as the crate's types.
+    fn decode(&self, index: usize) -> Result<(polymesh_dart::LegRef, polymesh_dart::LegEncrypted)> {
+        // FULLY QUALIFIED, because `LegEncrypted` has its OWN inherent `decode`
+        // that unwraps to the inner `LegEncryption` — a different thing entirely.
+        // The unqualified call compiled to the wrong one.
+        let encrypted =
+            <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &self.encrypted[..])
+                .with_context(|| format!("operation {index}: the harvested leg did not decode"))?;
+        Ok((
+            polymesh_dart::LegRef::new(
+                polymesh_dart::SettlementRef(self.settlement_ref),
+                self.leg_id,
+            ),
+            encrypted,
+        ))
+    }
+}
+
+impl Operation {
+    /// The crate API this operation replays through. Used by the census guard
+    /// and by the halt, so the accusation can name the letter it could not read.
+    pub fn crate_api(&self) -> &'static str {
+        match self {
+            Operation::Mint { .. } => "AssetMintingProof",
+            Operation::SenderAffirmation { .. } => "SenderAffirmationProof",
+            Operation::ReceiverAffirmation { .. } => "ReceiverAffirmationProof",
+            Operation::ReceiverClaim { .. } => "ReceiverClaimProof",
+            Operation::SenderRevert { .. } => "SenderRevertAffirmationProof",
+            Operation::ReceiverRevert { .. } => "ReceiverRevertAffirmationProof",
+            Operation::SenderCounterUpdate { .. } => "SenderCounterUpdateProof",
+            Operation::InstantSenderAffirmation { .. } => "InstantSenderAffirmationProof",
+            Operation::InstantReceiverAffirmation { .. } => "InstantReceiverAffirmationProof",
+        }
+    }
+}
+
+/// EVERY STATE-ADVANCING API IN THE PINNED CRATE, enumerated rather than
+/// designed — ruling 27.
+///
+/// Derived by reading `polymesh-dart@bbfb31e` for every public constructor that
+/// takes `&mut AccountAssetState`:
+///
+///   * `src/bp/asset.rs:268` — `AssetMintingProof::new`
+///   * `src/bp/affirmation_proofs.rs` — eight types generated by the
+///     `with_balance!` and `no_balance!` macros: SenderAffirmation,
+///     ReceiverAffirmation, ReceiverClaim, SenderRevertAffirmation,
+///     SenderCounterUpdate, ReceiverRevertAffirmation,
+///     InstantSenderAffirmation, InstantReceiverAffirmation
+///
+/// Two further `&mut` sites are internal machinery of those same constructors —
+/// `MintHostProtocol::init` (`src/bp/mint_split.rs:55`) and the macros' own
+/// `HostProtocol::init` — not operations in their own right.
+///
+/// Account REGISTRATION is absent deliberately: `init_asset_state` CREATES a
+/// state rather than advancing one, which is why replay begins there.
+pub const CRATE_STATE_ADVANCING_APIS: [&str; 9] = [
+    "AssetMintingProof",
+    "SenderAffirmationProof",
+    "ReceiverAffirmationProof",
+    "ReceiverClaimProof",
+    "SenderRevertAffirmationProof",
+    "ReceiverRevertAffirmationProof",
+    "SenderCounterUpdateProof",
+    "InstantSenderAffirmationProof",
+    "InstantReceiverAffirmationProof",
+];
+
+/// Rebuilds an account's state from the keys and the recorded operations.
+///
+/// Uses the crate's OWN transitions — each operation replays by building the
+/// proof that produced it and taking its `&mut` advance, exactly as
+/// `decrypt-balance` does. The proofs are built and discarded; nothing is
+/// submitted and nothing reaches the chain. Reimplementing the transitions from the
+/// crate's internals would be a hand-copy that agrees with itself while upstream
+/// moves — rule 15's mirror, in Rust.
+pub fn replay(
+    keys: &crate::keys::ConfidentialKeys,
+    did: &[u8; 32],
+    on_chain_asset: polymesh_dart::AssetId,
+    tree: &crate::chain::Replica,
+    ops: &[Operation],
+) -> Result<AccountAssetState> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
+    use polymesh_dart::{AssetMintingProof, PolymeshLimits};
+
+    let (mut state, _) = keys
+        .inner()
+        .init_asset_state(on_chain_asset, 0, did)
+        .map_err(|e| anyhow::anyhow!("init the asset state for replay: {e:?}"))?;
+
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    for (i, op) in ops.iter().enumerate() {
+        // EVERY ARM REPLAYS THROUGH THE CRATE'S OWN CONSTRUCTOR. The proofs are
+        // built and thrown away; only the `&mut` advance is wanted. Nothing is
+        // submitted and nothing reaches the chain.
+        match op {
+            Operation::Mint { amount } => {
+                let _discarded = AssetMintingProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng, keys.inner(), did, &mut state, tree, *amount
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (mint {amount}): {e:?}"))?;
+            }
+            Operation::SenderAffirmation { leg, amount } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::SenderAffirmationProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    *amount,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (sender affirmation): {e:?}"))?;
+            }
+            Operation::ReceiverAffirmation { leg } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::ReceiverAffirmationProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| {
+                    anyhow::anyhow!("replay operation {i} (receiver affirmation): {e:?}")
+                })?;
+            }
+            Operation::ReceiverClaim { leg, amount } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::ReceiverClaimProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    *amount,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (receiver claim): {e:?}"))?;
+            }
+
+            // ENUMERATED, NOT FOLDABLE HERE — and that is a THIRD condition,
+            // distinct from both of this module's other refusals.
+            //
+            //   * this arm       — the letter IS in the alphabet and THIS BUILD
+            //                      cannot replay it. Blames the build.
+            //   * `UNKNOWN LETTER` — a crate API absent from the alphabet
+            //                      entirely. Blames the alphabet, and
+            //                      `the_alphabet_covers_the_crate` is what stops
+            //                      it arising.
+            //   * `INCOMPLETE HISTORY` — everything folded and the chain still
+            //                      disagrees. Blames the watcher's record.
+            //
+            // Confusing them sends the debugger down the wrong road: the first is
+            // a feature to write, the second a crate upgrade to absorb, the third
+            // a gap in what we harvested.
+            other => anyhow::bail!(
+                "HALTED (RECOGNISED BUT NOT FOLDABLE): operation {i} is a {} — the alphabet \
+                 names it, because it advances `AccountAssetState` in the pinned crate, and \
+                 this build has no replay for it. This is NOT an incomplete history and NOT \
+                 an unknown letter: the watcher recorded correctly and the alphabet is whole. \
+                 The replay for {} has not been written.",
+                other.crate_api(),
+                other.crate_api()
+            ),
+        }
+        // PROMOTED, BECAUSE REPLAY REPLAYS CONFIRMED HISTORY.
+        //
+        // A proof's advance lands in `pending_state`; `current_state` moves only
+        // when `commit_pending_state` is called, which production does after
+        // inclusion. Replay folds operations the chain has ALREADY accepted, so
+        // each one is confirmed by construction. Omitting this leaves
+        // `current_state` at the pre-operation value — whose leaf is in the
+        // append-only tree but whose nullifier is published — so the rebuild
+        // would be judged not-current and every replay would halt.
+        let promoted = state
+            .commit_pending_state()
+            .map_err(|e| anyhow::anyhow!("promote replayed operation {i}: {e:?}"))?;
+        anyhow::ensure!(
+            promoted,
+            "replay operation {i} left no pending state to promote — the transition did not advance the account"
+        );
+    }
+    Ok(state)
+}
+
+/// Where a usable state came from. Reported so an operator can see a heal
+/// happen rather than infer it from timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The cache held it and the chain agreed. The ordinary path.
+    Cache,
+    /// The cache could not be used, and replay produced a state the chain
+    /// agrees with. A heal — logged, never silent, and never an error.
+    Replay(CacheMiss),
+}
+
+pub struct Resolved {
+    pub state: AccountAssetState,
+    pub source: Source,
+}
+
+/// DEBUG THAT CANNOT LEAK. `AccountAssetState` derives `Debug` and its fields
+/// are the prover's secret openings — balance, `rho`, `randomness`. A derived
+/// `Debug` here would put all of it into the first `{:?}` anyone reaches for in
+/// a panic message or an error log, which is C8's boundary failing quietly at
+/// the least convenient moment. So the state is named, never printed.
+impl std::fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resolved")
+            .field("source", &self.source)
+            .field("state", &"<withheld>")
+            .finish()
+    }
+}
+
+/// THE ONE WAY TO GET A PROVER STATE. Ruling 23, in a function.
+///
+/// The leaf is the arbiter at every step: the cache is used only when the chain
+/// agrees, replay is accepted only when the chain agrees, and when neither
+/// agrees the job HALTS rather than proving something false.
+///
+/// # Why the halt is loud, and not a retry
+///
+/// Replay folds the operations we recorded. If its result is not the chain's
+/// leaf, the chain saw an operation we did not — so the recorded history is
+/// incomplete, and no number of retries adds the missing row. That is a finding
+/// about the watcher, and it is reported as one.
+#[allow(clippy::too_many_arguments)]
+pub async fn state_for(
+    db: &ChainDb,
+    master: &EnvMasterSeed,
+    keys: &crate::keys::ConfidentialKeys,
+    did: &[u8; 32],
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    on_chain_asset: polymesh_dart::AssetId,
+    tree: &crate::chain::Replica,
+    spent: &dyn SpentNullifiers,
+    ops: &[Operation],
+) -> Result<Resolved> {
+    let (account_key, _) = keys.public_key_bytes()?;
+
+    let (miss, cached_at) =
+        match read_cached(db, master, tenant_id, chain_asset_id, &account_key).await? {
+            Ok(cached) => {
+                if is_current(tree, spent, &cached.state).await? {
+                    return Ok(Resolved {
+                        state: cached.state,
+                        source: Source::Cache,
+                    });
+                }
+                (CacheMiss::Diverged, cached.observed_block)
+            }
+            Err(miss) => (miss, None),
+        };
+
+    // LOGGED, ALWAYS. A heal that happens silently is indistinguishable from a
+    // cache that is working, and the difference is exactly what an operator
+    // needs to see when divergence becomes frequent.
+    eprintln!(
+        "prover state: rebuilding by replay — asset {chain_asset_id}, {} ({} recorded operation(s))",
+        miss.as_str(),
+        ops.len()
+    );
+
+    let rebuilt = replay(keys, did, on_chain_asset, tree, ops)?;
+    if !is_current(tree, spent, &rebuilt).await? {
+        // BEFORE ACCUSING THE WATCHER, CHECK THE INSTRUMENT.
+        //
+        // The halt says "the chain saw an operation we did not record". That is a
+        // serious claim and it sends someone hunting. It is only true if the tree
+        // being consulted is at least as current as the state being judged — a
+        // replica built BEFORE the cached state's operation landed cannot hold
+        // that leaf, so both the cache and the rebuild look absent and the
+        // mismatch "survives replay" for a reason that has nothing to do with the
+        // watcher.
+        //
+        // Not reachable today: every caller builds a fresh replica at head and
+        // writes the cache afterwards. It becomes reachable the moment the
+        // watcher holds one replica across a range of blocks, which is the next
+        // thing built — so the check goes in with the halt rather than after the
+        // first false alarm (rule 14's cost).
+        use polymesh_dart::curve_tree::CurveTreeLookup as _;
+        let tree_block = tree
+            .get_block_number()
+            .map_err(|e| anyhow::anyhow!("the replica's block number: {e:?}"))?;
+        if let Some(cached_at) = cached_at {
+            if i64::from(tree_block) < cached_at {
+                anyhow::bail!(
+                    "the replica is at block {tree_block} and the cached state was written \
+                     against block {cached_at} — this replica is too old to judge that state, \
+                     so no conclusion is drawn. Rebuild the replica and retry; this is a WAIT, \
+                     not a finding about the watcher."
+                );
+            }
+        }
+
+        // NOT A RETRY. See the doc comment: a mismatch that survives replay is
+        // an unrecorded operation, and the next attempt replays the same
+        // incomplete history to the same wrong answer.
+        anyhow::bail!(
+            "HALTED: the prover state for chain asset {chain_asset_id} could not be rebuilt — \
+             replaying {} recorded operation(s) does not reach the account's current state on chain \
+             (cache: {}). The chain has seen an operation this service did not record; \
+             the watcher's history is incomplete. This is a finding, not a transient fault.",
+            ops.len(),
+            miss.as_str()
+        );
+    }
+
+    // Refreshed only once the chain has AGREED with the rebuilt state, so a bad
+    // rebuild can never be written back as the new truth.
+    write_cached(
+        db,
+        master,
+        tenant_id,
+        chain_asset_id,
+        &account_key,
+        &rebuilt,
+        None,
+    )
+    .await?;
+
+    Ok(Resolved {
+        state: rebuilt,
+        source: Source::Replay(miss),
+    })
+}
+
+/// The production `SpentNullifiers` — the storage read the trait stands for.
+pub struct ChainNullifiers<'a>(pub &'a crate::Api);
+
+#[async_trait::async_trait]
+impl SpentNullifiers for ChainNullifiers<'_> {
+    async fn is_spent(&self, nullifier: &polymesh_dart::AccountStateNullifier) -> Result<bool> {
+        use codec::{Decode, Encode};
+        // Crossing the prover/chain type boundary the way the replica build
+        // does — by SCALE, never by transmuting a look-alike. The two crates
+        // define these types independently and only the encoding is contracted.
+        let key = Decode::decode(&mut &nullifier.encode()[..])
+            .context("the nullifier as the chain's own type")?;
+        let found = self
+            .0
+            .query()
+            .confidential_assets()
+            .account_state_commitment_nullifiers(key)
+            .await
+            .context("read the account state commitment nullifiers")?;
+        Ok(found.is_some())
+    }
+}
+
+/// THE ALPHABET IS AS LONG AS THE CRATE'S — ruling 27's census.
+///
+/// Reads the PINNED CRATE'S SOURCE for every public constructor that takes
+/// `&mut AccountAssetState` and asserts our alphabet covers all of them. A crate
+/// upgrade that adds a state-advancing API reddens this, rather than silently
+/// leaving our vocabulary a letter short against theirs — and a vocabulary short
+/// a letter fires the halt on a COMPLETE history, blaming the watcher for a gap
+/// that is ours.
+///
+/// It reads the crate rather than a list of the crate: the roster is derived
+/// every run from the source that actually builds.
+#[cfg(test)]
+fn crate_state_advancing_apis() -> Result<Vec<String>> {
+    // The pinned checkout, found from the build's own dependency path rather
+    // than hardcoded — a literal would drift from `Cargo.toml`'s rev.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("target"))
+        .context("locate the build directory")?;
+    let _ = root;
+
+    let checkouts = std::path::Path::new(
+        &std::env::var("CARGO_HOME")
+            .unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())),
+    )
+    .join("git/checkouts");
+    let mut dart: Option<std::path::PathBuf> = None;
+    for entry in std::fs::read_dir(&checkouts).context("read cargo git checkouts")? {
+        let path = entry?.path();
+        if !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("polymesh-dart-"))
+        {
+            continue;
+        }
+        for rev in std::fs::read_dir(&path)? {
+            let rev = rev?.path();
+            if rev.join("src/bp/affirmation_proofs.rs").exists() {
+                dart = Some(rev);
+            }
+        }
+    }
+    let dart = dart.context(
+        "the pinned polymesh-dart checkout was not found — this census cannot read the crate \
+         it is supposed to be checking, and a census that reads nothing agrees with everything",
+    )?;
+
+    let mut found = Vec::new();
+
+    // The macro-generated proofs: every `split_proof:` in the macro invocations.
+    let macros = std::fs::read_to_string(dart.join("src/bp/affirmation_proofs.rs"))?;
+    for line in macros.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix("split_proof:") {
+            let name = name.trim().trim_end_matches(',');
+            // The macro DEFINITION carries `$SplitProof:ident`; only invocations
+            // name a real type.
+            if !name.starts_with('$') {
+                found.push(name.to_string());
+            }
+        }
+    }
+
+    // The non-macro constructor: `AssetMintingProof::new` in asset.rs.
+    let asset = std::fs::read_to_string(dart.join("src/bp/asset.rs"))?;
+    if asset.contains("account_asset: &mut AccountAssetState") {
+        found.push("AssetMintingProof".to_string());
+    }
+
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// THE CHAIN OF CUSTODY, END TO END — ruling 23's production caller.
+///
+/// Scope from the rows, history from the harvest, opening from the mint record,
+/// state from the fold, and — the caller's job — proof from the state, cache
+/// only after the chain says yes.
+///
+/// # Why this is one function
+///
+/// Every step depends on the one before, and each has a distinct failure that
+/// must not be confused with its neighbours: a missing scope is a settlement we
+/// never raised, an unreadable history is our record's fault, an unfoldable
+/// letter is this build's, and a state the chain does not recognise is the
+/// watcher's. Spread across call sites, those four collapse into "it didn't
+/// work". Together, each one names itself.
+///
+/// # What it deliberately does NOT do
+///
+/// It does not write the cache. The advance a proof makes is provisional until
+/// inclusion, so the cache is written by the caller AFTER the chain has
+/// confirmed — per step, never in a batch. That is the single discipline ruling
+/// 23 exists to protect, and putting it here would hide it inside a resolve.
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_for_proof(
+    db: &ChainDb,
+    master: &EnvMasterSeed,
+    account: &crate::keys::ConfidentialKeys,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    did: &[u8; 32],
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    on_chain_asset: polymesh_dart::AssetId,
+    tree: &crate::chain::Replica,
+    spent: &dyn SpentNullifiers,
+    is_issuer: bool,
+) -> Result<Resolved> {
+    let ops = operations_for(
+        db,
+        account,
+        seat,
+        catalogue,
+        tenant_id,
+        chain_asset_id,
+        is_issuer,
+    )
+    .await?;
+
+    // 4 — THE STATE, from the fold — cache first, replay if the chain disagrees,
+    //     halt if replay cannot reach it.
+    let resolved = state_for(
+        db,
+        master,
+        account,
+        did,
+        tenant_id,
+        chain_asset_id,
+        on_chain_asset,
+        tree,
+        spent,
+        &ops,
+    )
+    .await?;
+    Ok(resolved)
+}
+
+/// THE ACCOUNT'S RECORDED HISTORY — steps 1 to 3, and nothing that writes.
+///
+/// Extracted from `resolve_for_proof` so a READ-ONLY caller can have the same
+/// operations without the fold that persists them (ruling 39). `state_for`
+/// writes the cache on a heal, which is right for a prover and wrong for a
+/// reader; everything before it only reads.
+///
+/// One definition because two callers need it, and two copies of the scope query
+/// would agree with each other forever.
+pub async fn operations_for(
+    db: &ChainDb,
+    account: &crate::keys::ConfidentialKeys,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    is_issuer: bool,
+) -> Result<Vec<Operation>> {
+    // 1 — SCOPE, from our own rows. Which settlements could this account appear
+    //     in at all. Caller-supplied scope is what keeps the assembly from
+    //     sweeping every settlement we hold to answer one account's question.
+    let scope: Vec<[u8; 32]> = db
+        .with_tenant(tenant_id, move |tx| {
+            Box::pin(async move {
+                let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
+                    "select cs.settlement_ref
+                       from chain_settlements cs
+                       join chain_settlement_legs l
+                         on l.tenant_id = cs.tenant_id and l.settlement_id = cs.id
+                      where cs.settlement_ref is not null",
+                )
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlements this account could appear in")?;
+                Ok(rows)
+            })
+        })
+        .await?
+        .into_iter()
+        .filter_map(|(r,)| <[u8; 32]>::try_from(r.as_slice()).ok())
+        .collect();
+
+    // 2 — THE OPENING, from the mint record (ruling 28) and only for an issuer.
+    //     An investor never mints, so its history is wholly harvest-derived.
+    let opening = if is_issuer {
+        opening_for(db, tenant_id, chain_asset_id).await?
+    } else {
+        None
+    };
+
+    // 3 — THE HISTORY, from the harvest, attributed by decrypted parties.
+    let (_account_key, account_enc) = account.public_key_bytes()?;
+    history_for(db, seat, catalogue, &account_enc, &scope, opening).await
+}
+
+/// WRITES THE CACHE, AFTER THE CHAIN HAS SAID YES.
+///
+/// The last link, and the one that must not move. A proof's advance lands in
+/// `pending_state`; this promotes it and seals the result — and it is called
+/// only once inclusion is confirmed, per step.
+///
+/// Written after rather than before for a reason that has been measured: #115's
+/// window loses a submission's acknowledgement without losing the submission, so
+/// a cache written at build time can be AHEAD of the chain, which no check can
+/// heal — the state is real, the chain has not seen it, and nothing local knows
+/// which. Written after, the worst case is BEHIND, and behind is exactly what
+/// the leaf-and-nullifier check heals by replay.
+pub async fn commit_after_inclusion(
+    db: &ChainDb,
+    master: &EnvMasterSeed,
+    account: &crate::keys::ConfidentialKeys,
+    tenant_id: Uuid,
+    chain_asset_id: Uuid,
+    state: &mut AccountAssetState,
+    block: i64,
+) -> Result<()> {
+    anyhow::ensure!(
+        state
+            .commit_pending_state()
+            .map_err(|e| anyhow::anyhow!("promote the confirmed advance: {e:?}"))?,
+        "there was no pending advance to promote — this state did not come from a proof \
+         that was just submitted, and caching it would record a step that never happened"
+    );
+    let (account_key, _) = account.public_key_bytes()?;
+    write_cached(
+        db,
+        master,
+        tenant_id,
+        chain_asset_id,
+        &account_key,
+        state,
+        Some(block),
+    )
+    .await
+}
+
+#[cfg(test)]
+/// THE PROVER'S CACHE, AND THE LEAF THAT ARBITRATES IT — ruling 23.
+//
+/// Four tests, ruled by name: cache-hit, stale-cache heal, cold-start replay,
+/// and the mismatch that survives replay and halts. Network-free (C54): the
+/// chain is an in-memory account tree plus a set of published nullifiers, which
+/// is exactly the pair the production check reads.
+//
+/// # What "the chain advanced" means here, and why it is two things
+//
+/// `AccountLeaves` is immutable — leaves are never removed — so advancing the
+/// chain past a state is NOT "its leaf went away". It is: the successor's leaf
+/// is inserted, AND the predecessor's nullifier is published. A test that only
+/// did the first would leave the stale cache passing a presence check forever,
+/// and the stale-cache test could not go red.
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    use crate::chain::Replica;
+    use crate::db::ChainDb;
+    use crate::keys::{EnvMasterSeed, MasterKeySource as _};
+    use codec::Encode;
+
+    const MASTER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const DID: [u8; 32] = [7u8; 32];
+    const ASSET: u32 = 4242;
+    const MINTED: u64 = 5_000;
+
+    fn urls() -> Option<(String, String)> {
+        dotenvy::from_path("../.env").ok();
+        dotenvy::from_path(".env").ok();
+        let chain = std::env::var("CHAIN_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
+            panic!("CI must provide both database URLs; these guards must not skip here.");
+        }
+        Some((chain?, owner?))
+    }
+
+    /// The chain's nullifier set, in memory. `insert` is "this state was spent".
+    #[derive(Default)]
+    struct Published(HashSet<Vec<u8>>);
+
+    impl Published {
+        fn publish(&mut self, state: &polymesh_dart::AccountAssetState) {
+            self.0.insert(
+                state
+                    .current_state
+                    .nullifier()
+                    .expect("a nullifier")
+                    .encode(),
+            );
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SpentNullifiers for Published {
+        async fn is_spent(&self, n: &polymesh_dart::AccountStateNullifier) -> anyhow::Result<bool> {
+            Ok(self.0.contains(&n.encode()))
+        }
+    }
+
+    fn insert_leaf(tree: &mut Replica, state: &polymesh_dart::AccountAssetState) {
+        let leaf = state
+            .current_commitment()
+            .expect("a commitment")
+            .as_leaf_value()
+            .expect("a leaf value");
+        tree.insert(leaf).expect("insert the leaf");
+    }
+
+    /// FIXTURES PER TEST — `n` separates tenant, asset, slug, on-chain id and key
+    /// bytes, every one of which is globally unique somewhere in the schema. Cargo
+    /// runs a file's tests concurrently and shared fixtures race.
+    fn ids(n: u8) -> (String, String, String) {
+        let f = |slot: u8| format!("c0ffee00-{n:04}-4000-8000-{slot:012}");
+        (f(1), f(2), f(3))
+    }
+
+    async fn seed(owner: &sqlx::PgPool, n: u8) -> (String, uuid::Uuid) {
+        let (tenant, entity, asset) = ids(n);
+        // SWEPT BY PREFIX, BROADER THAN WHAT IS PLANTED (rule 3) — a sweep keyed on
+        // exactly what a test creates can only ever catch a failed DELETE.
+        for t in [
+            "chain_account_states",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id, name, slug) values ($1::uuid,'Cache Co',$2)")
+            .bind(&tenant)
+            .bind(format!("cache-23-{n}"))
+            .execute(owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+             values ($1::uuid,$2::uuid,'Cache Ltd','company','GB',$3)")
+            .bind(&entity).bind(&tenant).bind(format!("CACHE{n:03}"))
+            .execute(owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Cache Ordinaries','equity_share',5000)")
+            .bind(&asset).bind(&tenant).bind(&entity)
+            .execute(owner).await.expect("asset");
+        let chain_asset: uuid::Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,5000,'complete',$4) returning id")
+            .bind(&tenant).bind(&asset).bind(format!("ZZCACHE{n:03}"))
+            .bind(700 + n as i64)
+            .fetch_one(owner).await.expect("chain asset");
+        (tenant, chain_asset)
+    }
+
+    /// The world a test operates on: keys, a tree holding the account's committed
+    /// leaf, and the nullifiers published so far.
+    struct World {
+        keys: crate::keys::ConfidentialKeys,
+        tree: Replica,
+        published: Published,
+        initial: polymesh_dart::AccountAssetState,
+    }
+
+    fn world(n: u8) -> World {
+        // BEFORE ANY PROOF WORK — these tests are what exposed the rayon deadlock.
+        crate::warm_dart_parameters();
+        let master = EnvMasterSeed::new(MASTER.into());
+        let keys = master
+            .confidential(&crate::keys::DerivationLabel::issuer(&format!("cache-{n}")))
+            .expect("confidential keys");
+        let mut tree = Replica::new(1).expect("an account tree");
+        let (initial, _) = keys
+            .inner()
+            .init_asset_state(ASSET, 0, &DID)
+            .expect("the registered state");
+        insert_leaf(&mut tree, &initial);
+        World {
+            keys,
+            tree,
+            published: Published::default(),
+            initial,
+        }
+    }
+
+    /// Advances the world by one confirmed mint: the successor's leaf is
+    /// inserted and the predecessor's nullifier is published. BOTH halves, for
+    /// the reason in this module's header.
+    fn mint_lands(w: &mut World) -> AccountAssetState {
+        let after = replay(
+            &w.keys,
+            &DID,
+            ASSET,
+            &w.tree,
+            &[Operation::Mint { amount: MINTED }],
+        )
+        .expect("replay the mint");
+        insert_leaf(&mut w.tree, &after);
+        w.published.publish(&w.initial);
+        after
+    }
+
+    async fn dbs(n: u8) -> Option<(ChainDb, String, uuid::Uuid)> {
+        let (chain_url, owner_url) = urls()?;
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let (tenant, chain_asset) = seed(&owner, n).await;
+        let db = ChainDb::connect(&chain_url)
+            .await
+            .expect("connect as fiamora_chain");
+        Some((db, tenant, chain_asset))
+    }
+
+    /// COLD START — no row at all. Replay rebuilds, the chain agrees, the cache
+    /// is refreshed. The path every account takes exactly once.
+    #[tokio::test]
+    async fn a_cold_start_rebuilds_by_replay() {
+        let Some((db, tenant, chain_asset)) = dbs(1).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let w = world(1);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+
+        let got = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &[],
+        )
+        .await
+        .expect("a cold start resolves");
+
+        assert_eq!(got.source, Source::Replay(CacheMiss::Absent));
+        assert_eq!(
+            got.state.current_commitment().unwrap().encode(),
+            w.initial.current_commitment().unwrap().encode(),
+            "replaying no operations must reproduce the registered state"
+        );
+        // AND IT REFRESHED THE CACHE — otherwise every use is a cold start and
+        // the table is decoration.
+        let cached = read_cached(
+            &db,
+            &master,
+            tenant_id,
+            chain_asset,
+            &w.keys.public_key_bytes().unwrap().0,
+        )
+        .await
+        .expect("read back");
+        assert!(cached.is_ok(), "the rebuild must be written back");
+    }
+
+    /// RULING 39 — A READER DERIVES ON `Absent` AND WRITES NOTHING.
+    ///
+    /// # The reading that could not be taken
+    ///
+    /// The cache is written only by `commit_after_inclusion`, so before an
+    /// account's FIRST affirmation there is no row and `sender-state` printed
+    /// "balance: UNKNOWN … this reader does not build one, deliberately". That
+    /// deliberateness was right about the CACHE and wrong about the ANSWER: R0,
+    /// the baseline C41's arc measures against, was unreachable.
+    ///
+    /// # What this asserts
+    ///
+    /// The exact path the reader now takes on `Absent` — `operations_for` to
+    /// read the history, `replay` to fold it IN MEMORY — and then the property
+    /// that makes it a measurement rather than a mutation: `chain_account_states`
+    /// holds exactly as many rows after as before.
+    ///
+    /// The decisive comparison is against `state_for`, which answers the same
+    /// question and DOES write. Both are run here, in that order, so the
+    /// assertion is not "nothing wrote" in the abstract but "this path does not
+    /// write where the prover's path does".
+    ///
+    /// # What it does not cover, stated rather than implied
+    ///
+    /// `sender_state` itself dials a node — `BurstContext::open`,
+    /// `build_account_replica` — so the command end to end is the walkthrough's.
+    /// What is deterministic is the assembly it performs, and that is what runs
+    /// here.
+    #[tokio::test]
+    async fn a_reader_derives_an_absent_state_and_persists_nothing() {
+        let Some((db, tenant, chain_asset)) = dbs(9).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let w = world(9);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let account_key = w.keys.public_key_bytes().unwrap().0;
+
+        // COLD, and asserted so — a warm cache would make the whole test vacuous.
+        assert!(
+            read_cached(&db, &master, tenant_id, chain_asset, &account_key)
+                .await
+                .expect("read back")
+                .is_err(),
+            "this test is about the Absent path; a cached row would bypass it"
+        );
+        // COUNTED INSIDE THE TENANT. `chain_account_states` is FORCE-RLS'd, so
+        // an un-contexted count returns 0 no matter what the table holds — the
+        // silent-empty hazard, and the first draft of this test counted that way
+        // and passed vacuously at 0 == 0. The prover contrast below is what
+        // exposed it.
+        async fn rows(db: &ChainDb, tenant_id: Uuid) -> i64 {
+            db.with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    let n: i64 = sqlx::query_scalar("select count(*) from chain_account_states")
+                        .fetch_one(&mut **tx)
+                        .await?;
+                    Ok(n)
+                })
+            })
+            .await
+            .expect("count chain_account_states")
+        }
+        let before = rows(&db, tenant_id).await;
+
+        // THE READER'S PATH: read the history, fold it in memory. No `state_for`.
+        let seat = {
+            use crate::keys::MasterKeySource as _;
+            EnvMasterSeed::new(MASTER.into())
+                .confidential(&crate::keys::DerivationLabel::platform_tier0())
+                .expect("seat")
+        };
+        let catalogue = crate::watcher::seat_catalogue(&db)
+            .await
+            .expect("catalogue");
+        let ops = operations_for(
+            &db,
+            &w.keys,
+            &seat.inner().enc,
+            &catalogue,
+            tenant_id,
+            chain_asset,
+            true,
+        )
+        .await
+        .expect("the recorded history reads");
+        let derived = replay(&w.keys, &DID, ASSET, &w.tree, &ops).expect("the fold");
+
+        assert_eq!(
+            derived.current_commitment().unwrap().encode(),
+            w.initial.current_commitment().unwrap().encode(),
+            "with no recorded operations the fold reproduces the registered state — \
+             the baseline R0 needs"
+        );
+
+        let after = rows(&db, tenant_id).await;
+        assert_eq!(
+            after, before,
+            "A MEASUREMENT THAT MUTATES ITS SUBJECT IS NOT ONE — deriving a state must \
+             leave chain_account_states exactly as it found it"
+        );
+
+        // THE CONTRAST THAT GIVES THE ASSERTION ITS MEANING. `state_for` answers
+        // the same question and WRITES; if it did not, "after == before" would
+        // hold for a path that simply never had the chance to persist.
+        state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &ops,
+        )
+        .await
+        .expect("the prover's path resolves");
+        let after_prover = rows(&db, tenant_id).await;
+        assert_eq!(
+            after_prover,
+            before + 1,
+            "the prover's path DOES write — which is what makes the reader's silence a \
+             property rather than an accident"
+        );
+    }
+
+    /// CACHE HIT — the row is there and the chain agrees. The ordinary path,
+    /// and the one that must NOT replay.
+    #[tokio::test]
+    async fn a_warm_cache_is_used() {
+        let Some((db, tenant, chain_asset)) = dbs(2).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let w = world(2);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let key = w.keys.public_key_bytes().unwrap().0;
+        write_cached(
+            &db,
+            &master,
+            tenant_id,
+            chain_asset,
+            &key,
+            &w.initial,
+            Some(1),
+        )
+        .await
+        .expect("seed the cache");
+
+        let got = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &[],
+        )
+        .await
+        .expect("a warm cache resolves");
+
+        assert_eq!(
+            got.source,
+            Source::Cache,
+            "a fresh cache must be used as-is"
+        );
+    }
+
+    /// STALE CACHE — the chain moved on and the cache did not. The heal: replay
+    /// past the divergence and proceed, without an error and without a stop.
+    ///
+    /// THIS IS THE MUTATION TARGET. Trusting the cache without the currency
+    /// check turns this into `Source::Cache` and the assertion goes red.
+    #[tokio::test]
+    async fn a_stale_cache_heals_by_replay() {
+        let Some((db, tenant, chain_asset)) = dbs(3).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let mut w = world(3);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let key = w.keys.public_key_bytes().unwrap().0;
+
+        // The cache is seeded with the PRE-mint state, then the mint lands.
+        write_cached(
+            &db,
+            &master,
+            tenant_id,
+            chain_asset,
+            &key,
+            &w.initial,
+            Some(1),
+        )
+        .await
+        .expect("seed the stale cache");
+        let expected = mint_lands(&mut w);
+
+        let got = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &[Operation::Mint { amount: MINTED }],
+        )
+        .await
+        .expect("a stale cache heals rather than failing");
+
+        assert_eq!(
+            got.source,
+            Source::Replay(CacheMiss::Diverged),
+            "the stale cache must be detected and replayed past"
+        );
+        assert_eq!(
+            got.state.current_commitment().unwrap().encode(),
+            expected.current_commitment().unwrap().encode(),
+            "the healed state must be the one the chain holds"
+        );
+        // THE STALE ROW IS GONE, replaced by the healed one — a heal that does
+        // not refresh heals again on every single use.
+        let back = read_cached(&db, &master, tenant_id, chain_asset, &key)
+            .await
+            .expect("read back")
+            .expect("a row");
+        assert_eq!(
+            back.state.current_commitment().unwrap().encode(),
+            expected.current_commitment().unwrap().encode(),
+        );
+    }
+
+    /// THE MISMATCH THAT SURVIVES REPLAY — the chain has an operation we never
+    /// recorded, so the rebuild lands somewhere the chain does not recognise.
+    ///
+    /// HALTS. It is not retried, because replaying the same incomplete history
+    /// reaches the same wrong answer, and it is not proved-anyway, because the
+    /// proof would be built on a state the chain has already moved past.
+    #[tokio::test]
+    async fn a_mismatch_that_survives_replay_halts() {
+        let Some((db, tenant, chain_asset)) = dbs(4).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let mut w = world(4);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let _ = mint_lands(&mut w);
+
+        // The mint HAPPENED on chain and is absent from the operation list —
+        // exactly the incomplete-history condition the watcher exists to prevent.
+        let err = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &[],
+        )
+        .await
+        .expect_err("an unrecorded operation must halt");
+
+        let text = format!("{err}");
+        assert!(
+            text.contains("HALTED"),
+            "the halt must announce itself: {text}"
+        );
+        assert!(
+            text.contains("watcher"),
+            "and name where the missing history belongs: {text}"
+        );
+    }
+
+    /// A REPLICA TOO OLD TO BE AN ARBITER draws no conclusion.
+    ///
+    /// The halt accuses the watcher of an incomplete history, and that accusation
+    /// is only meaningful from a tree current enough to hold the state being
+    /// judged. Judged from an older one, the cache and the rebuild are BOTH
+    /// absent — and the difference between "the watcher missed something" and
+    /// "you asked a stale instrument" is the difference between a hunt and a
+    /// retry.
+    #[tokio::test]
+    async fn a_replica_older_than_the_cache_refuses_to_conclude() {
+        let Some((db, tenant, chain_asset)) = dbs(5).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let mut w = world(5);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let key = w.keys.public_key_bytes().unwrap().0;
+
+        // The chain moved and the cache holds the superseded state — the ordinary
+        // stale-cache setup, which without the guard reaches the halt because the
+        // operation list is empty.
+        let _ = mint_lands(&mut w);
+        write_cached(
+            &db,
+            &master,
+            tenant_id,
+            chain_asset,
+            &key,
+            &w.initial,
+            // WRITTEN AGAINST A LATER BLOCK THAN THE TREE BELOW. This is the
+            // whole condition: provenance says block 100, the instrument is at 50.
+            Some(100),
+        )
+        .await
+        .expect("seed the cache with later provenance");
+        w.tree.set_block_number(50).expect("age the replica");
+
+        let err = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &[],
+        )
+        .await
+        .expect_err("an unjudgeable replica must refuse");
+
+        let text = format!("{err}");
+        assert!(
+            text.contains("too old to judge"),
+            "it must say the instrument is stale: {text}"
+        );
+        assert!(
+            !text.contains("HALTED"),
+            "and must NOT accuse the watcher on this evidence: {text}"
+        );
+    }
+
+    /// THE ALPHABET COVERS THE CRATE — ruling 27's census, run every build.
+    ///
+    /// Our `Operation` variants are the vocabulary the halt judges history
+    /// against. If the crate gains a state-advancing API and we do not, replay
+    /// meets an operation it has no letter for — and the halt then accuses the
+    /// WATCHER of an incomplete history when the record was perfect and the
+    /// alphabet was short. That is the wrong accusation, sending a debugger
+    /// after a gap that does not exist.
+    #[test]
+    fn the_alphabet_covers_the_crate() {
+        let theirs = crate_state_advancing_apis().expect("read the pinned crate");
+        assert!(
+            theirs.len() >= 9,
+            "the census found only {} state-advancing APIs — it has stopped finding the code \
+             it was written for, which is the mirror failure it exists to avoid: {theirs:?}",
+            theirs.len()
+        );
+
+        let mut ours: Vec<String> = CRATE_STATE_ADVANCING_APIS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        ours.sort();
+        assert_eq!(
+            theirs, ours,
+            "the pinned crate's state-advancing APIs and our alphabet must match exactly. \
+             A letter of theirs we lack fires the halt on a complete history; a letter of \
+             ours they lack is a variant nothing can produce."
+        );
+    }
+
+    /// EVERY ENUMERATED LETTER IS REACHABLE FROM `crate_api`, so the halt can
+    /// always name what it could not fold.
+    #[test]
+    fn every_variant_names_its_crate_api() {
+        let leg = LegOperand {
+            settlement_ref: [1u8; 32],
+            leg_id: 0,
+            encrypted: Vec::new(),
+        };
+        let all = [
+            Operation::Mint { amount: 1 },
+            Operation::SenderAffirmation {
+                leg: leg.clone(),
+                amount: 1,
+            },
+            Operation::ReceiverAffirmation { leg: leg.clone() },
+            Operation::ReceiverClaim {
+                leg: leg.clone(),
+                amount: 1,
+            },
+            Operation::SenderRevert { leg: leg.clone() },
+            Operation::ReceiverRevert { leg: leg.clone() },
+            Operation::SenderCounterUpdate { leg: leg.clone() },
+            Operation::InstantSenderAffirmation {
+                leg: leg.clone(),
+                amount: 1,
+            },
+            Operation::InstantReceiverAffirmation { leg, amount: 1 },
+        ];
+        let named: Vec<&str> = all.iter().map(|o| o.crate_api()).collect();
+        assert_eq!(
+            named.len(),
+            CRATE_STATE_ADVANCING_APIS.len(),
+            "one variant per enumerated API, or the alphabet and the enum disagree"
+        );
+        for api in CRATE_STATE_ADVANCING_APIS {
+            assert!(named.contains(&api), "no variant names {api}");
+        }
+    }
+
+    /// AN ENUMERATED-BUT-UNFOLDED LETTER HALTS WITH ITS OWN ACCUSATION.
+    ///
+    /// Three refusals live in this module and they blame three different
+    /// parties. This asserts the one that blames THE BUILD says so, and does not
+    /// say what the other two say — a debugger reading "incomplete history" here
+    /// would go looking for a gap in the harvest that is not there.
+    #[test]
+    fn an_unfolded_operation_halts_without_blaming_the_watcher() {
+        crate::warm_dart_parameters();
+        let master = EnvMasterSeed::new(MASTER.into());
+        let keys = master
+            .confidential(&crate::keys::DerivationLabel::issuer("alphabet"))
+            .expect("keys");
+        let tree = crate::chain::Replica::new(1).expect("tree");
+        let leg = LegOperand {
+            settlement_ref: [2u8; 32],
+            leg_id: 0,
+            encrypted: Vec::new(),
+        };
+
+        let err = replay(
+            &keys,
+            &DID,
+            ASSET,
+            &tree,
+            &[Operation::InstantSenderAffirmation { leg, amount: 5 }],
+        )
+        .expect_err("an enumerated-but-unfolded operation must halt");
+        let text = format!("{err:#}");
+
+        assert!(
+            text.contains("RECOGNISED BUT NOT FOLDABLE"),
+            "it must name its own condition: {text}"
+        );
+        assert!(
+            text.contains("InstantSenderAffirmationProof"),
+            "and name the crate API it could not fold: {text}"
+        );
+        assert!(
+            !text.contains("INCOMPLETE HISTORY") && !text.contains("watcher's history is"),
+            "and it must NOT blame the watcher, whose record is fine: {text}"
+        );
+    }
+
+    /// THE SAME LEG READS DIFFERENTLY TO EACH SIDE — the assembly's whole point.
+    ///
+    /// One settlement, one leg, one set of harvested events. To the sender it is
+    /// a sender affirmation; to the receiver it is a receiver affirmation
+    /// followed by a claim. Nothing in the event stream says which — the answer
+    /// comes from opening the leg and comparing encryption keys, which is why
+    /// "whose history is this" cannot be answered by position or by guess.
+    ///
+    /// And a THIRD account, party to neither side, gets an EMPTY history rather
+    /// than somebody else's.
+    #[tokio::test]
+    async fn one_leg_reads_as_sender_to_one_account_and_receiver_to_the_other() {
+        let Some((chain_url, owner_url)) = urls_pair() else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        crate::warm_dart_parameters();
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let db = ChainDb::connect(&chain_url).await.expect("chain pool");
+
+        // FRESH IDENTITIES PER RUN, derived from a free block number.
+        //
+        // `chain_events` is append-only and nobody holds DELETE, so a FIXED
+        // derivation label means the SAME ACCOUNT across runs — and that account
+        // accumulates real settlements. The first draft asserted one affirmation
+        // and got two on its second run: not a bug, a correct history of an
+        // account that had genuinely settled twice. The fix is a fresh account,
+        // never a looser assertion.
+        let block: i64 =
+            sqlx::query_scalar("select coalesce(max(block_number),0) + 5000 from chain_events")
+                .fetch_one(&owner)
+                .await
+                .expect("a free block");
+
+        let master = EnvMasterSeed::new(MASTER.into());
+        let seat = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("seat");
+        let sender = master
+            .confidential(&crate::keys::DerivationLabel::issuer(&format!(
+                "hist-e{block}"
+            )))
+            .expect("sender");
+        let receiver = master
+            .confidential(&crate::keys::DerivationLabel::investor(&format!(
+                "hist-p{block}"
+            )))
+            .expect("receiver");
+        let stranger = master
+            .confidential(&crate::keys::DerivationLabel::investor(&format!(
+                "hist-x{block}"
+            )))
+            .expect("a third party to neither side");
+
+        const ASSET: u32 = 51;
+        const AMOUNT: u64 = 700;
+        let p = seat.inner().public_keys();
+        let asset_state = polymesh_dart::AssetState::new::<polymesh_dart::PolymeshLimits>(
+            ASSET,
+            &[(p.acct, p.enc)],
+            &[p.enc],
+        )
+        .expect("asset");
+        let (enc_keys, med_keys) = asset_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = polymesh_dart::Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        // A harvested SettlementCreated carrying that leg, then the per-leg
+        // events both sides produce, in chain order.
+        let mut reference = [0u8; 32];
+        reference[0] = 0xf1;
+        reference[24..32].copy_from_slice(&block.to_be_bytes());
+
+        let mut fields = reference.to_vec();
+        fields.push(0);
+        fields.extend_from_slice(&7u32.encode());
+        fields.push(1 << 2);
+        fields.extend_from_slice(&encrypted.encode());
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&fields);
+
+        let plant = |kind: &'static str, idx: i32, leg: Option<i32>, body: Vec<u8>| {
+            let owner = owner.clone();
+            let r = reference.to_vec();
+            async move {
+                sqlx::query(
+                    "insert into chain_events
+                         (block_number, event_index, kind, settlement_ref, leg_id, payload)
+                     values ($1,$2,$3,$4,$5,$6) on conflict do nothing",
+                )
+                .bind(block)
+                .bind(idx)
+                .bind(kind)
+                .bind(r)
+                .bind(leg)
+                .bind(body)
+                .execute(&owner)
+                .await
+                .expect("plant");
+            }
+        };
+        plant("ConfidentialAssets.SettlementCreated", 0, None, payload).await;
+        plant("ConfidentialAssets.SenderAffirmed", 1, Some(0), vec![70, 8]).await;
+        plant(
+            "ConfidentialAssets.ReceiverAffirmed",
+            2,
+            Some(0),
+            vec![70, 9],
+        )
+        .await;
+        plant(
+            "ConfidentialAssets.ReceiverClaimed",
+            3,
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+
+        let catalogue = crate::watcher::SeatCatalogue {
+            key_indices: vec![0],
+            max_asset_id: Some(100),
+        };
+        let enc_of = |k: &crate::keys::ConfidentialKeys| k.inner().public_keys().enc.encode();
+
+        // THE SENDER'S READING.
+        let his = history_for(
+            &db,
+            &seat.inner().enc,
+            &catalogue,
+            &enc_of(&sender),
+            &[reference],
+            None,
+        )
+        .await
+        .expect("the sender's history");
+        assert_eq!(
+            his.iter().map(|o| o.crate_api()).collect::<Vec<_>>(),
+            vec!["SenderAffirmationProof"],
+            "to the sender, this leg is one affirmation — the receiver's events are \
+             in the same stream and are not its operations"
+        );
+        assert!(matches!(
+            his[0],
+            Operation::SenderAffirmation { amount: AMOUNT, .. }
+        ));
+
+        // THE RECEIVER'S READING — the same events, a different history.
+        let hers = history_for(
+            &db,
+            &seat.inner().enc,
+            &catalogue,
+            &enc_of(&receiver),
+            &[reference],
+            None,
+        )
+        .await
+        .expect("the receiver's history");
+        assert_eq!(
+            hers.iter().map(|o| o.crate_api()).collect::<Vec<_>>(),
+            vec!["ReceiverAffirmationProof", "ReceiverClaimProof"],
+            "to the receiver, the same leg is an affirmation THEN a claim, in chain order"
+        );
+
+        // A THIRD PARTY. Empty means empty — not somebody else's history.
+        let none = history_for(
+            &db,
+            &seat.inner().enc,
+            &catalogue,
+            &enc_of(&stranger),
+            &[reference],
+            None,
+        )
+        .await
+        .expect("a stranger's history is readable, and it is empty");
+        assert!(
+            none.is_empty(),
+            "an account party to neither side has no operations here: {none:?}"
+        );
+
+        // AND AN OPENING IS CARRIED. The issuer's mint is not a settlement event
+        // — `AssetMinted` is not one of the ten kinds harvested — so it arrives
+        // as an opening rather than from the harvest.
+        let opened = history_for(
+            &db,
+            &seat.inner().enc,
+            &catalogue,
+            &enc_of(&sender),
+            &[reference],
+            Some(Operation::Mint { amount: 5_000 }),
+        )
+        .await
+        .expect("history with an opening");
+        assert_eq!(
+            opened.iter().map(|o| o.crate_api()).collect::<Vec<_>>(),
+            vec!["AssetMintingProof", "SenderAffirmationProof"],
+            "the opening comes FIRST — it is what the settlements act upon"
+        );
+    }
+
+    fn urls_pair() -> Option<(String, String)> {
+        dotenvy::from_path("../.env").ok();
+        dotenvy::from_path(".env").ok();
+        let chain = std::env::var("CHAIN_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty());
+        if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
+            panic!("CI must provide both database URLs; the assembly must not skip here.");
+        }
+        Some((chain?, owner?))
+    }
+
+    /// RULING 28 — THE OPENING IS GATED BY THE MINT'S CHAIN EVIDENCE.
+    ///
+    /// `supply` exists from the moment an operator asks. Only the `mint_asset`
+    /// evidence row says the CHAIN accepted it, and replaying a mint that never
+    /// landed would advance the state past where the chain is — which
+    /// `is_current` would then report as an incomplete history, blaming the
+    /// watcher for our own optimism.
+    #[tokio::test]
+    async fn the_opening_waits_for_the_mint_to_have_landed() {
+        let Some((chain_url, owner_url)) = urls_pair() else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let db = ChainDb::connect(&chain_url).await.expect("chain pool");
+
+        let n: u8 = 7;
+        let f = |slot: u8| format!("dd11ee00-{n:04}-4000-8000-{slot:012}");
+        let tenant = f(1);
+        for t in [
+            "chain_evidence",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(&owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Open Co',$2)")
+            .bind(&tenant)
+            .bind(format!("open-28-{n}"))
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Open Ltd','company','GB',$3)")
+            .bind(f(2)).bind(&tenant).bind(format!("OPEN28{n:02}"))
+            .execute(&owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Open','equity_share',900)",
+        )
+        .bind(f(3))
+        .bind(&tenant)
+        .bind(f(2))
+        .execute(&owner)
+        .await
+        .expect("asset");
+        let chain_asset: Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,'ZZOPEN0028',900,'complete',9280) returning id")
+            .bind(&tenant).bind(f(3))
+            .fetch_one(&owner).await.expect("chain asset");
+
+        let tenant_id: Uuid = tenant.parse().unwrap();
+
+        // SUPPLY IS SET, NO EVIDENCE YET. The operator asked; the chain has not
+        // confirmed. There is no opening.
+        assert_eq!(
+            opening_for(&db, tenant_id, chain_asset)
+                .await
+                .expect("read"),
+            None,
+            "a supply with no mint evidence is a request, not a mint"
+        );
+
+        // THE MINT LANDS, chain-anchored (#116).
+        sqlx::query(
+            "insert into chain_evidence
+                 (tenant_id, chain_asset_id, step, extrinsic_hash, block_number, block_hash,
+                  events, observed_at)
+             values ($1::uuid,$2,'mint_asset',decode('bb','hex'),4242,'0xbeef','{}',now())",
+        )
+        .bind(&tenant)
+        .bind(chain_asset)
+        .execute(&owner)
+        .await
+        .expect("mint evidence");
+
+        assert_eq!(
+            opening_for(&db, tenant_id, chain_asset)
+                .await
+                .expect("read"),
+            Some(Operation::Mint { amount: 900 }),
+            "once the chain has witnessed the mint, the opening is the supply it minted"
+        );
+    }
+
+    /// THE CACHE IS WRITTEN ONLY AFTER INCLUSION — and only from a state that
+    /// actually came from a submitted proof.
+    ///
+    /// `commit_after_inclusion` refuses a state with no pending advance. Caching
+    /// one would record a step that never happened, and the cache would then be
+    /// AHEAD of the chain — the one direction the leaf-and-nullifier check
+    /// cannot heal, because the state is real and nothing local knows the chain
+    /// has not seen it.
+    #[tokio::test]
+    async fn the_cache_refuses_a_state_that_no_proof_advanced() {
+        let Some((chain_url, _)) = urls_pair() else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        crate::warm_dart_parameters();
+        let db = ChainDb::connect(&chain_url).await.expect("chain pool");
+        let master = EnvMasterSeed::new(MASTER.into());
+        let keys = master
+            .confidential(&crate::keys::DerivationLabel::issuer("no-advance"))
+            .expect("keys");
+        let (mut state, _) = keys
+            .inner()
+            .init_asset_state(ASSET, 0, &DID)
+            .expect("a registered state, never proved against");
+
+        let err =
+            commit_after_inclusion(&db, &master, &keys, Uuid::nil(), Uuid::nil(), &mut state, 1)
+                .await
+                .expect_err("a state with nothing pending must not be cached");
+        assert!(
+            format!("{err:#}").contains("no pending advance"),
+            "and it must say why: {err:#}"
+        );
+    }
+}

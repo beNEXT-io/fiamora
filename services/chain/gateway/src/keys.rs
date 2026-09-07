@@ -82,6 +82,19 @@ impl DerivationLabel {
         Self(format!("investor/{participation_id}"))
     }
 
+    /// The key that SEALS the prover's cached state — ruling 23's amendment.
+    ///
+    /// A DOMAIN OF ITS OWN, distinct from every account and encryption key. The
+    /// label namespace is what separates them: `state/` can never collide with
+    /// `issuer/`, `investor/` or `platform/`, so the sealing key is not any
+    /// account's key wearing another hat, and compromising one does not hand over
+    /// the other.
+    ///
+    /// Derived on use and never stored, like everything else here.
+    pub fn state_seal() -> Self {
+        Self("state/prover-cache-v1".into())
+    }
+
     /// The platform's Tier-0 mediator/auditor seat.
     ///
     /// ON TESTNET THIS SHARES THE MASTER, and that is permitted only because
@@ -327,6 +340,72 @@ impl EnvMasterSeed {
     }
 }
 
+impl EnvMasterSeed {
+    /// Seals a prover state blob — ruling 23's amendment.
+    ///
+    /// # Why sealed at all
+    ///
+    /// `chain_account_states` holds the opening material an affirmation proves
+    /// membership with: balance, counter, `rho`, `randomness`. It sits inside the
+    /// custodial boundary this service already has — it derives every key — but
+    /// at rest it is plaintext-equivalent balance state, and there is no reason
+    /// for it to be readable in a dump.
+    ///
+    /// What the seal buys is narrow, and overstating it would be worse than not
+    /// having it: the amounts were always in `orders`, `chain_settlement_legs`
+    /// and the ledger. What becomes opaque is the OPENING MATERIAL.
+    ///
+    /// # AEAD, and a random nonce per seal
+    ///
+    /// The tag is load-bearing rather than decorative. A blob that fails to
+    /// authenticate must be indistinguishable from one that fails to decrypt,
+    /// because both are treated as ABSENT and healed by replay — a cipher without
+    /// a tag would return plausible garbage and the replay would never fire.
+    ///
+    /// The nonce is fresh per seal and stored in front of the ciphertext. The
+    /// same state sealed twice therefore differs, which is correct: a reader must
+    /// not be able to tell that two rows hold the same balance.
+    pub fn seal_state(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
+        use chacha20poly1305::aead::{Aead, KeyInit};
+        use rand::RngCore as _;
+
+        let key = self.derive_seed(&DerivationLabel::state_seal())?;
+        let cipher = chacha20poly1305::ChaCha20Poly1305::new((&key).into());
+        let mut nonce = [0u8; 12];
+        rand::rngs::OsRng.fill_bytes(&mut nonce);
+        let sealed = cipher
+            .encrypt((&nonce).into(), plaintext)
+            .map_err(|_| anyhow!("sealing the prover state failed"))?;
+
+        let mut out = Vec::with_capacity(nonce.len() + sealed.len());
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&sealed);
+        Ok(out)
+    }
+
+    /// Opens a sealed blob, or reports that it cannot be opened.
+    ///
+    /// RETURNS `None` RATHER THAN AN ERROR for a blob that will not open — a
+    /// truncated one, a corrupted one, one sealed under a different master. The
+    /// caller treats it exactly as an absent row: replay, refresh, log. Ruling 23
+    /// is explicit that this path is a HEAL and not an error to paper over, and
+    /// an `Err` here would invite a caller to fail the job instead of healing it.
+    ///
+    /// A genuine fault — a missing master seed — still errors, because that is
+    /// not a blob problem.
+    pub fn open_state(&self, sealed: &[u8]) -> Result<Option<Vec<u8>>> {
+        use chacha20poly1305::aead::{Aead, KeyInit};
+
+        let key = self.derive_seed(&DerivationLabel::state_seal())?;
+        if sealed.len() < 12 {
+            return Ok(None);
+        }
+        let (nonce, body) = sealed.split_at(12);
+        let cipher = chacha20poly1305::ChaCha20Poly1305::new((&key).into());
+        Ok(cipher.decrypt(nonce.into(), body).ok())
+    }
+}
+
 impl MasterKeySource for EnvMasterSeed {
     fn confidential(&self, label: &DerivationLabel) -> Result<ConfidentialKeys> {
         let okm = self.derive_seed(label)?;
@@ -497,6 +576,82 @@ mod tests {
             .confidential(&DerivationLabel::issuer("e-2"))
             .unwrap();
         assert_ne!(a.public_key_bytes().unwrap(), b.public_key_bytes().unwrap());
+    }
+
+    /// RULING 23's SEAL — the round trip.
+    #[test]
+    fn a_sealed_state_opens_to_what_went_in() {
+        let source = EnvMasterSeed::new(MASTER.into());
+        let plaintext = b"an AccountAssetState blob".to_vec();
+        let sealed = source.seal_state(&plaintext).unwrap();
+
+        assert_ne!(sealed, plaintext, "the row must hold ciphertext");
+        assert_eq!(source.open_state(&sealed).unwrap(), Some(plaintext));
+    }
+
+    #[test]
+    fn sealing_the_same_state_twice_gives_different_bytes() {
+        // A fresh nonce per seal. Otherwise a reader could tell that two rows
+        // hold the same balance without opening either — which is most of what
+        // the seal exists to prevent.
+        let source = EnvMasterSeed::new(MASTER.into());
+        let once = source.seal_state(b"same").unwrap();
+        let twice = source.seal_state(b"same").unwrap();
+        assert_ne!(once, twice);
+        assert_eq!(
+            source.open_state(&once).unwrap(),
+            source.open_state(&twice).unwrap()
+        );
+    }
+
+    /// A BLOB THAT WILL NOT OPEN IS ABSENT, NOT AN ERROR — ruling 23's heal path.
+    ///
+    /// Every one of these is `None` rather than `Err`, because the caller must
+    /// replay and refresh rather than fail the job. An `Err` here would invite a
+    /// caller to treat a healable state as a fault.
+    #[test]
+    fn a_blob_that_will_not_open_reads_as_absent() {
+        let source = EnvMasterSeed::new(MASTER.into());
+        let good = source.seal_state(b"state").unwrap();
+
+        assert_eq!(source.open_state(b"").unwrap(), None, "empty");
+        assert_eq!(
+            source.open_state(&[0u8; 8]).unwrap(),
+            None,
+            "shorter than a nonce"
+        );
+        assert_eq!(source.open_state(&[0u8; 64]).unwrap(), None, "garbage");
+
+        // A FLIPPED BIT IN THE BODY. This is what the AEAD tag is for: a cipher
+        // without one would hand back plausible garbage and the replay would
+        // never fire.
+        let mut tampered = good.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        assert_eq!(source.open_state(&tampered).unwrap(), None, "tampered body");
+
+        // AND A DIFFERENT MASTER. A blob sealed elsewhere is not ours to trust.
+        let stranger = EnvMasterSeed::new(format!("{MASTER}ff"));
+        assert_eq!(
+            stranger.open_state(&good).unwrap(),
+            None,
+            "sealed under another master"
+        );
+    }
+
+    #[test]
+    fn the_seal_key_is_its_own_domain() {
+        // The label namespace is what keeps the sealing key from being an
+        // account's key wearing another hat.
+        let label = DerivationLabel::state_seal();
+        assert!(label.as_str().starts_with("state/"));
+        for other in [
+            DerivationLabel::issuer("state/prover-cache-v1"),
+            DerivationLabel::investor("state/prover-cache-v1"),
+            DerivationLabel::platform_tier0(),
+        ] {
+            assert_ne!(label, other);
+        }
     }
 
     #[test]

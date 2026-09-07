@@ -29,6 +29,7 @@ import {
   boolean,
   customType,
   foreignKey,
+  primaryKey,
   char,
   check,
   index,
@@ -810,7 +811,7 @@ export const orders = pgTable(
       name: "orders_tenant_verdict_fk",
     }),
     /**
-     * BOTH DIRECTIONS, on `verdicts_grant_has_no_ruleset`'s precedent — and the
+     * BOTH DIRECTIONS, on `verdicts_unjudged_has_no_ruleset`'s precedent — and the
      * precedent is the point. An implication (`status = 'submitted' OR
      * verdict_id IS NOT NULL`) would permit a SUBMITTED row CARRYING a verdict,
      * a state the sequence never produces and nothing downstream expects. A
@@ -1169,9 +1170,24 @@ export const verdicts = pgTable(
     id: id(),
     tenantId: tenantId(),
     /** The user the decision is about. */
-    subjectId: uuid("subject_id")
-      .notNull()
-      .references(() => users.id),
+    /**
+     * WHO WAS JUDGED — null exactly for `REFUSE_SETTLEMENT` (ruling 31).
+     *
+     * NOT NULL for every other action, and that guarantee is not weakened: it
+     * moved from the column to the biconditional below, which is stricter than
+     * the column was — it also refuses a settlement refusal that NAMES someone.
+     *
+     * A settlement refusal judges the SETTLEMENT, never a person. An investor we
+     * custody who appears on a leg of a stranger's settlement is not accused of
+     * anything, and a verdicts row bearing their id would hang an
+     * adverse-looking record on a user nobody judged. Several of our parties on
+     * one settlement would also force a pick among a tenant's possessions —
+     * precisely the pattern ruling 30 buried.
+     *
+     * Nothing is lost: the affected parties stay fully recoverable through
+     * `chain_settlement_legs` → `chain_investor_accounts` → `participations`.
+     */
+    subjectId: uuid("subject_id").references(() => users.id),
     action: text("action").notNull(),
     allowed: boolean("allowed").notNull(),
     /** Machine-readable reason codes, in `compliance`'s declared order. */
@@ -1188,6 +1204,19 @@ export const verdicts = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    /**
+     * REDUNDANT BY DESIGN — ruling 26, and it costs one small index.
+     *
+     * `(tenant_id, id)` is already unique; adding `allowed` makes the triple a
+     * legal FK target, so `chain_settlements` can reference the verdict AND its
+     * answer in ONE constraint. That is what lets the chain service — which
+     * holds no grant on this table at all (C21) — prove not just that a verdict
+     * exists but that it said what the mediate job claims it said.
+     *
+     * The alternative was to trust the enqueuer. Authorship checked beats
+     * authorship trusted: the author writes under a constraint that knows.
+     */
+    unique("verdicts_tenant_id_outcome_key").on(t.tenantId, t.id, t.allowed),
     index("verdicts_tenant_subject_idx").on(t.tenantId, t.subjectId),
     uniqueIndex("verdicts_tenant_reference_key").on(t.tenantId, t.reference),
     /** Composite-FK target for `orders.verdict_id` — see the note on `offerings`. */
@@ -1199,7 +1228,12 @@ export const verdicts = pgTable(
      * cannot say what it was judged against is not evidence of anything.
      */
     check(
-      "verdicts_grant_has_no_ruleset",
+      // RENAMED — ruling 31. The old name said `grant`, and the rule is no
+      // longer about grants: it always meant "versioned IFF ruleset-judged",
+      // and `GRANT_` was merely that family's first genus. A constraint whose
+      // name describes a narrower rule than it enforces is a constraint the
+      // next reader will misjudge.
+      "verdicts_unjudged_has_no_ruleset",
       // `\\_`, not `\_`. In a template literal `\_` is not an escape sequence, so
       // it collapses to a bare `_` before drizzle ever sees it — and `_` is
       // LIKE's single-character WILDCARD. The constraint then read "GRANT plus
@@ -1207,7 +1241,39 @@ export const verdicts = pgTable(
       // `isGrantAction`'s `startsWith("GRANT_")` all describe: `GRANTED` would
       // have been treated as a grant by the database and as an ordinary action
       // by the code.
-      sql`(${t.action} like 'GRANT\\_%') = (${t.rulesetVersion} is null)`,
+      //
+      // `REFUSE_SETTLEMENT` joins by NAME, never by pattern. It is deliberately
+      // not dressed as a `GRANT_`, because it is not one and a vocabulary that
+      // lies at its edges rots from them. A version names the rules that
+      // judged; no ruleset judges the default-refuse, and minting one would be
+      // "whatever is current" wearing a number — what `rulesets` already
+      // outlaws.
+      sql`(${t.action} like 'GRANT\\_%' or ${t.action} = 'REFUSE_SETTLEMENT') = (${t.rulesetVersion} is null)`,
+    ),
+    /**
+     * NO DEFENDANT — ruling 31, and BOTH directions.
+     *
+     * A settlement refusal names nobody, and nothing else may go unnamed. The
+     * `=` is what carries the second half: this is also the constraint that
+     * keeps `subject_id` mandatory everywhere it was before the column stopped
+     * saying so.
+     */
+    check(
+      "verdicts_settlement_refusal_has_no_subject",
+      sql`(${t.action} = 'REFUSE_SETTLEMENT') = (${t.subjectId} is null)`,
+    ),
+    /**
+     * NEVER YES — ruling 31.
+     *
+     * A refusal that allows is not an error state to be tested for; it is a
+     * sentence that must not parse. With this, the letter's whole semantics
+     * live in DDL: no defendant, no rulebook, never yes. An implication rather
+     * than an equivalence on purpose — plenty of OTHER actions are legitimately
+     * `allowed = false`.
+     */
+    check(
+      "verdicts_settlement_refusal_never_allows",
+      sql`${t.action} <> 'REFUSE_SETTLEMENT' or ${t.allowed} = false`,
     ),
   ],
 );
@@ -1285,7 +1351,7 @@ export const chainAssets = pgTable(
     /**
      * What the CHAIN says the total supply is — read back, never derived.
      *
-     * THE SECOND COLUMN EXISTS TO DISAGREE WITH THE FIRST (C47, #108). `supply`
+     * THE SECOND COLUMN EXISTS TO DISAGREE WITH THE FIRST (C49, #108). `supply`
      * above is the figure the operator requested; this is what the ledger
      * reports afterwards. Rendering the first in both places would have produced
      * an agreement indicator that agrees with itself, and an audit that cannot
@@ -1330,6 +1396,19 @@ export const chainAssets = pgTable(
       .on(t.onChainAssetId)
       .where(sql`${t.onChainAssetId} is not null`),
     check("chain_assets_decimals_zero", sql`${t.decimals} = 0`),
+    /**
+     * THE IDENTITY FITS THE IDENTITY'S WIDTH. `on_chain_asset_id` is documented
+     * above as the chain's `u32`, and was stored in an unbounded `bigint` with
+     * nothing but a unique index on it — so the column could hold a value the
+     * type it mirrors cannot. Narrowing one in the sidecar TRUNCATES: `2^32 + 1`
+     * becomes `1`, a perfectly valid id for a DIFFERENT asset, with no error to
+     * notice. `widths::asset_id` refuses at the boundary; this is the belt, the
+     * same pairing `supply` already has with `SUPPLY_CEILING`.
+     */
+    check(
+      "chain_assets_on_chain_id_fits_u32",
+      sql`${t.onChainAssetId} is null or (${t.onChainAssetId} >= 0 and ${t.onChainAssetId} <= 4294967295)`,
+    ),
     check(
       "chain_assets_supply_within_ceiling",
       sql`${t.supply} > 0 and ${t.supply} <= 100000000`,
@@ -1467,6 +1546,29 @@ export const chainSettlements = pgTable(
     origin: text("origin", { enum: ["platform", "external"] }).notNull(),
     /** Null exactly when `origin = 'external'` — see the biconditional. */
     orderId: uuid("order_id"),
+    /**
+     * THE SETTLEMENT NAMES ITS OWN ASSET — ruling 30.
+     *
+     * Before this column a settlement recorded no asset at all, and every
+     * consumer that needed one invented the same join:
+     * `join chain_assets ca on ca.tenant_id = cs.tenant_id ... limit 1`.
+     * That is correct only when a tenant holds exactly one tokenized asset —
+     * and nothing enforces that, since `chain_assets` is unique on `asset_id`,
+     * never on `tenant_id`. Two live queries guessed: the holdings delta on
+     * `ReceiverClaimed`, and the revert job's header, which took
+     * `on_chain_asset_id` from an arbitrary row and built a proof against it.
+     *
+     * The guess was not laziness. `fiamora_chain` holds no grant whatsoever on
+     * `orders`, `offerings` or `assets`, so the domain path that would answer
+     * the question is unreachable from the sidecar for BOTH origins. The only
+     * lawful answer is for the settlement to carry it, which is what this is.
+     *
+     * NOT NULL: a settlement whose asset is unknown is exactly the state that
+     * produced the defect. The value is in hand at both write sites — the
+     * ingest resolves it from the opened leg, the settle path from its own
+     * precondition — so nothing has to go looking for it.
+     */
+    chainAssetId: uuid("chain_asset_id").notNull(),
     /** The chain's 32-byte ref. Null until `SettlementCreated`. */
     settlementRef: bytea("settlement_ref"),
     /**
@@ -1483,12 +1585,39 @@ export const chainSettlements = pgTable(
       .default("pending"),
     /** The settlement-time verdict (C35) — the second run of the verdict. */
     verdictId: uuid("verdict_id"),
+    /**
+     * THE OUTCOME THE MEDIATOR WAS AUTHORISED BY — ruling 26.
+     *
+     * Written by the service beside `verdict_id`, and the widened FK
+     * `(tenant_id, verdict_id, verdict_allowed)` refuses the absent, the
+     * cross-tenant AND the MISMATCHED in one breath. A mediate job claiming
+     * "approved" against a verdict that said no cannot be recorded, so it cannot
+     * be signed.
+     *
+     * `accept` is then DERIVED from this column, never carried as a bare
+     * boolean: no truth value exists in the runner that the schema has not
+     * already sworn to.
+     */
+    verdictAllowed: boolean("verdict_allowed"),
     createdAt: createdAt(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
     rejectedAt: timestamp("rejected_at", { withTimezone: true }),
     revertedAt: timestamp("reverted_at", { withTimezone: true }),
   },
   (t) => [
+    /**
+     * BOTH OR NEITHER, and this is not tidiness — it closes a hole.
+     *
+     * A multi-column FK defaults to MATCH SIMPLE, which is NOT ENFORCED AT ALL
+     * when any of its columns is null. So `verdict_id` set with
+     * `verdict_allowed` null would slip past the widened key entirely and
+     * reintroduce exactly the trust ruling 26 removes. This CHECK is what makes
+     * the pair inseparable.
+     */
+    check(
+      "chain_settlements_verdict_pair",
+      sql`(${t.verdictId} is null) = (${t.verdictAllowed} is null)`,
+    ),
     index("chain_settlements_tenant_idx").on(t.tenantId),
     index("chain_settlements_state_idx").on(t.domainState),
     /** Composite-FK target for legs and holdings. */
@@ -1505,9 +1634,31 @@ export const chainSettlements = pgTable(
       foreignColumns: [orders.tenantId, orders.id],
       name: "chain_settlements_tenant_order_fk",
     }),
+    /**
+     * SAME-TENANT BY KEY (ADR-0015). The target
+     * `chain_assets_tenant_id_key` already existed — ruling 26's redundant
+     * unique, earning its second use — so a settlement cannot name an asset
+     * belonging to another tenant even if the id were guessed correctly.
+     */
     foreignKey({
-      columns: [t.tenantId, t.verdictId],
-      foreignColumns: [verdicts.tenantId, verdicts.id],
+      columns: [t.tenantId, t.chainAssetId],
+      foreignColumns: [chainAssets.tenantId, chainAssets.id],
+      name: "chain_settlements_tenant_chain_asset_fk",
+    }),
+    index("chain_settlements_chain_asset_idx").on(t.chainAssetId),
+    foreignKey({
+      // THREE COLUMNS — ruling 26. `(tenant_id, verdict_id)` proved a verdict
+      // EXISTS and was this tenant's; adding the outcome makes the same key
+      // prove it SAID WHAT THE JOB CLAIMS. One constraint refuses the absent,
+      // the cross-tenant and the mismatched, and the chain service still holds
+      // no read access to `verdicts` whatsoever (C21).
+      //
+      // The target is `verdicts_tenant_id_outcome_key`, a redundant unique that
+      // exists only to be referenced. RI checks are performed by Postgres with
+      // the table owner's reach, so this is an oracle across a grant wall: a
+      // writer proving facts about a table it cannot read.
+      columns: [t.tenantId, t.verdictId, t.verdictAllowed],
+      foreignColumns: [verdicts.tenantId, verdicts.id, verdicts.allowed],
       name: "chain_settlements_tenant_verdict_fk",
     }),
     check("chain_settlements_origin_check", sql`${t.origin} in ('platform', 'external')`),
@@ -1574,7 +1725,21 @@ export const chainSettlementLegs = pgTable(
       foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
       name: "chain_settlement_legs_tenant_settlement_fk",
     }),
-    check("chain_settlement_legs_amount_positive", sql`${t.amount} > 0`),
+    /**
+     * NON-NEGATIVE, NOT POSITIVE — and the difference is who raised the leg.
+     *
+     * An EXTERNAL settlement's legs are the chain's business: a stranger may
+     * raise whatever the pallet accepts, and refusing to record a leg the chain
+     * plainly holds would make this projection a lie about what happened. So
+     * zero is representable here.
+     *
+     * A leg WE raise for no tokens is a mistake, and it is refused at the seam
+     * as `LegNotPositive` — where the caller can see it, rather than as a
+     * constraint violation inside the sidecar after the job is queued. The pair
+     * is deliberate: the table records what the chain did, the seam governs what
+     * we ask for. Negative stays refused everywhere; there is no such leg.
+     */
+    check("chain_settlement_legs_amount_non_negative", sql`${t.amount} >= 0`),
     check(
       "chain_settlement_legs_sender_status_check",
       sql`${t.senderStatus} in ('pending', 'affirmed', 'rejected', 'finalized')`,
@@ -1623,12 +1788,34 @@ export const chainHoldingsEvents = pgTable(
     /** Null for the mint — issuance is not a settlement. */
     settlementId: uuid("settlement_id"),
     blockNumber: bigint("block_number", { mode: "bigint" }).notNull(),
+    /**
+     * THE HARVEST'S OTHER COORDINATE, and the reason this table can be replayed.
+     *
+     * `block_number` alone cannot separate two events in one block, so a
+     * re-interpreted block appended its deltas a second time and the projection
+     * double-counted — permanently, since nobody holds DELETE here. Carrying the
+     * event index lets the unique index below make replay a no-op: the
+     * idempotency `chain_events` has by construction, inherited by referencing
+     * the same coordinates (ruling 24).
+     */
+    eventIndex: integer("event_index").notNull(),
     observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
     createdAt: createdAt(),
   },
   (t) => [
     index("chain_holdings_events_tenant_idx").on(t.tenantId),
     index("chain_holdings_events_account_idx").on(t.chainAssetId, t.accountPublicKey),
+    /**
+     * ONE DELTA PER ACCOUNT PER EVENT. A single `ReceiverClaimed` moves two
+     * balances — minus the sender, plus the receiver — so the account key is
+     * part of the key and the event's coordinates are the rest. Written with
+     * `on conflict do nothing`, re-interpreting a block changes nothing.
+     */
+    uniqueIndex("chain_holdings_events_coordinates_key").on(
+      t.blockNumber,
+      t.eventIndex,
+      t.accountPublicKey,
+    ),
     foreignKey({
       columns: [t.tenantId, t.chainAssetId],
       foreignColumns: [chainAssets.tenantId, chainAssets.id],
@@ -1669,7 +1856,11 @@ export const chainJobs = pgTable(
     id: id(),
     tenantId: tenantId(),
     kind: text("kind", {
-      enum: ["tokenize", "provision_investor_account", "settle", "mediate", "claim", "revert"],
+      enum: ["tokenize", "provision_investor_account", "settle", "mediate", "claim", "revert",
+      // RULING 29 — ingesting is an obligation, not a side effect. An external
+      // settlement's row and its legs are recorded by a job, because a row with
+      // no job sits legless forever and a job with no row fails every drain.
+      "ingest"],
     }).notNull(),
     domainRef: text("domain_ref").notNull(),
     /**
@@ -1690,6 +1881,29 @@ export const chainJobs = pgTable(
      * per command would be four nullable columns, three of them always null.
      */
     params: jsonb("params"),
+    /**
+     * WHAT THIS JOB PRODUCED, when what it produced was a settlement — ruling 38.
+     *
+     * `domain_ref` is the job's IDENTITY: the reference it is idempotent on, and
+     * for a `settle` job that is the ORDER's id. So a platform settlement's only
+     * job names its order and nothing names the settlement, and the two commands
+     * that resolve a tenant from a settlement id — `sender-state` and
+     * `sender-affirm` — refused a freshly settled row with "no chain job names
+     * settlement …". `revert`, `mediate` and `ingest` happen to key on the
+     * settlement, which is why the gap showed only on the platform path.
+     *
+     * NOT `params`, DELIBERATELY. That column carries the producer's INTENT,
+     * authored at enqueue inside RLS (ruling 13). A settlement id is an OUTCOME
+     * the runner mints at run time, and writing it there would have the runner
+     * editing the intent it was handed — a boundary this schema is careful about
+     * everywhere else.
+     *
+     * Null until the runner creates the row, and null forever for every kind
+     * that produces no settlement. The composite FK is therefore MATCH SIMPLE
+     * and unenforced while null — the same shape and the same reason as
+     * `chain_settlements.order_id`.
+     */
+    settlementId: uuid("settlement_id"),
     state: text("state", { enum: ["queued", "running", "done", "failed"] })
       .notNull()
       .default("queued"),
@@ -1702,6 +1916,19 @@ export const chainJobs = pgTable(
   },
   (t) => [
     index("chain_jobs_tenant_idx").on(t.tenantId),
+    /** The lookup ruling 38 adds: settlement id → the tenant that holds it. */
+    index("chain_jobs_settlement_idx").on(t.settlementId),
+    /**
+     * SAME-TENANT BY KEY (ADR-0015). A job cannot record a settlement belonging
+     * to another tenant even if the id were guessed correctly — and since this
+     * column exists precisely so an UNCONTEXTED read can find a tenant from it,
+     * that guarantee is the point rather than a formality.
+     */
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "chain_jobs_tenant_settlement_fk",
+    }),
     index("chain_jobs_state_idx").on(t.state, t.nextAttemptAt),
     /**
      * THE IDEMPOTENCY KEY, AND A FAILED JOB FALLS OUT OF IT (rider 2 on #119).
@@ -1732,7 +1959,7 @@ export const chainJobs = pgTable(
       .where(sql`${t.state} <> 'failed'`),
     check(
       "chain_jobs_kind_check",
-      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert')`,
+      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest')`,
     ),
     check(
       "chain_jobs_state_check",
@@ -1915,6 +2142,96 @@ export const chainAssetSeats = pgTable(
  * stale ("last seen Ns ago") and none as three distinct things — C48a's rule
  * carries over: staleness is stated, never dressed as health.
  */
+/**
+ * THE PROVER'S WORKING STATE, SEALED — ruling 23, and the amendment that seals it.
+ *
+ * # Two classes of holdings fact, and this is the private one
+ *
+ * `AccountAssetState` is what the PROVER needs to build a proof at all: the
+ * balance, the counter, and the commitment openings (`rho`, `randomness`) that
+ * let an affirmation prove membership of the account's committed state. The
+ * chain stores only commitments and nullifiers — there is no plaintext state to
+ * fetch — so a prover that cannot remember cannot affirm.
+ *
+ * That is NOT the holdings projection. PR 11 owns what the world can observe;
+ * this is what the service needs privately to act, and the line between them is
+ * drawn by the grants: `fiamora_app` gets NOTHING here, not even SELECT. A
+ * display surface that could read this would make the private class public by
+ * accident, which is exactly the blur this comment exists to prevent.
+ *
+ * # A cache of a derivation, never an authority
+ *
+ * The state is derivable — `decrypt-balance` proved it — so this table is an
+ * optimisation over replay, and the CHAIN is the arbiter. On every use the
+ * cached state's commitment is checked against the account's current
+ * `AccountStateCommitment` leaf; a mismatch or an absence rebuilds by replaying
+ * the recorded operations in chain order and refreshes the row. A mismatch that
+ * survives replay halts loud: that is an unrecorded operation or a defect, and a
+ * finding either way.
+ *
+ * Deliberately stricter than the reference implementation, which persists the
+ * blob and trusts it. We persist and verify.
+ *
+ * # SENSITIVE: sealed at the application layer
+ *
+ * The opening material is plaintext-equivalent balance state. It sits inside the
+ * existing custodial boundary — this service already derives every key — but the
+ * blob is encrypted under a key derived from the master seed with its own
+ * derivation label, a domain distinct from every account and encryption key, and
+ * never stored. The table holds ciphertext and identifiers only.
+ *
+ * A blob that fails to decrypt or authenticate is treated exactly as an absent
+ * one: replay, refresh, log. That is a heal, not an error to paper over.
+ *
+ * What the seal buys: a database dump reveals nothing the domain tables do not
+ * already say. The amounts were always in `orders`, `chain_settlement_legs` and
+ * the ledger; what is now opaque at rest is the opening material.
+ */
+export const chainAccountStates = pgTable(
+  "chain_account_states",
+  {
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    /** The confidential account, by its public key — issuer or investor alike. */
+    accountPublicKey: bytea("account_public_key").notNull(),
+    chainAssetId: uuid("chain_asset_id").notNull(),
+    /**
+     * The sealed `AccountAssetState`. Ciphertext; never read by the app.
+     *
+     * No plaintext commitment column beside it: the commitment is derivable from
+     * the state, and a second copy would be a fact that could disagree with
+     * itself. Verification decrypts and recomputes.
+     */
+    sealedState: bytea("sealed_state").notNull(),
+    /**
+     * The block whose operation this state last folded in — provenance, not
+     * authority. Replay orders by the evidence rows' block numbers; this says
+     * how far the cache believes it has got.
+     */
+    observedBlock: bigint("observed_block", { mode: "number" }),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({
+      name: "chain_account_states_pk",
+      columns: [t.chainAssetId, t.accountPublicKey],
+    }),
+    index("chain_account_states_tenant_idx").on(t.tenantId),
+    unique("chain_account_states_tenant_id_key").on(t.tenantId, t.chainAssetId, t.accountPublicKey),
+    check(
+      "chain_account_states_account_key_width",
+      sql`octet_length(${t.accountPublicKey}) = 32`,
+    ),
+    foreignKey({
+      name: "chain_account_states_tenant_asset_fk",
+      columns: [t.tenantId, t.chainAssetId],
+      foreignColumns: [chainAssets.tenantId, chainAssets.id],
+    }),
+  ],
+);
+
 export const chainServiceStatus = pgTable("chain_service_status", {
   /**
    * Which service instance this is.
@@ -1939,3 +2256,133 @@ export const chainServiceStatus = pgTable("chain_service_status", {
   heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * THE WATCHER'S HARVEST — SPEC-0004 C23/C43/C47, per ruling 24.
+ *
+ * Every settlement-lifecycle event the watcher keeps, recorded in the chain's own
+ * coordinates and in the chain's own words. It is the substrate three other
+ * things stand on, and it exists because none of them worked without it.
+ *
+ * # `(block_number, event_index)` is the whole design
+ *
+ * That key is simultaneously the DEDUPE, the ORDINAL and the ORDER. Written with
+ * `on conflict do nothing`, reprocessing a block is idempotent by construction
+ * rather than by care — which is what C47 asks for and what nothing we owned
+ * could deliver: `chain_holdings_events` and `chain_evidence` carry surrogate
+ * keys only, no natural key, no `ON CONFLICT`, and nobody holds DELETE, so a
+ * replayed block double-counted them permanently and irreversibly.
+ *
+ * It is also the answer to a subtler gap: ruling 23's replay folds "recorded
+ * operations in chain order", and `block_number` ALONE cannot order two events
+ * in the same block. Chain order was not expressible before this column existed.
+ * The halt that accuses the watcher of an incomplete history is only as sound as
+ * this table is complete.
+ *
+ * # Verbatim, and only then interpreted
+ *
+ * `kind` is the chain's own event name and `payload` is the SCALE encoding,
+ * unaltered. There is deliberately NO CHECK pinning `kind` to the ten names we
+ * know: an eleventh is a fact we hold before it is a fact we understand, and a
+ * constraint here would stop the watcher on a runtime upgrade rather than
+ * surface the novelty. Interpretation happens downstream, where refusing is
+ * cheap and reversible (C43's "surfaced, never dropped").
+ *
+ * # Why this one carries no `tenant_id`
+ *
+ * Two reasons, and the first is structural. Ruling 24 requires the cursor to
+ * advance in the SAME TRANSACTION as the harvest it accounts for — but one
+ * finalized block carries events for several tenants, and `withTenant` pins a
+ * transaction to exactly one. A tenant-scoped harvest could not be written
+ * atomically with its cursor, which is the property the whole arrangement is for.
+ *
+ * The second is that there is nothing here to scope. Block number, event index,
+ * event name, settlement reference, SCALE bytes — every one is published on a
+ * public chain and readable by anyone. The tenant-meaningful facts (who, how
+ * much, which asset) are recovered by DECRYPTION and land in the derived,
+ * tenant-scoped tables. The harvest is what the chain said; the projections are
+ * what it means to a tenant. `chain_service_status` set this precedent (0031)
+ * and carries the same role-scoped policy shape.
+ *
+ * Foreign traffic never reaches this table at all: ruling 24 drops it unrecorded
+ * at classification, because other people's settlements are not ours to archive.
+ */
+export const chainEvents = pgTable(
+  "chain_events",
+  {
+    id: id(),
+    /** The finalized block. Only finalized blocks are consumed (ruling 24). */
+    blockNumber: bigint("block_number", { mode: "number" }).notNull(),
+    /** Position within that block's event list — the intra-block ordinal. */
+    eventIndex: integer("event_index").notNull(),
+    /** The chain's own name for it. Unconstrained, deliberately — see above. */
+    kind: text("kind").notNull(),
+    /**
+     * The settlement this event belongs to. Present for all ten settlement-
+     * lifecycle kinds: carried directly by `SettlementCreated` and
+     * `SettlementStatusUpdated`, and reached through `LegRef.settlement` by the
+     * eight per-leg kinds.
+     */
+    settlementRef: bytea("settlement_ref").notNull(),
+    /** The leg, for the eight per-leg kinds. Null for the two settlement-level ones. */
+    legId: integer("leg_id"),
+    /** The SCALE-encoded event, unaltered. The fact, as opposed to our reading of it. */
+    payload: bytea("payload").notNull(),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    /**
+     * THE IDEMPOTENCY. `on conflict do nothing` against this index is what makes
+     * reprocessing a block a no-op instead of a duplicate.
+     */
+    uniqueIndex("chain_events_block_position_key").on(t.blockNumber, t.eventIndex),
+    /** The join every downstream reader makes, in chain order. */
+    index("chain_events_settlement_idx").on(t.settlementRef, t.blockNumber, t.eventIndex),
+    check("chain_events_settlement_ref_width", sql`octet_length(${t.settlementRef}) = 32`),
+    check("chain_events_leg_id_range", sql`${t.legId} is null or (${t.legId} >= 0 and ${t.legId} < 256)`),
+    check("chain_events_block_positive", sql`${t.blockNumber} >= 0 and ${t.eventIndex} >= 0`),
+  ],
+);
+
+/**
+ * HOW FAR THE WATCHER HAS READ — ruling 24's cursor.
+ *
+ * One row. It advances in the SAME TRANSACTION as the harvest rows it accounts
+ * for, so the cursor commits with its harvest or neither does. That is the only
+ * arrangement under which "we have consumed every event up to block N" is a
+ * statement rather than a hope — and ruling 23's halt depends on it being a
+ * statement.
+ *
+ * NOT `chain_service_status.last_synced_block`, which was already taken and means
+ * something else: that column reports the block at which the CHAIN last moved its
+ * account-tree root, is overwritten every sixty-second report cycle, and is
+ * written outside any transaction. Bending it would have produced a cursor that
+ * silently went backwards.
+ *
+ * FINALIZED BLOCKS ONLY. Polymesh finalizes under GRANDPA, and a finalized block
+ * cannot be reorganized short of chain catastrophe — so the reorg question is
+ * answered by declining to consume anything reorganizable, at a cost of seconds
+ * of lag this system already pays elsewhere.
+ */
+export const chainWatcherCursor = pgTable(
+  "chain_watcher_cursor",
+  {
+    /** Exactly one row, and the CHECK is what makes that structural. */
+    id: text("id").primaryKey(),
+    /** The last finalized block whose events are fully harvested. */
+    lastFinalizedBlock: bigint("last_finalized_block", { mode: "number" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    /**
+     * A SMALL NAMED SET, not one row. The watcher's position and the
+     * interpreter's are different facts moving at different speeds: the harvest
+     * must be able to run ahead while interpretation catches up, and collapsing
+     * them would make a slow interpreter look like a stalled watcher. Still a
+     * CHECK rather than free text, so a typo is a refusal instead of a third
+     * cursor nobody advances.
+     */
+    check("chain_watcher_cursor_named", sql`${t.id} in ('watcher', 'interpreter')`),
+    check("chain_watcher_cursor_block_positive", sql`${t.lastFinalizedBlock} >= 0`),
+  ],
+);

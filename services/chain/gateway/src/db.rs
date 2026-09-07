@@ -47,6 +47,21 @@ pub struct ChainDb {
 }
 
 impl ChainDb {
+    /// THE ONE DOOR TO A DATABASE for every subcommand — ruling 35.
+    ///
+    /// `interpret-once` reached `CHAIN_DATABASE_URL` straight from the process
+    /// environment without calling `Config::from_env()`, which is this service's
+    /// only `.env` loader. It therefore ran in a shell that had sourced `.env`
+    /// by hand and failed in a clean one, reporting the variable's absence
+    /// rather than the omission that caused it.
+    ///
+    /// Taking a `&Config` is what makes the omission unrepresentable: the
+    /// environment is loaded by the act of having one. `connect` remains for the
+    /// tests, which build URLs directly and deliberately.
+    pub async fn from_config(config: &crate::config::Config) -> Result<Self> {
+        Self::connect(&config.database_url).await
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new()
             // Small on purpose. The sidecar is one process doing one thing at a
@@ -86,6 +101,36 @@ impl ChainDb {
             .await
             .context("could not set tenant context")?;
 
+        let out = body(&mut tx).await?;
+        tx.commit().await.context("commit")?;
+        Ok(out)
+    }
+
+    /// A TRANSACTION OVER THE UNTENANTED TABLES, and only those.
+    ///
+    /// Exists for one requirement, ruling 24's: the watcher's cursor must advance
+    /// in the SAME transaction as the harvest rows it accounts for — the cursor
+    /// commits with its harvest or neither does. Without that, "every event up to
+    /// block N is consumed" is a hope, and ruling 23's halt (which accuses the
+    /// watcher of an incomplete history) rests on it being a fact.
+    ///
+    /// `with_tenant` cannot serve: it pins a transaction to exactly one tenant,
+    /// and a finalized block carries events for several. That is also why the two
+    /// tables it writes carry no `tenant_id` — see migration 0036.
+    ///
+    /// NAMED TO BE OBVIOUS, like `untenanted_pool` beside it. Nothing
+    /// tenant-scoped may be touched in here: no `app.tenant_id` is set, so an
+    /// RLS-protected table would return nothing and report no error, which is the
+    /// worst failure shape available.
+    pub async fn untenanted_transaction<T, F>(&self, body: F) -> Result<T>
+    where
+        F: for<'a> FnOnce(
+            &'a mut Transaction<'static, Postgres>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + 'a>,
+        >,
+    {
+        let mut tx = self.pool.begin().await.context("begin")?;
         let out = body(&mut tx).await?;
         tx.commit().await.context("commit")?;
         Ok(out)

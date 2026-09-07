@@ -338,6 +338,11 @@ pub fn investor_label_for(domain_ref: &str) -> Result<DerivationLabel> {
 /// Idempotent by asking the chain, not by a local flag (C30). A retry after an
 /// ambiguous failure reads the account's state and adopts it if present.
 pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence>> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{AccountRegistrationProof, PolymeshLimits};
 
     // BOTH ACCOUNTS, and the second one is a lesson paid for on chain.
@@ -429,6 +434,69 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
 /// So this records the tracked nonce before, and reads it back after: the client
 /// writes `nonce + 1` on a successful submission, which is what the submission
 /// actually used.
+/// HOW A SUBMISSION FAILED, typed — because the three ways differ in what the
+/// caller is allowed to do next, and a string cannot carry that.
+///
+/// | outcome | did it land? | is a retry safe? |
+/// |---|---|---|
+/// | `PoolRefused` | no — nothing was accepted | yes, freely |
+/// | `Refused` | YES, and the chain named its reason | no — a blind retry repeats it |
+/// | `ResultLost` | unknown (#115's window) | not before checking the on-chain nonce |
+///
+/// # Why `Refused` is not classified further here
+///
+/// The tempting next step is to parse the reason for `NullifierAlreadyUsed` and
+/// branch on it. That would be rule 15's mirror in prose: `as_short_doc()` returns
+/// the error's first DOC LINE, so the matcher would be pinned to upstream's
+/// wording and would drift silently the day it is reworded — agreeing with itself
+/// forever.
+///
+/// So the caller does not ask the string what happened. It RE-RESOLVES the prover
+/// state (`prover_state::state_for`), and the leaf-and-nullifier pair answers
+/// directly: still current means the refusal was something else and is a typed
+/// domain refusal; superseded means the cache was overtaken between check and
+/// submit, and the heal is the reply. Asking the chain instead of the message is
+/// the same discipline the currency check already rests on.
+#[derive(Debug, thiserror::Error)]
+pub enum SubmitFailure {
+    #[error("{step}: the pool refused the submission ({detail})")]
+    PoolRefused { step: String, detail: String },
+    #[error("{step}: included, and the chain refused it — {reason}")]
+    Refused { step: String, reason: String },
+    #[error(
+        "{step}: submitted, but the result was not retrieved (may have landed — #115): {detail}"
+    )]
+    ResultLost { step: String, detail: String },
+}
+
+impl SubmitFailure {
+    /// Did this definitely NOT land? Only the pool refusal can promise that.
+    ///
+    /// EXHAUSTIVE ON PURPOSE, not `matches!`. Getting this wrong lets a caller
+    /// retry something that landed — a double submission of a money-moving
+    /// extrinsic. A `matches!` would answer `false` for a variant added later and
+    /// say nothing about it; an exhaustive `match` makes that addition a COMPILE
+    /// ERROR, so the next person has to decide rather than inherit a default.
+    pub fn nothing_landed(&self) -> bool {
+        match self {
+            SubmitFailure::PoolRefused { .. } => true,
+            SubmitFailure::Refused { .. } => false,
+            SubmitFailure::ResultLost { .. } => false,
+        }
+    }
+
+    /// Did the chain answer with a decision, rather than the answer being lost?
+    /// The caller re-resolves on this; see the type's own note on why it is not
+    /// classified further here. Exhaustive for the same reason as above.
+    pub fn is_decision(&self) -> bool {
+        match self {
+            SubmitFailure::Refused { .. } => true,
+            SubmitFailure::PoolRefused { .. } => false,
+            SubmitFailure::ResultLost { .. } => false,
+        }
+    }
+}
+
 async fn submit(
     ctx: &mut BurstContext,
     step: &str,
@@ -453,8 +521,10 @@ async fn submit(
             eprintln!("    error Display : {e}");
             eprintln!("    error Debug   : {e:?}");
             // Nothing was accepted, so nothing can have landed. Safe to retry.
-            return Err(anyhow::anyhow!("{e}"))
-                .with_context(|| format!("{step}: the pool refused the submission"));
+            return Err(anyhow::Error::new(SubmitFailure::PoolRefused {
+                step: step.to_string(),
+                detail: format!("{e}"),
+            }));
         }
     };
 
@@ -481,18 +551,59 @@ async fn submit(
     // Measured, not assumed: on the reproduction the client advanced its nonce to
     // 64 (so the node accepted at 63) and the ON-CHAIN nonce stayed 63 — accepted
     // into the pool, never included. The distinction is the whole diagnosis.
-    if let Err(e) = res.ok().await {
-        eprintln!("  {step}: SUBMITTED, BUT THE RESULT WAS NOT RETRIEVED");
-        eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
-        eprintln!("    error Display     : {e}");
-        eprintln!("    error Debug       : {e:?}");
-        eprintln!(
-            "    THE NODE TOOK THIS EXTRINSIC. Whether it landed is unknown from here — \
-             compare the signer's ON-CHAIN nonce before retrying (#115)."
-        );
-        return Err(anyhow::anyhow!("{e}")).with_context(|| {
-            format!("{step}: submitted, but the result was not retrieved (may have landed — #115)")
-        });
+    // PHASE 2 IS ITSELF TWO OUTCOMES, and `res.ok()` collapses them.
+    //
+    // `ok()` returns `Err` both when the result could not be retrieved (`None` —
+    // #115's window, where landing is genuinely unknown) and when the extrinsic
+    // was INCLUDED AND DISPATCHED WITH AN ERROR (`Failed`). Those are opposites.
+    // A dispatch failure is the most certain outcome there is: it landed, the fee
+    // is spent, and the chain named its reason. Reporting it under "whether it
+    // landed is unknown" is the same conflation phase 1 and phase 2 were split to
+    // end (#113/#115) — surviving one level further in.
+    //
+    // The distinction is load-bearing rather than cosmetic: an unknown result must
+    // not be retried without checking the on-chain nonce, whereas a named refusal
+    // must not be retried BLINDLY at all. It is decision-class, and it routes to
+    // re-resolve-and-heal (ruling 15).
+    match res.extrinsic_result().await {
+        Ok(Some(r)) if r.is_success() => {}
+        Ok(Some(r)) => {
+            let reason = match r.ok() {
+                Err(e) => format!("{e}"),
+                // `is_success` was false, so `ok()` is an `Err` — but the
+                // compiler cannot know that and a lie here would be worse than
+                // a clumsy sentence.
+                Ok(()) => "the chain reported a failure it did not name".to_string(),
+            };
+            eprintln!("  {step}: INCLUDED, AND THE CHAIN REFUSED IT");
+            eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
+            eprintln!("    reason            : {reason}");
+            eprintln!(
+                "    THIS LANDED. The refusal is the chain's own answer, recorded on chain — \
+                 it is a decision, not a fault, and a blind retry repeats it."
+            );
+            return Err(anyhow::Error::new(SubmitFailure::Refused {
+                step: step.to_string(),
+                reason,
+            }));
+        }
+        Ok(None) | Err(_) => {
+            let detail = match res.extrinsic_result().await {
+                Err(e) => format!("{e}"),
+                _ => "the node returned no extrinsic result".to_string(),
+            };
+            eprintln!("  {step}: SUBMITTED, BUT THE RESULT WAS NOT RETRIEVED");
+            eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
+            eprintln!("    error             : {detail}");
+            eprintln!(
+                "    THE NODE TOOK THIS EXTRINSIC. Whether it landed is unknown from here — \
+                 compare the signer's ON-CHAIN nonce before retrying (#115)."
+            );
+            return Err(anyhow::Error::new(SubmitFailure::ResultLost {
+                step: step.to_string(),
+                detail,
+            }));
+        }
     }
 
     Ok(res)
@@ -651,6 +762,11 @@ pub fn build_settlement_proof(
     amount: u64,
     asset_root: &AssetRootAtBlock,
 ) -> Result<BuiltSettlement> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits, SettlementBuilder};
 
     // The asset's seats as the burst created them: ONE platform key holding both
@@ -888,6 +1004,11 @@ pub async fn register_account_assets(
     ctx: &mut BurstContext,
     asset_id: u32,
 ) -> Result<(Vec<polymesh_dart::AccountAssetState>, Option<Evidence>)> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{BatchedAccountAssetRegistrationProof, PolymeshLimits};
 
     // ChaCha20 seeded from the OS, not `thread_rng()`. `thread_rng` is `Rc`-backed
@@ -935,6 +1056,11 @@ pub async fn mint_asset(
     asset_id: u32,
     supply: u64,
 ) -> Result<Option<Evidence>> {
+    // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
+    // after the first is a load and a branch — which is what lets it sit at every
+    // entry that can reach proving rather than on a list somebody maintains.
+    // Structural beats audited: the gate IS the door.
+    crate::warm_dart_parameters();
     use polymesh_dart::{AssetMintingProof, PolymeshLimits};
 
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
@@ -1089,6 +1215,413 @@ pub async fn run(
     ))
 }
 
+/// BUILDS THE MEDIATOR'S AFFIRMATION — pure, and that is deliberate.
+///
+/// No chain, no submission, no database. Everything it needs is an argument, so
+/// the construction can be exercised in the deterministic gate exactly as tier
+/// 2's decryption is (C54), and only the submission needs a node.
+///
+/// # `accept` arrives already proven
+///
+/// The caller does not decide it. Ruling 26 puts the outcome in the job's params
+/// as a NAMED value and the widened key
+/// `chain_settlements_tenant_verdict_fk (tenant_id, verdict_id, verdict_allowed)`
+/// refuses the absent, the cross-tenant and the mismatched alike — so by the
+/// time a boolean reaches this function, the database has sworn a persisted
+/// verdict of this tenant's said exactly that. No truth value exists here that
+/// the schema has not already confirmed.
+///
+/// # The seat index is read, not assumed
+///
+/// `key_index` says WHICH mediator we are, and it indexes into the asset's
+/// registered encryption-key set. Our `create_asset` puts one platform key at
+/// index 0 holding both roles, but the caller reads that from
+/// `chain_asset_seats` rather than writing `0` here — the seats rider, and the
+/// reason an asset registered differently would otherwise affirm as the wrong
+/// mediator or fail to decrypt at all.
+pub fn build_mediator_affirmation(
+    leg_ref: &polymesh_dart::LegRef,
+    leg: &polymesh_dart::LegEncrypted,
+    seat: &crate::keys::ConfidentialKeys,
+    key_index: u8,
+    accept: bool,
+) -> Result<polymesh_dart::MediatorAffirmationProof<polymesh_dart::PolymeshLimits>> {
+    crate::warm_dart_parameters();
+
+    // THE MEDIATOR'S OWN SLICE OF THE LEG. A leg carries an encryption per
+    // registered mediator; this takes ours by index, and fails rather than
+    // guessing if the asset has no seat there.
+    let mine = leg.mediator_encryption(key_index).map_err(|e| {
+        anyhow::anyhow!(
+            "the leg carries no mediator encryption at seat {key_index}: {e:?} — the asset's \
+             registered seats and the index we affirmed under disagree"
+        )
+    })?;
+
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::MediatorAffirmationProof::new(
+        &mut rng,
+        leg_ref,
+        &mine,
+        seat.inner(),
+        key_index,
+        accept,
+    )
+    .map_err(|e| anyhow::anyhow!("build the mediator affirmation: {e:?}"))
+}
+
+/// Submits a mediator affirmation and confirms it.
+///
+/// The two-phase `submit` is used like every other extrinsic here, so a pool
+/// refusal and a lost result stay distinguishable (#113/#115) and an included
+/// dispatch failure is a decision rather than an unknown.
+pub async fn submit_mediator_affirmation(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::MediatorAffirmationProof<polymesh_dart::PolymeshLimits>,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &proof.encode()[..]).context("the affirmation into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .mediator_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "mediator_affirmation", call).await?;
+    confirm("mediator_affirmation", &mut res).await
+}
+
+/// Reads a settlement's leg ciphertext from the chain.
+///
+/// FROM THE CHAIN, NOT OUR TABLES. The mediator's encryption slice is carved out
+/// of this exact ciphertext, and the proof is built against it — a local copy
+/// could differ in a way only the verifier would notice, by which point the
+/// failure is a round trip and a rejected extrinsic in the permanent record
+/// rather than a question we could have asked first.
+pub async fn read_settlement_leg(
+    ctx: &BurstContext,
+    settlement: polymesh_dart::SettlementRef,
+    leg_id: u8,
+) -> Result<polymesh_dart::LegEncrypted> {
+    let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
+        Decode::decode(&mut &settlement.encode()[..])
+            .context("the reference as the chain's own type")?;
+    let raw = ctx
+        .api
+        .query()
+        .confidential_assets()
+        .settlement_legs(chain_ref, leg_id)
+        .await
+        .context("read the settlement leg")?
+        .with_context(|| {
+            format!(
+                "the chain holds no leg {leg_id} for this settlement — it may already have been \
+                 finalized, which cleans its legs up"
+            )
+        })?;
+    Decode::decode(&mut &raw.encode()[..]).context("the leg as the prover's type")
+}
+
+/// The account-tree config every affirmation in this slice proves against.
+type AccountTree = polymesh_dart::curve_tree::AccountTreeConfig;
+
+/// BUILDS THE SENDER'S AFFIRMATION — pure, and it ADVANCES THE STATE.
+///
+/// # The `&mut` is the whole hazard
+///
+/// The proof does not read the account state, it MOVES it: balance down,
+/// counter on, `rho` and `randomness` rotated, with the successor parked in
+/// `pending_state`. That advance happens here, at BUILD time, before anything
+/// has been submitted — so a proof built and then lost leaves the caller holding
+/// a state the chain never accepted.
+///
+/// Ruling 23 is what makes that survivable: the cache is written only after
+/// inclusion, so a lost submission leaves it BEHIND the chain rather than ahead,
+/// and the leaf-and-nullifier check heals it by replay on next use. Callers must
+/// therefore `commit_pending_state` only once inclusion is confirmed.
+///
+/// # The replica is fresh per proof (F-A)
+///
+/// `tree` is an argument rather than something this reaches for, because the
+/// freshness is the CALLER's discipline and a stale replica is not something a
+/// pure function can detect. The proof binds to the tree's block, and the
+/// verifier looks that block up — F5's lesson, which cost a cold-path failure.
+pub fn build_sender_affirmation(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    amount: u64,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::SenderAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>> {
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::SenderAffirmationProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        amount,
+        leg,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the sender affirmation: {e:?}"))
+}
+
+/// BUILDS THE RECEIVER'S AFFIRMATION — pure, and it advances the state too.
+///
+/// NO AMOUNT ARGUMENT, and that is not an omission. The receiver does not state
+/// what it is receiving: the amount is inside the leg, and the receiver proves
+/// against what the sender encrypted rather than against a number it supplies.
+/// A receiver that could name its own amount could name a different one.
+pub fn build_receiver_affirmation(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::ReceiverAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>> {
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::ReceiverAffirmationProof::new(&mut rng, keys.inner(), leg_ref, leg, state, tree)
+        .map_err(|e| anyhow::anyhow!("build the receiver affirmation: {e:?}"))
+}
+
+/// BUILDS THE RECEIVER'S CLAIM — pure, and it advances the state like the rest.
+///
+/// # The receiver names an amount here, having named none when it affirmed
+///
+/// `ReceiverAffirmationProof` takes no amount: the receiver proves against what
+/// the SENDER encrypted, so it cannot name a different one. The claim is the
+/// other side of that — by now the receiver has decrypted the leg and is taking
+/// a specific quantity into its own balance, and the verifier checks the balance
+/// went UP and the counter came DOWN. Naming it is how the claim says what it is
+/// claiming; the leg is what stops it naming something else.
+///
+/// # Claiming is what "settled" means (C38)
+///
+/// `Executed` is not settled — the sender is debited and the receiver holds
+/// nothing spendable until this lands. This proof is the transition the
+/// investor's plain words wait for.
+pub fn build_receiver_claim(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    amount: u64,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::ReceiverClaimProof<polymesh_dart::PolymeshLimits, AccountTree>> {
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::ReceiverClaimProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        amount,
+        leg,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the receiver claim: {e:?}"))
+}
+
+/// Submits a receiver claim and confirms it.
+pub async fn submit_receiver_claim(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::ReceiverClaimProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &proof.encode()[..]).context("the claim into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .receiver_claim(chain_proof)?;
+    let mut res = submit(ctx, "receiver_claim", call).await?;
+    confirm("receiver_claim", &mut res).await
+}
+
+/// BUILDS THE SENDER'S REVERT — C40, and the other end of an affirmation.
+///
+/// # What a revert is, in the balance
+///
+/// The crate generates this from `with_balance!` with
+/// `verifier_has_balance_decreased: Some(false)` and
+/// `verifier_has_counter_decreased: Some(true)` — the balance goes back UP and
+/// the counter comes back DOWN. It is the sender's affirmation undone, not a
+/// second movement, which is why the amount is the same one the affirmation
+/// committed.
+///
+/// # Why the platform drives it
+///
+/// A refusal that leaves a balance locked is not a refusal. When the mediator
+/// rejects, the sender's tokens stay encumbered until someone reverts, and for
+/// every sender whose keys we hold — by the closed-holder invariant, every
+/// sender with a balance on our assets — that someone is us. A keyless-to-us
+/// sender's revert is their own; ours is issued promptly and on-chain precisely
+/// so theirs is unblocked (C36a).
+pub fn build_sender_revert(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    amount: u64,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>>
+{
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::SenderRevertAffirmationProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        amount,
+        leg,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the sender revert: {e:?}"))
+}
+
+/// Submits a sender revert and confirms it.
+/// Submits a sender affirmation — the act that ENCUMBERS the sender's balance.
+///
+/// A TEST-HARNESS SUBMITTER, and the only caller is `chain::sender_affirm`.
+/// There is no runner for the sender side (register entry 17 carries the
+/// claim/affirm wiring to PR 9); this exists so the gate can perform by hand
+/// the one act Part 4's four readings measure, and nothing in the production
+/// drain reaches it.
+///
+/// The pallet call is `sender_affirmation`, read from the committed metadata
+/// rather than remembered.
+/// H1'S DOOR — submits a `create_settlement` whose reference was NEVER recorded.
+///
+/// # Why this exists, and why it is fenced
+///
+/// Production's `submit_settlement` demands a `ReferencePersisted` token that
+/// only `reconcile::record_settlement_ref` can mint, so "submitting before
+/// recording does not compile" (F1). F1's guarantee is precisely: **a settlement
+/// THE PLATFORM raises is recorded before it is submitted.**
+///
+/// A stranger's settlement is not platform-raised — that is the entire point of
+/// H1. The watcher must classify it `origin='external'` on its OWN evidence,
+/// which it can only do if no row of ours anticipates it. So this door does not
+/// breach F1's guarantee; it exists so the gate can simulate a party F1 never
+/// governed.
+///
+/// THE FENCE EXISTS BECAUSE A DOOR IS A DOOR. Built without `--features
+/// harness`, this function is not in the binary, so no argument about who may
+/// call it can arise.
+#[cfg(feature = "harness")]
+pub async fn submit_unrecorded_settlement(
+    ctx: &mut BurstContext,
+    built: &BuiltSettlement,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &built.encoded[..]).context("proof into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .create_settlement(chain_proof)?;
+    let mut res = submit(ctx, "create_settlement (UNRECORDED, harness)", call).await?;
+    confirm("create_settlement (UNRECORDED, harness)", &mut res).await
+}
+
+/// H1'S PROOF — a settlement built from a STRANGER's keys against OUR asset.
+///
+/// Mirrors `build_settlement` with two differences that are the whole point:
+/// the sender and receiver are the stranger's own keys, and the asset's seats
+/// are READ FROM THE CHAIN rather than assumed from our platform key. A real
+/// stranger has no access to our database; it reads the asset's registered
+/// mediator and auditor keys off the ledger, which is public, and encrypts to
+/// them. That is what makes our watcher able to open the leg at all.
+#[cfg(feature = "harness")]
+#[allow(clippy::too_many_arguments)]
+pub fn build_stranger_settlement(
+    sender: &crate::keys::ConfidentialKeys,
+    receiver: &crate::keys::ConfidentialKeys,
+    asset_id: u32,
+    amount: u64,
+    mediator_keys: &[polymesh_dart::EncryptionPublicKey],
+    auditor_keys: &[polymesh_dart::EncryptionPublicKey],
+    mediator_accounts: &[polymesh_dart::AccountPublicKey],
+    asset_root: &AssetRootAtBlock,
+) -> Result<BuiltSettlement> {
+    crate::warm_dart_parameters();
+    use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits, SettlementBuilder};
+
+    let pairs: Vec<_> = mediator_accounts
+        .iter()
+        .zip(mediator_keys.iter())
+        .map(|(a, e)| (*a, *e))
+        .collect();
+    let asset_state = AssetState::new::<PolymeshLimits>(asset_id, &pairs, auditor_keys)
+        .map_err(|e| anyhow::anyhow!("asset state for {asset_id} from chain-read seats: {e:?}"))?;
+
+    let mut leg = LegBuilder::new(
+        sender.inner().public_keys(),
+        receiver.inner().public_keys(),
+        asset_state,
+        amount,
+        Vec::new(),
+    );
+    leg.config.reveal_asset_id = true;
+
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    let proof = SettlementBuilder::<PolymeshLimits>::new_root(
+        b"fiamora",
+        asset_root.block_number,
+        asset_root.root.clone(),
+    )
+    .leg(leg)
+    .build(&mut rng)
+    .map_err(|e| anyhow::anyhow!("build stranger settlement proof: {e:?}"))?;
+
+    let settlement_ref = proof.settlement_ref().0.to_vec();
+    let encoded = proof.encode();
+    println!(
+        "  stranger settlement proof: {} bytes, bound to asset root at block {} ({}s old) — ref 0x{}",
+        encoded.len(),
+        asset_root.block_number,
+        asset_root.age.as_secs(),
+        hex::encode(&settlement_ref)
+    );
+    Ok(BuiltSettlement {
+        settlement_ref,
+        encoded,
+    })
+}
+
+pub async fn submit_sender_affirmation(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::SenderAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof = Decode::decode(&mut &proof.encode()[..])
+        .context("the sender affirmation into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .sender_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "sender_affirmation", call).await?;
+    confirm("sender_affirmation", &mut res).await
+}
+
+pub async fn submit_sender_revert(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof =
+        Decode::decode(&mut &proof.encode()[..]).context("the revert into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .sender_revert_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "sender_revert_affirmation", call).await?;
+    confirm("sender_revert_affirmation", &mut res).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1185,6 +1718,12 @@ mod tests {
     /// now watched by the deterministic gate rather than only by a dial.
     #[test]
     fn a_settlement_builder_without_a_root_refuses_to_build() {
+        // GATED HERE, not only through `probe_leg`. The census guard cannot see
+        // that a helper called on the line above happens to warm the parameters,
+        // and it should not have to: a test reordered so the builder runs first
+        // would be ungated with nothing to notice. It is a `Once` — a load and a
+        // branch — so stating it at the door is cheaper than reasoning about it.
+        crate::warm_dart_parameters();
         let (leg, mut rng) = probe_leg();
         let err = SettlementBuilder::<polymesh_dart::PolymeshLimits>::new(b"fiamora")
             .leg(leg)
@@ -1202,6 +1741,12 @@ mod tests {
     /// about legs, keys or parameters being wrong.
     #[test]
     fn a_settlement_builder_with_a_root_builds() {
+        // GATED HERE, not only through `probe_leg`. The census guard cannot see
+        // that a helper called on the line above happens to warm the parameters,
+        // and it should not have to: a test reordered so the builder runs first
+        // would be ungated with nothing to notice. It is a `Once` — a load and a
+        // branch — so stating it at the door is cheaper than reasoning about it.
+        crate::warm_dart_parameters();
         let (leg, mut rng) = probe_leg();
         let root = empty_asset_root();
         let proof =
@@ -1220,7 +1765,9 @@ mod tests {
     fn probe_leg() -> (polymesh_dart::LegBuilder, rand_chacha::ChaCha20Rng) {
         use crate::keys::MasterKeySource as _;
         use polymesh_dart::{AssetState, LegBuilder, PolymeshLimits};
-        polymesh_dart::init::init_params().expect("parameters initialise offline");
+        // THE ONE GATE (see `warm_dart_parameters`). A bare `init_params()` here
+        // raced the prover-state tests' proof work and deadlocked rayon.
+        crate::warm_dart_parameters();
         // 32 bytes of nothing — the keys only have to be well-formed.
         const MASTER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let source = crate::keys::EnvMasterSeed::new(MASTER.into());
@@ -1392,5 +1939,612 @@ mod tests {
         let contract = crate::jobs::tests_support::committed_contract();
         let label = subject_label_for(contract.get("params")).unwrap();
         assert_eq!(label.as_str(), format!("issuer/{ENTITY_A}"));
+    }
+
+    /// THE MEDIATOR'S AFFIRMATION, BUILT OFFLINE — the first proof this PR signs.
+    ///
+    /// No chain: a leg is encrypted to our seat directly, the mediator's slice is
+    /// taken out of it by index, and the proof is built and VERIFIED against that
+    /// same slice. `verify` is the crate's own check, so this is not a test that
+    /// the constructor returned something — it is a test that what it returned
+    /// satisfies the verifier the pallet will run.
+    ///
+    /// Both directions, because `accept` is the whole decision: an approval and a
+    /// rejection must each build and each verify, and a constructor that ignored
+    /// the flag would pass a test that only tried one.
+    #[test]
+    fn the_mediator_affirmation_builds_and_verifies_both_ways() {
+        use polymesh_dart::{AssetState, Leg, LegRef, PolymeshLimits, SettlementRef};
+        crate::warm_dart_parameters();
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let issuer = source
+            .confidential(&DerivationLabel::issuer("aff-e1"))
+            .expect("issuer");
+        let investor = source
+            .confidential(&DerivationLabel::investor("aff-p1"))
+            .expect("investor");
+
+        // The asset registers our platform key at index 0 holding BOTH roles,
+        // exactly as `create_asset` does.
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(11, &[(p.acct, p.enc)], &[p.enc])
+            .expect("an asset state");
+        let (enc_keys, med_keys) = asset
+            .get_encryption_and_mediator_keys()
+            .expect("the seat's keys");
+
+        let leg = Leg::new(
+            issuer.inner().public_keys().enc,
+            investor.inner().public_keys().enc,
+            11,
+            500,
+        )
+        .expect("a leg");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = leg
+            .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+
+        let leg_ref = LegRef::new(SettlementRef([9u8; 32]), 0);
+        let mine = encrypted
+            .mediator_encryption(0)
+            .expect("our seat's slice of the leg");
+
+        for accept in [true, false] {
+            let proof = build_mediator_affirmation(&leg_ref, &encrypted, &seat, 0, accept)
+                .unwrap_or_else(|e| panic!("build with accept={accept}: {e:#}"));
+            assert_eq!(
+                proof.accept, accept,
+                "the proof must carry the decision it was built with"
+            );
+            assert_eq!(proof.key_index, 0, "and the seat it was built under");
+            proof
+                .verify(&mine)
+                .unwrap_or_else(|e| panic!("verify with accept={accept}: {e:?}"));
+        }
+    }
+
+    /// A SEAT WE DO NOT OCCUPY REFUSES, rather than affirming as somebody else.
+    ///
+    /// `key_index` indexes the asset's registered encryption keys. Asking for an
+    /// index the leg has no mediator at must fail loudly — an affirmation built
+    /// under the wrong seat is either unverifiable or, worse, a signature
+    /// attributed to a mediator who did not make it.
+    #[test]
+    fn an_affirmation_under_a_seat_we_do_not_hold_refuses() {
+        use polymesh_dart::{AssetState, Leg, LegRef, PolymeshLimits, SettlementRef};
+        crate::warm_dart_parameters();
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(12, &[(p.acct, p.enc)], &[p.enc])
+            .expect("an asset state");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        // DISTINCT PARTIES. The crate refuses a leg from an account to itself
+        // (`SameSenderAndReceiverNotAllowed`) — a rule worth knowing, and one the
+        // first draft of this fixture tripped over.
+        let from = source
+            .confidential(&DerivationLabel::issuer("aff-e2"))
+            .expect("sender");
+        let to = source
+            .confidential(&DerivationLabel::investor("aff-p2"))
+            .expect("receiver");
+        let leg = Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            12,
+            1,
+        )
+        .expect("a leg");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = leg
+            .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+
+        let leg_ref = LegRef::new(SettlementRef([3u8; 32]), 0);
+        // The asset has ONE mediator, at index 0. Seat 7 is nobody's.
+        let err = build_mediator_affirmation(&leg_ref, &encrypted, &seat, 7, true)
+            .expect_err("a seat we do not hold must refuse");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("no mediator encryption at seat 7"),
+            "the refusal must name the seat: {text}"
+        );
+    }
+
+    /// SENDER AND RECEIVER AFFIRMATIONS, BUILT AND VERIFIED OFFLINE.
+    ///
+    /// Both are proved against the crate's own `verify`, so this is not "the
+    /// constructor returned something" — it is "the verifier the pallet runs
+    /// accepts what we built".
+    ///
+    /// DISTINCT KEYS FROM BIRTH. The crate refuses a leg from an account to
+    /// itself (`SameSenderAndReceiverNotAllowed`), so a self-settlement is not
+    /// representable and no fixture may reach for one key twice. Written that
+    /// way here rather than discovered, which is how the mediator fixture met it.
+    ///
+    /// THE REPLICA IS FRESH AND CARRIES ITS BLOCK. A proof binds to the tree's
+    /// block and the verifier looks that block up — F5's lesson, which cost a
+    /// cold-path failure when a builder was handed a tree with no root.
+    #[test]
+    fn sender_and_receiver_affirmations_build_and_verify() {
+        use polymesh_dart::{AssetState, Leg, LegRef, PolymeshLimits, SettlementRef};
+        crate::warm_dart_parameters();
+
+        const ASSET: u32 = 21;
+        const AMOUNT: u64 = 400;
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let sender = source
+            .confidential(&DerivationLabel::issuer("sr-e1"))
+            .expect("sender");
+        let receiver = source
+            .confidential(&DerivationLabel::investor("sr-p1"))
+            .expect("receiver");
+        assert_ne!(
+            sender.inner().public_keys().enc.encode(),
+            receiver.inner().public_keys().enc.encode(),
+            "distinct keys from birth — a self-settlement is unrepresentable"
+        );
+
+        // The asset, with our platform key as the single mediator/auditor seat.
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc])
+            .expect("asset state");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let leg = Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg");
+        let (_, encrypted, _) = leg
+            .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+
+        // Both accounts registered, and the SENDER funded — a sender affirming
+        // more than it holds is a different test; this one is about the proof.
+        let did = [4u8; 32];
+        let (mut sender_state, _) = sender
+            .inner()
+            .init_asset_state(ASSET, 0, &did)
+            .expect("sender state");
+        let (mut receiver_state, _) = receiver
+            .inner()
+            .init_asset_state(ASSET, 0, &did)
+            .expect("receiver state");
+
+        let mut tree: crate::chain::Replica = crate::chain::Replica::new(2).expect("account tree");
+        for state in [&sender_state, &receiver_state] {
+            let leaf = state
+                .current_commitment()
+                .expect("commitment")
+                .as_leaf_value()
+                .expect("leaf");
+            tree.insert(leaf).expect("insert");
+        }
+
+        // FUND THE SENDER through the crate's own mint transition, so the state
+        // it affirms from is one the protocol produced rather than one we posed.
+        let minted = crate::prover_state::replay(
+            &sender,
+            &did,
+            ASSET,
+            &tree,
+            &[crate::prover_state::Operation::Mint { amount: 1_000 }],
+        )
+        .expect("mint into the sender");
+        sender_state = minted;
+        let leaf = sender_state
+            .current_commitment()
+            .expect("commitment")
+            .as_leaf_value()
+            .expect("leaf");
+        tree.insert(leaf).expect("insert the funded leaf");
+        tree.set_block_number(77).expect("the tree knows its block");
+
+        let root = tree.root().expect("a root to verify against");
+        let leg_ref = LegRef::new(SettlementRef([5u8; 32]), 0);
+
+        // THE SENDER.
+        let before = sender_state.current_commitment().unwrap().encode();
+        let sender_proof = build_sender_affirmation(
+            &sender,
+            &leg_ref,
+            AMOUNT,
+            &encrypted,
+            &mut sender_state,
+            &tree,
+        )
+        .expect("the sender affirmation builds");
+        sender_proof
+            .verify(&encrypted, &root, &mut rng)
+            .expect("and the verifier the pallet runs accepts it");
+
+        // THE ADVANCE IS PROVISIONAL, and this is what ruling 23 rests on: the
+        // successor sits in `pending_state` and `current_state` has NOT moved,
+        // so nothing is committed until inclusion promotes it.
+        assert_eq!(
+            sender_state.current_commitment().unwrap().encode(),
+            before,
+            "building a proof must not advance the CURRENT state — the successor is pending"
+        );
+        assert!(
+            sender_state.pending_state.is_some(),
+            "and the successor must be waiting there"
+        );
+
+        // THE RECEIVER, against the same leg.
+        let receiver_proof =
+            build_receiver_affirmation(&receiver, &leg_ref, &encrypted, &mut receiver_state, &tree)
+                .expect("the receiver affirmation builds");
+        receiver_proof
+            .verify(&encrypted, &root, &mut rng)
+            .expect("and verifies");
+        assert!(
+            receiver_state.pending_state.is_some(),
+            "the receiver's advance is provisional too"
+        );
+    }
+
+    /// THE WHOLE ARC OFFLINE: affirm, promote, claim — and the promote is the
+    /// hinge ruling 23 turns on.
+    ///
+    /// Each proof advances the account into `pending_state`. Production promotes
+    /// that ONLY after inclusion is confirmed, and this test does the same
+    /// between steps — so the claim is built from a state the chain has
+    /// (notionally) accepted, exactly as the runner will do it.
+    ///
+    /// Building the claim without promoting first is the mutation below, and it
+    /// is the mistake that would otherwise be found on chain.
+    #[test]
+    fn the_receiver_affirms_then_claims_from_a_promoted_state() {
+        use polymesh_dart::{AssetState, Leg, LegRef, PolymeshLimits, SettlementRef};
+        crate::warm_dart_parameters();
+
+        const ASSET: u32 = 31;
+        const AMOUNT: u64 = 250;
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let sender = source
+            .confidential(&DerivationLabel::issuer("claim-e1"))
+            .expect("sender");
+        let receiver = source
+            .confidential(&DerivationLabel::investor("claim-p1"))
+            .expect("receiver");
+
+        let p = seat.inner().public_keys();
+        let asset =
+            AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc]).expect("asset");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        let did = [6u8; 32];
+        let (mut state, _) = receiver
+            .inner()
+            .init_asset_state(ASSET, 0, &did)
+            .expect("receiver state");
+
+        let mut tree: crate::chain::Replica = crate::chain::Replica::new(2).expect("tree");
+        let insert = |tree: &mut crate::chain::Replica, st: &polymesh_dart::AccountAssetState| {
+            let leaf = st
+                .current_commitment()
+                .expect("commitment")
+                .as_leaf_value()
+                .expect("leaf");
+            tree.insert(leaf).expect("insert");
+        };
+        insert(&mut tree, &state);
+        tree.set_block_number(101).expect("block");
+        let leg_ref = LegRef::new(SettlementRef([8u8; 32]), 0);
+
+        // STEP 1 — affirm. The successor is pending; current has not moved.
+        let affirmation =
+            build_receiver_affirmation(&receiver, &leg_ref, &encrypted, &mut state, &tree)
+                .expect("the receiver affirmation builds");
+        affirmation
+            .verify(&encrypted, tree.root().expect("root"), &mut rng)
+            .expect("and verifies");
+        assert!(state.pending_state.is_some(), "provisional until included");
+
+        // STEP 2 — INCLUSION CONFIRMED, so the advance is promoted and the new
+        // leaf joins the tree. This is the only place production writes the
+        // cache, and the only reason the claim below has a state to work from.
+        assert!(
+            state.commit_pending_state().expect("promote"),
+            "there was a pending state to promote"
+        );
+        insert(&mut tree, &state);
+        tree.set_block_number(102).expect("block");
+
+        // STEP 3 — claim, from the promoted state and a replica that holds it.
+        let claim =
+            build_receiver_claim(&receiver, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+                .expect("the claim builds from a promoted state");
+        claim
+            .verify(&encrypted, tree.root().expect("root"), &mut rng)
+            .expect("and the verifier the pallet runs accepts it");
+        assert!(
+            state.pending_state.is_some(),
+            "the claim's own advance is provisional too — the cache waits for inclusion again"
+        );
+    }
+
+    /// THE REFUSAL ARC, OFFLINE: affirm, promote, revert — and the revert
+    /// verifies against the same leg the affirmation committed.
+    ///
+    /// A refusal that leaves a balance locked is not a refusal (C40), so this is
+    /// the proof that unlocks it. The crate generates it with
+    /// `verifier_has_balance_decreased: Some(false)` — the balance comes back —
+    /// and the amount is the SAME one the affirmation committed, because a
+    /// revert is an affirmation undone rather than a second movement.
+    ///
+    /// The mutation naming a different amount is the one that matters: a revert
+    /// for less would leave part of the balance encumbered forever, and a revert
+    /// for more would be a mint by another name. Both fail verification.
+    #[test]
+    fn a_sender_affirms_then_reverts_the_same_amount() {
+        use polymesh_dart::{AssetState, Leg, LegRef, SettlementRef};
+        crate::warm_dart_parameters();
+
+        const ASSET: u32 = 61;
+        const AMOUNT: u64 = 320;
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let sender = source
+            .confidential(&DerivationLabel::issuer("rev-e1"))
+            .expect("sender");
+        let receiver = source
+            .confidential(&DerivationLabel::investor("rev-p1"))
+            .expect("receiver");
+
+        let p = seat.inner().public_keys();
+        let asset =
+            AssetState::new::<polymesh_dart::PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc])
+                .expect("asset");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        let did = [9u8; 32];
+        let (state, _) = sender
+            .inner()
+            .init_asset_state(ASSET, 0, &did)
+            .expect("sender state");
+        let mut tree: crate::chain::Replica = crate::chain::Replica::new(2).expect("tree");
+        let insert = |tree: &mut crate::chain::Replica, st: &polymesh_dart::AccountAssetState| {
+            let leaf = st
+                .current_commitment()
+                .expect("commitment")
+                .as_leaf_value()
+                .expect("leaf");
+            tree.insert(leaf).expect("insert");
+        };
+        insert(&mut tree, &state);
+
+        // Fund the sender through the crate's own mint, so what it affirms from
+        // is a state the protocol produced.
+        let mut state = crate::prover_state::replay(
+            &sender,
+            &did,
+            ASSET,
+            &tree,
+            &[crate::prover_state::Operation::Mint { amount: 1_000 }],
+        )
+        .expect("mint");
+        insert(&mut tree, &state);
+        tree.set_block_number(201).expect("block");
+
+        let leg_ref = LegRef::new(SettlementRef([7u8; 32]), 0);
+
+        // AFFIRM, then promote as inclusion would.
+        let affirmed =
+            build_sender_affirmation(&sender, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+                .expect("the sender affirmation builds");
+        affirmed
+            .verify(&encrypted, tree.root().expect("root"), &mut rng)
+            .expect("and verifies");
+        assert!(state.commit_pending_state().expect("promote"));
+        insert(&mut tree, &state);
+        tree.set_block_number(202).expect("block");
+
+        // REVERT the same amount, from the promoted state.
+        let reverted =
+            build_sender_revert(&sender, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+                .expect("the revert builds from the affirmed state");
+        reverted
+            .verify(&encrypted, tree.root().expect("root"), &mut rng)
+            .expect("and the verifier the pallet runs accepts it");
+        assert!(
+            state.pending_state.is_some(),
+            "the revert's advance is provisional too — the cache waits for inclusion"
+        );
+    }
+
+    /// C41'S FOUR READINGS, OFFLINE — the gate's measurement proven in miniature.
+    ///
+    /// `sender-state` prints `balance` and `counter` for a settlement's sender.
+    /// This drives the same affirm → reject → revert arc the gate performs and
+    /// asserts the relationships the founder will read off the screen, so the
+    /// measurement is proven before it is ever performed live.
+    ///
+    ///   R0  before the affirmation
+    ///   R1  after it            — balance down by EXACTLY the leg amount, counter +1
+    ///   R2  after the rejection — MUST EQUAL R1
+    ///   R3  after the revert    — MUST EQUAL R0, both figures, to the digit
+    ///
+    /// R2 IS THE ONE WORTH EXPLAINING. `MediatorAffirmationProof` takes no
+    /// `AccountAssetState`, so a rejection cannot touch any account — there is
+    /// no call to make between R1 and R2, and the assertion is that nothing
+    /// moved. An invariance is a measurement: it proves the rejection alone
+    /// releases nothing, and that only the revert does.
+    ///
+    /// This is the arithmetic, not the plumbing. The reader's node-dialling and
+    /// database halves are the walkthrough's; what can be proven deterministically
+    /// is that the figures it reports stand in these relations (C54).
+    #[test]
+    fn the_refusal_arc_restores_the_sender_to_the_digit() {
+        use polymesh_dart::{AssetState, Leg, LegRef, SettlementRef};
+        crate::warm_dart_parameters();
+
+        const ASSET: u32 = 62;
+        const AMOUNT: u64 = 320;
+        const MINTED: u64 = 1_000;
+
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let sender = source
+            .confidential(&DerivationLabel::issuer("c41-e1"))
+            .expect("sender");
+        let receiver = source
+            .confidential(&DerivationLabel::investor("c41-p1"))
+            .expect("receiver");
+
+        let p = seat.inner().public_keys();
+        let asset =
+            AssetState::new::<polymesh_dart::PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc])
+                .expect("asset");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+
+        let did = [9u8; 32];
+        let (state, _) = sender
+            .inner()
+            .init_asset_state(ASSET, 0, &did)
+            .expect("sender state");
+        let mut tree: crate::chain::Replica = crate::chain::Replica::new(2).expect("tree");
+        let insert = |tree: &mut crate::chain::Replica, st: &polymesh_dart::AccountAssetState| {
+            let leaf = st
+                .current_commitment()
+                .expect("commitment")
+                .as_leaf_value()
+                .expect("leaf");
+            tree.insert(leaf).expect("insert");
+        };
+        insert(&mut tree, &state);
+
+        let mut state = crate::prover_state::replay(
+            &sender,
+            &did,
+            ASSET,
+            &tree,
+            &[crate::prover_state::Operation::Mint { amount: MINTED }],
+        )
+        .expect("mint");
+        insert(&mut tree, &state);
+        tree.set_block_number(301).expect("block");
+
+        // R0 — what the reader prints before anything is affirmed.
+        let r0 = (state.current_state.balance, state.current_state.counter);
+        assert_eq!(
+            r0.0, MINTED,
+            "the mint is the sender's whole balance before the arc begins"
+        );
+
+        let leg_ref = LegRef::new(SettlementRef([8u8; 32]), 0);
+
+        // R1 — the sender affirms, and inclusion promotes.
+        build_sender_affirmation(&sender, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+            .expect("the sender affirmation builds");
+        assert!(state.commit_pending_state().expect("promote"));
+        insert(&mut tree, &state);
+        tree.set_block_number(302).expect("block");
+        let r1 = (state.current_state.balance, state.current_state.counter);
+
+        assert_eq!(
+            r1.0,
+            r0.0 - AMOUNT,
+            "the send DEBITS the balance by exactly the leg amount — there is no separate \
+             encumbrance field, which is why the leg amount is printed beside it"
+        );
+        assert_eq!(
+            r1.1,
+            r0.1 + 1,
+            "and raises the pending-transaction counter by one"
+        );
+
+        // R2 — the mediator rejects. THERE IS NO CALL TO MAKE HERE, and that is
+        // the point: `MediatorAffirmationProof` takes no `AccountAssetState`, so
+        // a rejection cannot reach an account. The assertion is that nothing
+        // moved, which is what proves the rejection alone releases nothing.
+        let r2 = (state.current_state.balance, state.current_state.counter);
+        assert_eq!(
+            r2, r1,
+            "a rejection must not move the sender's balance or counter — if this ever \
+             differs, the mediator has grown a reach into accounts that it must not have"
+        );
+
+        // R3 — the revert, promoted as inclusion would.
+        build_sender_revert(&sender, &leg_ref, AMOUNT, &encrypted, &mut state, &tree)
+            .expect("the revert builds from the affirmed state");
+        assert!(state.commit_pending_state().expect("promote"));
+        let r3 = (state.current_state.balance, state.current_state.counter);
+
+        assert_eq!(
+            r3, r0,
+            "the revert restores the sender to the digit — `get_state_for_reversing_send` is \
+             the exact inverse of `get_state_for_send`, and A1 discharges on this equality"
+        );
+        assert_eq!(r3.0, MINTED, "balance back to the mint");
+        assert_eq!(r3.1, r0.1, "and the counter back to where it started");
     }
 }

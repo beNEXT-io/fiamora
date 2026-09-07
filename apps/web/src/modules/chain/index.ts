@@ -85,10 +85,13 @@ export type {
   ChainAssetView,
   ChainPanelView,
   EvidenceRow,
+  IngestedLegView,
+  IngestedSettlementView,
   SeatView,
   ServiceObservation,
   HoldingPosition,
   HoldingsView,
   ServiceHealth,
+  SettlementState,
   SettlementView,
 } from "./views";
