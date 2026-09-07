@@ -10,7 +10,7 @@ disagreement is recorded below as a finding rather than resolved silently. Where
 charter and SPEC-0004 disagree, the spec wins and the charter gets fixed.
 **Criterion prefix**: **P** (PR 9), to avoid collision with SPEC-0004's C-series.
 Each P traces to the C it serves where one exists.
-**Revision**: r2, 8 September 2026, under rulings **R42** (the producers), **R43**
+**Revision**: r3, 8 September 2026, under rulings **R42** (the producers), **R43**
 (a migration lands with its code) and **R44** (block time only where it is needed),
 with the architect's precision note on F7 and the disposition table it asks for. r1
 was `05289fb`. P1–P49 keep their numbers; the producers are P50–P58. Where r1 said
@@ -147,6 +147,44 @@ are different:
 So: the answer to the charter's question is that the deferral must not be deleted,
 and the case it names is real but unbounded.
 
+### F9 — the bound has no counter to read (found while writing commit 0)
+
+The founder's amendment requires `attempt n of 3` and a third-drain `unindexed`.
+Neither is readable from `chain_jobs.attempts`, because **`defer` gives the attempt
+back on purpose**: `claim` sets `attempts = attempts + 1`
+([jobs.rs:109](services/chain/gateway/src/jobs.rs#L109)) and `defer` sets
+`attempts = greatest(attempts - 1, 0)`
+([jobs.rs:259](services/chain/gateway/src/jobs.rs#L259)), with a docblock that is
+right about why — *"a wait was not an attempt at the work — leaving it counted would
+burn the retry budget and lengthen the backoff of a job that has not failed at
+anything"*. Net zero per deferral. Inside the runner `job.attempts` is therefore
+**1 on every drain**, so the line would print `attempt 1 of 3` for ever and the bound
+would never be reached.
+
+**Proposal: `chain_jobs.deferrals`, incremented by `defer`.** A wait is not an
+attempt — that property stays untouched — but a wait IS a wait, and nothing counted
+them. One column, one line in `defer`, and the bound has a true source:
+
+| drain | `deferrals` on entry | prints | outcome |
+|---|---|---|---|
+| 1 | 0 | `attempt 1 of 3` | defer, `deferrals` → 1 |
+| 2 | 1 | `attempt 2 of 3` | defer, `deferrals` → 2 |
+| 3 | 2 | — | `unindexed`, `done` |
+
+Rejected alternatives: a counter in `chain_jobs.params` (that column is the job's
+INPUT; a runner mutating its own input is what rots), and a non-decrementing
+`defer` variant (`attempts` would then mean two different things depending on which
+helper ran, and it drives the retry budget elsewhere — overloading it is worse than
+a new column).
+
+**It also pays for itself beyond R36**: a deferral count is the first honest input to
+the stalledness condition SPEC-0004 asks for, and today a job that has waited two
+hundred times is indistinguishable from one that has waited once.
+
+**Scope**: the column joins **0045** (commit 1); `defer`'s increment lands in
+**commit 3**, with the runner that reads it, so the behaviour and its only reader
+arrive together.
+
 ### F8 — the brief's read-list names a file that does not exist
 
 The kick-off brief names `services/chain/gateway/src/interpreter.rs`. The file is
@@ -165,14 +203,14 @@ architect's, so these are the measurements this plan asks it to carry.
 
 | # | Criterion | Proof | Live |
 |---|---|---|---|
-| **P1** | A settlement whose leg party the chain has never indexed reaches `done` in ONE drain, with `ingest_disposition = 'unindexed'`, no attempt handed back, and its legs recorded carrying the parties' ENCRYPTION keys with `*_key_kind = 'encryption'` | `tests/ingest_dispositions.rs` | v4 §4 |
+| **P1** | A settlement whose leg party the chain has never indexed reaches `done` with `ingest_disposition = 'unindexed'` on the **THIRD** drain — the first two hand their attempts back and print `attempt 1 of 3` and `attempt 2 of 3` — and its legs are then recorded carrying the parties' ENCRYPTION keys with `*_key_kind = 'encryption'`. Matches P4: the bound is the behaviour, not a fast path around it | `tests/ingest_dispositions.rs` | v4 §4 |
 | **P2** | A settlement already carrying a harvested `SettlementStatusUpdated 03` reaches `done` with `ingest_disposition = 'cleared'`, legs recorded from the harvest | `tests/ingest_dispositions.rs` | v4 §4 |
 | **P3** | An ingest whose `SettlementCreated` is not yet harvested still DEFERS, and says so — the watcher-race deferral is untouched (F7) | `tests/ingest_dispositions.rs` | — |
-| **P4** | The party deferral is BOUNDED: it defers while `attempts < INGEST_PARTY_ATTEMPTS` and then records `unindexed`. The bound is one named constant, printed in the deferral line | `tests/ingest_dispositions.rs` | v4 §4 |
+| **P4** | The party deferral is BOUNDED: it defers while `deferrals + 1 < INGEST_PARTY_ATTEMPTS` and then records `unindexed`. The bound is one named constant, printed in the deferral line as `attempt n of 3`. **Read from `chain_jobs.deferrals`, never from `attempts`** — `defer` gives the attempt back by design and always will (F9) | `tests/ingest_dispositions.rs` | v4 §4 |
 | **P5** | A leg recorded with an unresolved party is distinguishable in SQL without decoding anything: `select ... where sender_key_kind = 'encryption'` | `tests/ingest_dispositions.rs` | — |
 | **P6** | The panel's chip says the disposition's word — "party not indexed by the chain" / "settlement already closed on chain" — and stops saying "not read back yet" when nothing will ever be read back | `apps/web/src/app/signed-in/issuance/__tests__/ingested-words.test.tsx` | v4 §4 |
 | **P7** | `run_mediate_job` still requires no recorded legs and reads the ciphertext live — R25/R29 stand, and this item bolts no chain-read precondition onto it | `tests/mediate_verdict_gate.rs` (existing, extended with a no-legs case) | v4 §3 |
-| **P8** | The whole R36 arc: external harvest → row + ingest in one transaction → one drain to `done` → refuse on the panel → `03` → record `rejected`, terminal, queue empty | `tests/ingest_dispositions.rs` + live | v4 §4 |
+| **P8** | The whole R36 arc: external harvest → row + ingest in one transaction → **three drains** (two deferrals, then `done` with `unindexed`) → refuse on the panel → `03` → record `rejected`, terminal, queue empty. The runbook spaces the drains 30 s apart because `jobs::claim` honours `next_attempt_at`; a drain run sooner claims nothing and that is correct, not a fault | `tests/ingest_dispositions.rs` + live | v4 §4 |
 
 ### Item 2 — the docs side of the PR 8 merge
 
@@ -191,7 +229,7 @@ architect's, so these are the measurements this plan asks it to carry.
 |---|---|---|---|
 | **P15** | The job-kind CHECK widens **once per word, in the commit that carries that word's runner** — `affirm` in 0047 with commit 7, `counter_update` in 0048 with commit 9 (R43). At no commit is a kind claimable but not executable | `tests/drain_dispatch.rs` (existing; extended to assert every kind in the CHECK has a runner, so the property is checked at every commit rather than argued) | — |
 | **P16** | `affirm` affirms EITHER side from `params.party` — the receiver's from `chain_investor_accounts`, the sender's from `chain_issuer_accounts` (Q1) — balance-bounded, and `ReceiverAffirmed` (0x09) / `SenderAffirmed` (0x08) sets the leg's status | `tests/approve_arc.rs` | v4 §2 |
-| **P17** | A `mediate` job whose verdict is a GRANT signs `accept = true`; the `(tenant_id, verdict_id, verdict_allowed)` FK is what makes approving against a refusal unrepresentable, not a branch | `tests/mediate_verdict_gate.rs` | v4 §2 |
+| **P17** | A `mediate` job whose verdict is an **allowed `SETTLE`** signs `accept = true`; the `(tenant_id, verdict_id, verdict_allowed)` FK is what makes approving against a refusal unrepresentable, not a branch. **Not a GRANT** — the `GRANT_` family is 0043's unjudged, ruleset-free vocabulary (§1a(b)), and calling the approve-side letter one would be the vocabulary lying at its edges that 0043 exists to stop | `tests/mediate_verdict_gate.rs` | v4 §2 |
 | **P18** | `pending_affirms = 0` → `SettlementStatusUpdated 01` leaves `domain_state = 'pending'`, and the investor still reads *Settling* (C38, C52) | `interpret.rs` unit test `executed_is_not_settled` | v4 §2 |
 | **P19** | **`ReceiverClaimed` sets `domain_state = 'settled'`, `settled_at` and `claimed_at` on the settlement WHEN EVERY LEG OF OURS IS CLAIMED** — one claimed leg out of several is not delivery, and the watcher's own docblock already says so ([watcher.rs:45-47](services/chain/gateway/src/watcher.rs#L45-L47): *"settled is `ReceiverClaimed` on EVERY leg rather than one event"*). The investor's *Settled* follows delivery, not `03` (founder decision 1; F3; R42c) | `interpret.rs` unit tests `settled_follows_the_last_claim` and `one_claim_of_two_is_not_settled`, both red first | v4 §2 |
 | **P20** | `counter_update` produces `SenderCounterUpdated` (0x0c); `pending_final = 0` → `03`; the Finalized branch then changes **nothing** — a settlement already `settled` is left alone | `interpret.rs` unit test `finalized_after_a_claim_changes_nothing` | v4 §2 |
@@ -389,7 +427,7 @@ green as wholes, not merely at their last commit.
 
 | Migration | Commit | Carries |
 |---|---|---|
-| `0045_the_ingest_names_its_disposition` | A · 1 | disposition column + CHECKs; the legs' key kinds; the legs' PK |
+| `0045_the_ingest_names_its_disposition` | A · 1 | disposition column + CHECKs; the legs' key kinds; **`chain_jobs.deferrals`** (F9); the legs' PK |
 | `0046_the_settlement_names_its_claim` | B · 6 | `chain_settlements.claimed_at` |
 | `0047_the_eighth_job_kind` | B · 7 | kind CHECK += `affirm` |
 | `0048_the_ninth_job_kind` | B · 9 | kind CHECK += `counter_update`; mediator status CHECK loses `finalized` |
@@ -418,6 +456,12 @@ ALTER TABLE "chain_settlement_legs" ADD COLUMN "sender_key_kind" text DEFAULT 'a
 ALTER TABLE "chain_settlement_legs" ADD COLUMN "receiver_key_kind" text DEFAULT 'account' NOT NULL;--> statement-breakpoint
 ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_sender_key_kind_check" CHECK ("chain_settlement_legs"."sender_key_kind" in ('account', 'encryption'));--> statement-breakpoint
 ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_receiver_key_kind_check" CHECK ("chain_settlement_legs"."receiver_key_kind" in ('account', 'encryption'));--> statement-breakpoint
+
+-- THE COUNTER THE BOUND READS (F9). `defer` gives the ATTEMPT back on purpose and
+-- must go on doing so; but nothing counted the WAITS, and R36's bound needs a number
+-- that grows. Incremented by `defer` from commit 3.
+ALTER TABLE "chain_jobs" ADD COLUMN "deferrals" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "chain_jobs" ADD CONSTRAINT "chain_jobs_deferrals_nonnegative" CHECK ("chain_jobs"."deferrals" >= 0);--> statement-breakpoint
 
 -- THE LEGS TABLE DECLARES ITS IDENTITY. It was a UNIQUE named "_pk", which reads as
 -- a primary key in every tool and is not one. No FK references it, both columns are
@@ -508,9 +552,9 @@ build stops there.
 
 | # | Commit | Carries |
 |---|---|---|
-| 1 | `feat(db): 0045 — the ingest names its disposition` | 0045 + its mutation proofs. No Rust |
+| 1 | `feat(db): 0045 — the ingest names its disposition` | 0045 + its mutation proofs, including `chain_jobs.deferrals` (F9). No Rust |
 | 2 | `test(gateway): the ingest's dispositions, red` | `tests/ingest_dispositions.rs`, P1–P5 failing |
-| 3 | `feat(gateway): the ingest reaches a terminal disposition (R36)` | `unindexed`, `cleared`, the bounded party deferral, the encryption-key fallback, the unreachable-branch test (F7) |
+| 3 | `feat(gateway): the ingest reaches a terminal disposition (R36)` | `unindexed`, `cleared`, the bounded party deferral, `defer` incrementing `deferrals` (F9), the encryption-key fallback, the unreachable-branch test (F7) |
 | 4 | `feat(web): the panel says the disposition's word` | P6, with the state planted so the guard can see the form (rule 18) |
 
 ### Checkpoint B — the approve side, the claim and the producers (P15–P26, P39, P40, P50–P58)
@@ -520,7 +564,7 @@ build stops there.
 | 5 | `test(gateway): settled follows the last claim, red` | P19's two unit tests against the current interpreter, failing |
 | 6 | `feat(gateway): ReceiverClaimed settles when every leg of ours is claimed` | **0046** + F3's change (R42c) |
 | 7 | `feat(gateway): the affirm runner, either side` | **0047** + the runner + `tests/approve_arc.rs` |
-| 8 | `feat(gateway): the mediator approves against a GRANT verdict` | the approve-side `mediate` arm; the 0040 FK is the gate |
+| 8 | `feat(gateway): the mediator approves against an allowed SETTLE verdict` | the approve-side `mediate` arm; the 0040 FK is the gate |
 | 9 | `feat(gateway): the counter-update runner and the leg's finalized states` | **0048** + the runner + P20, P21 |
 | 10 | `feat(gateway): receiver-side reverts and a receiver-side ours` | **0049** + the rewrite of `interpret.rs` 641/680 + P22 + C4 note 2 |
 | 11 | `fix(gateway): the (b) guard's docblock says what it checks` | P23, docs only |
