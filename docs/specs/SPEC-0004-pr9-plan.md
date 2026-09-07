@@ -10,6 +10,11 @@ disagreement is recorded below as a finding rather than resolved silently. Where
 charter and SPEC-0004 disagree, the spec wins and the charter gets fixed.
 **Criterion prefix**: **P** (PR 9), to avoid collision with SPEC-0004's C-series.
 Each P traces to the C it serves where one exists.
+**Revision**: r2, 8 September 2026, under rulings **R42** (the producers), **R43**
+(a migration lands with its code) and **R44** (block time only where it is needed),
+with the architect's precision note on F7 and the disposition table it asks for. r1
+was `05289fb`. P1–P49 keep their numbers; the producers are P50–P58. Where r1 said
+something r2 no longer says, r2 says why.
 
 ---
 
@@ -111,13 +116,33 @@ deferral if none exists. There are **two** deferrals in `run_ingest_job`, and th
 are different:
 
 - **the harvest deferral** ([chain.rs:4218-4226](services/chain/gateway/src/chain.rs#L4218-L4226))
-  — no `SettlementCreated` harvested yet, because the watcher has not reached the
-  block. Real, ordinary, resolves in seconds. **Keep, untouched.**
+  — no `SettlementCreated` harvested yet. **The architect's precision, adopted: in
+  the product this branch is UNREACHABLE BY CONSTRUCTION**, because the interpreter
+  raises the ingest *from* the harvested event
+  ([interpret.rs:244-252](services/chain/gateway/src/interpret.rs#L244-L252)) — the
+  payload is in the table before the job exists. r1 called it "real, ordinary,
+  resolves in seconds", which is a sentence bigger than the code: the species this
+  branch has now produced five times. **Keep the guard** (a hand-raised job, a
+  truncated harvest or a future producer could all reach it), **size the sentence**
+  to "unreachable while the interpreter is the only producer", and **test the
+  branch** so it is proven rather than assumed — `tests/ingest_dispositions.rs`
+  drives it by raising the job with the harvest row deleted.
 - **the party deferral** ([chain.rs:4253-4262](services/chain/gateway/src/chain.rs#L4253-L4262))
   — `EncryptionKeyAccount` has no entry. Registration-in-flight is a real case (D3
   measured that `create_settlement` accepts a sender whose confidential account is
   unregistered), but it is **indistinguishable at the moment of reading** from a
   party who will never register. **Keep, but bound it**, then fall to `unindexed`.
+
+  **`INGEST_PARTY_ATTEMPTS = 3`, and the reason is the retry cadence, not a feel.**
+  A deferral hands the attempt back and re-queues at +30 s, so three attempts spans
+  roughly 60 s of chain time from the first read — about ten testnet blocks at 6 s.
+  A registration in flight is a single extrinsic: if it has not been indexed ten
+  blocks after we first looked, it is not in flight, it is absent. Three is also the
+  smallest number that can distinguish "transient" from "never" at all — one cannot
+  wait, two cannot show a trend — and every additional attempt buys 30 s of the
+  same answer. The constant is named, printed in the deferral line
+  (`waiting: … attempt 2 of 3`), and the number is a measurement to revisit at
+  Sitting Five, not a constant to defend.
 
 So: the answer to the charter's question is that the deferral must not be deleted,
 and the case it names is real but unbounded.
@@ -158,17 +183,17 @@ architect's, so these are the measurements this plan asks it to carry.
 | **P11** | The parity guard normalises a single trailing newline on both sides before diffing (founder addition 3; see §7) | `scripts/__tests__/dbml-parity.test.mjs` — a mutation adding one trailing byte must NOT fail the guard, and a mutation changing a column MUST | — |
 | **P12** | The guard greps the migrations for `ENABLE ROW LEVEL SECURITY`, `CREATE POLICY` and `GRANT`, and fails when a table appears in the SQL that the generator's hand-maintained `SECURITY` ledger does not know | same file; mutation = add a throwaway `CREATE POLICY` line and watch it go red | — |
 | **P13** | The ten canon lines from the sitting are in `CLAUDE.md` as numbered rules | `CLAUDE.md`; no test — a rule file is read, not executed | — |
-| **P14** | SPEC-0004 carries the PR-8 checkpoint amendment: the pallet's counting model, the four acts after the sender's affirmation, and the rule that *Settled* follows the claim | `docs/specs/SPEC-0004-chain-slice.md` | — |
+| **P14** | SPEC-0004 carries the PR-8 checkpoint amendment: the pallet's counting model, the four acts after the sender's affirmation, and the rule that *Settled* follows the claim. **This REWRITES C38**, which today reads *"`settled` only after `ReceiverClaimed` carries the settlement to `Finalized`"* ([SPEC-0004:519-522](docs/specs/SPEC-0004-chain-slice.md#L519-L522)) — it ties `settled` to Finalized, which founder decision 1 unties. The amendment says: every leg of ours claimed ⇒ `settled`; Finalized is the chain's housekeeping and changes nothing (R42c) | `docs/specs/SPEC-0004-chain-slice.md`; the spec-citation sweep re-run over C38's dependants | — |
 
 ### Item 3 — the approve side, the claim, and *Settled*
 
 | # | Criterion | Proof | Live |
 |---|---|---|---|
-| **P15** | Migration 0045 widens the job-kind CHECK to `affirm` and `counter_update`, and each lands **in the same commit as its runner** — no kind is claimable but not executable | `tests/drain_dispatch.rs` (existing; extended to assert every kind in the CHECK has a runner) | — |
+| **P15** | The job-kind CHECK widens **once per word, in the commit that carries that word's runner** — `affirm` in 0047 with commit 7, `counter_update` in 0048 with commit 9 (R43). At no commit is a kind claimable but not executable | `tests/drain_dispatch.rs` (existing; extended to assert every kind in the CHECK has a runner, so the property is checked at every commit rather than argued) | — |
 | **P16** | `affirm` affirms EITHER side from `params.party` — the receiver's from `chain_investor_accounts`, the sender's from `chain_issuer_accounts` (Q1) — balance-bounded, and `ReceiverAffirmed` (0x09) / `SenderAffirmed` (0x08) sets the leg's status | `tests/approve_arc.rs` | v4 §2 |
 | **P17** | A `mediate` job whose verdict is a GRANT signs `accept = true`; the `(tenant_id, verdict_id, verdict_allowed)` FK is what makes approving against a refusal unrepresentable, not a branch | `tests/mediate_verdict_gate.rs` | v4 §2 |
 | **P18** | `pending_affirms = 0` → `SettlementStatusUpdated 01` leaves `domain_state = 'pending'`, and the investor still reads *Settling* (C38, C52) | `interpret.rs` unit test `executed_is_not_settled` | v4 §2 |
-| **P19** | **`ReceiverClaimed` sets `domain_state = 'settled'`, `settled_at` and `claimed_at` on the settlement** — the investor's *Settled* follows delivery, not `03` (founder decision 1; F3) | `interpret.rs` unit test `settled_follows_the_claim`, red first | v4 §2 |
+| **P19** | **`ReceiverClaimed` sets `domain_state = 'settled'`, `settled_at` and `claimed_at` on the settlement WHEN EVERY LEG OF OURS IS CLAIMED** — one claimed leg out of several is not delivery, and the watcher's own docblock already says so ([watcher.rs:45-47](services/chain/gateway/src/watcher.rs#L45-L47): *"settled is `ReceiverClaimed` on EVERY leg rather than one event"*). The investor's *Settled* follows delivery, not `03` (founder decision 1; F3; R42c) | `interpret.rs` unit tests `settled_follows_the_last_claim` and `one_claim_of_two_is_not_settled`, both red first | v4 §2 |
 | **P20** | `counter_update` produces `SenderCounterUpdated` (0x0c); `pending_final = 0` → `03`; the Finalized branch then changes **nothing** — a settlement already `settled` is left alone | `interpret.rs` unit test `finalized_after_a_claim_changes_nothing` | v4 §2 |
 | **P21** | The leg's `finalized` status gets its producers (Q5): `SenderCounterUpdated` → `sender_status = 'finalized'`; `ReceiverClaimed` → `receiver_status = 'finalized'`. The mediator has no finalized state and 0045 removes it from that CHECK alone | `interpret.rs` unit tests + 0045 | v4 §2 |
 | **P22** | Receiver-side reverts: `ReceiverAffirmationReverted` (0x0e) writes `receiver_reverted_at`, and "ours" counts a leg whose sender **or** receiver is a key we custody | `tests/approve_arc.rs` | v4 §3 |
@@ -185,9 +210,10 @@ architect's, so these are the measurements this plan asks it to carry.
 | **P28** | The test fixtures' variant numbers are pinned against the same metadata; a renumber fails the fixtures instead of passing them (F2) | `tests/event_roster.rs` | — |
 | **P29** | Every command prints the runtime version (`state_getRuntimeVersion`) as its first line and refuses to start on a spec mismatch; the mismatch path has its own test | `tests/event_roster.rs` (`preflight_refuses_a_spec_mismatch`) | v4 §0 |
 | **P30** | The watcher retries a node connect timeout with bounded backoff instead of exiting | `watcher.rs` unit test with an injected failing connector | v4 §5 |
-| **P31** | Block fetches are batched; the measured per-block cost is printed so the next figure is a measurement and not a guess | — (a speed claim is measured, never asserted in the gate) | v4 §5 |
+| **P31** | Block fetches are batched; the measured per-block cost is printed so the next figure is a measurement and not a guess. **The figure INCLUDES the block-time read** (R44) — a cost measured without the read it now carries is the wrong number | — (a speed claim is measured, never asserted in the gate) | v4 §5 |
 | **P32** | `interpret-once` prints `caught up` and exits 0 with nothing to do, so a hand loop stops by itself | `tests/drain_dispatch.rs` | v4 §6 |
 | **P33** | `rejected_at`, `reverted_at`, `settled_at`, `claimed_at` carry the BLOCK's time, from `chain_events.block_time`; the panel's "raised" reads block time, zone-marked; a row with no block time falls back to `now()` and says so | `interpret.rs` unit test `timestamps_come_from_the_block` | v4 §2, §3 |
+| **P33a** | **The watcher reads block time ONLY for blocks that keep at least one event** (R44). A block scanned and discarded costs no extra read, and a test asserts the read count against a scan over mostly-empty blocks | `watcher.rs` unit test `empty_blocks_cost_no_time_read` | v4 §5 |
 | **P34** | `chain_jobs.settlement_id` is set by ingest, mediate and revert as well as settle; the reader's lookup has more than one door | `tests/drain_dispatch.rs` | v4 §6 |
 | **P35** | `sender-state` accepts a job id as well as a settlement id and says which table it looked in | `tests/tenant_context.rs` | v4 §2 |
 | **P36** | A zero-row apply is REPORTED with the event that produced it; the interpreter's pass line names the settlements it touched | `interpret.rs` unit test `a_zero_row_apply_is_named` | v4 §6 |
@@ -212,161 +238,360 @@ architect's, so these are the measurements this plan asks it to carry.
 
 ---
 
-## 2 · Schema — migration 0045, in full
+## 1a · Producers — who raises which job, on which event (R42)
 
-`apps/web/drizzle/0045_the_approve_side_and_the_ingest_disposition.sql`. Generated by
-`pnpm db:generate` and then read line by line, per iron rule 7 — the SQL below is the
-intent this plan is approved on, not a hand-edited artefact.
+**r1's defect, owned.** r1 specified runners and no producers. At `11914da` the
+interpreter raises exactly two kinds — `ingest`
+([interpret.rs:244-252](services/chain/gateway/src/interpret.rs#L244-L252)) and
+`revert` ([interpret.rs:608-616](services/chain/gateway/src/interpret.rs#L608-L616))
+— so every runner r1 planned would have been a hand that nothing ever called, and
+Sitting Five would have driven the happy path entirely by `drain-once` on jobs an
+operator enqueued by hand. That is a harness pretending to be a product.
+
+### (a) The custody acts — raised by the INTERPRETER, platform-origin only
+
+Custody acts are ours to perform because we hold the keys; nothing about them is a
+policy question, so they belong where the chain's own events are read.
+
+| Event | Raises | `domain_ref` | Why there |
+|---|---|---|---|
+| `SettlementCreated` | `affirm` (sender) | `<settlement>:sender` | The settlement exists and our sender must affirm it |
+| `SenderAffirmed` on a leg of ours | `affirm` (receiver) | `<settlement>:receiver` | Our receiver's affirmation completes our side |
+| `SettlementStatusUpdated 01` (Executed) | `claim` (receiver) | `<settlement>` | C37 — the platform drives the receiver claim |
+| `SettlementStatusUpdated 01` (Executed) | `counter_update` (sender) | `<settlement>` | The sender's finalisation, the fourth act |
+
+**Idempotent exactly as `ingest` and `revert` are**, and in their exact words —
+`on conflict (kind, domain_ref) where state <> 'failed' do nothing`
+([interpret.rs:245-247](services/chain/gateway/src/interpret.rs#L245-L247),
+[:608-610](services/chain/gateway/src/interpret.rs#L608-L610)). The `where` clause is
+not decoration: 0032 made a FAILED job release the idempotency key, so a producer
+that omitted it could never re-raise an obligation whose first attempt failed.
+Re-interpreting a block raises nothing further (P54) — C24's idempotency, the same
+shape [interpret.rs:577-583](services/chain/gateway/src/interpret.rs#L577-L583)
+already reasons about.
+
+**The `domain_ref` discriminator, and why it is needed.** `chain_jobs` keys
+idempotency on `UNIQUE(kind, domain_ref)`
+([0026:77](apps/web/drizzle/0026_chain_slice_substrate.sql#L77)). Under Q1's single
+`affirm` kind, the sender's and the receiver's obligations would collide on one
+settlement id and the second would silently do nothing. So **the party lives in the
+`domain_ref`, not in `params`** — `<settlement-uuid>:sender`. One home for the fact:
+a `params.party` beside a `domain_ref` that already says it is two sources of truth
+for one thing, and that is what rots. The shape is already anticipated —
+`tenant_of_settlement` matches `domain_ref like $1::text || ':%'`
+([chain.rs](services/chain/gateway/src/chain.rs)) — so the reader needs no change.
+
+`claim` and `counter_update` key on the bare settlement id because there is exactly
+one of each per leg and **the slice is constrained to one leg**. A multi-leg slice
+must move both to `<settlement>:<leg_id>`; that is named here as a future migration
+rather than discovered later.
+
+**Order is our choice, not the chain's.** We raise the receiver's affirm only once
+`SenderAffirmed` is seen, to keep one obligation of ours in flight at a time. The
+chain does not care: C39 says affirmations are unordered, and P51's test drives a
+receiver-first history to prove the interpreter reads it correctly either way.
+
+**Nothing is raised for an external settlement.** A stranger's settlement gets no
+custody act from us — we hold none of its keys. That negative is P53, and it is the
+same lesson ruling 40(c) taught on the revert side, where an unconditional raise
+produced a job with nothing to do.
+
+### (b) The approve-side `mediate` — a POLICY act, and it stays in the APP
+
+The mediator's approval answers *may this investor receive this delivery?* That is a
+rules question, and two things put it on the app side rather than the sidecar:
+
+- **ADR-0020 Decision §2** — the affirmation submitter reads only PERSISTED verdicts;
+  it never judges.
+- **C21** — the chain service's role has no grant on `verdicts` at all. The sidecar
+  is structurally incapable of authoring one, which is the property that makes §2
+  true by schema rather than by discipline.
+
+So the settlement-time verdict is a **run of the same rules engine** (C35), judged
+under the offering's pinned ruleset, with:
+
+| Field | Value |
+|---|---|
+| `action` | **`SETTLE`** — see below |
+| `subject_id` | the investor |
+| `ruleset_version` | the offering's pinned version, **NOT NULL** |
+| `allowed` | true or false, with reasons either way |
+
+**Naming the action: `SETTLE`, joining `RULESET_JUDGED_ACTIONS`.** It is neither of
+the other two families, and the DDL already knows the difference. `REFUSE_SETTLEMENT`
+is the stranger's letter — no subject, no ruleset, never allowed (0043). The `GRANT_`
+family is platform gating, no ruleset. A settlement-time judgement is neither: it has
+a defendant and it is judged under a rulebook. `SETTLE` sits beside `INVEST`, `SELL`
+and `WITHDRAW` in [compliance/index.ts:58](apps/web/src/modules/compliance/index.ts#L58),
+which is exactly ADR-0020's "the verdict runs twice" made legible — `INVEST` at order
+time, `SETTLE` at settlement time.
+
+**It needs no new CHECK, and that is the point (P56).** There is no enumerated CHECK
+on `verdicts.action`; the two that exist are the 0043 biconditionals. `SETTLE` matches
+neither `GRANT\_%` nor `REFUSE_SETTLEMENT`, so those CHECKs *already* force a non-null
+`ruleset_version` and a non-null `subject_id` on it. A malformed settlement-time
+verdict is refused by the database without a line of new DDL — the vocabulary was
+built to hold this.
+
+**Built as the approve twin of `platform-reject.mts`.** One script,
+`apps/web/scripts/platform-affirm.mts`, that RUNS the rules and writes whichever
+letter they say — an allowed `SETTLE` or a refusal — through the same public seams
+(`compliance.evaluate`, `recordVerdict`, `seam.mediate`), widening nothing. The 0040
+key `(tenant_id, verdict_id, verdict_allowed)` is what lets the runner sign
+`accept = true`, and a refusal simply cannot produce an approving signature because
+the FK will not carry it.
+
+**Invoked by hand in Sitting Five. Automatic scheduling is DEFERRED to the deploy
+slice, and here is the reason, written down as the ruling asks:** an automatic
+settlement-time verdict needs something to run it on a schedule, and this repo has no
+scheduler — the extraction trigger in ADR-0002/0009 is explicit that a background
+workload outliving request/response gets a Postgres job table first and real
+infrastructure only when volume demands it. Building a scheduler to run one verdict
+would be bolting infrastructure on ahead of its trigger. The hand act is honest for a
+sitting, and it exercises the identical code path the scheduler will later call.
+
+### (c) The criteria
+
+| # | Criterion | Proof | Live |
+|---|---|---|---|
+| **P50** | `SettlementCreated` on a PLATFORM-origin settlement raises exactly one `affirm` job at `<settlement>:sender` | `tests/producers.rs` | v4 §2 |
+| **P51** | `SenderAffirmed` on a leg of ours raises `affirm` at `<settlement>:receiver`; a receiver-first history is still interpreted correctly (C39) | `tests/producers.rs` | v4 §2 |
+| **P52** | `SettlementStatusUpdated 01` raises one `claim` and one `counter_update` (C37) | `tests/producers.rs` | v4 §2 |
+| **P53** | An EXTERNAL settlement raises NO custody act — the negative, driven with a stranger's full history | `tests/producers.rs` | v4 §3 |
+| **P54** | Re-interpreting any of those blocks raises zero additional jobs; the queue count is asserted before and after | `tests/producers.rs` | — |
+| **P55** | The settlement-time verdict is a `SETTLE` run of the rules engine under the offering's pinned ruleset, subject = the investor, `ruleset_version` set, persisted and linked through the 0040 key, enqueuing `mediate` | `apps/web/src/modules/platform/__tests__/settlement-verdict.test.ts` | v4 §2 |
+| **P56** | A malformed settlement-time verdict is refused by the DATABASE — 0043's CHECKs bind `SETTLE` to a non-null ruleset and subject with no new DDL. Mutation-proved by attempting all three malformed shapes inside a rolled-back transaction (rule 10) | same file | — |
+| **P57** | `scripts/platform-affirm.mts` runs the rules and writes whichever letter they say, through the same public seams; `refuseIngestedSettlement` is untouched and stays external-only | `apps/web/scripts/__tests__/platform-affirm.test.mjs` | v4 §2 |
+| **P58** | Automatic scheduling is deferred to the deploy slice with its reason recorded in ADR-0009's register — a tracked home with a vehicle, not a PR body (workflow rule 6) | `docs/adr/0009-deferred-decisions-register.md` | — |
+
+---
+
+## 2 · Schema — six migrations, each landing with its code (R43)
+
+**r1's defect, owned.** r1 put the whole schema in one migration at Checkpoint A.
+That contradicts its own P15 ("each lands in the same commit as its runner") and it
+does not build: 0045 dropped `chain_settlement_legs.reverted_at` in commit 1 while
+`interpret.rs` still writes it at
+[:641](services/chain/gateway/src/interpret.rs#L641) and reads it at
+[:680](services/chain/gateway/src/interpret.rs#L680) until commit 10. Checkpoint A
+would have been red on `cargo test` and every commit between 1 and 10 broken.
+
+**One precision on the ruling, which does not change it.** The ruling names lines
+641, 675 and 680. Line 675 is `chain_settlements.reverted_at`
+([interpret.rs:673-676](services/chain/gateway/src/interpret.rs#L673-L676)) — the
+SETTLEMENT's column, which no migration here drops; it survives untouched. The two
+that break are **641** (the leg's, written) and **680** (the leg's, read in the
+`exists` sub-select). The ruling stands as issued; the fix is the same.
+
+**The rule adopted**: a migration lands in the commit that needs it, numbered in
+commit order, and **every commit builds and passes its own tests**. Checkpoints are
+green as wholes, not merely at their last commit.
+
+| Migration | Commit | Carries |
+|---|---|---|
+| `0045_the_ingest_names_its_disposition` | A · 1 | disposition column + CHECKs; the legs' key kinds; the legs' PK |
+| `0046_the_settlement_names_its_claim` | B · 6 | `chain_settlements.claimed_at` |
+| `0047_the_eighth_job_kind` | B · 7 | kind CHECK += `affirm` |
+| `0048_the_ninth_job_kind` | B · 9 | kind CHECK += `counter_update`; mediator status CHECK loses `finalized` |
+| `0049_reverts_told_apart_by_side` | B · 10 | `sender_reverted_at`, `receiver_reverted_at`, backfill, drop `reverted_at` |
+| `0050_the_block_brings_its_own_clock` | C · 19 | `chain_events.block_time` |
+
+The SQL below is the intent this plan is approved on. Each file is produced by
+`pnpm db:generate` and then read line by line, per iron rule 7 — never hand-written
+into the history.
+
+### 0045 — with Checkpoint A commit 1
 
 ```sql
--- 0045 — the approve side, the ingest's disposition, and the chain's own clock.
---
--- Eighth and ninth job kinds; the ingest's terminal disposition; which kind of
--- key a leg column holds; reverts told apart by side; the settlement's claim
--- time; the block's time on the harvest; the legs table's declared identity.
-
--- 1 · THE EIGHTH AND NINTH WORDS. Each lands with its runner in the same commit
---     (P15), so no kind is claimable but not executable.
-ALTER TABLE "chain_jobs" DROP CONSTRAINT "chain_jobs_kind_check";--> statement-breakpoint
-ALTER TABLE "chain_jobs" ADD CONSTRAINT "chain_jobs_kind_check" CHECK ("chain_jobs"."kind" in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest', 'affirm', 'counter_update'));--> statement-breakpoint
-
--- 2 · THE INGEST'S DISPOSITION (R36). NULL until an ingest has run; then one of
---     three words, and the row can be queried for it without decoding anything.
+-- THE INGEST'S DISPOSITION (R36). NULL until an ingest has run; then one of three
+-- words, queryable without decoding anything.
 ALTER TABLE "chain_settlements" ADD COLUMN "ingest_disposition" text;--> statement-breakpoint
 ALTER TABLE "chain_settlements" ADD CONSTRAINT "chain_settlements_ingest_disposition_check" CHECK ("chain_settlements"."ingest_disposition" is null or "chain_settlements"."ingest_disposition" in ('recorded', 'unindexed', 'cleared'));--> statement-breakpoint
 -- Only an EXTERNAL settlement is ingested; a platform one raised its own legs.
 ALTER TABLE "chain_settlements" ADD CONSTRAINT "chain_settlements_disposition_is_external" CHECK ("chain_settlements"."ingest_disposition" is null or "chain_settlements"."origin" = 'external');--> statement-breakpoint
 
--- 3 · WHICH KIND OF KEY THE COLUMN HOLDS. Both are 32 bytes, so the width CHECK
---     cannot tell them apart and a reader would have no way to know that a
---     party was recorded by the key the LEG carries rather than the key the
---     chain indexes. Default 'account' keeps every existing row true.
+-- WHICH KIND OF KEY THE COLUMN HOLDS. Both are 32 bytes, so the width CHECK cannot
+-- tell them apart and a reader would have no way to know a party was recorded by
+-- the key the LEG carries rather than the key the chain indexes. Default 'account'
+-- keeps every existing row true.
 ALTER TABLE "chain_settlement_legs" ADD COLUMN "sender_key_kind" text DEFAULT 'account' NOT NULL;--> statement-breakpoint
 ALTER TABLE "chain_settlement_legs" ADD COLUMN "receiver_key_kind" text DEFAULT 'account' NOT NULL;--> statement-breakpoint
 ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_sender_key_kind_check" CHECK ("chain_settlement_legs"."sender_key_kind" in ('account', 'encryption'));--> statement-breakpoint
 ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_receiver_key_kind_check" CHECK ("chain_settlement_legs"."receiver_key_kind" in ('account', 'encryption'));--> statement-breakpoint
 
--- 4 · REVERTS TOLD APART BY SIDE (F4). The old column could not carry two.
---     The backfill is exact: every revert measured to date is a SENDER revert
---     (Sitting Four, block 25761175), and there is no receiver-affirm producer
---     on this branch for one to have come from.
+-- THE LEGS TABLE DECLARES ITS IDENTITY. It was a UNIQUE named "_pk", which reads as
+-- a primary key in every tool and is not one. No FK references it, both columns are
+-- already NOT NULL, and `on conflict (settlement_id, leg_id)` keeps working because
+-- a PK is a unique index.
+ALTER TABLE "chain_settlement_legs" DROP CONSTRAINT "chain_settlement_legs_pk";--> statement-breakpoint
+ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_pkey" PRIMARY KEY ("settlement_id","leg_id");
+```
+
+### 0046 — with Checkpoint B commit 6 (`ReceiverClaimed` settles)
+
+```sql
+-- THE SETTLEMENT'S CLAIM TIME. The leg has one; the settlement did not, and
+-- *Settled* is now keyed on the claim.
+ALTER TABLE "chain_settlements" ADD COLUMN "claimed_at" timestamp with time zone;
+```
+
+### 0047 — with Checkpoint B commit 7 (the `affirm` runner)
+
+```sql
+ALTER TABLE "chain_jobs" DROP CONSTRAINT "chain_jobs_kind_check";--> statement-breakpoint
+ALTER TABLE "chain_jobs" ADD CONSTRAINT "chain_jobs_kind_check" CHECK ("chain_jobs"."kind" in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest', 'affirm'));
+```
+
+### 0048 — with Checkpoint B commit 9 (the `counter_update` runner)
+
+```sql
+ALTER TABLE "chain_jobs" DROP CONSTRAINT "chain_jobs_kind_check";--> statement-breakpoint
+ALTER TABLE "chain_jobs" ADD CONSTRAINT "chain_jobs_kind_check" CHECK ("chain_jobs"."kind" in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest', 'affirm', 'counter_update'));--> statement-breakpoint
+
+-- THE MEDIATOR HAS NO FINALIZED STATE (Q5). Sender and receiver keep theirs and gain
+-- producers in this same commit; the mediator's had none and never can — the pallet
+-- does not finalise a mediator's affirmation separately.
+ALTER TABLE "chain_settlement_legs" DROP CONSTRAINT "chain_settlement_legs_mediator_status_check";--> statement-breakpoint
+ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_mediator_status_check" CHECK ("chain_settlement_legs"."mediator_status" in ('pending', 'affirmed', 'rejected'));
+```
+
+### 0049 — with Checkpoint B commit 10 (receiver-side reverts)
+
+```sql
+-- REVERTS TOLD APART BY SIDE (F4). The old column could not carry two.
+-- The backfill is exact: every revert measured to date is a SENDER revert (Sitting
+-- Four, block 25761175), and there is no receiver-affirm producer before commit 13
+-- for one to have come from.
 ALTER TABLE "chain_settlement_legs" ADD COLUMN "sender_reverted_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "chain_settlement_legs" ADD COLUMN "receiver_reverted_at" timestamp with time zone;--> statement-breakpoint
 UPDATE "chain_settlement_legs" SET "sender_reverted_at" = "reverted_at" WHERE "reverted_at" is not null;--> statement-breakpoint
-ALTER TABLE "chain_settlement_legs" DROP COLUMN "reverted_at";--> statement-breakpoint
+ALTER TABLE "chain_settlement_legs" DROP COLUMN "reverted_at";
+```
 
--- 5 · THE SETTLEMENT'S CLAIM TIME (F5). The leg has one; the settlement did not,
---     and *Settled* is now keyed on the claim.
-ALTER TABLE "chain_settlements" ADD COLUMN "claimed_at" timestamp with time zone;--> statement-breakpoint
+**This is the commit that also rewrites [interpret.rs:641](services/chain/gateway/src/interpret.rs#L641)
+and [:680](services/chain/gateway/src/interpret.rs#L680)** — the write becomes
+`{party}_reverted_at` and the read becomes
+`coalesce(l.sender_reverted_at, l.receiver_reverted_at) is not null`. Migration and
+code in one commit is the whole point of R43.
 
--- 6 · THE BLOCK'S OWN CLOCK (F6). Nullable: rows harvested before this migration
---     have no block time and never will, so the interpreter falls back to now()
---     and PRINTS that it did.
-ALTER TABLE "chain_events" ADD COLUMN "block_time" timestamp with time zone;--> statement-breakpoint
+### 0050 — with Checkpoint C commit 19 (chain-anchored timestamps)
 
--- 7 · THE LEGS TABLE DECLARES ITS IDENTITY. It was a UNIQUE named "_pk", which
---     reads as a primary key in every tool and is not one. No FK references it,
---     so the swap is safe; both columns are already NOT NULL, so no rewrite.
---     `on conflict (settlement_id, leg_id)` keeps working — a PK is a unique index.
-ALTER TABLE "chain_settlement_legs" DROP CONSTRAINT "chain_settlement_legs_pk";--> statement-breakpoint
-ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_pkey" PRIMARY KEY ("settlement_id","leg_id");--> statement-breakpoint
-
--- 8 · THE MEDIATOR HAS NO FINALIZED STATE (Q5). Sender and receiver keep theirs
---     and gain producers in this PR; the mediator's had none and never can.
-ALTER TABLE "chain_settlement_legs" DROP CONSTRAINT "chain_settlement_legs_mediator_status_check";--> statement-breakpoint
-ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_mediator_status_check" CHECK ("chain_settlement_legs"."mediator_status" in ('pending', 'affirmed', 'rejected'));
+```sql
+-- THE BLOCK'S OWN CLOCK (F6). Nullable: rows harvested before this migration have no
+-- block time and never will, so the interpreter falls back to now() and PRINTS that
+-- it did.
+ALTER TABLE "chain_events" ADD COLUMN "block_time" timestamp with time zone;
 ```
 
 **No RLS or policy change is needed and none is included.** The three tables touched
 already carry `ENABLE` + `FORCE` with their own policies, and the grants are
 TABLE-level (`GRANT SELECT, INSERT ON chain_events TO fiamora_chain`,
-[0036:76-77](apps/web/drizzle/0036_watcher_harvest.sql#L76-L77)), so added columns inherit.
-`security-substrate.test.ts`'s drift guard is the check on that claim, not this
-sentence.
+[0036:76-77](apps/web/drizzle/0036_watcher_harvest.sql#L76-L77)), so added columns
+inherit. `security-substrate.test.ts`'s drift guard is the check on that claim, not
+this sentence.
 
 **Mutation obligations (rule 10, rule 15).** Each new CHECK gets an attempt-based
-proof inside a rolled-back transaction, and re-running must leave **zero** rows.
-The PK swap gets a duplicate-insert attempt. The `ingest_disposition` external-only
-CHECK gets a planted platform-origin row that must be refused.
-
----
+proof inside a rolled-back transaction, and re-running must leave **zero** rows. The
+PK swap gets a duplicate-insert attempt. The `ingest_disposition` external-only CHECK
+gets a planted platform-origin row that must be refused. Each proof lands in the same
+commit as its migration.
 
 ## 3 · Commit sequence
 
 Small commits, each reviewable alone, each signed off. A behaviour change lands with
-its red test **first** in the same commit. Grouped into the charter's four
-checkpoints; the architect audits commits at each boundary and the build stops there.
+its red test **first** in the same commit; **a migration lands with the code that
+needs it** (R43); **every commit builds and passes its own tests**. Grouped into the
+charter's four checkpoints; the architect audits commits at each boundary and the
+build stops there.
 
 ### Checkpoint A — the migration and R36 (P1–P8, P45)
 
-1. `feat(db): migration 0045 — the approve side's substrate` — the SQL above, the
-   drizzle snapshot, and the constraint mutation proofs. No Rust.
-2. `test(gateway): the ingest's dispositions, red` — `tests/ingest_dispositions.rs`
-   asserting P1–P5 against the current runner, failing.
-3. `feat(gateway): the ingest reaches a terminal disposition (R36)` — `unindexed`,
-   `cleared`, the bounded party deferral, the encryption-key fallback.
-4. `feat(web): the panel says the disposition's word` — P6, with the guard-visible
-   render (rule 18: plant the state, render the thing).
+| # | Commit | Carries |
+|---|---|---|
+| 1 | `feat(db): 0045 — the ingest names its disposition` | 0045 + its mutation proofs. No Rust |
+| 2 | `test(gateway): the ingest's dispositions, red` | `tests/ingest_dispositions.rs`, P1–P5 failing |
+| 3 | `feat(gateway): the ingest reaches a terminal disposition (R36)` | `unindexed`, `cleared`, the bounded party deferral, the encryption-key fallback, the unreachable-branch test (F7) |
+| 4 | `feat(web): the panel says the disposition's word` | P6, with the state planted so the guard can see the form (rule 18) |
 
-### Checkpoint B — the approve side and the claim (P15–P26, P39, P40)
+### Checkpoint B — the approve side, the claim and the producers (P15–P26, P39, P40, P50–P58)
 
-5. `test(gateway): settled follows the claim, red` — the P19 unit test against the
-   current interpreter, failing.
-6. `feat(gateway): ReceiverClaimed settles the settlement` — F3's change, plus
-   `claimed_at` on the settlement.
-7. `feat(gateway): the affirm runner, either side` — kind `affirm`, `params.party`,
-   with `tests/approve_arc.rs`.
-8. `feat(gateway): the mediator approves against a GRANT verdict` — the approve-side
-   `mediate` arm; the FK is the gate.
-9. `feat(gateway): the counter-update runner and the leg's finalized states` — kind
-   `counter_update`, P20, P21.
-10. `feat(gateway): receiver-side reverts and a receiver-side ours` — P22, the split
-    revert columns in use.
-11. `fix(gateway): the (b) guard's docblock says what it checks` — P23, docs only.
-12. `test(gateway): the fixed histories, both orders` — P24, P25.
-13. `feat(web): the investor's fourth word and the panel's status byte` — P39, P40,
-    founder decision 1's two halves in one commit because they are one decision.
+| # | Commit | Carries |
+|---|---|---|
+| 5 | `test(gateway): settled follows the last claim, red` | P19's two unit tests against the current interpreter, failing |
+| 6 | `feat(gateway): ReceiverClaimed settles when every leg of ours is claimed` | **0046** + F3's change (R42c) |
+| 7 | `feat(gateway): the affirm runner, either side` | **0047** + the runner + `tests/approve_arc.rs` |
+| 8 | `feat(gateway): the mediator approves against a GRANT verdict` | the approve-side `mediate` arm; the 0040 FK is the gate |
+| 9 | `feat(gateway): the counter-update runner and the leg's finalized states` | **0048** + the runner + P20, P21 |
+| 10 | `feat(gateway): receiver-side reverts and a receiver-side ours` | **0049** + the rewrite of `interpret.rs` 641/680 + P22 + C4 note 2 |
+| 11 | `fix(gateway): the (b) guard's docblock says what it checks` | P23, docs only |
+| 12 | `test(gateway): the fixed histories, both orders` | P24, P25 |
+| 13 | `feat(gateway): the interpreter raises the custody acts` | **R42(a)** — P50–P54. After the runners exist, so no kind is ever raised before it is executable |
+| 14 | `feat(web): the settlement-time verdict and the approve twin` | **R42(b)** — `SETTLE`, `platform-affirm.mts`, P55–P58 |
+| 15 | `feat(web): the investor's fourth word and the panel's status byte` | P39, P40 — founder decision 1's two halves in one commit, because they are one decision |
 
 ### Checkpoint C — the hygiene (P27–P38, P41–P44, P46–P48)
 
-14. `feat(gateway): the event roster is asserted against the metadata` — P27, P28,
-    with the boot refusal.
-15. `feat(gateway): every command prints the runtime version` — P29.
-16. `fix(gateway): the watcher retries a connect timeout` — P30, P31.
-17. `feat(gateway): chain-anchored timestamps` — `block_time` filled at harvest, read
-    at interpretation, P33.
-18. `fix(gateway): every settlement-bearing job names its settlement` — P34.
-19. `fix(gateway): the drains say where and what` — P32, P35, P36, P37, P38, P48.
-20. `fix(web): the panel's and the smoke's small debts` — P41–P44, P46, P47.
+| # | Commit | Carries |
+|---|---|---|
+| 16 | `feat(gateway): the event roster is asserted against the metadata` | P27, P28 and the boot refusal |
+| 17 | `feat(gateway): every command prints the runtime version` | P29 |
+| 18 | `fix(gateway): the watcher retries a connect timeout` | P30, P31 |
+| 19 | `feat(gateway): chain-anchored timestamps` | **0050** + block time read only for kept-event blocks (P33, P33a, R44) |
+| 20 | `fix(gateway): every settlement-bearing job names its settlement` | P34 |
+| 21 | `fix(gateway): the drains say where and what` | P32, P35, P36, P37, P38, P48 |
+| 22 | `fix(web): the panel's and the smoke's small debts` | P41–P44, P46, P47, and the §6a items marked Checkpoint C |
 
 ### Checkpoint D — the docs and the guards (P9–P14, P49)
 
-21. `test(ci): the DBML parity guard` — P10, P11, P12, mutation-proven red.
-22. `docs(spec): the PR-8 checkpoint amendment` — P14.
-23. `docs: canon from Sitting Four into CLAUDE.md` — P13.
-24. `chore(gateway): deny missing_docs` — P49.
-25. `docs(spec): dispose of Sitting Three's nine findings` — §8's remaining two
-    recovered and answered.
+| # | Commit | Carries |
+|---|---|---|
+| 23 | `test(ci): the DBML parity guard` | P10, P11, P12, mutation-proven red |
+| 24 | `docs(spec): the PR-8 checkpoint amendment` | P14, including **the rewrite of C38** (R42c) |
+| 25 | `docs: canon from Sitting Four into CLAUDE.md` | P13 and §7's rule |
+| 26 | `chore(gateway): deny missing_docs` | P49 |
+| 27 | `docs(spec): dispose of Sitting Three's remaining two findings` | S3-8 and S3-9, recovered by re-running the sweep at `11914da` |
 
----
+**Numbering against the ruling.** R43 named "block_time with commit 17" against r1's
+sequence. Adding the two producer commits (13, 14) at the end of Checkpoint B pushes
+Checkpoint C down by two, so block time is **commit 19**. Commits 6, 7, 9 and 10 keep
+the positions the ruling gave them.
 
 ## 4 · Harness — what Sitting Five needs that does not exist
 
-Five gaps. Each is a command with its usage line, its expected FIRST line (always the
-runtime version, per P29) and its expected LAST line. All are `--features harness`
-where they submit something the product would not.
+**R42 shrinks this list.** r1 listed the three custody acts as harness gaps needing
+hand-enqueued jobs. With the interpreter raising them (§1a), they are not gaps: the
+runbook runs `interpret-once`, reads the queue, and drains what the chain's own
+events put there. That is the product's path, and driving it is the point of a gate.
+
+So the sequence for the approve arc needs **no new command at all** — it is:
+
+```
+chain-gateway watch-once          # harvest
+chain-gateway interpret-once      # raises affirm(sender)
+chain-gateway drain-once          # submits it
+chain-gateway watch-once          # harvests SenderAffirmed
+chain-gateway interpret-once      # raises affirm(receiver)
+chain-gateway drain-once          # …and so on to 01, claim, counter_update, 03
+```
+
+Every one of those lines already exists. What does not exist is **three** things.
 
 | Need | Command | First line | Last line |
 |---|---|---|---|
-| The receiver's affirmation from the investor's custody account | `chain-gateway drain-once <affirm-job-uuid>` | `runtime      : 8001000` | `affirm: receiver affirmed leg 0 — included at block <n>, extrinsic 0x…` |
-| The receiver's claim | `chain-gateway drain-once <claim-job-uuid>` | `runtime      : 8001000` | `claim: leg 0 claimed — included at block <n>, extrinsic 0x…` |
-| The sender's counter update | `chain-gateway drain-once <counter_update-job-uuid>` | `runtime      : 8001000` | `counter_update: leg 0 finalized — included at block <n>, extrinsic 0x…` |
+| The settlement-time verdict, run by hand (R42b) | `npx tsx apps/web/scripts/platform-affirm.mts <settlement-uuid>` | `runtime      : n/a (app-side)` | `platform-affirm: SETTLE allowed — verdict <uuid>, mediate job <uuid> queued` |
 | A SECOND stranger, so the panel is polycultural (rule 16) | `chain-gateway stranger-raise sitting5b <asset> <tokens>` | `runtime      : 8001000` | `stranger-raise: settlement 0x… created — included at block <n>, extrinsic 0x…` |
 | A reject attempted AFTER Executed, bypassing our own preconditions (P26) | `chain-gateway mediator-reject <settlement> --force` | `runtime      : 8001000` | `mediator-reject: REFUSED BY THE PALLET — <error name> at block <n>` |
 
 **`--force` is the point of the last one.** Without it we would measure our own guard
-refusing, which proves nothing about the chain. The flag exists only under `harness`,
-it is documented as measuring the pallet and not us, and the runbook step says so.
+refusing, which proves nothing about the chain. It exists only under
+`--features harness`, it is in no release binary, and **its runbook step says in the
+step text that it measures the pallet, not us** — because a `--force` that bypasses
+our preconditions and then fails could otherwise be read as our guard working, the
+exact inversion the criterion exists to catch.
+
+**`platform-affirm.mts` prints no runtime line** and says so, because it is app-side
+and dials no node — P29 binds the gateway's commands, and claiming a runtime version
+from a process that never asked one would be a worse lie than the missing line.
 
 **The "cleared" case needs no new command** — it is produced by ORDER: refuse the
 stranger's settlement first, let `03` land, and only then drain the ingest. The
@@ -374,7 +599,7 @@ runbook sequences it; the harness does not.
 
 **Two harness debts carried from the charter** are in scope and named here so they are
 not lost: `stranger-register` (unbuilt) and `stranger_keys`' stale advice. Both are
-Checkpoint C, commit 20.
+Checkpoint C, commit 22.
 
 ---
 
@@ -405,7 +630,10 @@ affirms a sender is one the product does not use, which is the shape rule 3 warn
 about. `sender-affirm` survives as a THIN driver that enqueues the job and drains it,
 so the runbook keeps its one-line act while the code under it is production's.
 *Deviation from the charter*, which names `affirm` as the receiver's alone; recorded
-as a finding rather than taken silently.
+as a finding rather than taken silently. **Accepted at r1's audit**, and §1a settles
+the consequence the acceptance implied: the party lives in the `domain_ref`, because
+the idempotency key is `(kind, domain_ref)` and one kind for two obligations would
+otherwise collide on one settlement.
 
 **Q2 — how is the disposition represented?**
 **Propose: a column, `chain_settlements.ingest_disposition`, CHECK'd to three words.**
@@ -422,16 +650,30 @@ Per-party unindexedness rides on the legs' `*_key_kind` columns rather than a se
 disposition, because it is a property of the leg, not of the ingest.
 
 **Q3 — where does block time come from?**
-**Propose: `chain_events.block_time`, filled by the WATCHER at harvest.**
+**Propose: `chain_events.block_time`, filled by the WATCHER at harvest, and read only
+for blocks that keep at least one event.**
 The alternative — reading at interpretation — puts a node dial inside the
 interpreter, and the interpreter is the one component the gate exercises with no
-chain at all (C54). That is decisive on its own. **Cost**: the watcher already holds
-the block when it harvests, so the timestamp comes from the block it has rather than
-a new round trip; the column is nullable and rows harvested before 0045 stay NULL
-for ever, because a backfill would mean re-reading blocks from the node — a live act
-that does not belong in a migration. The interpreter falls back to `now()` for those
-and prints `clock : wall (no block time on this row)` so the fallback is never
-silent.
+chain at all (C54). That is decisive on its own.
+
+**Cost, corrected under R44.** r1 said "the watcher already holds the block, so the
+timestamp comes free". **That is wrong and I had not read `scan_once` closely
+enough.** It fetches `get_block_hash(number)`
+([watcher.rs:646](services/chain/gateway/src/watcher.rs#L646)) and then
+`block_events(Some(hash))` ([watcher.rs:664](services/chain/gateway/src/watcher.rs#L664))
+— the events, never the block body. So block time is **one more node read**, not a
+free field: `Timestamp::Now` at the block hash, or the block's own inherent.
+
+The read is therefore taken **only for blocks with kept events** (P33a). Sitting
+Four's scans were overwhelmingly empty blocks, so scoping it to kept-event blocks is
+the difference between one extra read per settlement and one per block — and the
+per-block cost figure (P31) must be re-measured WITH the read, because a figure taken
+without it is the wrong number.
+
+The column is nullable and rows harvested before 0050 stay NULL for ever: a backfill
+would mean re-reading blocks from the node, a live act that does not belong in a
+migration. The interpreter falls back to `now()` for those and prints
+`clock : wall (no block time on this row)`, so the fallback is never silent.
 
 **Q4 — the `chain_settlement_legs` primary-key nit: promote, rename or remove?**
 **Propose: promote to a real PRIMARY KEY.** `(settlement_id, leg_id)` IS the leg's
@@ -455,6 +697,29 @@ items actually build.
 
 ---
 
+## 6a · The charter items this plan does not carry as criteria, disposed
+
+The architect's precision note asks for these to be named rather than left to be
+noticed. Fix, defer with a reason, or refuse with a reason — nothing is silently
+dropped, and nothing is parked in a PR body (workflow rule 6).
+
+| Charter item | Disposition | Reason |
+|---|---|---|
+| The walkthrough's step-5 decrypt text | **Fix**, Checkpoint C commit 22 | It is the last thing a person reads before doing the one half only a person can do. Wrong text there costs an operator's attention at the worst moment, and it is a string |
+| The `settlement_leg_count` accessor probe, narrowed | **Fix**, Checkpoint C commit 22 | **Correcting my own first instinct**: F1 shows the INGEST never probes it, and I nearly refused this on that basis. It is live in the classifier at [watcher.rs:850](services/chain/gateway/src/watcher.rs#L850) — a different caller, still there, and R34's halt came through it. Narrowed means: the probe answers "is this settlement still live" and nothing else, and its failure stays `Undecided` rather than a halt |
+| The live-arm regression test (`classify_by_key` with `api: Some`) | **Defer to PR 9a**, tracked in ADR-0009 | The live arm needs something that can stand in for a node. PR 9a builds the external probe, which is the first object in this codebase that can be that stand-in. Writing a mock now would be building 9a's machinery inside 9 to test one branch |
+| A reader test with a recorded mint | **Fix**, Checkpoint C commit 21 | It is the empty-history case's twin and belongs beside `provenance : cached` (P48), which is the same commit |
+| Runbook 6.1 live once a claim exists | **Fix**, Checkpoint B | The claim exists from commit 6; 6.1 becomes drivable at that point and the runbook step is written against it. Not a code criterion — a runbook consequence, recorded so it is not forgotten when v4 is written |
+| `serve` heartbeat vs hand sittings | **Defer to the deploy slice**, tracked in ADR-0009 | `serve` is OFF for sittings by standing ruling, and a heartbeat's value is entirely about an unattended worker. Building it now would add a surface no sitting exercises — and an unexercised surface is what the walkthrough boundary exists to keep out |
+| The panel's root-age clock question | **Fix**, Checkpoint C commit 22 | It is a displayed number whose meaning is ambiguous, and C31 makes root age a thing the panel is supposed to render honestly. Ambiguity in a rendered number is the cheapest kind of wrong to fix and the most expensive to misread |
+| C4 note 2 — the residual `reverted_at` on the different-block correction | **Fix**, Checkpoint B commit 10 | Commit 10 is the commit that splits `reverted_at` in two. The residual is exactly the thing the split has to decide, so fixing it anywhere else would mean touching the column twice |
+
+**And the `--force` reject (P26) stays behind `--features harness`.** It is not built
+into any release binary, and its runbook step will say in the step text that **it
+measures the pallet, not us** — because a `--force` that bypasses our preconditions
+and then fails could otherwise be read as our guard working, which is the exact
+inversion the criterion exists to prevent.
+
 ## 7 · Rules adopted into this plan
 
 **A guard that compares a fetched body against a file normalises the trailing
@@ -476,7 +741,7 @@ Checkpoint D.
 recorded at Sitting Three's close-out … imported by name". The record I hold from
 that close-out names **seven** of them by name and states the count as nine. I am
 not going to invent two to reach the number. The seven are below, each verified to
-still hold at `11914da`; recovering the remaining two is commit 25 of Checkpoint D,
+still hold at `11914da`; recovering the remaining two is commit 27 of Checkpoint D,
 by the method that produced them — a doc-vs-code sweep over `interpret.rs` and
 `prover_state.rs`, which is deterministic and cheap to repeat.
 
@@ -490,12 +755,12 @@ to commit bodies.
 |---|---|---|---|
 | **S3-1** | `transition_for`'s doc: *"a kind that reaches here without an arm does not compile"* — it matches on `&str` with `_ => return None`; nothing is compiler-checked | [interpret.rs:89-90](services/chain/gateway/src/interpret.rs#L89-L90) vs [:96,:124](services/chain/gateway/src/interpret.rs#L96) | **Fix, Checkpoint B.** This PR adds two arms to that very table, so the sentence is about to be relied on while false. Replace with what `every_kind_is_interpreted` actually guarantees — a RUNTIME assertion over `SETTLEMENT_KINDS`, run in the gate |
 | **S3-2** | `Operation`'s doc: certain variants *"this slice's flows do not produce"* — the R2 arc now produces them | `prover_state.rs` | **Fix, Checkpoint B.** PR 9 adds the receiver's affirm and claim, which produces MORE of them; the sentence gets further from true in this PR if left |
-| **S3-3** | `Cached.observed_block`'s *"None for rows written before provenance"* — `state_for` writes `None` for brand-new rows while holding the block | `prover_state.rs` | **Fix, Checkpoint C**, with commit 17 (chain-anchored timestamps), which is the commit that gives it a block to write |
+| **S3-3** | `Cached.observed_block`'s *"None for rows written before provenance"* — `state_for` writes `None` for brand-new rows while holding the block | `prover_state.rs` | **Fix, Checkpoint C**, with commit 19 (chain-anchored timestamps), which is the commit that gives it a block to write |
 | **S3-4** | `resolve_for_proof`'s *"It does not write the cache"* — it calls `state_for`, which does | [prover_state.rs:1025](services/chain/gateway/src/prover_state.rs#L1025) | **Fix, Checkpoint C — and check the severity first.** This is the one the summary flagged for a ruling-23 severity check: a reader that writes is a different object from a reader that does not, and if any caller depends on the doc's promise the fix is to the CODE, not the sentence. The commit states which it was |
 | **S3-5** | `crate_state_advancing_apis`' *"found from the build's own dependency path"* — the path is computed then discarded (`let _ = root;`) | [prover_state.rs:945,952](services/chain/gateway/src/prover_state.rs#L945) | **Fix, Checkpoint D.** Either use the path or stop claiming it; a discarded computation with a sentence about it is dead code wearing a promise |
 | **S3-6** | `history_for`'s scoping claim | `prover_state.rs` | **Fix, Checkpoint C.** The scope argument was added after the doc was written; the sentence describes the version without it |
 | **S3-7** | `CacheMiss`'s *"one is a finding"* | `prover_state.rs` | **Defer to PR 10, with a reason.** It names a policy about what an operator should DO with a miss, and PR 10's vantage work is what decides that policy. Fixing the sentence now would pin a decision this PR has no basis to make |
-| **S3-8** | *not named in the record I hold* | — | **Recover in commit 25** by re-running the sweep at `11914da`; disposed of in that commit's body |
+| **S3-8** | *not named in the record I hold* | — | **Recover in commit 27** by re-running the sweep at `11914da`; disposed of in that commit's body |
 | **S3-9** | *not named in the record I hold* | — | as S3-8 |
 
 **And the standing debt this list belongs to**: `missing_docs` (P49) is what stops the
