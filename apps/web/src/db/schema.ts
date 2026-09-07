@@ -1603,6 +1603,27 @@ export const chainSettlements = pgTable(
     settledAt: timestamp("settled_at", { withTimezone: true }),
     rejectedAt: timestamp("rejected_at", { withTimezone: true }),
     revertedAt: timestamp("reverted_at", { withTimezone: true }),
+    /**
+     * WHAT THE INGEST CONCLUDED — ruling 36.
+     *
+     * Null until an ingest has run. Then one of three words, and the panel can
+     * ask for it in SQL without decoding a leg or dialling the chain:
+     *
+     * - `recorded` — the parties resolved and the legs are the chain's own.
+     * - `unindexed` — a party's `EncryptionKeyAccount` is absent and the bound
+     *   is spent. The chain will never index them, so waiting longer is not
+     *   patience, it is a job that runs every thirty seconds for ever.
+     * - `cleared`  — the settlement was already finalized when we recorded it,
+     *   so the legs are history rather than live state and nothing more will
+     *   change them.
+     *
+     * A COLUMN RATHER THAN A NOTE IN `chain_jobs.params`, because `params` is
+     * the job's INPUT and this is the settlement's own conclusion — and because
+     * jobs are swept while settlements are durable. The panel filters on it.
+     */
+    ingestDisposition: text("ingest_disposition", {
+      enum: ["recorded", "unindexed", "cleared"],
+    }),
   },
   (t) => [
     /**
@@ -1676,6 +1697,19 @@ export const chainSettlements = pgTable(
       "chain_settlements_origin_order_biconditional",
       sql`(${t.origin} = 'platform') = (${t.orderId} is not null)`,
     ),
+    check(
+      "chain_settlements_ingest_disposition_check",
+      sql`${t.ingestDisposition} is null or ${t.ingestDisposition} in ('recorded', 'unindexed', 'cleared')`,
+    ),
+    /**
+     * ONLY AN EXTERNAL SETTLEMENT IS INGESTED. A platform settlement raised its
+     * own legs at the settle path and no ingest ever touches it, so a
+     * disposition on one would be a claim about work that did not happen.
+     */
+    check(
+      "chain_settlements_disposition_is_external",
+      sql`${t.ingestDisposition} is null or ${t.origin} = 'external'`,
+    ),
   ],
 );
 
@@ -1716,10 +1750,40 @@ export const chainSettlementLegs = pgTable(
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
     revertedAt: timestamp("reverted_at", { withTimezone: true }),
     createdAt: createdAt(),
+    /**
+     * WHICH KIND OF 32-BYTE KEY THE COLUMN BESIDE THIS ONE HOLDS.
+     *
+     * Ordinarily an ACCOUNT key, resolved through custody or the chain's
+     * `EncryptionKeyAccount` index. When a party is `unindexed` there is no
+     * account key to resolve — that absence is the whole disposition — so the
+     * leg is recorded with the ENCRYPTION key the leg itself carries, which is
+     * what the chain published and all anyone can know.
+     *
+     * The width CHECK cannot tell them apart: both are 32 bytes. Without this
+     * column a reader would take an encryption key for an account key and join
+     * against custody for ever without a match.
+     */
+    senderKeyKind: text("sender_key_kind", { enum: ["account", "encryption"] })
+      .notNull()
+      .default("account"),
+    receiverKeyKind: text("receiver_key_kind", { enum: ["account", "encryption"] })
+      .notNull()
+      .default("account"),
   },
   (t) => [
     index("chain_settlement_legs_tenant_idx").on(t.tenantId),
-    unique("chain_settlement_legs_pk").on(t.settlementId, t.legId),
+    /**
+     * THE TABLE DECLARES ITS IDENTITY. This was a UNIQUE named `_pk`, which
+     * every tool renders as a primary key and which was not one — the table had
+     * no declared identity at all, and the DBML regeneration is what noticed.
+     * `(settlement_id, leg_id)` IS the leg. No FK references the pair, both
+     * columns are already NOT NULL, and `on conflict (settlement_id, leg_id)`
+     * keeps working because a primary key is a unique index.
+     */
+    primaryKey({
+      columns: [t.settlementId, t.legId],
+      name: "chain_settlement_legs_pkey",
+    }),
     foreignKey({
       columns: [t.tenantId, t.settlementId],
       foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
@@ -1759,6 +1823,14 @@ export const chainSettlementLegs = pgTable(
     check(
       "chain_settlement_legs_receiver_key_width",
       sql`octet_length(${t.receiverAccountKey}) = 32`,
+    ),
+    check(
+      "chain_settlement_legs_sender_key_kind_check",
+      sql`${t.senderKeyKind} in ('account', 'encryption')`,
+    ),
+    check(
+      "chain_settlement_legs_receiver_key_kind_check",
+      sql`${t.receiverKeyKind} in ('account', 'encryption')`,
     ),
   ],
 );
@@ -1908,6 +1980,22 @@ export const chainJobs = pgTable(
       .notNull()
       .default("queued"),
     attempts: integer("attempts").notNull().default(0),
+    /**
+     * HOW MANY TIMES THIS JOB HAS WAITED — and why `attempts` cannot say.
+     *
+     * `claim` increments `attempts`; `defer` decrements it again, deliberately:
+     * a wait is not an attempt at the work, and leaving it counted would burn
+     * the retry budget of a job that has failed at nothing. That property is
+     * right and it stays. The consequence is that `attempts` is 1 on every
+     * drain of a job that keeps deferring, so nothing in the system could count
+     * waits — a job that has waited two hundred times looked exactly like one
+     * that waited once.
+     *
+     * Ruling 36 needs a BOUND on one particular wait (the ingest's party
+     * lookup), and a bound needs a number that grows. This is it. It never
+     * decrements.
+     */
+    deferrals: integer("deferrals").notNull().default(0),
     lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
     /** A typed refusal code or a fault sentinel — never a raw driver message. */
@@ -1966,6 +2054,7 @@ export const chainJobs = pgTable(
       sql`${t.state} in ('queued', 'running', 'done', 'failed')`,
     ),
     check("chain_jobs_attempts_nonnegative", sql`${t.attempts} >= 0`),
+    check("chain_jobs_deferrals_nonnegative", sql`${t.deferrals} >= 0`),
   ],
 );
 
