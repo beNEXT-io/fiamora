@@ -19,13 +19,33 @@
 //! `main.rs`'s match arms to the same list, in both directions — two live
 //! sources, never a hand-maintained mirror (rule 15).
 //!
+//! # The runtime line — P29
+//!
+//! Every command's FIRST line is `runtime      : 8001000`: the spec version the
+//! node reports, checked against the vendored artifact. A mismatch is
+//! `REFUSING: node runtime …, vendored metadata … — regenerate with
+//! vendor-metadata`, before the command runs; submitting against stale metadata
+//! fails with `BadProof`, which reads as a zero-knowledge failure and is a
+//! signature error (see `metadata`). Commands that dial no node cannot read a
+//! runtime and say so: `runtime      : vendored 8001000 (no node dialled)`.
+//!
+//! An UNREADABLE runtime is not a mismatch. The runbook's node-outage drill
+//! points `drain-once` at a dead socket and expects the JOB to record "could
+//! not ask" (ruling 45); a prologue that refused on an unreachable node would
+//! stop that drill before the job was ever claimed, and would turn every outage
+//! into a boot refusal. So the line says `unreadable` and the command decides
+//! what an unreachable node means for its own work.
+//!
 //! # The one exemption
 //!
-//! `vendor-metadata` is the FIX for a drifted roster: it refreshes the artifact
-//! the roster is checked against. Refusing it on drift would leave no command
-//! able to repair the drift. It prints that it skipped, and why.
+//! `vendor-metadata` is the FIX for a drifted roster and a stale artifact: it
+//! refreshes what both checks compare against. Refusing it would leave no
+//! command able to repair either. It prints that it skipped, and why.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use std::time::Duration;
+
+use crate::ChainApi as _;
 
 /// Where a command's prologue lines go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,42 +64,143 @@ pub enum RosterGate {
     Exempt(&'static str),
 }
 
+/// Whether the command reaches a node — and so whether a runtime can be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeGate {
+    /// The command dials `CHAIN_NODE_WS`; the prologue reads and checks the runtime.
+    Dials,
+    /// The command touches no node; the line names the vendored spec instead.
+    Offline,
+    /// Skipped, with the reason printed — see the module doc.
+    Exempt(&'static str),
+}
+
+/// One command's classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Class {
+    pub stdout: Stdout,
+    pub roster: RosterGate,
+    pub node: NodeGate,
+}
+
+const fn checked(stdout: Stdout, node: NodeGate) -> Class {
+    Class {
+        stdout,
+        roster: RosterGate::Checked,
+        node,
+    }
+}
+
 /// Every command `main.rs` dispatches, classified. The test that keeps this
 /// list and the match arms equal is `every_main_arm_is_classified_and_vice_versa`.
-pub const COMMANDS: &[(&str, Stdout, RosterGate)] = &[
-    ("chain-info", Stdout::Human, RosterGate::Checked),
-    ("config-check", Stdout::Human, RosterGate::Checked),
-    ("emit-health-json", Stdout::Payload, RosterGate::Checked),
+pub const COMMANDS: &[(&str, Class)] = &[
+    ("chain-info", checked(Stdout::Human, NodeGate::Dials)),
+    ("config-check", checked(Stdout::Human, NodeGate::Offline)),
+    (
+        "emit-health-json",
+        checked(Stdout::Payload, NodeGate::Dials),
+    ),
     (
         "vendor-metadata",
-        Stdout::Human,
-        RosterGate::Exempt("vendor-metadata is the fix for a drifted roster"),
+        Class {
+            stdout: Stdout::Human,
+            roster: RosterGate::Exempt("vendor-metadata is the fix for a drifted roster"),
+            node: NodeGate::Exempt("vendor-metadata is the fix for a stale artifact"),
+        },
     ),
-    ("serve", Stdout::Human, RosterGate::Checked),
-    ("identity", Stdout::Human, RosterGate::Checked),
-    ("onboard", Stdout::Human, RosterGate::Checked),
-    ("emit-signer-json", Stdout::Payload, RosterGate::Checked),
-    ("watch-once", Stdout::Human, RosterGate::Checked),
-    ("interpret-once", Stdout::Human, RosterGate::Checked),
-    ("drain-once", Stdout::Human, RosterGate::Checked),
-    ("decrypt-balance", Stdout::Human, RosterGate::Checked),
-    ("stranger-raise", Stdout::Human, RosterGate::Checked),
-    ("stranger-onboard", Stdout::Human, RosterGate::Checked),
-    ("stranger-status", Stdout::Human, RosterGate::Checked),
-    ("stranger-keys", Stdout::Human, RosterGate::Checked),
-    ("sender-affirm", Stdout::Human, RosterGate::Checked),
-    ("sender-state", Stdout::Human, RosterGate::Checked),
-    ("export-observer", Stdout::Human, RosterGate::Checked),
-    ("tokenize", Stdout::Human, RosterGate::Checked),
+    ("serve", checked(Stdout::Human, NodeGate::Dials)),
+    ("identity", checked(Stdout::Human, NodeGate::Dials)),
+    ("onboard", checked(Stdout::Human, NodeGate::Dials)),
+    (
+        "emit-signer-json",
+        checked(Stdout::Payload, NodeGate::Dials),
+    ),
+    ("watch-once", checked(Stdout::Human, NodeGate::Dials)),
+    ("interpret-once", checked(Stdout::Human, NodeGate::Offline)),
+    ("drain-once", checked(Stdout::Human, NodeGate::Dials)),
+    ("decrypt-balance", checked(Stdout::Human, NodeGate::Dials)),
+    ("stranger-raise", checked(Stdout::Human, NodeGate::Dials)),
+    ("stranger-onboard", checked(Stdout::Human, NodeGate::Dials)),
+    ("stranger-status", checked(Stdout::Human, NodeGate::Dials)),
+    ("stranger-keys", checked(Stdout::Human, NodeGate::Offline)),
+    ("sender-affirm", checked(Stdout::Human, NodeGate::Dials)),
+    ("sender-state", checked(Stdout::Human, NodeGate::Dials)),
+    ("export-observer", checked(Stdout::Human, NodeGate::Offline)),
+    ("tokenize", checked(Stdout::Human, NodeGate::Dials)),
 ];
 
 /// The class of a command, or `None` for a name `main.rs` does not dispatch —
 /// the usage path, which prints its own text and owes no prologue.
-pub fn class_of(command: &str) -> Option<(Stdout, RosterGate)> {
+pub fn class_of(command: &str) -> Option<Class> {
     COMMANDS
         .iter()
-        .find(|(name, _, _)| *name == command)
-        .map(|(_, out, gate)| (*out, *gate))
+        .find(|(name, _)| *name == command)
+        .map(|(_, class)| *class)
+}
+
+/// What the node said it runs: `(spec_version, spec_name)`.
+pub type LiveRuntime = (u32, String);
+
+/// The runtime line, or the refusal — pure, so the mismatch has a test that
+/// needs no node (`preflight_refuses_a_spec_mismatch`).
+///
+/// `live` is the READ: `Ok` is what the node said, `Err` is that it could not
+/// be asked. Only a read that DISAGREES refuses; an unreadable node is a line,
+/// not a verdict (module doc).
+pub fn runtime_line(
+    vendored: &crate::metadata::VendoredMetadata,
+    live: Result<LiveRuntime>,
+) -> Result<String> {
+    match live {
+        Ok((spec, name)) => match crate::metadata::check(vendored, spec, &name) {
+            Ok(()) => Ok(format!("runtime      : {spec}")),
+            Err(skew) => anyhow::bail!(
+                "REFUSING: node runtime {spec} ({name}), vendored metadata {} ({}) — regenerate \
+                 with vendor-metadata\n\n{skew}",
+                vendored.spec_version,
+                vendored.spec_name
+            ),
+        },
+        Err(e) => Ok(format!(
+            "runtime      : unreadable — {e:#}; the command decides what an unreachable node \
+             means"
+        )),
+    }
+}
+
+/// The line for a command that dials nothing.
+pub fn offline_runtime_line(vendored: &crate::metadata::VendoredMetadata) -> String {
+    format!(
+        "runtime      : vendored {} (no node dialled)",
+        vendored.spec_version
+    )
+}
+
+/// The read itself: connect with the house 20-second deadline, ask, hang up.
+pub async fn read_runtime(node_ws: &str) -> Result<LiveRuntime> {
+    let api = tokio::time::timeout(Duration::from_secs(20), crate::Api::new(node_ws))
+        .await
+        .map_err(|_| anyhow::anyhow!("no response from {node_ws} within 20s"))?
+        .with_context(|| format!("could not connect to {node_ws}"))?;
+    let runtime = api
+        .client()
+        .get_block_runtime_version(None)
+        .await
+        .context("could not read the runtime version")?
+        .context("the node returned no runtime version")?;
+    Ok((runtime.spec_version, runtime.spec_name.to_string()))
+}
+
+/// The read, from a synchronous `main`: a runtime of its own for one round
+/// trip, dropped before the command builds the runtime it will actually use.
+///
+/// `Runtime::new` rather than the builder: the dart-gate census matches the
+/// text `Builder::new` as a proving-door term, and a tokio builder here would
+/// read as an ungated proof site. Nothing here proves anything.
+fn read_runtime_blocking(node_ws: &str) -> Result<LiveRuntime> {
+    tokio::runtime::Runtime::new()
+        .context("could not build a runtime for the preflight read")?
+        .block_on(read_runtime(node_ws))
 }
 
 /// One prologue line, on the channel the command's class names.
@@ -92,19 +213,41 @@ pub fn announce(out: Stdout, line: &str) {
 
 /// The prologue, as `main` runs it.
 pub fn prologue(command: &str) -> Result<()> {
-    prologue_with(command, crate::watcher::roster_check)
+    prologue_with(command, crate::watcher::roster_check, |node_ws| {
+        read_runtime_blocking(node_ws)
+    })
 }
 
-/// The prologue with the roster check named by the caller, so the refusal and
-/// the exemption have tests that do not need the metadata to be wrong.
+/// The prologue with its two reads named by the caller, so the refusals and
+/// the exemptions have tests that need neither a wrong metadata nor a node.
+///
+/// ORDER: the runtime line first (P29: "as its first line"), then the roster.
 pub fn prologue_with(
     command: &str,
     roster: impl FnOnce() -> Result<crate::watcher::Roster>,
+    runtime: impl FnOnce(&str) -> Result<LiveRuntime>,
 ) -> Result<()> {
-    let Some((out, gate)) = class_of(command) else {
+    let Some(class) = class_of(command) else {
         return Ok(());
     };
-    match gate {
+    let out = class.stdout;
+
+    match class.node {
+        NodeGate::Dials => {
+            let vendored = crate::metadata::VendoredMetadata::load()?;
+            // The command reads its own configuration again a moment later;
+            // this read exists so that a mis-set node is reported here, first.
+            let config = crate::config::Config::from_env()?;
+            announce(out, &runtime_line(&vendored, runtime(&config.node_ws))?);
+        }
+        NodeGate::Offline => {
+            let vendored = crate::metadata::VendoredMetadata::load()?;
+            announce(out, &offline_runtime_line(&vendored));
+        }
+        NodeGate::Exempt(why) => announce(out, &format!("runtime      : not checked — {why}")),
+    }
+
+    match class.roster {
         RosterGate::Checked => announce(out, &roster()?.line()),
         RosterGate::Exempt(why) => announce(out, &format!("roster       : not checked — {why}")),
     }

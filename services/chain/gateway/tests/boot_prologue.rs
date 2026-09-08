@@ -1,6 +1,25 @@
 //! THE BOOT PROLOGUE — the command table and the refusal (Checkpoint C commit 16).
-use fiamora_chain_gateway::boot::{class_of, prologue_with, RosterGate, Stdout, COMMANDS};
+use fiamora_chain_gateway::boot::{
+    class_of, prologue_with, NodeGate, RosterGate, Stdout, COMMANDS,
+};
 use fiamora_chain_gateway::watcher::roster_check;
+
+/// A runtime read that agrees with the vendored artifact.
+fn matching_runtime(_: &str) -> anyhow::Result<(u32, String)> {
+    let v = fiamora_chain_gateway::metadata::VendoredMetadata::load().expect("the record");
+    Ok((v.spec_version, v.spec_name))
+}
+
+/// The environment every `Dials` command needs before it can name its node.
+fn with_config_env<T>(f: impl FnOnce() -> T) -> T {
+    // Tests in this file run in one process; the variables are the same values
+    // every time, so concurrent setters cannot disagree.
+    std::env::set_var("CHAIN_NETWORK", "polymesh-local");
+    std::env::set_var("CHAIN_NODE_WS", "ws://127.0.0.1:1");
+    std::env::set_var("CHAIN_ALLOW_SINGLE_MASTER_SEED", "true");
+    std::env::set_var("CHAIN_DATABASE_URL", "postgres://unused-by-this-test");
+    f()
+}
 
 /// The match arms of `main.rs`, read from the live file: every line shaped
 /// `"name" => …`. The one thing this does NOT do is keep a second list.
@@ -28,7 +47,7 @@ fn main_arms() -> Vec<String> {
 #[test]
 fn every_main_arm_is_classified_and_vice_versa() {
     let arms = main_arms();
-    let table: Vec<&str> = COMMANDS.iter().map(|(n, _, _)| *n).collect();
+    let table: Vec<&str> = COMMANDS.iter().map(|(n, _)| *n).collect();
     for arm in &arms {
         assert!(
             table.contains(&arm.as_str()),
@@ -48,10 +67,31 @@ fn every_main_arm_is_classified_and_vice_versa() {
 fn only_the_json_emitters_are_payload_commands() {
     let payload: Vec<&str> = COMMANDS
         .iter()
-        .filter(|(_, out, _)| *out == Stdout::Payload)
-        .map(|(n, _, _)| *n)
+        .filter(|(_, c)| c.stdout == Stdout::Payload)
+        .map(|(n, _)| *n)
         .collect();
     assert_eq!(payload, vec!["emit-health-json", "emit-signer-json"]);
+}
+
+/// The commands that dial nothing are exactly the four whose bodies never
+/// construct an `Api` — read from the tree when this was written; a fifth
+/// offline command is added here deliberately or not at all.
+#[test]
+fn the_offline_commands_are_the_four_that_dial_nothing() {
+    let offline: Vec<&str> = COMMANDS
+        .iter()
+        .filter(|(_, c)| c.node == NodeGate::Offline)
+        .map(|(n, _)| *n)
+        .collect();
+    assert_eq!(
+        offline,
+        vec![
+            "config-check",
+            "interpret-once",
+            "stranger-keys",
+            "export-observer"
+        ]
+    );
 }
 
 /// An unknown command is the usage path: not announced, not refused here.
@@ -59,37 +99,89 @@ fn only_the_json_emitters_are_payload_commands() {
 fn an_unknown_command_owes_no_prologue() {
     assert_eq!(class_of("bogus"), None);
     assert_eq!(class_of("help"), None);
-    prologue_with("bogus", || {
-        anyhow::bail!("REFUSING: this must not be called")
-    })
-    .expect("the usage path is not gated by the roster");
+    prologue_with(
+        "bogus",
+        || anyhow::bail!("REFUSING: this must not be called"),
+        |_| anyhow::bail!("REFUSING: nor this"),
+    )
+    .expect("the usage path is gated by nothing");
 }
 
 /// A drifted roster refuses every checked command before it runs …
 #[test]
 fn a_drifted_roster_refuses_a_checked_command() {
-    let err = prologue_with("chain-info", || {
-        anyhow::bail!("REFUSING: ConfidentialAssets.X is not in the vendored metadata")
+    let err = with_config_env(|| {
+        prologue_with(
+            "chain-info",
+            || anyhow::bail!("REFUSING: ConfidentialAssets.X is not in the vendored metadata"),
+            matching_runtime,
+        )
     })
     .expect_err("drift must refuse");
     assert!(format!("{err}").starts_with("REFUSING:"));
 }
 
+/// P29 — a runtime the artifact was not taken from refuses, before the roster
+/// is even consulted (the first line is the runtime's).
+#[test]
+fn a_spec_mismatch_refuses_a_dialling_command_first() {
+    let err = with_config_env(|| {
+        prologue_with(
+            "drain-once",
+            || panic!("the roster must not be consulted after the runtime refused"),
+            |_| Ok((1, "polymesh_testnet".to_string())),
+        )
+    })
+    .expect_err("a mismatch must refuse");
+    let text = format!("{err}");
+    assert!(
+        text.starts_with("REFUSING: node runtime 1 (polymesh_testnet), vendored metadata "),
+        "{text}"
+    );
+    assert!(text.contains("— regenerate with vendor-metadata"), "{text}");
+}
+
+/// P29's boundary — an UNREADABLE runtime is a line, not a refusal (ruling 45):
+/// the node-outage drill drains against a dead socket and expects the JOB to
+/// say "could not ask", which it cannot if the prologue stops the drain.
+#[test]
+fn an_unreadable_runtime_does_not_refuse() {
+    with_config_env(|| {
+        prologue_with("drain-once", roster_check, |node| {
+            anyhow::bail!("could not connect to {node}")
+        })
+    })
+    .expect("an unreadable node is the command's to judge");
+}
+
+/// The vendored spec is what an offline command reports; it never dials.
+#[test]
+fn an_offline_command_reports_the_vendored_spec() {
+    prologue_with("interpret-once", roster_check, |_| {
+        panic!("an offline command must not dial")
+    })
+    .expect("offline needs no node");
+}
+
 /// … and NOT the one command that repairs the drift.
 #[test]
 fn vendor_metadata_is_exempt_from_the_roster_refusal() {
-    assert!(matches!(
-        class_of("vendor-metadata"),
-        Some((Stdout::Human, RosterGate::Exempt(_)))
-    ));
-    prologue_with("vendor-metadata", || {
-        anyhow::bail!("REFUSING: ConfidentialAssets.X is not in the vendored metadata")
-    })
-    .expect("the fix for a drifted roster must be able to run");
+    let class = class_of("vendor-metadata").expect("dispatched");
+    assert_eq!(class.stdout, Stdout::Human);
+    assert!(matches!(class.roster, RosterGate::Exempt(_)));
+    assert!(matches!(class.node, NodeGate::Exempt(_)));
+    prologue_with(
+        "vendor-metadata",
+        || anyhow::bail!("REFUSING: ConfidentialAssets.X is not in the vendored metadata"),
+        |_| Ok((1, "a chain that moved".to_string())),
+    )
+    .expect("the fix for a drifted roster and a stale artifact must be able to run");
     let exempt: Vec<&str> = COMMANDS
         .iter()
-        .filter(|(_, _, g)| matches!(g, RosterGate::Exempt(_)))
-        .map(|(n, _, _)| *n)
+        .filter(|(_, c)| {
+            matches!(c.roster, RosterGate::Exempt(_)) || matches!(c.node, NodeGate::Exempt(_))
+        })
+        .map(|(n, _)| *n)
         .collect();
     assert_eq!(exempt, vec!["vendor-metadata"], "exactly one exemption");
 }
@@ -97,7 +189,8 @@ fn vendor_metadata_is_exempt_from_the_roster_refusal() {
 /// The real check, through the real prologue, for a real command.
 #[test]
 fn the_prologue_passes_on_the_committed_artifact() {
-    prologue_with("interpret-once", roster_check).expect("the committed roster is in the metadata");
+    with_config_env(|| prologue_with("chain-info", roster_check, matching_runtime))
+        .expect("the committed roster is in the metadata and the runtime agrees");
 }
 
 // ───────────── THE BINARY ITSELF, OFFLINE ─────────────
@@ -124,14 +217,6 @@ fn gateway(args: &[&str]) -> std::process::Output {
         .expect("the gateway binary runs")
 }
 
-fn first_line(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// A HUMAN command: the roster line is stdout's FIRST line, and the command
 /// then runs (config-check is the one command that needs nothing but env).
 #[test]
@@ -143,9 +228,14 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
         "config-check must accept the test env: stdout={stdout} stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let lines: Vec<&str> = stdout.lines().collect();
     assert!(
-        first_line(&out.stdout).starts_with("roster       : "),
-        "the roster is the first line, before the command's own: {stdout}"
+        lines[0].starts_with("runtime      : vendored ") && lines[0].ends_with("(no node dialled)"),
+        "the runtime is the FIRST line, and config-check dials nothing: {stdout}"
+    );
+    assert!(
+        lines[1].starts_with("roster       : "),
+        "the roster is the second, before the command's own: {stdout}"
     );
     assert!(
         stdout.contains("configuration accepted"),
@@ -169,10 +259,19 @@ fn the_binary_announces_on_stderr_for_a_payload_command() {
         "nothing on the payload channel: {}",
         String::from_utf8_lossy(&out.stdout)
     );
+    let err = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = err.lines().collect();
     assert!(
-        first_line(&out.stderr).starts_with("roster       : "),
-        "the roster is stderr's first line: {}",
-        String::from_utf8_lossy(&out.stderr)
+        lines[0].starts_with("runtime      : unreadable — "),
+        "the runtime line is stderr's first, and a dead node is UNREADABLE, not a refusal: {err}"
+    );
+    assert!(
+        lines[1].starts_with("roster       : "),
+        "then the roster: {err}"
+    );
+    assert!(
+        !err.contains("REFUSING: node runtime"),
+        "an unreadable node must not be reported as a mismatch: {err}"
     );
 }
 
@@ -185,4 +284,5 @@ fn the_binary_prints_usage_and_no_roster_for_an_unknown_command() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("unknown command"), "{err}");
     assert!(!err.contains("roster"), "{err}");
+    assert!(!err.contains("runtime      :"), "{err}");
 }

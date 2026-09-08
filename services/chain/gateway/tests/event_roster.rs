@@ -2,6 +2,7 @@
 //!
 //! Offline, against the vendored blob the bindings were generated from (C54).
 //! Names for production, numbers for the fixtures — see F2 in the PR 9 plan.
+use fiamora_chain_gateway::boot::runtime_line;
 use fiamora_chain_gateway::metadata::VendoredMetadata;
 use fiamora_chain_gateway::watcher::{roster_check, roster_check_for, SETTLEMENT_KINDS};
 
@@ -70,4 +71,48 @@ fn the_fixture_numbers_are_the_metadatas() {
         roster.index_of, pinned,
         "a variant index the fixtures type is not the metadata's"
     );
+}
+
+/// P29 — THE PREFLIGHT REFUSES A SPEC MISMATCH, and says how to fix it.
+#[test]
+fn preflight_refuses_a_spec_mismatch() {
+    let vendored = VendoredMetadata::load().expect("the committed record");
+    let err = runtime_line(
+        &vendored,
+        Ok((vendored.spec_version + 1, vendored.spec_name.clone())),
+    )
+    .expect_err("a spec bump must refuse");
+    let text = format!("{err}");
+    assert!(
+        text.starts_with(&format!(
+            "REFUSING: node runtime {} ({}), vendored metadata {} ({}) — regenerate with \
+             vendor-metadata",
+            vendored.spec_version + 1,
+            vendored.spec_name,
+            vendored.spec_version,
+            vendored.spec_name
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("BadProof"),
+        "and names the failure it prevents: {text}"
+    );
+
+    // The matching case is the line; the unreadable case is a line too.
+    assert_eq!(
+        runtime_line(
+            &vendored,
+            Ok((vendored.spec_version, vendored.spec_name.clone()))
+        )
+        .expect("a match"),
+        format!("runtime      : {}", vendored.spec_version)
+    );
+    let unreadable = runtime_line(
+        &vendored,
+        Err(anyhow::anyhow!("could not connect to ws://x")),
+    )
+    .expect("unreadable is not a refusal");
+    assert!(unreadable.starts_with("runtime      : unreadable — could not connect to ws://x"));
+    assert!(unreadable.contains("the command decides"));
 }
