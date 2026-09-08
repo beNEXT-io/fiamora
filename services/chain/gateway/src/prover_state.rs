@@ -441,6 +441,140 @@ pub async fn is_current(
     Ok(!spent.is_spent(&nullifier).await?)
 }
 
+/// WHETHER AN ACCOUNT IS REGISTERED FOR AN ASSET — ruling 50, three ways.
+///
+/// `register_accounts` registers an ACCOUNT (its keys, its DID). It does not
+/// register the account for any ASSET: that is `register_account_assets`, which
+/// inserts the account's initial state leaf for one asset into the curve tree,
+/// and which the tokenize burst runs for the ISSUER only. An investor's account
+/// therefore has no leaf for the asset until something submits that second act
+/// — and a proof built for it replays an empty history to a state with no leaf,
+/// fails `is_current`, and halts with a diagnosis that blames the watcher for
+/// history that never existed. Measured live at the founder's checkpoint on
+/// `085f651`: job `7a01ab08…`, asset 36, "replaying 0 recorded operation(s) does
+/// not reach the account's current state".
+///
+/// Three answers, on ruling 45's discipline: only the CHAIN's answer decides.
+/// `Unreadable` is not a small amount of evidence for either side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Registration {
+    /// `AccountAssetRegistrations(account, asset)` holds an entry.
+    Registered,
+    /// The chain answered, and there is no entry — `register_account_assets`
+    /// has never been submitted for this pair.
+    NotRegistered,
+    /// We could not ask.
+    Unreadable(String),
+}
+
+/// The chain's account-asset registry, behind a trait — the same reason
+/// `SpentNullifiers` is: C54 keeps `pnpm chain` network-free, and the fifth act's
+/// three outcomes have to be drivable without a node.
+///
+/// `probe` is the read; `register` is the act. Both live on one trait because the
+/// runner that asks is the runner that must then submit, and a test double that
+/// records `register` calls is what proves the act happened BEFORE the proof —
+/// offline, where the proof itself can never be built.
+#[async_trait::async_trait]
+pub trait AccountAssetRegistry: Sync {
+    /// Is `account_key` (the SCALE-encoded account public key) registered for
+    /// `asset`?
+    async fn probe(&self, account_key: &[u8], asset: u32) -> Result<Registration>;
+
+    /// Submit `register_account_assets` for the account `label` derives, on the
+    /// platform signer's nonce, and wait for inclusion.
+    async fn register(
+        &self,
+        config: &crate::config::Config,
+        master: &EnvMasterSeed,
+        label: &crate::keys::DerivationLabel,
+        asset: u32,
+    ) -> Result<crate::burst::Evidence>;
+}
+
+/// The registry as the chain holds it.
+///
+/// DIALS PER CALL. A probe is one storage read and a registration is one
+/// `BurstContext`, and both happen at most once per receiver act — the second
+/// only the first time an account meets an asset. Holding a connection open
+/// across the runner's own `BurstContext::open` would be two handles to one node
+/// for the sake of a call that is usually skipped.
+pub struct ChainRegistry {
+    node_ws: String,
+}
+
+impl ChainRegistry {
+    pub fn new(node_ws: &str) -> Self {
+        Self {
+            node_ws: node_ws.to_string(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl AccountAssetRegistry for ChainRegistry {
+    async fn probe(&self, account_key: &[u8], asset: u32) -> Result<Registration> {
+        // A KEY THAT DOES NOT DECODE IS OUR FAILURE, not the chain's — and still
+        // not an answer. Unreadable, so the caller waits rather than concludes.
+        let key: crate::polymesh::types::polymesh_dart::bp::keys::AccountPublicKey =
+            match Decode::decode(&mut &account_key[..]) {
+                Ok(k) => k,
+                Err(e) => {
+                    return Ok(Registration::Unreadable(format!(
+                        "the account key did not decode: {e}"
+                    )))
+                }
+            };
+        let api = match tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            crate::Api::new(&self.node_ws),
+        )
+        .await
+        {
+            Ok(Ok(api)) => api,
+            Ok(Err(e)) => return Ok(Registration::Unreadable(format!("{e}"))),
+            Err(_) => {
+                return Ok(Registration::Unreadable(
+                    "connecting to the node timed out".into(),
+                ))
+            }
+        };
+        // THE STORAGE, NOT THE TREE. `AccountAssetRegistrations` is the pallet's
+        // own record — "the chain must prevent the same account from registering
+        // the same asset multiple times" — a double map keyed account then asset.
+        // Asking the tree instead (is the initial leaf present?) would answer the
+        // same question through our replica, which is one more thing that can be
+        // stale.
+        match api
+            .query()
+            .confidential_assets()
+            .account_asset_registrations(key, asset)
+            .await
+        {
+            // A `ValueQuery` double map: the chain answers `true` for a registered
+            // pair and `false` for one it has never seen. The compiler, not a
+            // guess, is what said so — a first draft matched `Option`.
+            Ok(true) => Ok(Registration::Registered),
+            Ok(false) => Ok(Registration::NotRegistered),
+            Err(e) => Ok(Registration::Unreadable(format!(
+                "AccountAssetRegistrations was unreadable: {e}"
+            ))),
+        }
+    }
+
+    async fn register(
+        &self,
+        config: &crate::config::Config,
+        master: &EnvMasterSeed,
+        label: &crate::keys::DerivationLabel,
+        asset: u32,
+    ) -> Result<crate::burst::Evidence> {
+        let mut ctx = crate::burst::BurstContext::open(config, master, label).await?;
+        let (_, evidence) = crate::burst::register_account_assets(&mut ctx, asset).await?;
+        evidence.context("register_account_assets confirmed without evidence")
+    }
+}
+
 /// The chain's answer to "has this state been spent?", behind a trait.
 ///
 /// A trait rather than a direct query for one reason: C54 keeps `pnpm chain`
@@ -853,6 +987,7 @@ pub async fn state_for(
     on_chain_asset: polymesh_dart::AssetId,
     tree: &crate::chain::Replica,
     spent: &dyn SpentNullifiers,
+    registry: &dyn AccountAssetRegistry,
     ops: &[Operation],
 ) -> Result<Resolved> {
     let (account_key, _) = keys.public_key_bytes()?;
@@ -910,6 +1045,38 @@ pub async fn state_for(
                      not a finding about the watcher."
                 );
             }
+        }
+
+        // BEFORE ACCUSING THE WATCHER, ASK WHETHER THERE WAS EVER A LEAF TO
+        // REACH — ruling 50(b).
+        //
+        // An account that was never registered for this asset has NO leaf in the
+        // tree, so a replay of its (correctly empty) history reaches a state whose
+        // commitment is nowhere, and `is_current` says false. Read as "the chain
+        // saw an operation we did not record", that is a false accusation: the
+        // watcher recorded everything, and the missing thing is an act nobody has
+        // performed yet. Measured live at the founder's checkpoint — an investor
+        // whose account `register_accounts` had registered, for an asset
+        // `register_account_assets` had never been run against.
+        //
+        // Only the chain's answer decides (ruling 45): an unreadable probe judges
+        // nothing and says so, as the too-old-replica branch above does.
+        match registry.probe(&account_key, on_chain_asset).await? {
+            Registration::NotRegistered => anyhow::bail!(
+                "HALTED: account 0x{} is not registered for asset {on_chain_asset} — \
+                 register_account_assets has never been submitted for it; this is a \
+                 precondition, not a watcher finding. The receiver-side runners perform \
+                 that registration before their first proof (ruling 50); a hand act that \
+                 reaches here has skipped it.",
+                hex::encode(&account_key)
+            ),
+            Registration::Unreadable(why) => anyhow::bail!(
+                "could not ask the chain whether account 0x{} is registered for asset \
+                 {on_chain_asset} ({why}) — the rebuild is not judged, so no conclusion is \
+                 drawn about the watcher. Retry; this is a WAIT, not a finding.",
+                hex::encode(&account_key)
+            ),
+            Registration::Registered => {}
         }
 
         // NOT A RETRY. See the doc comment: a mismatch that survives replay is
@@ -1077,6 +1244,7 @@ pub async fn resolve_for_proof(
     on_chain_asset: polymesh_dart::AssetId,
     tree: &crate::chain::Replica,
     spent: &dyn SpentNullifiers,
+    registry: &dyn AccountAssetRegistry,
     is_issuer: bool,
 ) -> Result<Resolved> {
     let ops = operations_for(
@@ -1102,6 +1270,7 @@ pub async fn resolve_for_proof(
         on_chain_asset,
         tree,
         spent,
+        registry,
         &ops,
     )
     .await?;
@@ -1271,6 +1440,28 @@ mod tests {
         }
     }
 
+    /// A REGISTRY THAT SAYS ONE THING — ruling 50(b)'s probe, answered by the
+    /// test. `state_for` only ever ASKS; registering is the runners' act, and a
+    /// `state_for` that reached `register` would be judging by doing.
+    struct Says(Registration);
+
+    #[async_trait::async_trait]
+    impl AccountAssetRegistry for Says {
+        async fn probe(&self, _: &[u8], _: u32) -> anyhow::Result<Registration> {
+            Ok(self.0.clone())
+        }
+
+        async fn register(
+            &self,
+            _: &crate::config::Config,
+            _: &EnvMasterSeed,
+            _: &crate::keys::DerivationLabel,
+            _: u32,
+        ) -> anyhow::Result<crate::burst::Evidence> {
+            anyhow::bail!("state_for judges; it never registers")
+        }
+    }
+
     fn insert_leaf(tree: &mut Replica, state: &polymesh_dart::AccountAssetState) {
         let leaf = state
             .current_commitment()
@@ -1410,6 +1601,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[],
         )
         .await
@@ -1551,6 +1743,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &ops,
         )
         .await
@@ -1598,6 +1791,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[],
         )
         .await
@@ -1650,6 +1844,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[Operation::Mint { amount: MINTED }],
         )
         .await
@@ -1685,6 +1880,8 @@ mod tests {
     /// proof would be built on a state the chain has already moved past.
     #[tokio::test]
     async fn a_mismatch_that_survives_replay_halts() {
+        // THE GENUINE CASE: the chain says the account IS registered for the
+        // asset (ruling 50b), so the missing leaf can only be missing history.
         let Some((db, tenant, chain_asset)) = dbs(4).await else {
             eprintln!("SKIPPED: database URLs not set");
             return;
@@ -1706,6 +1903,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[],
         )
         .await
@@ -1719,6 +1917,102 @@ mod tests {
         assert!(
             text.contains("watcher"),
             "and name where the missing history belongs: {text}"
+        );
+    }
+
+    /// RULING 50(b) — THE HALT NAMES ITS PRECONDITION.
+    ///
+    /// The same evidence as the test above — an empty operation list, a tree the
+    /// rebuilt state cannot be found in — but the chain says this account was
+    /// never registered for the asset. Then there is no missing history to
+    /// accuse the watcher of: the leaf the replay is looking for was never
+    /// inserted, because the act that inserts it (`register_account_assets`) has
+    /// not been performed. Measured live on 085f651, where exactly this case
+    /// wore the message above's clothes and sent the founder hunting the watcher.
+    #[tokio::test]
+    async fn an_unregistered_account_halts_on_its_precondition_not_the_watcher() {
+        let Some((db, tenant, chain_asset)) = dbs(6).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let mut w = world(6);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let _ = mint_lands(&mut w);
+
+        let err = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &Says(Registration::NotRegistered),
+            &[],
+        )
+        .await
+        .expect_err("an unregistered account cannot be judged");
+
+        let text = format!("{err}");
+        assert!(text.contains("HALTED"), "it is still a halt: {text}");
+        assert!(
+            text.contains("is not registered for asset"),
+            "and it names the precondition: {text}"
+        );
+        assert!(
+            text.contains("precondition, not a watcher finding"),
+            "and says which kind of thing it is: {text}"
+        );
+        assert!(
+            !text.contains("watcher's history is incomplete"),
+            "and does NOT accuse the watcher: {text}"
+        );
+    }
+
+    /// RULING 50(b), THE THIRD ANSWER — AN UNREADABLE PROBE IS A WAIT (ruling 45).
+    ///
+    /// No conclusion about the watcher is drawn from a chain that could not be
+    /// asked. Neither message fires; what fires says "retry", and carries the
+    /// reason the chain gave.
+    #[tokio::test]
+    async fn an_unreadable_registration_probe_is_a_wait_not_a_halt() {
+        let Some((db, tenant, chain_asset)) = dbs(7).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let mut w = world(7);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let _ = mint_lands(&mut w);
+
+        let err = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &Says(Registration::Unreadable("the node is away".into())),
+            &[],
+        )
+        .await
+        .expect_err("an unanswerable probe must refuse to conclude");
+
+        let text = format!("{err}");
+        assert!(text.contains("WAIT"), "it must say retry: {text}");
+        assert!(
+            text.contains("the node is away"),
+            "and carry the chain's reason: {text}"
+        );
+        assert!(
+            !text.contains("HALTED"),
+            "and must NOT halt on evidence it does not have: {text}"
         );
     }
 
@@ -1770,6 +2064,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[],
         )
         .await

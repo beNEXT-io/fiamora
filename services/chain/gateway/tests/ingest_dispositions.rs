@@ -397,6 +397,9 @@ async fn drain(chain_url: &str, only: uuid::Uuid, index: &mut impl PartyIndex) {
         b"salt-r36",
         Some(only),
         index,
+        // POINTS NOWHERE, like `dead_config`. No test here reaches a receiver-side
+        // act, and one that did would meet an `Unreadable` probe and defer.
+        &fiamora_chain_gateway::prover_state::ChainRegistry::new("ws://127.0.0.1:1"),
     )
     .await
     .expect("the drain itself must succeed — a chain-facing failure degrades");

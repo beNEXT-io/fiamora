@@ -1335,6 +1335,7 @@ async fn run_job(
     salt: &[u8],
     job: &crate::jobs::Job,
     index: &mut impl PartyIndex,
+    registry: &dyn crate::prover_state::AccountAssetRegistry,
 ) -> Result<JobOutcome> {
     match job.kind.as_str() {
         "tokenize" => run_tokenize_job(db, config, master, salt, job)
@@ -1345,10 +1346,10 @@ async fn run_job(
             .map(|()| JobOutcome::Done),
         "settle" => run_settle_job(db, config, master, job).await,
         "mediate" => run_mediate_job(db, config, master, job).await,
-        "affirm" => run_affirm_job(db, config, master, job).await,
-        "claim" => run_claim_job(db, config, master, job).await,
-        "counter_update" => run_counter_update_job(db, config, master, job).await,
-        "revert" => run_revert_job(db, config, master, job).await,
+        "affirm" => run_affirm_job(db, config, master, job, registry).await,
+        "claim" => run_claim_job(db, config, master, job, registry).await,
+        "counter_update" => run_counter_update_job(db, config, master, job, registry).await,
+        "revert" => run_revert_job(db, config, master, job, registry).await,
         "ingest" => run_ingest_job(db, master, job, index).await,
         other => anyhow::bail!(
             "no runner for job kind {other:?} — it is claimable but not executable, \
@@ -1382,7 +1383,8 @@ pub async fn claim_and_run(
     only: Option<uuid::Uuid>,
 ) -> Result<Option<crate::jobs::Job>> {
     let mut index = ChainPartyIndex::new(&config.node_ws);
-    claim_and_run_with(db, config, master, salt, only, &mut index).await
+    let registry = crate::prover_state::ChainRegistry::new(&config.node_ws);
+    claim_and_run_with(db, config, master, salt, only, &mut index, &registry).await
 }
 
 /// As `claim_and_run`, with the party index named by the caller.
@@ -1402,6 +1404,7 @@ pub async fn claim_and_run_with(
     salt: &[u8],
     only: Option<uuid::Uuid>,
     index: &mut impl PartyIndex,
+    registry: &dyn crate::prover_state::AccountAssetRegistry,
 ) -> Result<Option<crate::jobs::Job>> {
     let Some(job) = claim_next(db, only).await? else {
         return Ok(None);
@@ -1412,7 +1415,7 @@ pub async fn claim_and_run_with(
     // road: the operator read the right error against the wrong job.
     println!("▶ {} job {} (attempt {})", job.kind, job.id, job.attempts);
 
-    match run_job(db, config, master, salt, &job, index).await {
+    match run_job(db, config, master, salt, &job, index, registry).await {
         Ok(JobOutcome::Done) => {
             crate::jobs::done(db, &job).await?;
             println!("  job done");
@@ -3487,6 +3490,10 @@ pub async fn sender_affirm(settlement_uuid: &str) -> Result<()> {
         use crate::keys::MasterKeySource as _;
         master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
     };
+    // For `state_for`'s registration check (ruling 50b). A SENDER is registered
+    // by the burst, so this is only ever consulted on the halt path — and there
+    // it turns a false accusation of the watcher into a named precondition.
+    let registry = crate::prover_state::ChainRegistry::new(&config.node_ws);
     let mut affirmed = 0usize;
 
     for (leg_id, sender_key, amount) in legs {
@@ -3529,6 +3536,7 @@ pub async fn sender_affirm(settlement_uuid: &str) -> Result<()> {
             on_chain,
             &tree,
             &spent,
+            &registry,
             // An issuer sender opens with the mint (ruling 28).
             true,
         )
@@ -3908,6 +3916,94 @@ async fn sender_of(
     Ok(LegSender::Foreign)
 }
 
+/// What the fifth act concluded.
+enum FifthAct {
+    /// The account is registered for the asset — either it already was, or it
+    /// has just been, with the evidence recorded. Build the proof.
+    Proceed,
+    /// The chain could not be asked. The job is back in the queue.
+    Deferred,
+}
+
+/// THE FIFTH ACT — ruling 50. The receiver's account is registered for the
+/// asset before its first proof.
+///
+/// # Why there is a fifth act at all
+///
+/// `register_accounts` registers an account. It does not register the account
+/// for any asset — that is `register_account_assets`, which inserts the account's
+/// initial state leaf for ONE asset, and until PR 9 only the tokenize burst ran
+/// it, for the issuer. So every investor account had keys, a DID, and no leaf
+/// for any asset, and the first receiver-side proof replayed an empty history to
+/// a state with nothing to reach and halted blaming the watcher. Found live at
+/// the founder's checkpoint, on the first `affirm :receiver` ever drained.
+///
+/// # One helper, three callers, one side
+///
+/// `affirm :receiver`, `claim`, and `revert :receiver` call this before they open
+/// their `BurstContext`. The SENDER's side does not: the burst registers the
+/// issuer for the asset it mints, so a sender is registered by construction.
+///
+/// # Only the chain's answer decides — ruling 45
+///
+/// `Registered` proceeds; `NotRegistered` submits the registration on the
+/// platform signer's nonce, waits for inclusion, records the evidence against the
+/// settlement, prints it, then proceeds; `Unreadable` DEFERS. An unreadable probe
+/// is not evidence that the account is registered, and it is not evidence that it
+/// is not — so nothing is submitted and nothing is built on it.
+///
+/// Idempotent by the chain's own record: a registered account is never
+/// re-registered, because the probe asks `AccountAssetRegistrations` rather than
+/// a local flag (C30).
+async fn ensure_registered_for_asset(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+    registry: &dyn crate::prover_state::AccountAssetRegistry,
+    label: &crate::keys::DerivationLabel,
+    account_key: &[u8],
+    on_chain: u32,
+    settlement_id: uuid::Uuid,
+) -> Result<FifthAct> {
+    use crate::prover_state::Registration;
+    match registry.probe(account_key, on_chain).await? {
+        Registration::Registered => Ok(FifthAct::Proceed),
+        Registration::Unreadable(why) => {
+            let reason = format!(
+                "could not ask whether account 0x{} is registered for asset {on_chain} — {why}; \
+                 the act waits rather than guessing",
+                hex::encode(account_key)
+            );
+            println!("  waiting: {reason}");
+            crate::jobs::defer(db, job, &reason).await?;
+            Ok(FifthAct::Deferred)
+        }
+        Registration::NotRegistered => {
+            println!(
+                "  registering: account 0x{} for asset {on_chain} — register_account_assets has \
+                 never been submitted for it",
+                hex::encode(account_key)
+            );
+            let evidence = registry.register(config, master, label, on_chain).await?;
+            println!(
+                "  registered: 0x{} for asset {on_chain} — included at block {}, extrinsic 0x{}",
+                hex::encode(account_key),
+                evidence.block_number,
+                hex::encode(&evidence.extrinsic_hash)
+            );
+            crate::reconcile::record_settlement_evidence(
+                db,
+                job.tenant_id,
+                settlement_id,
+                &evidence,
+            )
+            .await?;
+            Ok(FifthAct::Proceed)
+        }
+    }
+}
+
 /// WHICH SIDE OF A LEG AN `affirm` JOB IS FOR.
 ///
 /// Carried by the `domain_ref`, not by `params` — ruling 42's consequence.
@@ -4035,6 +4131,7 @@ async fn run_affirm_job(
     config: &Config,
     master: &crate::keys::EnvMasterSeed,
     job: &crate::jobs::Job,
+    registry: &dyn crate::prover_state::AccountAssetRegistry,
 ) -> Result<JobOutcome> {
     let Some((settlement_id, side)) = AffirmSide::parse(&job.domain_ref) else {
         anyhow::bail!(
@@ -4135,6 +4232,7 @@ async fn run_affirm_job(
 
     for (leg_id, party_key, amount) in legs {
         let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
+        let party_key_bytes = party_key.clone();
         let Some(label) = custody_label_of(db, tenant, party_key).await? else {
             // NOT OURS. A stranger affirms their own side; we cannot and must
             // not. Skipped rather than failed — the settlement is still ours to
@@ -4143,6 +4241,28 @@ async fn run_affirm_job(
             continue;
         };
         let is_issuer = matches!(side, AffirmSide::Sender);
+
+        // THE FIFTH ACT, receiver side only — ruling 50. Before the context,
+        // before the replica, before any proof: is this account registered for
+        // this asset, and if not, register it.
+        if side == AffirmSide::Receiver {
+            match ensure_registered_for_asset(
+                db,
+                config,
+                master,
+                job,
+                registry,
+                &label,
+                &party_key_bytes,
+                on_chain,
+                settlement_id,
+            )
+            .await?
+            {
+                FifthAct::Proceed => {}
+                FifthAct::Deferred => return Ok(JobOutcome::Deferred),
+            }
+        }
 
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
         let tree = build_account_replica(&ctx.api).await?;
@@ -4159,6 +4279,7 @@ async fn run_affirm_job(
             on_chain,
             &tree,
             &spent,
+            registry,
             is_issuer,
         )
         .await?;
@@ -4324,8 +4445,9 @@ async fn run_claim_job(
     config: &Config,
     master: &crate::keys::EnvMasterSeed,
     job: &crate::jobs::Job,
+    registry: &dyn crate::prover_state::AccountAssetRegistry,
 ) -> Result<JobOutcome> {
-    custody_act(db, config, master, job, CustodyAct::Claim).await
+    custody_act(db, config, master, job, registry, CustodyAct::Claim).await
 }
 
 /// Runs a `counter_update` job — the sender's finalisation, the ninth kind.
@@ -4350,8 +4472,9 @@ async fn run_counter_update_job(
     config: &Config,
     master: &crate::keys::EnvMasterSeed,
     job: &crate::jobs::Job,
+    registry: &dyn crate::prover_state::AccountAssetRegistry,
 ) -> Result<JobOutcome> {
-    custody_act(db, config, master, job, CustodyAct::CounterUpdate).await
+    custody_act(db, config, master, job, registry, CustodyAct::CounterUpdate).await
 }
 
 /// The two finalisation acts, which differ only in the proof they build.
@@ -4385,6 +4508,7 @@ async fn custody_act(
     config: &Config,
     master: &crate::keys::EnvMasterSeed,
     job: &crate::jobs::Job,
+    registry: &dyn crate::prover_state::AccountAssetRegistry,
     act: CustodyAct,
 ) -> Result<JobOutcome> {
     let settlement_id: uuid::Uuid = job.domain_ref.parse().with_context(|| {
@@ -4439,6 +4563,7 @@ async fn custody_act(
 
     for (leg_id, party_key, amount) in legs {
         let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
+        let party_key_bytes = party_key.clone();
         let Some(label) = custody_label_of(db, tenant, party_key).await? else {
             println!(
                 "  {}: leg {leg_id}'s {side:?} is not a key we hold — skipped",
@@ -4447,6 +4572,27 @@ async fn custody_act(
             continue;
         };
         let is_issuer = matches!(side, AffirmSide::Sender);
+
+        // THE FIFTH ACT for the receiver's claim — ruling 50. The counter update
+        // is the sender's, and the sender is registered by the burst.
+        if side == AffirmSide::Receiver {
+            match ensure_registered_for_asset(
+                db,
+                config,
+                master,
+                job,
+                registry,
+                &label,
+                &party_key_bytes,
+                facts.on_chain,
+                settlement_id,
+            )
+            .await?
+            {
+                FifthAct::Proceed => {}
+                FifthAct::Deferred => return Ok(JobOutcome::Deferred),
+            }
+        }
 
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
         let tree = build_account_replica(&ctx.api).await?;
@@ -4463,6 +4609,7 @@ async fn custody_act(
             facts.on_chain,
             &tree,
             &spent,
+            registry,
             is_issuer,
         )
         .await?;
@@ -4561,6 +4708,7 @@ async fn run_revert_job(
     config: &Config,
     master: &crate::keys::EnvMasterSeed,
     job: &crate::jobs::Job,
+    registry: &dyn crate::prover_state::AccountAssetRegistry,
 ) -> Result<JobOutcome> {
     // A REVERT PER SIDE — ruling 47, and it keys exactly as `affirm` does.
     //
@@ -4674,6 +4822,7 @@ async fn run_revert_job(
     for (leg_id, party_key, amount) in legs {
         let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
         let amount = crate::widths::tokens(amount)?;
+        let party_key_bytes = party_key.clone();
 
         // EACH SIDE THROUGH ITS OWN DOOR — ruling 47, and the sender's is the
         // EXISTING one, unchanged.
@@ -4716,6 +4865,29 @@ async fn run_revert_job(
             },
         };
 
+        // THE FIFTH ACT for the receiver's revert — ruling 50. A receiver that
+        // affirmed is already registered (the affirm registered it), but a revert
+        // asks anyway: the probe is the chain's record, not our assumption, and
+        // a registered account costs one read and no submission.
+        if side == AffirmSide::Receiver {
+            match ensure_registered_for_asset(
+                db,
+                config,
+                master,
+                job,
+                registry,
+                &label,
+                &party_key_bytes,
+                on_chain,
+                settlement_id,
+            )
+            .await?
+            {
+                FifthAct::Proceed => {}
+                FifthAct::Deferred => return Ok(JobOutcome::Deferred),
+            }
+        }
+
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
         // THE REPLICA IS FRESH PER PROOF (F-A) — and per LEG, because each leg's
         // proof binds to the tree as it stands when that proof is built.
@@ -4733,6 +4905,7 @@ async fn run_revert_job(
             on_chain,
             &tree,
             &spent,
+            registry,
             // FROM THE TABLE THE KEY WAS FOUND IN, not from the side. An issuer
             // opens with the mint (ruling 28); an investor opens with nothing,
             // and deriving this from the side alone is what would have given an

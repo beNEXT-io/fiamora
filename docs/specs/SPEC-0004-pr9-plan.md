@@ -10,7 +10,7 @@ disagreement is recorded below as a finding rather than resolved silently. Where
 charter and SPEC-0004 disagree, the spec wins and the charter gets fixed.
 **Criterion prefix**: **P** (PR 9), to avoid collision with SPEC-0004's C-series.
 Each P traces to the C it serves where one exists.
-**Revision**: r6, 8 September 2026. r2 carried **R42** (the producers), **R43** (a
+**Revision**: r7, 8 September 2026. r2 carried **R42** (the producers), **R43** (a
 migration lands with its code) and **R44** (block time only where it is needed); r3
 the founder's commit-0 amendment; r4 **R45**; r5 the audit's three precision notes
 and **R46** (the house chain runs CI's Rust steps). **r6 makes the plan of record say
@@ -18,6 +18,10 @@ what the tree does**: the three gaps the checkpoint-B report named, the 0050/005
 renumbering, **R47** (a revert per side) and **R48** (the operator's byte on our
 settlements). Where a row named a thing that has since moved, the row is visited
 rather than left to be inferred. P1–P49 keep their numbers; the producers are P50–P58.
+**r7 carries R50** — the fifth act: the receiver's account is registered for the asset
+before its first proof (§1a's table, P16's precondition, §5's nonce), found live at the
+checkpoint on `085f651` where an unregistered investor account halted wearing the
+watcher's accusation. Checkpoint C opens with it as commit 16a.
 
 ---
 
@@ -235,14 +239,14 @@ architect's, so these are the measurements this plan asks it to carry.
 | **P11** | The parity guard normalises a single trailing newline on both sides before diffing (founder addition 3; see §7) | `scripts/__tests__/dbml-parity.test.mjs` — a mutation adding one trailing byte must NOT fail the guard, and a mutation changing a column MUST | — |
 | **P12** | The guard greps the migrations for `ENABLE ROW LEVEL SECURITY`, `CREATE POLICY` and `GRANT`, and fails when a table appears in the SQL that the generator's hand-maintained `SECURITY` ledger does not know | same file; mutation = add a throwaway `CREATE POLICY` line and watch it go red | — |
 | **P13** | The ten canon lines from the sitting are in `CLAUDE.md` as numbered rules | `CLAUDE.md`; no test — a rule file is read, not executed | — |
-| **P14** | SPEC-0004 carries the PR-8 checkpoint amendment: the pallet's counting model, the four acts after the sender's affirmation, and the rule that *Settled* follows the claim. **This REWRITES C38**, which today reads *"`settled` only after `ReceiverClaimed` carries the settlement to `Finalized`"* ([SPEC-0004:519-522](docs/specs/SPEC-0004-chain-slice.md#L519-L522)) — it ties `settled` to Finalized, which founder decision 1 unties. The amendment says: every leg of ours claimed ⇒ `settled`; Finalized is the chain's housekeeping and changes nothing (R42c) | `docs/specs/SPEC-0004-chain-slice.md`; the spec-citation sweep re-run over C38's dependants | — |
+| **P14** | SPEC-0004 carries the PR-8 checkpoint amendment: the pallet's counting model, the five acts after the sender's affirmation (R50 made the receiver's registration the fifth), and the rule that *Settled* follows the claim. **This REWRITES C38**, which today reads *"`settled` only after `ReceiverClaimed` carries the settlement to `Finalized`"* ([SPEC-0004:519-522](docs/specs/SPEC-0004-chain-slice.md#L519-L522)) — it ties `settled` to Finalized, which founder decision 1 unties. The amendment says: every leg of ours claimed ⇒ `settled`; Finalized is the chain's housekeeping and changes nothing (R42c) | `docs/specs/SPEC-0004-chain-slice.md`; the spec-citation sweep re-run over C38's dependants | — |
 
 ### Item 3 — the approve side, the claim, and *Settled*
 
 | # | Criterion | Proof | Live |
 |---|---|---|---|
 | **P15** | The job-kind CHECK widens **once per word, in the commit that carries that word's runner** — `affirm` in 0048 with commit 7, `counter_update` in 0049 with commit 9 (R43). At no commit is a kind claimable but not executable | `tests/drain_dispatch.rs` (existing; extended to assert every kind in the CHECK has a runner, so the property is checked at every commit rather than argued) | — |
-| **P16** | `affirm` affirms EITHER side from `params.party` — the receiver's from `chain_investor_accounts`, the sender's from `chain_issuer_accounts` (Q1) — balance-bounded, and `ReceiverAffirmed` (0x09) / `SenderAffirmed` (0x08) sets the leg's status | `tests/approve_arc.rs` | v4 §2 |
+| **P16** | `affirm` affirms EITHER side from `params.party` — the receiver's from `chain_investor_accounts`, the sender's from `chain_issuer_accounts` (Q1) — balance-bounded, and `ReceiverAffirmed` (0x09) / `SenderAffirmed` (0x08) sets the leg's status. **Precondition (R50)**: before the receiver's first proof, its account is registered for the asset — the chain is asked, `register_account_assets` is submitted on *NotRegistered* with its evidence recorded against the settlement, an *Unreadable* answer defers; the same helper guards `claim` and `revert :receiver`, and the sender's side is untouched. And the halt names it: an unregistered account halts as a precondition, never as a watcher finding | `tests/approve_arc.rs` (the three answers, each act, the sender untouched); `prover_state.rs` (the halt's two messages and the wait) | v4 §2; R50 |
 | **P17** | A `mediate` job whose verdict is an **allowed `SETTLE`** signs `accept = true`; the `(tenant_id, verdict_id, verdict_allowed)` FK is what makes approving against a refusal unrepresentable, not a branch. **Not a GRANT** — the `GRANT_` family is 0043's unjudged, ruleset-free vocabulary (§1a(b)), and calling the approve-side letter one would be the vocabulary lying at its edges that 0043 exists to stop | `tests/mediate_verdict_gate.rs` | v4 §2 |
 | **P18** | `pending_affirms = 0` → `SettlementStatusUpdated 01` leaves `domain_state = 'pending'`, and the investor still reads *Settling* (C38, C52) | `interpret.rs` unit test `executed_is_not_settled` | v4 §2 |
 | **P19** | **`ReceiverClaimed` sets `domain_state = 'settled'`, `settled_at` and `claimed_at` on the settlement WHEN EVERY LEG OF OURS IS CLAIMED** — one claimed leg out of several is not delivery, and the watcher's own docblock already says so ([watcher.rs:45-47](services/chain/gateway/src/watcher.rs#L45-L47): *"settled is `ReceiverClaimed` on EVERY leg rather than one event"*). The investor's *Settled* follows delivery, not `03` (founder decision 1; F3; R42c) | `interpret.rs` unit tests `settled_follows_the_last_claim` and `one_claim_of_two_is_not_settled`, both red first | v4 §2 |
@@ -312,6 +316,7 @@ policy question, so they belong where the chain's own events are read.
 | `SenderAffirmed` on a leg of ours | `affirm` (receiver) | `<settlement>:receiver` | Our receiver's affirmation completes our side |
 | `SettlementStatusUpdated 01` (Executed) | `claim` (receiver) | `<settlement>` | C37 — the platform drives the receiver claim |
 | `SettlementStatusUpdated 01` (Executed) | `counter_update` (sender) | `<settlement>` | The sender's finalisation, the fourth act |
+| *(no event — the first receiver-side act)* | `register_account_assets`, performed INSIDE `affirm :receiver`, `claim` and `revert :receiver` before their proof | *(the enclosing act's)* | **The fifth act (R50)**: the receiver's account is registered for the asset before its first proof. Not a job of its own — one shared helper, asked of the chain (`AccountAssetRegistrations`), submitted only on *NotRegistered*, waited on *Unreadable* (R45), never on the sender's side, which the burst registers |
 
 **Idempotent exactly as `ingest` and `revert` are**, and in their exact words —
 `on conflict (kind, domain_ref) where state <> 'failed' do nothing`
@@ -623,6 +628,7 @@ build stops there.
 
 | # | Commit | Carries |
 |---|---|---|
+| 16a | `feat(gateway): the receiver's account is registered for the asset before its first proof` | **R50** — the fifth act inside `affirm :receiver`, `claim` and `revert :receiver`; the halt's named precondition; the three-answer probe seam and its tests. FIRST in C, because the founder's checkpoint resumes on it |
 | 16 | `feat(gateway): the event roster is asserted against the metadata` | P27, P28 and the boot refusal |
 | 17 | `feat(gateway): every command prints the runtime version` | P29 |
 | 18 | `fix(gateway): the watcher retries a connect timeout` | P30, P31 |
@@ -718,6 +724,18 @@ Checkpoint C, commit 22.
 1. `pnpm dev`, then open `http://localhost:3000/signed-in/issuance`.
 2. Refuse the stranger's settlement (one click).
 3. Open `http://localhost:3000/m/walkthrough/invest` in a second window.
+
+**The fifth act, at the drain (R50).** The first `affirm :receiver` drained for an
+investor account prints, before anything about a proof:
+`registering: account 0x… for asset <n> — register_account_assets has never been
+submitted for it`, then `registered: 0x… for asset <n> — included at block <b>,
+extrinsic 0x…`. That is ONE extrinsic on the platform signer's nonce — the same
+signer as every act — so the nonce moves one more than the acts alone would move
+it, and the settlement's evidence gains a `register_account_assets` row before its
+`receiver_affirmation` row. A second receiver-side act on the same account and
+asset prints neither line: the chain says *Registered*, and nothing is submitted.
+A drain against an unreachable node prints `waiting: could not ask whether account
+0x… is registered for asset <n> — …; the act waits rather than guessing` and defers.
 
 **Expected observation**: the investor window shows **Settling** while the operator
 window shows the record's word beside the chain's status byte; after the claim, the
