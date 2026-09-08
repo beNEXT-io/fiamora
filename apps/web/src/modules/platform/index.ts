@@ -3353,6 +3353,8 @@ export interface SettlementRefusalResult {
  * signed. Neither is a status column and neither is invented; `refusalRecorded`
  * is derived from a verdict row that exists.
  */
+export type { IngestDisposition } from "@/modules/chain";
+
 export interface IngestedForRefusal {
   readonly settlement: IngestedSettlementView;
   readonly refusalRecorded: boolean;

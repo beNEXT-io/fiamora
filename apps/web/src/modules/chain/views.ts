@@ -344,4 +344,17 @@ export interface IngestedSettlementView {
    * `compliance`'s to judge, recorded as a verdict like any other.
    */
   readonly allPartiesKnown: boolean;
+  /**
+   * WHAT THE INGEST CONCLUDED — ruling 36. Null until an ingest has run.
+   *
+   * `recorded` and `cleared` both mean the legs below are complete; `unindexed`
+   * means a party did not resolve and the leg carries the key the CHAIN
+   * published instead of one we hold. The panel needs the difference because
+   * "not read back yet" and "will never be read back" are the same picture and
+   * opposite facts.
+   */
+  readonly ingestDisposition: IngestDisposition | null;
 }
+
+/** The three terminal readings of an ingest — `chain_settlements.ingest_disposition`. */
+export type IngestDisposition = "recorded" | "unindexed" | "cleared";

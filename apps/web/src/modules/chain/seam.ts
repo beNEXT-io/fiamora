@@ -706,6 +706,7 @@ export class ChainSeam {
           settlementRef: chainSettlements.settlementRef,
           assetId: chainAssets.assetId,
           createdAt: chainSettlements.createdAt,
+          ingestDisposition: chainSettlements.ingestDisposition,
           legId: chainSettlementLegs.legId,
           amount: chainSettlementLegs.amount,
           senderKey: chainSettlementLegs.senderAccountKey,
@@ -763,6 +764,7 @@ export class ChainSeam {
             createdAt: row.createdAt,
             legs: [],
             allPartiesKnown: false,
+            ingestDisposition: row.ingestDisposition,
           };
           bySettlement.set(row.id, view);
         }

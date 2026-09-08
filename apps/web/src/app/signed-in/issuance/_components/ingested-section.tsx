@@ -1,4 +1,4 @@
-import type { IngestedForRefusal } from "@/modules/platform";
+import type { IngestDisposition, IngestedForRefusal } from "@/modules/platform";
 import { Banner, type BannerCode } from "./shared";
 
 /**
@@ -39,6 +39,20 @@ import { Banner, type BannerCode } from "./shared";
  * worked. Nothing here is a new state; `refusalRecorded` is derived from a
  * verdict row that exists.
  */
+/**
+ * THE DISPOSITION IN THE OPERATOR'S WORDS — ruling 36.
+ *
+ * Mapped HERE rather than passed as a domain literal: the same discipline the
+ * investor surface learned under ruling 31, one rank up. This is the operator's
+ * screen, so the words may be specific — but they still say what happened and
+ * what it means for them, never the column's value.
+ */
+const INGEST_WORDS: Record<IngestDisposition, string> = {
+  recorded: "Legs read back — every party is one you hold.",
+  unindexed: "A party is not indexed by the chain, and will not be. Recorded from what the chain published.",
+  cleared: "Already closed on chain when it was read. Recorded from the harvest as history.",
+};
+
 export function IngestedSection({
   settlements,
   refuse,
@@ -87,9 +101,23 @@ export function IngestedSection({
                 </span>
               </div>
 
+              {/* WHAT THE INGEST CONCLUDED, in words — ruling 36.
+                  Before this, a settlement whose party the chain will never
+                  index showed "not read back yet" for ever: the same sentence
+                  for "we are still looking" and "there is nothing more to
+                  find". They are opposite facts and an operator acts on them
+                  differently, so they get different words. */}
+              {s.ingestDisposition ? (
+                <p className="text-xs text-neutral-600">
+                  {INGEST_WORDS[s.ingestDisposition]}
+                </p>
+              ) : null}
+
               {s.legs.length === 0 ? (
                 <p className="text-xs text-neutral-600">
-                  Its legs have not been read back yet, so who is on them is not known.
+                  {s.ingestDisposition
+                    ? "No leg of this settlement opens under a seat you hold."
+                    : "Its legs have not been read back yet, so who is on them is not known."}
                 </p>
               ) : (
                 <ul className="flex flex-col gap-1">
