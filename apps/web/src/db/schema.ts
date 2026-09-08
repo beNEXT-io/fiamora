@@ -1624,6 +1624,17 @@ export const chainSettlements = pgTable(
     ingestDisposition: text("ingest_disposition", {
       enum: ["recorded", "unindexed", "cleared"],
     }),
+    /**
+     * WHEN THE LAST LEG OF OURS WAS CLAIMED — the moment of delivery.
+     *
+     * The leg has carried its own `claimed_at` since 0026; the settlement had
+     * none, because `settled` used to be written by the Finalized branch and
+     * `settled_at` was the only time anyone asked for. Ruling 42(c) keys
+     * `settled` on the receiver's claim, so the settlement needs the claim's own
+     * time — and the panel needs to show delivery apart from the chain's later
+     * housekeeping, which is what `03` is.
+     */
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
   },
   (t) => [
     /**

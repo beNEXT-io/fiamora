@@ -472,6 +472,46 @@ async fn our_affirmed_sender_legs(
 /// before any of it was interpreted. So the lookahead reads what is already
 /// recorded rather than reordering the stream, which is ruling 40(f): keep
 /// `(block, event_index)` order, and RESOLVE.
+/// How many legs of this settlement are OURS, and how many of those are still
+/// unclaimed — ruling 42(c)'s "every leg of ours".
+///
+/// # Both halves, because one of them is a trap
+///
+/// "Every leg of ours is claimed" folds to TRUE over an empty set. A settlement
+/// none of whose legs we hold would therefore settle on a stranger's claim, and
+/// tell an investor their money arrived on the strength of a transfer between
+/// two other people. So the caller needs the TOTAL as well, and settles only
+/// when we hold at least one and none of them is outstanding.
+///
+/// "Ours" is sender OR receiver: we may be either side of a leg, and by ruling
+/// 42 the platform performs the receiver's claim as well as the sender's
+/// affirmation.
+async fn our_legs(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    settlement_id: Uuid,
+) -> Result<(i64, i64)> {
+    let row: (i64, i64) = sqlx::query_as(
+        "select count(*),
+                count(*) filter (where l.claimed_at is null)
+           from chain_settlement_legs l
+           join chain_settlements s on s.id = l.settlement_id
+          where l.settlement_id = $1
+            and (exists (select 1 from chain_issuer_accounts a
+                          where a.tenant_id = s.tenant_id
+                            and a.account_public_key in (l.sender_account_key,
+                                                         l.receiver_account_key))
+              or exists (select 1 from chain_investor_accounts a
+                          where a.tenant_id = s.tenant_id
+                            and a.account_public_key in (l.sender_account_key,
+                                                         l.receiver_account_key)))",
+    )
+    .bind(settlement_id)
+    .fetch_one(&mut **tx)
+    .await
+    .context("count the legs of ours, and the ones still unclaimed")?;
+    Ok(row)
+}
+
 async fn rejected_in_the_same_block(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     block_number: i64,
@@ -755,6 +795,36 @@ async fn apply_one(
                         }
                     }
                 }
+            }
+
+            // AND THE CLAIM IS THE DELIVERY — ruling 42(c), founder decision 1.
+            //
+            // `settled` used to be written only by the Finalized branch, so the
+            // investor's *Settled* waited for `03`: the sender's counter update
+            // and the pallet's housekeeping, which is not the asset arriving.
+            // The claim is. C38 is amended to say so.
+            //
+            // EVERY LEG OF OURS, not this one. The watcher's own docblock has
+            // said since the harvest was built that "settled is
+            // `ReceiverClaimed` on EVERY leg rather than one event" — the
+            // asymmetry is why the harvest carries a nullable `leg_id` at all.
+            //
+            // AND AT LEAST ONE, because the fold is true over an empty set: a
+            // settlement none of whose legs we hold would otherwise be settled
+            // by a stranger's claim.
+            let (ours, unclaimed) = our_legs(tx, r.settlement_id).await?;
+            if ours > 0 && unclaimed == 0 {
+                sqlx::query(
+                    "update chain_settlements
+                        set domain_state = 'settled',
+                            settled_at = coalesce(settled_at, now()),
+                            claimed_at = coalesce(claimed_at, now())
+                      where id = $1 and domain_state <> 'settled'",
+                )
+                .bind(r.settlement_id)
+                .execute(&mut **tx)
+                .await
+                .context("carry the last claim to the settlement")?;
             }
             Ok(done.rows_affected())
         }
@@ -1432,50 +1502,37 @@ mod tests {
 
         /// A SECOND LEG OF OURS, so "every leg" stops being "the leg".
         ///
-        /// Its sender is in custody like leg 0's, because a leg that is nobody's
-        /// would not count toward "ours" and the test would then be asserting
-        /// something weaker than it says.
-        async fn add_our_leg(&self, leg_id: i16, key: u8, amount: i64) {
+        /// ITS SENDER IS LEG 0's SENDER, and that is the domain shape rather
+        /// than a convenience: `chain_issuer_accounts` is unique on
+        /// `legal_entity_id`, so one entity has exactly one issuer account, and
+        /// a settlement with two legs from one issuer is a single account
+        /// sending twice. Planting a second custody row was the first draft and
+        /// the constraint refused it — correctly.
+        async fn add_our_leg(&self, leg_id: i16, amount: i64) {
             sqlx::query(
                 "insert into chain_settlement_legs
                      (tenant_id, settlement_id, leg_id, sender_account_key,
                       receiver_account_key, amount, sender_status, receiver_status,
                       mediator_status)
-                 select tenant_id, $1, $2, decode(repeat($3,32),'hex'),
-                        decode(repeat($4,32),'hex'), $5, 'pending','pending','pending'
-                   from chain_settlements where id = $1",
+                 select l.tenant_id, l.settlement_id, $2, l.sender_account_key,
+                        l.receiver_account_key, $3, 'pending','pending','pending'
+                   from chain_settlement_legs l
+                  where l.settlement_id = $1 and l.leg_id = 0",
             )
             .bind(self.settlement)
             .bind(leg_id)
-            .bind(format!("{key:02x}"))
-            .bind(format!("{:02x}", key ^ 0x0f))
             .bind(amount)
             .execute(&self.owner)
             .await
             .expect("a second leg");
-            sqlx::query(
-                "insert into chain_issuer_accounts
-                     (tenant_id, legal_entity_id, account_public_key, encryption_public_key,
-                      derivation_label)
-                 select s.tenant_id, e.id, decode(repeat($2,32),'hex'),
-                        decode(repeat($2,32),'hex'), $3
-                   from chain_settlements s
-                   join legal_entities e on e.tenant_id = s.tenant_id
-                  where s.id = $1 limit 1",
-            )
-            .bind(self.settlement)
-            .bind(format!("{key:02x}"))
-            .bind(format!("issuer/second-leg-{key:02x}"))
-            .execute(&self.owner)
-            .await
-            .expect("our custody of the second leg's sender");
         }
 
         /// `domain_state`, `settled_at` and `claimed_at` together — the three the
         /// claim is judged on.
-        async fn settling(&self) -> (String, Option<String>) {
+        async fn settling(&self) -> (String, Option<String>, Option<String>) {
             sqlx::query_as(
-                "select domain_state, settled_at::text from chain_settlements where id = $1",
+                "select domain_state, settled_at::text, claimed_at::text
+                   from chain_settlements where id = $1",
             )
             .bind(self.settlement)
             .fetch_one(&self.owner)
@@ -1523,9 +1580,13 @@ mod tests {
         .await;
         f.interpret().await;
 
-        let (state, settled_at) = f.settling().await;
+        let (state, settled_at, claimed_at) = f.settling().await;
         assert_eq!(state, "settled", "the claim IS the delivery");
         assert!(settled_at.is_some(), "and it is stamped when it happened");
+        assert!(
+            claimed_at.is_some(),
+            "and the settlement carries the claim's own time, not only the leg"
+        );
     }
 
     /// P19 — ONE CLAIM OF TWO IS NOT DELIVERY.
@@ -1541,7 +1602,7 @@ mod tests {
             eprintln!("SKIPPED: database URLs not set");
             return;
         };
-        f.add_our_leg(1, 0x71, 100).await;
+        f.add_our_leg(1, 100).await;
 
         f.harvest(
             0,
@@ -1552,7 +1613,7 @@ mod tests {
         )
         .await;
         f.interpret().await;
-        let (state, settled_at) = f.settling().await;
+        let (state, settled_at, _) = f.settling().await;
         assert_eq!(
             state, "pending",
             "one leg claimed and another outstanding is not delivery"
@@ -1568,9 +1629,10 @@ mod tests {
         )
         .await;
         f.interpret().await;
-        let (state, settled_at) = f.settling().await;
+        let (state, settled_at, claimed_at) = f.settling().await;
         assert_eq!(state, "settled", "the LAST claim settles it");
         assert!(settled_at.is_some());
+        assert!(claimed_at.is_some());
     }
 
     /// P19 — A SETTLEMENT WITH NO LEG OF OURS IS NEVER SETTLED BY A STRANGER'S
@@ -1603,7 +1665,7 @@ mod tests {
         .await;
         f.interpret().await;
 
-        let (state, settled_at) = f.settling().await;
+        let (state, settled_at, _) = f.settling().await;
         assert_eq!(
             state, "pending",
             "a settlement none of whose legs are ours is not ours to call settled"

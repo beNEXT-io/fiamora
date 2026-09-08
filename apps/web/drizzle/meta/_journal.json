@@ -330,6 +330,13 @@
       "when": 1788857398218,
       "tag": "0046_only_the_chains_answer_advances_the_bound",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1788866903101,
+      "tag": "0047_the_settlement_names_its_claim",
+      "breakpoints": true
     }
   ]
 }

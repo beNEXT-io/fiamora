@@ -1,0 +1,1 @@
+ALTER TABLE "chain_settlements" ADD COLUMN "claimed_at" timestamp with time zone;
