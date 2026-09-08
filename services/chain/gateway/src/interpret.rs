@@ -3286,6 +3286,61 @@ mod tests {
         assert_eq!(f.settlement_state().await, "settled");
     }
 
+    /// P20 — AND THE FINALIZED BRANCH THEN CHANGES NOTHING.
+    ///
+    /// `finalized_after_a_claim_is_settled` above asserts the END STATE, and an
+    /// end state cannot tell "03 left the settlement alone" from "03 set it
+    /// settled" — both produce `settled`. That is the rule-20 divergence
+    /// problem: the two hypotheses agree on the observable.
+    ///
+    /// So this separates them in TIME. The claim settles it and stamps
+    /// `settled_at` and `claimed_at`; 03 arrives in a later block and must move
+    /// neither. If the Finalized branch were doing the settling, the stamps
+    /// would be its, and re-running it would be the only thing that set them.
+    #[tokio::test]
+    async fn finalized_after_a_claim_changes_nothing() {
+        let Some(f) = fixture(28, 100).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+        f.interpret().await;
+        let (state, settled_at, claimed_at) = f.settling().await;
+        assert_eq!(state, "settled", "the claim settles it, on its own");
+        assert!(settled_at.is_some() && claimed_at.is_some());
+
+        // AND THEN THE CHAIN'S HOUSEKEEPING, in its own block.
+        f.harvest(
+            1,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&f.settlement_ref, 3),
+        )
+        .await;
+        f.interpret_offset(1).await;
+
+        let after = (state.clone(), settled_at.clone(), claimed_at.clone());
+        assert_eq!(
+            f.settling().await,
+            after,
+            "03 is the counter update's housekeeping, not the delivery — it must move \
+             neither the state nor either stamp"
+        );
+
+        // AND REPLAYING BOTH BLOCKS IS STILL A NO-OP.
+        f.interpret().await;
+        f.interpret_offset(1).await;
+        assert_eq!(f.settling().await, after);
+    }
+
     #[tokio::test]
     async fn finalized_without_a_claim_is_reverted() {
         let Some(f) = fixture(5, 100).await else {

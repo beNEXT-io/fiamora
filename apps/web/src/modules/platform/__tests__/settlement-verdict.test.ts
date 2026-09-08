@@ -218,3 +218,198 @@ describe("the investor's settlement words (C52)", () => {
     expect(offenders, "the operator's chain vocabulary reached the investor tree").toEqual([]);
   });
 });
+
+/**
+ * P55 — `judgeSettlement` ITSELF, which nothing tested.
+ *
+ * The row named this file as its proof and the file could not prove it: it
+ * never imported the module under test. What it held was the LETTER's shape —
+ * that `SETTLE` is ruleset-judged and the DDL binds it — not the engine run,
+ * the pinning, the persistence or the link. This is that.
+ */
+describe("judgeSettlement — the second run of the verdict (P55)", () => {
+  const T = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+  /**
+   * The whole chain, as the owner, because a settlement-time verdict needs an
+   * order, an offering with a PINNED ruleset, and a participation to name as
+   * its subject. Torn down in reverse.
+   */
+  async function seed(allowed: boolean) {
+    const owner = ownerPool();
+    const tag = allowed ? "ok" : "no";
+    const q = async (sql: string, params: unknown[] = []) => (await owner.query(sql, params)).rows;
+
+    await teardown(owner);
+    await q(`insert into tenants (id,name,slug) values ($1,'Judge Co',$2)`, [T, `judge-${tag}`]);
+    const [e] = await q(
+      `insert into legal_entities (tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+       values ($1,'Judge Ltd','company','GB',$2) returning id`,
+      [T, `JUDGE${tag}`],
+    );
+    const [a] = await q(
+      `insert into assets (tenant_id,legal_entity_id,name,instrument_type,total_supply)
+       values ($1,$2,'Judge Ordinaries','equity_share',1000) returning id`,
+      [T, e.id],
+    );
+    const [m] = await q(
+      `insert into marketplaces (tenant_id,name,slug) values ($1,'V',$2) returning id`,
+      [T, `judge-venue-${tag}`],
+    );
+    const [u] = await q(`insert into users (email) values ($1) returning id`, [
+      `judge-${tag}@fiamora.test`,
+    ]);
+    const [inv] = await q(
+      `insert into invitations (tenant_id,marketplace_id,email,token_hash,expires_at,invited_by)
+       values ($1,$2,$3,$4, now() + interval '30 days', $5) returning id`,
+      [T, m.id, `judge-${tag}@fiamora.test`, `judge-hash-${tag}`, u.id],
+    );
+    // JURISDICTION IS THE LEVER. The ruleset below allows GB only, so a
+    // participation in FR is refused BY THE RULES rather than by a flag — which
+    // is what makes the refused case a real engine run.
+    const [p] = await q(
+      `insert into participations
+         (tenant_id,marketplace_id,user_id,invitation_id,investor_category,jurisdiction,verified_at)
+       values ($1,$2,$3,$4,'retail',$5, now()) returning id`,
+      [T, m.id, u.id, inv.id, allowed ? "GB" : "FR"],
+    );
+    await q(
+      `insert into rulesets (tenant_id,version,definition,status)
+       values ($1,$2,$3::jsonb,'available')`,
+      [
+        T,
+        `judge.${tag}.1`,
+        JSON.stringify({
+          allowedJurisdictions: ["GB"],
+          investorCategories: ["retail"],
+          minInvestment: { minor: "0", currency: "GBP" },
+          maxInvestment: { minor: "1000000", currency: "GBP" },
+        }),
+      ],
+    );
+    const [o] = await q(
+      `insert into offerings
+         (tenant_id,marketplace_id,asset_id,name,status,tokens_offered,price_per_token_minor,currency,ruleset_version)
+       values ($1,$2,$3,'Judge Offering','live',100,1000,'GBP',$4) returning id`,
+      [T, m.id, a.id, `judge.${tag}.1`],
+    );
+    const [ord] = await q(
+      `insert into orders
+         (tenant_id,participation_id,offering_id,status,tokens,price_per_token_minor,currency,client_ref)
+       values ($1,$2,$3,'submitted',10,1000,'GBP',$4) returning id`,
+      [T, p.id, o.id, `judge-ref-${tag}`],
+    );
+    const [ca] = await q(
+      `insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+       values ($1,$2,$3,1000,'complete',$4) returning id`,
+      [T, a.id, `ZZJUDGE${tag.toUpperCase()}`, allowed ? 9101 : 9102],
+    );
+    await q(
+      `insert into chain_settlements (tenant_id,origin,chain_asset_id,order_id,settlement_ref)
+       values ($1,'platform',$2,$3,decode(repeat($4,32),'hex'))`,
+      [T, ca.id, ord.id, allowed ? "e1" : "e2"],
+    );
+    return { owner, orderId: ord.id as string, userId: u.id as string };
+  }
+
+  async function teardown(owner: ReturnType<typeof ownerPool>) {
+    for (const t of [
+      "chain_settlement_legs",
+      "chain_jobs",
+      "chain_settlements",
+      "chain_assets",
+      "verdicts",
+      "orders",
+      "offerings",
+      "rulesets",
+      "participations",
+      "invitations",
+      "marketplaces",
+      "assets",
+      "legal_entities",
+      "tenants",
+    ]) {
+      const col = t === "tenants" ? "id" : "tenant_id";
+      await owner.query(`delete from ${t} where ${col} = $1`, [T]);
+    }
+    await owner.query(`delete from users where email like 'judge-%@fiamora.test'`);
+  }
+
+  it("runs the engine under the offering's pinned ruleset and records an allowed SETTLE", async () => {
+    const { owner, orderId, userId } = await seed(true);
+    try {
+      const { judgeSettlement } = await import("@/modules/platform");
+      const j = await judgeSettlement(T, orderId);
+
+      expect(j.allowed, "GB is in the pinned ruleset's allowed jurisdictions").toBe(true);
+      expect(j.subjectId, "the subject is the INVESTOR, not the tenant").toBe(userId);
+      expect(j.rulesetVersion).toBe("judge.ok.1");
+
+      const [v] = (
+        await owner.query(
+          `select action, allowed, subject_id, ruleset_version, reference
+             from verdicts where id = $1`,
+          [j.verdictId],
+        )
+      ).rows;
+      expect(v.action).toBe("SETTLE");
+      expect(v.allowed).toBe(true);
+      expect(v.subject_id).toBe(userId);
+      expect(v.ruleset_version, "the OFFERING's pinned version, not today's").toBe("judge.ok.1");
+      expect(v.reference).toBe(`settlement.judged:${(await settlementId(owner))!}`);
+    } finally {
+      await teardown(owner);
+      await owner.end();
+    }
+  });
+
+  /**
+   * THE PAIR THAT DIVERGES MOST (rule 20). A path that only ever recorded
+   * approvals would be a rubber stamp with a rules engine bolted to its side,
+   * and the composite FK would sign it happily. The refusal has to be a REAL
+   * engine outcome — here a jurisdiction the pinned ruleset does not allow.
+   */
+  it("records a REFUSED SETTLE when the rules say no", async () => {
+    const { owner, orderId } = await seed(false);
+    try {
+      const { judgeSettlement } = await import("@/modules/platform");
+      const j = await judgeSettlement(T, orderId);
+
+      expect(j.allowed, "FR is not in the pinned ruleset's allowed jurisdictions").toBe(false);
+      expect(j.reasons.length, "and the refusal says why").toBeGreaterThan(0);
+
+      const [v] = (
+        await owner.query(`select action, allowed from verdicts where id = $1`, [j.verdictId])
+      ).rows;
+      expect(v.action).toBe("SETTLE");
+      expect(v.allowed).toBe(false);
+    } finally {
+      await teardown(owner);
+      await owner.end();
+    }
+  });
+
+  it("converges on one judgment — a second run records no second verdict", async () => {
+    const { owner, orderId } = await seed(true);
+    try {
+      const { judgeSettlement } = await import("@/modules/platform");
+      const first = await judgeSettlement(T, orderId);
+      const again = await judgeSettlement(T, orderId);
+      expect(again.verdictId).toBe(first.verdictId);
+      expect(again.deduplicated).toBe(true);
+      const { rows } = await owner.query(
+        `select count(*)::int as n from verdicts where tenant_id = $1 and action = 'SETTLE'`,
+        [T],
+      );
+      expect(rows[0].n, "one settlement, one settlement-time verdict").toBe(1);
+    } finally {
+      await teardown(owner);
+      await owner.end();
+    }
+  });
+
+  async function settlementId(owner: ReturnType<typeof ownerPool>): Promise<string | undefined> {
+    const { rows } = await owner.query(`select id from chain_settlements where tenant_id = $1`, [T]);
+    return rows[0]?.id as string | undefined;
+  }
+});
