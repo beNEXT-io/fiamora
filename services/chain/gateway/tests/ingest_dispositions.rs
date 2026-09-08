@@ -38,10 +38,10 @@
 //! So the ANSWERED path is driven through a `PartyIndex` this file implements.
 //! Not a double shipped in the crate: the trait is public and the test writes
 //! its own answer.
+use codec::{Decode as _, Encode as _};
 use fiamora_chain_gateway::config::{Config, Network};
 use fiamora_chain_gateway::db::ChainDb;
 use fiamora_chain_gateway::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
-use codec::{Decode as _, Encode as _};
 use polymesh_dart::{AccountPublicKey, AssetState, EncryptionPublicKey, Leg, PolymeshLimits};
 
 /// THE SEAT'S PUBLIC HALVES, TYPED — decoded from `public_key_bytes`.
@@ -50,7 +50,9 @@ use polymesh_dart::{AccountPublicKey, AssetState, EncryptionPublicKey, Leg, Poly
 /// material never leaves the sidecar, and widening a private accessor for a
 /// test's convenience is how that guarantee erodes. `public_key_bytes` already
 /// publishes exactly the two PUBLIC keys, so the test decodes those.
-fn typed(keys: &fiamora_chain_gateway::keys::ConfidentialKeys) -> (AccountPublicKey, EncryptionPublicKey) {
+fn typed(
+    keys: &fiamora_chain_gateway::keys::ConfidentialKeys,
+) -> (AccountPublicKey, EncryptionPublicKey) {
     let (acct, enc) = keys.public_key_bytes().expect("the public halves");
     (
         AccountPublicKey::decode(&mut &acct[..]).expect("account key decodes"),
@@ -205,9 +207,15 @@ async fn seed(owner: &sqlx::PgPool, n: u8, in_custody: bool, finalized: bool) ->
     let on_chain: u32 = 8100 + u32::from(n);
     let chain_asset: uuid::Uuid = sqlx::query_scalar(
         "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
-         values ($1::uuid,$2::uuid,$3,1000,'complete',$4) returning id")
-        .bind(&tenant).bind(f(3)).bind(format!("ZZR36DISP{n:03}")).bind(i64::from(on_chain))
-        .fetch_one(owner).await.expect("chain asset");
+         values ($1::uuid,$2::uuid,$3,1000,'complete',$4) returning id",
+    )
+    .bind(&tenant)
+    .bind(f(3))
+    .bind(format!("ZZR36DISP{n:03}"))
+    .bind(i64::from(on_chain))
+    .fetch_one(owner)
+    .await
+    .expect("chain asset");
 
     // OUR SEAT on that asset — the platform's tier-0 key, mediator and auditor.
     let master = EnvMasterSeed::new(MASTER.into());
@@ -262,9 +270,15 @@ async fn seed(owner: &sqlx::PgPool, n: u8, in_custody: bool, finalized: bool) ->
             .execute(owner)
             .await
             .expect("user");
-        sqlx::query("insert into marketplaces (id,tenant_id,name,slug) values ($1::uuid,$2::uuid,'V',$3)")
-            .bind(&market).bind(&tenant).bind(format!("venue-r36-{n}"))
-            .execute(owner).await.expect("marketplace");
+        sqlx::query(
+            "insert into marketplaces (id,tenant_id,name,slug) values ($1::uuid,$2::uuid,'V',$3)",
+        )
+        .bind(&market)
+        .bind(&tenant)
+        .bind(format!("venue-r36-{n}"))
+        .execute(owner)
+        .await
+        .expect("marketplace");
         sqlx::query(
             "insert into invitations (id,tenant_id,marketplace_id,email,token_hash,expires_at,invited_by)
              values ($1::uuid,$2::uuid,$3::uuid,$4,$5, now() + interval '30 days', $6::uuid)")
@@ -273,9 +287,16 @@ async fn seed(owner: &sqlx::PgPool, n: u8, in_custody: bool, finalized: bool) ->
             .execute(owner).await.expect("invitation");
         sqlx::query(
             "insert into participations (id,tenant_id,marketplace_id,user_id,invitation_id)
-             values ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)")
-            .bind(f(4)).bind(&tenant).bind(&market).bind(&user).bind(&invite)
-            .execute(owner).await.expect("participation");
+             values ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid)",
+        )
+        .bind(f(4))
+        .bind(&tenant)
+        .bind(&market)
+        .bind(&user)
+        .bind(&invite)
+        .execute(owner)
+        .await
+        .expect("participation");
         sqlx::query(
             "insert into chain_investor_accounts
                  (tenant_id, participation_id, account_public_key, encryption_public_key, derivation_label)
@@ -297,9 +318,9 @@ async fn seed(owner: &sqlx::PgPool, n: u8, in_custody: bool, finalized: bool) ->
         .expect("keys");
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
     let (_, encrypted, _) = Leg::new(from_enc, to_enc, on_chain, 250)
-    .expect("leg")
-    .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
-    .expect("encrypt");
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
 
     let mut fields = settlement_ref.to_vec();
     fields.push(0);
@@ -397,10 +418,10 @@ async fn job_row(owner: &sqlx::PgPool, job: uuid::Uuid) -> (String, i32, i32, i3
     sqlx::query_as(
         "select state, attempts, deferrals, absent_reads, last_error from chain_jobs where id = $1",
     )
-        .bind(job)
-        .fetch_one(owner)
-        .await
-        .expect("the ingest job")
+    .bind(job)
+    .fetch_one(owner)
+    .await
+    .expect("the ingest job")
 }
 
 async fn disposition(owner: &sqlx::PgPool, settlement: uuid::Uuid) -> Option<String> {
@@ -462,7 +483,11 @@ async fn an_absent_party_reaches_unindexed_on_the_third_drain() {
     .fetch_all(&owner)
     .await
     .expect("the recorded legs");
-    assert_eq!(legs.len(), 1, "the harvested leg is recorded, not discarded");
+    assert_eq!(
+        legs.len(),
+        1,
+        "the harvested leg is recorded, not discarded"
+    );
     assert_eq!(
         (legs[0].1.as_str(), legs[0].2.as_str()),
         ("encryption", "encryption"),
@@ -592,7 +617,10 @@ async fn a_finalized_settlement_is_recorded_as_cleared() {
             .fetch_one(&owner)
             .await
             .unwrap();
-    assert_eq!(legs, 1, "and its legs come from the harvest, which kept them");
+    assert_eq!(
+        legs, 1,
+        "and its legs come from the harvest, which kept them"
+    );
 
     sweep(&owner, &f.tenant, &f.settlement_ref).await;
 }
@@ -617,7 +645,10 @@ async fn a_finalized_settlement_is_cleared_even_when_no_party_resolves() {
 
     drain(&chain_url, f.job, &mut ChainSaysNo).await;
     let (state, _, deferrals, absent, _) = job_row(&owner, f.job).await;
-    assert_eq!(state, "done", "one drain — the chain is already done with it");
+    assert_eq!(
+        state, "done",
+        "one drain — the chain is already done with it"
+    );
     assert_eq!(deferrals, 0, "and nothing waited");
     assert_eq!(absent, 0, "and the bound was never touched");
     assert_eq!(
@@ -669,7 +700,10 @@ async fn an_unharvested_settlement_still_waits_for_the_watcher() {
 
     drain(&chain_url, f.job, &mut ChainSaysNo).await;
     let (state, _, _, _, why) = job_row(&owner, f.job).await;
-    assert_eq!(state, "queued", "with no harvested event there is nothing to read");
+    assert_eq!(
+        state, "queued",
+        "with no harvested event there is nothing to read"
+    );
     let why = why.unwrap_or_default();
     assert!(
         why.contains("has not reached its block"),

@@ -4217,7 +4217,11 @@ impl PartyIndex for ChainPartyIndex<'_> {
                 Ok(k) => k,
                 // OUR OWN CONVERSION, so this one is not a chain failure — but
                 // it is still not the chain saying "no". Unreadable.
-                Err(e) => return Ok(PartyLookup::Unreadable(format!("the key did not decode: {e}"))),
+                Err(e) => {
+                    return Ok(PartyLookup::Unreadable(format!(
+                        "the key did not decode: {e}"
+                    )))
+                }
             };
         let Some(api) = self.dial.get().await else {
             return Ok(PartyLookup::Unreadable(
@@ -4588,21 +4592,17 @@ async fn run_ingest_job(
                     .context("record an external settlement's leg")?;
                     n += r.rows_affected();
                 }
-                sqlx::query(
-                    "update chain_settlements set ingest_disposition = $2 where id = $1",
-                )
-                .bind(settlement_id)
-                .bind(disposition)
-                .execute(&mut **tx)
-                .await
-                .context("record what the ingest concluded")?;
+                sqlx::query("update chain_settlements set ingest_disposition = $2 where id = $1")
+                    .bind(settlement_id)
+                    .bind(disposition)
+                    .execute(&mut **tx)
+                    .await
+                    .context("record what the ingest concluded")?;
                 Ok(n)
             })
         })
         .await?;
 
-    println!(
-        "  ingest: settlement {settlement_id} {disposition} with {written} leg(s)"
-    );
+    println!("  ingest: settlement {settlement_id} {disposition} with {written} leg(s)");
     Ok(JobOutcome::Done)
 }
