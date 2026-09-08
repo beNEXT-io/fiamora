@@ -538,6 +538,36 @@ async fn our_legs(
     Ok(row)
 }
 
+/// How many legs OF OURS carry a withdrawal — ruling 34b note (d).
+///
+/// "Ours" by the same test `our_affirmed_legs` uses: a key in either custody
+/// table, on either side. A revert is ours to record only if the affirmation it
+/// undoes was ours to make.
+async fn our_reverted_legs(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    settlement_id: Uuid,
+) -> Result<i64> {
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from chain_settlement_legs l
+          where l.settlement_id = $1
+            and ((l.sender_reverted_at is not null
+                  and (exists (select 1 from chain_issuer_accounts i
+                                where i.account_public_key = l.sender_account_key)
+                    or exists (select 1 from chain_investor_accounts v
+                                where v.account_public_key = l.sender_account_key)))
+              or (l.receiver_reverted_at is not null
+                  and (exists (select 1 from chain_issuer_accounts i
+                                where i.account_public_key = l.receiver_account_key)
+                    or exists (select 1 from chain_investor_accounts v
+                                where v.account_public_key = l.receiver_account_key))))",
+    )
+    .bind(settlement_id)
+    .fetch_one(&mut **tx)
+    .await
+    .context("count the reverted legs that are ours")?;
+    Ok(n)
+}
+
 /// IS THERE A `MediatorRejected` FOR THIS SETTLEMENT IN THIS BLOCK — ruling 40(a).
 ///
 /// # Why the harvest and not the legs
@@ -769,17 +799,23 @@ async fn apply_one(
             // OURS is still affirmed (we have nothing left encumbered); and at
             // least one leg actually carries a revert (something was undone).
             let still_ours_affirmed = our_affirmed_legs(tx, r.settlement_id).await?;
-            if still_ours_affirmed == 0 {
+            // AND THE REVERT MUST BE ONE OF OURS — ruling 34b's carried note (d),
+            // discharged here.
+            //
+            // The `exists` asked only whether SOME leg carried a revert. On a
+            // settlement none of whose legs we hold, `still_ours_affirmed` is
+            // vacuously 0 and a stranger withdrawing their own affirmation
+            // promoted OUR record from `rejected` to `reverted` — a withdrawal
+            // we did not make, told to an investor as "Returned". The same empty
+            // fold as the claim's, one branch along.
+            let ours_reverted = our_reverted_legs(tx, r.settlement_id).await?;
+            if still_ours_affirmed == 0 && ours_reverted > 0 {
                 sqlx::query(
                     "update chain_settlements
                         set domain_state = 'reverted',
                             reverted_at = coalesce(reverted_at, now())
                       where id = $1
-                        and domain_state = 'rejected'
-                        and exists (select 1 from chain_settlement_legs l
-                                     where l.settlement_id = $1
-                                       and coalesce(l.sender_reverted_at,
-                                                    l.receiver_reverted_at) is not null)",
+                        and domain_state = 'rejected'",
                 )
                 .bind(r.settlement_id)
                 .execute(&mut **tx)
@@ -1856,6 +1892,146 @@ mod tests {
             "a settlement none of whose legs are ours is not ours to call settled"
         );
         assert!(settled_at.is_none());
+    }
+
+    /// P24 — A STRANGER'S REVERT MOVES NOTHING OF OURS.
+    ///
+    /// Ruling 40(d) carries a completed revert to the settlement. The question
+    /// it does not answer on its own is WHOSE revert, and the answer must be
+    /// "one of ours" — a stranger withdrawing their own affirmation on a
+    /// settlement we happen to hold a seat on says nothing about our position.
+    ///
+    /// The fixture's custody row is removed, so every leg is a stranger's. The
+    /// history is a rejection and then that stranger's revert, and the record
+    /// must stay `rejected`: terminal, with `reverted_at` NULL.
+    #[tokio::test]
+    async fn a_strangers_revert_moves_nothing_of_ours() {
+        let Some(f) = fixture(22, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        sqlx::query("delete from chain_issuer_accounts where tenant_id = (select tenant_id from chain_settlements where id = $1)")
+            .bind(f.settlement)
+            .execute(&f.owner)
+            .await
+            .expect("every leg is a stranger's now");
+        // AFFIRMED, so the only thing separating this from our own arc is WHOSE
+        // key it is. A test where the leg were also unaffirmed would pass for
+        // two reasons and prove neither.
+        sqlx::query(
+            "update chain_settlement_legs set sender_status = 'affirmed' where settlement_id = $1",
+        )
+        .bind(f.settlement)
+        .execute(&f.owner)
+        .await
+        .expect("the stranger affirmed");
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.MediatorRejected",
+            Some(0),
+            vec![70, 11, 0],
+        )
+        .await;
+        f.interpret().await;
+        assert_eq!(f.settlement_state().await, "rejected");
+
+        f.harvest(
+            1,
+            0,
+            "ConfidentialAssets.SenderAffirmationReverted",
+            Some(0),
+            vec![70, 13],
+        )
+        .await;
+        f.interpret_offset(1).await;
+
+        assert_eq!(
+            f.settlement_state().await,
+            "rejected",
+            "a stranger's withdrawal is theirs; our record stays where the refusal left it"
+        );
+        let (rejected_at, reverted_at) = f.settlement_times().await;
+        assert!(rejected_at.is_some());
+        assert!(
+            reverted_at.is_none(),
+            "and nothing may stamp a withdrawal we did not make"
+        );
+    }
+
+    /// P25 — A FINALIZED AFTER A COMPLETED REVERT CHANGES NOTHING.
+    ///
+    /// The measured Sitting Four history in order: our sender affirms, the
+    /// mediator rejects (02), our sender reverts, and the chain finalises (03).
+    /// By the time 03 lands the record already reads `reverted`; the Finalized
+    /// branch must resolve to the same word and move no timestamp.
+    ///
+    /// Idempotence over the suffix the cursor replays is the property, and this
+    /// is the shape that would catch it breaking: two blocks, replayed.
+    #[tokio::test]
+    async fn a_finalized_after_a_completed_revert_changes_nothing() {
+        let Some(f) = fixture(23, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.our_sender_affirms().await;
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.MediatorRejected",
+            Some(0),
+            vec![70, 11, 0],
+        )
+        .await;
+        f.interpret().await;
+        f.harvest(
+            1,
+            0,
+            "ConfidentialAssets.SenderAffirmationReverted",
+            Some(0),
+            vec![70, 13],
+        )
+        .await;
+        f.interpret_offset(1).await;
+        assert_eq!(
+            f.settlement_state().await,
+            "reverted",
+            "the arc completes: refused, then withdrawn"
+        );
+        let before = f.settlement_times().await;
+
+        // AND THEN THE CHAIN'S HOUSEKEEPING. `03` is Finalized, which resolves
+        // by history — and the history already says reverted.
+        f.harvest(
+            2,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            vec![70, 16, 3],
+        )
+        .await;
+        f.interpret_offset(2).await;
+
+        assert_eq!(f.settlement_state().await, "reverted");
+        assert_eq!(
+            f.settlement_times().await,
+            before,
+            "and not one timestamp moves — every write is coalesced"
+        );
+
+        // REPLAYED, both blocks, in order. The cursor replays a contiguous
+        // suffix after a restart, so this is the real shape rather than a
+        // single-block re-run.
+        f.interpret_offset(1).await;
+        f.interpret_offset(2).await;
+        assert_eq!(f.settlement_state().await, "reverted");
+        assert_eq!(
+            f.settlement_times().await,
+            before,
+            "replaying the suffix changes nothing — the property, at its true size"
+        );
     }
 
     /// P22 — A RECEIVER'S REVERT IS RECORDED ON THE RECEIVER'S SIDE.
