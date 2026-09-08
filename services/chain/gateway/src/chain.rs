@@ -4085,12 +4085,26 @@ async fn run_revert_job(
 /// from Postgres. Only a STRANGER needs the chain — and every external
 /// settlement has at least one, or we would have raised it ourselves.
 ///
-/// `EncryptionKeyAccount` returning `None` is WAIT-NOT-FAIL: a key the chain has
-/// not yet indexed is a settlement that arrived ahead of its registration, which
-/// is early rather than wrong.
+/// # The chain is asked LAZILY, and its failure DEGRADES
+///
+/// Ours cost no read at all, so the node is dialled only when a stranger is
+/// actually met — `dial` is called, not passed. Before ruling 36 the runner
+/// dialled unconditionally at the top of the job, which meant a settlement whose
+/// parties were both ours still failed on a socket, and R36's behaviour could
+/// not be covered without a node at all.
+///
+/// And a chain-facing failure is `Ok(None)` here, not `Err`: ruling 34's
+/// partition says a read we cannot perform degrades, while our own database
+/// still halts. The CALLER decides what an unresolved party means, and it counts
+/// the wait rather than propagating a socket error into a job failure.
+///
+/// `EncryptionKeyAccount` returning `None` is the same shape and deliberately
+/// indistinguishable from it: the index answers `None` both to a key that has not
+/// been registered YET and to one that never will be. Nothing here can tell them
+/// apart, which is why the bound exists.
 async fn account_key_for(
     db: &crate::db::ChainDb,
-    api: &Api,
+    dial: &mut ChainDial<'_>,
     tenant: uuid::Uuid,
     encryption_key: &polymesh_dart::EncryptionPublicKey,
 ) -> Result<Option<Vec<u8>>> {
@@ -4123,13 +4137,77 @@ async fn account_key_for(
     // write from it is what stops anything reading it again.
     let key: crate::polymesh::types::polymesh_dart::bp::keys::EncryptionPublicKey =
         Decode::decode(&mut &ours[..]).context("the encryption key as the chain's own type")?;
-    let found = api
+    let Some(api) = dial.get().await else {
+        // The node is unreachable. That is a wait, not a verdict — and the
+        // reason is recorded so the RECORD can tell apart what the bound cannot.
+        return Ok(None);
+    };
+    match api
         .query()
         .confidential_assets()
         .encryption_key_account(key)
         .await
-        .context("read EncryptionKeyAccount")?;
-    Ok(found.map(|k| k.encode()))
+    {
+        Ok(found) => Ok(found.map(|k| k.encode())),
+        Err(e) => {
+            eprintln!("  EncryptionKeyAccount unreadable, treated as a wait: {e}");
+            Ok(None)
+        }
+    }
+}
+
+/// One leg as the ingest will record it.
+///
+/// A struct rather than a tuple because it grew a sixth field with ruling 36 and
+/// `(i16, Vec<u8>, Vec<u8>, i64, &str, &str)` says nothing about which key is
+/// whose — the two `&str`s in particular are the kind of pair that gets
+/// transposed silently.
+struct LegRow {
+    leg_id: i16,
+    sender: Vec<u8>,
+    receiver: Vec<u8>,
+    amount: i64,
+    /// `account` or `encryption` — see migration 0045.
+    sender_kind: &'static str,
+    receiver_kind: &'static str,
+}
+
+/// A node connection opened on FIRST NEED and never before.
+///
+/// Not an `Option<&Api>` passed in from above: the point is that a job whose
+/// parties are all ours never opens a socket, and a caller deciding that in
+/// advance would have to know the answer the loop is about to compute.
+struct ChainDial<'a> {
+    node_ws: &'a str,
+    opened: Option<Option<Api>>,
+}
+
+impl<'a> ChainDial<'a> {
+    fn new(node_ws: &'a str) -> Self {
+        Self {
+            node_ws,
+            opened: None,
+        }
+    }
+
+    /// `None` means the node could not be reached — a wait, never an error.
+    /// Dialled at most once per job, success or failure.
+    async fn get(&mut self) -> Option<&Api> {
+        if self.opened.is_none() {
+            let attempt = tokio::time::timeout(Duration::from_secs(20), Api::new(self.node_ws))
+                .await
+                .map_err(|_| anyhow::anyhow!("connecting to the node timed out"))
+                .and_then(|r| r.map_err(anyhow::Error::from));
+            self.opened = Some(match attempt {
+                Ok(api) => Some(api),
+                Err(e) => {
+                    eprintln!("  the node is unreachable, treated as a wait: {e:#}");
+                    None
+                }
+            });
+        }
+        self.opened.as_ref().and_then(|o| o.as_ref())
+    }
 }
 
 /// Runs an `ingest` job — ruling 29. Records an external settlement's legs.
@@ -4145,6 +4223,45 @@ async fn account_key_for(
 ///
 /// Legs already filled is DONE, not an error. The obligation is "this settlement
 /// has its legs", not "this job did the filling".
+///
+/// # It reaches a terminal, honest disposition — ruling 36
+///
+/// Every path out of here that records legs also records WHAT IT CONCLUDED, in
+/// `chain_settlements.ingest_disposition`:
+///
+/// - `recorded` — every party resolved; the legs carry ACCOUNT keys.
+/// - `cleared` — a `SettlementStatusUpdated 03` for this reference is already in
+///   the harvest, so the settlement is history rather than live state and
+///   nothing further will change it.
+/// - `unindexed` — a party did not resolve and the bound is spent. The legs are
+///   recorded from what the chain PUBLISHED, carrying the parties' encryption
+///   keys, with `*_key_kind` saying which key each column holds.
+///
+/// THE BOUND IS THE DECISION PROCEDURE, and it is not a shortcut for a question
+/// we could have asked. `EncryptionKeyAccount` answers the same `None` to a party
+/// registering right now and to one that never will; a node we cannot reach
+/// answers nothing at all. Nothing distinguishes them AT THE MOMENT OF READING.
+/// So the runner waits `INGEST_PARTY_ATTEMPTS` times and then records what it
+/// can see — because the alternative, measured twice at the gate, is a job that
+/// defers every thirty seconds for ever, which is honest and useless.
+///
+/// The bound cannot tell the two apart; the RECORD can. Each deferral prints and
+/// stores its own reason, so "the chain said no" and "we could not ask" are
+/// distinguishable in `last_error` even though they lead to the same place.
+/// HOW MANY TIMES THE INGEST WAITS FOR A PARTY BEFORE CALLING IT UNINDEXED.
+///
+/// Three, and the reason is the retry cadence rather than a feel. `defer`
+/// re-queues at +30 s, so three attempts spans roughly a minute from the first
+/// read — about ten testnet blocks at 6 s. A registration in flight is a SINGLE
+/// extrinsic: if it has not been indexed ten blocks after we first looked, it is
+/// not in flight, it is absent. Three is also the smallest number that can
+/// distinguish transient from permanent at all — one cannot wait, two cannot
+/// show a trend — and every further attempt buys thirty seconds of the same
+/// answer.
+///
+/// A measurement to revisit at the gate, not a constant to defend.
+const INGEST_PARTY_ATTEMPTS: i32 = 3;
+
 async fn run_ingest_job(
     db: &crate::db::ChainDb,
     config: &Config,
@@ -4196,6 +4313,8 @@ async fn run_ingest_job(
         anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
     };
 
+    // KEPT FOR THE SECOND READ. The payload query moves it into its closure.
+    let reference_bytes = reference.clone();
     let payload: Option<Vec<u8>> = db
         .untenanted_transaction(move |tx| {
             Box::pin(async move {
@@ -4229,12 +4348,38 @@ async fn run_ingest_job(
         master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
     };
     let catalogue = crate::watcher::seat_catalogue(db).await?;
-    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
-        .await
-        .context("connecting to the node timed out")??;
+    // OPENED ON FIRST NEED. A settlement whose parties are all ours never dials.
+    let mut dial = ChainDial::new(&config.node_ws);
+
+    // HAS THE CHAIN ALREADY CLOSED IT? Read from OUR harvest, never from
+    // storage: the pallet clears a finalized settlement's keys in the same
+    // extrinsic, so asking the chain "is this still live" answers "no" for both
+    // a settlement that never existed and one that completed. The harvest keeps
+    // both, in order, permanently.
+    let finalized: bool = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let n: i64 = sqlx::query_scalar(
+                    "select count(*) from chain_events
+                      where kind = 'ConfidentialAssets.SettlementStatusUpdated'
+                        and settlement_ref = $1
+                        and get_byte(payload, octet_length(payload) - 1) = 3",
+                )
+                .bind(&reference_bytes)
+                .fetch_one(&mut **tx)
+                .await
+                .context("has the chain already finalized this settlement")?;
+                Ok(n > 0)
+            })
+        })
+        .await?;
 
     let legs = crate::watcher::legs_of(&payload)?;
-    let mut rows: Vec<(i16, Vec<u8>, Vec<u8>, i64)> = Vec::new();
+    // A party we could not resolve. `true` once any leg carries one, which is
+    // what turns this job's outcome from `recorded` into a wait and then into
+    // `unindexed`.
+    let mut unresolved: Option<String> = None;
+    let mut rows: Vec<LegRow> = Vec::new();
     for (index, raw) in legs.iter().enumerate() {
         let encrypted = <polymesh_dart::LegEncrypted as Decode>::decode(&mut &raw[..])
             .context("a harvested leg did not decode")?;
@@ -4248,25 +4393,66 @@ async fn run_ingest_job(
             continue;
         };
 
-        let sender = account_key_for(db, &api, tenant, &opened.sender).await?;
-        let receiver = account_key_for(db, &api, tenant, &opened.receiver).await?;
-        let (Some(sender), Some(receiver)) = (sender, receiver) else {
+        let sender = account_key_for(db, &mut dial, tenant, &opened.sender).await?;
+        let receiver = account_key_for(db, &mut dial, tenant, &opened.receiver).await?;
+
+        // WHAT THE LEG CARRIES, when the index cannot say what we custody. Both
+        // are 32 bytes and the width CHECK cannot tell them apart, so the row
+        // says which kind it holds (migration 0045).
+        let mut kind_of = |resolved: Option<Vec<u8>>,
+                           published: &polymesh_dart::EncryptionPublicKey,
+                           side: &str|
+         -> Result<(Vec<u8>, &'static str)> {
+            match resolved {
+                Some(k) => Ok((k, "account")),
+                None => {
+                    unresolved.get_or_insert_with(|| {
+                        format!("leg {index}'s {side} is not indexed by the chain")
+                    });
+                    Ok((published.encode(), "encryption"))
+                }
+            }
+        };
+        let (sender, sender_kind) = kind_of(sender, &opened.sender, "sender")?;
+        let (receiver, receiver_kind) = kind_of(receiver, &opened.receiver, "receiver")?;
+
+        rows.push(LegRow {
+            leg_id: i16::try_from(index).context("a leg index does not fit a smallint")?,
+            sender,
+            receiver,
+            amount: i64::try_from(opened.amount).context("a leg amount does not fit an i64")?,
+            sender_kind,
+            receiver_kind,
+        });
+    }
+
+    // THE WAIT, BOUNDED. `job.deferrals` is the count `defer` keeps and `attempts`
+    // cannot: `claim` increments attempts and `defer` gives it back, so attempts
+    // is 1 on every drain of a job that keeps waiting.
+    if let Some(what) = &unresolved {
+        let attempt = job.deferrals + 1;
+        if attempt < INGEST_PARTY_ATTEMPTS {
             let why = format!(
-                "leg {index}'s parties are not yet indexed by the chain — a settlement can \
+                "{what} — attempt {attempt} of {INGEST_PARTY_ATTEMPTS}; a settlement can \
                  reach us before `EncryptionKeyAccount` has both, which is early rather \
                  than wrong"
             );
             println!("  waiting: {why}");
             crate::jobs::defer(db, job, &why).await?;
             return Ok(JobOutcome::Deferred);
-        };
-        rows.push((
-            i16::try_from(index).context("a leg index does not fit a smallint")?,
-            sender,
-            receiver,
-            i64::try_from(opened.amount).context("a leg amount does not fit an i64")?,
-        ));
+        }
+        println!(
+            "  ingest: {what} after {attempt} attempts — recording what the chain published"
+        );
     }
+
+    let disposition = if unresolved.is_some() {
+        "unindexed"
+    } else if finalized {
+        "cleared"
+    } else {
+        "recorded"
+    };
 
     anyhow::ensure!(
         !rows.is_empty(),
@@ -4275,35 +4461,51 @@ async fn run_ingest_job(
          empty settlement"
     );
 
+    // ONE TRANSACTION FOR THE LEGS AND THE CONCLUSION. A disposition recorded
+    // without its legs, or legs without the disposition that explains what kind
+    // of keys they hold, is a half-truth either way.
     let written = db
         .with_tenant(tenant, move |tx| {
             Box::pin(async move {
                 let mut n = 0u64;
-                for (leg_id, sender, receiver, amount) in &rows {
+                for row in &rows {
                     let r = sqlx::query(
                         "insert into chain_settlement_legs
                              (tenant_id, settlement_id, leg_id, sender_account_key,
                               receiver_account_key, amount, sender_status, receiver_status,
-                              mediator_status)
-                         values ($1, $2, $3, $4, $5, $6, 'pending', 'pending', 'pending')
+                              mediator_status, sender_key_kind, receiver_key_kind)
+                         values ($1, $2, $3, $4, $5, $6, 'pending', 'pending', 'pending',
+                                 $7, $8)
                          on conflict (settlement_id, leg_id) do nothing",
                     )
                     .bind(tenant)
                     .bind(settlement_id)
-                    .bind(leg_id)
-                    .bind(sender)
-                    .bind(receiver)
-                    .bind(amount)
+                    .bind(row.leg_id)
+                    .bind(&row.sender)
+                    .bind(&row.receiver)
+                    .bind(row.amount)
+                    .bind(row.sender_kind)
+                    .bind(row.receiver_kind)
                     .execute(&mut **tx)
                     .await
                     .context("record an external settlement's leg")?;
                     n += r.rows_affected();
                 }
+                sqlx::query(
+                    "update chain_settlements set ingest_disposition = $2 where id = $1",
+                )
+                .bind(settlement_id)
+                .bind(disposition)
+                .execute(&mut **tx)
+                .await
+                .context("record what the ingest concluded")?;
                 Ok(n)
             })
         })
         .await?;
 
-    println!("  ingest: settlement {settlement_id} recorded with {written} leg(s)");
+    println!(
+        "  ingest: settlement {settlement_id} {disposition} with {written} leg(s)"
+    );
     Ok(JobOutcome::Done)
 }

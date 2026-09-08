@@ -154,11 +154,15 @@ async fn seed(owner: &sqlx::PgPool, n: u8, in_custody: bool, finalized: bool) ->
     .await
     .expect("asset");
 
-    let on_chain: u32 = 7000 + u32::from(n);
+    // 8100+, and the range matters. `7000 + n` collided with the lib's tier-0
+    // tests, which claim 7001-7005 and run FIRST in a full `cargo test` — so the
+    // collision was invisible to a standalone run of this file and appeared only
+    // when the whole suite ran. `on_chain_asset_id` is globally unique.
+    let on_chain: u32 = 8100 + u32::from(n);
     let chain_asset: uuid::Uuid = sqlx::query_scalar(
         "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
          values ($1::uuid,$2::uuid,$3,1000,'complete',$4) returning id")
-        .bind(&tenant).bind(f(3)).bind(format!("ZZINGEST{n:03}")).bind(i64::from(on_chain))
+        .bind(&tenant).bind(f(3)).bind(format!("ZZR36DISP{n:03}")).bind(i64::from(on_chain))
         .fetch_one(owner).await.expect("chain asset");
 
     // OUR SEAT on that asset — the platform's tier-0 key, mediator and auditor.
