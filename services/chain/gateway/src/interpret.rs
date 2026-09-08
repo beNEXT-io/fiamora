@@ -1457,18 +1457,42 @@ mod tests {
             eprintln!("SKIPPED: database URLs not set");
             return;
         };
-        let arbitrary: Uuid = sqlx::query_scalar(
-            "select ca.id from chain_assets ca
+        // THE PLANT IS DECISIVE BECAUSE THE TENANT HOLDS TWO, not because of
+        // which one comes back first.
+        //
+        // This asserted `arbitrary == decoy` — that the guessing join's `limit 1`
+        // with no ORDER BY returns the decoy, because the decoy is inserted
+        // first. Physical order is not insertion order: free space reclaimed
+        // from any other test's deleted rows moves a tuple earlier, and the
+        // assertion then fails on a property nothing in this file controls.
+        //
+        // MEASURED, not guessed: three full `cargo test --lib` runs at 4fa4ecb
+        // failed once and passed twice; three more with PR 9's ingest changes
+        // failed twice and passed once. Same flake, both sides — the ingest
+        // tests only perturb the heap that was already deciding it.
+        //
+        // What ruling 30 §4 actually needs is that a SECOND possession exists,
+        // so the guessing join has a wrong answer available to give. That is
+        // assertable and stable. Which of the two an unordered pick returns is
+        // the arbitrariness under test, and demanding a particular answer from
+        // it is asserting that arbitrary means "the one I expect".
+        // The guessing join's own shape, counting instead of picking.
+        let held: i64 = sqlx::query_scalar(
+            "select count(*) from chain_assets ca
                join chain_settlements cs on cs.tenant_id = ca.tenant_id
-              where cs.id = $1 limit 1",
+              where cs.id = $1",
         )
         .bind(f.settlement)
         .fetch_one(&f.owner)
         .await
-        .expect("what the old guessing join would pick");
+        .expect("how many assets the old guessing join had to choose between");
         assert_eq!(
-            arbitrary, f.decoy_chain_asset,
-            "the plant is only decisive while the DECOY is what an unordered pick returns"
+            held, 2,
+            "the plant is only decisive while the tenant holds a second possession"
+        );
+        assert_ne!(
+            f.decoy_chain_asset, f.chain_asset,
+            "and while the second possession is a different one"
         );
 
         f.harvest(
