@@ -1262,6 +1262,10 @@ const DRAINABLE: &[&str] = &[
     "provision_investor_account",
     "settle",
     "mediate",
+    // AFTER `settle`, BEFORE `mediate`: our own affirmations are what take the
+    // settlement's pending_affirms down, and the mediator's is the last of the
+    // three. Ordering here costs a cycle of latency and no correctness.
+    "affirm",
     // LAST: a revert undoes a refusal, so it cannot precede the mediation that
     // produced one.
     "revert",
@@ -1327,6 +1331,7 @@ async fn run_job(
             .map(|()| JobOutcome::Done),
         "settle" => run_settle_job(db, config, master, job).await,
         "mediate" => run_mediate_job(db, config, master, job).await,
+        "affirm" => run_affirm_job(db, config, master, job).await,
         "revert" => run_revert_job(db, config, master, job).await,
         "ingest" => run_ingest_job(db, master, job, index).await,
         other => anyhow::bail!(
@@ -3885,6 +3890,319 @@ async fn sender_of(
     }
 
     Ok(LegSender::Foreign)
+}
+
+/// WHICH SIDE OF A LEG AN `affirm` JOB IS FOR.
+///
+/// Carried by the `domain_ref`, not by `params` — ruling 42's consequence.
+/// `chain_jobs` keys idempotency on `(kind, domain_ref)`, so one `affirm` kind
+/// for two obligations on one settlement would collide and the second would
+/// silently do nothing. A `params.party` beside a `domain_ref` that already says
+/// it would be two sources of truth for one fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AffirmSide {
+    Sender,
+    Receiver,
+}
+
+impl AffirmSide {
+    fn parse(domain_ref: &str) -> Option<(uuid::Uuid, Self)> {
+        let (id, side) = domain_ref.split_once(':')?;
+        let side = match side {
+            "sender" => Self::Sender,
+            "receiver" => Self::Receiver,
+            _ => return None,
+        };
+        Some((id.parse().ok()?, side))
+    }
+
+    /// The leg column holding this side's key.
+    fn column(self) -> &'static str {
+        match self {
+            Self::Sender => "sender_account_key",
+            Self::Receiver => "receiver_account_key",
+        }
+    }
+
+    /// And the column saying WHICH KIND of key that one holds (migration 0045).
+    ///
+    /// Not `{column}_kind`: the pair is `sender_account_key` and
+    /// `sender_key_kind`, and deriving one name from the other produced
+    /// `sender_account_key_kind`, which does not exist. Two names, so two
+    /// accessors.
+    fn kind_column(self) -> &'static str {
+        match self {
+            Self::Sender => "sender_key_kind",
+            Self::Receiver => "receiver_key_kind",
+        }
+    }
+}
+
+/// The derivation label for a key WE CUSTODY, from either table.
+///
+/// `sender_of` answers a different question and keeps its own shape: it reports
+/// an investor sender as `Unbuilt`, because no flow makes one and a runner that
+/// pretended otherwise would report Done over work it had not done. This one is
+/// for the affirm runner, where BOTH tables are live — the issuer sends, the
+/// investor receives — so an investor key is an answer rather than a gap.
+async fn custody_label_of(
+    db: &crate::db::ChainDb,
+    tenant: uuid::Uuid,
+    key: Vec<u8>,
+) -> Result<Option<crate::keys::DerivationLabel>> {
+    let issuer_key = key.clone();
+    let issuer: Option<uuid::Uuid> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let v = sqlx::query_scalar(
+                    "select legal_entity_id from chain_issuer_accounts
+                      where account_public_key = $1",
+                )
+                .bind(&issuer_key)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("look a party up among issuer accounts")?;
+                Ok(v)
+            })
+        })
+        .await?;
+    if let Some(entity) = issuer {
+        return Ok(Some(crate::keys::DerivationLabel::issuer(
+            &entity.to_string(),
+        )));
+    }
+
+    let investor: Option<uuid::Uuid> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let v = sqlx::query_scalar(
+                    "select participation_id from chain_investor_accounts
+                      where account_public_key = $1",
+                )
+                .bind(&key)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("look a party up among investor accounts")?;
+                Ok(v)
+            })
+        })
+        .await?;
+    Ok(investor.map(|p| crate::keys::DerivationLabel::investor(&p.to_string())))
+}
+
+/// Runs an `affirm` job — ruling 42, the eighth job kind.
+///
+/// # One kind, either side
+///
+/// The charter named `affirm` for the receiver alone and left the issuer's own
+/// affirmation open. It is one kind carrying its side in the `domain_ref`,
+/// because in the product BOTH are the platform's custody act rather than an
+/// operator's click — and a sender path that only the harness ever exercises is
+/// a path the product does not test. `sender-affirm` survives as the hand act
+/// the runbook drives; it and this runner build the same proof.
+///
+/// # A wait is not a failure
+///
+/// Every precondition is re-read at RUN time and an unmet one DEFERS. The
+/// settlement's reference arrives when `create_settlement` confirms, its legs
+/// when the ingest or the settle path records them, and an `affirm` raised by
+/// the interpreter can outrun either.
+///
+/// # It signs, so the verdict gate does not apply
+///
+/// An affirmation is a custody act, not a policy one: it moves our own tokens
+/// under an obligation the chain has already recorded. The mediator's
+/// affirmation is the one gated on a verdict (0040), and it is a different
+/// runner.
+async fn run_affirm_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+) -> Result<JobOutcome> {
+    let Some((settlement_id, side)) = AffirmSide::parse(&job.domain_ref) else {
+        anyhow::bail!(
+            "affirm job {} has domain_ref {:?}, which does not name a settlement and a side \
+             — the shape is `<settlement-uuid>:sender` or `<settlement-uuid>:receiver`",
+            job.id,
+            job.domain_ref
+        );
+    };
+    let tenant = job.tenant_id;
+
+    #[allow(clippy::type_complexity)]
+    let header: Option<(Option<Vec<u8>>, uuid::Uuid, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, ca.id, ca.on_chain_asset_id, cs.domain_state
+                       from chain_settlements cs
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((settlement_ref, chain_asset_id, on_chain, domain_state)) = header else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+
+    // AFFIRMING A SETTLEMENT THE CHAIN HAS FINISHED WITH IS NOT EARLY, IT IS
+    // WRONG. A rejected or reverted settlement will never accept an
+    // affirmation, and deferring would queue the obligation for ever.
+    if domain_state != "pending" {
+        println!("  affirm: settlement {settlement_id} is {domain_state} — nothing to affirm");
+        return Ok(JobOutcome::Done);
+    }
+
+    let Some(reference) = settlement_ref else {
+        let why = format!(
+            "settlement {settlement_id} has no on-chain reference yet — its create_settlement \
+             has not confirmed, so there is no leg to affirm"
+        );
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(JobOutcome::Deferred);
+    };
+    let Some(on_chain) = on_chain else {
+        let why = format!(
+            "the asset of settlement {settlement_id} has no on-chain id — its burst has not \
+             completed"
+        );
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(JobOutcome::Deferred);
+    };
+    let on_chain = crate::widths::asset_id(on_chain)?;
+    let settlement_ref_typed = crate::burst::settlement_ref_from(&reference)?;
+
+    let column = side.column();
+    let kind_column = side.kind_column();
+    let legs: Vec<(i16, Vec<u8>, i64)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(&format!(
+                    "select leg_id, {column}, amount from chain_settlement_legs
+                      where settlement_id = $1 and {kind_column} = 'account'
+                      order by leg_id"
+                ))
+                .bind(settlement_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlement's legs")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+    if legs.is_empty() {
+        let why = format!(
+            "settlement {settlement_id} carries no leg with a resolved {side:?} key yet — the \
+             ingest or the settle path records them, and this job can outrun either"
+        );
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(JobOutcome::Deferred);
+    }
+
+    let catalogue = crate::watcher::seat_catalogue(db).await?;
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+    let mut affirmed = 0usize;
+
+    for (leg_id, party_key, amount) in legs {
+        let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
+        let Some(label) = custody_label_of(db, tenant, party_key).await? else {
+            // NOT OURS. A stranger affirms their own side; we cannot and must
+            // not. Skipped rather than failed — the settlement is still ours to
+            // the extent of the legs we hold.
+            println!("  affirm: leg {leg_id}'s {side:?} is not a key we hold — skipped");
+            continue;
+        };
+        let is_issuer = matches!(side, AffirmSide::Sender);
+
+        let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
+        let tree = build_account_replica(&ctx.api).await?;
+        let spent = crate::prover_state::ChainNullifiers(&ctx.api);
+        let mut resolved = crate::prover_state::resolve_for_proof(
+            db,
+            master,
+            &ctx.subject_keys,
+            &seat.inner().enc,
+            &catalogue,
+            &ctx.did,
+            tenant,
+            chain_asset_id,
+            on_chain,
+            &tree,
+            &spent,
+            is_issuer,
+        )
+        .await?;
+
+        let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref_typed, leg_id_u8).await?;
+        let leg_ref = polymesh_dart::LegRef::new(settlement_ref_typed, leg_id_u8);
+
+        let evidence = match side {
+            AffirmSide::Sender => {
+                let tokens = crate::widths::tokens(amount)?;
+                let proof = crate::burst::build_sender_affirmation(
+                    &ctx.subject_keys,
+                    &leg_ref,
+                    tokens,
+                    &leg,
+                    &mut resolved.state,
+                    &tree,
+                )?;
+                crate::burst::submit_sender_affirmation(&mut ctx, proof).await?
+            }
+            AffirmSide::Receiver => {
+                // NO AMOUNT. `ReceiverAffirmationProof` proves against what the
+                // leg carries rather than a figure we supply — see its builder.
+                let proof = crate::burst::build_receiver_affirmation(
+                    &ctx.subject_keys,
+                    &leg_ref,
+                    &leg,
+                    &mut resolved.state,
+                    &tree,
+                )?;
+                crate::burst::submit_receiver_affirmation(&mut ctx, proof).await?
+            }
+        };
+
+        println!(
+            "  affirm: {side:?} affirmed leg {leg_id} — included at block {}, extrinsic 0x{}",
+            evidence.block_number,
+            hex::encode(&evidence.extrinsic_hash)
+        );
+
+        crate::prover_state::commit_after_inclusion(
+            db,
+            master,
+            &ctx.subject_keys,
+            tenant,
+            chain_asset_id,
+            &mut resolved.state,
+            evidence.block_number,
+        )
+        .await?;
+        crate::reconcile::record_settlement_evidence(db, tenant, settlement_id, &evidence).await?;
+        affirmed += 1;
+    }
+
+    anyhow::ensure!(
+        affirmed > 0,
+        "no leg of settlement {settlement_id} has a {side:?} we hold — there was nothing for \
+         this job to affirm, and a job that affirms nothing must not report done"
+    );
+    Ok(JobOutcome::Done)
 }
 
 /// Runs a `revert` job — C40's obligation, and the custody chain's first caller.

@@ -1943,7 +1943,15 @@ export const chainJobs = pgTable(
       // RULING 29 — ingesting is an obligation, not a side effect. An external
       // settlement's row and its legs are recorded by a job, because a row with
       // no job sits legless forever and a job with no row fails every drain.
-      "ingest"],
+      "ingest",
+      // RULING 42 — the eighth word. One kind for both sides of a leg: in the
+      // product the issuer's affirmation and the investor's are equally the
+      // platform's custody act, and a sender path only the harness exercises is
+      // a path the product does not test. The side lives in `domain_ref`
+      // (`<settlement>:sender`), because the idempotency key is
+      // `(kind, domain_ref)` and one kind for two obligations on one settlement
+      // would otherwise collide.
+      "affirm"],
     }).notNull(),
     domainRef: text("domain_ref").notNull(),
     /**
@@ -2073,7 +2081,7 @@ export const chainJobs = pgTable(
       .where(sql`${t.state} <> 'failed'`),
     check(
       "chain_jobs_kind_check",
-      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest')`,
+      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest', 'affirm')`,
     ),
     check(
       "chain_jobs_state_check",

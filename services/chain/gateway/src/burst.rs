@@ -1607,6 +1607,28 @@ pub async fn submit_sender_affirmation(
     confirm("sender_affirmation", &mut res).await
 }
 
+/// Submits the RECEIVER's affirmation — the second of the pallet's four
+/// affirmations and the one that had no submitter.
+///
+/// `build_receiver_affirmation` has existed since PR 5 and nothing called it
+/// outside a test: the receiver's side is PR 9's. The proof takes no amount —
+/// the receiver proves against what the leg carries, not against a figure we
+/// supply — so there is no `tokens` argument here and none is wanted.
+pub async fn submit_receiver_affirmation(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::ReceiverAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof = Decode::decode(&mut &proof.encode()[..])
+        .context("the receiver affirmation into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .receiver_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "receiver_affirmation", call).await?;
+    confirm("receiver_affirmation", &mut res).await
+}
+
 pub async fn submit_sender_revert(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
