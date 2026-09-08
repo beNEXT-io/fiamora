@@ -1769,7 +1769,21 @@ export const chainSettlementLegs = pgTable(
       .notNull()
       .default("pending"),
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
-    revertedAt: timestamp("reverted_at", { withTimezone: true }),
+    /**
+     * REVERTS TOLD APART BY SIDE — ruling 42, and one column could not.
+     *
+     * There was a single `reverted_at`. PR 9 gives the receiver a revert of its
+     * own (`ReceiverAffirmationReverted`, 0x0e), so both sides would have
+     * written the same column and "which side withdrew" would have become
+     * unanswerable from the row — while the interpreter's ruling-40(d) branch
+     * keys on exactly that question.
+     *
+     * The status returns to `pending` on a revert, because the affirmation is
+     * WITHDRAWN rather than refused, so the timestamp is the only thing that can
+     * answer "has this side reverted at all".
+     */
+    senderRevertedAt: timestamp("sender_reverted_at", { withTimezone: true }),
+    receiverRevertedAt: timestamp("receiver_reverted_at", { withTimezone: true }),
     createdAt: createdAt(),
     /**
      * WHICH KIND OF 32-BYTE KEY THE COLUMN BESIDE THIS ONE HOLDS.

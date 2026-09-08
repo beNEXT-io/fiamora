@@ -84,6 +84,23 @@ impl Party {
             Party::Mediator => "mediator_status",
         }
     }
+
+    /// Where this side's withdrawal is stamped (migration 0050).
+    ///
+    /// The mediator has none and cannot: a mediator does not withdraw an
+    /// affirmation, it rejects — a different event with a different meaning.
+    /// Reaching this arm would be a `Transition::Reverted` for a party the chain
+    /// never reverts, so it says so rather than inventing a column.
+    fn reverted_column(self) -> &'static str {
+        match self {
+            Party::Sender => "sender_reverted_at",
+            Party::Receiver => "receiver_reverted_at",
+            Party::Mediator => unreachable!(
+                "the chain emits no mediator revert — `MediatorRejected` is a refusal, \
+                 not a withdrawal, and it maps to LegStatus rather than Reverted"
+            ),
+        }
+    }
 }
 
 /// THE TRANSITION TABLE, in code — the spec's table and this function are the
@@ -447,23 +464,37 @@ async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result
 /// A revert undoes OUR encumbrance. A stranger's affirmed leg is the stranger's
 /// to revert, and raising a job for it produced the "revert with no legs of
 /// ours" that ruling 36 records — an obligation nothing could discharge.
-async fn our_affirmed_sender_legs(
+async fn our_affirmed_legs(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     settlement_id: Uuid,
 ) -> Result<i64> {
+    // EITHER SIDE, since PR 9 — ruling 42. This counted affirmed SENDER legs
+    // only, which was right while the sender's was the only affirmation we
+    // produced. The receiver's affirmation is ours now too, and an affirmed
+    // receiver of ours is exactly as encumbered as an affirmed sender: the
+    // pallet holds their counter up until something reverts or claims.
+    //
+    // Counting only senders would have left a rejection after OUR RECEIVER
+    // affirmed raising no revert at all, and the settlement reading `rejected`
+    // for ever while our own investor's counter stayed raised.
     let n: i64 = sqlx::query_scalar(
         "select count(*) from chain_settlement_legs l
           where l.settlement_id = $1
-            and l.sender_status = 'affirmed'
-            and (exists (select 1 from chain_issuer_accounts i
-                          where i.account_public_key = l.sender_account_key)
-              or exists (select 1 from chain_investor_accounts v
-                          where v.account_public_key = l.sender_account_key))",
+            and ((l.sender_status = 'affirmed'
+                  and (exists (select 1 from chain_issuer_accounts i
+                                where i.account_public_key = l.sender_account_key)
+                    or exists (select 1 from chain_investor_accounts v
+                                where v.account_public_key = l.sender_account_key)))
+              or (l.receiver_status = 'affirmed'
+                  and (exists (select 1 from chain_issuer_accounts i
+                                where i.account_public_key = l.receiver_account_key)
+                    or exists (select 1 from chain_investor_accounts v
+                                where v.account_public_key = l.receiver_account_key))))",
     )
     .bind(settlement_id)
     .fetch_one(&mut **tx)
     .await
-    .context("count our affirmed sender legs")?;
+    .context("count our affirmed legs, either side")?;
     Ok(n)
 }
 
@@ -651,7 +682,7 @@ async fn apply_one(
                 // A settlement with NO leg rows is ours nowhere and raises
                 // nothing, which is the behaviour the stranger's arc should have
                 // had from the start.
-                let ours = our_affirmed_sender_legs(tx, r.settlement_id).await?;
+                let ours = our_affirmed_legs(tx, r.settlement_id).await?;
                 if ours > 0 {
                     sqlx::query(
                         "insert into chain_jobs (tenant_id, kind, domain_ref, state)
@@ -685,11 +716,18 @@ async fn apply_one(
             // refused — and `reverted_at` records that it happened at all.
             // `coalesce` keeps the FIRST revert's time, so re-interpretation and
             // a second revert are told apart by the timestamp not moving.
+            // ITS OWN SIDE'S COLUMN — migration 0050. One `reverted_at` could
+            // not carry two sides, and the receiver has a revert of its own now
+            // (`ReceiverAffirmationReverted`, 0x0e). With one column, "which
+            // side withdrew" would be unanswerable from the row while the
+            // branch below turns on exactly that question.
             let sql = format!(
                 "update chain_settlement_legs
-                    set {} = 'pending', reverted_at = coalesce(reverted_at, now())
+                    set {} = 'pending', {} = coalesce({}, now())
                   where settlement_id = $1 and leg_id = $2",
-                party.status_column()
+                party.status_column(),
+                party.reverted_column(),
+                party.reverted_column()
             );
             let done = sqlx::query(&sql)
                 .bind(r.settlement_id)
@@ -716,7 +754,7 @@ async fn apply_one(
             // REJECTED (a revert without a refusal is not this arc); no leg of
             // OURS is still affirmed (we have nothing left encumbered); and at
             // least one leg actually carries a revert (something was undone).
-            let still_ours_affirmed = our_affirmed_sender_legs(tx, r.settlement_id).await?;
+            let still_ours_affirmed = our_affirmed_legs(tx, r.settlement_id).await?;
             if still_ours_affirmed == 0 {
                 sqlx::query(
                     "update chain_settlements
@@ -726,7 +764,8 @@ async fn apply_one(
                         and domain_state = 'rejected'
                         and exists (select 1 from chain_settlement_legs l
                                      where l.settlement_id = $1
-                                       and l.reverted_at is not null)",
+                                       and coalesce(l.sender_reverted_at,
+                                                    l.receiver_reverted_at) is not null)",
                 )
                 .bind(r.settlement_id)
                 .execute(&mut **tx)
@@ -1273,6 +1312,16 @@ mod tests {
             // row the ruling-40 fixtures need — a sweep that tidies only what
             // yesterday's tests wrote is the sweep that breaks today's.
             "chain_issuer_accounts",
+            // THE RECEIVER-CUSTODY CHAIN, added with ruling 42's either-side
+            // "ours". `our_receiver_affirms` plants an investor account, which
+            // needs a participation, an invitation, a marketplace and a user —
+            // and a sweep that tidies only what yesterday's tests wrote is the
+            // sweep that breaks today's. It broke on exactly that: the tenant
+            // would not delete because a marketplace still named it.
+            "chain_investor_accounts",
+            "participations",
+            "invitations",
+            "marketplaces",
             "chain_assets",
             "assets",
             "legal_entities",
@@ -1285,6 +1334,18 @@ mod tests {
                 .await
                 .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
         }
+        // USERS ARE NOT TENANT-SCOPED, so a tenant-keyed sweep never reaches
+        // them — but the address must still carry THIS fixture's tenant.
+        //
+        // A family-wide `interp-recv-%` deleted users belonging to other lanes,
+        // whose invitations this sweep had not touched, and the FK refused. The
+        // sweep has to be broader than what this fixture plants (rule 3) and no
+        // broader than what it OWNS.
+        sqlx::query("delete from users where email like $1")
+            .bind(format!("interp-recv-{tenant}@%"))
+            .execute(&owner)
+            .await
+            .expect("sweep the receiver-custody users");
         sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Interp Co',$2)")
             .bind(&tenant)
             .bind(format!("interp-{n}"))
@@ -1554,6 +1615,102 @@ mod tests {
             .expect("the settlement's settling")
         }
 
+        /// The leg's two withdrawal stamps, as text (migration 0050).
+        async fn leg_reverts(&self) -> (Option<String>, Option<String>) {
+            sqlx::query_as(
+                "select sender_reverted_at::text, receiver_reverted_at::text
+                   from chain_settlement_legs where settlement_id = $1 and leg_id = 0",
+            )
+            .bind(self.settlement)
+            .fetch_one(&self.owner)
+            .await
+            .expect("the leg's reverts")
+        }
+
+        /// OUR RECEIVER HAS AFFIRMED, and the receiver key is one we custody.
+        ///
+        /// The fixture's issuer row already covers the SENDER key; this plants
+        /// custody of the RECEIVER's, which is what makes ruling 42's
+        /// either-side "ours" decidable at all.
+        async fn our_receiver_affirms(&self) {
+            sqlx::query(
+                "update chain_settlement_legs set receiver_status = 'affirmed'
+                  where settlement_id = $1",
+            )
+            .bind(self.settlement)
+            .execute(&self.owner)
+            .await
+            .expect("our receiver affirms");
+            // THE WHOLE CHAIN, because `chain_investor_accounts` FKs to a
+            // participation and ADR-0015 makes that composite and same-tenant.
+            // Planting the account row alone would insert NOTHING — the join
+            // would find no participation — and the test would then pass while
+            // asserting that a key we do not hold is one we do.
+            let tenant: Uuid =
+                sqlx::query_scalar("select tenant_id from chain_settlements where id = $1")
+                    .bind(self.settlement)
+                    .fetch_one(&self.owner)
+                    .await
+                    .expect("the tenant");
+            let user: Uuid =
+                sqlx::query_scalar("insert into users (email) values ($1) returning id")
+                    .bind(format!("interp-recv-{tenant}@fiamora.test"))
+                    .fetch_one(&self.owner)
+                    .await
+                    .expect("user");
+            let market: Uuid = sqlx::query_scalar(
+                "insert into marketplaces (tenant_id, name, slug) values ($1,'V',$2) returning id",
+            )
+            .bind(tenant)
+            .bind(format!("venue-interp-{tenant}"))
+            .fetch_one(&self.owner)
+            .await
+            .expect("marketplace");
+            let invite: Uuid = sqlx::query_scalar(
+                "insert into invitations
+                     (tenant_id, marketplace_id, email, token_hash, expires_at, invited_by)
+                 values ($1,$2,$3,$4, now() + interval '30 days', $5) returning id",
+            )
+            .bind(tenant)
+            .bind(market)
+            .bind(format!("interp-recv-{tenant}@fiamora.test"))
+            .bind(format!("hash-interp-{tenant}"))
+            .bind(user)
+            .fetch_one(&self.owner)
+            .await
+            .expect("invitation");
+            let participation: Uuid = sqlx::query_scalar(
+                "insert into participations (tenant_id, marketplace_id, user_id, invitation_id)
+                 values ($1,$2,$3,$4) returning id",
+            )
+            .bind(tenant)
+            .bind(market)
+            .bind(user)
+            .bind(invite)
+            .fetch_one(&self.owner)
+            .await
+            .expect("participation");
+            let written = sqlx::query(
+                "insert into chain_investor_accounts
+                     (tenant_id, participation_id, account_public_key, encryption_public_key,
+                      derivation_label)
+                 select l.tenant_id, $2, l.receiver_account_key, l.receiver_account_key,
+                        'investor/interp-receiver'
+                   from chain_settlement_legs l
+                  where l.settlement_id = $1 and l.leg_id = 0",
+            )
+            .bind(self.settlement)
+            .bind(participation)
+            .execute(&self.owner)
+            .await
+            .expect("our custody of the leg's receiver");
+            assert_eq!(
+                written.rows_affected(),
+                1,
+                "the receiver custody row must actually land, or `ours` is a wish"
+            );
+        }
+
         async fn holdings(&self) -> Vec<i64> {
             sqlx::query_scalar(
                 "select delta from chain_holdings_events where settlement_id = $1 order by delta",
@@ -1685,6 +1842,97 @@ mod tests {
             "a settlement none of whose legs are ours is not ours to call settled"
         );
         assert!(settled_at.is_none());
+    }
+
+    /// P22 — A RECEIVER'S REVERT IS RECORDED ON THE RECEIVER'S SIDE.
+    ///
+    /// One `reverted_at` could not carry two sides. With the receiver's own
+    /// revert now produced (`ReceiverAffirmationReverted`, 0x0e), both would
+    /// have written the same column and "which side withdrew" would be
+    /// unanswerable from the row — while the settlement branch turns on exactly
+    /// that question.
+    #[tokio::test]
+    async fn a_receivers_revert_lands_on_the_receivers_side() {
+        let Some(f) = fixture(20, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.our_receiver_affirms().await;
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverAffirmationReverted",
+            Some(0),
+            vec![70, 14],
+        )
+        .await;
+        f.interpret().await;
+
+        let (sender_reverted, receiver_reverted) = f.leg_reverts().await;
+        assert!(
+            receiver_reverted.is_some(),
+            "the receiver's withdrawal is stamped on the receiver's side"
+        );
+        assert!(
+            sender_reverted.is_none(),
+            "and NOT on the sender's — one column could not have told these apart"
+        );
+        let (_, receiver_status, _, _) = f.leg_statuses().await;
+        assert_eq!(
+            receiver_status, "pending",
+            "a revert WITHDRAWS an affirmation rather than refusing it, which is why the \
+             timestamp is the only thing that can answer whether it happened"
+        );
+    }
+
+    /// P22 — A REJECTION AFTER OUR RECEIVER AFFIRMED RAISES A REVERT.
+    ///
+    /// `our_affirmed_legs` counted affirmed SENDER legs only, which was right
+    /// while the sender's was the only affirmation we produced. The receiver's
+    /// is ours now, and an affirmed receiver of ours is exactly as encumbered:
+    /// the pallet holds their counter up until something reverts or claims.
+    /// Counting senders alone would leave the settlement `rejected` for ever
+    /// with our own investor's counter raised and no obligation to lower it.
+    #[tokio::test]
+    async fn a_rejection_after_our_receiver_affirmed_raises_a_revert() {
+        let Some(f) = fixture(21, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        // ONLY the receiver is ours and affirmed — the sender's custody row the
+        // fixture plants is removed, so a sender-only count would find nothing
+        // and this test would be asserting the old behaviour passes.
+        sqlx::query("delete from chain_issuer_accounts where tenant_id = (select tenant_id from chain_settlements where id = $1)")
+            .bind(f.settlement)
+            .execute(&f.owner)
+            .await
+            .expect("forget the sender");
+        f.our_receiver_affirms().await;
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.MediatorRejected",
+            Some(0),
+            vec![70, 11, 0],
+        )
+        .await;
+        f.interpret().await;
+
+        let raised: Vec<(String, String)> = sqlx::query_as(
+            "select kind, domain_ref from chain_jobs where tenant_id =
+               (select tenant_id from chain_settlements where id = $1) order by kind",
+        )
+        .bind(f.settlement)
+        .fetch_all(&f.owner)
+        .await
+        .expect("the raised jobs");
+        assert!(
+            raised.iter().any(|(k, _)| k == "revert"),
+            "a rejection with OUR RECEIVER affirmed must raise the revert that lowers \
+             their counter; got {raised:?}"
+        );
     }
 
     /// P21 — THE LEG'S `finalized` STATES GET THEIR PRODUCERS.

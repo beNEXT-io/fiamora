@@ -1,0 +1,1 @@
+ALTER TABLE "chain_settlement_legs" DROP COLUMN "reverted_at";
