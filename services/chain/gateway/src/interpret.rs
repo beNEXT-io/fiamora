@@ -89,10 +89,12 @@ impl Party {
 /// THE TRANSITION TABLE, in code — the spec's table and this function are the
 /// same list, and a kind that reaches here without an arm does not compile.
 ///
-/// `SenderCounterUpdated` is `RecordedOnly` deliberately: the spec's table calls
-/// it "leg finalization progress", and there is no column for that yet. Naming
-/// it as recorded-and-not-acted-on is honest; inventing a column to have
-/// somewhere to put it would not be.
+/// THE `&str` MATCH IS NOT COMPILER-CHECKED, and this doc used to claim it was
+/// ("a kind that reaches here without an arm does not compile"). It matches on a
+/// string with a `_ => None` catch-all; nothing about it is exhaustive. What
+/// keeps this table and the watcher's vocabulary in step is
+/// `every_kind_is_interpreted`, a RUNTIME assertion over `SETTLEMENT_KINDS` that
+/// the gate runs — a mechanism rather than a sentence (S3-1).
 pub fn transition_for(kind: &str) -> Option<Transition> {
     Some(match kind {
         "ConfidentialAssets.SettlementCreated" => Transition::RecordedOnly,
@@ -112,7 +114,14 @@ pub fn transition_for(kind: &str) -> Option<Transition> {
             party: Party::Mediator,
             status: "rejected",
         },
-        "ConfidentialAssets.SenderCounterUpdated" => Transition::RecordedOnly,
+        // NOW IT HAS A COLUMN AND A PRODUCER. It was `RecordedOnly` because the
+        // spec's table called it "leg finalization progress" and there was
+        // nowhere honest to put it; the leg's `finalized` status is that place,
+        // and `counter_update` is the runner that makes the event happen at all.
+        "ConfidentialAssets.SenderCounterUpdated" => Transition::LegStatus {
+            party: Party::Sender,
+            status: "finalized",
+        },
         "ConfidentialAssets.SenderAffirmationReverted" => Transition::Reverted {
             party: Party::Sender,
         },
@@ -732,9 +741,14 @@ async fn apply_one(
                 anyhow::bail!("ReceiverClaimed carries no leg id");
             };
             let leg_id = i16::try_from(leg_id).context("leg id does not fit a smallint")?;
+            // AND THE RECEIVER'S SIDE IS FINALIZED BY IT. `ReceiverClaimed`
+            // takes one off `pending_final`, exactly as `SenderCounterUpdated`
+            // does on the other side, so the leg's own status says so rather
+            // than leaving `finalized` a word with no producer.
             let done = sqlx::query(
                 "update chain_settlement_legs
-                    set claimed_at = coalesce(claimed_at, now())
+                    set claimed_at = coalesce(claimed_at, now()),
+                        receiver_status = 'finalized'
                   where settlement_id = $1 and leg_id = $2",
             )
             .bind(r.settlement_id)
@@ -1671,6 +1685,82 @@ mod tests {
             "a settlement none of whose legs are ours is not ours to call settled"
         );
         assert!(settled_at.is_none());
+    }
+
+    /// P21 — THE LEG'S `finalized` STATES GET THEIR PRODUCERS.
+    ///
+    /// `finalized` has been in the leg's three status CHECKs since 0026 and
+    /// nothing could ever write it: a state the schema promises and no event
+    /// reaches reads as "not yet" for ever. The chain finalises a leg per SIDE —
+    /// `SenderCounterUpdated` and `ReceiverClaimed`, one `pending_final` apiece
+    /// — so two of the three have a natural producer and now use it.
+    ///
+    /// The mediator's had none and never could, which is why 0049 removes the
+    /// word from that column's CHECK rather than inventing an event for it.
+    #[tokio::test]
+    async fn both_sides_of_a_leg_reach_finalized() {
+        let Some(f) = fixture(18, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+        f.interpret().await;
+        let (_, receiver, _, claimed_at) = f.leg_statuses().await;
+        assert_eq!(
+            receiver, "finalized",
+            "the claim takes the receiver's side off pending_final"
+        );
+        assert!(claimed_at.is_some(), "and stamps the claim");
+
+        f.harvest(
+            0,
+            1,
+            "ConfidentialAssets.SenderCounterUpdated",
+            Some(0),
+            vec![70, 12],
+        )
+        .await;
+        f.interpret().await;
+        let (sender, _, _, _) = f.leg_statuses().await;
+        assert_eq!(
+            sender, "finalized",
+            "and the counter update takes the sender's — it was RecordedOnly, so this leg \
+             finished the chain's work while our row still read 'pending'"
+        );
+    }
+
+    /// AND THE MEDIATOR HAS NO SUCH STATE (0049).
+    ///
+    /// Asserted against the DATABASE rather than the enum, because the enum is
+    /// ours and the CHECK is what actually refuses.
+    #[tokio::test]
+    async fn the_mediator_has_no_finalized_state() {
+        let Some(f) = fixture(19, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let refused = sqlx::query(
+            "update chain_settlement_legs set mediator_status = 'finalized'
+              where settlement_id = $1",
+        )
+        .bind(f.settlement)
+        .execute(&f.owner)
+        .await;
+        let Err(e) = refused else {
+            panic!("the database accepted a mediator status nothing can produce");
+        };
+        assert!(
+            format!("{e}").contains("chain_settlement_legs_mediator_status_check"),
+            "and the refusal must come from that CHECK; got {e}"
+        );
     }
 
     /// THE HOLDINGS DELTA MUST NAME THE SETTLEMENT'S OWN ASSET — ruling 30.

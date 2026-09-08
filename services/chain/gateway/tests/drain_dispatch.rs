@@ -255,3 +255,60 @@ async fn a_named_claim_skips_an_older_queued_job() {
 
     sweep_tenant(&owner, TENANT_SELECTOR).await;
 }
+
+/// P15 — EVERY KIND THE DATABASE ALLOWS HAS A PLACE IN THE QUEUE.
+///
+/// # Not a mirror (rule 15)
+///
+/// Both sides are asked for themselves: the kinds come out of the
+/// `chain_jobs_kind_check` Postgres is enforcing, and the drainable list comes
+/// out of the binary. A kind added to the CHECK with no runner would be
+/// claimable but not executable — a job marked `done` that nobody ran, which is
+/// the worst outcome this dispatcher has — and a runner with no place in the
+/// queue is work that never happens. Either way this fails.
+///
+/// It is what makes "each kind lands with its runner" a mechanism instead of a
+/// habit: the migration and the runner have to arrive in the same commit or the
+/// gate is red.
+#[tokio::test]
+async fn every_kind_the_check_allows_is_drainable() {
+    let Some((_, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let body: String = sqlx::query_scalar(
+        "select pg_get_constraintdef(c.oid) from pg_constraint c
+           join pg_class t on t.oid = c.conrelid
+          where t.relname = 'chain_jobs' and c.conname = 'chain_jobs_kind_check'",
+    )
+    .fetch_one(&owner)
+    .await
+    .expect("the kind CHECK the database is enforcing");
+
+    // The quoted words inside the CHECK body, which is where the kinds are.
+    let mut from_check: Vec<String> = body
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .map(|s| s.to_string())
+        .collect();
+    from_check.sort();
+    from_check.dedup();
+    assert!(
+        from_check.len() > 5,
+        "parsed {from_check:?} out of {body:?} — a parse that finds nothing agrees with \
+         everything"
+    );
+
+    let mut drainable: Vec<String> = fiamora_chain_gateway::chain::drainable_kinds()
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+    drainable.sort();
+
+    assert_eq!(
+        from_check, drainable,
+        "the kinds the database allows and the kinds a drain will claim have diverged"
+    );
+}

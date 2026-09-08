@@ -1629,6 +1629,51 @@ pub async fn submit_receiver_affirmation(
     confirm("receiver_affirmation", &mut res).await
 }
 
+/// BUILDS THE SENDER'S COUNTER UPDATE — the fourth act, and the cheap one.
+///
+/// # What it costs, in the crate's own terms
+///
+/// The crate generates this from `no_balance!` with
+/// `verifier_has_counter_decreased: Some(true)` and no balance predicate at
+/// all. So it IS a zero-knowledge proof — there is no light extrinsic here —
+/// but it proves only that the outstanding-send counter came down, with none of
+/// the balance range work an affirmation carries. Cheaper than an affirmation,
+/// and not free; the actual seconds are a measurement for the gate rather than
+/// a figure to state here.
+pub fn build_sender_counter_update(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::SenderCounterUpdateProof<polymesh_dart::PolymeshLimits, AccountTree>> {
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    // NO AMOUNT. `no_balance!` proofs take none at the pinned rev — the counter
+    // is the only thing being proved down, and there is no balance to range.
+    polymesh_dart::SenderCounterUpdateProof::new(&mut rng, keys.inner(), leg_ref, leg, state, tree)
+        .map_err(|e| anyhow::anyhow!("build the sender counter update: {e:?}"))
+}
+
+/// Submits the sender's counter update and confirms it.
+pub async fn submit_sender_counter_update(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::SenderCounterUpdateProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof = Decode::decode(&mut &proof.encode()[..])
+        .context("the sender counter update into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        // `sender_update_counter`, NOT `sender_counter_update`. The pallet's
+        // own word order, read out of the vendored metadata rather than
+        // guessed from the event name (`SenderCounterUpdated`).
+        .sender_update_counter(chain_proof)?;
+    let mut res = submit(ctx, "sender_update_counter", call).await?;
+    confirm("sender_update_counter", &mut res).await
+}
+
 pub async fn submit_sender_revert(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,

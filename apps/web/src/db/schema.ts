@@ -1753,8 +1753,18 @@ export const chainSettlementLegs = pgTable(
     })
       .notNull()
       .default("pending"),
+    /**
+     * NO `finalized` HERE, and the asymmetry is the pallet's.
+     *
+     * Sender and receiver each have a finalisation the chain emits —
+     * `SenderCounterUpdated` and `ReceiverClaimed`, one `pending_final` apiece.
+     * The mediator has none: the pallet never finalises a mediator's
+     * affirmation separately, so the word had no producer and never could. A
+     * state the schema promises and nothing can reach is a state that reads as
+     * "not yet" for ever.
+     */
     mediatorStatus: text("mediator_status", {
-      enum: ["pending", "affirmed", "rejected", "finalized"],
+      enum: ["pending", "affirmed", "rejected"],
     })
       .notNull()
       .default("pending"),
@@ -1825,7 +1835,7 @@ export const chainSettlementLegs = pgTable(
     ),
     check(
       "chain_settlement_legs_mediator_status_check",
-      sql`${t.mediatorStatus} in ('pending', 'affirmed', 'rejected', 'finalized')`,
+      sql`${t.mediatorStatus} in ('pending', 'affirmed', 'rejected')`,
     ),
     check(
       "chain_settlement_legs_sender_key_width",
@@ -1951,7 +1961,12 @@ export const chainJobs = pgTable(
       // (`<settlement>:sender`), because the idempotency key is
       // `(kind, domain_ref)` and one kind for two obligations on one settlement
       // would otherwise collide.
-      "affirm"],
+      "affirm",
+      // THE NINTH WORD. `SenderCounterUpdated` has been decoded and recorded
+      // since the watcher was built and nothing produced it, so `pending_final`
+      // never reached zero from our side and no settlement of ours could reach
+      // the chain's Finalized.
+      "counter_update"],
     }).notNull(),
     domainRef: text("domain_ref").notNull(),
     /**
@@ -2081,7 +2096,7 @@ export const chainJobs = pgTable(
       .where(sql`${t.state} <> 'failed'`),
     check(
       "chain_jobs_kind_check",
-      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest', 'affirm')`,
+      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest', 'affirm', 'counter_update')`,
     ),
     check(
       "chain_jobs_state_check",

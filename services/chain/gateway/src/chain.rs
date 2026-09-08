@@ -1257,6 +1257,17 @@ impl crate::burst::BurstProgress for DbProgress<'_> {
 /// `mediate` comes AFTER `settle` for the same reason the others are ordered:
 /// there is nothing to mediate until a settlement exists, and a cycle that drained
 /// mediations first would fail work whose prerequisite was one row away.
+/// THE KINDS A DRAIN WILL CLAIM, as a live list rather than a written one.
+///
+/// Published so a test can compare it against the `chain_jobs_kind_check` the
+/// DATABASE actually enforces. Two live sources asked for themselves: a kind
+/// added to the CHECK with no runner, or a runner with no place in the queue,
+/// fails that comparison instead of surfacing as a job marked done that nobody
+/// ran (P15).
+pub fn drainable_kinds() -> &'static [&'static str] {
+    DRAINABLE
+}
+
 const DRAINABLE: &[&str] = &[
     "tokenize",
     "provision_investor_account",
@@ -1266,6 +1277,9 @@ const DRAINABLE: &[&str] = &[
     // settlement's pending_affirms down, and the mediator's is the last of the
     // three. Ordering here costs a cycle of latency and no correctness.
     "affirm",
+    // THE FINALISATION ACTS, after the affirmations that make them possible.
+    "claim",
+    "counter_update",
     // LAST: a revert undoes a refusal, so it cannot precede the mediation that
     // produced one.
     "revert",
@@ -1332,6 +1346,8 @@ async fn run_job(
         "settle" => run_settle_job(db, config, master, job).await,
         "mediate" => run_mediate_job(db, config, master, job).await,
         "affirm" => run_affirm_job(db, config, master, job).await,
+        "claim" => run_claim_job(db, config, master, job).await,
+        "counter_update" => run_counter_update_job(db, config, master, job).await,
         "revert" => run_revert_job(db, config, master, job).await,
         "ingest" => run_ingest_job(db, master, job, index).await,
         other => anyhow::bail!(
@@ -4201,6 +4217,313 @@ async fn run_affirm_job(
         affirmed > 0,
         "no leg of settlement {settlement_id} has a {side:?} we hold — there was nothing for \
          this job to affirm, and a job that affirms nothing must not report done"
+    );
+    Ok(JobOutcome::Done)
+}
+
+/// What every custody runner needs before it can build anything.
+///
+/// Extracted because `affirm`, `claim` and `counter_update` read the same facts
+/// and defer on the same preconditions, and rule 9 counts a third copy as the
+/// one that gets missed.
+struct SettlementContext {
+    reference: polymesh_dart::SettlementRef,
+    chain_asset_id: uuid::Uuid,
+    on_chain: u32,
+}
+
+/// THREE ANSWERS, NOT TWO — the same discipline ruling 45(a) put on the party
+/// index. "Ready", "there is nothing left to do" and "not yet" are different
+/// outcomes, and a caller that folded any two together would either defer a
+/// finished settlement for ever or report done over work it never did.
+enum ContextOutcome {
+    Ready(Box<SettlementContext>),
+    /// The chain has finished with this settlement. `Done`, not a wait.
+    Terminal,
+    /// A precondition is missing; the job is already back in the queue.
+    Deferred,
+}
+
+/// Reads it, or defers the job and says which precondition is missing.
+async fn settlement_context(
+    db: &crate::db::ChainDb,
+    job: &crate::jobs::Job,
+    settlement_id: uuid::Uuid,
+) -> Result<ContextOutcome> {
+    let tenant = job.tenant_id;
+    #[allow(clippy::type_complexity)]
+    let header: Option<(Option<Vec<u8>>, uuid::Uuid, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, ca.id, ca.on_chain_asset_id, cs.domain_state
+                       from chain_settlements cs
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((settlement_ref, chain_asset_id, on_chain, domain_state)) = header else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+    // A SETTLEMENT THE CHAIN HAS FINISHED WITH TAKES NO MORE ACTS. Rejected or
+    // reverted, no proof will be accepted, and deferring would queue the
+    // obligation for ever — ruling 36's lesson, one runner along. `settled` is
+    // NOT terminal here: the claim has landed but the counter update may not
+    // have, and that act is what clears the chain's own storage.
+    if matches!(domain_state.as_str(), "rejected" | "reverted") {
+        println!("  settlement {settlement_id} is {domain_state} — nothing more to do");
+        return Ok(ContextOutcome::Terminal);
+    }
+    let Some(reference) = settlement_ref else {
+        let why = format!(
+            "settlement {settlement_id} has no on-chain reference yet — its create_settlement \
+             has not confirmed"
+        );
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(ContextOutcome::Deferred);
+    };
+    let Some(on_chain) = on_chain else {
+        let why =
+            format!("the asset of settlement {settlement_id} has no on-chain id — no burst yet");
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(ContextOutcome::Deferred);
+    };
+    Ok(ContextOutcome::Ready(Box::new(SettlementContext {
+        reference: crate::burst::settlement_ref_from(&reference)?,
+        chain_asset_id,
+        on_chain: crate::widths::asset_id(on_chain)?,
+    })))
+}
+
+/// Runs a `claim` job — C37, and the act that makes a settlement *Settled*.
+///
+/// # The platform drives it, and that is the product decision
+///
+/// Investors never perform chain actions (C37). The receiver's claim is the last
+/// act of the happy path and the one the investor's word turns on, so it is ours
+/// to run, as the affirmations are.
+///
+/// # It does not write `settled`
+///
+/// The INTERPRETER does, from the harvested `ReceiverClaimed`, once every leg of
+/// ours is claimed (commit 6). This runner submits and stops. A runner that also
+/// wrote the domain state would be a second writer of one fact, and the two
+/// would drift the first time an extrinsic landed that we did not submit.
+async fn run_claim_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+) -> Result<JobOutcome> {
+    custody_act(db, config, master, job, CustodyAct::Claim).await
+}
+
+/// Runs a `counter_update` job — the sender's finalisation, the ninth kind.
+///
+/// # What it costs
+///
+/// A real zero-knowledge proof, not a light extrinsic: the crate generates
+/// `SenderCounterUpdateProof` from `no_balance!` with
+/// `verifier_has_counter_decreased: Some(true)`. It proves the outstanding-send
+/// counter came down and nothing about a balance, so it carries none of the
+/// range work an affirmation does — cheaper, and not free. The seconds are a
+/// measurement for the gate, never a figure stated here.
+///
+/// # Nothing else produces it
+///
+/// `SenderCounterUpdated` (0x0c) has been decoded and recorded since the watcher
+/// was built and no code path emitted it. `pending_final` therefore never
+/// reached zero from our side, so no settlement of ours could reach the chain's
+/// `Finalized` — the housekeeping that clears its storage.
+async fn run_counter_update_job(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+) -> Result<JobOutcome> {
+    custody_act(db, config, master, job, CustodyAct::CounterUpdate).await
+}
+
+/// The two finalisation acts, which differ only in the proof they build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CustodyAct {
+    /// The receiver's, against `receiver_account_key`.
+    Claim,
+    /// The sender's, against `sender_account_key`.
+    CounterUpdate,
+}
+
+impl CustodyAct {
+    fn side(self) -> AffirmSide {
+        match self {
+            Self::Claim => AffirmSide::Receiver,
+            Self::CounterUpdate => AffirmSide::Sender,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Claim => "claim",
+            Self::CounterUpdate => "counter_update",
+        }
+    }
+}
+
+/// One leg, one proof, one submission — shared by both finalisation runners.
+async fn custody_act(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    job: &crate::jobs::Job,
+    act: CustodyAct,
+) -> Result<JobOutcome> {
+    let settlement_id: uuid::Uuid = job.domain_ref.parse().with_context(|| {
+        format!(
+            "domain_ref {:?} is not a settlement uuid — {} keys on the settlement itself, \
+             because there is exactly one of each per leg and this slice is single-leg",
+            job.domain_ref,
+            act.word()
+        )
+    })?;
+    let tenant = job.tenant_id;
+
+    let facts = match settlement_context(db, job, settlement_id).await? {
+        ContextOutcome::Ready(c) => c,
+        ContextOutcome::Terminal => return Ok(JobOutcome::Done),
+        ContextOutcome::Deferred => return Ok(JobOutcome::Deferred),
+    };
+
+    let side = act.side();
+    let column = side.column();
+    let kind_column = side.kind_column();
+    let legs: Vec<(i16, Vec<u8>, i64)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(&format!(
+                    "select leg_id, {column}, amount from chain_settlement_legs
+                      where settlement_id = $1 and {kind_column} = 'account'
+                      order by leg_id"
+                ))
+                .bind(settlement_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlement's legs")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+    if legs.is_empty() {
+        let why =
+            format!("settlement {settlement_id} carries no leg with a resolved {side:?} key yet");
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(JobOutcome::Deferred);
+    }
+
+    let catalogue = crate::watcher::seat_catalogue(db).await?;
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+    let mut acted = 0usize;
+
+    for (leg_id, party_key, amount) in legs {
+        let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
+        let Some(label) = custody_label_of(db, tenant, party_key).await? else {
+            println!(
+                "  {}: leg {leg_id}'s {side:?} is not a key we hold — skipped",
+                act.word()
+            );
+            continue;
+        };
+        let is_issuer = matches!(side, AffirmSide::Sender);
+
+        let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
+        let tree = build_account_replica(&ctx.api).await?;
+        let spent = crate::prover_state::ChainNullifiers(&ctx.api);
+        let mut resolved = crate::prover_state::resolve_for_proof(
+            db,
+            master,
+            &ctx.subject_keys,
+            &seat.inner().enc,
+            &catalogue,
+            &ctx.did,
+            tenant,
+            facts.chain_asset_id,
+            facts.on_chain,
+            &tree,
+            &spent,
+            is_issuer,
+        )
+        .await?;
+
+        let leg = crate::burst::read_settlement_leg(&ctx, facts.reference, leg_id_u8).await?;
+        let leg_ref = polymesh_dart::LegRef::new(facts.reference, leg_id_u8);
+
+        let evidence = match act {
+            CustodyAct::Claim => {
+                let tokens = crate::widths::tokens(amount)?;
+                let proof = crate::burst::build_receiver_claim(
+                    &ctx.subject_keys,
+                    &leg_ref,
+                    tokens,
+                    &leg,
+                    &mut resolved.state,
+                    &tree,
+                )?;
+                crate::burst::submit_receiver_claim(&mut ctx, proof).await?
+            }
+            CustodyAct::CounterUpdate => {
+                let proof = crate::burst::build_sender_counter_update(
+                    &ctx.subject_keys,
+                    &leg_ref,
+                    &leg,
+                    &mut resolved.state,
+                    &tree,
+                )?;
+                crate::burst::submit_sender_counter_update(&mut ctx, proof).await?
+            }
+        };
+
+        println!(
+            "  {}: leg {leg_id} {} — included at block {}, extrinsic 0x{}",
+            act.word(),
+            match act {
+                CustodyAct::Claim => "claimed",
+                CustodyAct::CounterUpdate => "finalized",
+            },
+            evidence.block_number,
+            hex::encode(&evidence.extrinsic_hash)
+        );
+
+        crate::prover_state::commit_after_inclusion(
+            db,
+            master,
+            &ctx.subject_keys,
+            tenant,
+            facts.chain_asset_id,
+            &mut resolved.state,
+            evidence.block_number,
+        )
+        .await?;
+        crate::reconcile::record_settlement_evidence(db, tenant, settlement_id, &evidence).await?;
+        acted += 1;
+    }
+
+    anyhow::ensure!(
+        acted > 0,
+        "no leg of settlement {settlement_id} has a {side:?} we hold — there was nothing for \
+         this job to do, and a job that does nothing must not report done"
     );
     Ok(JobOutcome::Done)
 }
