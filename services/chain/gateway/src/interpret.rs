@@ -498,20 +498,6 @@ async fn our_affirmed_legs(
     Ok(n)
 }
 
-/// IS THERE A `MediatorRejected` FOR THIS SETTLEMENT IN THIS BLOCK — ruling 40(a).
-///
-/// # Why the harvest and not the legs
-///
-/// Measured at the gate: an unaffirmed settlement rejected by the mediator emits
-/// ONE extrinsic carrying `SettlementStatusUpdated 03` (Finalized) and then
-/// `MediatorRejected`, in that order. The status event is interpreted FIRST, so
-/// at that moment no leg carries the rejection yet — asking the legs would ask
-/// too early and get the wrong answer.
-///
-/// The harvest already holds both events, because the whole block was harvested
-/// before any of it was interpreted. So the lookahead reads what is already
-/// recorded rather than reordering the stream, which is ruling 40(f): keep
-/// `(block, event_index)` order, and RESOLVE.
 /// How many legs of this settlement are OURS, and how many of those are still
 /// unclaimed — ruling 42(c)'s "every leg of ours".
 ///
@@ -552,6 +538,34 @@ async fn our_legs(
     Ok(row)
 }
 
+/// IS THERE A `MediatorRejected` FOR THIS SETTLEMENT IN THIS BLOCK — ruling 40(a).
+///
+/// # Why the harvest and not the legs
+///
+/// Measured at the gate: an unaffirmed settlement rejected by the mediator emits
+/// ONE extrinsic carrying `SettlementStatusUpdated 03` (Finalized) and then
+/// `MediatorRejected`, in that order. The status event is interpreted FIRST, so
+/// at that moment no leg carries the rejection yet — asking the legs would ask
+/// too early and get the wrong answer.
+///
+/// The harvest already holds both events, because the whole block was harvested
+/// before any of it was interpreted. So the lookahead reads what is already
+/// recorded rather than reordering the stream, which is ruling 40(f): keep
+/// `(block, event_index)` order, and RESOLVE.
+///
+/// # THIS BLOCK, AND ONLY THIS BLOCK — P23
+///
+/// The predicate is `block_number = $1`. It is not "any block", and an earlier
+/// commit body on this branch said "re-interpreting any block changes nothing",
+/// which is bigger than the code: what holds is idempotence over the contiguous
+/// suffix the cursor replays. A rejection in an EARLIER block is caught by the
+/// `already` count above the call, not by this; a rejection in a LATER block is
+/// not caught at all here and does not need to be, because that block will be
+/// interpreted in its turn and the mediator branch will write the rejection
+/// then.
+///
+/// So the guard's scope is exactly one block, and the two other cases are
+/// covered by two other things. Saying so here is the whole of P23.
 async fn rejected_in_the_same_block(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     block_number: i64,
