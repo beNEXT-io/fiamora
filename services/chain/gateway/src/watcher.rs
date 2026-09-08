@@ -32,7 +32,150 @@
 use anyhow::{Context, Result};
 use codec::{Decode, Encode};
 use polymesh_api_client::EnumInfo as _;
+use polymesh_api_client::{BlockHash, EventRecord};
+use std::future::Future;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// The runtime's event enum, named through the public door: the codegen's
+/// `RuntimeEvent` is private, but `ChainApi` carries it as an associated type,
+/// and `block_events` returns records of exactly this.
+pub type RuntimeEvent = <crate::Api as polymesh_api_client::ChainApi>::RuntimeEvent;
+
+/// WHERE THE WATCHER READS BLOCKS FROM.
+///
+/// A trait so the scan can be driven without a node (C54, P33a): the count of
+/// node reads a cycle costs, and which blocks cost a time read, are properties
+/// of the LOOP, and a loop that could only run against a socket could only be
+/// measured against one. Production implements it for `Api`; a test writes its
+/// own over a fake chain. No test double lives here.
+///
+/// `live()` is the one concession to tier 2: the classifier's live arm probes
+/// pallet storage through the real `Api`, and a source with no node says
+/// `None`, which the classifier already treats as "no live storage" (ruling 34).
+pub trait BlockSource {
+    /// The finalized head: its hash and its number.
+    fn finalized_head(&self) -> impl Future<Output = Result<(BlockHash, i64)>> + Send;
+    /// A block's hash, or `None` if this node cannot give it.
+    fn hash_at(&self, number: u32) -> impl Future<Output = Result<Option<BlockHash>>> + Send;
+    /// A block's events.
+    fn events_at(
+        &self,
+        hash: BlockHash,
+    ) -> impl Future<Output = Result<Vec<EventRecord<RuntimeEvent>>>> + Send;
+    /// The live node, for the classifier's storage probe. `None`: no node.
+    fn live(&self) -> Option<&crate::Api>;
+}
+
+impl BlockSource for crate::Api {
+    async fn finalized_head(&self) -> Result<(BlockHash, i64)> {
+        use crate::ChainApi as _;
+        let hash = self
+            .client()
+            .get_finalized_block()
+            .await
+            .context("read the finalized head")?;
+        let number = self
+            .client()
+            .get_block_header(Some(hash))
+            .await
+            .context("read the finalized head's header")?
+            .context("the finalized head has no header")?
+            .number;
+        Ok((hash, i64::from(number)))
+    }
+
+    async fn hash_at(&self, number: u32) -> Result<Option<BlockHash>> {
+        use crate::ChainApi as _;
+        self.client()
+            .get_block_hash(number)
+            .await
+            .context("resolve a block hash")
+    }
+
+    async fn events_at(&self, hash: BlockHash) -> Result<Vec<EventRecord<RuntimeEvent>>> {
+        use crate::ChainApi as _;
+        self.block_events(Some(hash))
+            .await
+            .context("read a block's events")
+    }
+
+    fn live(&self) -> Option<&crate::Api> {
+        Some(self)
+    }
+}
+
+/// HOW A CONNECT IS RETRIED — P30. Bounded, doubling from `base`.
+///
+/// Five attempts two, four, eight and sixteen seconds apart is thirty seconds
+/// of patience: longer than a node's restart, shorter than an operator's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backoff {
+    pub attempts: u32,
+    pub base: Duration,
+}
+
+impl Backoff {
+    /// The watcher's policy.
+    pub const WATCH: Backoff = Backoff {
+        attempts: 5,
+        base: Duration::from_secs(2),
+    };
+
+    /// How long to wait after the `attempt`th failure (1-based).
+    pub fn delay_after(self, attempt: u32) -> Duration {
+        self.base * 2u32.saturating_pow(attempt.saturating_sub(1))
+    }
+}
+
+/// CONNECT, AND RETRY A FAILURE WITH BOUNDED BACKOFF — P30.
+///
+/// The watcher used to open a fresh connection per cycle and propagate the
+/// first failure, so the runbook's hand loop (`watch-once || break`) stopped on
+/// a single connect timeout — the 25761283 break the charter names. A timeout
+/// is a moment, not a verdict; this asks again, a bounded number of times, and
+/// says each time that it is doing so.
+///
+/// `connect`, `sleep` and `report` are injected so the policy is provable
+/// without a socket or a clock: the test hands in a connector that fails, a
+/// sleeper that records what it was asked to wait, and reads the lines back.
+pub async fn retry_connect<T, C, F, S, SF>(
+    policy: Backoff,
+    what: &str,
+    mut connect: C,
+    mut sleep: S,
+    mut report: impl FnMut(&str),
+) -> Result<T>
+where
+    C: FnMut() -> F,
+    F: Future<Output = Result<T>>,
+    S: FnMut(Duration) -> SF,
+    SF: Future<Output = ()>,
+{
+    let mut attempt = 1u32;
+    loop {
+        match connect().await {
+            Ok(t) => return Ok(t),
+            Err(e) if attempt < policy.attempts => {
+                let delay = policy.delay_after(attempt);
+                report(&format!(
+                    "{what}: connect failed (attempt {attempt} of {}), retrying in {}s — {e:#}",
+                    policy.attempts,
+                    delay.as_secs()
+                ));
+                sleep(delay).await;
+                attempt += 1;
+            }
+            Err(e) => {
+                return Err(e.context(format!(
+                    "{what}: connect failed on every one of {} attempts — the node stayed \
+                     unreachable",
+                    policy.attempts
+                )));
+            }
+        }
+    }
+}
 
 /// The pallet every settlement-lifecycle event belongs to, as the generated
 /// bindings name it. `EventRecord::name()` renders `"{pallet}.{variant}"`.
@@ -641,6 +784,28 @@ pub struct ScanReport {
     /// Tier 2 could not decide — kept for the interpreter, never a halt.
     /// A rising count means the interpreter is behind the watcher.
     pub undecided: u64,
+    /// Node round trips the cycle made (P31): two per block scanned, plus the
+    /// head. Counted by the loop as it makes them, so the figure is what
+    /// happened rather than what the loop is believed to do.
+    pub node_reads: u64,
+    /// Wall-clock milliseconds the cycle took, head read to last commit.
+    pub elapsed_ms: u64,
+}
+
+impl ScanReport {
+    /// The cost figure on the cycle line: measured, so the next number is a
+    /// measurement and not a guess (P31).
+    pub fn cost(&self) -> String {
+        if self.blocks == 0 {
+            return format!("{} ms, {} node reads", self.elapsed_ms, self.node_reads);
+        }
+        format!(
+            "{} ms, {} ms/block, {} node reads",
+            self.elapsed_ms,
+            self.elapsed_ms / self.blocks,
+            self.node_reads
+        )
+    }
 }
 
 /// WHERE A WATCHER THAT HAS NEVER RUN SHOULD START.
@@ -688,25 +853,14 @@ pub async fn backfill_start(db: &crate::db::ChainDb, head: i64) -> Result<i64> {
 /// cursor advance so a crash mid-catch-up loses at most one block's work.
 pub async fn scan_once(
     db: &crate::db::ChainDb,
-    api: &crate::Api,
+    source: &impl BlockSource,
     seat: &polymesh_dart::EncryptionKeyPair,
     max_blocks: u64,
 ) -> Result<ScanReport> {
-    use crate::ChainApi as _;
-
-    let head_hash = api
-        .client()
-        .get_finalized_block()
-        .await
-        .context("read the finalized head")?;
-    let head = api
-        .client()
-        .get_block_header(Some(head_hash))
-        .await
-        .context("read the finalized head's header")?
-        .context("the finalized head has no header")?
-        .number;
-    let head = i64::from(head);
+    let started = Instant::now();
+    // TWO ROUND TRIPS for the head: chain_getFinalizedHead, then its header.
+    let (_, head) = source.finalized_head().await?;
+    let head_reads = 2u64;
 
     let from = match cursor(db).await? {
         Some(c) => c + 1,
@@ -716,11 +870,38 @@ pub async fn scan_once(
         return Ok(ScanReport {
             from,
             to: head,
+            node_reads: head_reads,
+            elapsed_ms: elapsed_ms(started),
             ..Default::default()
         });
     }
     let to = head.min(from + i64::try_from(max_blocks).unwrap_or(i64::MAX) - 1);
 
+    let mut report = scan_window(db, source, seat, from, to, head).await?;
+    report.node_reads += head_reads;
+    report.elapsed_ms = elapsed_ms(started);
+    Ok(report)
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// THE WINDOW ITSELF — `from..=to`, each block fetched, harvested, classified
+/// and committed. Separated from `scan_once` so a test can drive exactly the
+/// blocks it planted without the global cursor deciding where the window is.
+///
+/// `head` is only for the halt message. `node_reads` and `elapsed_ms` cover
+/// this window alone; `scan_once` adds the head's reads on top.
+pub async fn scan_window(
+    db: &crate::db::ChainDb,
+    source: &impl BlockSource,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    from: i64,
+    to: i64,
+    head: i64,
+) -> Result<ScanReport> {
+    let started = Instant::now();
     let catalogue = seat_catalogue(db).await?;
     let mut report = ScanReport {
         from,
@@ -730,12 +911,8 @@ pub async fn scan_once(
 
     for block in from..=to {
         let number = u32::try_from(block).context("block number does not fit a u32")?;
-        let Some(hash) = api
-            .client()
-            .get_block_hash(number)
-            .await
-            .context("resolve a block hash")?
-        else {
+        report.node_reads += 1;
+        let Some(hash) = source.hash_at(number).await? else {
             // HALTS LOUD, never skips. A block the node cannot give us is either
             // beneath a pruning horizon or a node fault, and both mean the
             // harvest would acquire a GAP — which is exactly the thing ruling 23's
@@ -749,8 +926,9 @@ pub async fn scan_once(
             );
         };
 
-        let records = api
-            .block_events(Some(hash))
+        report.node_reads += 1;
+        let records = source
+            .events_at(hash)
             .await
             .with_context(|| format!("read events for block {block}"))?;
         let harvested = harvest_block(block, &records)?;
@@ -774,7 +952,7 @@ pub async fn scan_once(
         for event in harvested {
             let verdict = match known.get(&event.settlement_ref) {
                 Some(c) => c.clone(),
-                None => classify_by_key(db, Some(api), seat, &catalogue, &event).await?,
+                None => classify_by_key(db, source.live(), seat, &catalogue, &event).await?,
             };
             match verdict {
                 Classification::Ours { .. } => {
@@ -811,6 +989,7 @@ pub async fn scan_once(
         report.harvested += commit_block(db, block, &keep).await?;
     }
 
+    report.elapsed_ms = elapsed_ms(started);
     Ok(report)
 }
 
@@ -1117,13 +1296,9 @@ mod tests {
         v
     }
 
-    /// THE RUNTIME EVENT, NAMED THROUGH A PUBLIC DOOR.
-    ///
-    /// The codegen's `RuntimeEvent` is private, but `ChainApi` — which is public
-    /// and re-exported by this crate — carries it as an associated type. So the
-    /// tests decode through the SAME type `block_events` returns, which is the
-    /// point: a guard that read anything else would be checking a stand-in.
-    type RuntimeEvent = <crate::Api as polymesh_api_client::ChainApi>::RuntimeEvent;
+    // `RuntimeEvent` is the crate's public alias (see the module top): the tests
+    // decode through the SAME type `block_events` returns, which is the point —
+    // a guard that read anything else would be checking a stand-in.
 
     fn decode_record(bytes: &[u8]) -> Result<polymesh_api_client::EventRecord<RuntimeEvent>> {
         polymesh_api_client::EventRecord::<RuntimeEvent>::decode(&mut &bytes[..])
@@ -1525,6 +1700,205 @@ mod tests {
         .expect("settlement");
 
         (tenant.parse().unwrap(), settlement_ref, on_chain)
+    }
+
+    // ── P30: the connect, retried ─────────────────────────────────────────
+
+    /// P30 — A CONNECT THAT KEEPS FAILING IS RETRIED, BOUNDED, DOUBLING.
+    ///
+    /// Injected connector, injected sleeper, no socket and no clock: the policy
+    /// is the thing under test. Five attempts, waits of 2, 4, 8 and 16 seconds
+    /// between them, one line per wait in the runbook's shape, and a final error
+    /// that says how many times it asked.
+    #[tokio::test]
+    async fn a_connect_that_fails_is_retried_with_bounded_backoff() {
+        let attempts = std::cell::Cell::new(0u32);
+        let sleeps = std::cell::RefCell::new(Vec::new());
+        let lines = std::cell::RefCell::new(Vec::new());
+
+        let err = retry_connect::<(), _, _, _, _>(
+            Backoff::WATCH,
+            "watch",
+            || {
+                attempts.set(attempts.get() + 1);
+                async { Err(anyhow::anyhow!("boom")) }
+            },
+            |d| {
+                sleeps.borrow_mut().push(d.as_secs());
+                async {}
+            },
+            |l| lines.borrow_mut().push(l.to_string()),
+        )
+        .await
+        .expect_err("a node that never answers is an error in the end");
+
+        assert_eq!(attempts.get(), 5, "bounded: exactly the policy's attempts");
+        assert_eq!(
+            *sleeps.borrow(),
+            vec![2, 4, 8, 16],
+            "doubling from two seconds"
+        );
+        assert_eq!(
+            lines.borrow().len(),
+            4,
+            "one line per wait, none after the last failure"
+        );
+        assert_eq!(
+            lines.borrow()[1],
+            "watch: connect failed (attempt 2 of 5), retrying in 4s — boom"
+        );
+        let text = format!("{err:#}");
+        assert!(text.contains("every one of 5 attempts"), "{text}");
+        assert!(text.contains("boom"), "and carries the last error: {text}");
+        assert!(
+            !text.contains("HALTED"),
+            "a dead node is not a watcher halt: {text}"
+        );
+    }
+
+    /// … and a node that comes back stops the retrying where it is.
+    #[tokio::test]
+    async fn a_connect_that_recovers_stops_retrying() {
+        let attempts = std::cell::Cell::new(0u32);
+        let sleeps = std::cell::RefCell::new(Vec::new());
+        let got = retry_connect(
+            Backoff::WATCH,
+            "watch",
+            || {
+                attempts.set(attempts.get() + 1);
+                let n = attempts.get();
+                async move {
+                    if n < 3 {
+                        Err(anyhow::anyhow!("not yet"))
+                    } else {
+                        Ok(n * 10)
+                    }
+                }
+            },
+            |d| {
+                sleeps.borrow_mut().push(d.as_secs());
+                async {}
+            },
+            |_| {},
+        )
+        .await
+        .expect("the third attempt connects");
+        assert_eq!(got, 30);
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(*sleeps.borrow(), vec![2, 4]);
+    }
+
+    // ── P31: the cycle's cost, measured against a fake chain ──────────────
+
+    /// A chain that exists only in this test: a window of blocks, most of them
+    /// empty, one carrying a settlement of ours. It counts every read it is
+    /// asked for, so the report's count has a second source to agree with.
+    struct FakeChain {
+        first: i64,
+        head: i64,
+        /// Block number → the SCALE bytes of each `EventRecord` in it.
+        events: std::collections::BTreeMap<i64, Vec<Vec<u8>>>,
+        calls: std::sync::atomic::AtomicU64,
+    }
+
+    fn hash_of(n: i64) -> BlockHash {
+        BlockHash::from_low_u64_be(u64::try_from(n).expect("a positive block number"))
+    }
+
+    impl FakeChain {
+        fn count(&self, n: u64) {
+            self.calls.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl BlockSource for FakeChain {
+        async fn finalized_head(&self) -> Result<(BlockHash, i64)> {
+            self.count(2);
+            Ok((hash_of(self.head), self.head))
+        }
+
+        async fn hash_at(&self, number: u32) -> Result<Option<BlockHash>> {
+            self.count(1);
+            let n = i64::from(number);
+            Ok((self.first..=self.head).contains(&n).then(|| hash_of(n)))
+        }
+
+        async fn events_at(&self, hash: BlockHash) -> Result<Vec<EventRecord<RuntimeEvent>>> {
+            self.count(1);
+            let n = i64::try_from(hash.to_low_u64_be()).expect("a block number");
+            self.events
+                .get(&n)
+                .map(|recs| recs.iter().map(|b| decode_record(b)).collect())
+                .unwrap_or_else(|| Ok(Vec::new()))
+        }
+
+        fn live(&self) -> Option<&crate::Api> {
+            None
+        }
+    }
+
+    /// P31 — THE REPORT'S READ COUNT IS WHAT THE SOURCE WAS ASKED.
+    ///
+    /// Eleven blocks, one of them carrying a settlement we raised (tier 1 finds
+    /// it, so it is kept and written); the loop makes two round trips per block
+    /// and says so, and the fake's own tally agrees. The elapsed figure is
+    /// measured rather than asserted — a speed claim in the gate would be a
+    /// claim about the machine.
+    #[tokio::test]
+    async fn a_scan_over_a_fake_chain_counts_its_reads() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (_tenant, ours, _) = seed_tier_fixture(&owner, 6).await;
+        let from = fresh_base(&db, 6).await;
+        let to = from + 10;
+
+        // The one block that carries something: SettlementCreated for OUR ref.
+        let mut fields = ours.to_vec();
+        fields.push(0); // memo: empty
+        fields.extend_from_slice(&7_777u32.encode()); // asset_root_block
+        fields.push(0); // legs: empty
+        let mut events = std::collections::BTreeMap::new();
+        events.insert(from + 4, vec![record_bytes(7, &fields)]);
+        let chain = FakeChain {
+            first: from,
+            head: to,
+            events,
+            calls: std::sync::atomic::AtomicU64::new(0),
+        };
+
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let report = scan_window(&db, &chain, &seat.inner().enc, from, to, to)
+            .await
+            .expect("the window scans");
+
+        assert_eq!(report.blocks, 11);
+        assert_eq!(
+            (report.harvested, report.ours),
+            (1, 1),
+            "ours, kept and written"
+        );
+        assert_eq!(
+            report.node_reads, 22,
+            "two round trips per block, counted as made"
+        );
+        assert_eq!(
+            report.node_reads,
+            chain.calls.load(std::sync::atomic::Ordering::SeqCst),
+            "and the source's own tally agrees with the report"
+        );
+        assert!(
+            report.cost().ends_with("ms/block, 22 node reads"),
+            "the cycle line carries the figure: {}",
+            report.cost()
+        );
+        assert!(
+            cursor(&db).await.expect("read") >= Some(to),
+            "every block in the window was committed"
+        );
     }
 
     /// TIER 1 RECOGNISES OURS AND SAYS NOTHING ABOUT THE REST.

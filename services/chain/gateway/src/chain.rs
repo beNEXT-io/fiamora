@@ -2418,9 +2418,25 @@ async fn watch_cycle(
     /// finishes.
     const MAX_BLOCKS_PER_CYCLE: u64 = 250;
 
-    let api = tokio::time::timeout(Duration::from_secs(20), Api::new(&config.node_ws))
-        .await
-        .context("connecting to the node timed out")??;
+    // RETRIED, BOUNDED — P30. A connect timeout is a moment, not a verdict;
+    // the runbook's hand loop used to stop on the first one.
+    let node_ws = config.node_ws.clone();
+    let api = crate::watcher::retry_connect(
+        crate::watcher::Backoff::WATCH,
+        "watch",
+        || {
+            let node_ws = node_ws.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(20), Api::new(&node_ws))
+                    .await
+                    .context("connecting to the node timed out")?
+                    .with_context(|| format!("could not connect to {node_ws}"))
+            }
+        },
+        tokio::time::sleep,
+        |line| eprintln!("{line}"),
+    )
+    .await?;
 
     // THE SEAT IS THE PLATFORM'S TIER-0 KEY, one label for every asset — the
     // same key `create_asset` registers as both mediator and auditor at index 0.
@@ -2437,9 +2453,11 @@ async fn watch_cycle(
 /// log stops being read. `watch-once` calls it always, because a person who
 /// typed the command is owed an answer either way.
 fn report_cycle(report: &crate::watcher::ScanReport) {
+    // THE COST FIGURE IS MEASURED (P31): milliseconds, per block, and the node
+    // round trips the cycle made — so the next figure is a measurement.
     println!(
         "watcher: blocks {}..{} ({} consumed) — harvested {} (ours {}, external {}, \
-         undecided {}), foreign {} dropped",
+         undecided {}), foreign {} dropped — {}",
         report.from,
         report.to,
         report.blocks,
@@ -2447,7 +2465,8 @@ fn report_cycle(report: &crate::watcher::ScanReport) {
         report.ours,
         report.external,
         report.undecided,
-        report.foreign
+        report.foreign,
+        report.cost()
     );
 }
 
