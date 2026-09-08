@@ -19,6 +19,12 @@ fn main() -> Result<()> {
 
     let command = std::env::args().nth(1).unwrap_or_else(|| "help".into());
 
+    // THE PROLOGUE — the roster asserted against the vendored metadata (P27),
+    // before any command runs. A refusal here is anyhow's `Error: REFUSING: …`
+    // and exit 1; the usage path (an unknown command) is not announced and
+    // prints its own text below. See `boot` for why the channel varies.
+    fiamora_chain_gateway::boot::prologue(&command)?;
+
     match command.as_str() {
         "chain-info" => chain_info(),
         "config-check" => config_check(),

@@ -45,6 +45,9 @@
 //! (ADR-0009 item 10); this module compares two.
 
 use anyhow::{Context, Result};
+use codec::Decode;
+use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
+use scale_info::TypeDef;
 use serde::Deserialize;
 
 /// What the vendored artifact was taken at.
@@ -69,7 +72,7 @@ pub struct VendoredMetadata {
 /// else's record.
 const RECORD: &str = include_str!("../metadata/polymesh.meta.json");
 
-/// THE TRIPWIRE — and it is load-bearing, not decoration.
+/// THE BLOB, COMPILED IN — and the tripwire, which is load-bearing.
 ///
 /// `codegen_api(metadata_file = …)` opens the blob during macro expansion, and
 /// cargo has **no idea it did**. There is no `rerun-if-changed` for a proc
@@ -77,12 +80,16 @@ const RECORD: &str = include_str!("../metadata/polymesh.meta.json");
 /// OLD bindings and report the NEW version — the exact "unknowingly stale" this
 /// whole doctrine exists to prevent, reintroduced by the fix for it.
 ///
-/// `include_bytes!` is a real dependency edge that cargo does track. Its value
-/// is never read; its existence is the point.
+/// `include_bytes!` is a real dependency edge that cargo does track. It began
+/// as a tripwire whose value was never read; since PR 9 it is ALSO what the
+/// runtime readers decode — the seat limits (`seats.rs`) and the event roster
+/// (`watcher::roster_check`) — so there is one copy of the bytes in the binary
+/// and everything that asks the metadata a question asks the same bytes codegen
+/// read.
 ///
 /// MEASURED, not assumed: flipping one byte of the blob without this leaves
 /// cargo reporting `Finished` and rebuilding nothing.
-const _METADATA_TRIPWIRE: &[u8] = include_bytes!("../metadata/polymesh.meta");
+const METADATA_BYTES: &[u8] = include_bytes!("../metadata/polymesh.meta");
 
 /// The vendored blob's size, from the blob itself.
 ///
@@ -90,7 +97,67 @@ const _METADATA_TRIPWIRE: &[u8] = include_bytes!("../metadata/polymesh.meta");
 /// present: the record CLAIMS a byte count, the blob HAS one, and a test
 /// compares them. A hand-edited record — or a blob swapped without refreshing
 /// its record — fails rather than being believed.
-pub const VENDORED_BYTES: usize = _METADATA_TRIPWIRE.len();
+pub const VENDORED_BYTES: usize = METADATA_BYTES.len();
+
+/// The vendored metadata, DECODED — the one door every runtime reader uses.
+///
+/// V14 is what the codegen consumed; a different version is stated rather than
+/// silently returning nothing, because a metadata version change is a real
+/// event and "unknown" would be a misleading way to report it.
+pub fn vendored_v14() -> Result<frame_metadata::v14::RuntimeMetadataV14> {
+    let prefixed = RuntimeMetadataPrefixed::decode(&mut &METADATA_BYTES[..])
+        .context("the vendored metadata did not decode — is metadata/polymesh.meta intact?")?;
+    match prefixed.1 {
+        RuntimeMetadata::V14(v14) => Ok(v14),
+        _ => anyhow::bail!("vendored metadata is not V14 — the metadata readers need updating"),
+    }
+}
+
+/// One pallet's event enum, as the metadata declares it: the pallet's own index
+/// (the first byte of every event it emits) and its variants' names and indices
+/// (the second byte).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PalletEvents {
+    pub pallet_index: u8,
+    /// `(variant name, variant index)`, in the metadata's own order.
+    pub variants: Vec<(String, u8)>,
+}
+
+/// The event list of one pallet, read from the vendored metadata — `None` when
+/// the pallet is not there at all, which is a fact to report, not a crash.
+///
+/// The generated `EnumInfo` can NAME a decoded value but cannot enumerate the
+/// variants, so a roster that wants the whole list has to read the metadata's
+/// type registry: the pallet's `event` is a type id, the type is an enum, and
+/// the enum's variants carry both halves anything could want to pin — the name
+/// production keys on and the index the test fixtures build bytes with.
+pub fn vendored_events(pallet: &str) -> Result<Option<PalletEvents>> {
+    let v14 = vendored_v14()?;
+    let Some(p) = v14.pallets.iter().find(|p| p.name == pallet) else {
+        return Ok(None);
+    };
+    let Some(event) = &p.event else {
+        return Ok(Some(PalletEvents {
+            pallet_index: p.index,
+            variants: Vec::new(),
+        }));
+    };
+    let ty = v14
+        .types
+        .resolve(event.ty.id)
+        .with_context(|| format!("{pallet}'s event type is not in the metadata's registry"))?;
+    let TypeDef::Variant(def) = &ty.type_def else {
+        anyhow::bail!("{pallet}'s event type is not an enum — the roster reader needs updating");
+    };
+    Ok(Some(PalletEvents {
+        pallet_index: p.index,
+        variants: def
+            .variants
+            .iter()
+            .map(|v| (v.name.clone(), v.index))
+            .collect(),
+    }))
+}
 
 impl VendoredMetadata {
     pub fn load() -> Result<Self> {

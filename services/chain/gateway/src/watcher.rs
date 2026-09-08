@@ -71,6 +71,95 @@ pub const SETTLEMENT_LEVEL_KINDS: [&str; 2] = [
     "ConfidentialAssets.SettlementStatusUpdated",
 ];
 
+/// THE ROSTER, CHECKED AGAINST THE METADATA IT CLAIMS TO DESCRIBE — P27.
+///
+/// # What is asserted, and what is not (F2)
+///
+/// Production keys on NAMES: `harvest_block` keeps a record when its
+/// `as_name()` is in `SETTLEMENT_KINDS`. A renamed event therefore stops
+/// matching and is never harvested — silently, forever, with every count on
+/// every surface still adding up. That is the exposure, so the roster is
+/// asserted against the vendored metadata's event list at boot, and a name the
+/// metadata does not carry is a refusal before any command runs.
+///
+/// Variant NUMBERS are not asserted in production. The typed decoder tracks a
+/// renumber on its own (`#[codec(index = …)]` is emitted from the metadata), so
+/// a number check here would guard a risk that is not there. The numbers ARE
+/// pinned for the tests, whose fixtures build event bytes by hand — that is
+/// `index_of`, and P28's test reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roster {
+    /// How many roster names the metadata carries. Equal to `total` whenever
+    /// this struct exists at all — a missing name is an error, not a count.
+    pub present: usize,
+    pub total: usize,
+    /// The vendored artifact's spec version, so the line says WHICH metadata.
+    pub spec_version: u32,
+    /// The pallet's index in the runtime event enum — the first byte of every
+    /// event it emits. The test fixtures type this by hand; P28 pins it.
+    pub pallet_index: u8,
+    /// `(roster name, variant index)`, in roster order — the second byte.
+    pub index_of: Vec<(&'static str, u8)>,
+}
+
+impl Roster {
+    /// The boot line: `roster       : 10 of 10 present in metadata 8001000`.
+    pub fn line(&self) -> String {
+        format!(
+            "roster       : {} of {} present in metadata {}",
+            self.present, self.total, self.spec_version
+        )
+    }
+}
+
+/// The roster, checked. What the boot prologue runs.
+pub fn roster_check() -> Result<Roster> {
+    roster_check_for(&SETTLEMENT_KINDS)
+}
+
+/// As `roster_check`, for a roster the caller names — so the refusal has a test
+/// that does not need the metadata to be wrong.
+pub fn roster_check_for(kinds: &[&'static str]) -> Result<Roster> {
+    let vendored = crate::metadata::VendoredMetadata::load()?;
+    let events = crate::metadata::vendored_events(PALLET)?.with_context(|| {
+        format!(
+            "REFUSING: pallet {PALLET} is not in the vendored metadata (spec {}) — the \
+             roster and the runtime have drifted",
+            vendored.spec_version
+        )
+    })?;
+
+    let mut index_of = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let variant = kind
+            .strip_prefix(PALLET)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .with_context(|| format!("roster entry {kind:?} is not a {PALLET} event name"))?;
+        match events.variants.iter().find(|(name, _)| name == variant) {
+            Some((_, index)) => index_of.push((*kind, *index)),
+            None => {
+                let listed: Vec<&str> = events.variants.iter().map(|(n, _)| n.as_str()).collect();
+                anyhow::bail!(
+                    "REFUSING: {kind} is not in the vendored metadata — the roster and the \
+                     runtime have drifted. Metadata {} lists {PALLET} events: {}. A renamed \
+                     event would otherwise stop being harvested with every count still adding \
+                     up; fix the roster, or re-vendor and read what the chain now calls it.",
+                    vendored.spec_version,
+                    listed.join(", ")
+                );
+            }
+        }
+    }
+
+    Ok(Roster {
+        present: index_of.len(),
+        total: kinds.len(),
+        spec_version: vendored.spec_version,
+        pallet_index: events.pallet_index,
+        index_of,
+    })
+}
+
 /// One harvested event, in the chain's own coordinates.
 ///
 /// `payload` is the SCALE encoding of the runtime event, unaltered — the fact,
@@ -969,11 +1058,47 @@ mod tests {
     /// The runtime event's own SCALE shape, assembled by hand so the decoder can
     /// be exercised with no chain: `[pallet_index, variant_index, fields…]`.
     ///
-    /// 70 is `ConfidentialAssets`' index in the runtime's event enum, read from
-    /// the vendored metadata. If a runtime upgrade moves it, the first assertion
-    /// below fails by NAME — which is the failure we want, because the name is
-    /// what the watcher keys on and the index is only scaffolding for this test.
+    /// 70 is `ConfidentialAssets`' index in the runtime's event enum. TYPED BY
+    /// HAND, and pinned against the vendored metadata by
+    /// `the_fixture_numbers_are_the_metadatas` (P28): if a runtime upgrade moves
+    /// it, that test fails by name and number before any fixture here can pass
+    /// against the wrong bytes.
     const CONFIDENTIAL_ASSETS_INDEX: u8 = 70;
+
+    /// The ten variants the fixtures build bytes for, `(index, name)` — the
+    /// numbers F2 keeps OUT of production and IN the tests. One table, so the
+    /// pin below has one thing to compare with the metadata.
+    const FIXTURE_VARIANTS: [(u8, &str); 10] = [
+        (7, "ConfidentialAssets.SettlementCreated"),
+        (8, "ConfidentialAssets.SenderAffirmed"),
+        (9, "ConfidentialAssets.ReceiverAffirmed"),
+        (10, "ConfidentialAssets.MediatorAffirmed"),
+        (11, "ConfidentialAssets.MediatorRejected"),
+        (12, "ConfidentialAssets.SenderCounterUpdated"),
+        (13, "ConfidentialAssets.SenderAffirmationReverted"),
+        (14, "ConfidentialAssets.ReceiverAffirmationReverted"),
+        (15, "ConfidentialAssets.ReceiverClaimed"),
+        (16, "ConfidentialAssets.SettlementStatusUpdated"),
+    ];
+
+    /// P28 — THE FIXTURES' NUMBERS ARE THE METADATA'S.
+    ///
+    /// A renumbered event is handled correctly by the typed decoder and WRONGLY
+    /// by these fixtures, which would go on building bytes for the old variant
+    /// and passing. This is the assertion that fails first.
+    #[test]
+    fn the_fixture_numbers_are_the_metadatas() {
+        let roster = roster_check().expect("the roster is in the metadata");
+        assert_eq!(
+            roster.pallet_index, CONFIDENTIAL_ASSETS_INDEX,
+            "the pallet index the fixtures type is not the metadata's"
+        );
+        let pinned: Vec<(&str, u8)> = FIXTURE_VARIANTS.iter().map(|(i, n)| (*n, *i)).collect();
+        assert_eq!(
+            roster.index_of, pinned,
+            "a variant number the fixtures type is not the metadata's"
+        );
+    }
 
     fn event_bytes(variant: u8, fields: &[u8]) -> Vec<u8> {
         let mut v = vec![CONFIDENTIAL_ASSETS_INDEX, variant];
@@ -1052,16 +1177,9 @@ mod tests {
         let r = a_ref();
 
         // The eight per-leg kinds: LegRef { settlement, leg_id }.
-        for (variant, kind) in [
-            (8u8, "ConfidentialAssets.SenderAffirmed"),
-            (9, "ConfidentialAssets.ReceiverAffirmed"),
-            (10, "ConfidentialAssets.MediatorAffirmed"),
-            (11, "ConfidentialAssets.MediatorRejected"),
-            (12, "ConfidentialAssets.SenderCounterUpdated"),
-            (13, "ConfidentialAssets.SenderAffirmationReverted"),
-            (14, "ConfidentialAssets.ReceiverAffirmationReverted"),
-            (15, "ConfidentialAssets.ReceiverClaimed"),
-        ] {
+        // The eight per-leg variants: FIXTURE_VARIANTS minus the two
+        // settlement-level ones at either end.
+        for (variant, kind) in FIXTURE_VARIANTS[1..9].iter().copied() {
             let mut fields = r.to_vec();
             fields.push(3); // leg_id
                             // MediatorAffirmed and MediatorRejected carry a trailing key_index.
