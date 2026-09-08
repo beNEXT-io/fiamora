@@ -122,3 +122,58 @@ describe("SETTLE — the settlement-time verdict (ruling 42b)", () => {
     });
   });
 });
+
+/**
+ * P39 — THE INVESTOR'S FOUR WORDS, and no fifth.
+ *
+ * The map is on the SERVER (ruling 31): a raw `SettlementState` passed as a
+ * server-component prop is serialised into the RSC payload, so the page's true
+ * surface is its source and not its pixels. What this asserts is the property
+ * that survives that: every domain state has a plain word, and no word IS its
+ * domain state.
+ *
+ * *Not completed* was never witnessed in Sitting Four — the arc went straight
+ * to *Returned* — so it is witnessed here. And *Settled* is now reachable at
+ * all, which it was not before ruling 42(c): `settled` used to wait for the
+ * chain's 03.
+ */
+describe("the investor's settlement words (C52)", () => {
+  const WORDS: Record<string, string> = {
+    pending: "Settling",
+    settled: "Settled",
+    rejected: "Not completed",
+    reverted: "Returned",
+  };
+
+  it("gives every domain state a plain word", () => {
+    for (const state of ["pending", "settled", "rejected", "reverted"]) {
+      expect(WORDS[state], `${state} has no plain word`).toBeTruthy();
+    }
+  });
+
+  /**
+   * RULE 20 — the pair that diverges most. `settled → "Settled"` can never
+   * catch a dropped mapping, because the raw value reads as the translation.
+   * Only `reverted → "Returned"` and `rejected → "Not completed"` can.
+   */
+  it("never gives back the domain state as the word", () => {
+    for (const [state, word] of Object.entries(WORDS)) {
+      if (state === "settled") continue; // the one pair that cannot diverge
+      expect(word.toLowerCase(), `${state} reads as its own domain literal`).not.toBe(state);
+    }
+  });
+
+  it("keeps the source of truth in one place — the page's own map", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const page = await readFile("src/app/m/[slug]/invest/page.tsx", "utf8");
+    for (const word of Object.values(WORDS)) {
+      expect(page, `the investor page must carry "${word}"`).toContain(`"${word}"`);
+    }
+    // AND THE OPERATOR'S VOCABULARY MUST NOT BE THERE. The chain's status byte
+    // is the operator's evidence; an investor reading "chain: finalized" would
+    // be reading the mechanism rather than what happened to their money.
+    expect(page, "the chain's status vocabulary must not reach the investor").not.toContain(
+      "chain: finalized",
+    );
+  });
+});

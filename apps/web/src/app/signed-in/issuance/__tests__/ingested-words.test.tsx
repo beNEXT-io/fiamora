@@ -20,7 +20,11 @@ import { IngestedSection } from "../_components/ingested-section";
 describe("the issuance panel says what the ingest concluded", () => {
   const NOOP = async () => {};
 
-  function row(disposition: IngestDisposition | null, legs: number): IngestedForRefusal {
+  function row(
+    disposition: IngestDisposition | null,
+    legs: number,
+    chainStatus: number | null = null,
+  ): IngestedForRefusal {
     return {
       settlement: {
         id: "5e771e00-0001-4000-8000-000000000001",
@@ -35,6 +39,7 @@ describe("the issuance panel says what the ingest concluded", () => {
         })),
         allPartiesKnown: false,
         ingestDisposition: disposition,
+        chainStatus,
       },
       refusalRecorded: false,
     };
@@ -81,5 +86,61 @@ describe("the issuance panel says what the ingest concluded", () => {
       const html = render(row(d, 1));
       expect(html).not.toContain(`>${d}<`);
     }
+  });
+});
+
+/**
+ * P40 — THE CHAIN'S STATUS BESIDE THE RECORD'S WORD (founder decision 1).
+ *
+ * Our word and the chain's state are different questions, and the panel is the
+ * one surface where a divergence between them must be visible. The investor
+ * never sees the byte — that half is asserted by the negative sweep on
+ * `/m/[slug]/invest`, not here.
+ */
+describe("the panel shows the chain's own status", () => {
+  const NOOP = async () => {};
+
+  function render(chainStatus: number | null): string {
+    return renderToStaticMarkup(
+      <IngestedSection
+        settlements={[
+          {
+            settlement: {
+              id: "5e771e00-0001-4000-8000-000000000001",
+              settlementRef: "0xabc",
+              assetId: "a5537000-0001-4000-8000-000000000001",
+              createdAt: new Date("2026-09-08T00:00:00Z"),
+              legs: [],
+              allPartiesKnown: false,
+              ingestDisposition: "recorded",
+              chainStatus,
+            },
+            refusalRecorded: false,
+          },
+        ]}
+        refuse={NOOP}
+        msg={undefined}
+      />,
+    );
+  }
+
+  it("names each of the chain's four states", () => {
+    expect(render(0)).toContain("chain: pending");
+    expect(render(1)).toContain("chain: executed");
+    expect(render(2)).toContain("chain: rejected");
+    expect(render(3)).toContain("chain: finalized");
+  });
+
+  it("marks a settlement the chain has cleared, and only that one", () => {
+    expect(render(3)).toContain("cleared");
+    for (const notDone of [0, 1, 2]) {
+      expect(render(notDone), `status ${notDone} is not cleared`).not.toContain("· cleared");
+    }
+  });
+
+  it("says nothing at all before the chain has published a status", () => {
+    const html = render(null);
+    expect(html).not.toContain("chain:");
+    expect(html).not.toContain("cleared");
   });
 });

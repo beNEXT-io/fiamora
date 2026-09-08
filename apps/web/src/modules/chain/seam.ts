@@ -753,6 +753,25 @@ export class ChainSeam {
         provisioned.map((p) => [p.key.toString("hex"), p.participationId] as const),
       );
 
+      // THE LATEST STATUS BYTE PER SETTLEMENT, from the harvest.
+      //
+      // `distinct on` ordered by (block, event_index) DESC takes the most
+      // recent, which is what "the chain's state now" means — an earlier
+      // Executed must not shadow a later Finalized.
+      const statuses = await tx.execute(sql`
+        select distinct on (e.settlement_ref)
+               e.settlement_ref,
+               get_byte(e.payload, octet_length(e.payload) - 1) as status
+          from chain_events e
+         where e.kind = 'ConfidentialAssets.SettlementStatusUpdated'
+         order by e.settlement_ref, e.block_number desc, e.event_index desc
+      `);
+      const byRef = new Map<string, number>();
+      for (const row of statuses as unknown as Array<Record<string, unknown>>) {
+        const ref = row.settlement_ref as Buffer | null;
+        if (ref) byRef.set(ref.toString("hex"), Number(row.status));
+      }
+
       const bySettlement = new Map<string, IngestedSettlementView>();
       for (const row of rows) {
         let view = bySettlement.get(row.id);
@@ -765,6 +784,9 @@ export class ChainSeam {
             legs: [],
             allPartiesKnown: false,
             ingestDisposition: row.ingestDisposition,
+            chainStatus: row.settlementRef
+              ? (byRef.get(row.settlementRef.toString("hex")) ?? null)
+              : null,
           };
           bySettlement.set(row.id, view);
         }

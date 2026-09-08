@@ -354,6 +354,18 @@ export interface IngestedSettlementView {
    * opposite facts.
    */
   readonly ingestDisposition: IngestDisposition | null;
+  /**
+   * THE CHAIN'S OWN STATUS BYTE, beside the record's word — founder decision 1.
+   *
+   * `SettlementStatusUpdated` carries one byte: 0 Pending, 1 Executed, 2
+   * Rejected, 3 Finalized. The OPERATOR needs it because our word and the
+   * chain's state are different questions and the panel is where a divergence
+   * must be visible; the INVESTOR must never see it, which is why it lives on
+   * this view and not on anything the investor surface reads.
+   *
+   * Null until the chain has published one.
+   */
+  readonly chainStatus: number | null;
 }
 
 /** The three terminal readings of an ingest — `chain_settlements.ingest_disposition`. */
