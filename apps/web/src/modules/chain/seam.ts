@@ -758,18 +758,25 @@ export class ChainSeam {
       // `distinct on` ordered by (block, event_index) DESC takes the most
       // recent, which is what "the chain's state now" means — an earlier
       // Executed must not shadow a later Finalized.
+      // `.rows`, NOT the result — `tx.execute` returns a driver result object
+      // and iterating it directly throws "statuses is not iterable". The
+      // panel's five reads caught it.
       const statuses = await tx.execute(sql`
         select distinct on (e.settlement_ref)
-               e.settlement_ref,
-               get_byte(e.payload, octet_length(e.payload) - 1) as status
+               e.settlement_ref as ref,
+               get_byte(e.payload, octet_length(e.payload) - 1)::int as status
           from chain_events e
          where e.kind = 'ConfidentialAssets.SettlementStatusUpdated'
          order by e.settlement_ref, e.block_number desc, e.event_index desc
       `);
       const byRef = new Map<string, number>();
-      for (const row of statuses as unknown as Array<Record<string, unknown>>) {
-        const ref = row.settlement_ref as Buffer | null;
-        if (ref) byRef.set(ref.toString("hex"), Number(row.status));
+      // NO `Number(...)` HERE, and the guard is right to insist. `money-boundary`
+      // bans it across all of `src` because it is the quiet route back to a
+      // float and loses precision above 2^53. `get_byte` is `int4`, which
+      // node-pg already parses to a JS number, so the cast bought nothing and
+      // cost the boundary its meaning.
+      for (const row of statuses.rows as Array<{ ref: Buffer | null; status: number }>) {
+        if (row.ref) byRef.set(row.ref.toString("hex"), row.status);
       }
 
       const bySettlement = new Map<string, IngestedSettlementView>();
