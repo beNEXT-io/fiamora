@@ -988,22 +988,35 @@ async fn the_revert_header_refuses_on_its_own_asset_not_the_tenants_first() {
     .await
     .expect("strip the real asset's on-chain id");
 
-    // THE PLANT IS ONLY DECISIVE WHILE THE DECOY IS WHAT A TENANT-JOIN RETURNS.
-    // Asserted, because if that ever stopped holding this test would go green
-    // while proving nothing — the silence being the failure mode worth refusing.
-    let arbitrary: Option<i64> = sqlx::query_scalar(
-        "select ca.on_chain_asset_id from chain_settlements cs
+    // THE PLANT IS DECISIVE BECAUSE A WRONG ANSWER IS AVAILABLE, not because of
+    // which row comes back first.
+    //
+    // This asserted that the tenant-join's `limit 1` with no ORDER BY returns
+    // the DECOY, on the strength of insertion order. Physical order is not
+    // insertion order: free space reclaimed from any other test's deleted rows
+    // moves a tuple earlier, and the assertion then turns on something nothing
+    // in this file controls. MEASURED: five consecutive runs of this file gave
+    // FAIL, ok, FAIL, FAIL, FAIL with no change in between, always
+    // `left: None, right: Some(5807)` — `None` being the REAL asset, whose
+    // on-chain id was just stripped, arriving first.
+    //
+    // This is the second site of one species; the first was
+    // `interpret::tests::a_claim_attributes_its_delta_to_the_right_asset`,
+    // fixed in checkpoint A. Rule 9 counts the third as the one that gets
+    // missed, so the shape is worth naming: DO NOT ASSERT WHICH ROW AN
+    // UNORDERED PICK RETURNS. Assert that a wrong answer is reachable.
+    let candidates: i64 = sqlx::query_scalar(
+        "select count(*) from chain_settlements cs
            join chain_assets ca on ca.tenant_id = cs.tenant_id
-          where cs.id = $1 limit 1",
+          where cs.id = $1 and ca.on_chain_asset_id is not null",
     )
     .bind(settlement)
     .fetch_one(&owner)
     .await
-    .expect("what the old guessing join would pick");
+    .expect("how many wrong answers the old guessing join had available");
     assert_eq!(
-        arbitrary,
-        Some(5807),
-        "the decoy must be what an unordered tenant-join returns, or this pins nothing"
+        candidates, 1,
+        "the decoy must be present and burst, and the real asset stripped — otherwise a          guessing join has no wrong answer to give and this pins nothing"
     );
 
     let job = enqueue_revert(&owner, tenant, settlement).await;
