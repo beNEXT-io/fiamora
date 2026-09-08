@@ -1430,6 +1430,59 @@ mod tests {
             .expect("our sender affirms");
         }
 
+        /// A SECOND LEG OF OURS, so "every leg" stops being "the leg".
+        ///
+        /// Its sender is in custody like leg 0's, because a leg that is nobody's
+        /// would not count toward "ours" and the test would then be asserting
+        /// something weaker than it says.
+        async fn add_our_leg(&self, leg_id: i16, key: u8, amount: i64) {
+            sqlx::query(
+                "insert into chain_settlement_legs
+                     (tenant_id, settlement_id, leg_id, sender_account_key,
+                      receiver_account_key, amount, sender_status, receiver_status,
+                      mediator_status)
+                 select tenant_id, $1, $2, decode(repeat($3,32),'hex'),
+                        decode(repeat($4,32),'hex'), $5, 'pending','pending','pending'
+                   from chain_settlements where id = $1",
+            )
+            .bind(self.settlement)
+            .bind(leg_id)
+            .bind(format!("{key:02x}"))
+            .bind(format!("{:02x}", key ^ 0x0f))
+            .bind(amount)
+            .execute(&self.owner)
+            .await
+            .expect("a second leg");
+            sqlx::query(
+                "insert into chain_issuer_accounts
+                     (tenant_id, legal_entity_id, account_public_key, encryption_public_key,
+                      derivation_label)
+                 select s.tenant_id, e.id, decode(repeat($2,32),'hex'),
+                        decode(repeat($2,32),'hex'), $3
+                   from chain_settlements s
+                   join legal_entities e on e.tenant_id = s.tenant_id
+                  where s.id = $1 limit 1",
+            )
+            .bind(self.settlement)
+            .bind(format!("{key:02x}"))
+            .bind(format!("issuer/second-leg-{key:02x}"))
+            .execute(&self.owner)
+            .await
+            .expect("our custody of the second leg's sender");
+        }
+
+        /// `domain_state`, `settled_at` and `claimed_at` together — the three the
+        /// claim is judged on.
+        async fn settling(&self) -> (String, Option<String>) {
+            sqlx::query_as(
+                "select domain_state, settled_at::text from chain_settlements where id = $1",
+            )
+            .bind(self.settlement)
+            .fetch_one(&self.owner)
+            .await
+            .expect("the settlement's settling")
+        }
+
         async fn holdings(&self) -> Vec<i64> {
             sqlx::query_scalar(
                 "select delta from chain_holdings_events where settlement_id = $1 order by delta",
@@ -1439,6 +1492,123 @@ mod tests {
             .await
             .expect("holdings")
         }
+    }
+
+    /// P19 — *SETTLED* FOLLOWS THE RECEIVER'S CLAIM, NOT THE CHAIN'S 03.
+    ///
+    /// # Why this is a code change and not a wording one
+    ///
+    /// `Transition::Claimed` wrote the leg's `claimed_at` and the holdings
+    /// deltas and never touched `domain_state`; `settled` was written only by
+    /// the Finalized branch, keyed on `claimed > 0`. So an investor could not
+    /// read *Settled* until `SettlementStatusUpdated 03` — the sender's counter
+    /// update and the pallet's housekeeping — which is not delivery.
+    ///
+    /// C38 said the same thing and is amended with this: `settled` on the claim,
+    /// Finalized changing nothing after it.
+    #[tokio::test]
+    async fn settled_follows_the_last_claim() {
+        let Some(f) = fixture(15, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+        f.interpret().await;
+
+        let (state, settled_at) = f.settling().await;
+        assert_eq!(state, "settled", "the claim IS the delivery");
+        assert!(settled_at.is_some(), "and it is stamped when it happened");
+    }
+
+    /// P19 — ONE CLAIM OF TWO IS NOT DELIVERY.
+    ///
+    /// The watcher's own docblock has said so since the harvest was built:
+    /// *"settled is `ReceiverClaimed` on EVERY leg rather than one event"*. A
+    /// settlement is settled when every leg OF OURS is claimed, and a
+    /// single-leg fixture can never catch the difference — this is rule 16's
+    /// second possession, one level up from assets.
+    #[tokio::test]
+    async fn one_claim_of_two_is_not_settled() {
+        let Some(f) = fixture(16, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.add_our_leg(1, 0x71, 100).await;
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+        f.interpret().await;
+        let (state, settled_at) = f.settling().await;
+        assert_eq!(
+            state, "pending",
+            "one leg claimed and another outstanding is not delivery"
+        );
+        assert!(settled_at.is_none(), "and nothing may be stamped yet");
+
+        f.harvest(
+            0,
+            1,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(1),
+            vec![70, 15],
+        )
+        .await;
+        f.interpret().await;
+        let (state, settled_at) = f.settling().await;
+        assert_eq!(state, "settled", "the LAST claim settles it");
+        assert!(settled_at.is_some());
+    }
+
+    /// P19 — A SETTLEMENT WITH NO LEG OF OURS IS NEVER SETTLED BY A STRANGER'S
+    /// CLAIM.
+    ///
+    /// The empty fold, which this codebase has already been bitten by once:
+    /// "every leg of ours is claimed" is vacuously TRUE when we hold none, and
+    /// the most dangerous possible default for a surface that tells an investor
+    /// their money arrived.
+    #[tokio::test]
+    async fn a_settlement_with_no_leg_of_ours_is_not_settled() {
+        let Some(f) = fixture(17, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        // Take our custody of the only leg away — now it is a stranger's.
+        sqlx::query("delete from chain_issuer_accounts where tenant_id = (select tenant_id from chain_settlements where id = $1)")
+            .bind(f.settlement)
+            .execute(&f.owner)
+            .await
+            .expect("forget the sender");
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.ReceiverClaimed",
+            Some(0),
+            vec![70, 15],
+        )
+        .await;
+        f.interpret().await;
+
+        let (state, settled_at) = f.settling().await;
+        assert_eq!(
+            state, "pending",
+            "a settlement none of whose legs are ours is not ours to call settled"
+        );
+        assert!(settled_at.is_none());
     }
 
     /// THE HOLDINGS DELTA MUST NAME THE SETTLEMENT'S OWN ASSET — ruling 30.
