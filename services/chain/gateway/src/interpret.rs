@@ -615,6 +615,66 @@ async fn rejected_in_the_same_block(
     Ok(n > 0)
 }
 
+/// Raises one custody obligation, idempotently — ruling 42(a).
+///
+/// # The words are `ingest`'s and `revert`'s, exactly
+///
+/// `on conflict (kind, domain_ref) where state <> 'failed' do nothing`, so
+/// re-interpreting a block raises nothing further — C24, and the property P54
+/// asserts.
+///
+/// WHAT CARRIES THE OTHER HALF IS THE INDEX, NOT THIS CLAUSE. I first wrote
+/// that the `where` here is what lets a FAILED obligation be raised again. It
+/// is not: `chain_jobs_idempotency_key` is a PARTIAL unique index —
+/// `(kind, domain_ref) WHERE state <> 'failed'` (migration 0032) — so a failed
+/// row is not in the index and a re-raise conflicts with nothing at all. Both
+/// mutations proved it: dropping the predicate here, and dropping the whole
+/// conflict clause, leave every test green.
+///
+/// The predicate is kept because it names the index the target refers to, and
+/// because `ingest` and `revert` are written this way — but it is documentation
+/// of where the property lives, not the property.
+async fn raise_custody_job(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    tenant_id: Uuid,
+    settlement_id: Uuid,
+    kind: &str,
+    domain_ref: &str,
+) -> Result<()> {
+    sqlx::query(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id)
+         values ($1, $2, $3::text, 'queued', $4)
+         on conflict (kind, domain_ref) where state <> 'failed' do nothing",
+    )
+    .bind(tenant_id)
+    .bind(kind)
+    .bind(domain_ref)
+    .bind(settlement_id)
+    .execute(&mut **tx)
+    .await
+    .with_context(|| format!("raise the {kind} obligation"))?;
+    Ok(())
+}
+
+/// IS THIS SETTLEMENT ONE WE RAISED — ruling 42(a), and P53's negative.
+///
+/// Custody acts are ours to perform because we hold the keys. A stranger's
+/// settlement gets none from us: we hold neither side, nothing we could submit
+/// would be accepted, and an unconditional raise would produce a job with
+/// nothing to do — which is precisely the shape ruling 40(c) removed from the
+/// revert side.
+async fn is_ours_to_act_on(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    settlement_id: Uuid,
+) -> Result<bool> {
+    let origin: String = sqlx::query_scalar("select origin from chain_settlements where id = $1")
+        .bind(settlement_id)
+        .fetch_one(&mut **tx)
+        .await
+        .context("read the settlement's origin")?;
+    Ok(origin == "platform")
+}
+
 /// ONE EVENT, ONE TRANSITION. Inside the tenant's own scope.
 async fn apply_one(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
@@ -635,7 +695,26 @@ async fn apply_one(
     };
 
     match transition {
-        Transition::RecordedOnly => Ok(0),
+        Transition::RecordedOnly => {
+            // THE SETTLEMENT EXISTS, SO OUR SENDER MUST AFFIRM IT — ruling
+            // 42(a). Before this the interpreter raised only `ingest` and
+            // `revert`, so every runner the approve side gained was a hand
+            // nothing called and the happy path could only be driven by jobs an
+            // operator enqueued. That is a harness pretending to be a product.
+            if r.event.kind == "ConfidentialAssets.SettlementCreated"
+                && is_ours_to_act_on(tx, r.settlement_id).await?
+            {
+                raise_custody_job(
+                    tx,
+                    r.tenant_id,
+                    r.settlement_id,
+                    "affirm",
+                    &format!("{}:sender", r.settlement_id),
+                )
+                .await?;
+            }
+            Ok(0)
+        }
 
         Transition::LegStatus { party, status } => {
             let Some(leg_id) = r.event.leg_id else {
@@ -659,6 +738,27 @@ async fn apply_one(
                 .execute(&mut **tx)
                 .await
                 .with_context(|| format!("apply {} to leg {leg_id}", r.event.kind))?;
+
+            // OUR SENDER HAS AFFIRMED, SO OUR RECEIVER MUST — ruling 42(a).
+            //
+            // ORDER IS OUR CHOICE, NOT THE CHAIN'S. C39 says affirmations are
+            // unordered; we raise the receiver's only once the sender's is seen,
+            // to keep one obligation of ours in flight at a time. A
+            // receiver-first history is legal on chain and the interpreter reads
+            // it correctly either way.
+            if party == Party::Sender
+                && status == "affirmed"
+                && is_ours_to_act_on(tx, r.settlement_id).await?
+            {
+                raise_custody_job(
+                    tx,
+                    r.tenant_id,
+                    r.settlement_id,
+                    "affirm",
+                    &format!("{}:receiver", r.settlement_id),
+                )
+                .await?;
+            }
 
             // A MEDIATOR REJECTION IS THE SETTLEMENT'S ANSWER, not just the
             // leg's: the pallet has no per-leg rejected settlement, and
@@ -946,7 +1046,28 @@ async fn apply_one(
                 // EXECUTED IS NOT SETTLED (C38). The sender is debited and the
                 // receiver has not claimed; calling this settled is the single
                 // most tempting error in the whole state machine.
-                1 => Ok(0),
+                //
+                // IT IS, HOWEVER, THE MOMENT THE LAST TWO ACTS BECOME POSSIBLE —
+                // ruling 42(a), C37. Every affirmation is in, so the receiver
+                // may claim and the sender may finalise. Both are raised here
+                // and neither writes any domain state: the interpreter does
+                // that, from the events those acts produce.
+                1 => {
+                    if is_ours_to_act_on(tx, r.settlement_id).await? {
+                        let reference = r.settlement_id.to_string();
+                        raise_custody_job(tx, r.tenant_id, r.settlement_id, "claim", &reference)
+                            .await?;
+                        raise_custody_job(
+                            tx,
+                            r.tenant_id,
+                            r.settlement_id,
+                            "counter_update",
+                            &reference,
+                        )
+                        .await?;
+                    }
+                    Ok(0)
+                }
                 2 => {
                     let done = sqlx::query(
                         "update chain_settlements
@@ -1369,6 +1490,8 @@ mod tests {
             // sweep that breaks today's. It broke on exactly that: the tenant
             // would not delete because a marketplace still named it.
             "chain_investor_accounts",
+            "orders",
+            "offerings",
             "participations",
             "invitations",
             "marketplaces",
@@ -1761,6 +1884,112 @@ mod tests {
             );
         }
 
+        /// The jobs this settlement's tenant carries, kind and reference.
+        async fn raised(&self) -> Vec<(String, String)> {
+            sqlx::query_as(
+                "select kind, domain_ref from chain_jobs
+                  where tenant_id = (select tenant_id from chain_settlements where id = $1)
+                  order by kind, domain_ref",
+            )
+            .bind(self.settlement)
+            .fetch_all(&self.owner)
+            .await
+            .expect("the raised jobs")
+        }
+
+        async fn origin(&self) -> String {
+            sqlx::query_scalar("select origin from chain_settlements where id = $1")
+                .bind(self.settlement)
+                .fetch_one(&self.owner)
+                .await
+                .expect("origin")
+        }
+
+        /// MAKES IT OURS — a platform settlement needs an order, by the
+        /// origin/order biconditional, so this builds the one the FK wants.
+        async fn make_platform_origin(&self) {
+            let tenant: Uuid =
+                sqlx::query_scalar("select tenant_id from chain_settlements where id = $1")
+                    .bind(self.settlement)
+                    .fetch_one(&self.owner)
+                    .await
+                    .expect("tenant");
+            let user: Uuid =
+                sqlx::query_scalar("insert into users (email) values ($1) returning id")
+                    .bind(format!("interp-recv-{tenant}@fiamora.test"))
+                    .fetch_one(&self.owner)
+                    .await
+                    .expect("user");
+            let market: Uuid = sqlx::query_scalar(
+                "insert into marketplaces (tenant_id, name, slug) values ($1,'V',$2) returning id",
+            )
+            .bind(tenant)
+            .bind(format!("venue-interp-{tenant}"))
+            .fetch_one(&self.owner)
+            .await
+            .expect("marketplace");
+            let invite: Uuid = sqlx::query_scalar(
+                "insert into invitations
+                     (tenant_id, marketplace_id, email, token_hash, expires_at, invited_by)
+                 values ($1,$2,$3,$4, now() + interval '30 days', $5) returning id",
+            )
+            .bind(tenant)
+            .bind(market)
+            .bind(format!("interp-recv-{tenant}@fiamora.test"))
+            .bind(format!("hash-interp-{tenant}"))
+            .bind(user)
+            .fetch_one(&self.owner)
+            .await
+            .expect("invitation");
+            let participation: Uuid = sqlx::query_scalar(
+                "insert into participations (tenant_id, marketplace_id, user_id, invitation_id)
+                 values ($1,$2,$3,$4) returning id",
+            )
+            .bind(tenant)
+            .bind(market)
+            .bind(user)
+            .bind(invite)
+            .fetch_one(&self.owner)
+            .await
+            .expect("participation");
+            let offering: Uuid = sqlx::query_scalar(
+                "insert into offerings (tenant_id, marketplace_id, asset_id, name, status,
+                                        tokens_offered, price_per_token_minor, currency,
+                                        ruleset_version)
+                 select $1, $2, a.id, 'Interp Offering', 'live', 100, 1000, 'GBP', 'interp.1'
+                   from assets a where a.tenant_id = $1 limit 1 returning id",
+            )
+            .bind(tenant)
+            .bind(market)
+            .fetch_one(&self.owner)
+            .await
+            .expect("offering");
+            let order: Uuid = sqlx::query_scalar(
+                "insert into orders (tenant_id, participation_id, offering_id, status, tokens,
+                                     price_per_token_minor, currency, client_ref)
+                 -- `submitted`, not `accepted`: an accepted order must carry a
+                 -- verdict and a decision time (orders_verdict_iff_decided), and
+                 -- what this fixture needs is only that the settlement HAS an
+                 -- order, which is what makes its origin `platform`.
+                 values ($1,$2,$3,'submitted',10,1000,'GBP',$4) returning id",
+            )
+            .bind(tenant)
+            .bind(participation)
+            .bind(offering)
+            .bind(format!("interp-{tenant}"))
+            .fetch_one(&self.owner)
+            .await
+            .expect("order");
+            sqlx::query(
+                "update chain_settlements set origin = 'platform', order_id = $2 where id = $1",
+            )
+            .bind(self.settlement)
+            .bind(order)
+            .execute(&self.owner)
+            .await
+            .expect("make it ours");
+        }
+
         async fn holdings(&self) -> Vec<i64> {
             sqlx::query_scalar(
                 "select delta from chain_holdings_events where settlement_id = $1 order by delta",
@@ -1892,6 +2121,199 @@ mod tests {
             "a settlement none of whose legs are ours is not ours to call settled"
         );
         assert!(settled_at.is_none());
+    }
+
+    /// P50, P52, P54 — THE INTERPRETER RAISES THE CUSTODY ACTS.
+    ///
+    /// Before ruling 42(a) it raised only `ingest` and `revert`, so every runner
+    /// the approve side gained was a hand nothing called and Sitting Five could
+    /// only have driven the happy path by hand-enqueued jobs — a harness
+    /// pretending to be a product.
+    #[tokio::test]
+    async fn the_interpreter_raises_the_custody_acts() {
+        let Some(f) = fixture(24, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.make_platform_origin().await;
+
+        // P50 — the settlement exists, so our sender must affirm it.
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SettlementCreated",
+            None,
+            vec![70, 7],
+        )
+        .await;
+        f.interpret().await;
+        assert_eq!(
+            f.raised().await,
+            vec![("affirm".into(), format!("{}:sender", f.settlement))],
+            "SettlementCreated raises exactly the sender's affirmation"
+        );
+
+        // P51 — and our sender's affirmation raises our receiver's.
+        f.harvest(
+            0,
+            1,
+            "ConfidentialAssets.SenderAffirmed",
+            Some(0),
+            vec![70, 8],
+        )
+        .await;
+        f.interpret().await;
+        assert!(
+            f.raised()
+                .await
+                .contains(&("affirm".into(), format!("{}:receiver", f.settlement))),
+            "SenderAffirmed on a leg of ours raises the receiver's"
+        );
+
+        // P52 — Executed is where the last two acts become possible (C37).
+        f.harvest(
+            1,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            vec![70, 16, 1],
+        )
+        .await;
+        f.interpret_offset(1).await;
+        let raised = f.raised().await;
+        for want in [
+            ("affirm".to_string(), format!("{}:receiver", f.settlement)),
+            ("affirm".to_string(), format!("{}:sender", f.settlement)),
+            ("claim".to_string(), f.settlement.to_string()),
+            ("counter_update".to_string(), f.settlement.to_string()),
+        ] {
+            assert!(raised.contains(&want), "missing {want:?} from {raised:?}");
+        }
+        assert_eq!(raised.len(), 4, "and nothing else: {raised:?}");
+        assert_eq!(
+            f.settlement_state().await,
+            "pending",
+            "Executed is NOT settled — the acts are raised, the state does not move"
+        );
+
+        // P54 — replaying the same blocks raises nothing further.
+        f.interpret().await;
+        f.interpret_offset(1).await;
+        assert_eq!(
+            f.raised().await.len(),
+            4,
+            "re-interpretation is idempotent — C24, in the producers' own words"
+        );
+    }
+
+    /// P54's OTHER HALF — A FAILED OBLIGATION CAN BE RE-RAISED.
+    ///
+    /// `chain_jobs_idempotency_key` is a PARTIAL unique index —
+    /// `(kind, domain_ref) WHERE state <> 'failed'`, migration 0032 — so a
+    /// failed row is not in the index and a re-raise conflicts with nothing.
+    /// Without that, a custody act that failed once would be unrepeatable for
+    /// ever and the settlement left with an obligation nobody would discharge.
+    ///
+    /// WRITTEN BECAUSE A MUTATION SURVIVED, and then it corrected me. I dropped
+    /// the `where` from the producer's ON CONFLICT expecting red and got green,
+    /// then dropped the clause entirely and got green again — because the
+    /// property was never in the clause. It is in the INDEX, and this test is
+    /// mutation-proved against that: dropping the index's predicate makes a
+    /// failed row conflict, and this goes red.
+    #[tokio::test]
+    async fn a_failed_custody_act_is_raised_again() {
+        let Some(f) = fixture(26, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.make_platform_origin().await;
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SettlementCreated",
+            None,
+            vec![70, 7],
+        )
+        .await;
+        f.interpret().await;
+        assert_eq!(f.raised().await.len(), 1, "the obligation is raised once");
+
+        // IT FAILS. Not deferred — failed, which is what releases the key.
+        sqlx::query("update chain_jobs set state = 'failed' where kind = 'affirm'")
+            .execute(&f.owner)
+            .await
+            .expect("fail it");
+
+        f.interpret().await;
+        let raised = f.raised().await;
+        assert_eq!(
+            raised.len(),
+            2,
+            "a failed obligation must be raisable again, or it is discharged by nobody \
+             for ever; got {raised:?}"
+        );
+        let queued: i64 = sqlx::query_scalar(
+            "select count(*) from chain_jobs where kind = 'affirm' and state = 'queued'",
+        )
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
+        assert_eq!(queued, 1, "and the new one is queued, not another failure");
+    }
+
+    /// P53 — AN EXTERNAL SETTLEMENT RAISES NO CUSTODY ACT.
+    ///
+    /// We hold neither side of a stranger's settlement, so nothing we submitted
+    /// would be accepted and an unconditional raise would produce a job with
+    /// nothing to do — the exact shape ruling 40(c) removed from the revert
+    /// side. The fixture is external by default, which is why this test says so
+    /// rather than relying on it.
+    #[tokio::test]
+    async fn an_external_settlement_raises_no_custody_act() {
+        let Some(f) = fixture(25, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        assert_eq!(
+            f.origin().await,
+            "external",
+            "this test is about a stranger's settlement, and says so"
+        );
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SettlementCreated",
+            None,
+            vec![70, 7],
+        )
+        .await;
+        f.harvest(
+            0,
+            1,
+            "ConfidentialAssets.SenderAffirmed",
+            Some(0),
+            vec![70, 8],
+        )
+        .await;
+        f.harvest(
+            0,
+            2,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            vec![70, 16, 1],
+        )
+        .await;
+        f.interpret().await;
+
+        let raised = f.raised().await;
+        assert!(
+            raised
+                .iter()
+                .all(|(k, _)| k != "affirm" && k != "claim" && k != "counter_update"),
+            "a stranger's settlement must get no custody act from us; got {raised:?}"
+        );
     }
 
     /// P24 — A STRANGER'S REVERT MOVES NOTHING OF OURS.
