@@ -10,7 +10,7 @@ disagreement is recorded below as a finding rather than resolved silently. Where
 charter and SPEC-0004 disagree, the spec wins and the charter gets fixed.
 **Criterion prefix**: **P** (PR 9), to avoid collision with SPEC-0004's C-series.
 Each P traces to the C it serves where one exists.
-**Revision**: r4, 8 September 2026, under rulings **R42** (the producers), **R43**
+**Revision**: r5, 8 September 2026, under rulings **R42** (the producers), **R43**
 (a migration lands with its code) and **R44** (block time only where it is needed),
 with the architect's precision note on F7 and the disposition table it asks for. r1
 was `05289fb`. P1–P49 keep their numbers; the producers are P50–P58. Where r1 said
@@ -214,8 +214,8 @@ architect's, so these are the measurements this plan asks it to carry.
 | **P2** | A settlement already carrying a harvested `SettlementStatusUpdated 03` reaches `done` with `ingest_disposition = 'cleared'`, legs recorded from the harvest | `tests/ingest_dispositions.rs` | v4 §4 |
 | **P3** | An ingest whose `SettlementCreated` is not yet harvested still DEFERS, and says so — the watcher-race deferral is untouched (F7) | `tests/ingest_dispositions.rs` | — |
 | **P4** | The party deferral is BOUNDED: it defers while `absent_reads + 1 < INGEST_PARTY_ATTEMPTS` and then records `unindexed`. The bound is one named constant, printed in the deferral line as `attempt n of 3`. **Read from `chain_jobs.absent_reads`** — not `attempts` (`defer` gives the attempt back by design, F9) and not `deferrals` (R45a: only the chain ANSWERING may advance it) | `tests/ingest_dispositions.rs` | v4 §4 |
-| **P1a** | **A read we could not perform never advances the bound** (R45a). Three drains that could not ask leave the job queued, `absent_reads` at 0, no disposition, and `last_error` saying "could not ask". A node outage must never age into a false claim that a party is unknown to the chain | `tests/ingest_dispositions.rs` — `a_node_outage_never_spends_the_bound` | v4 §5 |
-| **P2a** | **Finalized wins** (R45b). A harvested `03` records `cleared` on the FIRST drain regardless of party resolution — the settlement is history and waiting cannot change who is on it — while the legs' `*_key_kind` still say what each column holds. This is Sitting Five's cleared case: a stranger's settlement drained after the refusal | `tests/ingest_dispositions.rs` — `a_finalized_settlement_is_cleared_even_when_no_party_resolves` | v4 §4 |
+| **P1a** | **A read we could not perform never advances the bound** (R45a). Three drains that could not ask leave the job queued, `absent_reads` at 0, no disposition, and `last_error` saying "could not ask". A node outage must never age into a false claim that a party is unknown to the chain. **N1**: a failure of OUR OWN key conversion ("the key did not decode") is classed `Unreadable` too, so it waits unboundedly where commit 3 halted the job — a deliberate CHOICE, not a consequence of the ruling, taken because `last_error` names it and the preflight's spec pin makes it practically unreachable; it is not a chain condition and R34's partition does not cover it. **N2**: a MIXED drain — one party `Absent`, another `Unreadable` — is a plain wait, and that drain's `Absent` answer is not counted; conservative on purpose, because the drain as a whole did not establish what it would need to. Nobody should "fix" it into counting | `tests/ingest_dispositions.rs` — `a_node_outage_never_spends_the_bound` | v4 §5 |
+| **P2a** | **Finalized wins** (R45b). A harvested `03` records `cleared` on the FIRST drain regardless of party resolution — the settlement is history and waiting cannot change who is on it — while the legs' `*_key_kind` still say what each column holds. This is Sitting Five's cleared case: a stranger's settlement drained after the refusal. **N3**: the cleared path still RUNS the party lookups, because the legs' key kinds need them, so a stranger's dial still happens — with the node down the row carries the encryption key with `sender_key_kind = 'encryption'` and the disposition is `cleared` in one drain anyway, since the kind says what the COLUMN holds, not what the chain thinks | `tests/ingest_dispositions.rs` — `a_finalized_settlement_is_cleared_even_when_no_party_resolves` | v4 §4 |
 | **P4a** | The ANSWERED-`Absent` path is driven WITHOUT a node, through a public `PartyIndex` the test implements. A branch reachable in a test only by pointing at a dead socket is a branch reached through the defect, not covered by the test | `tests/ingest_dispositions.rs` | — |
 | **P5** | A leg recorded with an unresolved party is distinguishable in SQL without decoding anything: `select ... where sender_key_kind = 'encryption'` | `tests/ingest_dispositions.rs` | — |
 | **P6** | The panel's chip says the disposition's word — "party not indexed by the chain" / "settlement already closed on chain" — and stops saying "not read back yet" when nothing will ever be read back | `apps/web/src/app/signed-in/issuance/__tests__/ingested-words.test.tsx` | v4 §4 |
@@ -281,6 +281,7 @@ architect's, so these are the measurements this plan asks it to carry.
 | **P45** | `chain_settlement_legs` declares its identity as a PRIMARY KEY, not a UNIQUE named `_pk` (Q4) | `apps/web/src/db/__tests__/issuance-schema.test.ts` | — |
 | **P46** | `Config::from_env` is the only loader — the R35 invariant as a test, not a habit | `tests/tenant_context.rs` | — |
 | **P47** | `pnpm gate chain` names its `db:replay` loudly before it runs | `scripts/__tests__/gate-boundary.test.mjs` | — |
+| **P47a** | **The house chain runs every cargo step CI runs, in CI's order** (R46): `cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test`, from `services/chain`, as `chain:rust` inside `pnpm chain`. The guard reads the cargo steps out of the WORKFLOW and checks them against the SCRIPT — both sides asked for themselves, so a step added to CI fails the guard until the local gate gains it. Mutation-proved from both directions | `scripts/__tests__/gate-boundary.test.mjs` | — |
 | **P48** | The reader prints `provenance : cached` on the cached arm, as it already does on the derived arm | `tests/tenant_context.rs` | v4 §2 |
 | **P49** | `missing_docs` is denied for the gateway crate — the lint that would have caught `cfcdc52` | `services/chain/gateway/src/lib.rs` + CI | — |
 
@@ -585,6 +586,7 @@ build stops there.
 
 | # | Commit | Carries |
 |---|---|---|
+| 4b | `build(gate): the house chain runs CI's Rust steps` | **R46** — `chain:rust`, the workflow-vs-script parity guard (P47a), this revision, and the canon candidate for D |
 | 5 | `test(gateway): settled follows the last claim, red` | P19's two unit tests against the current interpreter, failing |
 | 6 | `feat(gateway): ReceiverClaimed settles when every leg of ours is claimed` | **0047** + F3's change (R42c) |
 | 7 | `feat(gateway): the affirm runner, either side` | **0048** + the runner + `tests/approve_arc.rs` |
@@ -615,7 +617,7 @@ build stops there.
 |---|---|---|
 | 23 | `test(ci): the DBML parity guard` | P10, P11, P12, mutation-proven red |
 | 24 | `docs(spec): the PR-8 checkpoint amendment` | P14, including **the rewrite of C38** (R42c) |
-| 25 | `docs: canon from Sitting Four into CLAUDE.md` | P13 and §7's rule |
+| 25 | `docs: canon from Sitting Four into CLAUDE.md` | P13, §7's rule, and **R46's canon: LOCAL GREEN IS NOT CI GREEN UNTIL THE TWO RUN THE SAME STEPS** — `pnpm chain` exited 0 for a whole checkpoint while CI failed at its first step, because the house chain ran no Rust step at all; every local report was true and silent about the half that broke |
 | 26 | `chore(gateway): deny missing_docs` | P49 |
 | 27 | `docs(spec): dispose of Sitting Three's remaining two findings` | S3-8 and S3-9, recovered by re-running the sweep at `11914da` |
 
