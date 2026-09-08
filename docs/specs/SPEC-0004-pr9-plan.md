@@ -10,11 +10,14 @@ disagreement is recorded below as a finding rather than resolved silently. Where
 charter and SPEC-0004 disagree, the spec wins and the charter gets fixed.
 **Criterion prefix**: **P** (PR 9), to avoid collision with SPEC-0004's C-series.
 Each P traces to the C it serves where one exists.
-**Revision**: r5, 8 September 2026, under rulings **R42** (the producers), **R43**
-(a migration lands with its code) and **R44** (block time only where it is needed),
-with the architect's precision note on F7 and the disposition table it asks for. r1
-was `05289fb`. P1–P49 keep their numbers; the producers are P50–P58. Where r1 said
-something r2 no longer says, r2 says why.
+**Revision**: r6, 8 September 2026. r2 carried **R42** (the producers), **R43** (a
+migration lands with its code) and **R44** (block time only where it is needed); r3
+the founder's commit-0 amendment; r4 **R45**; r5 the audit's three precision notes
+and **R46** (the house chain runs CI's Rust steps). **r6 makes the plan of record say
+what the tree does**: the three gaps the checkpoint-B report named, the 0050/0051/0052
+renumbering, **R47** (a revert per side) and **R48** (the operator's byte on our
+settlements). Where a row named a thing that has since moved, the row is visited
+rather than left to be inferred. P1–P49 keep their numbers; the producers are P50–P58.
 
 ---
 
@@ -244,10 +247,10 @@ architect's, so these are the measurements this plan asks it to carry.
 | **P19** | **`ReceiverClaimed` sets `domain_state = 'settled'`, `settled_at` and `claimed_at` on the settlement WHEN EVERY LEG OF OURS IS CLAIMED** — one claimed leg out of several is not delivery, and the watcher's own docblock already says so ([watcher.rs:45-47](services/chain/gateway/src/watcher.rs#L45-L47): *"settled is `ReceiverClaimed` on EVERY leg rather than one event"*). The investor's *Settled* follows delivery, not `03` (founder decision 1; F3; R42c) | `interpret.rs` unit tests `settled_follows_the_last_claim` and `one_claim_of_two_is_not_settled`, both red first | v4 §2 |
 | **P20** | `counter_update` produces `SenderCounterUpdated` (0x0c); `pending_final = 0` → `03`; the Finalized branch then changes **nothing** — a settlement already `settled` is left alone | `interpret.rs` unit test `finalized_after_a_claim_changes_nothing` | v4 §2 |
 | **P21** | The leg's `finalized` status gets its producers (Q5): `SenderCounterUpdated` → `sender_status = 'finalized'`; `ReceiverClaimed` → `receiver_status = 'finalized'`. The mediator has no finalized state and 0045 removes it from that CHECK alone | `interpret.rs` unit tests + 0045 | v4 §2 |
-| **P22** | Receiver-side reverts: `ReceiverAffirmationReverted` (0x0e) writes `receiver_reverted_at`, and "ours" counts a leg whose sender **or** receiver is a key we custody | `tests/approve_arc.rs` | v4 §3 |
+| **P22** | Receiver-side reverts, end to end (R47). PRODUCER: the mediator branch raises one `revert` per affirmed side of ours — `<settlement>:sender` and/or `<settlement>:receiver`, asserted by domain_ref rather than by "any revert". RUNNER: it parses that side, reverts the sender through the EXISTING path (whose `Unbuilt` halt stays — an investor sender still has none) and the receiver through `ReceiverRevertAffirmationProof`, with `is_issuer` taken from the table the key was found in, never from the side. INTERPRETER: `ReceiverAffirmationReverted` (0x0e) writes `receiver_reverted_at`, and "ours" counts a leg whose sender **or** receiver is a key we custody | `interpret.rs` tests — `both_sides_affirmed_raises_a_revert_for_each`, `a_rejection_after_our_receiver_affirmed_raises_a_revert`, `a_receivers_revert_lands_on_the_receivers_side`; `tests/approve_arc.rs` for the runner's side-parse | v4 §3 |
 | **P23** | The (b) guard's docblock says exactly what the code checks — the contiguous suffix the cursor replays, not "any block" | `interpret.rs` doc + the existing different-block test | — |
 | **P24** | A stranger's leg revert does not move OUR `domain_state` | `interpret.rs` unit test `a_strangers_revert_moves_nothing_of_ours` | v4 §3 |
-| **P25** | Fixed histories replay identically in both orders: "a Finalized after a completed revert changes nothing"; "a rejection then a stranger's revert changes nothing of ours". Sitting Three's and Sitting Four's histories (8 events each) are fixtures, replayed and asserted to the row | `tests/fixed_histories.rs` | — |
+| **P25** | Fixed histories replay identically in both orders: "a Finalized after a completed revert changes nothing"; "a rejection then a stranger's revert changes nothing of ours". The suffix the cursor replays is what is re-run, not a single block | `interpret.rs` tests — `a_finalized_after_a_completed_revert_changes_nothing` and `a_strangers_revert_moves_nothing_of_ours`. Not a `tests/fixed_histories.rs`: they need the interpreter's own fixture, and a second file would have been a second copy of it | — |
 | **P26** | **A mediator reject attempted after the settlement is `Executed` is refused by the pallet** (founder addition 2). Our record is unchanged; the pallet's error name and block are captured. The harness must bypass OUR preconditions so that what is measured is the chain's refusal, not our guard | `tests/approve_arc.rs` asserts the record is untouched; the refusal itself is live-only | v4 §2 |
 
 ### Item 4 — the chain-facing hygiene the upgrade needs
@@ -272,7 +275,7 @@ architect's, so these are the measurements this plan asks it to carry.
 
 | # | Criterion | Proof | Live |
 |---|---|---|---|
-| **P39** | The investor's four words — *Settling*, *Not completed*, *Returned*, **Settled** — come from a server-computed map, and **zero** state literals appear in the page source. *Not completed* is witnessed, not assumed (it was not seen in Sitting Four) | `apps/web/src/modules/platform/__tests__/settlement-words.test.ts` + the negative sweep in `scripts/smoke.mjs` | v4 §2, §3 |
+| **P39** | The investor's four words — *Settling*, *Not completed*, *Returned*, **Settled** — come from a server-computed map, and no word IS its own domain state. *Not completed* is witnessed, not assumed (it was not seen in Sitting Four) | `settlement-verdict.test.ts` (not a separate `settlement-words.test.ts` — the letter and the word are one subject). **The smoke's negative sweep over the rendered page moves to C · 22**, with the other web debts | v4 §2, §3 |
 | **P40** | **The issuance panel shows the chain's status byte beside the record's word, and a quiet "cleared" mark when 03 arrives** — the second word lives only on the operator's surface (founder decision 1) | `apps/web/src/app/signed-in/issuance/__tests__/ingested-words.test.tsx`; the investor negative sweep proves the byte never crosses to `/m/[slug]/invest` | v4 §2 |
 | **P41** | The sticky `?msg=` flash clears on the next navigation | `scripts/smoke.mjs` | — |
 | **P42** | Two LIVE offerings with the same name are refused or disambiguated on the panel | `apps/web/src/modules/platform/__tests__/offerings.test.ts` | — |
@@ -403,11 +406,11 @@ sitting, and it exercises the identical code path the scheduler will later call.
 
 | # | Criterion | Proof | Live |
 |---|---|---|---|
-| **P50** | `SettlementCreated` on a PLATFORM-origin settlement raises exactly one `affirm` job at `<settlement>:sender` | `tests/producers.rs` | v4 §2 |
-| **P51** | `SenderAffirmed` on a leg of ours raises `affirm` at `<settlement>:receiver`; a receiver-first history is still interpreted correctly (C39) | `tests/producers.rs` | v4 §2 |
-| **P52** | `SettlementStatusUpdated 01` raises one `claim` and one `counter_update` (C37) | `tests/producers.rs` | v4 §2 |
-| **P53** | An EXTERNAL settlement raises NO custody act — the negative, driven with a stranger's full history | `tests/producers.rs` | v4 §3 |
-| **P54** | Re-interpreting any of those blocks raises zero additional jobs; the queue count is asserted before and after | `tests/producers.rs` | — |
+| **P50** | `SettlementCreated` on a PLATFORM-origin settlement raises exactly one `affirm` job at `<settlement>:sender` | `interpret.rs` tests — `the_interpreter_raises_the_custody_acts`. Not a `tests/producers.rs`: the producers ARE the interpreter, and its fixture already holds the harvest, the cursor and the legs | v4 §2 |
+| **P51** | `SenderAffirmed` on a leg of ours raises `affirm` at `<settlement>:receiver`; a receiver-first history is still interpreted correctly (C39) | `interpret.rs` tests — same test | v4 §2 |
+| **P52** | `SettlementStatusUpdated 01` raises one `claim` and one `counter_update` (C37) | `interpret.rs` tests — same test | v4 §2 |
+| **P53** | An EXTERNAL settlement raises NO custody act — the negative, driven with a stranger's full history | `interpret.rs` tests — `an_external_settlement_raises_no_custody_act` | v4 §3 |
+| **P54** | Re-interpreting any of those blocks raises zero additional jobs; the queue count is asserted before and after. **And a FAILED obligation can be raised again** — carried by 0032's PARTIAL unique index, not by the producer's `on conflict` predicate, which two mutations proved inert | `interpret.rs` tests — same test, plus `a_failed_custody_act_is_raised_again`, mutation-proved against the INDEX | — |
 | **P55** | The settlement-time verdict is a `SETTLE` run of the rules engine under the offering's pinned ruleset, subject = the investor, `ruleset_version` set, persisted and linked through the 0040 key, enqueuing `mediate` | `apps/web/src/modules/platform/__tests__/settlement-verdict.test.ts` | v4 §2 |
 | **P56** | A malformed settlement-time verdict is refused by the DATABASE — 0043's CHECKs bind `SETTLE` to a non-null ruleset and subject with no new DDL. Mutation-proved by attempting all three malformed shapes inside a rolled-back transaction (rule 10) | same file | — |
 | **P57** | `scripts/platform-affirm.mts` runs the rules and writes whichever letter they say, through the same public seams; `refuseIngestedSettlement` is untouched and stays external-only | `apps/web/scripts/__tests__/platform-affirm.test.mjs` | v4 §2 |
@@ -443,8 +446,9 @@ green as wholes, not merely at their last commit.
 | `0047_the_settlement_names_its_claim` | B · 6 | `chain_settlements.claimed_at` |
 | `0048_the_eighth_job_kind` | B · 7 | kind CHECK += `affirm` |
 | `0049_the_ninth_job_kind` | B · 9 | kind CHECK += `counter_update`; mediator status CHECK loses `finalized` |
-| `0050_reverts_told_apart_by_side` | B · 10 | `sender_reverted_at`, `receiver_reverted_at`, backfill, drop `reverted_at` |
-| `0051_the_block_brings_its_own_clock` | C · 19 | `chain_events.block_time` |
+| `0050_reverts_told_apart_by_side` | B · 10 | `sender_reverted_at`, `receiver_reverted_at`, and the backfill |
+| `0051_the_old_revert_column_goes` | B · 10 | drops `reverted_at` |
+| `0052_the_block_brings_its_own_clock` | C · 19 | `chain_events.block_time` |
 
 The SQL below is the intent this plan is approved on. Each file is produced by
 `pnpm db:generate` and then read line by line, per iron rule 7 — never hand-written
@@ -523,7 +527,13 @@ ALTER TABLE "chain_settlement_legs" DROP CONSTRAINT "chain_settlement_legs_media
 ALTER TABLE "chain_settlement_legs" ADD CONSTRAINT "chain_settlement_legs_mediator_status_check" CHECK ("chain_settlement_legs"."mediator_status" in ('pending', 'affirmed', 'rejected'));
 ```
 
-### 0050 — with Checkpoint B commit 10 (receiver-side reverts)
+### 0050 and 0051 — with Checkpoint B commit 10 (receiver-side reverts)
+
+**TWO MIGRATIONS, NOT ONE, and the reason is the tool.** Dropping `reverted_at` in
+the same generation that adds the two side columns makes `drizzle-kit` ask whether
+that is a RENAME, and the prompt needs a TTY it does not have here. Splitting it is
+also the safer order and what a careful migration does anyway: 0050 adds and
+backfills, 0051 drops. Everything after shifts by one.
 
 ```sql
 -- REVERTS TOLD APART BY SIDE (F4). The old column could not carry two.
@@ -542,7 +552,7 @@ and [:680](services/chain/gateway/src/interpret.rs#L680)** — the write becomes
 `coalesce(l.sender_reverted_at, l.receiver_reverted_at) is not null`. Migration and
 code in one commit is the whole point of R43.
 
-### 0051 — with Checkpoint C commit 19 (chain-anchored timestamps)
+### 0052 — with Checkpoint C commit 19 (chain-anchored timestamps)
 
 ```sql
 -- THE BLOCK'S OWN CLOCK (F6). Nullable: rows harvested before this migration have no
@@ -586,18 +596,20 @@ build stops there.
 
 | # | Commit | Carries |
 |---|---|---|
-| 4b | `build(gate): the house chain runs CI's Rust steps` | **R46** — `chain:rust`, the workflow-vs-script parity guard (P47a), this revision, and the canon candidate for D |
+| 4b | `build(gate): the house chain runs CI's Rust steps` | **R46** — `chain:rust`, the workflow-vs-script parity guard (P47a), r5, and the canon candidate for D |
 | 5 | `test(gateway): settled follows the last claim, red` | P19's two unit tests against the current interpreter, failing |
 | 6 | `feat(gateway): ReceiverClaimed settles when every leg of ours is claimed` | **0047** + F3's change (R42c) |
 | 7 | `feat(gateway): the affirm runner, either side` | **0048** + the runner + `tests/approve_arc.rs` |
-| 8 | `feat(gateway): the mediator approves against an allowed SETTLE verdict` | the approve-side `mediate` arm; the 0040 FK is the gate |
-| 9 | `feat(gateway): the counter-update runner and the leg's finalized states` | **0049** + the runner + P20, P21 |
-| 10 | `feat(gateway): receiver-side reverts and a receiver-side ours` | **0050** + the rewrite of `interpret.rs` 641/680 + P22 + C4 note 2 |
+| 8 | `test(gateway): the approve side against an allowed SETTLE verdict` | **NO RUNNER CHANGE WAS NEEDED** — `accept` is derived from the linked outcome (ruling 26), so the runner that signs a rejection signs an approval, and PR 8 already proved the FK refuses a mismatched claim. What was missing was a test that the approve half is reachable with the letter PR 9 introduces, and that mediation still needs no recorded legs (P7) |
+| 9 | `feat(gateway): the claim and counter-update runners, and finalized's producers` | **0049** + BOTH runners + P20, P21. **The CLAIM runner had no commit anywhere in this plan** — a gap, filled here, because `claim` and `counter_update` are one shape (`custody_act`) and P52 raises both |
+| 10 | `feat(gateway): receiver-side reverts and a receiver-side ours` | **0050 + 0051** (split for the TTY reason above) + the rewrite of `interpret.rs` 641/680 + P22 + C4 note 2 |
+| 10b | `fix(gateway): a revert per side` | **R47** — `revert` keyed `<settlement>:sender` / `:receiver` as `affirm` is; one raised per affirmed side of ours; the runner parses the side and reverts the receiver through `ReceiverRevertAffirmationProof`. No migration: `domain_ref` is text |
 | 11 | `fix(gateway): the (b) guard's docblock says what it checks` | P23, docs only |
-| 12 | `test(gateway): the fixed histories, both orders` | P24, P25 |
+| 12 | `fix(gateway): a stranger's revert moves nothing of ours` | P24, P25 — and the test found a LIVE defect: ruling 34b's carried note (d). The (d) branch asked only whether SOME leg carried a revert, so on a settlement none of whose legs we hold a stranger's withdrawal promoted our record `rejected → reverted`. `our_reverted_legs` is the missing half |
 | 13 | `feat(gateway): the interpreter raises the custody acts` | **R42(a)** — P50–P54. After the runners exist, so no kind is ever raised before it is executable |
 | 14 | `feat(web): the settlement-time verdict and the approve twin` | **R42(b)** — `SETTLE`, `platform-affirm.mts`, P55–P58 |
-| 15 | `feat(web): the investor's fourth word and the panel's status byte` | P39, P40 — founder decision 1's two halves in one commit, because they are one decision |
+| 15 | `feat(web): the investor's fourth word and the panel's status byte` | P39, P40 on the INGESTED section |
+| 15b | `feat(web): the operator's byte and mark on OUR settlements` | **R48** — the same read and the same component (one home, not a copy) beside our settlement's word in `chain-panel.tsx`; `chainStatus` on `SettlementSummary`; a words test for that section; the investor negative sweep untouched |
 
 ### Checkpoint C — the hygiene (P27–P38, P41–P44, P46–P48)
 
@@ -606,10 +618,10 @@ build stops there.
 | 16 | `feat(gateway): the event roster is asserted against the metadata` | P27, P28 and the boot refusal |
 | 17 | `feat(gateway): every command prints the runtime version` | P29 |
 | 18 | `fix(gateway): the watcher retries a connect timeout` | P30, P31 |
-| 19 | `feat(gateway): chain-anchored timestamps` | **0051** + block time read only for kept-event blocks (P33, P33a, R44) |
+| 19 | `feat(gateway): chain-anchored timestamps` | **0052** + block time read only for kept-event blocks (P33, P33a, R44) |
 | 20 | `fix(gateway): every settlement-bearing job names its settlement` | P34 |
 | 21 | `fix(gateway): the drains say where and what` | P32, P35, P36, P37, P38, P48 |
-| 22 | `fix(web): the panel's and the smoke's small debts` | P41–P44, P46, P47, and the §6a items marked Checkpoint C |
+| 22 | `fix(web): the panel's and the smoke's small debts` | P41–P44, P46, P47, the §6a items marked Checkpoint C, and **P39's smoke sweep** — the NEGATIVE assertion over the rendered investor page, moved here from B because it belongs with the smoke's other work |
 
 ### Checkpoint D — the docs and the guards (P9–P14, P49)
 
@@ -617,9 +629,18 @@ build stops there.
 |---|---|---|
 | 23 | `test(ci): the DBML parity guard` | P10, P11, P12, mutation-proven red |
 | 24 | `docs(spec): the PR-8 checkpoint amendment` | P14, including **the rewrite of C38** (R42c) |
-| 25 | `docs: canon from Sitting Four into CLAUDE.md` | P13, §7's rule, and **R46's canon: LOCAL GREEN IS NOT CI GREEN UNTIL THE TWO RUN THE SAME STEPS** — `pnpm chain` exited 0 for a whole checkpoint while CI failed at its first step, because the house chain ran no Rust step at all; every local report was true and silent about the half that broke |
+| 25 | `docs: canon from Sitting Four into CLAUDE.md` | P13, §7's rule, and three canon candidates: **R46's — LOCAL GREEN IS NOT CI GREEN UNTIL THE TWO RUN THE SAME STEPS** (`pnpm chain` exited 0 for a whole checkpoint while CI failed at its first step, because the house chain ran no Rust step at all; every local report was true and silent about the half that broke); **NEVER `git checkout -- <path>` ON A FILE WITH UNCOMMITTED WORK** — stash it or diff it to a scratch file first, because it reverts to HEAD and takes everything uncommitted with it; and **A GUARD THAT COMPARES TWO LIVE SOURCES EARNS ITS KEEP ON DAY ONE** — the kind-parity guard caught the replay's duplicate on its first run |
 | 26 | `chore(gateway): deny missing_docs` | P49 |
 | 27 | `docs(spec): dispose of Sitting Three's remaining two findings` | S3-8 and S3-9, recovered by re-running the sweep at `11914da` |
+
+**Commits this plan did not schedule, and why they exist.** Each is separate so an
+audit can judge it apart from the ruling's own work.
+
+| Commit | Why |
+|---|---|
+| `test(gateway): the decoy precondition asserts polyculture, not heap order` (A) | A pre-existing heap-order flake, measured on both sides of the change before being called pre-existing |
+| `test(gateway): the carried mediate_verdict_gate flake, diagnosed and fixed` (B) | The architect's carried watch since PR 8. Same species as the one above — an unordered `limit 1` asserted to return a named row. Rule 9's second site, so the shape is named in the comment |
+| `fix(chain): the status read returns rows, and no Number() on the money path` (B) | Two guards caught commit 15's seam read: `tx.execute` returns a driver result, and `money-boundary` bans `Number(` across all of `src`. Removed rather than excluded |
 
 **Numbering against the ruling.** R43 named "block_time with commit 17" against r1's
 sequence. Adding the two producer commits (13, 14) at the end of Checkpoint B pushes
@@ -648,7 +669,7 @@ Every one of those lines already exists. What does not exist is **three** things
 
 | Need | Command | First line | Last line |
 |---|---|---|---|
-| The settlement-time verdict, run by hand (R42b) | `npx tsx apps/web/scripts/platform-affirm.mts <settlement-uuid>` | `runtime      : n/a (app-side)` | `platform-affirm: SETTLE allowed — verdict <uuid>, mediate job <uuid> queued` |
+| The settlement-time verdict, run by hand (R42b) | `npx tsx apps/web/scripts/platform-affirm.mts <settlement-uuid>` | `── settlement-time verdict ────────` | `✓ SETTLE <outcome> — verdict <uuid>, mediate job <uuid> queued.` |
 | A SECOND stranger, so the panel is polycultural (rule 16) | `chain-gateway stranger-raise sitting5b <asset> <tokens>` | `runtime      : 8001000` | `stranger-raise: settlement 0x… created — included at block <n>, extrinsic 0x…` |
 | A reject attempted AFTER Executed, bypassing our own preconditions (P26) | `chain-gateway mediator-reject <settlement> --force` | `runtime      : 8001000` | `mediator-reject: REFUSED BY THE PALLET — <error name> at block <n>` |
 
@@ -659,9 +680,11 @@ step text that it measures the pallet, not us** — because a `--force` that byp
 our preconditions and then fails could otherwise be read as our guard working, the
 exact inversion the criterion exists to catch.
 
-**`platform-affirm.mts` prints no runtime line** and says so, because it is app-side
-and dials no node — P29 binds the gateway's commands, and claiming a runtime version
-from a process that never asked one would be a worse lie than the missing line.
+**`platform-affirm.mts` prints no runtime line** and says so in its own docblock,
+because it is app-side and dials no node — P29 binds the GATEWAY's commands, and
+claiming a runtime version from a process that never asked one would be a worse lie
+than the missing line. An earlier revision of this table invented one for it; the two
+lines above are the ones it actually prints.
 
 **The "cleared" case needs no new command** — it is produced by ORDER: refuse the
 stranger's settlement first, let `03` land, and only then drain the ingest. The
@@ -740,7 +763,7 @@ the difference between one extra read per settlement and one per block — and t
 per-block cost figure (P31) must be re-measured WITH the read, because a figure taken
 without it is the wrong number.
 
-The column is nullable and rows harvested before 0051 stay NULL for ever: a backfill
+The column is nullable and rows harvested before 0052 stay NULL for ever: a backfill
 would mean re-reading blocks from the node, a live act that does not belong in a
 migration. The interpreter falls back to `now()` for those and prints
 `clock : wall (no block time on this row)`, so the fallback is never silent.

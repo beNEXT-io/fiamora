@@ -176,4 +176,45 @@ describe("the investor's settlement words (C52)", () => {
       "chain: finalized",
     );
   });
+
+  /**
+   * R48 — AND NOTHING UNDER `/m` MAY IMPORT THE OPERATOR'S VOCABULARY.
+   *
+   * Ruling 48 moved `CHAIN_STATUS_WORDS` and `ChainStatus` into
+   * `issuance/_components/shared.tsx` so both panel sections share one home.
+   * That widened their REACH: the investor tree already imports `Tone` from
+   * that file, so the map is now one import statement away from a surface it
+   * must never appear on. Asserting the rendered page is silent about it is
+   * necessary and not sufficient — a page can import a thing and render it
+   * conditionally.
+   *
+   * So this asserts the IMPORT, which is the mechanism. It is allowed to import
+   * from `shared` (it does, for `Tone`); it may not import these two names.
+   */
+  it("keeps the operator's chain vocabulary out of every file under /m", async () => {
+    const { readFile, readdir } = await import("node:fs/promises");
+    const root = "src/app/m";
+    const files: string[] = [];
+    async function walk(dir: string) {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const full = `${dir}/${entry.name}`;
+        if (entry.isDirectory()) await walk(full);
+        else if (/\.tsx?$/.test(entry.name)) files.push(full);
+      }
+    }
+    await walk(root);
+    expect(
+      files.length,
+      "the walk found no files under /m — a scan that finds nothing agrees with everything",
+    ).toBeGreaterThan(0);
+
+    const offenders: string[] = [];
+    for (const f of files) {
+      const src = await readFile(f, "utf8");
+      if (/\bCHAIN_STATUS_WORDS\b/.test(src) || /\bChainStatus\b/.test(src)) {
+        offenders.push(f);
+      }
+    }
+    expect(offenders, "the operator's chain vocabulary reached the investor tree").toEqual([]);
+  });
 });
