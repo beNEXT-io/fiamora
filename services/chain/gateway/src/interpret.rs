@@ -168,13 +168,25 @@ pub fn every_kind_is_interpreted() -> Result<()> {
 /// A harvested row as the database hands it back: position, kind, reference,
 /// leg and the verbatim payload. Named because it is passed around, and because
 /// an anonymous five-tuple is a shape nobody can read at the call site.
-type HarvestRow = (i32, String, Vec<u8>, Option<i32>, Vec<u8>);
+/// One harvested row: index, kind, ref, leg, payload — and the block's own
+/// clock, `None` for rows harvested before 0052 (P33).
+type HarvestRow = (
+    i32,
+    String,
+    Vec<u8>,
+    Option<i32>,
+    Vec<u8>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
 
 /// One event, resolved against the settlement it belongs to.
 struct Resolved {
     tenant_id: Uuid,
     settlement_id: Uuid,
     event: Harvested,
+    /// THE BLOCK'S OWN CLOCK (P33): what every `_at` this event writes is
+    /// stamped with. `None` falls back to `now()` — and says so, once per block.
+    block_time: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// INGESTS AN EXTERNAL SETTLEMENT'S ROW — C36a/C43, the interpreter's half.
@@ -313,7 +325,7 @@ async fn resolve_block(
         .untenanted_transaction(move |tx| {
             Box::pin(async move {
                 let rows = sqlx::query_as(
-                    "select event_index, kind, settlement_ref, leg_id, payload
+                    "select event_index, kind, settlement_ref, leg_id, payload, block_time
                        from chain_events where block_number = $1
                       order by event_index",
                 )
@@ -368,7 +380,7 @@ async fn resolve_block(
     // but no chain (C54), and the tests that exercise transitions have no
     // external settlements to ingest.
     if let Some((seat, catalogue)) = seat {
-        for (_, kind, settlement_ref, _, payload) in &rows {
+        for (_, kind, settlement_ref, _, payload, _) in &rows {
             if kind != "ConfidentialAssets.SettlementCreated" || owners.contains_key(settlement_ref)
             {
                 continue;
@@ -380,7 +392,7 @@ async fn resolve_block(
         }
     }
 
-    for (event_index, kind, settlement_ref, leg_id, payload) in rows {
+    for (event_index, kind, settlement_ref, leg_id, payload, block_time) in rows {
         let Some((tenant_id, settlement_id)) = owners
             .get(&settlement_ref)
             .or_else(|| ingested.get(&settlement_ref))
@@ -406,6 +418,7 @@ async fn resolve_block(
                 leg_id,
                 payload,
             },
+            block_time,
         });
     }
     Ok((out, deferred))
@@ -813,10 +826,11 @@ async fn apply_one(
                 sqlx::query(
                     "update chain_settlements
                         set domain_state = 'rejected',
-                            rejected_at = coalesce(rejected_at, now())
+                            rejected_at = coalesce(rejected_at, $2::timestamptz, now())
                       where id = $1 and domain_state <> 'settled'",
                 )
                 .bind(r.settlement_id)
+                .bind(r.block_time)
                 .execute(&mut **tx)
                 .await
                 .context("carry a mediator rejection to the settlement")?;
@@ -918,7 +932,7 @@ async fn apply_one(
             // branch below turns on exactly that question.
             let sql = format!(
                 "update chain_settlement_legs
-                    set {} = 'pending', {} = coalesce({}, now())
+                    set {} = 'pending', {} = coalesce({}, $3::timestamptz, now())
                   where settlement_id = $1 and leg_id = $2",
                 party.status_column(),
                 party.reverted_column(),
@@ -927,6 +941,7 @@ async fn apply_one(
             let done = sqlx::query(&sql)
                 .bind(r.settlement_id)
                 .bind(i16::try_from(leg_id).context("leg id does not fit a smallint")?)
+                .bind(r.block_time)
                 .execute(&mut **tx)
                 .await
                 .with_context(|| format!("apply {}", r.event.kind))?;
@@ -964,11 +979,12 @@ async fn apply_one(
                 sqlx::query(
                     "update chain_settlements
                         set domain_state = 'reverted',
-                            reverted_at = coalesce(reverted_at, now())
+                            reverted_at = coalesce(reverted_at, $2::timestamptz, now())
                       where id = $1
                         and domain_state = 'rejected'",
                 )
                 .bind(r.settlement_id)
+                .bind(r.block_time)
                 .execute(&mut **tx)
                 .await
                 .context("carry a completed revert to the settlement")?;
@@ -987,12 +1003,13 @@ async fn apply_one(
             // than leaving `finalized` a word with no producer.
             let done = sqlx::query(
                 "update chain_settlement_legs
-                    set claimed_at = coalesce(claimed_at, now()),
+                    set claimed_at = coalesce(claimed_at, $3::timestamptz, now()),
                         receiver_status = 'finalized'
                   where settlement_id = $1 and leg_id = $2",
             )
             .bind(r.settlement_id)
             .bind(leg_id)
+            .bind(r.block_time)
             .execute(&mut **tx)
             .await
             .context("mark a leg claimed")?;
@@ -1071,11 +1088,12 @@ async fn apply_one(
                 sqlx::query(
                     "update chain_settlements
                         set domain_state = 'settled',
-                            settled_at = coalesce(settled_at, now()),
-                            claimed_at = coalesce(claimed_at, now())
+                            settled_at = coalesce(settled_at, $2::timestamptz, now()),
+                            claimed_at = coalesce(claimed_at, $2::timestamptz, now())
                       where id = $1 and domain_state <> 'settled'",
                 )
                 .bind(r.settlement_id)
+                .bind(r.block_time)
                 .execute(&mut **tx)
                 .await
                 .context("carry the last claim to the settlement")?;
@@ -1123,10 +1141,11 @@ async fn apply_one(
                     let done = sqlx::query(
                         "update chain_settlements
                             set domain_state = 'rejected',
-                                rejected_at = coalesce(rejected_at, now())
+                                rejected_at = coalesce(rejected_at, $2::timestamptz, now())
                           where id = $1 and domain_state = 'pending'",
                     )
                     .bind(r.settlement_id)
+                    .bind(r.block_time)
                     .execute(&mut **tx)
                     .await
                     .context("record a rejected settlement")?;
@@ -1206,13 +1225,13 @@ async fn apply_one(
                         "update chain_settlements
                             set domain_state = $1,
                                 settled_at = case when $1 = 'settled'
-                                                  then coalesce(settled_at, now())
+                                                  then coalesce(settled_at, $3::timestamptz, now())
                                                   else settled_at end,
                                 rejected_at = case when $1 = 'rejected'
-                                                   then coalesce(rejected_at, now())
+                                                   then coalesce(rejected_at, $3::timestamptz, now())
                                                    else rejected_at end,
                                 reverted_at = case when $1 = 'reverted'
-                                                   then coalesce(reverted_at, now())
+                                                   then coalesce(reverted_at, $3::timestamptz, now())
                                                    else reverted_at end
                           where id = $2
                             and domain_state <> 'settled'
@@ -1220,6 +1239,7 @@ async fn apply_one(
                     )
                     .bind(state)
                     .bind(r.settlement_id)
+                    .bind(r.block_time)
                     .execute(&mut **tx)
                     .await
                     .context("finalize a settlement")?;
@@ -1343,6 +1363,19 @@ pub async fn interpret_pending(
     Ok(report)
 }
 
+/// The clock line: `clock : block N (2026-09-08T21:04:30Z)` when the block
+/// brought its own time, `clock : wall (no block time on this row)` when it did
+/// not. Pure, so the two shapes have a test without a database.
+pub fn clock_line(block: i64, block_time: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    match block_time {
+        Some(t) => format!(
+            "clock : block {block} ({})",
+            t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        ),
+        None => "clock : wall (no block time on this row)".to_string(),
+    }
+}
+
 /// INTERPRETS EXACTLY ONE BLOCK, with no reference to either cursor.
 ///
 /// Split out so the transitions can be tested deterministically. The cursor is a
@@ -1361,6 +1394,12 @@ pub async fn interpret_block(
     block: i64,
 ) -> Result<InterpretReport> {
     let (resolved, deferred) = resolve_block(db, seat, block).await?;
+    // THE CLOCK, SAID ONCE PER BLOCK (P33). Every `_at` this block writes is
+    // stamped with the block's own time; a row harvested before 0052 has none,
+    // falls back to now(), and that fallback is never silent.
+    if let Some(first) = resolved.first() {
+        println!("  {}", clock_line(block, first.block_time));
+    }
     let uninterpreted = resolved
         .iter()
         .filter(|r| {
@@ -1703,10 +1742,25 @@ mod tests {
             leg: Option<i32>,
             payload: Vec<u8>,
         ) {
+            self.harvest_at(offset, index, kind, leg, payload, None)
+                .await
+        }
+
+        /// As `harvest`, with the block's own time — or `None`, a row from
+        /// before 0052.
+        async fn harvest_at(
+            &self,
+            offset: i64,
+            index: i32,
+            kind: &str,
+            leg: Option<i32>,
+            payload: Vec<u8>,
+            block_time: Option<&str>,
+        ) {
             sqlx::query(
                 "insert into chain_events
-                     (block_number, event_index, kind, settlement_ref, leg_id, payload)
-                 values ($1,$2,$3,$4,$5,$6) on conflict do nothing",
+                     (block_number, event_index, kind, settlement_ref, leg_id, payload, block_time)
+                 values ($1,$2,$3,$4,$5,$6,$7::timestamptz) on conflict do nothing",
             )
             .bind(self.block + offset)
             .bind(index)
@@ -1714,6 +1768,7 @@ mod tests {
             .bind(&self.settlement_ref)
             .bind(leg)
             .bind(payload)
+            .bind(block_time)
             .execute(&self.owner)
             .await
             .expect("harvest an event");
@@ -3119,6 +3174,84 @@ mod tests {
     /// Here a leg of OURS is affirmed, so the rejection raises exactly one
     /// revert — the obligation C40 names, and the one ruling 40(c) makes
     /// conditional rather than automatic.
+    /// P33 — TIMESTAMPS COME FROM THE BLOCK, and a row without one says so.
+    ///
+    /// Two fixtures, the same rejection. The first block brought its own clock
+    /// and `rejected_at` IS that clock — a 2020 date no wall clock could have
+    /// produced today. The second is a row from before 0052 with no block time,
+    /// and `rejected_at` is the wall clock, within the last few minutes.
+    #[tokio::test]
+    async fn timestamps_come_from_the_block() {
+        let Some(f) = fixture(29, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.harvest_at(
+            0,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&f.settlement_ref, 2),
+            Some("2020-01-02T03:04:05Z"),
+        )
+        .await;
+        f.interpret().await;
+        assert_eq!(f.settlement_state().await, "rejected");
+        let from_block: bool = sqlx::query_scalar(
+            "select rejected_at = '2020-01-02T03:04:05Z'::timestamptz
+               from chain_settlements where id = $1",
+        )
+        .bind(f.settlement)
+        .fetch_one(&f.owner)
+        .await
+        .expect("the stamp");
+        assert!(
+            from_block,
+            "rejected_at must be the BLOCK's time, not the wall's"
+        );
+
+        let Some(g) = fixture(30, 250).await else {
+            return;
+        };
+        g.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&g.settlement_ref, 2),
+        )
+        .await;
+        g.interpret().await;
+        let from_wall: bool = sqlx::query_scalar(
+            "select rejected_at > now() - interval '5 minutes' and rejected_at <= now()
+               from chain_settlements where id = $1",
+        )
+        .bind(g.settlement)
+        .fetch_one(&g.owner)
+        .await
+        .expect("the stamp");
+        assert!(
+            from_wall,
+            "with no block time the stamp falls back to now()"
+        );
+    }
+
+    /// The two shapes of the clock line — the fallback is never silent.
+    #[test]
+    fn the_clock_line_names_its_source() {
+        let t = chrono::DateTime::parse_from_rfc3339("2026-09-08T21:04:30Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            clock_line(25_761_283, Some(t)),
+            "clock : block 25761283 (2026-09-08T21:04:30Z)"
+        );
+        assert_eq!(
+            clock_line(1, None),
+            "clock : wall (no block time on this row)"
+        );
+    }
+
     #[tokio::test]
     async fn an_affirmed_rejection_raises_exactly_one_revert() {
         let Some(f) = fixture(12, 250).await else {

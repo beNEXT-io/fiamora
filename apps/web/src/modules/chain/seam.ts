@@ -136,6 +136,29 @@ async function latestChainStatusByRef(
   return byRef;
 }
 
+/**
+ * When the chain raised each settlement — `SettlementCreated`'s block time, by
+ * reference (P33). Rows without a block time (harvested before 0052) are absent
+ * from the map, and the panel falls back to our own clock and says so.
+ */
+async function raisedAtByRef(
+  tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+): Promise<Map<string, Date>> {
+  const created = await tx.execute(sql`
+    select e.settlement_ref as ref, e.block_time as block_time
+      from chain_events e
+     where e.kind = 'ConfidentialAssets.SettlementCreated'
+       and e.block_time is not null
+  `);
+  const byRef = new Map<string, Date>();
+  for (const row of created.rows as Array<{ ref: Buffer | null; block_time: Date | string }>) {
+    if (!row.ref) continue;
+    const at = row.block_time instanceof Date ? row.block_time : new Date(row.block_time);
+    byRef.set(row.ref.toString("hex"), at);
+  }
+  return byRef;
+}
+
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
    *
@@ -800,6 +823,7 @@ export class ChainSeam {
       );
 
       const byRef = await latestChainStatusByRef(tx);
+      const raised = await raisedAtByRef(tx);
 
       const bySettlement = new Map<string, IngestedSettlementView>();
       for (const row of rows) {
@@ -810,6 +834,9 @@ export class ChainSeam {
             settlementRef: row.settlementRef ? `0x${row.settlementRef.toString("hex")}` : null,
             assetId: row.assetId,
             createdAt: row.createdAt,
+            raisedAt: row.settlementRef
+              ? (raised.get(row.settlementRef.toString("hex")) ?? null)
+              : null,
             legs: [],
             allPartiesKnown: false,
             ingestDisposition: row.ingestDisposition,

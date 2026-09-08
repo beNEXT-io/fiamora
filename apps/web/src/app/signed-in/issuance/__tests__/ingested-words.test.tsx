@@ -31,6 +31,7 @@ describe("the issuance panel says what the ingest concluded", () => {
         settlementRef: "0xabc",
         assetId: "a5537000-0001-4000-8000-000000000001",
         createdAt: new Date("2026-09-08T00:00:00Z"),
+        raisedAt: null,
         legs: Array.from({ length: legs }, (_, i) => ({
           legId: i,
           amount: 250n,
@@ -110,6 +111,7 @@ describe("the panel shows the chain's own status", () => {
               settlementRef: "0xabc",
               assetId: "a5537000-0001-4000-8000-000000000001",
               createdAt: new Date("2026-09-08T00:00:00Z"),
+        raisedAt: null,
               legs: [],
               allPartiesKnown: false,
               ingestDisposition: "recorded",

@@ -2489,6 +2489,14 @@ export const chainEvents = pgTable(
     /** The SCALE-encoded event, unaltered. The fact, as opposed to our reading of it. */
     payload: bytea("payload").notNull(),
     observedAt: timestamp("observed_at", { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * THE BLOCK'S OWN CLOCK (P33, R44). Read by the watcher from `Timestamp::Now`
+     * at the block's hash, and ONLY for blocks that keep at least one event — an
+     * empty block costs no extra node read. Nullable: rows harvested before 0052
+     * have no block time and never will (a backfill would be a live read inside a
+     * migration); the interpreter falls back to `now()` for them and SAYS so.
+     */
+    blockTime: timestamp("block_time", { withTimezone: true }),
   },
   (t) => [
     /**

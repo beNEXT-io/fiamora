@@ -63,6 +63,10 @@ pub trait BlockSource {
         &self,
         hash: BlockHash,
     ) -> impl Future<Output = Result<Vec<EventRecord<RuntimeEvent>>>> + Send;
+    /// The block's own clock: `Timestamp::Now` at that block's hash, in
+    /// milliseconds since the epoch (the runtime's `Moment`). Asked ONLY for
+    /// blocks that keep at least one event (P33a, R44).
+    fn time_at(&self, hash: BlockHash) -> impl Future<Output = Result<Option<i64>>> + Send;
     /// The live node, for the classifier's storage probe. `None`: no node.
     fn live(&self) -> Option<&crate::Api>;
 }
@@ -100,9 +104,27 @@ impl BlockSource for crate::Api {
             .context("read a block's events")
     }
 
+    async fn time_at(&self, hash: BlockHash) -> Result<Option<i64>> {
+        let moment = self
+            .query_at(hash)
+            .timestamp()
+            .now()
+            .await
+            .context("read Timestamp::Now at the block")?;
+        Ok(Some(
+            i64::try_from(moment).context("the block's timestamp does not fit an i64")?,
+        ))
+    }
+
     fn live(&self) -> Option<&crate::Api> {
         Some(self)
     }
+}
+
+/// A chain `Moment` (milliseconds since the epoch) as a timestamp, or `None`
+/// for a value the calendar cannot hold.
+pub fn moment_to_datetime(ms: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
 }
 
 /// HOW A CONNECT IS RETRIED — P30. Bounded, doubling from `base`.
@@ -464,16 +486,20 @@ pub async fn commit_block(
     db: &crate::db::ChainDb,
     block_number: i64,
     events: &[Harvested],
+    block_time: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<u64> {
     let events = events.to_vec();
     db.untenanted_transaction(move |tx| {
         Box::pin(async move {
             let mut written = 0u64;
             for e in &events {
+                // THE BLOCK'S OWN CLOCK rides with every row of the block (P33):
+                // one read per kept block, the same value on each of its events.
                 let r = sqlx::query(
                     "insert into chain_events
-                         (block_number, event_index, kind, settlement_ref, leg_id, payload)
-                     values ($1, $2, $3, $4, $5, $6)
+                         (block_number, event_index, kind, settlement_ref, leg_id, payload,
+                          block_time)
+                     values ($1, $2, $3, $4, $5, $6, $7)
                      on conflict (block_number, event_index) do nothing",
                 )
                 .bind(e.block_number)
@@ -482,6 +508,7 @@ pub async fn commit_block(
                 .bind(e.settlement_ref.to_vec())
                 .bind(e.leg_id)
                 .bind(&e.payload)
+                .bind(block_time)
                 .execute(&mut **tx)
                 .await
                 .with_context(|| {
@@ -790,6 +817,9 @@ pub struct ScanReport {
     pub node_reads: u64,
     /// Wall-clock milliseconds the cycle took, head read to last commit.
     pub elapsed_ms: u64,
+    /// Blocks whose time was read (P33a): exactly the blocks that kept an
+    /// event. Counted as made, like `node_reads`, and included in it.
+    pub time_reads: u64,
 }
 
 impl ScanReport {
@@ -797,13 +827,17 @@ impl ScanReport {
     /// measurement and not a guess (P31).
     pub fn cost(&self) -> String {
         if self.blocks == 0 {
-            return format!("{} ms, {} node reads", self.elapsed_ms, self.node_reads);
+            return format!(
+                "{} ms, {} node reads, {} time reads",
+                self.elapsed_ms, self.node_reads, self.time_reads
+            );
         }
         format!(
-            "{} ms, {} ms/block, {} node reads",
+            "{} ms, {} ms/block, {} node reads, {} time reads",
             self.elapsed_ms,
             self.elapsed_ms / self.blocks,
-            self.node_reads
+            self.node_reads,
+            self.time_reads
         )
     }
 }
@@ -936,7 +970,9 @@ pub async fn scan_window(
 
         if harvested.is_empty() {
             // Still commits: the cursor must move, or the block is consumed again.
-            commit_block(db, block, &[]).await?;
+            // NO TIME READ (P33a): an empty block costs the two reads above and
+            // nothing more.
+            commit_block(db, block, &[], None).await?;
             continue;
         }
 
@@ -986,7 +1022,21 @@ pub async fn scan_window(
             }
         }
 
-        report.harvested += commit_block(db, block, &keep).await?;
+        // THE TIME READ, ONLY NOW — R44. A block that kept nothing (every event
+        // foreign) reaches here with an empty `keep` and costs no extra read; a
+        // block that kept something pays one read for all of its rows.
+        let block_time = if keep.is_empty() {
+            None
+        } else {
+            report.node_reads += 1;
+            report.time_reads += 1;
+            source
+                .time_at(hash)
+                .await
+                .with_context(|| format!("read the time of block {block}"))?
+                .and_then(moment_to_datetime)
+        };
+        report.harvested += commit_block(db, block, &keep, block_time).await?;
     }
 
     report.elapsed_ms = elapsed_ms(started);
@@ -1515,10 +1565,14 @@ mod tests {
         ];
 
         assert_eq!(count_at(&db, block).await, 0, "the range must start empty");
-        let first = commit_block(&db, block, &events).await.expect("first");
+        let first = commit_block(&db, block, &events, None)
+            .await
+            .expect("first");
         assert_eq!(first, 2, "both events are new the first time");
 
-        let second = commit_block(&db, block, &events).await.expect("second");
+        let second = commit_block(&db, block, &events, None)
+            .await
+            .expect("second");
         assert_eq!(
             second, 0,
             "the second harvest of the same block must write nothing"
@@ -1550,7 +1604,7 @@ mod tests {
         let block = fresh_base(&db, 1).await;
         let events = vec![at(block, 0, "ConfidentialAssets.ReceiverClaimed", 0xb2)];
 
-        let err = commit_block(&db, -1, &events)
+        let err = commit_block(&db, -1, &events, None)
             .await
             .expect_err("a negative cursor must be refused");
         assert!(
@@ -1583,7 +1637,9 @@ mod tests {
         };
         let target = fresh_base(&db, 2).await;
 
-        let written = commit_block(&db, target, &[]).await.expect("empty block");
+        let written = commit_block(&db, target, &[], None)
+            .await
+            .expect("empty block");
         assert_eq!(written, 0, "there was nothing to write");
         assert_eq!(
             cursor(&db).await.expect("read"),
@@ -1591,7 +1647,9 @@ mod tests {
             "an empty block is still consumed, and the cursor must say so"
         );
 
-        commit_block(&db, target - 100, &[]).await.expect("older");
+        commit_block(&db, target - 100, &[], None)
+            .await
+            .expect("older");
         assert_eq!(
             cursor(&db).await.expect("read"),
             Some(target),
@@ -1799,6 +1857,12 @@ mod tests {
         /// Block number → the SCALE bytes of each `EventRecord` in it.
         events: std::collections::BTreeMap<i64, Vec<Vec<u8>>>,
         calls: std::sync::atomic::AtomicU64,
+        time_calls: std::sync::atomic::AtomicU64,
+    }
+
+    /// The fake chain's clock for block `n`: a fixed epoch plus the block.
+    fn fake_moment(n: i64) -> i64 {
+        1_600_000_000_000 + n
     }
 
     fn hash_of(n: i64) -> BlockHash {
@@ -1830,6 +1894,14 @@ mod tests {
                 .get(&n)
                 .map(|recs| recs.iter().map(|b| decode_record(b)).collect())
                 .unwrap_or_else(|| Ok(Vec::new()))
+        }
+
+        async fn time_at(&self, hash: BlockHash) -> Result<Option<i64>> {
+            self.count(1);
+            self.time_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let n = i64::try_from(hash.to_low_u64_be()).expect("a block number");
+            Ok(Some(fake_moment(n)))
         }
 
         fn live(&self) -> Option<&crate::Api> {
@@ -1866,6 +1938,7 @@ mod tests {
             head: to,
             events,
             calls: std::sync::atomic::AtomicU64::new(0),
+            time_calls: std::sync::atomic::AtomicU64::new(0),
         };
 
         let seat = EnvMasterSeed::new(MASTER.into())
@@ -1882,8 +1955,8 @@ mod tests {
             "ours, kept and written"
         );
         assert_eq!(
-            report.node_reads, 22,
-            "two round trips per block, counted as made"
+            report.node_reads, 23,
+            "two round trips per block plus one time read for the kept block"
         );
         assert_eq!(
             report.node_reads,
@@ -1891,13 +1964,84 @@ mod tests {
             "and the source's own tally agrees with the report"
         );
         assert!(
-            report.cost().ends_with("ms/block, 22 node reads"),
+            report
+                .cost()
+                .ends_with("ms/block, 23 node reads, 1 time reads"),
             "the cycle line carries the figure: {}",
             report.cost()
         );
         assert!(
             cursor(&db).await.expect("read") >= Some(to),
             "every block in the window was committed"
+        );
+    }
+
+    /// P33a — EMPTY BLOCKS COST NO TIME READ (R44).
+    ///
+    /// Eleven blocks scanned, one kept: exactly one time read, and it is the
+    /// kept block's, and the row it wrote carries that block's clock. Asserted
+    /// against the fake's own tally as well as the report, so a loop that read
+    /// the time and forgot to count it would fail too.
+    #[tokio::test]
+    async fn empty_blocks_cost_no_time_read() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (_tenant, ours, _) = seed_tier_fixture(&owner, 7).await;
+        let from = fresh_base(&db, 7).await;
+        let to = from + 10;
+        let kept = from + 8;
+
+        let mut fields = ours.to_vec();
+        fields.push(0);
+        fields.extend_from_slice(&7_777u32.encode());
+        fields.push(0);
+        let mut events = std::collections::BTreeMap::new();
+        events.insert(kept, vec![record_bytes(7, &fields)]);
+        let chain = FakeChain {
+            first: from,
+            head: to,
+            events,
+            calls: std::sync::atomic::AtomicU64::new(0),
+            time_calls: std::sync::atomic::AtomicU64::new(0),
+        };
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+
+        let report = scan_window(&db, &chain, &seat.inner().enc, from, to, to)
+            .await
+            .expect("the window scans");
+
+        assert_eq!(report.blocks, 11);
+        assert_eq!(report.time_reads, 1, "one kept block, one time read");
+        assert_eq!(
+            chain.time_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "and the source was asked exactly once"
+        );
+
+        // The row that was kept carries the block's clock, not the wall's.
+        let stamped: Option<i64> = db
+            .untenanted_transaction(move |tx| {
+                Box::pin(async move {
+                    let v: Option<i64> = sqlx::query_scalar(
+                        "select (extract(epoch from block_time) * 1000)::bigint
+                           from chain_events where block_number = $1 and event_index = 0",
+                    )
+                    .bind(kept)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                    Ok(v)
+                })
+            })
+            .await
+            .expect("read the stamp");
+        assert_eq!(
+            stamped,
+            Some(fake_moment(kept)),
+            "the kept row carries its block's time"
         );
     }
 

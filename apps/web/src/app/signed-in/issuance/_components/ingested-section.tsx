@@ -53,6 +53,22 @@ const INGEST_WORDS: Record<IngestDisposition, string> = {
   cleared: "Already closed on chain when it was read. Recorded from the harvest as history.",
 };
 
+/** `2026-09-08 21:04`, to the minute, in UTC. */
+function stamp(d: Date): string {
+  return d.toISOString().slice(0, 16).replace("T", " ");
+}
+
+/**
+ * THE "RAISED" LINE NAMES ITS CLOCK (P33). The chain's block time when the
+ * harvest carries it, zone-marked; our own record's time otherwise, and it says
+ * so rather than passing one clock off as the other.
+ */
+export function raisedLine(raisedAt: Date | null, createdAt: Date): string {
+  return raisedAt
+    ? `raised ${stamp(raisedAt)} UTC`
+    : `raised ${stamp(createdAt)} UTC (our clock — no block time on this row)`;
+}
+
 export function IngestedSection({
   settlements,
   refuse,
@@ -97,7 +113,7 @@ export function IngestedSection({
                   {s.settlementRef ?? "reference not yet recorded"}
                 </span>
                 <span className="text-xs text-neutral-600">
-                  raised {s.createdAt.toISOString().slice(0, 16).replace("T", " ")}
+                  {raisedLine(s.raisedAt, s.createdAt)}
                   <ChainStatus status={s.chainStatus} />
                 </span>
               </div>

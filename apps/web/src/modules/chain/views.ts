@@ -342,7 +342,14 @@ export interface IngestedSettlementView {
   /** `0x`-prefixed hex, or null until `SettlementCreated` names it. */
   readonly settlementRef: string | null;
   readonly assetId: string;
+  /** When OUR record of it was written — the database's clock. */
   readonly createdAt: Date;
+  /**
+   * When the CHAIN raised it — `SettlementCreated`'s block time (P33), or null
+   * for a row harvested before the watcher read block times, or one whose
+   * creating event has not been harvested. The panel says which clock it shows.
+   */
+  readonly raisedAt: Date | null;
   readonly legs: readonly IngestedLegView[];
   /**
    * True when EVERY party on EVERY leg resolves to an account we provisioned.
