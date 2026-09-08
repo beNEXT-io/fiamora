@@ -19,9 +19,25 @@
 //! published and say the party is unindexed. The reason for each deferral is
 //! printed and stored, so the record distinguishes what the bound does not.
 //!
-//! That is also why these tests need no node. A chain-facing read that fails
-//! DEGRADES (ruling 34's partition) — it is a deferral reason, never a halt — so
-//! the whole disposition is decidable from our own database and C54 holds.
+//! # Two waits, and only one of them is evidence — ruling 45(a)
+//!
+//! `Absent` (the chain answered, and has no such account) and `Unreadable` (we
+//! could not ask) are different facts. Only `Absent` advances the bound, counted
+//! by `chain_jobs.absent_reads`. `Unreadable` defers for ever rather than aging
+//! into a false statement: three refused sockets during a node outage say
+//! nothing whatsoever about whether a party is registered.
+//!
+//! THIS FILE ONCE SAID "every assertion must hold with the chain unreachable —
+//! that is the property, not a limitation of the harness". That sentence was the
+//! MECHANISM of the defect it was defending. Pointing at a dead socket was the
+//! only way a test could reach the bound, so the bound was being exercised
+//! through `Unreadable` — and the test therefore could not tell that `Absent`
+//! and `Unreadable` had been folded together. A branch a test can only reach
+//! through the bug is a branch no test covers.
+//!
+//! So the ANSWERED path is driven through a `PartyIndex` this file implements.
+//! Not a double shipped in the crate: the trait is public and the test writes
+//! its own answer.
 use fiamora_chain_gateway::config::{Config, Network};
 use fiamora_chain_gateway::db::ChainDb;
 use fiamora_chain_gateway::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
@@ -40,6 +56,34 @@ fn typed(keys: &fiamora_chain_gateway::keys::ConfidentialKeys) -> (AccountPublic
         AccountPublicKey::decode(&mut &acct[..]).expect("account key decodes"),
         EncryptionPublicKey::decode(&mut &enc[..]).expect("encryption key decodes"),
     )
+}
+
+use fiamora_chain_gateway::chain::{PartyIndex, PartyLookup};
+
+/// AN INDEX THAT ANSWERS. Every key it is asked about is one the chain has no
+/// account for — the `Absent` reading, which is the only one that may spend the
+/// bound, and which no dead socket can produce.
+struct ChainSaysNo;
+
+impl PartyIndex for ChainSaysNo {
+    async fn account_for(
+        &mut self,
+        _key: &polymesh_dart::EncryptionPublicKey,
+    ) -> anyhow::Result<PartyLookup> {
+        Ok(PartyLookup::Absent)
+    }
+}
+
+/// AN INDEX THAT CANNOT ANSWER — a node outage, without needing one.
+struct ChainCannotBeAsked;
+
+impl PartyIndex for ChainCannotBeAsked {
+    async fn account_for(
+        &mut self,
+        _key: &polymesh_dart::EncryptionPublicKey,
+    ) -> anyhow::Result<PartyLookup> {
+        Ok(PartyLookup::Unreadable("the node is down".into()))
+    }
 }
 
 const MASTER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -323,14 +367,15 @@ async fn seed(owner: &sqlx::PgPool, n: u8, in_custody: bool, finalized: bool) ->
     }
 }
 
-async fn drain(chain_url: &str, only: uuid::Uuid) {
+async fn drain(chain_url: &str, only: uuid::Uuid, index: &mut impl PartyIndex) {
     let db = ChainDb::connect(chain_url).await.expect("chain pool");
-    fiamora_chain_gateway::chain::claim_and_run(
+    fiamora_chain_gateway::chain::claim_and_run_with(
         &db,
         &dead_config(),
         &EnvMasterSeed::new(MASTER.into()),
         b"salt-r36",
         Some(only),
+        index,
     )
     .await
     .expect("the drain itself must succeed — a chain-facing failure degrades");
@@ -348,8 +393,10 @@ async fn wait_is_over(owner: &sqlx::PgPool, job: uuid::Uuid) {
         .expect("clear the backoff");
 }
 
-async fn job_row(owner: &sqlx::PgPool, job: uuid::Uuid) -> (String, i32, i32, Option<String>) {
-    sqlx::query_as("select state, attempts, deferrals, last_error from chain_jobs where id = $1")
+async fn job_row(owner: &sqlx::PgPool, job: uuid::Uuid) -> (String, i32, i32, i32, Option<String>) {
+    sqlx::query_as(
+        "select state, attempts, deferrals, absent_reads, last_error from chain_jobs where id = $1",
+    )
         .bind(job)
         .fetch_one(owner)
         .await
@@ -364,9 +411,9 @@ async fn disposition(owner: &sqlx::PgPool, settlement: uuid::Uuid) -> Option<Str
         .expect("the settlement")
 }
 
-/// P1, P4 — the party the chain will never index.
+/// P1, P4, R45(a) — the party the chain ANSWERS that it does not know.
 #[tokio::test]
-async fn an_unindexed_party_reaches_unindexed_on_the_third_drain() {
+async fn an_absent_party_reaches_unindexed_on_the_third_drain() {
     let Some((chain_url, owner_url)) = urls() else {
         eprintln!("SKIPPED: database URLs not set");
         return;
@@ -374,12 +421,17 @@ async fn an_unindexed_party_reaches_unindexed_on_the_third_drain() {
     fiamora_chain_gateway::warm_dart_parameters();
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
     let f = seed(&owner, 1, false, false).await;
+    let mut index = ChainSaysNo;
 
     for expected in 1..=2 {
-        drain(&chain_url, f.job).await;
-        let (state, _, deferrals, why) = job_row(&owner, f.job).await;
+        drain(&chain_url, f.job, &mut index).await;
+        let (state, _, deferrals, absent, why) = job_row(&owner, f.job).await;
         assert_eq!(state, "queued", "drain {expected} must hand the job back");
         assert_eq!(deferrals, expected, "and count the wait");
+        assert_eq!(
+            absent, expected,
+            "and count it as an ANSWER, which is what the bound reads"
+        );
         let why = why.unwrap_or_default();
         assert!(
             why.contains(&format!("attempt {expected} of 3")),
@@ -393,16 +445,15 @@ async fn an_unindexed_party_reaches_unindexed_on_the_third_drain() {
         wait_is_over(&owner, f.job).await;
     }
 
-    drain(&chain_url, f.job).await;
-    let (state, _, _, _) = job_row(&owner, f.job).await;
-    assert_eq!(state, "done", "the third drain is terminal — ruling 36");
+    drain(&chain_url, f.job, &mut index).await;
+    let (state, _, _, _, _) = job_row(&owner, f.job).await;
+    assert_eq!(state, "done", "the third ANSWER is terminal — ruling 36");
     assert_eq!(
         disposition(&owner, f.settlement_id).await.as_deref(),
         Some("unindexed"),
         "and says WHY it is terminal"
     );
 
-    // P1 — the legs are recorded from what the chain published.
     let legs: Vec<(i16, String, String)> = sqlx::query_as(
         "select leg_id, sender_key_kind, receiver_key_kind from chain_settlement_legs
           where settlement_id = $1 order by leg_id",
@@ -432,6 +483,52 @@ async fn an_unindexed_party_reaches_unindexed_on_the_third_drain() {
     sweep(&owner, &f.tenant, &f.settlement_ref).await;
 }
 
+/// R45(a) — THE DEFECT'S OWN TEST. A node outage must never age into a claim.
+///
+/// Three drains that could not ask leave the job exactly where it was: queued,
+/// no disposition, the bound untouched. Under the defect this recorded
+/// `unindexed` on the third — a permanent, false statement that a party is
+/// unknown to the chain, made without the chain having said anything at all.
+#[tokio::test]
+async fn a_node_outage_never_spends_the_bound() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    fiamora_chain_gateway::warm_dart_parameters();
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let f = seed(&owner, 5, false, false).await;
+    let mut index = ChainCannotBeAsked;
+
+    for round in 1..=3 {
+        drain(&chain_url, f.job, &mut index).await;
+        let (state, _, deferrals, absent, why) = job_row(&owner, f.job).await;
+        assert_eq!(state, "queued", "round {round}: an outage is a wait");
+        assert_eq!(deferrals, round, "round {round}: the wait is counted");
+        assert_eq!(
+            absent, 0,
+            "round {round}: but NOT as an answer — the chain said nothing"
+        );
+        assert_eq!(
+            disposition(&owner, f.settlement_id).await,
+            None,
+            "round {round}: and nothing may be concluded from silence"
+        );
+        let why = why.unwrap_or_default();
+        assert!(
+            why.contains("could not ask"),
+            "the reason must say we could not ask, not that the chain answered; got {why:?}"
+        );
+        assert!(
+            !why.contains("of 3"),
+            "and it must not pretend to be spending a bound; got {why:?}"
+        );
+        wait_is_over(&owner, f.job).await;
+    }
+
+    sweep(&owner, &f.tenant, &f.settlement_ref).await;
+}
+
 /// The ordinary case, and the CONTRAST that stops the test above passing for the
 /// wrong reason: with both parties ours, ONE drain is enough and the disposition
 /// is `recorded`.
@@ -445,8 +542,8 @@ async fn a_settlement_whose_parties_we_custody_is_recorded_in_one_drain() {
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
     let f = seed(&owner, 2, true, false).await;
 
-    drain(&chain_url, f.job).await;
-    let (state, _, deferrals, _) = job_row(&owner, f.job).await;
+    drain(&chain_url, f.job, &mut ChainSaysNo).await;
+    let (state, _, deferrals, _, _) = job_row(&owner, f.job).await;
     assert_eq!(state, "done", "nothing here needs the chain");
     assert_eq!(deferrals, 0, "and nothing waited");
     assert_eq!(
@@ -481,8 +578,8 @@ async fn a_finalized_settlement_is_recorded_as_cleared() {
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
     let f = seed(&owner, 3, true, true).await;
 
-    drain(&chain_url, f.job).await;
-    let (state, _, _, _) = job_row(&owner, f.job).await;
+    drain(&chain_url, f.job, &mut ChainSaysNo).await;
+    let (state, _, _, _, _) = job_row(&owner, f.job).await;
     assert_eq!(state, "done");
     assert_eq!(
         disposition(&owner, f.settlement_id).await.as_deref(),
@@ -496,6 +593,54 @@ async fn a_finalized_settlement_is_recorded_as_cleared() {
             .await
             .unwrap();
     assert_eq!(legs, 1, "and its legs come from the harvest, which kept them");
+
+    sweep(&owner, &f.tenant, &f.settlement_ref).await;
+}
+
+/// R45(b) — FINALIZED WINS, and this is Sitting Five's cleared case.
+///
+/// A stranger's settlement, refused, `03` on chain, and only THEN drained. The
+/// parties are not ours and the chain would answer `Absent` for both — but the
+/// settlement is history, so waiting cannot change who is on it and the first
+/// drain concludes. Before ruling 45(b) this waited three drains and then called
+/// itself `unindexed`, which is a true fact about the parties and the wrong
+/// answer about the settlement.
+#[tokio::test]
+async fn a_finalized_settlement_is_cleared_even_when_no_party_resolves() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    fiamora_chain_gateway::warm_dart_parameters();
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let f = seed(&owner, 6, false, true).await;
+
+    drain(&chain_url, f.job, &mut ChainSaysNo).await;
+    let (state, _, deferrals, absent, _) = job_row(&owner, f.job).await;
+    assert_eq!(state, "done", "one drain — the chain is already done with it");
+    assert_eq!(deferrals, 0, "and nothing waited");
+    assert_eq!(absent, 0, "and the bound was never touched");
+    assert_eq!(
+        disposition(&owner, f.settlement_id).await.as_deref(),
+        Some("cleared"),
+        "finalized wins over an unresolved party — ruling 45(b)"
+    );
+
+    // AND THE LEG STILL SAYS WHAT IT HOLDS. `cleared` is about the settlement;
+    // the key kinds are about the parties, and both facts survive together.
+    let kinds: (String, String) = sqlx::query_as(
+        "select sender_key_kind, receiver_key_kind from chain_settlement_legs
+          where settlement_id = $1",
+    )
+    .bind(f.settlement_id)
+    .fetch_one(&owner)
+    .await
+    .expect("the leg");
+    assert_eq!(
+        kinds,
+        ("encryption".to_string(), "encryption".to_string()),
+        "a party that did not resolve is recorded by the key the leg carries"
+    );
 
     sweep(&owner, &f.tenant, &f.settlement_ref).await;
 }
@@ -522,8 +667,8 @@ async fn an_unharvested_settlement_still_waits_for_the_watcher() {
         .await
         .expect("un-harvest it");
 
-    drain(&chain_url, f.job).await;
-    let (state, _, _, why) = job_row(&owner, f.job).await;
+    drain(&chain_url, f.job, &mut ChainSaysNo).await;
+    let (state, _, _, _, why) = job_row(&owner, f.job).await;
     assert_eq!(state, "queued", "with no harvested event there is nothing to read");
     let why = why.unwrap_or_default();
     assert!(

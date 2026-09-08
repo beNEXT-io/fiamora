@@ -1316,6 +1316,7 @@ async fn run_job(
     master: &crate::keys::EnvMasterSeed,
     salt: &[u8],
     job: &crate::jobs::Job,
+    index: &mut impl PartyIndex,
 ) -> Result<JobOutcome> {
     match job.kind.as_str() {
         "tokenize" => run_tokenize_job(db, config, master, salt, job)
@@ -1327,7 +1328,7 @@ async fn run_job(
         "settle" => run_settle_job(db, config, master, job).await,
         "mediate" => run_mediate_job(db, config, master, job).await,
         "revert" => run_revert_job(db, config, master, job).await,
-        "ingest" => run_ingest_job(db, config, master, job).await,
+        "ingest" => run_ingest_job(db, master, job, index).await,
         other => anyhow::bail!(
             "no runner for job kind {other:?} — it is claimable but not executable, \
              which would mark work done that never ran"
@@ -1359,6 +1360,28 @@ pub async fn claim_and_run(
     salt: &[u8],
     only: Option<uuid::Uuid>,
 ) -> Result<Option<crate::jobs::Job>> {
+    let mut index = ChainPartyIndex::new(&config.node_ws);
+    claim_and_run_with(db, config, master, salt, only, &mut index).await
+}
+
+/// As `claim_and_run`, with the party index named by the caller.
+///
+/// EXISTS FOR ONE REASON, and it is ruling 45(a)'s. The `Absent` branch — the
+/// chain answering "I have no such account" — could otherwise only be reached in
+/// a test by pointing at a dead socket, which produces `Unreadable`. Under the
+/// defect those were the same value, so the test that was supposed to prove the
+/// bound was reaching it through the bug. A branch a test can only reach through
+/// the defect is a branch no test covers.
+///
+/// No test double ships here: `PartyIndex` is public and a test writes its own.
+pub async fn claim_and_run_with(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    salt: &[u8],
+    only: Option<uuid::Uuid>,
+    index: &mut impl PartyIndex,
+) -> Result<Option<crate::jobs::Job>> {
     let Some(job) = claim_next(db, only).await? else {
         return Ok(None);
     };
@@ -1368,7 +1391,7 @@ pub async fn claim_and_run(
     // road: the operator read the right error against the wrong job.
     println!("▶ {} job {} (attempt {})", job.kind, job.id, job.attempts);
 
-    match run_job(db, config, master, salt, &job).await {
+    match run_job(db, config, master, salt, &job, index).await {
         Ok(JobOutcome::Done) => {
             crate::jobs::done(db, &job).await?;
             println!("  job done");
@@ -4085,29 +4108,31 @@ async fn run_revert_job(
 /// from Postgres. Only a STRANGER needs the chain — and every external
 /// settlement has at least one, or we would have raised it ourselves.
 ///
-/// # The chain is asked LAZILY, and its failure DEGRADES
+/// # The chain is asked LAZILY, and only about strangers
 ///
-/// Ours cost no read at all, so the node is dialled only when a stranger is
-/// actually met — `dial` is called, not passed. Before ruling 36 the runner
-/// dialled unconditionally at the top of the job, which meant a settlement whose
-/// parties were both ours still failed on a socket, and R36's behaviour could
-/// not be covered without a node at all.
+/// Ours cost no read at all, so the index is consulted only when a party is not
+/// in custody. Before ruling 36 the runner dialled unconditionally at the top of
+/// the job, so a settlement whose parties were both ours still failed on a
+/// socket, and R36's behaviour could not be covered without a node at all.
 ///
-/// And a chain-facing failure is `Ok(None)` here, not `Err`: ruling 34's
-/// partition says a read we cannot perform degrades, while our own database
-/// still halts. The CALLER decides what an unresolved party means, and it counts
-/// the wait rather than propagating a socket error into a job failure.
+/// # Three answers, not two — ruling 45(a)
 ///
-/// `EncryptionKeyAccount` returning `None` is the same shape and deliberately
-/// indistinguishable from it: the index answers `None` both to a key that has not
-/// been registered YET and to one that never will be. Nothing here can tell them
-/// apart, which is why the bound exists.
+/// This returned `Option`, folding "the chain says it has no such account" into
+/// "we could not ask". The ingest's bound counted both, so a node outage lasting
+/// three drains recorded a false `unindexed`. A chain-facing failure still
+/// DEGRADES rather than halting (ruling 34's partition) — it is a wait — but it
+/// is a different wait, and only `Absent` is evidence about the chain.
+///
+/// `Absent` remains deliberately ambiguous between "not registered YET" and
+/// "never will be", because the index answers the same thing to both. That
+/// ambiguity is what the bound is for. `Unreadable` is not ambiguous; it is
+/// simply not an answer.
 async fn account_key_for(
     db: &crate::db::ChainDb,
-    dial: &mut ChainDial<'_>,
+    index: &mut impl PartyIndex,
     tenant: uuid::Uuid,
     encryption_key: &polymesh_dart::EncryptionPublicKey,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<PartyLookup> {
     let ours = encryption_key.encode();
     let probe = ours.clone();
     let held: Option<Vec<u8>> = db
@@ -4129,29 +4154,87 @@ async fn account_key_for(
             })
         })
         .await?;
-    if held.is_some() {
-        return Ok(held);
+    if let Some(k) = held {
+        return Ok(PartyLookup::Found(k));
     }
 
-    // THE ONE READ. A stranger's mapping lives only on chain, and the row we
-    // write from it is what stops anything reading it again.
-    let key: crate::polymesh::types::polymesh_dart::bp::keys::EncryptionPublicKey =
-        Decode::decode(&mut &ours[..]).context("the encryption key as the chain's own type")?;
-    let Some(api) = dial.get().await else {
-        // The node is unreachable. That is a wait, not a verdict — and the
-        // reason is recorded so the RECORD can tell apart what the bound cannot.
-        return Ok(None);
-    };
-    match api
-        .query()
-        .confidential_assets()
-        .encryption_key_account(key)
-        .await
-    {
-        Ok(found) => Ok(found.map(|k| k.encode())),
-        Err(e) => {
-            eprintln!("  EncryptionKeyAccount unreadable, treated as a wait: {e}");
-            Ok(None)
+    // THE ONE READ, and only for a stranger.
+    index.account_for(encryption_key).await
+}
+/// WHAT THE PARTY INDEX SAID — ruling 45(a), and the distinction is the ruling.
+///
+/// `Absent` and `Unreadable` were one `None` and the ingest's bound counted
+/// both, so three refused sockets during a node outage recorded a settlement as
+/// permanently `unindexed`. "Not indexed by the chain" is a claim ABOUT THE
+/// CHAIN; a read we could not perform is not weak evidence for it, it is none.
+pub enum PartyLookup {
+    /// The chain has an account for this encryption key.
+    Found(Vec<u8>),
+    /// The chain ANSWERED, and it has no account for this key. The only answer
+    /// that may advance the bound.
+    Absent,
+    /// We could not ask. Says nothing about the chain; never advances the bound.
+    Unreadable(String),
+}
+
+/// The chain's map from an encryption key to an account key.
+///
+/// A trait so the ANSWERED-`Absent` path can be driven without a node (C54).
+/// Before this, the only way to reach `Absent` in a test was to point at a dead
+/// socket — which produced `Unreadable` and, under the defect, was
+/// indistinguishable. A test that can only reach a branch through the bug is not
+/// a test of that branch.
+///
+/// No test double lives here: the trait is public and a test writes its own.
+pub trait PartyIndex {
+    fn account_for(
+        &mut self,
+        encryption_key: &polymesh_dart::EncryptionPublicKey,
+    ) -> impl std::future::Future<Output = Result<PartyLookup>> + Send;
+}
+
+/// The real index: the chain, dialled on first need.
+pub struct ChainPartyIndex<'a> {
+    dial: ChainDial<'a>,
+}
+
+impl<'a> ChainPartyIndex<'a> {
+    pub fn new(node_ws: &'a str) -> Self {
+        Self {
+            dial: ChainDial::new(node_ws),
+        }
+    }
+}
+
+impl PartyIndex for ChainPartyIndex<'_> {
+    async fn account_for(
+        &mut self,
+        encryption_key: &polymesh_dart::EncryptionPublicKey,
+    ) -> Result<PartyLookup> {
+        let ours = encryption_key.encode();
+        let key: crate::polymesh::types::polymesh_dart::bp::keys::EncryptionPublicKey =
+            match Decode::decode(&mut &ours[..]) {
+                Ok(k) => k,
+                // OUR OWN CONVERSION, so this one is not a chain failure — but
+                // it is still not the chain saying "no". Unreadable.
+                Err(e) => return Ok(PartyLookup::Unreadable(format!("the key did not decode: {e}"))),
+            };
+        let Some(api) = self.dial.get().await else {
+            return Ok(PartyLookup::Unreadable(
+                "the node could not be reached".into(),
+            ));
+        };
+        match api
+            .query()
+            .confidential_assets()
+            .encryption_key_account(key)
+            .await
+        {
+            Ok(Some(k)) => Ok(PartyLookup::Found(k.encode())),
+            Ok(None) => Ok(PartyLookup::Absent),
+            Err(e) => Ok(PartyLookup::Unreadable(format!(
+                "EncryptionKeyAccount was unreadable: {e}"
+            ))),
         }
     }
 }
@@ -4264,9 +4347,9 @@ const INGEST_PARTY_ATTEMPTS: i32 = 3;
 
 async fn run_ingest_job(
     db: &crate::db::ChainDb,
-    config: &Config,
     master: &crate::keys::EnvMasterSeed,
     job: &crate::jobs::Job,
+    index: &mut impl PartyIndex,
 ) -> Result<JobOutcome> {
     let settlement_id: uuid::Uuid = job
         .domain_ref
@@ -4348,8 +4431,6 @@ async fn run_ingest_job(
         master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
     };
     let catalogue = crate::watcher::seat_catalogue(db).await?;
-    // OPENED ON FIRST NEED. A settlement whose parties are all ours never dials.
-    let mut dial = ChainDial::new(&config.node_ws);
 
     // HAS THE CHAIN ALREADY CLOSED IT? Read from OUR harvest, never from
     // storage: the pallet clears a finalized settlement's keys in the same
@@ -4375,12 +4456,13 @@ async fn run_ingest_job(
         .await?;
 
     let legs = crate::watcher::legs_of(&payload)?;
-    // A party we could not resolve. `true` once any leg carries one, which is
-    // what turns this job's outcome from `recorded` into a wait and then into
-    // `unindexed`.
-    let mut unresolved: Option<String> = None;
+    // THE TWO WAITS, KEPT APART — ruling 45(a). `absent` is the chain answering
+    // "no such account"; `unreadable` is our failure to ask. Only the first may
+    // ever advance the bound.
+    let mut absent: Option<String> = None;
+    let mut unreadable: Option<String> = None;
     let mut rows: Vec<LegRow> = Vec::new();
-    for (index, raw) in legs.iter().enumerate() {
+    for (leg_index, raw) in legs.iter().enumerate() {
         let encrypted = <polymesh_dart::LegEncrypted as Decode>::decode(&mut &raw[..])
             .context("a harvested leg did not decode")?;
         let Some(opened) = crate::watcher::try_open_leg(&seat.inner().enc, &catalogue, &encrypted)
@@ -4389,35 +4471,41 @@ async fn run_ingest_job(
             // asset we hold a seat on, so we cannot read it and do not record
             // it. Skipped rather than failed — the settlement is still ours to
             // the extent of the legs we CAN open.
-            println!("  ingest: leg {index} opens under none of our seats — not recorded");
+            println!("  ingest: leg {leg_index} opens under none of our seats — not recorded");
             continue;
         };
 
-        let sender = account_key_for(db, &mut dial, tenant, &opened.sender).await?;
-        let receiver = account_key_for(db, &mut dial, tenant, &opened.receiver).await?;
+        let sender_lookup = account_key_for(db, index, tenant, &opened.sender).await?;
+        let receiver_lookup = account_key_for(db, index, tenant, &opened.receiver).await?;
 
-        // WHAT THE LEG CARRIES, when the index cannot say what we custody. Both
-        // are 32 bytes and the width CHECK cannot tell them apart, so the row
-        // says which kind it holds (migration 0045).
-        let mut kind_of = |resolved: Option<Vec<u8>>,
+        // WHAT THE LEG CARRIES, when the index cannot give us what we custody.
+        // Both keys are 32 bytes and the width CHECK cannot tell them apart, so
+        // the row says which kind it holds (migration 0045).
+        let mut kind_of = |lookup: PartyLookup,
                            published: &polymesh_dart::EncryptionPublicKey,
                            side: &str|
-         -> Result<(Vec<u8>, &'static str)> {
-            match resolved {
-                Some(k) => Ok((k, "account")),
-                None => {
-                    unresolved.get_or_insert_with(|| {
-                        format!("leg {index}'s {side} is not indexed by the chain")
+         -> (Vec<u8>, &'static str) {
+            match lookup {
+                PartyLookup::Found(k) => (k, "account"),
+                PartyLookup::Absent => {
+                    absent.get_or_insert_with(|| {
+                        format!("leg {leg_index}'s {side} is not indexed by the chain")
                     });
-                    Ok((published.encode(), "encryption"))
+                    (published.encode(), "encryption")
+                }
+                PartyLookup::Unreadable(why) => {
+                    unreadable.get_or_insert_with(|| {
+                        format!("leg {leg_index}'s {side} could not be looked up — {why}")
+                    });
+                    (published.encode(), "encryption")
                 }
             }
         };
-        let (sender, sender_kind) = kind_of(sender, &opened.sender, "sender")?;
-        let (receiver, receiver_kind) = kind_of(receiver, &opened.receiver, "receiver")?;
+        let (sender, sender_kind) = kind_of(sender_lookup, &opened.sender, "sender");
+        let (receiver, receiver_kind) = kind_of(receiver_lookup, &opened.receiver, "receiver");
 
         rows.push(LegRow {
-            leg_id: i16::try_from(index).context("a leg index does not fit a smallint")?,
+            leg_id: i16::try_from(leg_index).context("a leg index does not fit a smallint")?,
             sender,
             receiver,
             amount: i64::try_from(opened.amount).context("a leg amount does not fit an i64")?,
@@ -4426,11 +4514,25 @@ async fn run_ingest_job(
         });
     }
 
-    // THE WAIT, BOUNDED. `job.deferrals` is the count `defer` keeps and `attempts`
-    // cannot: `claim` increments attempts and `defer` gives it back, so attempts
-    // is 1 on every drain of a job that keeps waiting.
-    if let Some(what) = &unresolved {
-        let attempt = job.deferrals + 1;
+    // FINALIZED WINS — ruling 45(b). The chain is DONE with this settlement, so
+    // no amount of waiting can change who is on it; the legs' key kinds already
+    // say what each column holds. Waiting here would defer a settlement whose
+    // every remaining fact is already in the harvest, which is the same
+    // useless honesty ruling 36 exists to end.
+    let disposition = if finalized {
+        "cleared"
+    } else if let Some(what) = &unreadable {
+        // WE COULD NOT ASK, so we have learned nothing about the chain and the
+        // bound is untouched (ruling 45(a)). This wait is unbounded on purpose:
+        // a node outage must never age into a false statement about a party.
+        let why = format!("{what} — could not ask; the bound is not spent");
+        println!("  waiting: {why}");
+        crate::jobs::defer(db, job, &why).await?;
+        return Ok(JobOutcome::Deferred);
+    } else if let Some(what) = &absent {
+        // THE CHAIN ANSWERED. `absent_reads` is the count, never `deferrals`:
+        // a deferral for any other reason must not advance this.
+        let attempt = job.absent_reads + 1;
         if attempt < INGEST_PARTY_ATTEMPTS {
             let why = format!(
                 "{what} — attempt {attempt} of {INGEST_PARTY_ATTEMPTS}; a settlement can \
@@ -4438,18 +4540,13 @@ async fn run_ingest_job(
                  than wrong"
             );
             println!("  waiting: {why}");
-            crate::jobs::defer(db, job, &why).await?;
+            crate::jobs::defer_absent(db, job, &why).await?;
             return Ok(JobOutcome::Deferred);
         }
         println!(
-            "  ingest: {what} after {attempt} attempts — recording what the chain published"
+            "  ingest: {what} after {attempt} answers from the chain — recording what it published"
         );
-    }
-
-    let disposition = if unresolved.is_some() {
         "unindexed"
-    } else if finalized {
-        "cleared"
     } else {
         "recorded"
     };

@@ -41,6 +41,9 @@ pub struct Job {
     /// How many times this job has been EARLY — ruling 36. Never decrements.
     /// See `defer`, and `chain_jobs.deferrals` in migration 0045.
     pub deferrals: i32,
+    /// Of those waits, how many were the CHAIN ANSWERING "no such account" —
+    /// ruling 45(a). A strict subset of `deferrals`; see `defer_absent`.
+    pub absent_reads: i32,
     /// The command's own parameters (C29). See `chain_jobs.params`.
     pub params: Option<serde_json::Value>,
 }
@@ -114,7 +117,8 @@ pub async fn claim(db: &ChainDb, kind: &str, only: Option<Uuid>) -> Result<Optio
                         last_attempt_at = now()
                   where id = $1
                     and state = 'queued'
-              returning id, tenant_id, kind, domain_ref, attempts, deferrals, params",
+              returning id, tenant_id, kind, domain_ref, attempts, deferrals,
+                        absent_reads, params",
             )
             .bind(id)
             .fetch_optional(&mut **tx)
@@ -129,6 +133,7 @@ pub async fn claim(db: &ChainDb, kind: &str, only: Option<Uuid>) -> Result<Optio
                 domain_ref: r.get("domain_ref"),
                 attempts: r.get("attempts"),
                 deferrals: r.get("deferrals"),
+                absent_reads: r.get("absent_reads"),
                 params: r.get("params"),
             }))
         })
@@ -277,6 +282,44 @@ pub async fn defer(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
             .execute(&mut **tx)
             .await
             .context("defer a job whose precondition is not met")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// A wait caused by the CHAIN ANSWERING that it has no such account.
+///
+/// # Why this is not a flag on `defer`
+///
+/// Ruling 45(a). `defer` counts waits; this counts the one KIND of wait that is
+/// evidence about the chain. The ingest's bound reads `absent_reads`, so a node
+/// outage — however long — can never spend it: three refused sockets say nothing
+/// whatsoever about whether a party is registered, and recording `unindexed`
+/// from them is a false statement about a party who may be perfectly well known.
+///
+/// Every absent read is also a deferral, which is why this increments both and
+/// why the CHECK `absent_reads <= deferrals` holds.
+pub async fn defer_absent(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
+    let id = job.id;
+    let why = why.to_string();
+    db.with_tenant(job.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "update chain_jobs
+                    set state = 'queued',
+                        attempts = greatest(attempts - 1, 0),
+                        deferrals = deferrals + 1,
+                        absent_reads = absent_reads + 1,
+                        next_attempt_at = now() + interval '30 seconds',
+                        last_error = $2
+                  where id = $1",
+            )
+            .bind(id)
+            .bind(&why)
+            .execute(&mut **tx)
+            .await
+            .context("defer a job whose party the chain says it does not know")?;
             Ok(())
         })
     })

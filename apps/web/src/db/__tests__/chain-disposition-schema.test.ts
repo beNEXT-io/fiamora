@@ -230,11 +230,57 @@ describe("0045: the ingest names its disposition", () => {
           [TENANT_A, "0045-counter-proof"],
         );
         expect(r.rows[0].deferrals).toBe(0);
+        // ISOLATED, like the platform-origin proof above. 0046's subset CHECK
+        // (`absent_reads <= deferrals`) fires FIRST on a negative `deferrals`,
+        // so leaving it standing would prove 0046's constraint works and say
+        // nothing about this one. Found by running the file after 0046 landed.
+        await c.query(
+          `alter table chain_jobs drop constraint chain_jobs_absent_reads_within_deferrals`,
+        );
         await expect(
           c.query(`update chain_jobs set deferrals = -1 where domain_ref = $1`, [
             "0045-counter-proof",
           ]),
         ).rejects.toThrow(/chain_jobs_deferrals_nonnegative/);
+      });
+    });
+
+    /**
+     * 0046, R45(a) — THE COUNTER THAT MAY SPEND THE BOUND.
+     *
+     * A strict subset of `deferrals`: every absent read is a wait, not every
+     * wait is an absent read. The CHECK is what stops the bound being advanced
+     * by something that never waited.
+     */
+    it("counts the chain's answers apart, and never more of them than waits", async () => {
+      await rolledBack(async (c) => {
+        const r = await c.query(
+          `insert into chain_jobs (tenant_id, kind, domain_ref)
+           values ($1, 'ingest', $2) returning deferrals, absent_reads`,
+          [TENANT_A, "0046-answers"],
+        );
+        expect(r.rows[0]).toEqual({ deferrals: 0, absent_reads: 0 });
+        await expect(
+          c.query(`update chain_jobs set absent_reads = -1 where domain_ref = $1`, [
+            "0046-answers",
+          ]),
+        ).rejects.toThrow(/chain_jobs_absent_reads_nonnegative/);
+      });
+    });
+
+    it("refuses more answers than waits — an answer is always also a wait", async () => {
+      await rolledBack(async (c) => {
+        await c.query(
+          `insert into chain_jobs (tenant_id, kind, domain_ref, deferrals, absent_reads)
+           values ($1, 'ingest', $2, 2, 2)`,
+          [TENANT_A, "0046-subset"],
+        );
+        await expect(
+          c.query(
+            `update chain_jobs set absent_reads = 3 where domain_ref = $1`,
+            ["0046-subset"],
+          ),
+        ).rejects.toThrow(/chain_jobs_absent_reads_within_deferrals/);
       });
     });
 

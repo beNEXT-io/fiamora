@@ -1996,6 +1996,21 @@ export const chainJobs = pgTable(
      * decrements.
      */
     deferrals: integer("deferrals").notNull().default(0),
+    /**
+     * HOW MANY TIMES THE CHAIN ANSWERED "I HAVE NO SUCH ACCOUNT" — ruling 45(a).
+     *
+     * A strict subset of `deferrals`, and the distinction is the whole point.
+     * "Not indexed by the chain" is a CLAIM ABOUT THE CHAIN, and only the chain
+     * answering can be evidence for it. A read we could not perform — a node
+     * down, a socket refused, a decode that failed — is not a small amount of
+     * that evidence; it is none of it.
+     *
+     * The ingest's bound counts THIS, never `deferrals`. Counting deferrals
+     * meant three failed dials during a node outage recorded a settlement as
+     * permanently unindexed, which is a false statement about a party who may be
+     * perfectly well registered.
+     */
+    absentReads: integer("absent_reads").notNull().default(0),
     lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
     /** A typed refusal code or a fault sentinel — never a raw driver message. */
@@ -2055,6 +2070,14 @@ export const chainJobs = pgTable(
     ),
     check("chain_jobs_attempts_nonnegative", sql`${t.attempts} >= 0`),
     check("chain_jobs_deferrals_nonnegative", sql`${t.deferrals} >= 0`),
+    check("chain_jobs_absent_reads_nonnegative", sql`${t.absentReads} >= 0`),
+    /**
+     * AND IT CANNOT EXCEED THE WAITS IT IS A SUBSET OF. Every absent read is a
+     * deferral; not every deferral is an absent read. A row where it were
+     * greater would mean the bound had been advanced by something that never
+     * waited.
+     */
+    check("chain_jobs_absent_reads_within_deferrals", sql`${t.absentReads} <= ${t.deferrals}`),
   ],
 );
 
