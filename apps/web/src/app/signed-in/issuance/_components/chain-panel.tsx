@@ -1,4 +1,5 @@
 import type { ChainPanelView } from "@/modules/chain";
+import { ChainStatus } from "./shared";
 
 /**
  * THE CHAIN PANEL — SPEC-0004 C48, operator-only (rule 12).
@@ -244,6 +245,14 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
                     EXISTS on chain and the investor holds nothing yet. */}
                 <span className="rounded bg-neutral-200 px-2 py-0.5 text-xs font-medium text-neutral-800">
                   {s.domainState}
+                </span>
+                {/* AND THE CHAIN'S OWN STATE BESIDE IT — ruling 48. Founder
+                    decision 1 is about OUR settlements: the operator window
+                    gains its quiet cleared mark when 03 lands after the claim,
+                    and this row showed `domainState` alone. Same component as
+                    the strangers' section — one home, not a copy. */}
+                <span className="text-xs text-neutral-600">
+                  <ChainStatus status={s.chainStatus} />
                 </span>
                 <span className="text-xs text-neutral-500">order</span>
                 <span className="font-mono text-xs text-neutral-700">

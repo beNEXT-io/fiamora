@@ -98,6 +98,44 @@ import type {
  * process. A module-level singleton would make that substitution a global
  * mutation, which is the shape that leaks between test files.
  */
+/**
+ * THE LATEST STATUS BYTE PER SETTLEMENT, from the harvest — ONE home.
+ *
+ * `SettlementStatusUpdated` carries one byte: 0 Pending, 1 Executed, 2
+ * Rejected, 3 Finalized. `distinct on` ordered by (block, event_index)
+ * DESCENDING takes the most recent, which is what "the chain's state now"
+ * means — an earlier Executed must not shadow a later Finalized.
+ *
+ * Read by BOTH panel sections, ours and the strangers' (ruling 48), because the
+ * operator's question is the same on either: does the chain agree with our
+ * record. Written once, because two copies of a `distinct on` drift the first
+ * time one of them learns something.
+ *
+ * `.rows`, NOT the result — `tx.execute` returns a driver result object and
+ * iterating it directly throws "statuses is not iterable".
+ *
+ * NO `Number(...)`: `money-boundary` bans it across all of `src` — it is the
+ * quiet route back to a float and loses precision above 2^53 — and `get_byte`
+ * is `int4`, which node-pg parses to a JS number already.
+ */
+async function latestChainStatusByRef(
+  tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+): Promise<Map<string, number>> {
+  const statuses = await tx.execute(sql`
+    select distinct on (e.settlement_ref)
+           e.settlement_ref as ref,
+           get_byte(e.payload, octet_length(e.payload) - 1)::int as status
+      from chain_events e
+     where e.kind = 'ConfidentialAssets.SettlementStatusUpdated'
+     order by e.settlement_ref, e.block_number desc, e.event_index desc
+  `);
+  const byRef = new Map<string, number>();
+  for (const row of statuses.rows as Array<{ ref: Buffer | null; status: number }>) {
+    if (row.ref) byRef.set(row.ref.toString("hex"), row.status);
+  }
+  return byRef;
+}
+
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
    *
@@ -471,12 +509,20 @@ export class ChainSeam {
           .from(chainSettlements)
           .where(inArray(chainSettlements.orderId, [...orderIds]))
           .orderBy(asc(chainSettlements.createdAt));
+        // OURS GET THE CHAIN'S OWN STATE TOO — ruling 48. Founder decision 1 is
+        // about the settlements WE raise: the operator window gains its quiet
+        // cleared mark when 03 lands after the claim, and this section showed
+        // `domainState` alone. Same read as the strangers' section, one home.
+        const byRef = await latestChainStatusByRef(tx);
         return rows.map((r) => ({
           id: r.id,
           orderId: r.orderId!,
           domainState: r.domainState as SettlementSummary["domainState"],
           settlementRef: r.settlementRef ? `0x${r.settlementRef.toString("hex")}` : null,
           createdAt: r.createdAt,
+          chainStatus: r.settlementRef
+            ? (byRef.get(r.settlementRef.toString("hex")) ?? null)
+            : null,
         }));
       }),
       withTenant(ref.tenantId, async (tx) => {
@@ -753,31 +799,7 @@ export class ChainSeam {
         provisioned.map((p) => [p.key.toString("hex"), p.participationId] as const),
       );
 
-      // THE LATEST STATUS BYTE PER SETTLEMENT, from the harvest.
-      //
-      // `distinct on` ordered by (block, event_index) DESC takes the most
-      // recent, which is what "the chain's state now" means — an earlier
-      // Executed must not shadow a later Finalized.
-      // `.rows`, NOT the result — `tx.execute` returns a driver result object
-      // and iterating it directly throws "statuses is not iterable". The
-      // panel's five reads caught it.
-      const statuses = await tx.execute(sql`
-        select distinct on (e.settlement_ref)
-               e.settlement_ref as ref,
-               get_byte(e.payload, octet_length(e.payload) - 1)::int as status
-          from chain_events e
-         where e.kind = 'ConfidentialAssets.SettlementStatusUpdated'
-         order by e.settlement_ref, e.block_number desc, e.event_index desc
-      `);
-      const byRef = new Map<string, number>();
-      // NO `Number(...)` HERE, and the guard is right to insist. `money-boundary`
-      // bans it across all of `src` because it is the quiet route back to a
-      // float and loses precision above 2^53. `get_byte` is `int4`, which
-      // node-pg already parses to a JS number, so the cast bought nothing and
-      // cost the boundary its meaning.
-      for (const row of statuses.rows as Array<{ ref: Buffer | null; status: number }>) {
-        if (row.ref) byRef.set(row.ref.toString("hex"), row.status);
-      }
+      const byRef = await latestChainStatusByRef(tx);
 
       const bySettlement = new Map<string, IngestedSettlementView>();
       for (const row of rows) {

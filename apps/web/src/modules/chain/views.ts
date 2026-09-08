@@ -287,6 +287,14 @@ export interface SettlementSummary {
   /** The chain's own identity for it, hex. `null` until a proof has been built. */
   readonly settlementRef: string | null;
   readonly createdAt: Date;
+  /**
+   * THE CHAIN'S OWN STATUS BYTE, beside the record's word — ruling 48.
+   *
+   * Same field, same meaning and the same read as the ingested view's: the
+   * operator's question is identical on our settlements and on strangers'.
+   * Null until the chain has published one.
+   */
+  readonly chainStatus: number | null;
 }
 
 /**

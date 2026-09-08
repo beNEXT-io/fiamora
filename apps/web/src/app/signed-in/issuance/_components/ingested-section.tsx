@@ -1,5 +1,5 @@
 import type { IngestDisposition, IngestedForRefusal } from "@/modules/platform";
-import { Banner, type BannerCode } from "./shared";
+import { Banner, type BannerCode, ChainStatus } from "./shared";
 
 /**
  * INGESTED SETTLEMENTS AWAITING A VERDICT — SPEC-0004 R2, ruling 31.
@@ -47,22 +47,6 @@ import { Banner, type BannerCode } from "./shared";
  * screen, so the words may be specific — but they still say what happened and
  * what it means for them, never the column's value.
  */
-/**
- * THE CHAIN'S FOUR STATES, in the operator's words — founder decision 1.
- *
- * Shown BESIDE the record's word, never instead of it. Our word and the chain's
- * state answer different questions, and the panel is the one surface where a
- * divergence between them has to be visible — the investor sees only ours
- * (C52), which is why this map lives here and nothing on `/m/[slug]/invest`
- * imports it.
- */
-const CHAIN_STATUS_WORDS: Record<number, string> = {
-  0: "chain: pending",
-  1: "chain: executed",
-  2: "chain: rejected",
-  3: "chain: finalized",
-};
-
 const INGEST_WORDS: Record<IngestDisposition, string> = {
   recorded: "Legs read back — every party is one you hold.",
   unindexed: "A party is not indexed by the chain, and will not be. Recorded from what the chain published.",
@@ -114,21 +98,7 @@ export function IngestedSection({
                 </span>
                 <span className="text-xs text-neutral-600">
                   raised {s.createdAt.toISOString().slice(0, 16).replace("T", " ")}
-                  {s.chainStatus !== null ? (
-                    <>
-                      {" · "}
-                      <span className="font-mono">
-                        {CHAIN_STATUS_WORDS[s.chainStatus] ?? `chain: ${s.chainStatus}`}
-                      </span>
-                      {/* A QUIET MARK, not a banner. `03` means the chain is
-                          done with this settlement and has cleared its storage;
-                          it changes nothing about our record and the operator
-                          should be able to see that it changed nothing. */}
-                      {s.chainStatus === 3 ? (
-                        <span className="ml-1 text-neutral-500">· cleared</span>
-                      ) : null}
-                    </>
-                  ) : null}
+                  <ChainStatus status={s.chainStatus} />
                 </span>
               </div>
 
