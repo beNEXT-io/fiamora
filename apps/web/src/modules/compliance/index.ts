@@ -55,7 +55,31 @@ import {
 export const GRANT_ACTIONS = ["GRANT_PARTICIPATION", "GRANT_VERIFICATION"] as const;
 export type GrantAction = (typeof GRANT_ACTIONS)[number];
 
-export const RULESET_JUDGED_ACTIONS = ["VIEW_OFFERING", "INVEST", "SELL", "WITHDRAW"] as const;
+/**
+ * `SETTLE` IS THE VERDICT'S SECOND RUN — ADR-0020, ruling 42(b).
+ *
+ * ADR-0020 says the verdict runs twice: once at order time, once at settlement
+ * time. `INVEST` is the first; `SETTLE` is the second, and putting them in one
+ * family is that decision made legible rather than described.
+ *
+ * IT BELONGS HERE AND NOWHERE ELSE. It is not a `GRANT_`, which is platform
+ * gating with no rulebook, and it is not `REFUSE_SETTLEMENT`, which is the
+ * stranger's letter — no defendant, no ruleset, never allowed. A settlement-time
+ * judgement has a defendant (the investor) and is judged under the offering's
+ * pinned ruleset, which is exactly what this family means.
+ *
+ * NO NEW DDL, and that is the point: 0043's biconditionals already bind any
+ * action that is neither `GRANT\_%` nor `REFUSE_SETTLEMENT` to a non-null
+ * `ruleset_version` and a non-null `subject_id`. A malformed settlement-time
+ * verdict is refused by the database, not by a branch here.
+ */
+export const RULESET_JUDGED_ACTIONS = [
+  "VIEW_OFFERING",
+  "INVEST",
+  "SELL",
+  "WITHDRAW",
+  "SETTLE",
+] as const;
 export type RulesetJudgedAction = (typeof RULESET_JUDGED_ACTIONS)[number];
 
 /**

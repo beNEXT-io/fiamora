@@ -304,4 +304,17 @@ Deliberately deferred from the target architecture, with their triggers:
   before use — where the state lives, how it is rebuilt, and what gates its use,
   which is the safety argument in the order it holds.
 
+- Automatic scheduling of the settlement-time verdict — SPEC-0004 PR 9 built the
+  judgment (`platform.judgeSettlement`, ADR-0020's second run) and drives it by
+  hand from `scripts/platform-affirm.mts`. An automatic one needs something to
+  run it on a schedule, and this repo has no scheduler. ADR-0002/0009's own
+  extraction trigger is explicit: a background workload that outlives
+  request/response gets a Postgres job table first, and real infrastructure only
+  when volume demands it — so building a scheduler to run a single verdict would
+  be bolting infrastructure on ahead of its trigger. The hand act is honest for
+  a sitting and exercises the identical code path the scheduler will later call,
+  which is what makes the deferral cheap to reverse. **Trigger: the deploy slice,
+  or a second caller needing the judgment run unattended.** **Until then**: the
+  hand act, named as one in its own output.
+
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.
