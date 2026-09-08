@@ -278,13 +278,18 @@ async fn ingest_external(
                 .context("ingest the external settlement's row")?;
 
                 if let Some(id) = id {
+                    // NAMED — P34, ruling 38. The job says which settlement it
+                    // serves in the column made for it, not only in its
+                    // `domain_ref`; `tenant_of_settlement` and every reader with
+                    // a settlement_id door can then find it without parsing.
                     sqlx::query(
-                        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
-                         values ($1, 'ingest', $2::text, 'queued')
+                        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id)
+                         values ($1, 'ingest', $2::text, 'queued', $3)
                          on conflict (kind, domain_ref) where state <> 'failed' do nothing",
                     )
                     .bind(tenant_id)
                     .bind(id.to_string())
+                    .bind(id)
                     .execute(&mut **tx)
                     .await
                     .context("raise the obligation to fill the legs")?;
@@ -3249,6 +3254,129 @@ mod tests {
         assert_eq!(
             clock_line(1, None),
             "clock : wall (no block time on this row)"
+        );
+    }
+
+    /// P34 — THE INGEST JOB THE INTERPRETER RAISES NAMES ITS SETTLEMENT.
+    ///
+    /// Every other raise (`raise_custody_job`) wrote `settlement_id`; the ingest
+    /// raise wrote only the `domain_ref`, so a reader with a settlement_id door
+    /// found every job but this one. Here the interpreter is handed nothing but
+    /// the harvest — a SettlementCreated a stranger raised in our asset, whose
+    /// leg our seat can open — and what it raises is read back by the column.
+    #[tokio::test]
+    async fn the_ingest_raise_names_its_settlement() {
+        use crate::keys::{EnvMasterSeed, MasterKeySource as _};
+        use codec::{Decode as _, Encode as _};
+        const MASTER: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+        let Some(f) = fixture(31, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let on_chain: u32 = 6031;
+        let block = f.block + 1;
+
+        // OUR SEAT on the fixture's asset, recorded as `read_asset_back` would.
+        let master = EnvMasterSeed::new(MASTER.into());
+        let seat = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let (seat_acct_bytes, seat_enc_bytes) = seat.public_key_bytes().expect("public halves");
+        let tenant: Uuid = sqlx::query_scalar("select tenant_id from chain_assets where id = $1")
+            .bind(f.chain_asset)
+            .fetch_one(&f.owner)
+            .await
+            .expect("the asset's tenant");
+        sqlx::query(
+            "insert into chain_asset_seats
+                 (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+                  is_mediator, is_auditor, observed_at)
+             values ($1,$2,0,$3,$4,true,true,now())",
+        )
+        .bind(tenant)
+        .bind(f.chain_asset)
+        .bind(&seat_acct_bytes)
+        .bind(&seat_enc_bytes)
+        .execute(&f.owner)
+        .await
+        .expect("seat row");
+        let seat_acct = polymesh_dart::AccountPublicKey::decode(&mut &seat_acct_bytes[..]).unwrap();
+        let seat_enc =
+            polymesh_dart::EncryptionPublicKey::decode(&mut &seat_enc_bytes[..]).unwrap();
+
+        // A STRANGER'S LEG in our asset, encrypted to our seat as mediator.
+        let strange = EnvMasterSeed::new(
+            "3333333333333333333333333333333333333333333333333333333333333333".into(),
+        );
+        let party = |label: crate::keys::DerivationLabel| {
+            let keys = strange.confidential(&label).expect("a stranger's keys");
+            let (_, enc) = keys.public_key_bytes().expect("public halves");
+            polymesh_dart::EncryptionPublicKey::decode(&mut &enc[..]).unwrap()
+        };
+        let from_enc = party(crate::keys::DerivationLabel::issuer("p34-from"));
+        let to_enc = party(crate::keys::DerivationLabel::investor("p34-to"));
+        let asset_state = polymesh_dart::AssetState::new::<polymesh_dart::PolymeshLimits>(
+            on_chain,
+            &[(seat_acct, seat_enc)],
+            &[seat_enc],
+        )
+        .expect("asset");
+        let (enc_keys, med_keys) = asset_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = polymesh_dart::Leg::new(from_enc, to_enc, on_chain, 250)
+            .expect("leg")
+            .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+
+        // THE HARVEST, and nothing else: no settlement row, no job.
+        let mut settlement_ref = vec![0u8; 32];
+        settlement_ref[0] = 0xc0;
+        settlement_ref[1] = 31;
+        settlement_ref[2] = 0xa1;
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&settlement_ref);
+        payload.push(0); // memo: empty
+        payload.extend_from_slice(&9999u32.encode()); // asset_root_block
+        payload.push(1 << 2); // legs: compact length 1
+        payload.extend_from_slice(&encrypted.encode());
+        sqlx::query(
+            "insert into chain_events (block_number, event_index, kind, settlement_ref, payload)
+             values ($1, 0, 'ConfidentialAssets.SettlementCreated', $2, $3)",
+        )
+        .bind(block)
+        .bind(&settlement_ref)
+        .bind(&payload)
+        .execute(&f.owner)
+        .await
+        .expect("harvested SettlementCreated");
+
+        let catalogue = crate::watcher::seat_catalogue(&f.db)
+            .await
+            .expect("the seat catalogue");
+        interpret_block(&f.db, Some((&seat.inner().enc, &catalogue)), block)
+            .await
+            .expect("the block interprets");
+
+        let settlement: Uuid = sqlx::query_scalar(
+            "select id from chain_settlements where settlement_ref = $1 and origin = 'external'",
+        )
+        .bind(&settlement_ref)
+        .fetch_one(&f.owner)
+        .await
+        .expect("the interpreter ingested the settlement's row");
+        let named: Option<Uuid> = sqlx::query_scalar(
+            "select settlement_id from chain_jobs where kind = 'ingest' and domain_ref = $1",
+        )
+        .bind(settlement.to_string())
+        .fetch_one(&f.owner)
+        .await
+        .expect("the interpreter raised the ingest job");
+        assert_eq!(
+            named,
+            Some(settlement),
+            "the ingest job must name its settlement in the column, not only in the domain_ref"
         );
     }
 
