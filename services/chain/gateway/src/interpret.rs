@@ -538,6 +538,40 @@ async fn our_legs(
     Ok(row)
 }
 
+/// WHICH SIDES OF OURS ARE AFFIRMED — ruling 47.
+///
+/// A revert discharges ONE side of ONE settlement, so the rejection has to raise
+/// one obligation per side that is actually encumbered. Both affirmed and we owe
+/// two; only the receiver's and we owe exactly that one, at `:receiver` — the
+/// case that previously raised a job which found no sender leg of ours, printed
+/// the discharged line and reported done, which is ruling 40(c)'s shape on the
+/// other side.
+async fn our_affirmed_sides(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    settlement_id: Uuid,
+) -> Result<(bool, bool)> {
+    let row: (i64, i64) = sqlx::query_as(
+        "select
+           count(*) filter (where l.sender_status = 'affirmed'
+                              and (exists (select 1 from chain_issuer_accounts i
+                                            where i.account_public_key = l.sender_account_key)
+                                or exists (select 1 from chain_investor_accounts v
+                                            where v.account_public_key = l.sender_account_key))),
+           count(*) filter (where l.receiver_status = 'affirmed'
+                              and (exists (select 1 from chain_issuer_accounts i
+                                            where i.account_public_key = l.receiver_account_key)
+                                or exists (select 1 from chain_investor_accounts v
+                                            where v.account_public_key = l.receiver_account_key)))
+           from chain_settlement_legs l
+          where l.settlement_id = $1",
+    )
+    .bind(settlement_id)
+    .fetch_one(&mut **tx)
+    .await
+    .context("which sides of ours are affirmed")?;
+    Ok((row.0 > 0, row.1 > 0))
+}
+
 /// How many legs OF OURS carry a withdrawal — ruling 34b note (d).
 ///
 /// "Ours" by the same test `our_affirmed_legs` uses: a key in either custody
@@ -826,25 +860,42 @@ async fn apply_one(
                 // A settlement with NO leg rows is ours nowhere and raises
                 // nothing, which is the behaviour the stranger's arc should have
                 // had from the start.
-                let ours = our_affirmed_legs(tx, r.settlement_id).await?;
-                if ours > 0 {
-                    sqlx::query(
-                        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
-                         values ($1, 'revert', $2::text, 'queued')
-                         on conflict (kind, domain_ref) where state <> 'failed' do nothing",
+                // ONE PER AFFIRMED SIDE OF OURS — ruling 47.
+                //
+                // It raised ONE job at the bare settlement id, and the runner
+                // reverted the sender only. Two consequences, both real: with
+                // both sides affirmed the receiver's affirmation stood, so
+                // clause (d) never saw "no leg of ours still affirmed" and the
+                // settlement read `rejected` for ever — the investor's *Not
+                // completed*, permanently. And with only the RECEIVER affirmed,
+                // the job found no sender leg of ours, printed the discharged
+                // line and reported done: ruling 40(c)'s shape, one side across.
+                //
+                // A revert discharges one side of one settlement, so the
+                // obligation is per side. `<settlement>:sender` and
+                // `<settlement>:receiver`, exactly as `affirm` keys — and no
+                // migration, because `domain_ref` is text.
+                let (sender_ours, receiver_ours) = our_affirmed_sides(tx, r.settlement_id).await?;
+                for (affirmed, side) in [(sender_ours, "sender"), (receiver_ours, "receiver")] {
+                    if !affirmed {
+                        continue;
+                    }
+                    raise_custody_job(
+                        tx,
+                        r.tenant_id,
+                        r.settlement_id,
+                        "revert",
+                        &format!("{}:{side}", r.settlement_id),
                     )
-                    .bind(r.tenant_id)
-                    .bind(r.settlement_id)
-                    .execute(&mut **tx)
-                    .await
-                    .context("raise the revert a rejection obliges")?;
-                } else {
+                    .await?;
+                }
+                if !sender_ours && !receiver_ours {
                     // SAID, NOT SILENT. "Nothing to revert" and "we forgot to
                     // raise it" look identical in a queue; only a line in the
                     // log tells them apart.
                     println!(
                         "  rejection at {}:{} raises no revert — no affirmed leg of this \
-                         settlement is sent by a key we custody",
+                         settlement is on a side we custody",
                         r.event.block_number, r.event.event_index
                     );
                 }
@@ -2316,6 +2367,69 @@ mod tests {
         );
     }
 
+    /// R47 — BOTH SIDES AFFIRMED, BOTH SIDES OWED.
+    ///
+    /// The case that could not complete before. One `revert` at the bare
+    /// settlement id reverted the SENDER; the receiver's affirmation stood, so
+    /// clause (d)'s "no leg of ours still affirmed" was never satisfied, the
+    /// settlement read `rejected` for ever and the investor read *Not completed*
+    /// for ever. The runbook's Part 3 could not finish.
+    ///
+    /// A revert discharges one side of one settlement, so the obligation is per
+    /// side — and the assertion is on the domain_refs, because a count alone
+    /// cannot say which side is owed.
+    #[tokio::test]
+    async fn both_sides_affirmed_raises_a_revert_for_each() {
+        let Some(f) = fixture(27, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        f.our_sender_affirms().await;
+        f.our_receiver_affirms().await;
+
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.MediatorRejected",
+            Some(0),
+            vec![70, 11, 0],
+        )
+        .await;
+        f.interpret().await;
+
+        let raised: Vec<String> = sqlx::query_as::<_, (String,)>(
+            "select domain_ref from chain_jobs where kind = 'revert'
+               and domain_ref like $1::text || ':%' order by domain_ref",
+        )
+        .bind(f.settlement.to_string())
+        .fetch_all(&f.owner)
+        .await
+        .expect("the raised reverts")
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+        assert_eq!(
+            raised,
+            vec![
+                format!("{}:receiver", f.settlement),
+                format!("{}:sender", f.settlement),
+            ],
+            "both sides of ours are encumbered, so both are owed a revert"
+        );
+
+        // AND IDEMPOTENT, both of them.
+        f.interpret().await;
+        let again: i64 = sqlx::query_scalar(
+            "select count(*) from chain_jobs where kind = 'revert'
+               and domain_ref like $1::text || ':%'",
+        )
+        .bind(f.settlement.to_string())
+        .fetch_one(&f.owner)
+        .await
+        .expect("count");
+        assert_eq!(again, 2, "two obligations, however many passes");
+    }
+
     /// P24 — A STRANGER'S REVERT MOVES NOTHING OF OURS.
     ///
     /// Ruling 40(d) carries a completed revert to the settlement. The question
@@ -2532,18 +2646,27 @@ mod tests {
         .await;
         f.interpret().await;
 
-        let raised: Vec<(String, String)> = sqlx::query_as(
-            "select kind, domain_ref from chain_jobs where tenant_id =
-               (select tenant_id from chain_settlements where id = $1) order by kind",
+        // THE DOMAIN_REFS, NOT "ANY REVERT" — ruling 47. "Any revert" passed
+        // while the only job raised was at the bare settlement id, and that job
+        // reverted the SENDER: it would have found no sender leg of ours,
+        // printed the discharged line and reported done, leaving our own
+        // investor's counter raised. The side is the assertion.
+        let raised: Vec<String> = sqlx::query_as::<_, (String,)>(
+            "select domain_ref from chain_jobs where kind = 'revert'
+               and domain_ref like $1::text || ':%' order by domain_ref",
         )
-        .bind(f.settlement)
+        .bind(f.settlement.to_string())
         .fetch_all(&f.owner)
         .await
-        .expect("the raised jobs");
-        assert!(
-            raised.iter().any(|(k, _)| k == "revert"),
-            "a rejection with OUR RECEIVER affirmed must raise the revert that lowers \
-             their counter; got {raised:?}"
+        .expect("the raised reverts")
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+        assert_eq!(
+            raised,
+            vec![format!("{}:receiver", f.settlement)],
+            "only OUR RECEIVER is affirmed, so the obligation is the receiver's and only \
+             that — a sender-side job here would find nothing of ours and report done"
         );
     }
 
@@ -3022,8 +3145,14 @@ mod tests {
 
         f.interpret().await;
         assert_eq!(f.settlement_state().await, "rejected");
+        // AT `:sender`, AND EXACTLY ONE — ruling 47. Sitting Four's measured
+        // history affirms the SENDER only, so the obligation is the sender's
+        // alone and the receiver must get none. Asserting the domain_ref rather
+        // than "any revert" is what makes that visible: before ruling 47 this
+        // read a bare uuid, and a bare uuid cannot say which side is owed.
         let raised: Vec<(String, String)> = sqlx::query_as(
-            "select kind, state from chain_jobs where domain_ref = $1::text and kind = 'revert'",
+            "select domain_ref, state from chain_jobs where kind = 'revert'
+               and domain_ref like $1::text || ':%' order by domain_ref",
         )
         .bind(f.settlement.to_string())
         .fetch_all(&f.owner)
@@ -3031,13 +3160,14 @@ mod tests {
         .expect("read the raised jobs");
         assert_eq!(
             raised,
-            vec![("revert".to_string(), "queued".to_string())],
-            "a leg of ours is affirmed, so the obligation is real and exactly one"
+            vec![(format!("{}:sender", f.settlement), "queued".to_string())],
+            "a SENDER leg of ours is affirmed, so the obligation is the sender's and only that"
         );
 
         f.interpret().await;
         let again: i64 = sqlx::query_scalar(
-            "select count(*) from chain_jobs where domain_ref = $1::text and kind = 'revert'",
+            "select count(*) from chain_jobs where kind = 'revert'
+               and domain_ref like $1::text || ':%'",
         )
         .bind(f.settlement.to_string())
         .fetch_one(&f.owner)

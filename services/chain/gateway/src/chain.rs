@@ -4562,10 +4562,29 @@ async fn run_revert_job(
     master: &crate::keys::EnvMasterSeed,
     job: &crate::jobs::Job,
 ) -> Result<JobOutcome> {
-    let settlement_id: uuid::Uuid = job
-        .domain_ref
-        .parse()
-        .with_context(|| format!("domain_ref {:?} is not a settlement uuid", job.domain_ref))?;
+    // A REVERT PER SIDE — ruling 47, and it keys exactly as `affirm` does.
+    //
+    // This parsed a BARE settlement uuid and reverted the sender only, which
+    // was right while the sender's was the only affirmation we produced. Once
+    // `our_affirmed_legs` counts an affirmed RECEIVER of ours as encumbrance —
+    // and clause (d) requires no leg of ours still affirmed before the
+    // settlement may read `reverted` — one job could no longer discharge what
+    // the interpreter demands. Both sides affirmed left the receiver's
+    // affirmation standing, the settlement `rejected` for ever and the investor
+    // reading *Not completed* for ever.
+    //
+    // The side lives in the `domain_ref` for the same reason it does on
+    // `affirm`: `(kind, domain_ref)` is the idempotency key, and one kind for
+    // two obligations on one settlement would collide. No migration — the
+    // column is text.
+    let Some((settlement_id, side)) = AffirmSide::parse(&job.domain_ref) else {
+        anyhow::bail!(
+            "revert job {} has domain_ref {:?}, which does not name a settlement and a side \
+             — the shape is `<settlement-uuid>:sender` or `<settlement-uuid>:receiver`",
+            job.id,
+            job.domain_ref
+        );
+    };
     let tenant = job.tenant_id;
 
     // Re-read at RUN time rather than trusted from enqueue time (#122).
@@ -4620,14 +4639,17 @@ async fn run_revert_job(
     let on_chain = crate::widths::asset_id(on_chain)?;
     let settlement_ref = crate::burst::settlement_ref_from(&reference)?;
 
-    // EVERY LEG.
+    // EVERY LEG, on THIS SIDE.
+    let column = side.column();
+    let kind_column = side.kind_column();
     let legs: Vec<(i16, Vec<u8>, i64)> = db
         .with_tenant(tenant, move |tx| {
             Box::pin(async move {
-                let rows = sqlx::query_as(
-                    "select leg_id, sender_account_key, amount from chain_settlement_legs
-                      where settlement_id = $1 order by leg_id",
-                )
+                let rows = sqlx::query_as(&format!(
+                    "select leg_id, {column}, amount from chain_settlement_legs
+                      where settlement_id = $1 and {kind_column} = 'account'
+                      order by leg_id"
+                ))
                 .bind(settlement_id)
                 .fetch_all(&mut **tx)
                 .await
@@ -4649,28 +4671,49 @@ async fn run_revert_job(
     let catalogue = crate::watcher::seat_catalogue(db).await?;
     let mut reverted = 0usize;
 
-    for (leg_id, sender_key, amount) in legs {
+    for (leg_id, party_key, amount) in legs {
         let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
         let amount = crate::widths::tokens(amount)?;
 
-        let label = match sender_of(db, tenant, sender_key).await? {
-            LegSender::Ours(label) => label,
-            // AN UNBUILT PATH, NAMED — the census doctrine, one level up. We
-            // custody this key and have no runner for its side, so a silent
-            // "not ours" would be the one wrong answer available.
-            LegSender::Unbuilt(table) => anyhow::bail!(
-                "HALTED (RECOGNISED BUT NOT BUILT): leg {leg_id} of settlement \
-                 {settlement_id} is sent by a key we custody in {table}, and no revert path \
-                 exists for that account kind. This is NOT a foreign sender — reporting it \
-                 done would leave OUR OWN balance encumbered forever. Build the path."
-            ),
-            LegSender::Foreign => {
-                println!(
-                    "  revert: leg {leg_id} is sent by a key we do not hold — its revert is \
-                     its own, and our reject is what unblocked it (C40)"
-                );
-                continue;
-            }
+        // EACH SIDE THROUGH ITS OWN DOOR — ruling 47, and the sender's is the
+        // EXISTING one, unchanged.
+        //
+        // A first draft used `custody_label_of` for both and deleted
+        // `sender_of`'s `Unbuilt` arm on the reasoning that "an investor is
+        // exactly who a receiver is". That was wrong in a way a test caught: an
+        // investor SENDER would then have resolved with `is_issuer = true` and
+        // opened with a mint it never received. The `Unbuilt` halt exists for
+        // that case and still does — what ruling 47 builds is the RECEIVER's
+        // path, and an investor receiver opens with nothing, which is right.
+        let (label, is_issuer) = match side {
+            AffirmSide::Sender => match sender_of(db, tenant, party_key).await? {
+                LegSender::Ours(label) => (label, true),
+                LegSender::Unbuilt(table) => anyhow::bail!(
+                    "HALTED (RECOGNISED BUT NOT BUILT): leg {leg_id} of settlement \
+                     {settlement_id} is sent by a key we custody in {table}, and no revert \
+                     path exists for that account kind. This is NOT a foreign sender — \
+                     reporting it done would leave OUR OWN balance encumbered forever. \
+                     Build the path."
+                ),
+                LegSender::Foreign => {
+                    println!(
+                        "  revert: leg {leg_id} is sent by a key we do not hold — its revert \
+                         is its own, and our reject is what unblocked it (C40)"
+                    );
+                    continue;
+                }
+            },
+            AffirmSide::Receiver => match custody_label_of(db, tenant, party_key).await? {
+                // AN INVESTOR, AND THEREFORE NO MINT TO OPEN WITH.
+                Some(label) => (label, false),
+                None => {
+                    println!(
+                        "  revert: leg {leg_id}'s receiver is a key we do not hold — its \
+                         revert is its own (C40)"
+                    );
+                    continue;
+                }
+            },
         };
 
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
@@ -4690,28 +4733,55 @@ async fn run_revert_job(
             on_chain,
             &tree,
             &spent,
-            // An issuer sender opens with the mint (ruling 28). The investor
-            // sender is the `Unbuilt` arm above and never reaches here.
-            true,
+            // FROM THE TABLE THE KEY WAS FOUND IN, not from the side. An issuer
+            // opens with the mint (ruling 28); an investor opens with nothing,
+            // and deriving this from the side alone is what would have given an
+            // investor sender a mint it never received.
+            is_issuer,
         )
         .await?;
         println!(
-            "  revert: leg {leg_id} prover state resolved from {:?}",
+            "  revert: leg {leg_id} {side:?} prover state resolved from {:?}",
             resolved.source
         );
 
         let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id_u8);
-        let proof = crate::burst::build_sender_revert(
-            &ctx.subject_keys,
-            &leg_ref,
-            amount,
-            &leg,
-            &mut resolved.state,
-            &tree,
-        )?;
-        let evidence = crate::burst::submit_sender_revert(&mut ctx, proof).await?;
-        println!("  sender revert, leg {leg_id} — {}", evidence.subscan());
+        let evidence = match side {
+            AffirmSide::Sender => {
+                // WITH THE AMOUNT: the sender's balance goes back up by exactly
+                // what the affirmation took down (`with_balance!`).
+                let proof = crate::burst::build_sender_revert(
+                    &ctx.subject_keys,
+                    &leg_ref,
+                    amount,
+                    &leg,
+                    &mut resolved.state,
+                    &tree,
+                )?;
+                crate::burst::submit_sender_revert(&mut ctx, proof).await?
+            }
+            AffirmSide::Receiver => {
+                // WITHOUT ONE: the receiver never held the tokens, so there is
+                // no balance to put back and only the counter comes down
+                // (`no_balance!`). The amount is read above for the sender's
+                // arm and deliberately unused here.
+                let _ = amount;
+                let proof = crate::burst::build_receiver_revert(
+                    &ctx.subject_keys,
+                    &leg_ref,
+                    &leg,
+                    &mut resolved.state,
+                    &tree,
+                )?;
+                crate::burst::submit_receiver_revert(&mut ctx, proof).await?
+            }
+        };
+        println!(
+            "  revert: leg {leg_id} {side:?} reverted — included at block {}, extrinsic 0x{}",
+            evidence.block_number,
+            hex::encode(&evidence.extrinsic_hash)
+        );
 
         // THE CACHE, AND ONLY NOW. Written before, a lost acknowledgement would
         // leave it AHEAD of the chain, which nothing can heal.
@@ -4734,7 +4804,7 @@ async fn run_revert_job(
     // is a balance left locked.
     if reverted == 0 {
         println!(
-            "  revert: no leg of settlement {settlement_id} is sent by a key we hold — the \
+            "  revert: no leg of settlement {settlement_id} has a {side:?} we hold — the \
              obligation was discharged by the reject that unblocked their own reverts"
         );
     }

@@ -717,6 +717,44 @@ pub fn replay(
                 .map_err(|e| anyhow::anyhow!("replay operation {i} (receiver claim): {e:?}"))?;
             }
 
+            // THE RECEIVER'S REVERT FOLDS — ruling 47.
+            //
+            // It did not, and that was survivable only while a revert was the
+            // LAST act of a settlement and the cache stayed warm:
+            // `resolve_for_proof` reads the cache first and replays only on a
+            // miss, which is why Sitting Four never met it. It stops being
+            // survivable the moment a receiver revert is producible and the
+            // account goes on to be used again — the next cache miss would halt
+            // on history the chain has already accepted.
+            //
+            // NO AMOUNT — `no_balance!`. The receiver never held the tokens, so
+            // only the counter comes down, and the operand carries everything
+            // the proof needs.
+            //
+            // THE SENDER'S REVERT STILL DOES NOT FOLD, and the reason is a
+            // missing datum rather than a missing arm: `SenderRevertAffirmation-
+            // Proof` is `with_balance!` and takes the amount it is putting back,
+            // while `Operation::SenderRevert { leg }` carries no amount. Folding
+            // it means widening the alphabet's variant and populating it at
+            // every construction site, which is a change to the alphabet rather
+            // than to this match — out of ruling 47's scope, and named here
+            // rather than left for the halt message to explain.
+            Operation::ReceiverRevert { leg } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::ReceiverRevertAffirmationProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (receiver revert): {e:?}"))?;
+            }
+
             // ENUMERATED, NOT FOLDABLE HERE — and that is a THIRD condition,
             // distinct from both of this module's other refusals.
             //

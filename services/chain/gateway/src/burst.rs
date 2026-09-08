@@ -1689,6 +1689,67 @@ pub async fn submit_sender_revert(
     confirm("sender_revert_affirmation", &mut res).await
 }
 
+/// BUILDS THE RECEIVER'S REVERT — ruling 47, the other side of C40.
+///
+/// # Why the receiver has one at all
+///
+/// A receiver's affirmation raises their outstanding-send counter exactly as a
+/// sender's does; the pallet holds it up until something reverts or claims. So a
+/// rejection after OUR receiver affirmed leaves our own investor encumbered, and
+/// a refusal that leaves a counter raised is not a refusal — the same argument
+/// C40 makes for the sender, one side across.
+///
+/// # It takes no amount
+///
+/// `no_balance!` with `verifier_has_counter_decreased: Some(true)` and no
+/// balance predicate: the receiver never held the tokens, so there is no balance
+/// to put back. Only the counter comes down. That is why this signature differs
+/// from `build_sender_revert`, which is `with_balance!` and takes the amount it
+/// is returning.
+pub fn build_receiver_revert(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::ReceiverRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>>
+{
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::ReceiverRevertAffirmationProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        leg,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the receiver revert: {e:?}"))
+}
+
+/// Submits the receiver's revert and confirms it.
+///
+/// `receiver_revert_affirmation` — the pallet's own word, read out of the
+/// vendored metadata beside `sender_revert_affirmation`, not inferred from the
+/// event name (`ReceiverAffirmationReverted`).
+pub async fn submit_receiver_revert(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::ReceiverRevertAffirmationProof<
+        polymesh_dart::PolymeshLimits,
+        AccountTree,
+    >,
+) -> Result<Evidence> {
+    let chain_proof = Decode::decode(&mut &proof.encode()[..])
+        .context("the receiver revert into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .receiver_revert_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "receiver_revert_affirmation", call).await?;
+    confirm("receiver_revert_affirmation", &mut res).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

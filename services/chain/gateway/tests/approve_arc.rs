@@ -344,3 +344,76 @@ async fn both_sides_of_one_settlement_are_separate_obligations() {
     );
     sweep(&f.owner, &f.tenant).await;
 }
+
+async fn raise_revert(f: &Fixture, side: &str) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, settlement_id)
+         values ($1::uuid,'revert',$2,$3) returning id",
+    )
+    .bind(&f.tenant)
+    .bind(format!("{}:{}", f.settlement, side))
+    .bind(f.settlement)
+    .fetch_one(&f.owner)
+    .await
+    .expect("revert job")
+}
+
+/// R47 — THE REVERT RUNNER READS ITS SIDE FROM THE `domain_ref`.
+///
+/// It parsed a bare settlement uuid and reverted the sender only. A receiver
+/// revert is producible now (ruling 47), so a job at `:receiver` must reach a
+/// runner that knows which side it is discharging — and a bare uuid must be
+/// refused loudly rather than silently treated as the sender's.
+#[tokio::test]
+async fn a_revert_names_its_side_and_a_bare_settlement_is_refused() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let f = seed(owner, 6, true, "account").await;
+    // Only a REJECTED settlement is reverted; this is the precondition the
+    // runner re-reads, and reaching it proves the side parsed.
+    sqlx::query("update chain_settlements set domain_state = 'rejected' where id = $1")
+        .bind(f.settlement)
+        .execute(&f.owner)
+        .await
+        .expect("reject it");
+
+    let receiver = raise_revert(&f, "receiver").await;
+    drain(&chain_url, receiver).await;
+    let (state, _, why) = job_row(&f.owner, receiver).await;
+    let why = why.unwrap_or_default();
+    assert!(
+        !why.contains("does not name a settlement and a side"),
+        "a `:receiver` revert must parse; got {why:?}"
+    );
+    assert_ne!(
+        state, "failed",
+        "and it must not fail on the shape of its own reference: {why}"
+    );
+
+    // A BARE UUID IS REFUSED. Before ruling 47 it was the only shape, and
+    // accepting it now would silently revert the sender for a job that never
+    // said which side it meant.
+    let bare: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, settlement_id)
+         values ($1::uuid,'revert',$2,$3) returning id",
+    )
+    .bind(&f.tenant)
+    .bind(f.settlement.to_string())
+    .bind(f.settlement)
+    .fetch_one(&f.owner)
+    .await
+    .expect("bare revert job");
+    drain(&chain_url, bare).await;
+    let (state, _, why) = job_row(&f.owner, bare).await;
+    assert_eq!(state, "failed", "a revert with no side is not executable");
+    assert!(
+        why.unwrap_or_default()
+            .contains("does not name a settlement and a side"),
+        "and the refusal must say what shape it wanted"
+    );
+
+    sweep(&f.owner, &f.tenant).await;
+}

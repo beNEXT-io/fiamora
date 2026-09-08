@@ -914,17 +914,24 @@ async fn seed_rejected(
     (tenant.parse().unwrap(), settlement)
 }
 
+/// A revert job, NAMING ITS SIDE — ruling 47.
+///
+/// The domain_ref was a bare settlement uuid, and the runner reverted the
+/// sender by assumption. It names the side now, because a revert discharges one
+/// side of one settlement and a bare reference cannot say which. These three
+/// tests are all about the SENDER's arc, so they say so.
 async fn enqueue_revert(
     owner: &sqlx::PgPool,
     tenant: uuid::Uuid,
     settlement: uuid::Uuid,
 ) -> uuid::Uuid {
     sqlx::query_scalar(
-        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
-         values ($1,'revert',$2::text,'queued') returning id",
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id)
+         values ($1,'revert',$2::text,'queued',$3) returning id",
     )
     .bind(tenant)
-    .bind(settlement.to_string())
+    .bind(format!("{settlement}:sender"))
+    .bind(settlement)
     .fetch_one(owner)
     .await
     .expect("revert job")
