@@ -1,5 +1,5 @@
 import type { IngestDisposition, IngestedForRefusal } from "@/modules/platform";
-import { Banner, type BannerCode, ChainStatus } from "./shared";
+import { Banner, type BannerCode, ChainStatus, bannerFor } from "./shared";
 
 /**
  * INGESTED SETTLEMENTS AWAITING A VERDICT — SPEC-0004 R2, ruling 31.
@@ -48,7 +48,11 @@ import { Banner, type BannerCode, ChainStatus } from "./shared";
  * what it means for them, never the column's value.
  */
 const INGEST_WORDS: Record<IngestDisposition, string> = {
-  recorded: "Legs read back — every party is one you hold.",
+  // "Indexed by the chain", not "one you hold" (F-C1). `recorded` means every
+  // party RESOLVED — ours from our tables, a stranger's from the chain's index
+  // — and a settlement between two strangers in our asset is `recorded` too.
+  // The old sentence claimed we held every party, which the code never checked.
+  recorded: "Legs read back — every party is indexed by the chain.",
   unindexed: "A party is not indexed by the chain, and will not be. Recorded from what the chain published.",
   cleared: "Already closed on chain when it was read. Recorded from the harvest as history.",
 };
@@ -88,7 +92,11 @@ export function IngestedSection({
         </p>
       </div>
 
-      {msg ? <Banner code={msg} /> : null}
+      {/* ITS OWN CODES ONLY, like every other section (`bannerFor`). This
+          rendered every `msg` on the page, so "Offering drafted." appeared here
+          AND in the offerings section — found when P41's WebKit check asked for
+          the banner and got two of them. */}
+      <Banner code={bannerFor(msg, "settlement_")} />
 
       {settlements.length === 0 ? (
         /* SAYS SO, rather than rendering nothing. An empty section that simply

@@ -20,6 +20,7 @@ import {
   type MarketplaceSummary,
   RulesetNotSelectedError,
   OfferingCurrencyMismatchError,
+  OfferingNameTakenError,
   type OfferingSummary,
   SupplyExceededError,
   UnknownAssetError,
@@ -152,6 +153,11 @@ export function OfferingSection({
         redirect("/signed-in/issuance?msg=offering_ruleset_archived");
       }
       if (cause instanceof SupplyExceededError) redirect("/signed-in/issuance?msg=offering_supply");
+      // P42 — its own banner: a decision about a name, not a supply problem
+      // and not a fault.
+      if (cause instanceof OfferingNameTakenError) {
+        redirect("/signed-in/issuance?msg=offering_name_taken");
+      }
       if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=offering_invalid");
       // ADR-0012 invariant 4. Caught by name so it is logged as itself rather
       // than as an unrecognised driver error, but mapped to the generic banner

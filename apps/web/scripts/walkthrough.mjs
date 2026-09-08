@@ -2,7 +2,8 @@
  * THE M1 ACCEPTANCE NARRATIVE, EXECUTABLE — SPEC-0004 PR 6, C1/C2/C57.
  *
  * `pnpm chain:walkthrough`. Run by hand, on testnet, by a person who then
- * performs the decrypt half themselves.
+ * performs the balance check themselves — at the hosted UI, comparing the
+ * balance it shows against the supply this run minted.
  *
  * ## It is not a test, and the difference is not pedantry
  *
@@ -505,9 +506,16 @@ try {
   log("✓ the panel shows the code, the on-chain id, subscan links and the issuer account");
 
   // ── 5 · the human half ──────────────────────────────────────────────────
-  beat("5 ·", "the decrypt check — yours to perform");
+  beat("5 ·", "the balance check — yours to perform");
   gateway(["export-observer", asset.id]);
 
+  // SAYS WHAT THE PERSON DOES (§6a). This used to read "confirm the issuer
+  // balance decrypts to exactly N", which described a ciphertext being opened.
+  // Nothing here decrypts a ciphertext: the gateway's `decrypt-balance` CONFIRMS
+  // a known amount against the chain's commitment, and at the hosted UI the
+  // person compares the balance it shows against the supply this run minted.
+  // The check is an EQUALITY — shown balance equals expected supply — and the
+  // text now names that rather than a mechanism the person never sees.
   console.log(`
 ✓ walkthrough passed — M1's machine half
 
@@ -515,10 +523,11 @@ try {
   issuer account anchored to its own legal entity.
 
   THE REMAINING HALF IS YOURS, and the script cannot do it: import the two
-  accounts above at https://testnet-confidential.polymesh.live/ and confirm the
-  issuer balance decrypts to exactly ${SUPPLY}. That is the claim the whole
-  milestone rests on — that the ledger is confidential AND correct — and only a
-  person watching it decrypt can make it.
+  accounts above at https://testnet-confidential.polymesh.live/ and confirm that
+  the issuer balance it shows EQUALS the expected supply, ${SUPPLY}. That is the
+  claim the whole milestone rests on — that the ledger is confidential AND
+  correct — and only a person comparing the shown balance against the minted
+  supply can make it.
 
   Treat the exported keys as burned afterwards.
 `);

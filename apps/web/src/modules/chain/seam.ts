@@ -402,10 +402,20 @@ export class ChainSeam {
       // the outcome as its third column. A job claiming "approved" against a
       // verdict that refused cannot be recorded, so it cannot be signed.
       const ref_ = `${domainRefOf(ref)}:${verdict.verdictId}`;
-      return this.enqueue(tx, ref.tenantId, "mediate", ref_, {
-        verdictId: verdict.verdictId,
-        outcome,
-      });
+      // AND THE SETTLEMENT IN ITS OWN COLUMN — P34's web half. The reader's
+      // lookup is `chain_jobs.settlement_id`; a mediate that left it null could
+      // be found only by parsing `domain_ref`, which is a second door nobody
+      // built. `mediate` can fill it because the settlement already exists (it
+      // was checked two statements up); `settle` cannot — its settlement is
+      // created by the worker, and the worker back-fills that column itself.
+      return this.enqueue(
+        tx,
+        ref.tenantId,
+        "mediate",
+        ref_,
+        { verdictId: verdict.verdictId, outcome },
+        ref.settlementId,
+      );
     });
   }
 
@@ -1005,10 +1015,16 @@ export class ChainSeam {
      * so the alternative is not "a number", it is a lossy `Number()` above 2^53.
      */
     params?: Record<string, string>,
+    /**
+     * The settlement this job is about, when it exists at enqueue time (P34).
+     * Only a producer whose settlement row already exists can name it —
+     * `mediate` does; `settle`'s row is the worker's to create.
+     */
+    settlementId?: string,
   ): Promise<Accepted> {
     const [inserted] = await tx
       .insert(chainJobs)
-      .values({ tenantId, kind, domainRef, params: params ?? null })
+      .values({ tenantId, kind, domainRef, params: params ?? null, settlementId: settlementId ?? null })
       // THE PREDICATE MUST MATCH THE INDEX'S (rider 2 on #119). The idempotency
       // key is partial now — `WHERE state <> 'failed'` — and Postgres will not
       // infer a partial index from a bare conflict target. Without this the

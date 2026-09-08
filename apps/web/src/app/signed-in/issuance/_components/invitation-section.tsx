@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { setIssuedInviteLink } from "@/app/_lib/invite-link-cookie";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
+import { CopyInviteLink } from "./copy-invite-link";
 import {
   InvalidRequestError,
   type MarketplaceSummary,
@@ -44,11 +45,17 @@ import {
 export function InvitationSection({
   marketplaces,
   msg,
-  issuedLink,
+  maskedInviteLink,
 }: {
   marketplaces: MarketplaceSummary[];
   msg: BannerCode | undefined;
-  issuedLink: string | null;
+  /**
+   * ALREADY MASKED by the page (P43). This component never holds the full link:
+   * under `next dev` React Flight serialises a Server Component's props into
+   * the page source, so a prop carrying the credential would publish it. The
+   * page reads the cookie, masks, and hands down only what is shown.
+   */
+  maskedInviteLink: string | null;
 }) {
   async function invite(formData: FormData) {
     "use server";
@@ -151,13 +158,20 @@ export function InvitationSection({
     >
       <Banner code={bannerFor(msg, "invite_")} />
 
-      {issuedLink ? (
-        <div className="flex flex-col gap-1 rounded border border-neutral-300 p-3">
+      {maskedInviteLink ? (
+        <div className="flex flex-col gap-2 rounded border border-neutral-300 p-3">
           <span className="text-xs text-neutral-600">
             Copy this now — it disappears from this screen after a few minutes and
             cannot be retrieved afterwards.
           </span>
-          <code className="break-all font-mono text-xs">{issuedLink}</code>
+          {/* MASKED, NOT SHOWN (P43). The link is a live credential and this
+              page is screenshotted, left open and viewed-source. The mask is
+              enough to recognise what was copied; the full link travels only
+              on click, from the route `CopyInviteLink` names, and never as a
+              prop to anything — see the page for why "anything" includes this
+              Server Component. */}
+          <code className="break-all font-mono text-xs">{maskedInviteLink}</code>
+          <CopyInviteLink />
         </div>
       ) : null}
 

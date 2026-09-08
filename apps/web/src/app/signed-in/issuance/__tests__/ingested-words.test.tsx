@@ -81,6 +81,25 @@ describe("the issuance panel says what the ingest concluded", () => {
     expect(html).not.toContain("have not been read back yet");
   });
 
+  /**
+   * F-C1 — THE `recorded` SENTENCE IS SIZED TO THE CODE BENEATH IT.
+   *
+   * It read "every party is one you hold", which claims more than the ingest
+   * does: `recorded` means every party RESOLVED — ours from our tables, a
+   * stranger's from the chain's index — not that we hold them all. A doc
+   * sentence bigger than its code is the species Sitting Three's close-out
+   * named seven times; this one was on the operator's screen.
+   *
+   * PINNED TO THE EXACT SENTENCE, not to a shared prefix: "Legs read back —"
+   * opens both the old wording and the new, so a contains-check on the prefix
+   * would have passed either and proved nothing about the clause that changed.
+   */
+  it("says a recorded settlement's parties are indexed by the chain, not held by you", () => {
+    const html = render(row("recorded", 1));
+    expect(html).toContain("Legs read back — every party is indexed by the chain.");
+    expect(html).not.toContain("every party is one you hold");
+  });
+
   /** No domain literal reaches the operator's markup, on the ruling-31 pattern. */
   it("renders words, never the column's values", () => {
     for (const d of ["recorded", "unindexed", "cleared"] as const) {

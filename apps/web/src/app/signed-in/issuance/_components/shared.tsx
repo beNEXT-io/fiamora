@@ -112,6 +112,13 @@ export const BANNERS = {
     tone: "refusal",
     text: "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",
   },
+  // SPEC-0004 P42 — a decision, not a fault: the asset already has a live
+  // offering under that name, and two live ones could not be told apart on
+  // this panel or in any statement that cites them.
+  offering_name_taken: {
+    tone: "refusal",
+    text: "A live offering of this asset already has that name. Rename this draft before publishing it, so the two can be told apart.",
+  },
   offering_unknown_asset: { tone: "refusal", text: "That asset no longer exists." },
   offering_unknown_marketplace: { tone: "refusal", text: "That marketplace no longer exists." },
   offering_created: {

@@ -107,6 +107,39 @@ describe("SPEC-0004 C54/C57: the deterministic gate", () => {
     expect(chainReaches().has("chain:rust"), "`pnpm chain` must reach chain:rust").toBe(true);
   });
 
+  /**
+   * P47 — `db:replay` NAMES WHAT IT IS ABOUT TO DO BEFORE IT DOES IT.
+   *
+   * The script's first line of output used to be "replayed: schemas dropped and
+   * recreated" — printed AFTER the drop. Under `pnpm gate chain` that is the
+   * first thing a reader sees about the second step, and by then every local
+   * row is gone. The announcement now precedes the drop, on stderr (so a
+   * `| tail` on stdout cannot hide it), and names the host and database.
+   *
+   * READ FROM THE LIVE SCRIPT (rule 15), comments stripped first: the file's own
+   * docblock describes the drop, and a scan that read prose would be satisfied
+   * by the sentence explaining the bug. Source position stands in for execution
+   * order because the script is straight-line — there is no function a later
+   * caller could hoist the print into.
+   */
+  it("db:replay announces the drop on stderr, naming the host, BEFORE the first drop statement", () => {
+    const src = readFileSync(path.join(repoRoot, "apps", "web", "scripts", "db-replay.mjs"), "utf8");
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+    const drop = code.indexOf('"drop schema if exists public cascade"');
+    expect(drop, "the drop statement must still be in the script — the guard is about its order").toBeGreaterThan(-1);
+
+    // One console.error statement whose text says DROPPING. `console.log` would
+    // not match: the announcement has to be on the stream `| tail` cannot swallow.
+    const announcement = code.search(/console\.error\([^;]*DROPPING/);
+    expect(announcement, "no console.error announcing DROPPING — the replay is silent until it is done").toBeGreaterThan(-1);
+    expect(announcement, "the announcement comes AFTER the drop — it has to precede it").toBeLessThan(drop);
+
+    const statement = code.slice(announcement, code.indexOf(";", announcement));
+    expect(statement, "the announcement must name the host it is about to drop on").toMatch(/\$\{host/);
+    expect(statement, "and the database").toMatch(/\$\{database/);
+  });
+
   it("still reaches the steps it is made of, so the walk is not vacuously empty", () => {
     // THE OTHER HALF. A `chainReaches` that returned an empty set would pass the
     // test above for every script forever — the shape of a guard that agrees

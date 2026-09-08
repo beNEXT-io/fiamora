@@ -217,11 +217,13 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
               label="Account root age"
               seconds={observed.accountRootAgeSeconds}
               windowSeconds={48 * 3600}
+              heartbeatAt={observed.heartbeatAt}
             />
             <RootAge
               label="Asset root age"
               seconds={observed.assetRootAgeSeconds}
               windowSeconds={24 * 3600}
+              heartbeatAt={observed.heartbeatAt}
             />
           </>
         )}
@@ -310,25 +312,42 @@ function Heartbeat({ at }: { at: Date | null }) {
   );
 }
 
-/** A curve-tree root's age against its perishability window (C31). */
+/**
+ * A curve-tree root's age against its perishability window (C31) — AS OF NOW.
+ *
+ * `seconds` is what the gateway computed when it last looked, and it stops
+ * advancing the moment the worker does. Rendered raw beside a heartbeat that
+ * counts from `Date.now()`, the row carried two clocks and said which was
+ * which nowhere: a root 30s inside its window at the last heartbeat read as
+ * "inside" an hour later. So the stored age is advanced by the heartbeat's own
+ * age, expiry is judged on that, and both numbers are shown — the reader can
+ * check the arithmetic, and a stale heartbeat makes the adjustment visibly
+ * large rather than silently wrong (§6a).
+ */
 function RootAge({
   label,
   seconds,
   windowSeconds,
+  heartbeatAt,
 }: {
   label: string;
   seconds: number | null;
   windowSeconds: number;
+  /** When `seconds` was true. Always present when an observation is. */
+  heartbeatAt: Date;
 }) {
   if (seconds === null) return <NotRecorded label={label} why="not reported" />;
-  const expired = seconds > windowSeconds;
+  const sinceHeartbeat = Math.max(0, Math.floor((Date.now() - heartbeatAt.getTime()) / 1000));
+  const ageNow = seconds + sinceHeartbeat;
+  const expired = ageNow > windowSeconds;
+  const provenance = `${seconds}s at the last heartbeat, ${sinceHeartbeat}s ago`;
   return (
     <div className="flex items-baseline gap-2">
       <span className="w-40 shrink-0 text-xs text-neutral-500">{label}</span>
       <span className={expired ? "font-mono text-xs font-semibold text-red-700" : "font-mono text-xs"}>
         {expired
-          ? `${seconds}s — EXPIRED, past its ${windowSeconds}s window`
-          : `${seconds}s of ${windowSeconds}s`}
+          ? `${ageNow}s — EXPIRED, past its ${windowSeconds}s window (${provenance})`
+          : `${ageNow}s of ${windowSeconds}s (${provenance})`}
       </span>
     </div>
   );

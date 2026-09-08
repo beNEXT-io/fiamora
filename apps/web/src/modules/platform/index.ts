@@ -742,6 +742,28 @@ export class RulesetNotSelectedError extends Error {
 }
 
 /**
+ * Thrown when publishing would put a second LIVE offering of one asset under a
+ * name the asset already has live (SPEC-0004 P42).
+ *
+ * The panel lists offerings as status + name + asset, so two live offerings of
+ * one asset under one name cannot be told apart there, and every statement that
+ * cites an offering by name becomes ambiguous — the defect B17 refuses for
+ * assets, one level down. Refused at PUBLISH rather than at draft, on the Σ
+ * check's doctrine: drafts sketch, publishing enforces.
+ *
+ * Carries the id of the offering that holds the name, so a caller can point at
+ * it; never its stored values.
+ */
+export class OfferingNameTakenError extends Error {
+  readonly name = "OfferingNameTakenError";
+  readonly liveOfferingId: string;
+  constructor(liveOfferingId: string) {
+    super("A live offering of this asset already has that name; rename this one before publishing it");
+    this.liveOfferingId = liveOfferingId;
+  }
+}
+
+/**
  * Offering statuses that count against an asset's supply: everything ever
  * published. Drafts are excluded deliberately — an operator may sketch more
  * than exists, and publishing is where reality is enforced.
@@ -910,6 +932,7 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
       .select({
         id: offerings.id,
         assetId: offerings.assetId,
+        name: offerings.name,
         status: offerings.status,
         tokensOffered: offerings.tokensOffered,
         currency: offerings.currency,
@@ -969,6 +992,34 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
         asset.denominationCurrency,
       );
     }
+
+    // ONE LIVE NAME PER ASSET (SPEC-0004 P42), checked before the supply
+    // arithmetic for the currency check's reason: a name collision is a
+    // definitional fault, and "not enough tokens" would send the operator to
+    // fix the wrong thing. Under the asset's FOR UPDATE lock, so two same-named
+    // drafts publishing at once cannot both pass — the second reads a set that
+    // now includes the first.
+    //
+    // PUBLISHED, not merely live: a paused offering still holds its name, or
+    // unpausing it would create the very pair this refuses. Compared after
+    // `tidyName` (stored names are already tidied) and case-folded, so
+    // "  series   a " collides with "Series A". In code rather than a unique
+    // index, because the collision is on a case-folded, tidied form of one
+    // column among published rows only — a partial expression index would be a
+    // second copy of `tidyName` in SQL, and iron rule 7 forbids hand-written
+    // DDL besides.
+    const published = await tx
+      .select({ id: offerings.id, name: offerings.name })
+      .from(offerings)
+      .where(
+        and(
+          eq(offerings.assetId, offering.assetId),
+          inArray(offerings.status, [...PUBLISHED_STATUSES]),
+        ),
+      );
+    const wanted = foldName(offering.name);
+    const holder = published.find((o) => o.id !== offering.id && foldName(o.name) === wanted);
+    if (holder) throw new OfferingNameTakenError(holder.id);
 
     const allocated = await tx
       .select({ total: sql<string>`coalesce(sum(${offerings.tokensOffered}), 0)` })
@@ -1219,6 +1270,17 @@ function canonicalRegistrationRef(value: string): string {
  */
 function tidyName(value: string): string {
   return value.normalize("NFC").trim().replace(/\s+/g, " ");
+}
+
+/**
+ * The form two names are compared in when the question is "are these the same
+ * name": tidied, then case-folded. `toLowerCase` after NFC is the fold every
+ * Unicode-aware comparison here has used; a locale-specific fold would make
+ * "same name" depend on the server's locale, which is worse than the edge cases
+ * it would fix.
+ */
+function foldName(value: string): string {
+  return tidyName(value).toLowerCase();
 }
 
 const ENTITY_KINDS = [
