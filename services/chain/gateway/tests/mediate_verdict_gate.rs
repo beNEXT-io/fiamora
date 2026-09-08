@@ -269,6 +269,125 @@ async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
     );
 }
 
+/// P17 — THE APPROVE SIDE, AGAINST AN ALLOWED `SETTLE` VERDICT.
+///
+/// # The runner needed no change, and that is worth recording
+///
+/// The plan gave commit 8 to "build the approve-side mediate". It was already
+/// built: `accept` is DERIVED from the linked outcome (ruling 26), so the same
+/// runner that signs a rejection signs an approval, and `an_outcome_that_the_
+/// verdict_did_not_give_fails_the_job` already proves the FK refuses a job that
+/// claims one when the verdict said the other. What was missing was a test that
+/// the APPROVE half is reachable with the letter PR 9 introduces.
+///
+/// # Why `SETTLE` rather than `INVEST`
+///
+/// The settlement-time verdict is a second run of the rules engine (C35), and
+/// its action is `SETTLE` — not `INVEST`, which is the order-time letter, and
+/// not a `GRANT_`, which is the unjudged family 0043 keeps ruleset-free. The
+/// runner is action-agnostic by design: it reads `allowed` and nothing else. So
+/// this proves the letter PR 9 writes passes the gate the sidecar enforces,
+/// while `verdicts` needs no new CHECK — 0043's biconditionals already bind a
+/// non-GRANT, non-REFUSE action to a ruleset version and a subject.
+#[tokio::test]
+async fn an_allowed_settle_verdict_passes_the_gate_and_links_as_approved() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (tenant, settlement, _) = seed(&owner, 11, true).await;
+
+    let user: uuid::Uuid =
+        sqlx::query_scalar("select subject_id from verdicts where tenant_id = $1 limit 1")
+            .bind(tenant)
+            .fetch_one(&owner)
+            .await
+            .expect("the seeded subject");
+    let settle: uuid::Uuid = sqlx::query_scalar(
+        "insert into verdicts (tenant_id, subject_id, action, allowed, reasons,
+                               ruleset_version, context)
+         values ($1,$2,'SETTLE',true,'[]'::jsonb,'gate.1','{}'::jsonb) returning id",
+    )
+    .bind(tenant)
+    .bind(user)
+    .fetch_one(&owner)
+    .await
+    .expect("an allowed SETTLE verdict");
+
+    let job = enqueue_mediate(&owner, &tenant.to_string(), settlement, settle, "approved").await;
+    drain(&chain_url, job).await;
+
+    let linked: (Option<uuid::Uuid>, Option<bool>) =
+        sqlx::query_as("select verdict_id, verdict_allowed from chain_settlements where id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("read back");
+    assert_eq!(
+        linked,
+        (Some(settle), Some(true)),
+        "an allowed SETTLE must link as approved — `accept` is derived from this pair, so \
+         this IS the proof the mediator would sign accept=true"
+    );
+}
+
+/// P7 — THE MEDIATOR NEEDS NO RECORDED LEGS, AND RULING 36 MUST NOT CHANGE THAT.
+///
+/// The mediate runner reads the leg's ciphertext from the CHAIN, never from our
+/// tables: it is what the mediator's own encryption slice is carved out of, and
+/// a local copy could be stale in a way the proof would not survive. So a
+/// settlement we have never ingested is still refusable — which is the whole
+/// reason the refusal arc works against a stranger.
+///
+/// Asserted rather than assumed because ruling 36 gave the ingest three new
+/// terminal states, and the tempting next step is to make mediation wait for
+/// one. R25/R29 say it must not, and this is what would notice.
+#[tokio::test]
+async fn the_mediator_needs_no_recorded_legs() {
+    let Some((chain_url, owner_url)) = urls() else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (_, settlement, job) = seed(&owner, 12, true).await;
+
+    // THE FIXTURE'S OWN EMPTINESS, ASSERTED. Without this the test passes for
+    // whatever reason the fixture happens to have, and would go on passing if
+    // someone started planting legs in `seed`.
+    let legs: i64 =
+        sqlx::query_scalar("select count(*) from chain_settlement_legs where settlement_id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("count the legs");
+    assert_eq!(legs, 0, "this settlement has never been ingested");
+
+    drain(&chain_url, job).await;
+
+    let linked: Option<uuid::Uuid> =
+        sqlx::query_scalar("select verdict_id from chain_settlements where id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("read back");
+    assert!(
+        linked.is_some(),
+        "the gate must pass with no leg recorded — mediation reads the chain, not our tables"
+    );
+    let (state, why) = job_row(&owner, job).await;
+    assert_eq!(state, "queued");
+    let why = why.unwrap_or_default();
+    assert!(
+        why.contains("no recorded mediator seat"),
+        "and it must wait on the SEAT, never on the legs; got {why:?}"
+    );
+    assert!(
+        !why.contains("leg"),
+        "a leg-shaped precondition here would be R25/R29 quietly reversed; got {why:?}"
+    );
+}
+
 /// RULING 31 END TO END — THE RUNNER ACCEPTS A REFUSAL SHAPED AS RULED.
 ///
 /// `REFUSE_SETTLEMENT` carries NO SUBJECT and NO RULESET VERSION, which is a
