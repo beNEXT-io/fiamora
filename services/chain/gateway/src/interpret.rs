@@ -51,6 +51,44 @@ pub struct InterpretReport {
     /// Kinds we record but do not yet act on. Counted so "we saw it and did
     /// nothing" is visible rather than indistinguishable from "we never saw it".
     pub uninterpreted: u64,
+    /// The interpreter's cursor is AT the watcher's — nothing further harvested.
+    /// Distinct from an empty window (F-C2): a window with zero events and more
+    /// harvested ahead is not caught up.
+    pub caught_up: bool,
+    /// The settlements this pass changed a row of (P36) — sorted, deduplicated.
+    pub touched: Vec<Uuid>,
+    /// Every apply that matched NO row, named by the event that produced it
+    /// (P36). A guarded UPDATE that matched nothing used to fold silently into
+    /// `applied` as a zero.
+    pub zero_row_notes: Vec<String>,
+}
+
+impl InterpretReport {
+    /// THE PASS LINE, one home for `interpret-once` and `serve`: the window,
+    /// the counts, and the settlements it touched.
+    pub fn pass_line(&self) -> String {
+        let touched = if self.touched.is_empty() {
+            "none".to_string()
+        } else {
+            self.touched
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "blocks {}..{} — {} events, {} applied, {} deferred, {} recorded only — settlements: {touched}",
+            self.from, self.to, self.events, self.applied, self.deferred, self.uninterpreted
+        )
+    }
+
+    /// `caught up : cursor at block N, nothing further harvested` — F-C2.
+    pub fn caught_up_line(&self) -> String {
+        format!(
+            "caught up : cursor at block {}, nothing further harvested",
+            self.to
+        )
+    }
 }
 
 /// What an event does to domain state. One arm per kind, and the compiler
@@ -434,7 +472,25 @@ async fn resolve_block(
 /// Grouped because `with_tenant` pins a transaction to one tenant and a block
 /// can carry several. Within a tenant the events are applied in `event_index`
 /// order, which is chain order — the ordinal `chain_events` exists to provide.
-async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result<u64> {
+/// What one apply did: rows changed, or nothing to change.
+///
+/// The distinction P36 turns on. A transition that has nothing to write
+/// (`Executed`, `Pending`, a recorded-only kind) is `Nothing`; a guarded UPDATE
+/// that matched no row is `Rows(0)`, and THAT is the case worth a line —
+/// `applied 0 rows for <kind> at B:I — nothing matched` — because the interpreter
+/// meant to change something and the row was not where it expected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    Rows(u64),
+    Nothing,
+}
+
+/// Applies one block's resolved events, grouped by tenant: the rows changed, the
+/// settlements touched, and every zero-row apply named (P36).
+async fn apply_block(
+    db: &crate::db::ChainDb,
+    resolved: Vec<Resolved>,
+) -> Result<(u64, Vec<Uuid>, Vec<String>)> {
     let mut by_tenant: std::collections::BTreeMap<Uuid, Vec<Resolved>> =
         std::collections::BTreeMap::new();
     for r in resolved {
@@ -442,20 +498,37 @@ async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result
     }
 
     let mut applied = 0u64;
+    let mut touched = Vec::new();
+    let mut notes = Vec::new();
     for (tenant_id, events) in by_tenant {
-        applied += db
+        let (n, t, z): (u64, Vec<Uuid>, Vec<String>) = db
             .with_tenant(tenant_id, move |tx| {
                 Box::pin(async move {
                     let mut n = 0u64;
+                    let mut touched = Vec::new();
+                    let mut notes = Vec::new();
                     for r in &events {
-                        n += apply_one(tx, r).await?;
+                        match apply_one(tx, r).await? {
+                            Applied::Rows(0) => notes.push(format!(
+                                "applied 0 rows for {} at {}:{} — nothing matched",
+                                r.event.kind, r.event.block_number, r.event.event_index
+                            )),
+                            Applied::Rows(rows) => {
+                                n += rows;
+                                touched.push(r.settlement_id);
+                            }
+                            Applied::Nothing => {}
+                        }
                     }
-                    Ok(n)
+                    Ok((n, touched, notes))
                 })
             })
             .await?;
+        applied += n;
+        touched.extend(t);
+        notes.extend(z);
     }
-    Ok(applied)
+    Ok((applied, touched, notes))
 }
 
 /// HOW MANY LEGS OF OURS ARE STILL AFFIRMED AS SENDER — rulings 37 and 40.
@@ -731,7 +804,7 @@ async fn is_ours_to_act_on(
 async fn apply_one(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     r: &Resolved,
-) -> Result<u64> {
+) -> Result<Applied> {
     let Some(transition) = transition_for(&r.event.kind) else {
         // Unreachable while the watcher and this table agree, and
         // `every_kind_is_interpreted` is what keeps them agreeing. Surfaced
@@ -765,7 +838,7 @@ async fn apply_one(
                 )
                 .await?;
             }
-            Ok(0)
+            Ok(Applied::Nothing)
         }
 
         Transition::LegStatus { party, status } => {
@@ -919,7 +992,7 @@ async fn apply_one(
                     );
                 }
             }
-            Ok(done.rows_affected())
+            Ok(Applied::Rows(done.rows_affected()))
         }
 
         Transition::Reverted { party } => {
@@ -994,7 +1067,7 @@ async fn apply_one(
                 .await
                 .context("carry a completed revert to the settlement")?;
             }
-            Ok(done.rows_affected())
+            Ok(Applied::Rows(done.rows_affected()))
         }
 
         Transition::Claimed => {
@@ -1103,7 +1176,7 @@ async fn apply_one(
                 .await
                 .context("carry the last claim to the settlement")?;
             }
-            Ok(done.rows_affected())
+            Ok(Applied::Rows(done.rows_affected()))
         }
 
         Transition::SettlementStatus => {
@@ -1114,9 +1187,17 @@ async fn apply_one(
             let Some(byte) = r.event.payload.last().copied() else {
                 anyhow::bail!("SettlementStatusUpdated has an empty payload");
             };
+            // P37 — decimal, hex and the base64 tail Studio shows.
+            println!(
+                "  {} — settlement {} at {}:{}",
+                status_line(&r.event.payload),
+                r.settlement_id,
+                r.event.block_number,
+                r.event.event_index
+            );
             match byte {
                 // Pending — nothing to do.
-                0 => Ok(0),
+                0 => Ok(Applied::Nothing),
                 // EXECUTED IS NOT SETTLED (C38). The sender is debited and the
                 // receiver has not claimed; calling this settled is the single
                 // most tempting error in the whole state machine.
@@ -1140,7 +1221,7 @@ async fn apply_one(
                         )
                         .await?;
                     }
-                    Ok(0)
+                    Ok(Applied::Nothing)
                 }
                 2 => {
                     let done = sqlx::query(
@@ -1154,7 +1235,7 @@ async fn apply_one(
                     .execute(&mut **tx)
                     .await
                     .context("record a rejected settlement")?;
-                    Ok(done.rows_affected())
+                    Ok(Applied::Rows(done.rows_affected()))
                 }
                 // FINALIZED RESOLVES BY HISTORY, not by the event. The chain says
                 // "done"; whether that is `settled` or `reverted` depends on
@@ -1254,7 +1335,7 @@ async fn apply_one(
                     // it is known — raising one from the status event would
                     // duplicate it and, for a settlement with no leg of ours,
                     // invent it.
-                    Ok(done.rows_affected())
+                    Ok(Applied::Rows(done.rows_affected()))
                 }
                 other => anyhow::bail!(
                     "SettlementStatusUpdated carries status byte {other}, which is not one of \
@@ -1343,14 +1424,17 @@ pub async fn interpret_pending(
             .unwrap_or(harvested_to),
     };
 
-    if from > harvested_to {
-        return Ok(InterpretReport {
-            from,
-            to: harvested_to,
-            ..Default::default()
-        });
-    }
-    let to = harvested_to.min(from + i64::try_from(max_blocks).unwrap_or(i64::MAX) - 1);
+    let (from, to) = match window(from, harvested_to, max_blocks) {
+        Window::CaughtUp => {
+            return Ok(InterpretReport {
+                from,
+                to: harvested_to,
+                caught_up: true,
+                ..Default::default()
+            });
+        }
+        Window::Range { from, to } => (from, to),
+    };
 
     let mut report = InterpretReport {
         from,
@@ -1363,9 +1447,69 @@ pub async fn interpret_pending(
         report.applied += one.applied;
         report.deferred += one.deferred;
         report.uninterpreted += one.uninterpreted;
+        report.touched.extend(one.touched);
+        report.zero_row_notes.extend(one.zero_row_notes);
         advance(db, block).await?;
     }
+    report.touched.sort_unstable();
+    report.touched.dedup();
     Ok(report)
+}
+
+/// THE WINDOW ONE PASS WALKS — or the fact that there is none (P32, F-C2).
+///
+/// `from` is the interpreter's cursor + 1 (or the harvest's first block, cold);
+/// `harvested_to` is the watcher's cursor. CAUGHT UP is `from > harvested_to`:
+/// the interpreter stands at the watcher. An empty window with more harvested
+/// ahead is a `Range` like any other — its zero events say nothing about being
+/// caught up, which is why the count must never be the predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    CaughtUp,
+    Range { from: i64, to: i64 },
+}
+
+pub fn window(from: i64, harvested_to: i64, max_blocks: u64) -> Window {
+    if from > harvested_to {
+        return Window::CaughtUp;
+    }
+    let to = harvested_to.min(from + i64::try_from(max_blocks).unwrap_or(i64::MAX) - 1);
+    Window::Range { from, to }
+}
+
+/// P37 — THE STATUS BYTE, THREE WAYS: `status : 03 (0x03, base64 …CAM=)`.
+///
+/// Studio renders `bytea` as base64, so an operator reading the harvest sees
+/// `…CAI=` for a payload ending in 02 and `…CAM=` for 03. The line gives the
+/// decimal, the hex and the tail of the base64 the operator will see — the tail
+/// is the encoding of the payload's last 1–3 bytes, which is exactly what the
+/// full encoding ends with.
+pub fn status_line(payload: &[u8]) -> String {
+    let byte = payload.last().copied().unwrap_or(0);
+    let start = payload.len().saturating_sub(1) / 3 * 3;
+    format!(
+        "status : {byte:02} (0x{byte:02x}, base64 …{})",
+        base64_chunk(&payload[start..])
+    )
+}
+
+/// Standard-alphabet base64 of ONE final group (1 to 3 bytes), padded.
+fn base64_chunk(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut group = [0u8; 3];
+    let n = bytes.len().min(3);
+    group[..n].copy_from_slice(&bytes[..n]);
+    let bits = (u32::from(group[0]) << 16) | (u32::from(group[1]) << 8) | u32::from(group[2]);
+    let mut out = String::new();
+    for i in 0..4 {
+        if i <= n {
+            let idx = ((bits >> (18 - 6 * i)) & 0x3f) as usize;
+            out.push(ALPHABET[idx] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 /// The clock line: `clock : block N (2026-09-08T21:04:30Z)` when the block
@@ -1415,7 +1559,12 @@ pub async fn interpret_block(
         })
         .count() as u64;
     let events = resolved.len() as u64 + deferred;
-    let applied = apply_block(db, resolved).await?;
+    let (applied, mut touched, zero_row_notes) = apply_block(db, resolved).await?;
+    for note in &zero_row_notes {
+        println!("  {note}");
+    }
+    touched.sort_unstable();
+    touched.dedup();
     Ok(InterpretReport {
         from: block,
         to: block,
@@ -1423,6 +1572,9 @@ pub async fn interpret_block(
         applied,
         deferred,
         uninterpreted,
+        caught_up: false,
+        touched,
+        zero_row_notes,
     })
 }
 
@@ -1559,6 +1711,16 @@ mod tests {
     }
 
     async fn fixture(n: u8, amount: i64) -> Option<Fixture> {
+        // THE KEY-BYTE NAMESPACE IS SHARED ACROSS FILES. This fixture's issuer key
+        // is `0xa0 + n` repeated, and tests/settle_preconditions.rs mints `0xc0 + n`
+        // for its own lanes — so `n = 33` here IS its `n = 1`, and the two collided
+        // on `chain_issuer_accounts_account_key` the first time a fixture here
+        // reached 33. Stated as an assertion rather than a comment nobody reads.
+        assert!(
+            n <= 32,
+            "interpret fixture {n}: issuer key 0x{:02x} collides with settle_preconditions' lanes",
+            0xa0 + u16::from(n)
+        );
         let (chain_url, owner_url) = urls()?;
         let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
         let db = crate::db::ChainDb::connect(&chain_url)
@@ -3179,6 +3341,145 @@ mod tests {
     /// Here a leg of OURS is affirmed, so the rejection raises exactly one
     /// revert — the obligation C40 names, and the one ruling 40(c) makes
     /// conditional rather than automatic.
+    /// P32, F-C2 — CAUGHT UP IS `from > harvested_to`, NEVER THE COUNT.
+    #[test]
+    fn an_empty_window_with_more_ahead_is_not_caught_up() {
+        // The interpreter at 100, the watcher at 1000: a window, whatever it holds.
+        assert_eq!(
+            window(101, 1000, 250),
+            Window::Range { from: 101, to: 350 },
+            "Sitting Four's overnight gap: 250 empty blocks is a window, not the end"
+        );
+        // The watcher only 50 ahead: the window is what is there.
+        assert_eq!(window(101, 150, 250), Window::Range { from: 101, to: 150 });
+        // At the watcher: caught up.
+        assert_eq!(window(1001, 1000, 250), Window::CaughtUp);
+        assert_eq!(
+            window(1000, 1000, 250),
+            Window::Range {
+                from: 1000,
+                to: 1000
+            }
+        );
+        let r = InterpretReport {
+            from: 1001,
+            to: 1000,
+            caught_up: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            r.caught_up_line(),
+            "caught up : cursor at block 1000, nothing further harvested"
+        );
+    }
+
+    /// P36 — the pass line names the settlements it touched.
+    #[test]
+    fn the_pass_line_names_the_settlements_it_touched() {
+        let a: Uuid = "00000000-0000-4000-8000-00000000000a".parse().unwrap();
+        let r = InterpretReport {
+            from: 1,
+            to: 5,
+            events: 3,
+            applied: 2,
+            deferred: 1,
+            uninterpreted: 0,
+            caught_up: false,
+            touched: vec![a],
+            zero_row_notes: Vec::new(),
+        };
+        assert_eq!(
+            r.pass_line(),
+            "blocks 1..5 — 3 events, 2 applied, 1 deferred, 0 recorded only — settlements: \
+             00000000-0000-4000-8000-00000000000a"
+        );
+        assert!(InterpretReport::default()
+            .pass_line()
+            .ends_with("settlements: none"));
+    }
+
+    /// P37 — decimal, hex, and the base64 tail Studio shows: `…CAI=` is 02,
+    /// `…CAM=` is 03 (the founder's own reading of the harvest).
+    #[test]
+    fn the_status_line_renders_the_byte_three_ways() {
+        let mut payload = vec![70u8, 16];
+        payload.extend_from_slice(&[0u8; 31]);
+        payload.push(0x08); // the reference's last byte, as Sitting Four's was
+        payload.push(0x02);
+        assert_eq!(status_line(&payload), "status : 02 (0x02, base64 …CAI=)");
+        *payload.last_mut().unwrap() = 0x03;
+        assert_eq!(status_line(&payload), "status : 03 (0x03, base64 …CAM=)");
+        // The tail is the encoding of the final group, whatever its alignment.
+        assert_eq!(base64_chunk(&[0x03]), "Aw==");
+        assert_eq!(base64_chunk(&[0x08, 0x03]), "CAM=");
+        assert_eq!(base64_chunk(&[0x01, 0x08, 0x03]), "AQgD");
+    }
+
+    /// P36 — A ZERO-ROW APPLY IS NAMED, with the event that produced it.
+    ///
+    /// A rejection status arrives for a settlement that is ALREADY rejected: the
+    /// guarded UPDATE (`domain_state = 'pending'`) matches nothing. Before P36
+    /// that folded into `applied` as a silent zero; now the pass says so, and
+    /// the settlement is NOT among those touched.
+    #[tokio::test]
+    async fn a_zero_row_apply_is_named() {
+        let Some(f) = fixture(7, 250).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        sqlx::query("update chain_settlements set domain_state = 'rejected' where id = $1")
+            .bind(f.settlement)
+            .execute(&f.owner)
+            .await
+            .expect("already rejected");
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&f.settlement_ref, 2),
+        )
+        .await;
+        let report = interpret_block(&f.db, None, f.block)
+            .await
+            .expect("interprets");
+        assert_eq!(
+            report.zero_row_notes,
+            vec![format!(
+                "applied 0 rows for ConfidentialAssets.SettlementStatusUpdated at {}:0 — nothing matched",
+                f.block
+            )]
+        );
+        assert!(
+            report.touched.is_empty(),
+            "nothing was changed, so nothing was touched"
+        );
+        assert_eq!(report.applied, 0);
+
+        // And the contrast: the same event on a PENDING settlement touches it.
+        let Some(g) = fixture(8, 250).await else {
+            return;
+        };
+        g.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&g.settlement_ref, 2),
+        )
+        .await;
+        let report = interpret_block(&g.db, None, g.block)
+            .await
+            .expect("interprets");
+        assert!(
+            report.zero_row_notes.is_empty(),
+            "{:?}",
+            report.zero_row_notes
+        );
+        assert_eq!(report.touched, vec![g.settlement]);
+        assert_eq!(report.applied, 1);
+    }
+
     /// P33 — TIMESTAMPS COME FROM THE BLOCK, and a row without one says so.
     ///
     /// Two fixtures, the same rejection. The first block brought its own clock

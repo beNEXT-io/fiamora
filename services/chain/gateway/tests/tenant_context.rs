@@ -601,3 +601,144 @@ async fn a_burst_that_dies_after_create_still_remembers_its_asset_id() {
 
     sweep(&owner, TENANT).await;
 }
+
+/// P35 — `sender-state` ACCEPTS A JOB ID, and says which table it looked in.
+///
+/// The real lookup, not a copy of its queries (rule 15): a settlement and a job
+/// that names it are planted; the job's id resolves through `chain_jobs`, the
+/// settlement's own id through `chain_settlements`, and both reach the same
+/// settlement and tenant. A job that names no settlement yet is refused, and the
+/// refusal says why.
+#[tokio::test]
+async fn the_reader_locates_a_settlement_by_job_id_and_names_the_door() {
+    let (Some(chain_url), Some(owner_url)) = (database_url(), owner_database_url()) else {
+        eprintln!("SKIPPED: database URLs not set");
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let db = ChainDb::connect(&chain_url).await.expect("chain");
+    let f = |slot: u8| format!("7ec0de00-0035-4000-8000-{slot:012}");
+    let tenant = f(1);
+    for t in [
+        "chain_jobs",
+        "chain_settlements",
+        "chain_assets",
+        "assets",
+        "legal_entities",
+        "tenants",
+    ] {
+        let col = if t == "tenants" { "id" } else { "tenant_id" };
+        sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+            .bind(&tenant)
+            .execute(&owner)
+            .await
+            .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+    }
+    sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Locate Co','locate-p35')")
+        .bind(&tenant)
+        .execute(&owner)
+        .await
+        .expect("tenant");
+    sqlx::query(
+        "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+         values ($1::uuid,$2::uuid,'Locate Ltd','company','GB','LOCATE35')")
+        .bind(f(2)).bind(&tenant)
+        .execute(&owner).await.expect("entity");
+    sqlx::query(
+        "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+         values ($1::uuid,$2::uuid,$3::uuid,'Locate Ordinaries','equity_share',100)",
+    )
+    .bind(f(3))
+    .bind(&tenant)
+    .bind(f(2))
+    .execute(&owner)
+    .await
+    .expect("asset");
+    let chain_asset: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+         values ($1::uuid,$2::uuid,'ZZLOCATE35',100,'complete',9400) returning id",
+    )
+    .bind(&tenant)
+    .bind(f(3))
+    .fetch_one(&owner)
+    .await
+    .expect("chain asset");
+    let mut r = vec![0u8; 32];
+    r[0] = 0x7e;
+    let settlement: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_settlements (tenant_id, origin, chain_asset_id, settlement_ref)
+         values ($1::uuid,'external',$2,$3) returning id",
+    )
+    .bind(&tenant)
+    .bind(chain_asset)
+    .bind(&r)
+    .fetch_one(&owner)
+    .await
+    .expect("settlement");
+    let job: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id)
+         values ($1::uuid,'ingest',$2,'queued',$3) returning id",
+    )
+    .bind(&tenant)
+    .bind(settlement.to_string())
+    .bind(settlement)
+    .fetch_one(&owner)
+    .await
+    .expect("job");
+    let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+
+    let by_job = fiamora_chain_gateway::chain::locate_settlement(&db, job)
+        .await
+        .expect("a job id resolves");
+    assert_eq!(by_job.looked_in, "chain_jobs");
+    assert_eq!(
+        (by_job.settlement_id, by_job.tenant),
+        (settlement, tenant_id)
+    );
+    assert!(by_job
+        .line(job)
+        .starts_with("looked in  : chain_jobs — job "));
+
+    let by_settlement = fiamora_chain_gateway::chain::locate_settlement(&db, settlement)
+        .await
+        .expect("a settlement id resolves");
+    assert_eq!(by_settlement.looked_in, "chain_settlements");
+    assert_eq!(
+        (by_settlement.settlement_id, by_settlement.tenant),
+        (settlement, tenant_id)
+    );
+
+    // A settle job that has not run names an ORDER, not a settlement.
+    let unrun: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
+         values ($1::uuid,'settle',$2,'queued') returning id",
+    )
+    .bind(&tenant)
+    .bind(f(9))
+    .fetch_one(&owner)
+    .await
+    .expect("settle job");
+    let err = fiamora_chain_gateway::chain::locate_settlement(&db, unrun)
+        .await
+        .expect_err("an order reference is not a settlement");
+    assert!(
+        format!("{err}").contains("names no settlement yet"),
+        "the refusal says why: {err}"
+    );
+
+    for t in [
+        "chain_jobs",
+        "chain_settlements",
+        "chain_assets",
+        "assets",
+        "legal_entities",
+        "tenants",
+    ] {
+        let col = if t == "tenants" { "id" } else { "tenant_id" };
+        sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+            .bind(&tenant)
+            .execute(&owner)
+            .await
+            .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+    }
+}

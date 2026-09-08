@@ -83,6 +83,28 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    /// THE INCLUSION LINE — P38, on the model of `sender-affirm`: block NUMBER
+    /// and extrinsic hash, the two coordinates a person needs to find the act
+    /// on chain without following a link. One home, because it was four inline
+    /// copies and four runners that printed only a block-hash URL.
+    ///
+    /// `block_number` is `0` when the header read after inclusion failed (see
+    /// `confirm`); a line that printed `block 0` would be a fabricated fact, so
+    /// that case says what was not read instead.
+    pub fn included_at(&self) -> String {
+        if self.block_number == 0 {
+            return format!(
+                "included (block number not read), extrinsic 0x{}",
+                hex::encode(&self.extrinsic_hash)
+            );
+        }
+        format!(
+            "included at block {}, extrinsic 0x{}",
+            self.block_number,
+            hex::encode(&self.extrinsic_hash)
+        )
+    }
+
     /// The link the founder opens. Testnet subscan, by block.
     pub fn subscan(&self) -> String {
         format!(
@@ -1755,6 +1777,28 @@ mod tests {
     use super::*;
     use polymesh_dart::SettlementBuilder;
     use serde_json::json;
+
+    /// P38 — the inclusion line, and the one case that must not fabricate a block.
+    #[test]
+    fn the_inclusion_line_carries_block_and_extrinsic_or_says_what_it_lacks() {
+        let mut e = Evidence {
+            step: "x",
+            extrinsic_hash: vec![0xab, 0xcd],
+            block_hash: "0x00".into(),
+            block_number: 25_761_283,
+            events: Vec::new(),
+        };
+        assert_eq!(
+            e.included_at(),
+            "included at block 25761283, extrinsic 0xabcd"
+        );
+        e.block_number = 0;
+        assert_eq!(
+            e.included_at(),
+            "included (block number not read), extrinsic 0xabcd",
+            "block 0 is a header read that failed, not a block"
+        );
+    }
 
     const ENTITY_A: &str = "e1111111-1111-4111-8111-111111111111";
     const ENTITY_B: &str = "e2222222-2222-4222-8222-222222222222";

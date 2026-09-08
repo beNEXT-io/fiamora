@@ -626,8 +626,44 @@ pub async fn emit_signer_json() -> Result<()> {
 /// EXIT CODES ARE THE VERDICT. Zero when a job ran to completion, non-zero when
 /// the queue was empty or the job failed — a script that could not tell those
 /// apart would report a walkthrough as passing because nothing happened.
+/// What a one-shot pass concluded — the exit code is derived from it in `main`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassOutcome {
+    /// Work was done (or attempted) and reported.
+    Interpreted,
+    /// The interpreter's cursor is at the watcher's: nothing further harvested.
+    CaughtUp,
+}
+
+/// What a one-shot drain concluded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainOutcome {
+    /// A job ran (its own success is the absence of an error).
+    Ran,
+    /// The queue was empty.
+    Empty,
+}
+
+/// EXIT CODES ARE THE VERDICT — 0 ok, 1 anyhow (an error), 2 usage, and 3 for
+/// "nothing further": caught up, or an empty queue. A hand loop stops on 3; a
+/// script that expected work still sees non-zero.
+pub fn exit_code_for_pass(outcome: PassOutcome) -> i32 {
+    match outcome {
+        PassOutcome::Interpreted => 0,
+        PassOutcome::CaughtUp => 3,
+    }
+}
+
+/// See `exit_code_for_pass`.
+pub fn exit_code_for_drain(outcome: DrainOutcome) -> i32 {
+    match outcome {
+        DrainOutcome::Ran => 0,
+        DrainOutcome::Empty => 3,
+    }
+}
+
 #[tokio::main]
-pub async fn drain_once(only: Option<uuid::Uuid>) -> Result<()> {
+pub async fn drain_once(only: Option<uuid::Uuid>) -> Result<DrainOutcome> {
     let config = Config::from_env()?;
     let master = crate::keys::EnvMasterSeed::new(
         std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
@@ -720,7 +756,12 @@ pub async fn drain_once(only: Option<uuid::Uuid>) -> Result<()> {
             );
         }
 
-        anyhow::bail!("no queued job to drain — nothing was enqueued");
+        // NOTHING TO DRAIN IS NOT A FAILURE, and it is not success either —
+        // exit 3, the same code `interpret-once` uses for "caught up", so the
+        // runbook's hand loop can stop on it while a script that expected a job
+        // still sees non-zero. Exit 1 stays for a job that failed.
+        println!("nothing to drain : the queue is empty");
+        return Ok(DrainOutcome::Empty);
     };
 
     // The one-shot channel reports a failure through its EXIT CODE, which
@@ -737,7 +778,7 @@ pub async fn drain_once(only: Option<uuid::Uuid>) -> Result<()> {
         Ok(status) => crate::reconcile::record_status(&db, &status).await?,
         Err(e) => eprintln!("  status read failed (the job still completed): {e:#}"),
     }
-    Ok(())
+    Ok(DrainOutcome::Ran)
 }
 
 /// Writes the import-ready observer material for one tokenized asset.
@@ -1474,7 +1515,10 @@ async fn run_provision_investor_account_job(
 
     let evidence = crate::burst::register_accounts(&mut ctx).await?;
     match &evidence {
-        Some(e) => println!("  registered — {}", e.subscan()),
+        Some(e) => {
+            println!("  registered — {}", e.included_at());
+            println!("  subscan    : {}", e.subscan());
+        }
         None => println!("  already registered on chain — adopting it"),
     }
 
@@ -1747,7 +1791,8 @@ async fn run_settle_job(
                     crate::burst::submit_settlement(&mut ctx, &built, &persisted).await?;
                 crate::reconcile::record_settlement_evidence(db, tenant, settlement.id, &evidence)
                     .await?;
-                println!("  {}", evidence.subscan());
+                println!("  create_settlement — {}", evidence.included_at());
+                println!("  subscan    : {}", evidence.subscan());
             }
         }
     }
@@ -1932,7 +1977,8 @@ async fn run_tokenize_job(
 
     println!("\n  ✓ asset {on_chain}, code {}", chain_asset.code);
     for e in &evidence {
-        println!("    {:<26} {}", e.step, e.subscan());
+        println!("    {:<26} {}", e.step, e.included_at());
+        println!("    {:<26} {}", "", e.subscan());
     }
     Ok(())
 }
@@ -2076,11 +2122,7 @@ pub async fn serve() -> Result<()> {
 
         match crate::interpret::interpret_pending(&db, seat_ref, 250).await {
             Ok(r) if r.applied > 0 || r.deferred > 0 => {
-                println!(
-                    "interpreter: blocks {}..{} — {} events, {} applied, {} deferred, \
-                     {} recorded only",
-                    r.from, r.to, r.events, r.applied, r.deferred, r.uninterpreted
-                );
+                println!("interpreter: {}", r.pass_line());
             }
             Ok(_) => {}
             Err(e) => eprintln!("interpretation failed (will retry): {e:#}"),
@@ -2513,7 +2555,7 @@ pub async fn watch_once() -> Result<()> {
 /// It does not, because it needs a database with a harvest in it, and the gate's
 /// database is replayed empty.
 #[tokio::main]
-pub async fn interpret_once() -> Result<()> {
+pub async fn interpret_once() -> Result<PassOutcome> {
     // FIRST, AND THIS IS THE FIX. Every sibling subcommand opens with
     // `Config::from_env()`; this one did not, and `Config::from_env` is the only
     // `.env` loader in the service. So `interpret-once` alone required a shell
@@ -2539,15 +2581,21 @@ pub async fn interpret_once() -> Result<()> {
     let catalogue = crate::watcher::seat_catalogue(&db).await?;
     let r = crate::interpret::interpret_pending(&db, Some((&seat.inner().enc, &catalogue)), 250)
         .await?;
-    println!(
-        "blocks {}..{} — {} events, {} applied, {} deferred, {} recorded only",
-        r.from, r.to, r.events, r.applied, r.deferred, r.uninterpreted
-    );
+    // CAUGHT UP IS THE EXISTING EARLY RETURN — F-C2 — not an empty window. An
+    // empty window with more harvested ahead has zero events and is NOT caught
+    // up: Sitting Four's overnight gap would have stopped a loop that judged
+    // by the count after its first 250 empty blocks. The predicate is
+    // `from > harvested_to`, the branch that used to print `N+1..N`.
+    if r.caught_up {
+        println!("{}", r.caught_up_line());
+        return Ok(PassOutcome::CaughtUp);
+    }
+    println!("{}", r.pass_line());
     match crate::interpret::cursor(&db).await? {
         Some(c) => println!("cursor  : block {c} (after)"),
         None => println!("cursor  : still none"),
     }
-    Ok(())
+    Ok(PassOutcome::Interpreted)
 }
 
 /// THE VERDICT'S ANSWER, as a VALUE — ruling 26.
@@ -2842,7 +2890,8 @@ async fn run_mediate_job(
         accept,
     )?;
     let evidence = crate::burst::submit_mediator_affirmation(&mut ctx, proof).await?;
-    println!("  mediator affirmation — {}", evidence.subscan());
+    println!("  mediator affirmation — {}", evidence.included_at());
+    println!("  subscan    : {}", evidence.subscan());
 
     crate::reconcile::record_settlement_evidence(db, tenant, settlement_id, &evidence).await?;
     Ok(JobOutcome::Done)
@@ -3366,6 +3415,80 @@ pub async fn tenant_of_settlement(
     db: &crate::db::ChainDb,
     settlement_id: uuid::Uuid,
 ) -> Result<uuid::Uuid> {
+    tenant_of_settlement_inner(db, settlement_id).await
+}
+
+/// WHERE THE READER LOOKED — P35. A uuid on the command line is a settlement
+/// id or a job id, and the line says which door answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    pub settlement_id: uuid::Uuid,
+    pub tenant: uuid::Uuid,
+    /// `chain_jobs` when the argument was a job id, `chain_settlements` when
+    /// it was a settlement's.
+    pub looked_in: &'static str,
+}
+
+impl Located {
+    /// `looked in  : chain_jobs — job <id> names settlement <id>`, or
+    /// `looked in  : chain_settlements — settlement <id>`.
+    pub fn line(&self, argument: uuid::Uuid) -> String {
+        match self.looked_in {
+            "chain_jobs" => format!(
+                "looked in  : chain_jobs — job {argument} names settlement {}",
+                self.settlement_id
+            ),
+            table => format!("looked in  : {table} — settlement {argument}"),
+        }
+    }
+}
+
+/// Resolves the reader's argument: a JOB id first (its row names the settlement
+/// and the tenant directly), else a SETTLEMENT id through its jobs, as before.
+/// `pub` so the test drives the real lookup and not a copy of its queries.
+pub async fn locate_settlement(db: &crate::db::ChainDb, argument: uuid::Uuid) -> Result<Located> {
+    // THE JOB DOOR. `chain_jobs` is the one table this role reads without a
+    // context (#103). A job names its settlement in `settlement_id` (P34) or,
+    // for a `settle` job that has not yet run, not at all — then its
+    // `domain_ref` is an order, not a settlement, and the door says so.
+    let job: Option<(uuid::Uuid, Option<uuid::Uuid>, String, String)> = sqlx::query_as(
+        "select tenant_id, settlement_id, domain_ref, kind from chain_jobs where id = $1",
+    )
+    .bind(argument)
+    .fetch_optional(db.untenanted_pool())
+    .await
+    .context("look the argument up among the jobs")?;
+    if let Some((tenant, settlement_id, domain_ref, kind)) = job {
+        // THE COLUMN OR NOTHING. A `settle` job's `domain_ref` is an ORDER id and
+        // a `tokenize` job's an asset's — both parse as uuids, and reading one as
+        // a settlement would be a guess with a valid shape. Since P34 every
+        // settlement-bearing job writes the column at raise; a settle job writes
+        // it when it runs. Null means "names no settlement yet", and says so.
+        let Some(settlement_id) = settlement_id else {
+            anyhow::bail!(
+                "job {argument} ({kind}) names no settlement yet — its settlement_id is null \
+                 and its domain_ref {domain_ref:?} is not read as one; a settle job names \
+                 its settlement only once it has run"
+            );
+        };
+        return Ok(Located {
+            settlement_id,
+            tenant,
+            looked_in: "chain_jobs",
+        });
+    }
+    let tenant = tenant_of_settlement_inner(db, argument).await?;
+    Ok(Located {
+        settlement_id: argument,
+        tenant,
+        looked_in: "chain_settlements",
+    })
+}
+
+async fn tenant_of_settlement_inner(
+    db: &crate::db::ChainDb,
+    settlement_id: uuid::Uuid,
+) -> Result<uuid::Uuid> {
     let tenants: Vec<uuid::Uuid> = sqlx::query_scalar(
         // THREE WAYS A JOB CAN NAME A SETTLEMENT, and ruling 38 added the third.
         // `revert` and `ingest` key their `domain_ref` on the settlement itself;
@@ -3668,13 +3791,17 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
     let master = crate::keys::EnvMasterSeed::new(
         std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
     );
-    let settlement_id: uuid::Uuid = settlement_uuid
+    let argument: uuid::Uuid = settlement_uuid
         .parse()
         .with_context(|| format!("{settlement_uuid:?} is not a uuid"))?;
 
     let db = crate::db::ChainDb::from_config(&config).await?;
 
-    let tenant = tenant_of_settlement(&db, settlement_id).await?;
+    // A SETTLEMENT ID OR A JOB ID — P35 — and the line says which table answered.
+    let located = locate_settlement(&db, argument).await?;
+    println!("{}", located.line(argument));
+    let settlement_id = located.settlement_id;
+    let tenant = located.tenant;
 
     #[allow(clippy::type_complexity)]
     let header: Option<(Option<Vec<u8>>, uuid::Uuid, Option<i64>, String)> = db
@@ -3798,7 +3925,14 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
         // and a state the chain has moved past are findings about the cache; an
         // absent row is merely a history nobody has folded yet.
         let (derived, provenance) = match &cached {
-            Ok(c) => (c.state.clone(), "cached"),
+            Ok(c) => {
+                // P48 — the cached arm says so, as the derived arm always has.
+                println!(
+                    "  {}",
+                    crate::prover_state::cached_provenance_line(c.observed_block)
+                );
+                (c.state.clone(), "cached")
+            }
             Err(crate::prover_state::CacheMiss::Absent) => {
                 let ops = crate::prover_state::operations_for(
                     &db,
@@ -4006,10 +4140,9 @@ async fn ensure_registered_for_asset(
             );
             let evidence = registry.register(config, master, label, on_chain).await?;
             println!(
-                "  registered: 0x{} for asset {on_chain} — included at block {}, extrinsic 0x{}",
+                "  registered: 0x{} for asset {on_chain} — {}",
                 hex::encode(account_key),
-                evidence.block_number,
-                hex::encode(&evidence.extrinsic_hash)
+                evidence.included_at()
             );
             crate::reconcile::record_settlement_evidence(
                 db,
@@ -4334,9 +4467,8 @@ async fn run_affirm_job(
         };
 
         println!(
-            "  affirm: {side:?} affirmed leg {leg_id} — included at block {}, extrinsic 0x{}",
-            evidence.block_number,
-            hex::encode(&evidence.extrinsic_hash)
+            "  affirm: {side:?} affirmed leg {leg_id} — {}",
+            evidence.included_at()
         );
 
         crate::prover_state::commit_after_inclusion(
@@ -4662,14 +4794,13 @@ async fn custody_act(
         };
 
         println!(
-            "  {}: leg {leg_id} {} — included at block {}, extrinsic 0x{}",
+            "  {}: leg {leg_id} {} — {}",
             act.word(),
             match act {
                 CustodyAct::Claim => "claimed",
                 CustodyAct::CounterUpdate => "finalized",
             },
-            evidence.block_number,
-            hex::encode(&evidence.extrinsic_hash)
+            evidence.included_at()
         );
 
         crate::prover_state::commit_after_inclusion(
@@ -4970,9 +5101,8 @@ async fn run_revert_job(
             }
         };
         println!(
-            "  revert: leg {leg_id} {side:?} reverted — included at block {}, extrinsic 0x{}",
-            evidence.block_number,
-            hex::encode(&evidence.extrinsic_hash)
+            "  revert: leg {leg_id} {side:?} reverted — {}",
+            evidence.included_at()
         );
 
         // THE CACHE, AND ONLY NOW. Written before, a lost acknowledgement would
@@ -5508,4 +5638,45 @@ async fn run_ingest_job(
 
     println!("  ingest: settlement {settlement_id} {disposition} with {written} leg(s)");
     Ok(JobOutcome::Done)
+}
+
+#[cfg(test)]
+mod pass_outcome_tests {
+    use super::*;
+
+    /// EXIT CODES ARE THE VERDICT: 0 ok, 3 nothing further. 1 and 2 are anyhow's
+    /// and usage's, and neither is produced here.
+    #[test]
+    fn nothing_further_exits_three_and_work_exits_zero() {
+        assert_eq!(exit_code_for_pass(PassOutcome::Interpreted), 0);
+        assert_eq!(exit_code_for_pass(PassOutcome::CaughtUp), 3);
+        assert_eq!(exit_code_for_drain(DrainOutcome::Ran), 0);
+        assert_eq!(exit_code_for_drain(DrainOutcome::Empty), 3);
+    }
+
+    /// P35 — the two doors say which table answered.
+    #[test]
+    fn the_looked_in_line_names_its_door() {
+        let s: uuid::Uuid = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+        let j: uuid::Uuid = "00000000-0000-4000-8000-000000000002".parse().unwrap();
+        let t = uuid::Uuid::nil();
+        let by_job = Located {
+            settlement_id: s,
+            tenant: t,
+            looked_in: "chain_jobs",
+        };
+        assert_eq!(
+            by_job.line(j),
+            format!("looked in  : chain_jobs — job {j} names settlement {s}")
+        );
+        let by_settlement = Located {
+            settlement_id: s,
+            tenant: t,
+            looked_in: "chain_settlements",
+        };
+        assert_eq!(
+            by_settlement.line(s),
+            format!("looked in  : chain_settlements — settlement {s}")
+        );
+    }
 }

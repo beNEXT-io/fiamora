@@ -44,6 +44,16 @@ use uuid::Uuid;
 use crate::db::ChainDb;
 use crate::keys::EnvMasterSeed;
 
+/// P48 — `provenance : cached (observed at block N)`, the cached arm's twin of
+/// the derived arm's line. A reader that said where a number came from on one
+/// arm and nothing on the other was asking the operator to infer silence.
+pub fn cached_provenance_line(observed_block: Option<i64>) -> String {
+    match observed_block {
+        Some(b) => format!("provenance : cached (observed at block {b})"),
+        None => "provenance : cached".to_string(),
+    }
+}
+
 /// Why a cached state was not usable. Reported so an operator can tell the two
 /// ordinary heals apart from the one that is a finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,7 +323,10 @@ pub async fn history_for(
                 })
             }
             ("ConfidentialAssets.SenderAffirmationReverted", Role::Sender) => {
-                Some(Operation::SenderRevert { leg: operand })
+                Some(Operation::SenderRevert {
+                    leg: operand,
+                    amount: *amount,
+                })
             }
             ("ConfidentialAssets.ReceiverAffirmationReverted", Role::Receiver) => {
                 Some(Operation::ReceiverRevert { leg: operand })
@@ -659,8 +672,9 @@ pub enum Operation {
     // its own name rather than being absent from the alphabet — a vocabulary
     // short a letter fires the halt on a complete history and blames the
     // watcher for the gap.
-    /// `SenderRevertAffirmationProof` — arrives with the R2 refusal arc.
-    SenderRevert { leg: LegOperand },
+    /// `SenderRevertAffirmationProof` — WITH THE AMOUNT (R49): the proof is
+    /// `with_balance!` and puts back exactly what the affirmation took down.
+    SenderRevert { leg: LegOperand, amount: u64 },
     /// `ReceiverRevertAffirmationProof` — arrives with the R2 refusal arc.
     ReceiverRevert { leg: LegOperand },
     /// `SenderCounterUpdateProof` — the chain's `SenderCounterUpdated`, which
@@ -864,15 +878,6 @@ pub fn replay(
             // NO AMOUNT — `no_balance!`. The receiver never held the tokens, so
             // only the counter comes down, and the operand carries everything
             // the proof needs.
-            //
-            // THE SENDER'S REVERT STILL DOES NOT FOLD, and the reason is a
-            // missing datum rather than a missing arm: `SenderRevertAffirmation-
-            // Proof` is `with_balance!` and takes the amount it is putting back,
-            // while `Operation::SenderRevert { leg }` carries no amount. Folding
-            // it means widening the alphabet's variant and populating it at
-            // every construction site, which is a change to the alphabet rather
-            // than to this match — out of ruling 47's scope, and named here
-            // rather than left for the halt message to explain.
             Operation::ReceiverRevert { leg } => {
                 let (leg_ref, encrypted) = leg.decode(i)?;
                 let _discarded = polymesh_dart::ReceiverRevertAffirmationProof::<
@@ -887,6 +892,30 @@ pub fn replay(
                     tree,
                 )
                 .map_err(|e| anyhow::anyhow!("replay operation {i} (receiver revert): {e:?}"))?;
+            }
+
+            // THE SENDER'S REVERT FOLDS — ruling 49. `with_balance!`: the balance
+            // goes back up by exactly what the affirmation took down and the
+            // counter comes down by one, through the crate's own constructor
+            // (`get_state_for_reversing_send`), as the live path does. Until
+            // this arm existed a refused settlement whose sender was ours left
+            // a history the next cache miss could not replay — survivable only
+            // while the revert stayed the last act of the account's life.
+            Operation::SenderRevert { leg, amount } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::SenderRevertAffirmationProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    *amount,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (sender revert): {e:?}"))?;
             }
 
             // ENUMERATED, NOT FOLDABLE HERE — and that is a THIRD condition,
@@ -1485,6 +1514,8 @@ mod tests {
         // exactly what a test creates can only ever catch a failed DELETE.
         for t in [
             "chain_account_states",
+            // The recorded-mint reader test plants one; FK'd to chain_assets.
+            "chain_evidence",
             "chain_assets",
             "assets",
             "legal_entities",
@@ -2016,6 +2047,163 @@ mod tests {
         );
     }
 
+    /// RULING 49 — THE SENDER'S REVERT FOLDS: mint → sender affirm → sender
+    /// revert replays to (minted, 0).
+    ///
+    /// In memory, network-free, through the crate's own constructors. Each
+    /// intermediate leaf is inserted into the tree before the next step, as the
+    /// live replica would hold it; the fold is recomputed from the registered
+    /// state each time, which is what proves the transitions are deterministic —
+    /// replay depends on exactly that.
+    #[test]
+    fn a_sender_revert_folds_the_amount_back() {
+        use codec::Encode as _;
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        let mut w = world(40);
+        let master = EnvMasterSeed::new(MASTER.into());
+        let seat = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let receiver = master
+            .confidential(&crate::keys::DerivationLabel::investor("r49-receiver"))
+            .expect("a receiver");
+
+        // The leg the sender affirmed and then withdrew from.
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc])
+            .expect("asset state");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        const AMOUNT: u64 = 400;
+        let (_, encrypted, _) = Leg::new(
+            w.keys.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+        let leg = LegOperand {
+            settlement_ref: [9u8; 32],
+            leg_id: 0,
+            encrypted: encrypted.encode(),
+        };
+
+        // Step by step, so the tree holds each leaf the next proof needs.
+        let mint = Operation::Mint { amount: MINTED };
+        let affirm = Operation::SenderAffirmation {
+            leg: leg.clone(),
+            amount: AMOUNT,
+        };
+        let revert = Operation::SenderRevert {
+            leg,
+            amount: AMOUNT,
+        };
+
+        let after_mint =
+            replay(&w.keys, &DID, ASSET, &w.tree, std::slice::from_ref(&mint)).expect("mint");
+        insert_leaf(&mut w.tree, &after_mint);
+        let after_affirm = replay(
+            &w.keys,
+            &DID,
+            ASSET,
+            &w.tree,
+            &[mint.clone(), affirm.clone()],
+        )
+        .expect("mint, then affirm");
+        assert_eq!(
+            (
+                after_affirm.current_state.balance,
+                after_affirm.current_state.counter
+            ),
+            (MINTED - AMOUNT, 1),
+            "the affirmation took the amount down and the counter up"
+        );
+        insert_leaf(&mut w.tree, &after_affirm);
+
+        let after_revert = replay(&w.keys, &DID, ASSET, &w.tree, &[mint, affirm, revert])
+            .expect("the sender revert must fold — ruling 49");
+        assert_eq!(
+            (
+                after_revert.current_state.balance,
+                after_revert.current_state.counter
+            ),
+            (MINTED, 0),
+            "the revert puts back exactly what the affirmation took, and the counter comes down"
+        );
+    }
+
+    /// §6a — THE READER WITH A RECORDED MINT, the empty-history case's twin.
+    ///
+    /// `opening_for` is gated on the `mint_asset` EVIDENCE row, not the supply
+    /// column; with that row present the reader's history is exactly one mint
+    /// and its fold is the state `mint_lands` produces. Beside P48's cached
+    /// line because it is the same commit's other arm.
+    #[tokio::test]
+    async fn a_reader_derives_a_state_with_a_recorded_mint() {
+        let Some((db, tenant, chain_asset)) = dbs(10).await else {
+            eprintln!("SKIPPED: database URLs not set");
+            return;
+        };
+        let (_, owner_url) = urls().expect("urls");
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        // THE MINT LANDED: its evidence row is what opens the history.
+        sqlx::query(
+            "insert into chain_evidence
+                 (tenant_id, chain_asset_id, step, extrinsic_hash, block_number, block_hash, events,
+                  observed_at)
+             values ($1, $2, 'mint_asset', decode('ab','hex'), 1, decode('cd','hex'), 'MintAsset',
+                     now())",
+        )
+        .bind(tenant_id)
+        .bind(chain_asset)
+        .execute(&owner)
+        .await
+        .expect("the mint's evidence");
+
+        let mut w = world(10);
+        let expected = mint_lands(&mut w);
+
+        let seat = {
+            use crate::keys::MasterKeySource as _;
+            EnvMasterSeed::new(MASTER.into())
+                .confidential(&crate::keys::DerivationLabel::platform_tier0())
+                .expect("seat")
+        };
+        let catalogue = crate::watcher::seat_catalogue(&db)
+            .await
+            .expect("catalogue");
+        let ops = operations_for(
+            &db,
+            &w.keys,
+            &seat.inner().enc,
+            &catalogue,
+            tenant_id,
+            chain_asset,
+            true,
+        )
+        .await
+        .expect("the recorded history reads");
+        assert_eq!(
+            ops,
+            vec![Operation::Mint { amount: MINTED }],
+            "one recorded operation: the mint the evidence says landed"
+        );
+        let derived = replay(&w.keys, &DID, ASSET, &w.tree, &ops).expect("the fold");
+        assert_eq!(
+            derived.current_commitment().unwrap().encode(),
+            expected.current_commitment().unwrap().encode(),
+            "the reader's fold is the minted state"
+        );
+        assert_eq!(
+            cached_provenance_line(Some(77)),
+            "provenance : cached (observed at block 77)"
+        );
+        assert_eq!(cached_provenance_line(None), "provenance : cached");
+    }
+
     /// A REPLICA TOO OLD TO BE AN ARBITER draws no conclusion.
     ///
     /// The halt accuses the watcher of an incomplete history, and that accusation
@@ -2132,7 +2320,10 @@ mod tests {
                 leg: leg.clone(),
                 amount: 1,
             },
-            Operation::SenderRevert { leg: leg.clone() },
+            Operation::SenderRevert {
+                leg: leg.clone(),
+                amount: 1,
+            },
             Operation::ReceiverRevert { leg: leg.clone() },
             Operation::SenderCounterUpdate { leg: leg.clone() },
             Operation::InstantSenderAffirmation {

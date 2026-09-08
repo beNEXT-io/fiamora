@@ -41,7 +41,11 @@ fn main() -> Result<()> {
         // recognised. Dials a node, so it keeps the walkthrough's company and
         // stays out of the gate (C54).
         "watch-once" => fiamora_chain_gateway::chain::watch_once(),
-        "interpret-once" => fiamora_chain_gateway::chain::interpret_once(),
+        "interpret-once" => {
+            // EXIT 3 WHEN CAUGHT UP (P32, F-C2): the hand loop stops by itself.
+            let outcome = fiamora_chain_gateway::chain::interpret_once()?;
+            exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_pass(outcome))
+        }
         "drain-once" => {
             // An OPTIONAL job id (#121). Absent, the drain takes the next job as a
             // worker does; present, it drains exactly that one — which is what a
@@ -56,7 +60,8 @@ fn main() -> Result<()> {
                 },
                 None => None,
             };
-            fiamora_chain_gateway::chain::drain_once(only)
+            let outcome = fiamora_chain_gateway::chain::drain_once(only)?;
+            exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_drain(outcome))
         }
         "decrypt-balance" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
@@ -125,7 +130,7 @@ fn main() -> Result<()> {
         "sender-state" => {
             let settlement = std::env::args().nth(2).unwrap_or_default();
             if settlement.is_empty() {
-                eprintln!("usage: chain-gateway sender-state <domain-settlement-uuid>");
+                eprintln!("usage: chain-gateway sender-state <settlement-uuid | job-uuid>");
                 std::process::exit(2);
             }
             fiamora_chain_gateway::chain::sender_state(&settlement)
@@ -173,7 +178,7 @@ fn main() -> Result<()> {
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!(
-                "  sender-state <settlement>  a settlement's sender: balance, counter, leg amount"
+                "  sender-state <settlement|job>  a settlement's sender: balance, counter, leg amount"
             );
             eprintln!(
                 "  sender-affirm <settlement>  HARNESS: build and submit our leg's affirmation"
@@ -185,6 +190,15 @@ fn main() -> Result<()> {
             std::process::exit(2);
         }
     }
+}
+
+/// A non-zero verdict leaves through `process::exit`; zero returns to `main`'s
+/// ordinary `Ok(())`.
+fn exit_unless_zero(code: i32) -> Result<()> {
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 /// Validates configuration and exits. OFFLINE — no node, no keys derived.
