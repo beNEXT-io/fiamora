@@ -317,4 +317,76 @@ Deliberately deferred from the target architecture, with their triggers:
   or a second caller needing the judgment run unattended.** **Until then**: the
   hand act, named as one in its own output.
 
+- P43/P44's sweeps never run on a production build — the invite-link mask and
+  the no-session-value sweep are asserted under `next dev` only, because
+  `--start` cannot serve a page (issue #60: the stub identity provider refuses
+  to construct in production). Under dev, React Flight serialises the request's
+  cookie jar and Server Component props into the page, and the sweeps carve
+  exactly those rows out. The RESIDUAL that carve would hide on a production
+  build: an entries-shaped `[name,{name,value}]` prop of our own making would
+  look like Flight's debug row and be excused. **Trigger: #60 fixed, or the
+  deploy slice's production-mode smoke** — run both sweeps under `--start` with
+  no carve, and delete the carve.
+
+- Four web tests assert table-wide counts — `invitations` B2a and "stores only a
+  hash", `orders` C4, `settlement-refusal`'s cross-tenant case count whole
+  tables (`count(*)`, `rows[0]`) and fail on any residue another suite leaves
+  in a shared database. Green in the gate because `db:replay` empties it first;
+  red outside it whenever the gateway's fixtures have run. **Trigger: the
+  scratch-database recipe becoming the standing way to gate (R51 makes it
+  honest), or a second suite on one database** — scope each count to its own
+  tenant or fixture.
+
+- The gateway tests' residue in the shared development database — the
+  interpreter's, prover-state's, gate and arm fixtures (`interp-*`, `cache-23-*`,
+  `gate-25-*`, `arm-40-*` tenants) sweep at START, not at end, and leave their
+  rows behind by design (a sweep at the end hides the evidence a failed test
+  needs). Harmless under the gate; the cause of the four failures above outside
+  it. **Trigger: the same as the entry above** — end-of-test sweeps behind a
+  flag, or one database per suite.
+
+- Next 15.5 dev Flight publishes the cookie jar and Server Component props —
+  measured on 8 Sep 2026: `6b:["fiamora_session",{"name":"fiamora_session",
+  "value":"eyJ…"}]` beside `webpack-internal:///(rsc)/…` frames, and a SERVER
+  component's `issuedLink` prop in its debug row. Rule 19 (the payload is part
+  of the page) is stricter under dev than it reads. Handled by masking at the
+  root and carving the debug rows in the sweeps. **Trigger: the Next upgrade
+  that changes Flight's debug serialisation, or the production-mode smoke** —
+  re-measure, and re-derive the carve or delete it.
+
+- P31's batching of the block-hash fetch — the per-block cost is measured and
+  printed (`… ms/block, N node reads, N time reads`), which was the half that
+  makes the next figure a measurement; the fetch is still one `chain_getBlockHash`
+  per block. The list form of that RPC needs jsonrpsee's param types, which the
+  gateway does not depend on directly, and pulling the dependency in silently
+  was not Checkpoint C's to do. **Trigger: a printed per-block figure that
+  makes the watcher lag the chain at 250 blocks a cycle** — add the dependency
+  deliberately, batch the hashes, and re-measure.
+
+- A cold-start backfill across a runtime boundary — the watcher's backfill
+  starts at our first recorded activity and walks forward through blocks the
+  vendored metadata may not describe if a runtime upgrade sits between. The
+  roster and runtime prologues refuse a MISMATCHED node, not a mismatched
+  block: events before the upgrade are decoded with the bindings of after.
+  **Trigger: the first runtime upgrade after this service has history on
+  chain** — pin the metadata per block range, or halt the backfill at the
+  boundary and say so.
+
+- A database loss with a settlement in flight — Checkpoint C's gate replayed
+  the founder's checkpoint database while asset 36's settlement
+  `0x88ddc76c…3cff` was Pending with 400 tokens encumbered; the chain still
+  holds the encumbrance and no record of ours names it. Recovery — rebuilding
+  the settlement row and its legs from the harvest, and driving the revert —
+  is PR 11's. **Trigger: PR 11** (the hand-drive rule now seals the database
+  and the tree while a drive is in flight, so the loss does not recur by the
+  same road).
+
+- The Checkpoint C drive found no defect in the acts (147 → 165 on 9 Sep 2026,
+  every extrinsic landed). What it found was the INTERPRETER'S ACCOUNTING — a
+  pass line whose buckets did not sum to its events, and a zero-row alarm on
+  every finalized settlement — and the RUNNERS' NAMING: a chain read that
+  timed out said only `Jsonrpsee error: Request timeout`. Both are Checkpoint
+  D's 22g, not deferred; recorded here so the observation has a home the
+  commit message is not.
+
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.
