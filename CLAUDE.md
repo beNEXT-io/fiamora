@@ -92,7 +92,8 @@ half only a person can do: watching the balance decrypt.
 
 **Stop any running dev server before `pnpm chain`.** `clean` deletes `.next`
 out from under a live server, which then fails in ways that have nothing to do
-with the code.
+with the code. **And never run it while the founder drives a checkpoint** (rule
+24): `db:replay` empties the database the drive is standing on.
 
 **It is destructive, deliberately.** `db:replay` DROPS the local database's
 `public` and `drizzle` schemas and rebuilds them from `0000` — every local row
@@ -249,6 +250,61 @@ regression.
     `reverted → "Returned"` can. Pick the fixture whose translation is
     unmistakable, and mutation-prove it. The same logic as rule 16's decoy: a
     fixture that would pass either way tests nothing. Ruling 31.
+21. **LOCAL GREEN IS NOT CI GREEN UNTIL THE TWO RUN THE SAME STEPS.** `pnpm
+    chain` exited 0 for a whole checkpoint while CI failed at its first step,
+    because the house chain ran no Rust step at all; every local report was
+    true and silent about the half that broke. `chain:rust` and the parity
+    guard that reads both sides are the mechanism. Ruling 46.
+22. **NEVER `git checkout -- <path>` ON A FILE WITH UNCOMMITTED WORK.** It
+    reverts to HEAD and takes everything uncommitted with it; ~250 lines of a
+    commit's work went that way in PR 9. Stash, or copy to a scratch file,
+    first.
+23. **A GUARD THAT COMPARES TWO LIVE SOURCES EARNS ITS KEEP ON DAY ONE.** The
+    kind-parity guard (the DB CHECK against `drainable_kinds()`) caught a
+    replay's duplicate on its first run; the boot table against `main.rs`'s
+    arms and the DBML ledger against the migration SQL are the same shape.
+24. **A HAND DRIVE SEALS THE DATABASE AND THE TREE FOR EVERYONE.** While the
+    founder drives a checkpoint: no `pnpm chain`, no `db:replay`, no `cargo
+    test`, no `vitest`, no commit, no checkout, no file under the tree
+    touched. The handover is said both ways — "the database is mine" / "the
+    database is yours". A gate's `db:replay` wiped an in-flight checkpoint
+    database (asset 36) because the block had sealed only the tree. To gate
+    during a drive, use the scratch-database recipe in `services/chain/README.md`.
+25. **A PLAN CHECKED BY READING IS NOT CHECKED — CHECK IT AGAINST THE TREE.**
+    Plan r6, checked by reading, carried 18 disagreements with the tree when
+    swept: stale migration numbers and four test files that did not exist.
+26. **`is_issuer` COMES FROM THE TABLE THE KEY WAS FOUND IN, NEVER FROM THE
+    SIDE.** Deriving it from sender/receiver gave an investor sender a mint it
+    never received; `our_leg_is_found_even_when_it_is_not_the_first` caught it.
+27. **A FIXTURE NAMESPACE IS SHARED ACROSS FILES — ASSERT THE PARTITION.**
+    `settlement_ref` prefixes, on-chain asset ids, key bytes and cursor lanes
+    are global: the interpreter's `0xa0 + n` key met settle_preconditions'
+    `0xc0 + n` at n = 33, and a scan's lane won the singleton cursor from the
+    test that asserts it. State the ceiling in the fixture and assert it.
+28. **UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST.** `chain:rust`, `pnpm
+    chain`'s vitest and CI set `CHAIN_GATE=1`; a database-backed test that
+    finds a URL missing, or a custody test that finds no `.env`, fails naming
+    the rule rather than printing SKIPPED and passing. One text,
+    `tests/common/gate.rs`, zero bytes in the production crate. Ruling 51.
+29. **A HALT NAMES THE PRECONDITION IT CHECKED BEFORE IT ACCUSES A NEIGHBOUR.**
+    An investor account with no leaf for the asset halted "the watcher's
+    history is incomplete" when the act nobody had performed was
+    `register_account_assets`; the halt now asks the chain first and says
+    which. Ruling 50.
+30. **A NEGATIVE SWEEP IS ONLY AS GOOD AS ITS KNOWLEDGE OF WHAT IT SWEEPS FOR —
+    AND IT SEARCHES THE PAYLOAD REASSEMBLED, NOT THE STREAM AS CUT.** The
+    investor-page sweep reads the operator's vocabulary from `shared.tsx` and
+    `views.ts` rather than retyping it; Next streams the Flight payload across
+    `<script>` chunks cut wherever it flushed, and a regex over raw HTML passed
+    twice and failed twice on identical code until the chunks were re-joined.
+    Commit 22.
+31. **A GUARD THAT COMPARES A FETCHED BODY AGAINST A FILE NORMALISES THE
+    TRAILING NEWLINE.** `gh … --json body -q .body` appends one byte the stored
+    body does not contain (18763 against 18762, twice on #123); a raw-bytes
+    diff reports the tool's difference as the content's. Strip at most one
+    trailing `\n` from both sides, and prove both halves: one added byte must
+    not fail it, a changed column must. The DBML parity guard is the first
+    bound by it. Founder addition 3.
 
 ## Framework traps (Next.js App Router)
 
