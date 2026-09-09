@@ -409,20 +409,22 @@ describe("offerings", () => {
   });
 
   /**
-   * P42 — ONE LIVE NAME PER ASSET.
+   * P42 — ONE PUBLISHED NAME PER ASSET: live, paused or completed.
    *
-   * The panel lists offerings as `LIVE <name> <asset>`; two live offerings of
+   * The panel lists offerings as `<STATUS> <name> <asset>`; two offerings of
    * one asset under one name are indistinguishable on it, and every statement
    * that cites an offering by name becomes ambiguous — the same defect B17
    * refuses for assets. Refused at PUBLISH, not at draft: drafts sketch,
    * publishing enforces (the doctrine the Σ check already follows), so an
    * operator may keep two "Series A" drafts and must rename one before the
-   * second goes live.
+   * second is published.
    *
    * Compared after `tidyName` AND case-folding, so "  series   a " collides
    * with "Series A" — the pair that diverges most from a byte-equal check.
+   * The rule is PUBLISHED, not live: a paused offering still holds its name,
+   * and so does a COMPLETED one, whose name is on every order it produced.
    */
-  describe("P42: one LIVE name per asset", () => {
+  describe("P42: one published name per asset — live, paused or completed", () => {
     const publish = (offeringId: string, rulesetVersion: string) =>
       publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion });
 
@@ -501,6 +503,20 @@ describe("offerings", () => {
 
       const second = await aDraft(assetId, 100n);
       await expect(publish(second, ruleset)).rejects.toBeInstanceOf(OfferingNameTakenError);
+    });
+
+    it("counts a COMPLETED offering as holding its name — its name is on every order it produced", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      const first = await aDraft(assetId, 100n);
+      await publish(first, ruleset);
+      await owner.query(`update offerings set status = 'completed' where id = $1`, [first]);
+
+      const second = await aDraft(assetId, 100n);
+      await expect(publish(second, ruleset)).rejects.toThrow(
+        "An offering of this asset has already been published under that name (live, paused or " +
+          "completed). Rename this draft so the two can be told apart.",
+      );
     });
   });
 

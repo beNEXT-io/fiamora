@@ -742,14 +742,22 @@ export class RulesetNotSelectedError extends Error {
 }
 
 /**
- * Thrown when publishing would put a second LIVE offering of one asset under a
- * name the asset already has live (SPEC-0004 P42).
+ * Thrown when publishing would put a second PUBLISHED offering of one asset
+ * under a name the asset already has published — live, paused or completed
+ * (SPEC-0004 P42; the words sized to the rule by F-C3).
  *
- * The panel lists offerings as status + name + asset, so two live offerings of
- * one asset under one name cannot be told apart there, and every statement that
+ * The panel lists offerings as status + name + asset, so two offerings of one
+ * asset under one name cannot be told apart there, and every statement that
  * cites an offering by name becomes ambiguous — the defect B17 refuses for
  * assets, one level down. Refused at PUBLISH rather than at draft, on the Σ
  * check's doctrine: drafts sketch, publishing enforces.
+ *
+ * WHY COMPLETED IS IN. A completed offering is not gone: its name is the name
+ * on every order, statement and event it produced, and investors hold what
+ * they bought under it. A second offering published under that name would be
+ * indistinguishable from it in the history — "Series A" would then name two
+ * different things that both sold. Paused is in for the plainer reason that
+ * unpausing would otherwise create the very pair this refuses.
  *
  * Carries the id of the offering that holds the name, so a caller can point at
  * it; never its stored values.
@@ -758,7 +766,10 @@ export class OfferingNameTakenError extends Error {
   readonly name = "OfferingNameTakenError";
   readonly liveOfferingId: string;
   constructor(liveOfferingId: string) {
-    super("A live offering of this asset already has that name; rename this one before publishing it");
+    super(
+      "An offering of this asset has already been published under that name (live, paused or " +
+        "completed). Rename this draft so the two can be told apart.",
+    );
     this.liveOfferingId = liveOfferingId;
   }
 }
