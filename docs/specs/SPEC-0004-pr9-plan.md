@@ -10,7 +10,7 @@ disagreement is recorded below as a finding rather than resolved silently. Where
 charter and SPEC-0004 disagree, the spec wins and the charter gets fixed.
 **Criterion prefix**: **P** (PR 9), to avoid collision with SPEC-0004's C-series.
 Each P traces to the C it serves where one exists.
-**Revision**: r8, 9 September 2026. r2 carried **R42** (the producers), **R43** (a
+**Revision**: r9, 9 September 2026. r2 carried **R42** (the producers), **R43** (a
 migration lands with its code) and **R44** (block time only where it is needed); r3
 the founder's commit-0 amendment; r4 **R45**; r5 the audit's three precision notes
 and **R46** (the house chain runs CI's Rust steps). **r6 makes the plan of record say
@@ -27,6 +27,10 @@ the files that hold them (three rows had named files the tests do not live in), 
 batching recorded as owed, P32's exit code as ruled (F-C2), P34's web half in 22, P46 and
 the leg-count narrowing moved from 22 (web) to 21b (gateway), and the P16 nit
 (`params.party`) corrected — the party has lived in the `domain_ref` since r2.
+**r9 is Checkpoint D's record**: the six items the founder carried in from C, 22g
+added from the 9 September drive, 23–27 as landed, the proofs by the files that hold
+them, the missing_docs count as measured, the two ratifications, and §8's recovered
+findings.
 
 ---
 
@@ -240,10 +244,10 @@ architect's, so these are the measurements this plan asks it to carry.
 | # | Criterion | Proof | Live |
 |---|---|---|---|
 | **P9** | The gate record, the intended squash message and runbook v3.0.6 are in the tree, verbatim, with the record's body byte-identical to the #123 comment | Landed in `9b7dbc8`, with the checksums verified at commit time and quoted in that commit's body — `tail -c 18762` of the record hashes to the architect's declared `c8a8e36…`. **No standing guard re-asserts it**; the earlier wording implied one, and `dbml-parity.test.mjs` is Checkpoint D · 23 and unbuilt | — |
-| **P10** | CI regenerates the DBML from the latest snapshot and diffs it against the committed file; a drifted schema fails the build | `scripts/__tests__/dbml-parity.test.mjs`, wired into `.github/workflows/ci.yml` | — |
-| **P11** | The parity guard normalises a single trailing newline on both sides before diffing (founder addition 3; see §7) | `scripts/__tests__/dbml-parity.test.mjs` — a mutation adding one trailing byte must NOT fail the guard, and a mutation changing a column MUST | — |
-| **P12** | The guard greps the migrations for `ENABLE ROW LEVEL SECURITY`, `CREATE POLICY` and `GRANT`, and fails when a table appears in the SQL that the generator's hand-maintained `SECURITY` ledger does not know | same file; mutation = add a throwaway `CREATE POLICY` line and watch it go red | — |
-| **P13** | The ten canon lines from the sitting are in `CLAUDE.md` as numbered rules | `CLAUDE.md`; no test — a rule file is read, not executed | — |
+| **P10** | CI regenerates the DBML from the latest snapshot and diffs it against the committed file; a drifted schema fails the build. The latest snapshot is read from the drizzle journal, and the basis label is read from the committed file's own header, which must name that snapshot and its sha256 | `apps/web/scripts/__tests__/dbml-parity.test.mjs` — runs wherever `pnpm test` runs, so in `pnpm chain` and in CI by construction; under the gate a missing `python3` FAILS it (R51) | — |
+| **P11** | The parity guard normalises a single trailing newline on both sides before diffing (founder addition 3; see §7). The generator now emits NO trailing newline, so the committed copy and a fresh run agree byte for byte and one added byte still agrees | `apps/web/scripts/__tests__/dbml-parity.test.mjs` — proven both ways: one trailing byte appended, 3 passed; one column's type changed, red, naming the first differing line | — |
+| **P12** | The guard greps the migrations for `ENABLE` / `FORCE ROW LEVEL SECURITY`, `CREATE POLICY`, `GRANT` and `REVOKE`, and fails when a table appears in the SQL that the generator's hand-maintained `SECURITY` ledger does not know. A table secured and later DROPped (`chain_transactions`, found on the guard's first run) is history, not posture, and is excluded by reading the same SQL | same file; the throwaway `CREATE POLICY … ON "throwaway_table"` mutation went red naming the table | — |
+| **P13** | The ten canon lines from the sitting are in `CLAUDE.md` as numbered rules — landed as 21–30, with §7's trailing-newline rule as 31, each with the incident that produced it | `CLAUDE.md`; no test — a rule file is read, not executed | — |
 | **P14** | SPEC-0004 carries the PR-8 checkpoint amendment: the pallet's counting model, the five acts after the sender's affirmation (R50 made the receiver's registration the fifth), and the rule that *Settled* follows the claim. **This REWRITES C38**, which today reads *"`settled` only after `ReceiverClaimed` carries the settlement to `Finalized`"* ([SPEC-0004:519-522](docs/specs/SPEC-0004-chain-slice.md#L519-L522)) — it ties `settled` to Finalized, which founder decision 1 unties. The amendment says: every leg of ours claimed ⇒ `settled`; Finalized is the chain's housekeeping and changes nothing (R42c) | `docs/specs/SPEC-0004-chain-slice.md`; the spec-citation sweep re-run over C38's dependants | — |
 
 ### Item 3 — the approve side, the claim, and *Settled*
@@ -296,7 +300,7 @@ architect's, so these are the measurements this plan asks it to carry.
 | **P47** | `pnpm gate chain` names its `db:replay` loudly before it runs — `db-replay.mjs` prints `db:replay — DROPPING schemas public and drizzle on <host>/<database>, then replaying from 0000 — every local row goes` on stderr before connecting | `apps/web/scripts/__tests__/gate-boundary.test.mjs` (order and stream, against the live source) | — |
 | **P47a** | **The house chain runs every cargo step CI runs, in CI's order** (R46): `cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test`, from `services/chain`, as `chain:rust` inside `pnpm chain`. The guard reads the cargo steps out of the WORKFLOW and checks them against the SCRIPT — both sides asked for themselves, so a step added to CI fails the guard until the local gate gains it. Mutation-proved from both directions | `scripts/__tests__/gate-boundary.test.mjs` | — |
 | **P48** | The reader prints `provenance : cached (observed at block N)` on the cached arm, as it already does on the derived arm | `prover_state.rs` (`a_reader_derives_a_state_with_a_recorded_mint`, beside §6a's recorded-mint twin, which is the same commit's other arm) | v4 §2 |
-| **P49** | `missing_docs` is denied for the gateway crate — the lint that would have caught `cfcdc52` | `services/chain/gateway/src/lib.rs` + CI | — |
+| **P49** | `missing_docs` is denied for the gateway crate — the lint that would have caught `cfcdc52`. Measured before a line was written: **182** items, 9 in the generated module and 173 ours at 158 sites, 126 of them struct fields. The shape that follows from that size: deny at the root, the generated module allowed whole, each existing site allow-listed with a dated marker, and a list that can only shrink | `services/chain/gateway/src/lib.rs`; `tests/missing_docs_ratchet.rs` — a bare allow refused, one marker too many red, the deny lowered red, and a new undocumented item does not compile | — |
 
 ---
 
@@ -647,11 +651,17 @@ build stops there.
 
 | # | Commit | Carries |
 |---|---|---|
-| 23 | `test(ci): the DBML parity guard` | P10, P11, P12, mutation-proven red |
-| 24 | `docs(spec): the PR-8 checkpoint amendment` | P14, including **the rewrite of C38** (R42c) |
-| 25 | `docs: canon from Sitting Four into CLAUDE.md` | P13, §7's rule, and three canon candidates: **R46's — LOCAL GREEN IS NOT CI GREEN UNTIL THE TWO RUN THE SAME STEPS** (`pnpm chain` exited 0 for a whole checkpoint while CI failed at its first step, because the house chain ran no Rust step at all; every local report was true and silent about the half that broke); **NEVER `git checkout -- <path>` ON A FILE WITH UNCOMMITTED WORK** — stash it or diff it to a scratch file first, because it reverts to HEAD and takes everything uncommitted with it; and **A GUARD THAT COMPARES TWO LIVE SOURCES EARNS ITS KEEP ON DAY ONE** — the kind-parity guard caught the replay's duplicate on its first run |
-| 26 | `chore(gateway): deny missing_docs` | P49 |
-| 27 | `docs(spec): dispose of Sitting Three's remaining two findings` | S3-8 and S3-9, recovered by re-running the sweep at `11914da` |
+| 22b | `fix(web): P42's words say what its rule does` | F-C3 — the rule stays PUBLISHED; banner, error message and describe title carry it; the docblock says why completed is in; a sixth case, mutation-proven |
+| 22c | `fix(web): platform-affirm ends when its tick prints` | F-C4 — `closeDatabase()` in `db/index.ts`, called in the script's `finally`; measured 10,611 / 10,575 ms before and 565 / 588 ms after, asserted under an 8 s bound |
+| 22d | `chore: ignore the per-machine settings file and the drive's logs` | `.claude/settings.local.json`; `services/chain/*.log`, the watcher's tee from a hand drive |
+| 22e | `test: under the gate, a skipped test is a failed test` | **R51** — `tests/common/gate.rs`, one text, zero bytes in the production crate; `CHAIN_GATE=1` on both sides, cargo and vitest alike; the parity guard learns the variable; the custody-posture tests fail rather than skip under the gate and CI provisions the file they read; the scratch-database recipe in `services/chain/README.md` |
+| 22f | `docs(adr): the deferred register after Checkpoint C` | eight entries with triggers, the last the founder's own from the drive |
+| 22g | `fix(gateway): the interpreter accounts for every event, and a runner names the read that failed` | **F-D2** (the pass line's buckets sum to the event count, a raise is a bucket, `accounted()` enforced in code), **F-D3** (Finalized on a settled settlement writes nothing and raises no alarm), every runner read named with "no extrinsic was submitted", `requeue-due`, export-observer's §6a sentence |
+| 23 | `test(ci): the DBML parity guard` | P10, P11, P12, mutation-proven red; the DBML regenerated at 0052 (it stood at 0044's); the generator emits no trailing newline; a table secured and later dropped is history, not posture |
+| 24 | `docs(spec): the PR-8 checkpoint amendment` | P14, including **the rewrite of C38** (R42c), the counting model and the five acts; the citation sweep found one stale citer (`schema.ts`) and fixed it |
+| 25 | `docs: canon from Sitting Four into CLAUDE.md` | P13, §7's rule — landed as rules 21–31, the ten the founder named plus §7's, each with its incident. The three candidates below were the seed: **R46's — LOCAL GREEN IS NOT CI GREEN UNTIL THE TWO RUN THE SAME STEPS** (`pnpm chain` exited 0 for a whole checkpoint while CI failed at its first step, because the house chain ran no Rust step at all; every local report was true and silent about the half that broke); **NEVER `git checkout -- <path>` ON A FILE WITH UNCOMMITTED WORK** — stash it or diff it to a scratch file first, because it reverts to HEAD and takes everything uncommitted with it; and **A GUARD THAT COMPARES TWO LIVE SOURCES EARNS ITS KEEP ON DAY ONE** — the kind-parity guard caught the replay's duplicate on its first run |
+| 26 | `chore(gateway): deny missing_docs` | P49 — measured first: **182** undocumented items (9 generated, 173 ours at 158 sites). The larger shape followed: deny at the root, the generated module allowed whole, every existing site allow-listed with a dated marker, `tests/missing_docs_ratchet.rs` so the list can only shrink, and an ADR-0009 entry naming the debt |
+| 27 | `docs(spec): dispose of Sitting Three's remaining two findings` | S3-8 and S3-9, recovered by re-running the sweep at the tip and dated against `11914da`. Sixteen doc sentences were wrong: five already false at Sitting Three, eleven written by this PR's own commits. §8 carries the disposition |
 
 **Commits this plan did not schedule, and why they exist.** Each is separate so an
 audit can judge it apart from the ruling's own work.
@@ -748,7 +758,11 @@ window shows the record's word beside the chain's status byte; after the claim, 
 investor window shows **Settled** and nothing else changes when `03` arrives later —
 the operator window gains its quiet **cleared** mark at that moment and the investor
 window does not move. That divergence between the two windows IS the checkpoint: it
-is what founder decision 1 buys, and it is visible in one screen-pair.
+is what founder decision 1 buys, and it is visible in one screen-pair. And the reason
+the checkpoint is driven by hand at all, in one sentence: **the first live proof of a
+new side finds the act the design forgot** — the receiver's first affirmation found
+`register_account_assets` (ruling 50), and no offline test could have, because the
+test would have been written by the same hand that forgot it.
 
 ---
 
@@ -851,6 +865,15 @@ into any release binary, and its runbook step will say in the step text that **i
 measures the pallet, not us** — because a `--force` that bypasses our preconditions
 and then fails could otherwise be read as our guard working, which is the exact
 inversion the criterion exists to prevent.
+
+**Ratified by the founder at Checkpoint D, 9 September 2026.** The `no-client-js`
+guard narrowed to admit two enhancement components (P41's flash clearer, P43's copy
+control), each named in the guard with its no-JS story and neither owning a form; and
+`tsx` as a web devDependency. Both stand as built; no commit follows.
+
+**Owed to runbook v4** (Sitting Five's, a fresh file): the operator's rule *a query
+result carries its own clock* — the founder's line from the drive, which belongs
+beside the read-the-row step and not in `CLAUDE.md`.
 
 ## 7 · Rules adopted into this plan
 
