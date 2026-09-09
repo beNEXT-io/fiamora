@@ -529,29 +529,41 @@ pub async fn onboard_identity() -> Result<()> {
 /// a tree that does not know which block it represents produces a proof the
 /// pallet cannot match against its own history.
 pub async fn build_account_replica(api: &Api) -> Result<Replica> {
-    let height = api
-        .query()
-        .confidential_assets()
-        .account_curve_tree_height()
-        .await?;
-    let next = api
-        .query()
-        .confidential_assets()
-        .next_account_leaf_index()
-        .await?;
+    use crate::burst::{named, READ_NEXT_LEAF, READ_TREE_HEIGHT, READ_TREE_UPDATE};
+    // EVERY READ NAMED (22g.3): the replica precedes every submit, so a read
+    // that times out here says which one, and that nothing went out.
+    let height = named(
+        READ_TREE_HEIGHT,
+        api.query()
+            .confidential_assets()
+            .account_curve_tree_height(),
+    )
+    .await?;
+    let next = named(
+        READ_NEXT_LEAF,
+        api.query().confidential_assets().next_account_leaf_index(),
+    )
+    .await?;
 
     let mut tree = Replica::new(height)?;
     for i in 0..next {
-        if let Some(leaf) = api.query().confidential_assets().account_leaves(i).await? {
+        if let Some(leaf) = named(
+            format!("reading account leaf {i} of {next}"),
+            api.query().confidential_assets().account_leaves(i),
+        )
+        .await?
+        {
             tree.insert(Decode::decode(&mut &leaf.encode()[..])?)?;
         }
     }
 
-    let update = api
-        .query()
-        .confidential_assets()
-        .account_curve_tree_last_update()
-        .await?;
+    let update = named(
+        READ_TREE_UPDATE,
+        api.query()
+            .confidential_assets()
+            .account_curve_tree_last_update(),
+    )
+    .await?;
     tree.set_block_number(update.block_number)?;
     println!(
         "  replica: {next} leaves, root at block {}",
@@ -626,6 +638,32 @@ pub async fn emit_signer_json() -> Result<()> {
 /// EXIT CODES ARE THE VERDICT. Zero when a job ran to completion, non-zero when
 /// the queue was empty or the job failed — a script that could not tell those
 /// apart would report a walkthrough as passing because nothing happened.
+/// `requeued N job(s) whose backoff elapsed`, or `nothing due` — one text for
+/// `serve`'s tick and the hand command.
+pub fn requeue_report(n: u64) -> String {
+    if n == 0 {
+        "nothing due".to_string()
+    } else {
+        format!("requeued {n} job(s) whose backoff elapsed")
+    }
+}
+
+/// `chain-gateway requeue-due` — RUNS `jobs::requeue_due` ONCE (22g.4).
+///
+/// With `serve` OFF, nothing requeues a failed job whose backoff has elapsed:
+/// the founder wrote `update chain_jobs set state = 'queued' …` by hand twice
+/// in one drive, which a sitting should never need. This is what `serve` does
+/// every tick, as a plain command — not behind the harness feature, because it
+/// is production's own act.
+#[tokio::main]
+pub async fn requeue_due_once() -> Result<()> {
+    let config = Config::from_env()?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+    let n = crate::jobs::requeue_due(&db).await?;
+    println!("{}", requeue_report(n));
+    Ok(())
+}
+
 /// What a one-shot pass concluded — the exit code is derived from it in `main`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PassOutcome {
@@ -871,7 +909,7 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
     out.push_str("# M1 walkthrough — observation-deck keys (TESTNET, THROWAWAY, BURN AFTER)\n\n");
     out.push_str("Import at <https://testnet-confidential.polymesh.live/>.\n\n");
     out.push_str(&format!(
-        "Asset under observation: on-chain id **{on_chain}**, code `{code}`, decimals 0.\n\nTokenized supply: **{supply}** — the issuer balance must decrypt to exactly this.\n\n"
+        "Asset under observation: on-chain id **{on_chain}**, code `{code}`, decimals 0.\n\nTokenized supply: **{supply}** — confirm that the issuer balance it shows EQUALS this.\n\n"
     ));
     out.push_str(
         "These keys are worthless testnet material and are still treated as secrets: this file is gitignored, mode 0600, and nothing here has been printed to a terminal.\n\n",
@@ -926,8 +964,10 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
         roles.len(),
         config.network
     );
-    println!("Import both at https://testnet-confidential.polymesh.live/ — the issuer balance");
-    println!("must decrypt to exactly {supply}. Treat the keys as burned afterwards.");
+    println!("Import both at https://testnet-confidential.polymesh.live/ — confirm that the");
+    println!(
+        "issuer balance it shows EQUALS the expected supply, {supply}. Treat the keys as burned afterwards."
+    );
     Ok(())
 }
 
@@ -2053,7 +2093,7 @@ pub async fn serve() -> Result<()> {
         }
 
         match crate::jobs::requeue_due(&db).await {
-            Ok(n) if n > 0 => println!("requeued {n} job(s) whose backoff elapsed"),
+            Ok(n) if n > 0 => println!("{}", requeue_report(n)),
             Ok(_) => {}
             Err(e) => eprintln!("requeue failed: {e:#}"),
         }

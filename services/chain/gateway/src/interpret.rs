@@ -61,11 +61,36 @@ pub struct InterpretReport {
     /// (P36). A guarded UPDATE that matched nothing used to fold silently into
     /// `applied` as a zero.
     pub zero_row_notes: Vec<String>,
+    /// Events whose only effect was to RAISE a job (F-D2): the sender's affirm
+    /// at SettlementCreated, the claim and counter update at Executed. A raise
+    /// is a bucket — it used to read as "recorded only" or as nothing at all.
+    pub raised: u64,
+    /// Events the interpreter recognised and had nothing to write for: a
+    /// Pending or Executed status with no raise of ours, a Finalized that the
+    /// history already reached (F-D3). Distinct from a zero-row apply, which
+    /// MEANT to write.
+    pub nothing_to_write: u64,
 }
 
 impl InterpretReport {
+    /// THE BUCKETS SUM TO THE EVENTS — F-D2. Every event the pass resolved or
+    /// deferred lands in exactly one of: applied (wrote rows), raised (only
+    /// raised a job), deferred, recorded only, nothing to write, matched nothing.
+    /// Seen three times at the founder's drive before this held: a pass line
+    /// whose buckets did not add up, because a raise was not a bucket.
+    pub fn accounted(&self) -> bool {
+        self.events
+            == self.applied
+                + self.raised
+                + self.deferred
+                + self.uninterpreted
+                + self.nothing_to_write
+                + self.zero_row_notes.len() as u64
+    }
+
     /// THE PASS LINE, one home for `interpret-once` and `serve`: the window,
-    /// the counts, and the settlements it touched.
+    /// the buckets (which sum to the events), and the settlements it touched —
+    /// a raise touches its settlement too.
     pub fn pass_line(&self) -> String {
         let touched = if self.touched.is_empty() {
             "none".to_string()
@@ -77,8 +102,17 @@ impl InterpretReport {
                 .join(", ")
         };
         format!(
-            "blocks {}..{} — {} events, {} applied, {} deferred, {} recorded only — settlements: {touched}",
-            self.from, self.to, self.events, self.applied, self.deferred, self.uninterpreted
+            "blocks {}..{} — {} events: {} applied, {} raised, {} deferred, {} recorded only, \
+             {} nothing to write, {} matched nothing — settlements: {touched}",
+            self.from,
+            self.to,
+            self.events,
+            self.applied,
+            self.raised,
+            self.deferred,
+            self.uninterpreted,
+            self.nothing_to_write,
+            self.zero_row_notes.len()
         )
     }
 
@@ -482,53 +516,80 @@ async fn resolve_block(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Applied {
     Rows(u64),
+    /// The event's only effect was to raise a job (F-D2): a bucket of its own,
+    /// and the settlement it raised for is touched.
+    Raised,
     Nothing,
 }
 
-/// Applies one block's resolved events, grouped by tenant: the rows changed, the
-/// settlements touched, and every zero-row apply named (P36).
-async fn apply_block(
-    db: &crate::db::ChainDb,
-    resolved: Vec<Resolved>,
-) -> Result<(u64, Vec<Uuid>, Vec<String>)> {
+/// What one block's events did, bucketed — every event in exactly one.
+#[derive(Debug, Default)]
+struct BlockApplied {
+    /// Events that wrote at least one row.
+    applied: u64,
+    /// Events whose only effect was a raise.
+    raised: u64,
+    /// Recorded-only kinds that raised nothing.
+    recorded_only: u64,
+    /// Events the interpreter had nothing to write for.
+    nothing_to_write: u64,
+    touched: Vec<Uuid>,
+    zero_row_notes: Vec<String>,
+}
+
+/// Applies one block's resolved events, grouped by tenant: the buckets, the
+/// settlements touched (by a write OR a raise), and every zero-row apply named (P36).
+async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result<BlockApplied> {
     let mut by_tenant: std::collections::BTreeMap<Uuid, Vec<Resolved>> =
         std::collections::BTreeMap::new();
     for r in resolved {
         by_tenant.entry(r.tenant_id).or_default().push(r);
     }
 
-    let mut applied = 0u64;
-    let mut touched = Vec::new();
-    let mut notes = Vec::new();
+    let mut total = BlockApplied::default();
     for (tenant_id, events) in by_tenant {
-        let (n, t, z): (u64, Vec<Uuid>, Vec<String>) = db
+        let part: BlockApplied = db
             .with_tenant(tenant_id, move |tx| {
                 Box::pin(async move {
-                    let mut n = 0u64;
-                    let mut touched = Vec::new();
-                    let mut notes = Vec::new();
+                    let mut part = BlockApplied::default();
                     for r in &events {
                         match apply_one(tx, r).await? {
-                            Applied::Rows(0) => notes.push(format!(
+                            Applied::Rows(0) => part.zero_row_notes.push(format!(
                                 "applied 0 rows for {} at {}:{} — nothing matched",
                                 r.event.kind, r.event.block_number, r.event.event_index
                             )),
-                            Applied::Rows(rows) => {
-                                n += rows;
-                                touched.push(r.settlement_id);
+                            Applied::Rows(_) => {
+                                part.applied += 1;
+                                part.touched.push(r.settlement_id);
                             }
-                            Applied::Nothing => {}
+                            Applied::Raised => {
+                                part.raised += 1;
+                                part.touched.push(r.settlement_id);
+                            }
+                            Applied::Nothing => {
+                                if matches!(
+                                    transition_for(&r.event.kind),
+                                    Some(Transition::RecordedOnly)
+                                ) {
+                                    part.recorded_only += 1;
+                                } else {
+                                    part.nothing_to_write += 1;
+                                }
+                            }
                         }
                     }
-                    Ok((n, touched, notes))
+                    Ok(part)
                 })
             })
             .await?;
-        applied += n;
-        touched.extend(t);
-        notes.extend(z);
+        total.applied += part.applied;
+        total.raised += part.raised;
+        total.recorded_only += part.recorded_only;
+        total.nothing_to_write += part.nothing_to_write;
+        total.touched.extend(part.touched);
+        total.zero_row_notes.extend(part.zero_row_notes);
     }
-    Ok((applied, touched, notes))
+    Ok(total)
 }
 
 /// HOW MANY LEGS OF OURS ARE STILL AFFIRMED AS SENDER — rulings 37 and 40.
@@ -837,6 +898,8 @@ async fn apply_one(
                     &format!("{}:sender", r.settlement_id),
                 )
                 .await?;
+                // A RAISE IS A BUCKET (F-D2), and this settlement is touched.
+                return Ok(Applied::Raised);
             }
             Ok(Applied::Nothing)
         }
@@ -1220,6 +1283,10 @@ async fn apply_one(
                             &reference,
                         )
                         .await?;
+                        // A RAISE IS A BUCKET (F-D2): Executed raised the claim and
+                        // the counter update and wrote no row, and the pass line
+                        // used to count it as nothing.
+                        return Ok(Applied::Raised);
                     }
                     Ok(Applied::Nothing)
                 }
@@ -1307,6 +1374,25 @@ async fn apply_one(
                     // to what the history shows, and every timestamp is
                     // `coalesce`d — so re-interpreting this block changes
                     // nothing, which is the property C47 asks for.
+                    // FINALIZED WRITES NOTHING WHEN THE HISTORY ALREADY GOT THERE
+                    // (P18, R42c, F-D3). `settled` was written by the last claim
+                    // and `03` is the chain's housekeeping after it; the UPDATE
+                    // below would match no row, and P36's alarm fired on every
+                    // finalized settlement. Nothing to write is a bucket, not a
+                    // zero-row apply.
+                    let current: Option<String> = sqlx::query_scalar(
+                        "select domain_state from chain_settlements where id = $1",
+                    )
+                    .bind(r.settlement_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .context("read the settlement's state before finalizing")?;
+                    if matches!(current.as_deref(), Some("settled"))
+                        || current.as_deref() == Some(state)
+                    {
+                        return Ok(Applied::Nothing);
+                    }
+
                     let done = sqlx::query(
                         "update chain_settlements
                             set domain_state = $1,
@@ -1447,6 +1533,8 @@ pub async fn interpret_pending(
         report.applied += one.applied;
         report.deferred += one.deferred;
         report.uninterpreted += one.uninterpreted;
+        report.raised += one.raised;
+        report.nothing_to_write += one.nothing_to_write;
         report.touched.extend(one.touched);
         report.zero_row_notes.extend(one.zero_row_notes);
         advance(db, block).await?;
@@ -1549,33 +1637,34 @@ pub async fn interpret_block(
     if let Some(first) = resolved.first() {
         println!("  {}", clock_line(block, first.block_time));
     }
-    let uninterpreted = resolved
-        .iter()
-        .filter(|r| {
-            matches!(
-                transition_for(&r.event.kind),
-                Some(Transition::RecordedOnly)
-            )
-        })
-        .count() as u64;
     let events = resolved.len() as u64 + deferred;
-    let (applied, mut touched, zero_row_notes) = apply_block(db, resolved).await?;
-    for note in &zero_row_notes {
+    let mut applied = apply_block(db, resolved).await?;
+    for note in &applied.zero_row_notes {
         println!("  {note}");
     }
-    touched.sort_unstable();
-    touched.dedup();
-    Ok(InterpretReport {
+    applied.touched.sort_unstable();
+    applied.touched.dedup();
+    let report = InterpretReport {
         from: block,
         to: block,
         events,
-        applied,
+        applied: applied.applied,
         deferred,
-        uninterpreted,
+        uninterpreted: applied.recorded_only,
         caught_up: false,
-        touched,
-        zero_row_notes,
-    })
+        touched: applied.touched,
+        zero_row_notes: applied.zero_row_notes,
+        raised: applied.raised,
+        nothing_to_write: applied.nothing_to_write,
+    };
+    // EVERY EVENT IN EXACTLY ONE BUCKET (F-D2) — enforced, not hoped. A pass
+    // whose arithmetic does not close is a pass that lost an event somewhere,
+    // and that is a halt-worthy finding about this code, not about the chain.
+    anyhow::ensure!(
+        report.accounted(),
+        "the interpreter's accounting does not sum at block {block}: {report:?}"
+    );
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -3357,11 +3446,13 @@ mod tests {
             caught_up: false,
             touched: vec![a],
             zero_row_notes: Vec::new(),
+            raised: 0,
+            nothing_to_write: 0,
         };
         assert_eq!(
             r.pass_line(),
-            "blocks 1..5 — 3 events, 2 applied, 1 deferred, 0 recorded only — settlements: \
-             00000000-0000-4000-8000-00000000000a"
+            "blocks 1..5 — 3 events: 2 applied, 0 raised, 1 deferred, 0 recorded only, 0 nothing \
+             to write, 0 matched nothing — settlements: 00000000-0000-4000-8000-00000000000a"
         );
         assert!(InterpretReport::default()
             .pass_line()
@@ -3383,6 +3474,146 @@ mod tests {
         assert_eq!(base64_chunk(&[0x03]), "Aw==");
         assert_eq!(base64_chunk(&[0x08, 0x03]), "CAM=");
         assert_eq!(base64_chunk(&[0x01, 0x08, 0x03]), "AQgD");
+    }
+
+    /// F-D2 — THE BUCKETS SUM TO THE EVENTS, for the three histories the drive
+    /// printed: the sender's affirm raised at SettlementCreated; the claim and
+    /// counter update raised at 01 beside an applied leg event; a 03 after the
+    /// history already settled. And a report that lost an event does not sum.
+    #[test]
+    fn the_pass_lines_buckets_sum_to_its_events() {
+        let base = InterpretReport {
+            from: 1,
+            to: 1,
+            ..Default::default()
+        };
+        let created_ours = InterpretReport {
+            events: 1,
+            raised: 1,
+            ..base.clone()
+        };
+        assert!(created_ours.accounted());
+        assert!(created_ours
+            .pass_line()
+            .contains("1 events: 0 applied, 1 raised"));
+
+        let executed = InterpretReport {
+            events: 2,
+            applied: 1,
+            raised: 1,
+            ..base.clone()
+        };
+        assert!(executed.accounted());
+
+        let finalized_after_settled = InterpretReport {
+            events: 1,
+            nothing_to_write: 1,
+            ..base.clone()
+        };
+        assert!(finalized_after_settled.accounted());
+        assert!(finalized_after_settled
+            .pass_line()
+            .contains("1 nothing to write, 0 matched nothing"));
+
+        let lost_one = InterpretReport {
+            events: 2,
+            applied: 1,
+            ..base
+        };
+        assert!(!lost_one.accounted(), "an event in no bucket must not sum");
+    }
+
+    /// F-D3 — FINALIZED AFTER SETTLED WRITES NOTHING, and P36's alarm stays
+    /// silent: the settlement was settled by its last claim; `03` is the chain's
+    /// housekeeping and the interpreter has nothing to write.
+    #[tokio::test]
+    async fn finalized_after_settled_writes_nothing_and_raises_no_alarm() {
+        let Some(f) = fixture(10, 250).await else {
+            return;
+        };
+        sqlx::query(
+            "update chain_settlements set domain_state = 'settled', settled_at = now(),
+                    claimed_at = now() where id = $1",
+        )
+        .bind(f.settlement)
+        .execute(&f.owner)
+        .await
+        .expect("settled by its claim");
+        sqlx::query(
+            "update chain_settlement_legs set claimed_at = now(), receiver_status = 'finalized'
+              where settlement_id = $1",
+        )
+        .bind(f.settlement)
+        .execute(&f.owner)
+        .await
+        .expect("the leg claimed");
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&f.settlement_ref, 3),
+        )
+        .await;
+
+        let report = interpret_block(&f.db, None, f.block)
+            .await
+            .expect("interprets");
+        assert!(
+            report.zero_row_notes.is_empty(),
+            "no alarm: {:?}",
+            report.zero_row_notes
+        );
+        assert_eq!((report.applied, report.nothing_to_write), (0, 1));
+        assert!(report.accounted());
+        assert_eq!(
+            f.settlement_state().await,
+            "settled",
+            "and settled it stays"
+        );
+    }
+
+    /// F-D2 — EXECUTED ON A SETTLEMENT OF OURS IS A RAISE: the claim and the
+    /// counter update are raised, no row is written, the event is counted as
+    /// raised (not as nothing), and the settlement is among those touched.
+    #[tokio::test]
+    async fn executed_on_ours_counts_as_a_raise_and_touches_the_settlement() {
+        let Some(f) = fixture(32, 250).await else {
+            return;
+        };
+        f.make_platform_origin().await;
+        f.harvest(
+            0,
+            0,
+            "ConfidentialAssets.SettlementStatusUpdated",
+            None,
+            status_payload(&f.settlement_ref, 1),
+        )
+        .await;
+        let report = interpret_block(&f.db, None, f.block)
+            .await
+            .expect("interprets");
+        assert_eq!(
+            (report.raised, report.applied, report.nothing_to_write),
+            (1, 0, 0)
+        );
+        assert_eq!(
+            report.touched,
+            vec![f.settlement],
+            "a raise touches its settlement"
+        );
+        assert!(report.accounted());
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "select kind from chain_jobs where settlement_id = $1 order by kind",
+        )
+        .bind(f.settlement)
+        .fetch_all(&f.owner)
+        .await
+        .expect("the raised jobs");
+        assert_eq!(
+            kinds,
+            vec!["claim".to_string(), "counter_update".to_string()]
+        );
     }
 
     /// P36 — A ZERO-ROW APPLY IS NAMED, with the event that produced it.

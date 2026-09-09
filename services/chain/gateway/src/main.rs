@@ -41,6 +41,9 @@ fn main() -> Result<()> {
         // recognised. Dials a node, so it keeps the walkthrough's company and
         // stays out of the gate (C54).
         "watch-once" => fiamora_chain_gateway::chain::watch_once(),
+        // 22g.4 — what `serve` does every tick, by hand: a failed job whose
+        // backoff has elapsed goes back to the queue.
+        "requeue-due" => fiamora_chain_gateway::chain::requeue_due_once(),
         "interpret-once" => {
             // EXIT 3 WHEN CAUGHT UP (P32, F-C2): the hand loop stops by itself.
             let outcome = fiamora_chain_gateway::chain::interpret_once()?;
@@ -197,6 +200,7 @@ fn main() -> Result<()> {
             eprintln!("  identity          the service's address, balance and DID");
             eprintln!("  emit-signer-json  the signer's address and NONCE, as json (C1 witness)");
             eprintln!("  drain-once [job]  claim and run ONE job (any kind, or the one named)");
+            eprintln!("  requeue-due       return failed jobs whose backoff elapsed to the queue");
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!(

@@ -299,3 +299,74 @@ async fn every_kind_the_check_allows_is_drainable() {
         "the kinds the database allows and the kinds a drain will claim have diverged"
     );
 }
+
+/// 22g.4 — `requeue-due` RETURNS A FAILED JOB WHOSE BACKOFF ELAPSED TO THE
+/// QUEUE, and says so in one line; with nothing due it says that. The same
+/// `jobs::requeue_due` `serve` runs every tick, through the same report text.
+#[tokio::test]
+async fn requeue_due_returns_an_elapsed_failed_job_and_names_the_count() {
+    let Some((chain_url, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    const TENANT_REQUEUE: &str = "e4444444-4444-4444-8444-444444444444";
+    sweep_tenant(&owner, TENANT_REQUEUE).await;
+    sqlx::query(
+        "insert into tenants (id, name, slug) values ($1::uuid,'Requeue Co','requeue-22g')",
+    )
+    .bind(TENANT_REQUEUE)
+    .execute(&owner)
+    .await
+    .expect("tenant");
+    // A failed job whose backoff has elapsed, and one whose backoff has not.
+    let due: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, last_error)
+         values ($1::uuid, 'provision_investor_account', $2, 'failed', now() - interval '1 minute', 'x')
+         returning id",
+    )
+    .bind(TENANT_REQUEUE)
+    .bind("e4444444-4444-4444-8444-000000000001")
+    .fetch_one(&owner)
+    .await
+    .expect("due job");
+    let later: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, last_error)
+         values ($1::uuid, 'provision_investor_account', $2, 'failed', now() + interval '1 hour', 'x')
+         returning id",
+    )
+    .bind(TENANT_REQUEUE)
+    .bind("e4444444-4444-4444-8444-000000000002")
+    .fetch_one(&owner)
+    .await
+    .expect("later job");
+
+    let db = ChainDb::connect(&chain_url).await.expect("chain");
+    let n = fiamora_chain_gateway::jobs::requeue_due(&db)
+        .await
+        .expect("requeue");
+    assert!(
+        n >= 1,
+        "at least the elapsed job (other suites' due jobs may ride along): {n}"
+    );
+    let states: Vec<(uuid::Uuid, String)> = sqlx::query_as(
+        "select id, state from chain_jobs where tenant_id = $1::uuid order by domain_ref",
+    )
+    .bind(TENANT_REQUEUE)
+    .fetch_all(&owner)
+    .await
+    .expect("states");
+    assert_eq!(
+        states,
+        vec![(due, "queued".to_string()), (later, "failed".to_string())]
+    );
+
+    assert_eq!(
+        fiamora_chain_gateway::chain::requeue_report(0),
+        "nothing due"
+    );
+    assert_eq!(
+        fiamora_chain_gateway::chain::requeue_report(2),
+        "requeued 2 job(s) whose backoff elapsed"
+    );
+    sweep_tenant(&owner, TENANT_REQUEUE).await;
+}

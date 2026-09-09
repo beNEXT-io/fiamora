@@ -102,6 +102,23 @@ and everything else — ADR-0010's argument applied a second time. The grant mat
 is pinned by a drift guard that reads `information_schema`, so a widening shows
 up as an extra row rather than as nothing at all.
 
+## Hand-driving a job that failed
+
+A job that fails is parked with a backoff (`next_attempt_at`), and only `serve`
+requeues it — which is OFF during a sitting. The founder wrote
+`update chain_jobs set state = 'queued' …` by hand twice in one drive; that is
+what `requeue-due` is for. The sequence:
+
+1. **Read the row**: `select state, attempts, deferrals, last_error,
+   next_attempt_at from chain_jobs where id = '<job>'`. The `last_error` names
+   the read that failed and says whether an extrinsic was submitted (22g.3).
+2. **Read the nonce**: `chain-gateway emit-signer-json` — if the nonce moved,
+   something landed; find it before retrying.
+3. **Wait out `next_attempt_at`**, then `chain-gateway requeue-due` — it prints
+   `requeued N job(s) whose backoff elapsed`, or `nothing due` if the backoff
+   has not.
+4. **Drain by id again**: `chain-gateway drain-once <job>`.
+
 ## Gating against a scratch database
 
 A hand drive seals the database and the tree for everyone (canon, D·25): while

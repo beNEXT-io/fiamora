@@ -117,6 +117,7 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ),
     ("watch-once", checked(Stdout::Human, NodeGate::Dials)),
     ("interpret-once", checked(Stdout::Human, NodeGate::Offline)),
+    ("requeue-due", checked(Stdout::Human, NodeGate::Offline)),
     ("drain-once", checked(Stdout::Human, NodeGate::Dials)),
     ("decrypt-balance", checked(Stdout::Human, NodeGate::Dials)),
     ("stranger-raise", checked(Stdout::Human, NodeGate::Dials)),

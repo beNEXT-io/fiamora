@@ -178,11 +178,12 @@ impl BurstContext {
             .await
             .with_context(|| format!("REFUSING: could not connect to {}", config.node_ws))?;
 
-        let runtime = api
-            .client()
-            .get_block_runtime_version(None)
-            .await?
-            .context("the node returned no runtime version")?;
+        let runtime = named(
+            READ_RUNTIME_VERSION,
+            api.client().get_block_runtime_version(None),
+        )
+        .await?
+        .context("the node returned no runtime version")?;
         let vendored = crate::metadata::VendoredMetadata::load()?;
         if let Err(skew) =
             crate::metadata::check(&vendored, runtime.spec_version, &runtime.spec_name)
@@ -195,12 +196,12 @@ impl BurstContext {
         );
 
         // The chain's own parameters, never locally generated. See the module doc.
-        let cached = api
-            .query()
-            .confidential_assets()
-            .cached_dart_parameters()
-            .await?
-            .context("the chain published no DART parameters")?;
+        let cached = named(
+            READ_DART_PARAMETERS,
+            api.query().confidential_assets().cached_dart_parameters(),
+        )
+        .await?
+        .context("the chain published no DART parameters")?;
         polymesh_dart::init::load_params(&cached[..]).map_err(|e| {
             anyhow::anyhow!("chain DART parameters rejected by the pinned revision: {e:?}")
         })?;
@@ -211,7 +212,8 @@ impl BurstContext {
 
         let signer = master.signing(&DerivationLabel::platform_tier0())?;
         let did = crate::chain::did_for(&api, signer.account_id())
-            .await?
+            .await
+            .with_context(|| format!("{READ_SIGNER_DID} — no extrinsic was submitted"))?
             .context(
                 "this service's signing account has no DID. Run `chain-gateway onboard` first — \
                  the chain will not accept an extrinsic from an account it has no identity for.",
@@ -348,6 +350,32 @@ pub fn investor_label_for(domain_ref: &str) -> Result<DerivationLabel> {
     })?;
     Ok(DerivationLabel::investor(&participation.to_string()))
 }
+
+/// A CHAIN READ, NAMED — 22g.3. A runner's read that times out used to say
+/// only `Jsonrpsee error: Request timeout`; the claim's connect failure said
+/// which socket, the sender-affirm's read one step later said nothing. Every
+/// read inside a runner goes through here with its name, and — because every
+/// such read precedes the submit — the line says that no extrinsic was
+/// submitted, which is the fact an operator reading a failed job needs first.
+pub async fn named<T, E>(
+    what: impl std::fmt::Display,
+    read: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    read.await
+        .with_context(|| format!("{what} — no extrinsic was submitted"))
+}
+
+/// The names of the reads the dead-socket drill meets first (22g.3's test).
+pub const READ_RUNTIME_VERSION: &str = "reading the runtime version";
+pub const READ_DART_PARAMETERS: &str = "reading the chain's DART parameters";
+pub const READ_SIGNER_DID: &str = "reading the signing account's DID";
+pub const READ_TREE_HEIGHT: &str = "reading the account tree's height";
+pub const READ_NEXT_LEAF: &str = "reading the account tree's next leaf index";
+pub const READ_TREE_UPDATE: &str = "reading the account tree's last update";
+pub const READ_SETTLEMENT_LEG: &str = "reading the settlement leg";
 
 /// Step 2 — register the confidential accounts.
 ///
@@ -1333,7 +1361,7 @@ pub async fn read_settlement_leg(
         .confidential_assets()
         .settlement_legs(chain_ref, leg_id)
         .await
-        .context("read the settlement leg")?
+        .with_context(|| format!("{READ_SETTLEMENT_LEG} {leg_id} — no extrinsic was submitted"))?
         .with_context(|| {
             format!(
                 "the chain holds no leg {leg_id} for this settlement — it may already have been \
@@ -1774,6 +1802,27 @@ pub async fn submit_receiver_revert(
 
 #[cfg(test)]
 mod tests {
+    /// 22g.3 — the dead-socket drill's message for the two reads it meets first:
+    /// the read is named, and the line says no extrinsic was submitted.
+    #[tokio::test]
+    async fn a_named_read_says_which_read_and_that_nothing_was_submitted() {
+        let timeout =
+            || async { Err::<(), _>(std::io::Error::other("Jsonrpsee error: Request timeout")) };
+        let err = named(READ_DART_PARAMETERS, timeout())
+            .await
+            .expect_err("it failed");
+        assert_eq!(
+            format!("{err:#}"),
+            "reading the chain's DART parameters — no extrinsic was submitted: Jsonrpsee error: \
+             Request timeout"
+        );
+        let err = named(READ_TREE_HEIGHT, timeout())
+            .await
+            .expect_err("it failed");
+        assert!(format!("{err:#}")
+            .starts_with("reading the account tree's height — no extrinsic was submitted: "));
+    }
+
     use super::*;
     use polymesh_dart::SettlementBuilder;
     use serde_json::json;
