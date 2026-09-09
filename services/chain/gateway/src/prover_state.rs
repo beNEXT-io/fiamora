@@ -1432,18 +1432,7 @@ mod tests {
     const MINTED: u64 = 5_000;
 
     fn urls() -> Option<(String, String)> {
-        dotenvy::from_path("../.env").ok();
-        dotenvy::from_path(".env").ok();
-        let chain = std::env::var("CHAIN_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-            panic!("CI must provide both database URLs; these guards must not skip here.");
-        }
-        Some((chain?, owner?))
+        crate::gate::database_urls().map(|u| (u.chain, u.owner))
     }
 
     /// The chain's nullifier set, in memory. `insert` is "this state was spent".
@@ -1615,7 +1604,6 @@ mod tests {
     #[tokio::test]
     async fn a_cold_start_rebuilds_by_replay() {
         let Some((db, tenant, chain_asset)) = dbs(1).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1689,7 +1677,6 @@ mod tests {
     #[tokio::test]
     async fn a_reader_derives_an_absent_state_and_persists_nothing() {
         let Some((db, tenant, chain_asset)) = dbs(9).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1793,7 +1780,6 @@ mod tests {
     #[tokio::test]
     async fn a_warm_cache_is_used() {
         let Some((db, tenant, chain_asset)) = dbs(2).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1843,7 +1829,6 @@ mod tests {
     #[tokio::test]
     async fn a_stale_cache_heals_by_replay() {
         let Some((db, tenant, chain_asset)) = dbs(3).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1914,7 +1899,6 @@ mod tests {
         // THE GENUINE CASE: the chain says the account IS registered for the
         // asset (ruling 50b), so the missing leaf can only be missing history.
         let Some((db, tenant, chain_asset)) = dbs(4).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1963,7 +1947,6 @@ mod tests {
     #[tokio::test]
     async fn an_unregistered_account_halts_on_its_precondition_not_the_watcher() {
         let Some((db, tenant, chain_asset)) = dbs(6).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -2011,7 +1994,6 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_registration_probe_is_a_wait_not_a_halt() {
         let Some((db, tenant, chain_asset)) = dbs(7).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -2143,7 +2125,6 @@ mod tests {
     #[tokio::test]
     async fn a_reader_derives_a_state_with_a_recorded_mint() {
         let Some((db, tenant, chain_asset)) = dbs(10).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (_, owner_url) = urls().expect("urls");
@@ -2215,7 +2196,6 @@ mod tests {
     #[tokio::test]
     async fn a_replica_older_than_the_cache_refuses_to_conclude() {
         let Some((db, tenant, chain_asset)) = dbs(5).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -2400,7 +2380,6 @@ mod tests {
     #[tokio::test]
     async fn one_leg_reads_as_sender_to_one_account_and_receiver_to_the_other() {
         let Some((chain_url, owner_url)) = urls_pair() else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         crate::warm_dart_parameters();
@@ -2621,7 +2600,6 @@ mod tests {
     #[tokio::test]
     async fn the_opening_waits_for_the_mint_to_have_landed() {
         let Some((chain_url, owner_url)) = urls_pair() else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -2716,7 +2694,6 @@ mod tests {
     #[tokio::test]
     async fn the_cache_refuses_a_state_that_no_proof_advanced() {
         let Some((chain_url, _)) = urls_pair() else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         crate::warm_dart_parameters();

@@ -35,19 +35,13 @@ fn ids(n: u8) -> (String, String, String, String, String) {
 }
 const MASTER: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The two URLs, or `None` with the skip line printed; under the gate, a panic.
 fn urls() -> Option<(String, String)> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-    let chain = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-        panic!("CI must provide both database URLs; these guards must not skip here.");
-    }
-    Some((chain?, owner?))
+    gate::database_urls().map(|u| (u.chain, u.owner))
 }
 
 /// Points nowhere. Reaching it at all would mean a precondition was skipped.
@@ -288,7 +282,6 @@ async fn job_row(owner: &sqlx::PgPool, job: uuid::Uuid) -> (String, i32, Option<
 #[tokio::test]
 async fn waits_when_the_asset_has_no_completed_chain_half() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -329,7 +322,6 @@ async fn waits_when_the_asset_has_no_completed_chain_half() {
 #[tokio::test]
 async fn waits_when_the_investor_account_is_not_registered() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -357,7 +349,6 @@ async fn waits_when_the_investor_account_is_not_registered() {
 #[tokio::test]
 async fn a_wait_is_repeatable_and_never_accumulates_rows() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -412,7 +403,6 @@ async fn a_wait_is_repeatable_and_never_accumulates_rows() {
 #[tokio::test]
 async fn the_settle_job_resolves_the_issuer_of_its_own_entity() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -474,7 +464,6 @@ async fn the_settle_job_resolves_the_issuer_of_its_own_entity() {
 #[tokio::test]
 async fn a_settle_job_keyed_by_order_resolves_its_settlement_tenant() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");

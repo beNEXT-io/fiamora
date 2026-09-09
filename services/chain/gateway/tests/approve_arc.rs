@@ -29,19 +29,13 @@ use fiamora_chain_gateway::prover_state::{AccountAssetRegistry, Registration};
 
 const MASTER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The two URLs, or `None` with the skip line printed; under the gate, a panic.
 fn urls() -> Option<(String, String)> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-    let chain = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-        panic!("CI must provide both database URLs; these guards must not skip here.");
-    }
-    Some((chain?, owner?))
+    gate::database_urls().map(|u| (u.chain, u.owner))
 }
 
 /// POINTS NOWHERE. Every assertion in this file must be reached BEFORE any
@@ -376,7 +370,6 @@ async fn job_row(owner: &sqlx::PgPool, job: uuid::Uuid) -> (String, i32, Option<
 #[tokio::test]
 async fn an_affirm_job_is_dispatched_to_a_runner() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -402,7 +395,6 @@ async fn an_affirm_job_is_dispatched_to_a_runner() {
 #[tokio::test]
 async fn it_waits_for_the_settlement_to_have_a_reference() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -430,7 +422,6 @@ async fn it_waits_for_the_settlement_to_have_a_reference() {
 #[tokio::test]
 async fn it_waits_when_no_leg_has_a_resolved_key_on_its_side() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -454,7 +445,6 @@ async fn it_waits_when_no_leg_has_a_resolved_key_on_its_side() {
 #[tokio::test]
 async fn it_is_done_not_deferred_on_a_settlement_the_chain_has_finished_with() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -481,7 +471,6 @@ async fn it_is_done_not_deferred_on_a_settlement_the_chain_has_finished_with() {
 #[tokio::test]
 async fn both_sides_of_one_settlement_are_separate_obligations() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let _ = chain_url;
@@ -534,7 +523,6 @@ async fn raise_revert(f: &Fixture, side: &str) -> uuid::Uuid {
 #[tokio::test]
 async fn a_revert_names_its_side_and_a_bare_settlement_is_refused() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -600,7 +588,6 @@ async fn a_revert_names_its_side_and_a_bare_settlement_is_refused() {
 #[tokio::test]
 async fn the_receivers_affirmation_registers_an_unregistered_account_first() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -647,7 +634,6 @@ async fn the_receivers_affirmation_registers_an_unregistered_account_first() {
 #[tokio::test]
 async fn a_registered_receiver_is_not_registered_again() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -682,7 +668,6 @@ async fn a_registered_receiver_is_not_registered_again() {
 #[tokio::test]
 async fn an_unreadable_registration_probe_defers_and_submits_nothing() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -714,7 +699,6 @@ async fn an_unreadable_registration_probe_defers_and_submits_nothing() {
 #[tokio::test]
 async fn the_claim_registers_an_unregistered_receiver_first_too() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -743,7 +727,6 @@ async fn the_claim_registers_an_unregistered_receiver_first_too() {
 #[tokio::test]
 async fn the_receivers_revert_registers_an_unregistered_receiver_first_too() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -781,7 +764,6 @@ async fn the_receivers_revert_registers_an_unregistered_receiver_first_too() {
 #[tokio::test]
 async fn the_senders_affirmation_never_asks_the_registry() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");

@@ -102,6 +102,48 @@ and everything else — ADR-0010's argument applied a second time. The grant mat
 is pinned by a drift guard that reads `information_schema`, so a widening shows
 up as an extra row rather than as nothing at all.
 
+## Gating against a scratch database
+
+A hand drive seals the database and the tree for everyone (canon, D·25): while
+the founder drives a checkpoint, nobody runs `pnpm chain` against the shared
+local database. The gate can still run — against a SCRATCH database, by
+environment alone. Every database-touching step reads its URL from a fixed
+variable with no fallback, and both loaders preserve a variable already set in
+the shell (dotenvy's `from_path` sets only absent keys; Node's
+`process.loadEnvFile` does the same, measured on Node 24). Set these four on
+the target and run the chain:
+
+```sh
+MIGRATION_DATABASE_URL=postgres://fiamora:…@localhost:5432/fiamora_scratch \
+APP_DATABASE_URL=postgres://fiamora_app:…@localhost:5432/fiamora_scratch \
+CHAIN_DATABASE_URL=postgres://fiamora_chain:…@localhost:5432/fiamora_scratch \
+CHAIN_TEST_OWNER_DATABASE_URL=postgres://fiamora:…@localhost:5432/fiamora_scratch \
+pnpm chain
+```
+
+Three constraints on the target:
+
+- **Local host only.** `db:replay` refuses any host but `localhost`,
+  `127.0.0.1` or `::1`, and `pnpm chain` never passes `--force`.
+- **The role names are fixed**: `fiamora_app` (a test asserts `current_user`)
+  and `fiamora_chain`. A scratch database inside the existing local cluster
+  inherits both roles and their passwords.
+- **A fresh cluster needs the passwords set** after the first migrate, as CI
+  does: the migrations create both roles WITHOUT passwords, deliberately.
+  `ALTER ROLE fiamora_app PASSWORD '…'; ALTER ROLE fiamora_chain PASSWORD '…';`
+
+**The trap, and R51 closing it.** Before Checkpoint D, a scratch run with the
+`CHAIN_*` pair left unset did not fail: the Rust tests fell through to
+`services/chain/.env` — the shared database the drive was sealing — or, with no
+`.env` either, printed `SKIPPED: database URLs not set` and passed, and the
+chain still exited 0. **Under the gate, a skipped test is a failed test (R51).**
+`chain:rust` and CI set `CHAIN_GATE=1`; with it set, a database-backed test
+that finds either URL missing panics naming the rule, and the custody-posture
+tests fail rather than skip when `services/chain/.env` is absent. So a scratch
+run that forgets a variable is red, not green-with-a-skip, and a run that
+forgets both `CHAIN_*` variables cannot fall through to the sealed database
+without one of them being set to it on purpose.
+
 ## Files
 
 | Path | Committed? | What it is |

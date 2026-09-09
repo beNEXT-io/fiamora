@@ -97,19 +97,13 @@ fn ids(n: u8) -> impl Fn(u8) -> String {
     move |slot: u8| format!("14e57000-{n:04}-4000-8000-{slot:012}")
 }
 
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The two URLs, or `None` with the skip line printed; under the gate, a panic.
 fn urls() -> Option<(String, String)> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-    let chain = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-        panic!("CI must provide both database URLs; these guards must not skip here.");
-    }
-    Some((chain?, owner?))
+    gate::database_urls().map(|u| (u.chain, u.owner))
 }
 
 /// POINTS NOWHERE, ON PURPOSE. Every assertion in this file must hold with the
@@ -439,7 +433,6 @@ async fn disposition(owner: &sqlx::PgPool, settlement: uuid::Uuid) -> Option<Str
 #[tokio::test]
 async fn an_absent_party_reaches_unindexed_on_the_third_drain() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     fiamora_chain_gateway::warm_dart_parameters();
@@ -520,7 +513,6 @@ async fn an_absent_party_reaches_unindexed_on_the_third_drain() {
 #[tokio::test]
 async fn a_node_outage_never_spends_the_bound() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     fiamora_chain_gateway::warm_dart_parameters();
@@ -563,7 +555,6 @@ async fn a_node_outage_never_spends_the_bound() {
 #[tokio::test]
 async fn a_settlement_whose_parties_we_custody_is_recorded_in_one_drain() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     fiamora_chain_gateway::warm_dart_parameters();
@@ -599,7 +590,6 @@ async fn a_settlement_whose_parties_we_custody_is_recorded_in_one_drain() {
 #[tokio::test]
 async fn a_finalized_settlement_is_recorded_as_cleared() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     fiamora_chain_gateway::warm_dart_parameters();
@@ -639,7 +629,6 @@ async fn a_finalized_settlement_is_recorded_as_cleared() {
 #[tokio::test]
 async fn a_finalized_settlement_is_cleared_even_when_no_party_resolves() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     fiamora_chain_gateway::warm_dart_parameters();
@@ -689,7 +678,6 @@ async fn a_finalized_settlement_is_cleared_even_when_no_party_resolves() {
 #[tokio::test]
 async fn an_unharvested_settlement_still_waits_for_the_watcher() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     fiamora_chain_gateway::warm_dart_parameters();

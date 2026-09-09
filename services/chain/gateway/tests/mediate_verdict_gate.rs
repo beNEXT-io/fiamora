@@ -25,19 +25,13 @@ use fiamora_chain_gateway::keys::EnvMasterSeed;
 
 const MASTER: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The two URLs, or `None` with the skip line printed; under the gate, a panic.
 fn urls() -> Option<(String, String)> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-    let chain = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-        panic!("CI must provide both database URLs; the verdict gate must not skip here.");
-    }
-    Some((chain?, owner?))
+    gate::database_urls().map(|u| (u.chain, u.owner))
 }
 
 /// Points nowhere. Reaching a node at all would mean the gate was skipped.
@@ -236,7 +230,6 @@ async fn job_row(owner: &sqlx::PgPool, job: uuid::Uuid) -> (String, Option<Strin
 #[tokio::test]
 async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -292,7 +285,6 @@ async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
 #[tokio::test]
 async fn an_allowed_settle_verdict_passes_the_gate_and_links_as_approved() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -346,7 +338,6 @@ async fn an_allowed_settle_verdict_passes_the_gate_and_links_as_approved() {
 #[tokio::test]
 async fn the_mediator_needs_no_recorded_legs() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -405,7 +396,6 @@ async fn the_mediator_needs_no_recorded_legs() {
 #[tokio::test]
 async fn a_settlement_refusal_passes_the_gate_and_links_as_rejected() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -479,7 +469,6 @@ async fn a_settlement_refusal_passes_the_gate_and_links_as_rejected() {
 #[tokio::test]
 async fn the_mediator_seat_is_not_borrowed_from_a_sibling_asset() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -539,7 +528,6 @@ async fn the_mediator_seat_is_not_borrowed_from_a_sibling_asset() {
 #[tokio::test]
 async fn a_verdict_that_does_not_exist_fails_the_job_and_signs_nothing() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -586,7 +574,6 @@ async fn a_verdict_that_does_not_exist_fails_the_job_and_signs_nothing() {
 #[tokio::test]
 async fn the_verdict_key_is_composite_so_tenancy_rides_it() {
     let Some((_, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -621,7 +608,6 @@ async fn the_verdict_key_is_composite_so_tenancy_rides_it() {
 #[tokio::test]
 async fn a_verdict_from_another_tenant_is_refused_like_an_absent_one() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -685,7 +671,6 @@ async fn a_verdict_from_another_tenant_is_refused_like_an_absent_one() {
 #[tokio::test]
 async fn an_outcome_that_the_verdict_did_not_give_fails_the_job() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -746,7 +731,6 @@ async fn an_outcome_that_the_verdict_did_not_give_fails_the_job() {
 #[tokio::test]
 async fn an_unrecognised_outcome_is_refused_rather_than_defaulted() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -942,7 +926,6 @@ async fn enqueue_revert(
 #[tokio::test]
 async fn a_settlement_with_no_leg_of_ours_is_done() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -979,7 +962,6 @@ async fn a_settlement_with_no_leg_of_ours_is_done() {
 #[tokio::test]
 async fn the_revert_header_refuses_on_its_own_asset_not_the_tenants_first() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -1044,7 +1026,6 @@ async fn the_revert_header_refuses_on_its_own_asset_not_the_tenants_first() {
 #[tokio::test]
 async fn our_leg_is_found_even_when_it_is_not_the_first() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");

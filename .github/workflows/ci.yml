@@ -49,6 +49,10 @@ jobs:
           --health-cmd "pg_isready -U fiamora -d fiamora"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
+      # R51 — UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST. With this set, a
+      # database-backed test that finds a URL missing panics naming the rule
+      # rather than printing SKIPPED and passing. `pnpm chain:rust` sets it too.
+      CHAIN_GATE: "1"
       CHAIN_DATABASE_URL: postgres://fiamora_chain:fiamora_chain_ci@localhost:5432/fiamora
       # TESTS ONLY, and the service never reads it. The recording-gap test seeds
       # a `legal_entities` parent for the row it asserts, and C21 grants
@@ -123,6 +127,9 @@ jobs:
     env:
       MIGRATION_DATABASE_URL: postgres://fiamora:fiamora_ci@localhost:5432/fiamora
       APP_DATABASE_URL: postgres://fiamora_app:fiamora_app_ci@localhost:5432/fiamora
+      # R51 — the custody-posture tests fail rather than skip when the gate
+      # promised custody and found none; the step below provisions it.
+      CHAIN_GATE: "1"
       # Throwaway CI values. The stub provider is refused under NODE_ENV=production
       # by construction, so CI exercising it carries no production risk.
       AUTH_PROVIDER: stub
@@ -160,6 +167,14 @@ jobs:
             -c "ALTER ROLE fiamora_app PASSWORD 'fiamora_app_ci';"
       - run: pnpm typecheck
       - run: pnpm lint
+      # R51 — the custody-posture tests read services/chain/.env (its mode, its
+      # keys against .env.example, C4's implication). CI has no such file, and
+      # under the gate a missing one fails rather than skips — so the contract
+      # itself is provisioned, values empty, at the mode the posture demands.
+      - name: Provision the custody file the posture tests read (values empty)
+        run: |
+          cp services/chain/.env.example services/chain/.env
+          chmod 600 services/chain/.env
       - run: pnpm test
       # Last because it is the slowest, so cheaper checks fail first. Catches
       # what typecheck cannot: prerender failures, server/client boundary

@@ -140,6 +140,42 @@ describe("SPEC-0004 C54/C57: the deterministic gate", () => {
     expect(statement, "and the database").toMatch(/\$\{database/);
   });
 
+  /**
+   * R51 — UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST, and the gate is a
+   * VARIABLE both sides set. `CHAIN_GATE=1` turns a database-backed test's
+   * skip into a refusal (services/chain/gateway/tests/common/gate.rs) and the
+   * custody-posture tests' skip into a failure. A gate that set it on one side
+   * only would be R46's split again: local green saying nothing about CI, or
+   * the reverse. Both sides are read for themselves.
+   */
+  it("sets CHAIN_GATE=1 on both sides, for cargo and for vitest alike", () => {
+    const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
+    const jobBlock = (name) => {
+      const start = workflow.indexOf(`\n  ${name}:`);
+      expect(start, `the workflow must still define a ${name} job`).toBeGreaterThan(-1);
+      const rest = workflow.slice(start + 1);
+      const next = rest.slice(1).search(/\n {2}[a-z][\w-]*:\n/);
+      return next === -1 ? rest : rest.slice(0, next + 1);
+    };
+    for (const job of ["chain-gateway", "build-test"]) {
+      expect(
+        /^ {6}CHAIN_GATE:\s*"?1"?\s*$/m.test(jobBlock(job)),
+        `CI's ${job} job must set CHAIN_GATE=1 in its env — R51`,
+      ).toBe(true);
+    }
+    const root = scriptsOf("package.json");
+    const rust = root["chain:rust"] ?? "";
+    expect(
+      rust.indexOf("CHAIN_GATE=1"),
+      "`pnpm chain:rust` must export CHAIN_GATE=1 before its first cargo step — R51",
+    ).toBeGreaterThan(-1);
+    expect(rust.indexOf("CHAIN_GATE=1")).toBeLessThan(rust.indexOf("cargo "));
+    expect(
+      /CHAIN_GATE=1 pnpm test\b/.test(root.chain ?? ""),
+      "`pnpm chain` must run `pnpm test` under CHAIN_GATE=1 — R51's web half",
+    ).toBe(true);
+  });
+
   it("still reaches the steps it is made of, so the walk is not vacuously empty", () => {
     // THE OTHER HALF. A `chainReaches` that returned an empty set would pass the
     // test above for every script forever — the shape of a guard that agrees

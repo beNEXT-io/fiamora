@@ -14,19 +14,13 @@ use fiamora_chain_gateway::keys::EnvMasterSeed;
 
 const MASTER: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The two URLs, or `None` with the skip line printed; under the gate, a panic.
 fn urls() -> Option<(String, String)> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-    let chain = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-        panic!("CI must provide both database URLs; the harness guard must not skip here.");
-    }
-    Some((chain?, owner?))
+    gate::database_urls().map(|u| (u.chain, u.owner))
 }
 
 fn dead_config() -> Config {
@@ -183,7 +177,6 @@ async fn reject(chain_url: &str, f: &Fixture, force: bool) -> anyhow::Result<()>
 #[tokio::test]
 async fn an_executed_settlement_is_refused_by_our_guard_before_any_dial() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -207,7 +200,6 @@ async fn an_executed_settlement_is_refused_by_our_guard_before_any_dial() {
 #[tokio::test]
 async fn with_force_the_act_reaches_the_dial() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -234,7 +226,6 @@ async fn with_force_the_act_reaches_the_dial() {
 #[tokio::test]
 async fn a_pending_settlement_is_refused_with_or_without_force() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");

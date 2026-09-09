@@ -49,23 +49,13 @@ const PARTICIPATION: &str = "e1111111-1111-4111-8111-111111111111";
 /// 32 bytes of nothing. Never used — no derivation completes before the dial fails.
 const MASTER: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The two URLs, or `None` with the skip line printed; under the gate, a panic.
 fn urls() -> Option<(String, String)> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-    let chain = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-        panic!(
-            "CI must provide CHAIN_DATABASE_URL and CHAIN_TEST_OWNER_DATABASE_URL; the \
-             one-shot dispatch guard must not skip here — it is the only thing driving \
-             the channel rider 2's defect lived in."
-        );
-    }
-    Some((chain?, owner?))
+    gate::database_urls().map(|u| (u.chain, u.owner))
 }
 
 /// A config pointing nowhere. The dial must fail, and fail locally.
@@ -99,7 +89,6 @@ async fn sweep(owner: &sqlx::PgPool) {
 #[tokio::test]
 async fn the_one_shot_drain_reaches_the_provision_runner() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -186,7 +175,6 @@ async fn the_one_shot_drain_reaches_the_provision_runner() {
 #[tokio::test]
 async fn a_named_claim_skips_an_older_queued_job() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -273,7 +261,6 @@ async fn a_named_claim_skips_an_older_queued_job() {
 #[tokio::test]
 async fn every_kind_the_check_allows_is_drainable() {
     let Some((_, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");

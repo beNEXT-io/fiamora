@@ -1677,18 +1677,7 @@ mod tests {
     // ── the transitions, against a live database ───────────────────────────
 
     fn urls() -> Option<(String, String)> {
-        dotenvy::from_path("../.env").ok();
-        dotenvy::from_path(".env").ok();
-        let chain = std::env::var("CHAIN_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-            panic!("CI must provide both database URLs; the interpreter's guards must not skip.");
-        }
-        Some((chain?, owner?))
+        crate::gate::database_urls().map(|u| (u.chain, u.owner))
     }
 
     /// A settlement with one leg, and a block range of its own.
@@ -2289,7 +2278,6 @@ mod tests {
     #[tokio::test]
     async fn settled_follows_the_last_claim() {
         let Some(f) = fixture(15, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
 
@@ -2322,7 +2310,6 @@ mod tests {
     #[tokio::test]
     async fn one_claim_of_two_is_not_settled() {
         let Some(f) = fixture(16, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.add_our_leg(1, 100).await;
@@ -2368,7 +2355,6 @@ mod tests {
     #[tokio::test]
     async fn a_settlement_with_no_leg_of_ours_is_not_settled() {
         let Some(f) = fixture(17, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         // Take our custody of the only leg away — now it is a stranger's.
@@ -2405,7 +2391,6 @@ mod tests {
     #[tokio::test]
     async fn the_interpreter_raises_the_custody_acts() {
         let Some(f) = fixture(24, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.make_platform_origin().await;
@@ -2496,7 +2481,6 @@ mod tests {
     #[tokio::test]
     async fn a_failed_custody_act_is_raised_again() {
         let Some(f) = fixture(26, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.make_platform_origin().await;
@@ -2545,7 +2529,6 @@ mod tests {
     #[tokio::test]
     async fn an_external_settlement_raises_no_custody_act() {
         let Some(f) = fixture(25, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         assert_eq!(
@@ -2603,7 +2586,6 @@ mod tests {
     #[tokio::test]
     async fn both_sides_affirmed_raises_a_revert_for_each() {
         let Some(f) = fixture(27, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.our_sender_affirms().await;
@@ -2665,7 +2647,6 @@ mod tests {
     #[tokio::test]
     async fn a_strangers_revert_moves_nothing_of_ours() {
         let Some(f) = fixture(22, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         sqlx::query("delete from chain_issuer_accounts where tenant_id = (select tenant_id from chain_settlements where id = $1)")
@@ -2730,7 +2711,6 @@ mod tests {
     #[tokio::test]
     async fn a_finalized_after_a_completed_revert_changes_nothing() {
         let Some(f) = fixture(23, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.our_sender_affirms().await;
@@ -2802,7 +2782,6 @@ mod tests {
     #[tokio::test]
     async fn a_receivers_revert_lands_on_the_receivers_side() {
         let Some(f) = fixture(20, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.our_receiver_affirms().await;
@@ -2845,7 +2824,6 @@ mod tests {
     #[tokio::test]
     async fn a_rejection_after_our_receiver_affirmed_raises_a_revert() {
         let Some(f) = fixture(21, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         // ONLY the receiver is ours and affirmed — the sender's custody row the
@@ -2905,7 +2883,6 @@ mod tests {
     #[tokio::test]
     async fn both_sides_of_a_leg_reach_finalized() {
         let Some(f) = fixture(18, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
 
@@ -2949,7 +2926,6 @@ mod tests {
     #[tokio::test]
     async fn the_mediator_has_no_finalized_state() {
         let Some(f) = fixture(19, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let refused = sqlx::query(
@@ -2981,7 +2957,6 @@ mod tests {
     #[tokio::test]
     async fn a_claim_attributes_its_delta_to_the_right_asset() {
         let Some(f) = fixture(9, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         // THE PLANT IS DECISIVE BECAUSE THE TENANT HOLDS TWO, not because of
@@ -3062,7 +3037,6 @@ mod tests {
     #[tokio::test]
     async fn an_executed_settlement_stays_pending() {
         let Some(f) = fixture(1, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.harvest(
@@ -3111,7 +3085,6 @@ mod tests {
     #[tokio::test]
     async fn a_claim_moves_the_balances_exactly_once() {
         let Some(f) = fixture(2, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.harvest(
@@ -3149,7 +3122,6 @@ mod tests {
     #[tokio::test]
     async fn a_mediator_rejection_carries_to_the_settlement() {
         let Some(f) = fixture(3, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.harvest(
@@ -3219,7 +3191,6 @@ mod tests {
     #[tokio::test]
     async fn finalized_with_a_rejection_is_rejected_not_reverted() {
         let Some(f) = fixture(11, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         // The measured order, inside one extrinsic: status first, leg second.
@@ -3293,7 +3264,6 @@ mod tests {
     #[tokio::test]
     async fn a_rejection_corrects_a_settlement_already_finalized() {
         let Some(f) = fixture(14, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.harvest(
@@ -3424,7 +3394,6 @@ mod tests {
     #[tokio::test]
     async fn a_zero_row_apply_is_named() {
         let Some(f) = fixture(7, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         sqlx::query("update chain_settlements set domain_state = 'rejected' where id = $1")
@@ -3489,7 +3458,6 @@ mod tests {
     #[tokio::test]
     async fn timestamps_come_from_the_block() {
         let Some(f) = fixture(29, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.harvest_at(
@@ -3571,7 +3539,6 @@ mod tests {
         use codec::{Decode as _, Encode as _};
         const MASTER: &str = "4444444444444444444444444444444444444444444444444444444444444444";
         let Some(f) = fixture(31, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let on_chain: u32 = 6031;
@@ -3684,7 +3651,6 @@ mod tests {
     #[tokio::test]
     async fn an_affirmed_rejection_raises_exactly_one_revert() {
         let Some(f) = fixture(12, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.our_sender_affirms().await;
@@ -3752,7 +3718,6 @@ mod tests {
     #[tokio::test]
     async fn a_senders_revert_carries_the_settlement_to_reverted() {
         let Some(f) = fixture(13, 250).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.our_sender_affirms().await;
@@ -3825,7 +3790,6 @@ mod tests {
     #[tokio::test]
     async fn finalized_after_a_claim_is_settled() {
         let Some(f) = fixture(4, 100).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.harvest(
@@ -3862,7 +3826,6 @@ mod tests {
     #[tokio::test]
     async fn finalized_after_a_claim_changes_nothing() {
         let Some(f) = fixture(28, 100).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.harvest(
@@ -3906,7 +3869,6 @@ mod tests {
     #[tokio::test]
     async fn finalized_without_a_claim_is_reverted() {
         let Some(f) = fixture(5, 100).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         f.harvest(
@@ -3944,7 +3906,6 @@ mod tests {
     #[tokio::test]
     async fn an_event_we_cannot_place_is_deferred() {
         let Some(f) = fixture(6, 100).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         // UNIQUE PER RUN. A constant reference accumulates across runs in an
@@ -3996,7 +3957,6 @@ mod tests {
     #[tokio::test]
     async fn an_external_settlement_is_ingested_with_its_obligation() {
         let (Some((chain_url, owner_url)), ()) = (urls(), ()) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         use codec::Encode as _;

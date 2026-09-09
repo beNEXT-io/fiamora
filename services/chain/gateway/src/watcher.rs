@@ -1498,15 +1498,7 @@ mod tests {
     // rather than being spread across several that would interfere.
 
     fn urls() -> Option<String> {
-        dotenvy::from_path("../.env").ok();
-        dotenvy::from_path(".env").ok();
-        let chain = std::env::var("CHAIN_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        if chain.is_none() && std::env::var("CI").is_ok() {
-            panic!("CI must provide CHAIN_DATABASE_URL; this guard must not skip here.");
-        }
-        chain
+        crate::gate::database_urls().map(|u| u.chain)
     }
 
     fn at(block: i64, index: i32, kind: &str, tag: u8) -> Harvested {
@@ -1594,7 +1586,6 @@ mod tests {
     #[tokio::test]
     async fn harvesting_a_block_twice_writes_it_once() {
         let Some(db) = db().await else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         let block = fresh_base(&db, 0).await;
@@ -1637,7 +1628,6 @@ mod tests {
     #[tokio::test]
     async fn a_failed_cursor_takes_the_harvest_down_with_it() {
         let Some(db) = db().await else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         let block = fresh_base(&db, 1).await;
@@ -1671,7 +1661,6 @@ mod tests {
     #[tokio::test]
     async fn the_cursor_advances_on_empty_blocks_and_never_rewinds() {
         let Some(db) = db().await else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         // THE HIGHEST LANE, deliberately. This is the one test that asserts the
@@ -1708,11 +1697,7 @@ mod tests {
     // first draft and nothing but this class of test would have caught it.
 
     async fn owner() -> Option<sqlx::PgPool> {
-        dotenvy::from_path("../.env").ok();
-        dotenvy::from_path(".env").ok();
-        let url = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty())?;
+        let url = crate::gate::database_urls()?.owner;
         Some(sqlx::PgPool::connect(&url).await.expect("owner pool"))
     }
 
@@ -1962,7 +1947,6 @@ mod tests {
     #[tokio::test]
     async fn a_scan_over_a_fake_chain_counts_its_reads() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (_tenant, ours, _) = seed_tier_fixture(&owner, 6).await;
@@ -2028,7 +2012,6 @@ mod tests {
     #[tokio::test]
     async fn empty_blocks_cost_no_time_read() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (_tenant, ours, _) = seed_tier_fixture(&owner, 7).await;
@@ -2108,7 +2091,6 @@ mod tests {
     #[tokio::test]
     async fn tier_one_matches_our_references_across_tenants() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (tenant, ours, _) = seed_tier_fixture(&owner, 1).await;
@@ -2176,7 +2158,6 @@ mod tests {
     #[tokio::test]
     async fn tier_one_on_an_empty_block_asks_nothing() {
         let Some(db) = db().await else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         assert!(classify_by_reference(&db, &[])
@@ -2193,7 +2174,6 @@ mod tests {
     #[tokio::test]
     async fn the_seat_catalogue_reads_what_we_actually_registered() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (_, _, on_chain) = seed_tier_fixture(&owner, 2).await;
@@ -2220,7 +2200,6 @@ mod tests {
     #[tokio::test]
     async fn an_on_chain_asset_id_maps_back_to_its_tenant() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (tenant, _, on_chain) = seed_tier_fixture(&owner, 3).await;
@@ -2331,7 +2310,6 @@ mod tests {
     #[tokio::test]
     async fn a_backfill_starts_where_our_history_does() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (_, _, _) = seed_tier_fixture(&owner, 5).await;
@@ -2476,11 +2454,9 @@ mod tests {
         use crate::keys::{DerivationLabel, MasterKeySource as _};
         use polymesh_dart::{AssetState, Leg, PolymeshLimits};
         let Some(chain_url) = urls() else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         let Some(owner) = owner().await else {
-            eprintln!("SKIPPED: CHAIN_TEST_OWNER_DATABASE_URL not set");
             return;
         };
         crate::warm_dart_parameters();

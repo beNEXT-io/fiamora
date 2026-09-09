@@ -18,49 +18,13 @@
 use fiamora_chain_gateway::db::ChainDb;
 use sqlx::Row;
 
-/// The database URL, or `None` on a machine that has no Postgres.
-///
-/// # When the environment promises the dependency, absence is a failure
-///
-/// Skipping is right on a developer's laptop: `cargo test` should stay green
-/// where there is no database to talk to, and a skip that says so is honest.
-///
-/// It is wrong in CI, and the difference is a promise. The workflow **sets**
-/// `CHAIN_DATABASE_URL` and stands up a Postgres service specifically so these
-/// guards run — so its absence there does not mean "no database available", it
-/// means **the workflow changed and nobody noticed**. A future edit dropping
-/// that env line would leave CI green with the RLS guards silently skipped, and
-/// green-with-skip is the failure shape this whole file exists to prevent: an
-/// empty answer wearing success.
-///
-/// That gap was caught once by reading CI logs by hand. Hand-reading is not a
-/// mechanism, so this is: under `CI`, absence panics and names the rule.
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The sidecar's URL, or `None` with the skip line printed; under the gate, a panic.
 fn database_url() -> Option<String> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-
-    let url = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-
-    // `CI` is set by GitHub Actions (and by every other runner worth naming), so
-    // this reads the environment's own claim about itself rather than a flag we
-    // would have to remember to pass.
-    if url.is_none() && std::env::var("CI").is_ok() {
-        panic!(
-            "CI must provide CHAIN_DATABASE_URL; the RLS guards must not skip here.\n\
-             \n\
-             The workflow sets this variable and stands up a Postgres service so these \
-             tests run. Its absence under CI does not mean there is no database — it \
-             means the workflow changed. Skipping would leave the run green with the \
-             tenant-context guards never executed.\n\
-             \n\
-             Fix: restore the `CHAIN_DATABASE_URL` env entry on the `chain-gateway` job \
-             in .github/workflows/ci.yml."
-        );
-    }
-
-    url
+    gate::database_urls().map(|u| u.chain)
 }
 
 /// A tenant that exists, so the FKs are satisfied. Created and removed by the
@@ -69,35 +33,14 @@ fn database_url() -> Option<String> {
 /// own tenant context.
 const TENANT: uuid::Uuid = uuid::uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 
-/// The OWNER url, for seeding fixtures the chain role may not create.
-///
-/// Same doctrine as `database_url` above, for the same reason: absent on a
-/// laptop is a skip, absent under CI is the workflow having changed. The
-/// recording-gap test is the one that would go quiet, and it is the one guarding
-/// this PR's entire claim.
+/// The owner's URL, through the same gate.
 fn owner_database_url() -> Option<String> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-
-    let url = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-
-    if url.is_none() && std::env::var("CI").is_ok() {
-        panic!(
-            "CI must provide CHAIN_TEST_OWNER_DATABASE_URL; the recording-gap test must not \
-             skip here. It is the only thing asserting that `chain_issuer_accounts` gets a \
-             row at all — without it, deleting the writer leaves every test green and the \
-             table empty, which is the state #111 reports."
-        );
-    }
-    url
+    gate::database_urls().map(|u| u.owner)
 }
 
 #[tokio::test]
 async fn a_query_without_tenant_context_sees_nothing() {
     let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
-        eprintln!("SKIPPED: database URLs not set — this test needs Postgres");
         return;
     };
 
@@ -212,7 +155,6 @@ async fn the_drain_can_see_the_queue_without_a_context() {
     // returns an error or the policy is dropped, the drain silently stops
     // finding jobs — which looks like an idle queue rather than a broken one.
     let Some(url) = database_url() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
     let db = ChainDb::connect(&url)
@@ -228,7 +170,6 @@ async fn the_drain_can_see_the_queue_without_a_context() {
 #[tokio::test]
 async fn with_tenant_sets_the_context_the_policies_read() {
     let Some(url) = database_url() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
     let db = ChainDb::connect(&url)
@@ -265,7 +206,6 @@ async fn the_context_does_not_leak_to_the_next_borrower() {
     // Asserted by using the pool directly AFTER a with_tenant call: if the
     // setting persisted, this would report the tenant rather than '<unset>'.
     let Some(url) = database_url() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
     let db = ChainDb::connect(&url)
@@ -320,7 +260,6 @@ async fn the_context_does_not_leak_to_the_next_borrower() {
 #[tokio::test]
 async fn the_issuer_account_is_recorded_against_its_entity() {
     let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
         return;
     };
 
@@ -493,7 +432,6 @@ async fn the_issuer_account_is_recorded_against_its_entity() {
 #[tokio::test]
 async fn a_burst_that_dies_after_create_still_remembers_its_asset_id() {
     let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
         return;
     };
 
@@ -612,7 +550,6 @@ async fn a_burst_that_dies_after_create_still_remembers_its_asset_id() {
 #[tokio::test]
 async fn the_reader_locates_a_settlement_by_job_id_and_names_the_door() {
     let (Some(chain_url), Some(owner_url)) = (database_url(), owner_database_url()) else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
