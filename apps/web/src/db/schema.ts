@@ -1575,8 +1575,9 @@ export const chainSettlements = pgTable(
      * `Executed` IS NOT `settled`. The chain's four states collapse to four
      * domain ones, and the collapse is where the honesty lives: chain `Pending`
      * AND chain `Executed` both map to `pending`, because `Executed` means every
-     * affirmation is in — not that the asset moved. `settled` waits for
-     * `ReceiverClaimed` to carry it to `Finalized` (C38).
+     * affirmation is in — not that the asset moved. `settled` follows the
+     * last claim of ours (C38 as amended at the PR-8 checkpoint); `Finalized`
+     * is the chain's housekeeping after it and changes nothing.
      */
     domainState: text("domain_state", {
       enum: ["pending", "settled", "rejected", "reverted"],

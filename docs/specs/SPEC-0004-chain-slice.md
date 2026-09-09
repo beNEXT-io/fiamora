@@ -516,10 +516,42 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   service submits `receiverClaim` on the investor's behalf and, where the
   protocol requires it, the sender's counter update. Investors never perform
   chain actions and hold no keys.
+
+  **The pallet's counting model — the reference (PR-8 checkpoint amendment,
+  founder decisions 1 and 2, landed in PR 9).** A settlement is created
+  `Pending` with `pending_affirms = 2 × legs + mediators` and
+  `pending_final = 0`. A sender's or receiver's affirmation takes one off
+  `pending_affirms` and puts one on `pending_final`; a mediator's affirmation
+  takes one off `pending_affirms` only. `pending_affirms = 0 ⇒ Executed`
+  (`01`). The sender's counter update and the receiver's claim take one off
+  `pending_final` each; `0 ⇒ Finalized` (`03`), and the pallet clears the
+  settlement's storage. A rejection sets `pending_final` to the affirmations
+  made so far and each revert takes one off. The clearing check looks only at
+  Executed, so a rejected settlement WITH affirmations never clears — a pallet
+  bug, confirmed by its authors on 4 September 2026, reported to their bounty,
+  fixed before mainnet; an unaffirmed rejection clears at once (the measured
+  `03` at Sitting Four).
+
+  **The five acts after the sender's affirmation**, every one the platform's
+  custody act and none an operator's click: the receiver's **registration for
+  the asset** (ruling 50 — `register_account_assets`, performed by the first
+  receiver-side act before its first proof; the fifth, found live), the
+  receiver's **affirmation**, the mediator's **affirmation** against a
+  persisted verdict (C34), the receiver's **claim** (C37), and the sender's
+  **counter update**. The investor's word *Settled* follows **delivery — the
+  claim** — not the chain's housekeeping (the counter update and `03`).
 - **C38 — Domain state maps the chain's four states honestly.** `Pending` and
-  `Executed` both map to **pending**; `settled` only after `ReceiverClaimed`
-  carries the settlement to `Finalized`. `Executed` does **not** mean the asset
+  `Executed` both map to **pending**. `Executed` does **not** mean the asset
   moved, and no surface says it did.
+
+  **Amended at the PR-8 checkpoint (founder decision 1, R42c; landed in PR 9).**
+  This criterion read "`settled` only after `ReceiverClaimed` carries the
+  settlement to `Finalized`", which tied `settled` to the chain's housekeeping.
+  It is untied: **every leg of ours claimed ⇒ `settled`** — `settled_at` and
+  `claimed_at` are written by the last claim of ours, and `Finalized` (`03`) is
+  the chain's housekeeping after it and changes nothing (the interpreter's
+  Finalized arm writes nothing for a settlement its history already settled).
+  The receiver's claim is the transition the investor's plain words wait for.
 - **C39 — Mediation is never treated as a pre-trade gate.** Affirmations are
   unordered and the sender is typically debited before the mediator looks, so
   mediation gates a settlement **completing**, not value leaving an account. The
@@ -1019,21 +1051,21 @@ fails the gate rather than the watcher.
 | `MediatorRejected` | leg `mediator_status = rejected` | `rejected`; enqueue revert (C40) |
 | `SettlementStatusUpdated(Executed)` | — | **still `pending`** (C38) |
 | `SettlementStatusUpdated(Rejected)` | `rejected_at` | `rejected` |
-| `ReceiverClaimed` | projection deltas: −sender, +receiver | `pending` until finalized |
-| `SenderCounterUpdated` | *nothing yet — recorded, not interpreted* | `pending` |
+| `ReceiverClaimed` | projection deltas: −sender, +receiver; leg `claimed_at`, `receiver_status = finalized` | **`settled`** when every leg of ours is claimed (C38 as amended) |
+| `SenderCounterUpdated` | leg `sender_status = finalized` | unchanged — the chain's housekeeping |
 | `SenderAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
 | `ReceiverAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
-| `SettlementStatusUpdated(Finalized)` | settlement terminal timestamps | `settled` (after claim) or `reverted` (after revert) |
+| `SettlementStatusUpdated(Finalized)` | nothing when the history already reached the state (`settled` by the claim); otherwise the terminal timestamp the history names | `settled` (already, by the claim), `reverted` (after revert) or `rejected` |
 | `AccountCurveTreeRootUpdated` | replica sync + root check (C44) | replica health |
 | `AssetCurveTreeRootUpdated` | replica sync + root check | replica health |
 
-**`SenderCounterUpdated` is recorded and not interpreted, and that is stated
-rather than papered over.** This row previously read "leg finalization
-progress"; `chain_settlement_legs` has no such column, and inventing one to have
-somewhere to put the event would have been worse than saying so. The
-interpreter names it `RecordedOnly` — an arm in the transition match, not a
-default — so it is counted in every pass's report and cannot be mistaken for an
-event we never saw. C43 is satisfied by holding the fact, not by acting on it.
+**`SenderCounterUpdated` is interpreted since PR 9.** It finalises the
+sender's side of the leg (`sender_status = finalized`), the twin of
+`ReceiverClaimed` on the receiver's, and moves no balance and no settlement
+state: it is the chain's housekeeping, which `03` completes. Until PR 9 this
+row read "recorded, not interpreted" — an honest `RecordedOnly` arm rather than
+an invented column — and the `counter_update` runner that produces the event
+landed with the arm that reads it (ruling 42).
 
 **Interpretation is at-least-once.** The interpreter's cursor advances after the
 writes it accounts for, not with them, because those writes are tenant-scoped
