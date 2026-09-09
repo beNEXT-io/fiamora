@@ -30,21 +30,26 @@ const WEB = path.resolve(import.meta.dirname, "..", "..");
 const T = "affa0000-0000-4000-8000-00000000affa";
 
 /**
- * A process, not a function: tsx compiles the module graph on every spawn, and
- * on the success path the script lingers ~10s after printing its tick, because
- * the app-side `pg` pool it imported is never closed and only its idle timeout
- * lets the process exit (measured 10.7s wall; the refusal path, which calls
- * `process.exit`, takes 1.5s). Vitest's 5s default would time that out.
+ * A process, not a function: tsx compiles the module graph on every spawn.
+ *
+ * THE SCRIPT ENDS WHEN ITS TICK PRINTS (F-C4). It used to linger about ten
+ * seconds after the tick, because the app-side `pg` pool it imported through
+ * `platform` and `chain` was never closed and only its idle timeout let the
+ * process exit. `ENDS_WITHIN_MS` is the bound that linger breaches and a loaded
+ * machine does not: the spawn itself (pnpm, tsx compiling the graph, two
+ * database round trips) is a few seconds; the idle timeout alone is ten.
  */
-const SPAWN_TIMEOUT_MS = 60_000;
+const ENDS_WITHIN_MS = 8_000;
 
 function affirm(settlementId) {
-  return spawnSync("pnpm", ["exec", "tsx", "scripts/platform-affirm.mts", settlementId], {
+  const started = Date.now();
+  const result = spawnSync("pnpm", ["exec", "tsx", "scripts/platform-affirm.mts", settlementId], {
     cwd: WEB,
     encoding: "utf8",
     env: process.env,
-    timeout: 120_000,
+    timeout: 30_000,
   });
+  return { ...result, elapsedMs: Date.now() - started };
 }
 
 describe("scripts/platform-affirm.mts", () => {
@@ -155,8 +160,10 @@ describe("scripts/platform-affirm.mts", () => {
     await owner.end();
   });
 
-  it("refuses an EXTERNAL settlement, exit 1, naming why — it has no order", { timeout: SPAWN_TIMEOUT_MS }, () => {
+  it("refuses an EXTERNAL settlement, exit 1, naming why — it has no order", { timeout: ENDS_WITHIN_MS + 5_000 }, () => {
     const r = affirm(externalSettlementId);
+    console.log(`platform-affirm ended in ${r.elapsedMs} ms (exit ${r.status})`);
+    expect(r.elapsedMs, `the script must end when its tick prints, not at the pool's idle timeout (took ${r.elapsedMs} ms)`).toBeLessThan(ENDS_WITHIN_MS);
     expect(r.status, `stdout:\n${r.stdout}\nstderr:\n${r.stderr}`).toBe(1);
     expect(r.stderr).toContain(externalSettlementId);
     // THE SHAPE IT KEYS ON: the settlement names no order. Not a generic
@@ -175,8 +182,10 @@ describe("scripts/platform-affirm.mts", () => {
     ]);
   });
 
-  it("judges a PLATFORM settlement and raises ONE mediate job that names settlement and verdict", { timeout: SPAWN_TIMEOUT_MS }, async () => {
+  it("judges a PLATFORM settlement and raises ONE mediate job that names settlement and verdict", { timeout: ENDS_WITHIN_MS + 5_000 }, async () => {
     const r = affirm(platformSettlementId);
+    console.log(`platform-affirm ended in ${r.elapsedMs} ms (exit ${r.status})`);
+    expect(r.elapsedMs, `the script must end when its tick prints, not at the pool's idle timeout (took ${r.elapsedMs} ms)`).toBeLessThan(ENDS_WITHIN_MS);
     expect(r.status, `stdout:\n${r.stdout}\nstderr:\n${r.stderr}`).toBe(0);
     expect(r.stdout).toMatch(/✓ SETTLE approved/);
 
@@ -203,8 +212,10 @@ describe("scripts/platform-affirm.mts", () => {
     expect(r.stdout).toContain(`mediate job ${(await q(`select id from chain_jobs where tenant_id = $1`, [T]))[0].id}`);
   });
 
-  it("converges on a second run — one verdict, one job, exit 0", { timeout: SPAWN_TIMEOUT_MS }, async () => {
+  it("converges on a second run — one verdict, one job, exit 0", { timeout: ENDS_WITHIN_MS + 5_000 }, async () => {
     const r = affirm(platformSettlementId);
+    console.log(`platform-affirm ended in ${r.elapsedMs} ms (exit ${r.status})`);
+    expect(r.elapsedMs, `the script must end when its tick prints, not at the pool's idle timeout (took ${r.elapsedMs} ms)`).toBeLessThan(ENDS_WITHIN_MS);
     expect(r.status, `stdout:\n${r.stdout}\nstderr:\n${r.stderr}`).toBe(0);
     expect(r.stdout).toMatch(/converged/);
     const [{ n: verdicts }] = await q(`select count(*)::int as n from verdicts where tenant_id = $1`, [T]);

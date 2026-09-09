@@ -47,6 +47,7 @@
  */
 import { existsSync } from "node:fs";
 import { Client } from "pg";
+import { closeDatabase } from "../src/db";
 import { judgeSettlement } from "../src/modules/platform";
 import { ChainSeam, isRefusal } from "../src/modules/chain";
 
@@ -131,4 +132,8 @@ try {
   );
 } finally {
   await owner.end();
+  // THE SCRIPT ENDS WHEN ITS TICK PRINTS (F-C4). `judgeSettlement` and the seam
+  // query through the app-side pool, which nothing here constructed and nothing
+  // here used to close; the process then lived until the pool's idle timeout.
+  await closeDatabase();
 }
