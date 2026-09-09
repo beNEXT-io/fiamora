@@ -20,7 +20,7 @@
     "db:replay": "pnpm --filter web db:replay",
     "db:studio": "pnpm --filter web db:studio",
     "clean": "rm -rf apps/web/.next",
-    "chain:rust": "cd services/chain && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test",
+    "chain:rust": "cd services/chain && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo test --features harness --test harness_reject",
     "chain": "pnpm clean && pnpm db:replay && pnpm typecheck && pnpm lint && pnpm test && pnpm chain:rust && pnpm smoke && pnpm smoke:https && pnpm smoke:webkit",
     "gate": "node scripts/gate.mjs"
   },

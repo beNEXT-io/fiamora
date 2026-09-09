@@ -1162,18 +1162,34 @@ pub async fn classify_by_key(
                 ),
             })
         }
-        (None, Some(api)) => match api
-            .query()
-            .confidential_assets()
-            .settlement_leg_count(chain_ref.clone())
-            .await
-        {
-            Ok(c) => Some(c.unwrap_or(0)),
+        // THE PROBE ANSWERS "IS THIS SETTLEMENT STILL LIVE" AND NOTHING ELSE
+        // (§6a, narrowed). A count of zero — or an absent key — used to fall
+        // through to an empty loop and `Foreign`: a settlement whose legs the
+        // chain had cleaned up at Finalized was DROPPED as somebody else's. It
+        // is undecided, kept, and the interpreter's to defer.
+        (None, Some(api)) => match liveness(
+            api.query()
+                .confidential_assets()
+                .settlement_leg_count(chain_ref.clone())
+                .await
+                .map_err(|e| format!("{e}")),
+        ) {
+            Liveness::Live(count) => Some(count),
+            Liveness::NotLive => {
+                return Ok(Classification::Undecided {
+                    why: format!(
+                        "{} at block {} carries no legs and the chain holds none for its \
+                         settlement — finalized (legs are removed then) or never created. Not \
+                         decided from live storage; the reference is in the harvest.",
+                        event.kind, event.block_number
+                    ),
+                });
+            }
             // THIS IS THE WEDGE'S GRAVE — and what is buried here is the HALT,
             // not a diagnosis. The read failed; why it failed is open (see this
             // function's doc). Whatever the cause, one settlement we cannot read
             // must not stop the cursor for every settlement after it.
-            Err(e) => {
+            Liveness::Unreadable(e) => {
                 return Ok(Classification::Undecided {
                     // THE OBSERVATION, NOT A CAUSE. This string is read by a
                     // person at 3am; testifying to a cleanup nobody observed
@@ -1267,6 +1283,29 @@ pub async fn classify_by_key(
         });
     }
     Ok(Classification::Foreign)
+}
+
+/// What the live leg-count probe is allowed to say — §6a's narrowing. It was a
+/// number that drove the loop; it is a liveness answer with the count riding
+/// along, and the two non-live answers are both `Undecided` upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Liveness {
+    /// The chain holds legs for the settlement: still live, this many.
+    Live(u32),
+    /// No legs in storage — finalized (they are removed then) or never created.
+    NotLive,
+    /// The read failed; the reason, as the client gave it.
+    Unreadable(String),
+}
+
+/// The probe's raw answer into a liveness verdict. Pure, so the mapping has a
+/// test without a node (the live arm itself is PR 9a's, see §6a).
+pub fn liveness(count: Result<Option<u32>, String>) -> Liveness {
+    match count {
+        Ok(Some(n)) if n > 0 => Liveness::Live(n),
+        Ok(_) => Liveness::NotLive,
+        Err(e) => Liveness::Unreadable(e),
+    }
 }
 
 /// A belt on the leg loop, not the authority.
@@ -1635,7 +1674,11 @@ mod tests {
             eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
-        let target = fresh_base(&db, 2).await;
+        // THE HIGHEST LANE, deliberately. This is the one test that asserts the
+        // cursor's exact value, and the cursor is a singleton `greatest()`: any
+        // concurrent test committing a higher block wins it. The fake-chain
+        // scans (lanes 6 and 7) do exactly that, so this lane sits above them.
+        let target = fresh_base(&db, 9).await;
 
         let written = commit_block(&db, target, &[], None)
             .await
@@ -2042,6 +2085,19 @@ mod tests {
             stamped,
             Some(fake_moment(kept)),
             "the kept row carries its block's time"
+        );
+    }
+
+    /// §6a — THE PROBE IS A LIVENESS QUESTION. Zero legs and an absent key are
+    /// the same non-answer, and neither is "foreign".
+    #[test]
+    fn the_leg_count_probe_answers_liveness_and_nothing_else() {
+        assert_eq!(liveness(Ok(Some(2))), Liveness::Live(2));
+        assert_eq!(liveness(Ok(Some(0))), Liveness::NotLive);
+        assert_eq!(liveness(Ok(None)), Liveness::NotLive);
+        assert_eq!(
+            liveness(Err("Not enough data to fill buffer".into())),
+            Liveness::Unreadable("Not enough data to fill buffer".into())
         );
     }
 

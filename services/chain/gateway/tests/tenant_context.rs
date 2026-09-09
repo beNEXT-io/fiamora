@@ -742,3 +742,47 @@ async fn the_reader_locates_a_settlement_by_job_id_and_names_the_door() {
             .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
     }
 }
+
+/// P46 — `Config::from_env` IS THE ONLY LOADER, as a test rather than a habit
+/// (ruling 35). Every production source file is read; the text before its first
+/// `#[cfg(test)]` is production, and in that text `dotenvy::` and the database
+/// URL variable appear in `config.rs` and nowhere else. A command that grew its
+/// own `.env` read, or its own `CHAIN_DATABASE_URL`, would be a second loader —
+/// and a second loader is how one command came to need a pre-sourced shell.
+#[test]
+fn config_from_env_is_the_only_loader() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut offenders = Vec::new();
+    let mut files = 0usize;
+    for entry in std::fs::read_dir(&dir).expect("read src") {
+        let path = entry.expect("entry").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        files += 1;
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let text = std::fs::read_to_string(&path).expect("read a source file");
+        let production = text.split("#[cfg(test)]").next().unwrap_or("");
+        for (n, line) in production.lines().enumerate() {
+            let t = line.trim_start();
+            if t.starts_with("//") {
+                continue;
+            }
+            let loader = t.contains("dotenvy::");
+            let url = t.contains("env::var(\"CHAIN_DATABASE_URL\")");
+            if (loader || url) && name != "config.rs" {
+                offenders.push(format!("{name}:{} — {}", n + 1, t));
+            }
+        }
+    }
+    assert!(
+        files > 5,
+        "the scan found almost no source files in {}",
+        dir.display()
+    );
+    assert!(
+        offenders.is_empty(),
+        "a second loader or a second database-URL read outside config.rs:\n  {}",
+        offenders.join("\n  ")
+    );
+}

@@ -3388,9 +3388,21 @@ pub async fn stranger_keys(tag: &str) -> Result<()> {
     println!("address    : {address}");
     println!("material   : {} (0600, never printed)", file.display());
     println!();
-    println!("NEXT — a founder hand-act, as ruled: fund this address at the testnet faucet.");
-    println!("  https://faucet.polymesh.live/  (or the testnet faucet in use)");
-    println!("Then run:  chain-gateway stranger-raise {tag} <domain-asset-uuid> <tokens>");
+    // THE SEQUENCE, AS THE RUNBOOK RUNS IT — not the faucet, not a domain uuid.
+    // `stranger-onboard` onboards AND funds (ruling 32a: no faucet act), and
+    // `stranger-raise` takes the ON-CHAIN asset id. This text was stale on both
+    // counts and the pr-8 runbook told operators to ignore it; now it is the
+    // runbook's own order.
+    println!("NEXT, in order:");
+    println!(
+        "  chain-gateway stranger-onboard {tag}            onboards AND funds it — no faucet act"
+    );
+    println!("  chain-gateway stranger-status {tag}             expect DID settled, conf acct UNREGISTERED");
+    println!("  chain-gateway stranger-raise {tag} <on-chain-asset-id> <tokens>");
+    println!(
+        "  chain-gateway stranger-register {tag} <on-chain-asset-id>   if the raise is refused \
+         for an unregistered sender"
+    );
     Ok(())
 }
 
@@ -3523,6 +3535,232 @@ async fn tenant_of_settlement_inner(
             many.len()
         ),
     }
+}
+
+/// THE CHAIN'S RECORD OF A SETTLEMENT'S STATUS, as we harvested it: the last
+/// `SettlementStatusUpdated` byte and where it was — or `None` if the harvest
+/// holds no status event for the reference yet.
+#[cfg(feature = "harness")]
+async fn recorded_status(
+    db: &crate::db::ChainDb,
+    settlement_ref: &[u8],
+) -> Result<Option<(u8, i64, i32)>> {
+    let row: Option<(i32, i64, i32)> = sqlx::query_as(
+        "select get_byte(payload, octet_length(payload) - 1), block_number, event_index
+           from chain_events
+          where kind = 'ConfidentialAssets.SettlementStatusUpdated' and settlement_ref = $1
+          order by block_number desc, event_index desc
+          limit 1",
+    )
+    .bind(settlement_ref)
+    .fetch_optional(db.untenanted_pool())
+    .await
+    .context("read the settlement's recorded status")?;
+    Ok(row.map(|(b, n, i)| (u8::try_from(b).unwrap_or(u8::MAX), n, i)))
+}
+
+/// P26 — `mediator-reject <settlement> [--force]`: A HARNESS ACT THAT MEASURES
+/// THE PALLET, NOT US.
+///
+/// # What it measures
+///
+/// Founder addition 2: a mediator reject attempted AFTER the settlement is
+/// `Executed` is refused by the pallet. The product path can never reach that
+/// measurement — `run_mediate_job` signs only against a persisted verdict, and
+/// the platform never raises one for an executed settlement — so the harness
+/// must bypass OUR preconditions to let the chain's own refusal be seen.
+///
+/// # What it does not do
+///
+/// No verdict is written, `link_verdict` is not called, and no evidence is
+/// recorded: OUR RECORD IS UNCHANGED, and the pallet's answer is printed by
+/// `burst::submit` in one of its two shapes (pool-refused, or included-and-
+/// refused with `nonce accepted at`). Whether a refused reject consumes a nonce
+/// is a live measurement, not a claim made here.
+///
+/// # Our guard, and why `--force` exists
+///
+/// Without `--force` this refuses BEFORE ANY DIAL when our record says the
+/// settlement is executed — so an operator who runs it by habit meets our
+/// refusal, not the chain's. `--force` is the statement "I know, and I want to
+/// measure the pallet"; only then does the submit path run. A settlement our
+/// record does not show as executed is refused either way: for a pending one
+/// the product path (`platform-reject`, with a verdict) is the act, and this
+/// harness is not a second door to it.
+#[cfg(feature = "harness")]
+pub async fn mediator_reject_inner(
+    db: &crate::db::ChainDb,
+    config: &Config,
+    master: &crate::keys::EnvMasterSeed,
+    settlement_id: uuid::Uuid,
+    force: bool,
+) -> Result<()> {
+    let located = locate_settlement(db, settlement_id).await?;
+    let tenant = located.tenant;
+    let settlement_id = located.settlement_id;
+
+    let context: Option<(Option<Vec<u8>>, i16)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, seats.seat_index
+                       from chain_settlements cs
+                       join chain_asset_seats seats
+                         on seats.tenant_id = cs.tenant_id
+                        and seats.chain_asset_id = cs.chain_asset_id
+                      where cs.id = $1 and seats.is_mediator
+                      order by seats.seat_index
+                      limit 1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement reference and our mediator seat")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((Some(reference), seat_index)) = context else {
+        anyhow::bail!(
+            "settlement {settlement_id} has no on-chain reference or no recorded mediator seat \
+             of ours — there is nothing to reject against"
+        );
+    };
+
+    // OUR GUARD: the harvest's last status byte for this reference.
+    let status = recorded_status(db, &reference).await?;
+    println!("── mediator-reject (HARNESS: this measures the PALLET, not us) ──");
+    println!("settlement : {settlement_id}");
+    match status {
+        Some((byte, block, index)) => println!(
+            "record     : {} — settlement {settlement_id} at {block}:{index}",
+            crate::interpret::status_line(&[byte])
+        ),
+        None => println!("record     : no status event harvested for this settlement"),
+    }
+    let executed = matches!(status, Some((1..=3, _, _)));
+    if !executed {
+        anyhow::bail!(
+            "REFUSING: settlement {settlement_id} is not Executed on our record — \
+             mediator-reject measures the pallet's refusal of a reject AFTER execution; for a \
+             pending settlement the act is platform-reject, the product path, with a verdict"
+        );
+    }
+    if !force {
+        anyhow::bail!(
+            "REFUSING: settlement {settlement_id} is Executed on our record — a mediator reject \
+             after execution is refused by the pallet; pass --force to measure that refusal. \
+             This guard is OURS; what --force measures is the chain's."
+        );
+    }
+
+    // THE SUBMIT PATH, bypassing the verdict gate deliberately (P26).
+    let seat_index = u8::try_from(seat_index).context("a seat index does not fit a u8")?;
+    let settlement_ref = crate::burst::settlement_ref_from(&reference)?;
+    println!("force      : yes — our guard is bypassed; the pallet answers");
+    let mut ctx = crate::burst::BurstContext::open(
+        config,
+        master,
+        &crate::keys::DerivationLabel::platform_tier0(),
+    )
+    .await?;
+    let leg_id: u8 = 0;
+    let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id).await?;
+    let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id);
+    let proof = crate::burst::build_mediator_affirmation(
+        &leg_ref,
+        &leg,
+        &ctx.subject_keys,
+        seat_index,
+        false,
+    )?;
+    match crate::burst::submit_mediator_affirmation(&mut ctx, proof).await {
+        Ok(evidence) => {
+            println!("  THE PALLET ACCEPTED IT — {}", evidence.included_at());
+            println!("  subscan    : {}", evidence.subscan());
+            println!("  (founder addition 2 expected a refusal; this is the measurement)");
+        }
+        Err(e) => {
+            println!("  THE PALLET'S ANSWER (see the two shapes above): {e:#}");
+        }
+    }
+    println!("record     : unchanged — no verdict, no link, no evidence written");
+    Ok(())
+}
+
+/// `chain-gateway mediator-reject <settlement> [--force]` — see `mediator_reject_inner`.
+#[cfg(feature = "harness")]
+#[tokio::main]
+pub async fn mediator_reject(settlement: &str, force: bool) -> Result<()> {
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let settlement_id: uuid::Uuid = settlement
+        .parse()
+        .with_context(|| format!("{settlement:?} is not a uuid"))?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+    mediator_reject_inner(&db, &config, &master, settlement_id, force).await
+}
+
+/// `chain-gateway stranger-register <tag> <on-chain-asset-id>` — THE STRANGER
+/// REGISTERS ITS OWN ACCOUNT FOR THE ASSET, with its own signer and its own
+/// nonce (ruling 32a). The act `stranger-raise`'s refusal branch has named since
+/// PR 8 without a command behind it.
+///
+/// Idempotent by asking the chain (C30): `register_accounts` already asks; the
+/// asset registration asks `AccountAssetRegistrations` through the same probe
+/// the fifth act uses (ruling 50), so a second run submits nothing.
+#[cfg(feature = "harness")]
+#[tokio::main]
+pub async fn stranger_register(tag: &str, on_chain_asset: &str) -> Result<()> {
+    use crate::keys::DerivationLabel;
+    use crate::prover_state::{AccountAssetRegistry as _, Registration};
+
+    let config = Config::from_env()?;
+    let stranger = load_stranger(tag)?;
+    let asset: u32 = on_chain_asset
+        .parse()
+        .with_context(|| format!("{on_chain_asset:?} is not an on-chain asset id"))?;
+    let sender_label = DerivationLabel::issuer(tag);
+
+    println!("── stranger-register (HARNESS) ──────────────────");
+    println!("tag        : {tag}");
+    println!("asset      : on-chain {asset}");
+
+    let mut ctx = crate::burst::BurstContext::open(&config, &stranger, &sender_label).await?;
+    match crate::burst::register_accounts(&mut ctx).await? {
+        Some(e) => println!("  account    : registered — {}", e.included_at()),
+        None => println!("  account    : already registered"),
+    }
+
+    let key = ctx.subject_keys.public_key_bytes()?.0;
+    let registry = crate::prover_state::ChainRegistry::new(&config.node_ws);
+    match registry.probe(&key, asset).await? {
+        Registration::Registered => {
+            println!("  asset      : already registered for asset {asset} — nothing submitted");
+        }
+        Registration::Unreadable(why) => {
+            anyhow::bail!(
+                "could not ask whether the stranger is registered for asset {asset}: {why}"
+            )
+        }
+        Registration::NotRegistered => {
+            let (_, evidence) = crate::burst::register_account_assets(&mut ctx, asset).await?;
+            match evidence {
+                Some(e) => {
+                    println!(
+                        "  asset      : registered for asset {asset} — {}",
+                        e.included_at()
+                    );
+                    println!("  subscan    : {}", e.subscan());
+                }
+                None => println!("  asset      : registered for asset {asset}"),
+            }
+        }
+    }
+    println!("\nThen retry the raise:\n    chain-gateway stranger-raise {tag} {asset} <tokens>");
+    Ok(())
 }
 
 /// H2 — A TEST-HARNESS ACT: build and submit OUR leg's sender affirmation.

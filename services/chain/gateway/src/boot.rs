@@ -123,6 +123,8 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("stranger-onboard", checked(Stdout::Human, NodeGate::Dials)),
     ("stranger-status", checked(Stdout::Human, NodeGate::Dials)),
     ("stranger-keys", checked(Stdout::Human, NodeGate::Offline)),
+    ("stranger-register", checked(Stdout::Human, NodeGate::Dials)),
+    ("mediator-reject", checked(Stdout::Human, NodeGate::Dials)),
     ("sender-affirm", checked(Stdout::Human, NodeGate::Dials)),
     ("sender-state", checked(Stdout::Human, NodeGate::Dials)),
     ("export-observer", checked(Stdout::Human, NodeGate::Offline)),

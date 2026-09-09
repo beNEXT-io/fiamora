@@ -104,6 +104,28 @@ fn main() -> Result<()> {
             fiamora_chain_gateway::chain::stranger_status(&tag)
         }
         #[cfg(feature = "harness")]
+        "stranger-register" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            let asset = std::env::args().nth(3).unwrap_or_default();
+            if tag.is_empty() || asset.is_empty() {
+                eprintln!("usage: chain-gateway stranger-register <tag> <on-chain-asset-id>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_register(&tag, &asset)
+        }
+        // P26 — measures the PALLET's refusal of a reject after execution. Our
+        // own guard refuses first unless `--force` says the operator knows.
+        #[cfg(feature = "harness")]
+        "mediator-reject" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            let force = std::env::args().nth(3).as_deref() == Some("--force");
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway mediator-reject <settlement-uuid> [--force]");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::mediator_reject(&settlement, force)
+        }
+        #[cfg(feature = "harness")]
         "stranger-keys" => {
             let tag = std::env::args().nth(2).unwrap_or_default();
             if tag.is_empty() {
@@ -185,6 +207,14 @@ fn main() -> Result<()> {
             );
             #[cfg(feature = "harness")]
             eprintln!("  stranger-keys <tag>  HARNESS: mint a stranger, print its address only");
+            #[cfg(feature = "harness")]
+            eprintln!(
+                "  stranger-register <tag> <asset>  HARNESS: the stranger registers for the asset"
+            );
+            #[cfg(feature = "harness")]
+            eprintln!(
+                "  mediator-reject <settlement> [--force]  HARNESS: measure the pallet's refusal (P26)"
+            );
             eprintln!("  onboard           ask testnet onboarding for an identity");
             eprintln!("  tokenize <id> <n> <entity>  run one burst by hand (development driver)");
             std::process::exit(2);

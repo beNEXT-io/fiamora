@@ -99,6 +99,9 @@ jobs:
       # cannot be passed to each other's constructors, which is a claim only the
       # compiler can make and only a doctest can watch fail.
       - run: cargo test
+      # THE HARNESS IS TESTED TOO, under its feature — `mediator-reject --force`
+      # is offline-provable and would otherwise be code the gate never compiles.
+      - run: cargo test --features harness --test harness_reject
 
   build-test:
     runs-on: ubuntu-latest
