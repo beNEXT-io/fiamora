@@ -892,12 +892,58 @@ to commit bodies.
 | **S3-5** | `crate_state_advancing_apis`' *"found from the build's own dependency path"* — the path is computed then discarded (`let _ = root;`) | [prover_state.rs:945,952](services/chain/gateway/src/prover_state.rs#L945) | **Fix, Checkpoint D.** Either use the path or stop claiming it; a discarded computation with a sentence about it is dead code wearing a promise |
 | **S3-6** | `history_for`'s scoping claim | `prover_state.rs` | **Fix, Checkpoint C.** The scope argument was added after the doc was written; the sentence describes the version without it |
 | **S3-7** | `CacheMiss`'s *"one is a finding"* | `prover_state.rs` | **Defer to PR 10, with a reason.** It names a policy about what an operator should DO with a miss, and PR 10's vantage work is what decides that policy. Fixing the sentence now would pin a decision this PR has no basis to make |
-| **S3-8** | *not named in the record I hold* | — | **Recover in commit 27** by re-running the sweep at `11914da`; disposed of in that commit's body |
-| **S3-9** | *not named in the record I hold* | — | as S3-8 |
+| **S3-8** | `interpret.rs`'s module header: holdings deltas *"carry the harvest's `(block_number, event_index)` and a unique index makes the second insert nothing"* — the index is on that pair **and the account**, and one claim appends TWO rows at the same coordinates (sender `-amount`, receiver `+amount`) | [interpret.rs:19-21](services/chain/gateway/src/interpret.rs#L19-L21) vs the `on conflict` at [:1200-1210](services/chain/gateway/src/interpret.rs#L1200-L1210) and `chain_holdings_events_coordinates_key` in [0038](apps/web/drizzle/0038_interpreter_substrate.sql#L3) | **Fixed, commit 27.** The strongest of the recovered set: a reader who believed the sentence would write a two-column key, the receiver's delta would collide with the sender's and be swallowed, and every claim would move tokens ONE WAY ONLY. The doc was one column short of the code that saves it |
+| **S3-9** | `Transition`'s own doc: *"One arm per kind, and the compiler requires every kind to have one"* — S3-1's exact sentence, in a second place | [interpret.rs:132-133](services/chain/gateway/src/interpret.rs#L132-L133) vs [`transition_for`'s `_ => return None`](services/chain/gateway/src/interpret.rs#L231) | **Fixed, commit 27.** S3-1's fix landed on `transition_for`'s docblock and left the twin standing sixty lines above it — so the false sentence was still the first thing a reader of the type met. **The twin is the lesson**: a doc-vs-code finding names a SENTENCE, and the same claim is usually written twice |
+
+**The sweep found more than two, and that is the report.** Re-run at Checkpoint D's
+tip over both files, top to bottom, the sweep produced fourteen candidates; each was
+read against the code before it was called a finding (rule 12), and each finding was
+then DATED against `11914da` — because a finding of Sitting Three's has to have been
+false at Sitting Three. Sixteen doc sentences were wrong at the tip:
+
+- **Five were already false at `11914da`** — S3-8 and S3-9 above, plus three more:
+  the header's *"an event with no arm is RECORDED and not interpreted"* (an arm-less
+  kind is a HALT; `RecordedOnly` is the recorded-and-counted one); `history_for`'s
+  *"an assembly that could not attribute what it found returns an ERROR"* (only a
+  payload that fails to DECODE errors; legs that open to other parties are correctly
+  skipped); and the prover test module's census of itself, *"Four tests, ruled by
+  name"*, over sixteen — a count that said four through twelve of them. **So the
+  record's nine was itself short**: the sweep that produced the original list would
+  have produced at least ten, and naming exactly two recovers a number, not a truth.
+  S3-8 and S3-9 are the two strongest of the five, named by the method the plan
+  committed to rather than by a record anyone holds.
+- **Eleven were made by THIS PR's own commits** — the species firing forwards rather
+  than backwards. `our_affirmed_legs` kept a whole `# Sender side only, in this PR`
+  section four lines above the inline comment retracting it (ruling 42 widened the
+  query in this PR; the docblock still promised the widening as future work).
+  `Transition::RecordedOnly` still said *"not yet interpreted"* after ruling 42(a)
+  gave it a raise. The block-clock sentences (P33) claimed *every* `_at`, while the
+  projection's `observed_at` is the ingestion clock and stays `now()` by design.
+  `HarvestRow` still called itself an *"anonymous five-tuple"* under a second line
+  listing the sixth element. A ten-line `RULING 37 — HISTORY 2` docblock sat on top
+  of `an_empty_window_with_more_ahead_is_not_caught_up`, a database-free `window()`
+  test, orphaned there when F-C2's test was inserted — while its real subject three
+  hundred lines below had no doc at all. `prover_state`'s `── ENUMERATED, NOT YET
+  FOLDED ──` banner stood over the two reverts that fold (rulings 47 and 49). And
+  ruling 50's two WAIT probes falsified three sentences that said a surviving
+  mismatch is *"never a retry"*.
+- **One candidate was verified and REJECTED**: *"Three refusals live in this module
+  and they blame three different parties"* ([prover_state.rs:2377](services/chain/gateway/src/prover_state.rs#L2377))
+  reads as a count of five refusals and is not — it is a claim about BLAME, and the
+  two WAITs blame nobody by design. The sentence stands; the comment it annotates
+  gained one parenthesis saying where the WAITs went.
+
+**What the dating is worth.** A sweep can recover the species; it cannot recover the
+record. Five findings at `11914da` fit two slots, so S3-8 and S3-9 are an
+identification by method, stated as such — and the other three are disposed of in the
+same commit, which is what actually matters. Fixing all sixteen costs the same as
+fixing two.
 
 **And the standing debt this list belongs to**: `missing_docs` (P49) is what stops the
 next one being written, and the doc-vs-code sweep is what finds the ones already
-there. Neither is a substitute for the other.
+there. Neither is a substitute for the other — and the eleven above prove the second
+half: every one of them was written by a commit that also wrote its own passing test,
+because a doc sentence has no test to go red.
 
 ---
 

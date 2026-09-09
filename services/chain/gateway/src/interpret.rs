@@ -17,8 +17,12 @@
 //!   * settlement timestamps use `coalesce`, so the first observation wins and
 //!     the second is a no-op;
 //!   * holdings deltas are APPENDS, which are not naturally idempotent — so they
-//!     carry the harvest's `(block_number, event_index)` and a unique index makes
-//!     the second insert nothing (migration 0038).
+//!     carry the harvest's `(block_number, event_index)` AND THE ACCOUNT, and a
+//!     unique index on that triple makes the second insert nothing (migration
+//!     0038). The account is not decoration: one claim appends TWO rows at the
+//!     same coordinates, the sender's `-amount` and the receiver's `+amount`, so
+//!     a two-column key would swallow the second and move the tokens one way
+//!     only (S3-8).
 //!
 //! The alternative — one transaction spanning the writes and the cursor — is not
 //! available: the writes are tenant-scoped through `withTenant` and one block
@@ -28,9 +32,12 @@
 //! # Every transition cites the event it interprets
 //!
 //! `transition_for` is one match over the chain's own vocabulary, and the arms
-//! are the spec's transition table. An event with no arm is RECORDED and not
-//! interpreted — never dropped (C43) — because a fact we do not understand is
-//! still a fact we hold.
+//! are the spec's transition table. An event whose kind has NO ARM AT ALL is a
+//! HALT — `apply_one` bails and the pass stops, because the two vocabularies
+//! have drifted and that is a finding (C42). The kinds we hold but do not act on
+//! are a different thing: they carry `Transition::RecordedOnly`, which is
+//! recorded and counted and never dropped (C43), because a fact we do not
+//! interpret is still a fact we hold.
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
@@ -129,8 +136,11 @@ impl InterpretReport {
     }
 }
 
-/// What an event does to domain state. One arm per kind, and the compiler
-/// requires every kind to have one.
+/// What an event does to domain state. One arm per kind — kept in step with the
+/// watcher's vocabulary by `every_kind_is_interpreted`, a RUNTIME assertion, NOT
+/// by the compiler: `transition_for` matches on `&str` with a catch-all. This is
+/// S3-1's sentence, which the fix landed on `transition_for` and left standing
+/// here, sixty lines above its own correction (S3-9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transition {
     /// A leg's party status moves.
@@ -145,7 +155,9 @@ pub enum Transition {
     Reverted { party: Party },
     /// The settlement's own status, as the chain reports it.
     SettlementStatus,
-    /// Recorded, not yet interpreted. Named rather than defaulted.
+    /// No domain row of its own. `SettlementCreated` still raises the sender's
+    /// affirm from here (ruling 42(a)); the rest are recorded and counted and
+    /// nothing more. Named rather than defaulted.
     RecordedOnly,
 }
 
@@ -250,10 +262,9 @@ pub fn every_kind_is_interpreted() -> Result<()> {
 }
 
 /// A harvested row as the database hands it back: position, kind, reference,
-/// leg and the verbatim payload. Named because it is passed around, and because
-/// an anonymous five-tuple is a shape nobody can read at the call site.
-/// One harvested row: index, kind, ref, leg, payload — and the block's own
-/// clock, `None` for rows harvested before 0052 (P33).
+/// leg, the verbatim payload, and the block's own clock — `None` for rows
+/// harvested before 0052 (P33). Named because it is passed around, and because
+/// an anonymous six-tuple is a shape nobody can read at the call site.
 type HarvestRow = (
     i32,
     String,
@@ -268,8 +279,13 @@ struct Resolved {
     tenant_id: Uuid,
     settlement_id: Uuid,
     event: Harvested,
-    /// THE BLOCK'S OWN CLOCK (P33): what every `_at` this event writes is
-    /// stamped with. `None` falls back to `now()` — and says so, once per block.
+    /// THE BLOCK'S OWN CLOCK (P33): what the DOMAIN `_at` columns this event
+    /// writes are stamped with — `affirmed_at`, `rejected_at`, `settled_at` and
+    /// their kin. `chain_holdings_events.observed_at` is the INGESTION clock and
+    /// stays `now()` deliberately, as the harvest's own `observed_at` does: when
+    /// we saw it is a different fact from when it happened, and the block number
+    /// on the row is what recovers the second. `None` falls back to `now()` —
+    /// and says so, once per block.
     block_time: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -604,24 +620,19 @@ async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result
     Ok(total)
 }
 
-/// HOW MANY LEGS OF OURS ARE STILL AFFIRMED AS SENDER — rulings 37 and 40.
+/// HOW MANY LEGS OF OURS ARE STILL AFFIRMED, EITHER SIDE — rulings 37, 40, 42.
 ///
 /// # What "ours" means, and why it is decided here
 ///
-/// A leg is OURS when its `sender_account_key` is one of this tenant's custody
-/// accounts. `chain_issuer_accounts` and `chain_investor_accounts` are the two
-/// tables that hold them, and both are tenant-scoped — so the `exists` runs
-/// inside the tenant context the interpreter is already in, and RLS does the
-/// scoping rather than a predicate anyone has to remember.
+/// A leg is OURS when its `sender_account_key` OR its `receiver_account_key` is
+/// one of this tenant's custody accounts. `chain_issuer_accounts` and
+/// `chain_investor_accounts` are the two tables that hold them, and both are
+/// tenant-scoped — so the `exists` runs inside the tenant context the
+/// interpreter is already in, and RLS does the scoping rather than a predicate
+/// anyone has to remember.
 ///
 /// No key derivation, no chain read: the question is which keys we CUSTODY, and
 /// the answer is two rows or no rows.
-///
-/// # Sender side only, in this PR
-///
-/// The revert runner reverts SENDER affirmations. Receiver reverts arrive with
-/// PR 9's affirm/claim work, and this definition widens then — deliberately
-/// narrow now rather than speculatively general.
 ///
 /// # Why this decides whether an obligation exists
 ///
@@ -1646,8 +1657,9 @@ pub async fn interpret_block(
     block: i64,
 ) -> Result<InterpretReport> {
     let (resolved, deferred) = resolve_block(db, seat, block).await?;
-    // THE CLOCK, SAID ONCE PER BLOCK (P33). Every `_at` this block writes is
-    // stamped with the block's own time; a row harvested before 0052 has none,
+    // THE CLOCK, SAID ONCE PER BLOCK (P33). Every DOMAIN `_at` this block writes
+    // is stamped with the block's own time (the projection's `observed_at` is the
+    // ingestion clock and stays `now()`); a row harvested before 0052 has none,
     // falls back to now(), and that fallback is never silent.
     if let Some(first) = resolved.first() {
         println!("  {}", clock_line(block, first.block_time));
@@ -1951,11 +1963,11 @@ mod tests {
         .expect("leg");
 
         // THE SENDER IS OURS — ruling 40(c) makes that decidable rather than
-        // assumed. `our_affirmed_sender_legs` asks whether the leg's sender key
-        // is in this tenant's custody tables, so a fixture that plants a leg and
-        // no custody row is describing a STRANGER's settlement, and a rejection
-        // of it correctly raises nothing. Tests that mean to exercise our own
-        // arc have to say so.
+        // assumed. `our_affirmed_legs` asks whether the leg's sender key — or,
+        // since ruling 42, its receiver key — is in this tenant's custody tables,
+        // so a fixture that plants a leg and no custody row is describing a
+        // STRANGER's settlement, and a rejection of it correctly raises nothing.
+        // Tests that mean to exercise our own arc have to say so.
         sqlx::query(
             "insert into chain_issuer_accounts
                  (tenant_id, legal_entity_id, account_public_key, encryption_public_key,
@@ -3405,16 +3417,6 @@ mod tests {
         assert!(rejected_at.is_some(), "and gains the time it was refused");
     }
 
-    /// RULING 37 — HISTORY 2: Rejected (02) + MediatorRejected, AFFIRMED.
-    ///
-    /// Measured at the gate, block 25707200: rejecting an AFFIRMED settlement
-    /// emits `SettlementStatusUpdated 02` (Rejected) then `MediatorRejected`.
-    /// A different status byte from history 1, for the same act, because the
-    /// chain distinguishes what it had to undo.
-    ///
-    /// Here a leg of OURS is affirmed, so the rejection raises exactly one
-    /// revert — the obligation C40 names, and the one ruling 40(c) makes
-    /// conditional rather than automatic.
     /// P32, F-C2 — CAUGHT UP IS `from > harvested_to`, NEVER THE COUNT.
     #[test]
     fn an_empty_window_with_more_ahead_is_not_caught_up() {
@@ -3894,6 +3896,16 @@ mod tests {
         );
     }
 
+    /// RULING 37 — HISTORY 2: Rejected (02) + MediatorRejected, AFFIRMED.
+    ///
+    /// Measured at the gate, block 25707200: rejecting an AFFIRMED settlement
+    /// emits `SettlementStatusUpdated 02` (Rejected) then `MediatorRejected`.
+    /// A different status byte from history 1, for the same act, because the
+    /// chain distinguishes what it had to undo.
+    ///
+    /// Here a leg of OURS is affirmed, so the rejection raises exactly one
+    /// revert — the obligation C40 names, and the one ruling 40(c) makes
+    /// conditional rather than automatic.
     #[tokio::test]
     async fn an_affirmed_rejection_raises_exactly_one_revert() {
         let Some(f) = fixture(12, 250).await else {

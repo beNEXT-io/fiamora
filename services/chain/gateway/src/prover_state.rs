@@ -19,7 +19,10 @@
 //!   3. current → use it. Absent, unopenable, or superseded → REPLAY from the
 //!      keys and the recorded operations in chain order, verify again, refresh;
 //!   4. a mismatch that survives replay HALTS LOUD. That is an unrecorded
-//!      operation or a defect, and a finding either way — never a retry.
+//!      operation or a defect, and a finding either way — never a retry, ONCE
+//!      the two probes ruling 50 put in front of it have answered: a replica
+//!      older than the cached state, and an account never registered for the
+//!      asset, each halt with their own words and say WAIT, not finding.
 //!
 //! STRICTER THAN THE REFERENCE IMPLEMENTATION, deliberately. `dart-testing-cli`
 //! persists the blob and trusts it. We persist and verify, because a trusted
@@ -178,10 +181,14 @@ enum Role {
 /// # Empty is not unknown
 ///
 /// A returned empty list means one thing only: no harvested event touches this
-/// account, so its state is what registration produced. An assembly that could
-/// not attribute what it found returns an ERROR instead, because replaying from
-/// zero on a history we failed to read would produce a confident wrong state —
-/// and `is_current` would then blame the watcher for a gap that is ours.
+/// account, so its state is what registration produced. A payload in scope that
+/// does not DECODE returns an ERROR — a fact we hold and cannot read is not a
+/// fact we may skip. A leg that opens to another party is SKIPPED, and so is an
+/// event whose `(settlement_ref, leg_id)` is not one of ours: the query scopes
+/// by settlement reference, and a settlement of ours can carry a leg that is
+/// not. Those skips are correct, which is why they are not errors — and the
+/// gap they cannot distinguish (a leg of ours whose `SettlementCreated` never
+/// reached the harvest) is caught downstream by `is_current`, loudly, not here.
 ///
 /// # The fold is the assembly's auditor
 ///
@@ -607,8 +614,10 @@ pub trait SpentNullifiers: Sync {
 /// Writes the cache — AFTER inclusion is confirmed, never before (#116).
 ///
 /// Sealed on the way in. `observed_block` is provenance, not authority: it says
-/// how far this row believes it has folded operations in, and nothing reads it
-/// as truth.
+/// how far this row believes it has folded operations in. Two things read it and
+/// neither takes it for truth — `cached_provenance_line` shows it to the
+/// operator (P48), and `state_for` refuses to judge a rebuild against a replica
+/// OLDER than it, which is a wait rather than a verdict.
 pub async fn write_cached(
     db: &ChainDb,
     master: &EnvMasterSeed,
@@ -677,13 +686,15 @@ pub enum Operation {
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverClaim { leg: LegOperand, amount: u64 },
 
-    // ── ENUMERATED, NOT YET FOLDED ──────────────────────────────────────────
+    // ── ENUMERATED; THE TWO REVERTS FOLD (R47, R49), THE REST HALT BY NAME ──
     //
-    // These advance `AccountAssetState` in the pinned crate and this slice's
-    // flows do not produce them. They are NAMED so that meeting one HALTS with
-    // its own name rather than being absent from the alphabet — a vocabulary
-    // short a letter fires the halt on a complete history and blames the
-    // watcher for the gap.
+    // Every variant below advances `AccountAssetState` in the pinned crate. The
+    // two reverts have replay arms and FOLD — the sender's since ruling 49, the
+    // receiver's since ruling 47 — because the refusal arc produces them. The
+    // rest this slice's flows do not produce, and they are NAMED so that meeting
+    // one HALTS with its own name rather than being absent from the alphabet: a
+    // vocabulary short a letter fires the halt on a complete history and blames
+    // the watcher for the gap.
     /// `SenderRevertAffirmationProof` — WITH THE AMOUNT (R49): the proof is
     /// `with_balance!` and puts back exactly what the affirmation took down.
     #[allow(missing_docs)]
@@ -943,7 +954,10 @@ pub fn replay(
             }
 
             // ENUMERATED, NOT FOLDABLE HERE — and that is a THIRD condition,
-            // distinct from both of this module's other refusals.
+            // distinct from both of the other refusals that BLAME someone. (The
+            // two WAITs in `state_for` — stale replica, unregistered account —
+            // conclude nothing and blame nobody, which is why they are not in
+            // this list.)
             //
             //   * this arm       — the letter IS in the alphabet and THIS BUILD
             //                      cannot replay it. Blames the build.
@@ -1026,12 +1040,18 @@ impl std::fmt::Debug for Resolved {
 /// agrees, replay is accepted only when the chain agrees, and when neither
 /// agrees the job HALTS rather than proving something false.
 ///
-/// # Why the halt is loud, and not a retry
+/// # Why the halt is loud, and not a retry — and the two questions asked first
 ///
 /// Replay folds the operations we recorded. If its result is not the chain's
 /// leaf, the chain saw an operation we did not — so the recorded history is
 /// incomplete, and no number of retries adds the missing row. That is a finding
 /// about the watcher, and it is reported as one.
+///
+/// It is reported as one ONLY after two probes refuse to conclude in its place
+/// (ruling 50): a replica older than the cached state cannot judge that state,
+/// and an account never registered for this asset has no leaf to reach. Each
+/// says WAIT in its own words and blames nobody. Three of the four exits from a
+/// failed `is_current` are therefore not findings at all.
 #[allow(clippy::too_many_arguments)]
 pub async fn state_for(
     db: &ChainDb,
@@ -1432,8 +1452,10 @@ pub async fn commit_after_inclusion(
 #[cfg(test)]
 /// THE PROVER'S CACHE, AND THE LEAF THAT ARBITRATES IT — ruling 23.
 //
-/// Four tests, ruled by name: cache-hit, stale-cache heal, cold-start replay,
-/// and the mismatch that survives replay and halts. Network-free (C54): the
+/// Sixteen tests. The four ruled by name are cache-hit, stale-cache heal,
+/// cold-start replay, and the mismatch that survives replay and halts; the rest
+/// are the refusals, folds and alphabet guards added since — a census that had
+/// said "four" through twelve of them. Network-free (C54): the
 /// chain is an in-memory account tree plus a set of published nullifiers, which
 /// is exactly the pair the production check reads.
 //
