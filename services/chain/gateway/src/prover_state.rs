@@ -70,6 +70,7 @@ pub enum CacheMiss {
 }
 
 impl CacheMiss {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn as_str(&self) -> &'static str {
         match self {
             CacheMiss::Absent => "no cached state",
@@ -81,6 +82,7 @@ impl CacheMiss {
 
 /// A cached state and the provenance stored beside it.
 pub struct Cached {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub state: AccountAssetState,
     /// The tree block this row was written against. `None` for rows written
     /// before provenance was recorded; treated as "unknown", never as "old".
@@ -517,6 +519,7 @@ pub struct ChainRegistry {
 }
 
 impl ChainRegistry {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn new(node_ws: &str) -> Self {
         Self {
             node_ws: node_ws.to_string(),
@@ -597,6 +600,7 @@ impl AccountAssetRegistry for ChainRegistry {
 /// storage read it stands for.
 #[async_trait::async_trait]
 pub trait SpentNullifiers: Sync {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     async fn is_spent(&self, nullifier: &polymesh_dart::AccountStateNullifier) -> Result<bool>;
 }
 
@@ -655,14 +659,22 @@ pub async fn write_cached(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
     /// `AssetMintingProof` — the issuer minted into its own account.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Mint { amount: u64 },
     /// `SenderAffirmationProof` — the sender committed the amount out.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     SenderAffirmation { leg: LegOperand, amount: u64 },
     /// `ReceiverAffirmationProof` — the receiver accepted the leg. NO AMOUNT:
     /// the receiver proves against what the sender encrypted (see
     /// `build_receiver_affirmation`).
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverAffirmation { leg: LegOperand },
     /// `ReceiverClaimProof` — the receiver took the tokens into its balance.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverClaim { leg: LegOperand, amount: u64 },
 
     // ── ENUMERATED, NOT YET FOLDED ──────────────────────────────────────────
@@ -674,16 +686,26 @@ pub enum Operation {
     // watcher for the gap.
     /// `SenderRevertAffirmationProof` — WITH THE AMOUNT (R49): the proof is
     /// `with_balance!` and puts back exactly what the affirmation took down.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     SenderRevert { leg: LegOperand, amount: u64 },
     /// `ReceiverRevertAffirmationProof` — arrives with the R2 refusal arc.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverRevert { leg: LegOperand },
     /// `SenderCounterUpdateProof` — the chain's `SenderCounterUpdated`, which
     /// the interpreter records and does not yet act on.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     SenderCounterUpdate { leg: LegOperand },
     /// `InstantSenderAffirmationProof` — `execute_instant_settlement`, a flow
     /// this platform does not use.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     InstantSenderAffirmation { leg: LegOperand, amount: u64 },
     /// `InstantReceiverAffirmationProof` — the same flow's other half.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     InstantReceiverAffirmation { leg: LegOperand, amount: u64 },
 }
 
@@ -699,7 +721,9 @@ pub enum Operation {
 /// REPLAY time the chain has forgotten and the harvest is all there is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegOperand {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub settlement_ref: [u8; 32],
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub leg_id: u8,
     /// The leg ciphertext, as harvested.
     pub encrypted: Vec<u8>,
@@ -974,8 +998,11 @@ pub enum Source {
     Replay(CacheMiss),
 }
 
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub struct Resolved {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub state: AccountAssetState,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub source: Source,
 }
 

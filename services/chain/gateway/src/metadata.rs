@@ -59,11 +59,18 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 pub struct VendoredMetadata {
     #[serde(rename = "specVersion")]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub spec_version: u32,
     #[serde(rename = "specName")]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub spec_name: String,
     #[serde(rename = "transactionVersion")]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub transaction_version: u32,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub bytes: usize,
 }
 
@@ -118,6 +125,7 @@ pub fn vendored_v14() -> Result<frame_metadata::v14::RuntimeMetadataV14> {
 /// (the second byte).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PalletEvents {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub pallet_index: u8,
     /// `(variant name, variant index)`, in the metadata's own order.
     pub variants: Vec<(String, u8)>,
@@ -160,6 +168,7 @@ pub fn vendored_events(pallet: &str) -> Result<Option<PalletEvents>> {
 }
 
 impl VendoredMetadata {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn load() -> Result<Self> {
         let record: Self =
             serde_json::from_str(RECORD).context("metadata/polymesh.meta.json is not readable")?;
@@ -184,9 +193,13 @@ impl VendoredMetadata {
 /// Why a preflight refused.
 #[derive(Debug, PartialEq, Eq)]
 pub struct VersionSkew {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub vendored_spec: u32,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub live_spec: u32,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub vendored_name: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub live_name: String,
 }
 

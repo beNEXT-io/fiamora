@@ -33,10 +33,15 @@ use crate::db::ChainDb;
 /// A claimed unit of work.
 #[derive(Debug, Clone)]
 pub struct Job {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub id: Uuid,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub tenant_id: Uuid,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub kind: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub domain_ref: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub attempts: i32,
     /// How many times this job has been EARLY — ruling 36. Never decrements.
     /// See `defer`, and `chain_jobs.deferrals` in migration 0045.
@@ -459,6 +464,9 @@ pub fn legal_entity_from(params: Option<&serde_json::Value>) -> Result<uuid::Uui
 /// has stopped existing.
 #[cfg(test)]
 pub mod tests_support {
+    /// The committed job-row contract, `apps/web/src/modules/chain/__tests__/
+    /// fixtures/job-row.json`, parsed — the one file both the web and the
+    /// gateway tests read to agree on a job row's shape.
     pub fn committed_contract() -> serde_json::Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../apps/web/src/modules/chain/__tests__/fixtures/job-row.json");

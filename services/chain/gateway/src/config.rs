@@ -107,6 +107,7 @@ impl fmt::Display for Network {
 /// invalid is a struct whose invariants live in whoever remembered to check.
 #[derive(Debug, Clone)]
 pub struct Config {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub network: Network,
     /// The node endpoint. Explicit, not derived from `network`.
     ///

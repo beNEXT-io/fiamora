@@ -59,6 +59,7 @@ pub enum Stdout {
 /// Whether the roster is checked before the command runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterGate {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Checked,
     /// Skipped, with the reason printed — see the module doc.
     Exempt(&'static str),
@@ -78,8 +79,11 @@ pub enum NodeGate {
 /// One command's classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub stdout: Stdout,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub roster: RosterGate,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub node: NodeGate,
 }
 

@@ -29,6 +29,11 @@
 //! unit test or replays committed fixtures. The replica's live behaviour is
 //! proven by the `chain-info` command, run by hand, and later by the
 //! walkthrough — never by a gate test opening a socket.
+#![deny(missing_docs)]
+// P49 — `missing_docs` is DENIED: a public item with no doc does not compile
+// (the lint that would have caught cfcdc52). The debt that existed on the day
+// the lint landed is allow-listed ITEM BY ITEM, each carrying a dated marker,
+// and `tests/missing_docs_ratchet.rs` lets that list only shrink.
 
 // The generated module is `no_std`-shaped and names `alloc` directly, exactly as
 // it does inside `polymesh-api`. Declared here for the same reason it is
@@ -44,8 +49,16 @@ extern crate alloc;
 /// person refreshed with `chain-gateway vendor-metadata` and committed — so the
 /// build is deterministic and offline, and the artifact's staleness is a
 /// question the runtime preflight answers rather than one nobody asks.
-#[polymesh_api_codegen_macro::codegen_api(metadata_file = "metadata/polymesh.meta")]
-pub mod polymesh {}
+// GENERATED (P49): the codegen's own items carry the metadata's docs and none
+// of ours. The crate-wide `deny(missing_docs)` stops at THIS module's edge —
+// the allow has to sit on a module that CONTAINS the macro's output, because
+// an attribute placed before the macro is consumed by it and lost.
+#[allow(missing_docs)]
+mod generated {
+    #[polymesh_api_codegen_macro::codegen_api(metadata_file = "metadata/polymesh.meta")]
+    pub mod polymesh {}
+}
+pub use generated::polymesh;
 
 pub use polymesh::*;
 pub use polymesh_api_client::{ChainApi, Client};

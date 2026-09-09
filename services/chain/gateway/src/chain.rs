@@ -39,12 +39,19 @@ pub type Replica = ProverCurveTree<
 
 /// What `chain-info` reports. The founder checkpoint, in one struct.
 pub struct ChainInfo {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub spec_version: u32,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub dart_rev: &'static str,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub metadata_source: &'static str,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub root_matches: bool,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub leaves: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub account_root_age: Duration,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub asset_root_age: Duration,
 }
 
@@ -701,6 +708,7 @@ pub fn exit_code_for_drain(outcome: DrainOutcome) -> i32 {
 }
 
 #[tokio::main]
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub async fn drain_once(only: Option<uuid::Uuid>) -> Result<DrainOutcome> {
     let config = Config::from_env()?;
     let master = crate::keys::EnvMasterSeed::new(
@@ -1305,8 +1313,11 @@ pub async fn tokenize_now(stable_id: &str, supply: u64, legal_entity_id: &str) -
 /// never that the burst reached it, which is the coverage-shaped half of the
 /// property. The test now enters where `burst::run` enters.
 pub struct DbProgress<'a> {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub db: &'a crate::db::ChainDb,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub tenant_id: uuid::Uuid,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub chain_asset_id: uuid::Uuid,
 }
 
@@ -2261,8 +2272,11 @@ pub async fn read_asset_back(api: &Api, asset_id: u32) -> Result<AssetReadback> 
 
 /// What the chain says about an asset.
 pub struct AssetReadback {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub total_supply: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub max_seats: Option<i16>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub seats: Vec<crate::reconcile::Seat>,
 }
 
@@ -2647,7 +2661,9 @@ pub async fn interpret_once() -> Result<PassOutcome> {
 /// coerced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerdictOutcome {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Approved,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Rejected,
 }
 
@@ -3474,7 +3490,9 @@ pub async fn tenant_of_settlement(
 /// id or a job id, and the line says which door answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub settlement_id: uuid::Uuid,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub tenant: uuid::Uuid,
     /// `chain_jobs` when the argument was a job id, `chain_settlements` when
     /// it was a settlement's.
@@ -4443,7 +4461,9 @@ async fn ensure_registered_for_asset(
 /// it would be two sources of truth for one fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AffirmSide {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Sender,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Receiver,
 }
 
@@ -5498,6 +5518,7 @@ pub enum PartyLookup {
 ///
 /// No test double lives here: the trait is public and a test writes its own.
 pub trait PartyIndex {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     fn account_for(
         &mut self,
         encryption_key: &polymesh_dart::EncryptionPublicKey,
@@ -5510,6 +5531,7 @@ pub struct ChainPartyIndex<'a> {
 }
 
 impl<'a> ChainPartyIndex<'a> {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn new(node_ws: &'a str) -> Self {
         Self {
             dial: ChainDial::new(node_ws),

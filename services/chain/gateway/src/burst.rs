@@ -39,15 +39,22 @@ use crate::{Api, ChainApi};
 /// Where a burst got to. Mirrors `chain_assets.burst_state` exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BurstState {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Pending,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Registering,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Creating,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Minting,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Complete,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Failed,
 }
 
 impl BurstState {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn as_str(self) -> &'static str {
         match self {
             BurstState::Pending => "pending",
@@ -74,11 +81,15 @@ impl BurstState {
 /// row rather than a rewrite: evidence that can be edited is not evidence.
 #[derive(Debug, Clone)]
 pub struct Evidence {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub step: &'static str,
     /// The extrinsic's own hash — what identifies the submission itself.
     pub extrinsic_hash: Vec<u8>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub block_hash: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub block_number: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub events: Vec<String>,
 }
 
@@ -116,7 +127,9 @@ impl Evidence {
 
 /// Everything one burst needs, resolved before the first extrinsic.
 pub struct BurstContext {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub api: Api,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub signer: SigningKeyRef,
     /// THE CONFIDENTIAL ACCOUNT THIS JOB IS ABOUT — the issuer's for a
     /// `tokenize`, the investor's for a `provision_investor_account` (C7).
@@ -129,7 +142,9 @@ pub struct BurstContext {
     /// leaving it called `issuer_keys` while it held an investor's would be a
     /// name that lies at exactly the point where a mistake costs a wrong account.
     pub subject_keys: ConfidentialKeys,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub platform_keys: ConfidentialKeys,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub did: [u8; 32],
     /// The label `subject_keys` was derived under — kept so the account can be
     /// RECORDED with the anchor it was derived from, rather than with an anchor
@@ -370,11 +385,17 @@ where
 
 /// The names of the reads the dead-socket drill meets first (22g.3's test).
 pub const READ_RUNTIME_VERSION: &str = "reading the runtime version";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_DART_PARAMETERS: &str = "reading the chain's DART parameters";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_SIGNER_DID: &str = "reading the signing account's DID";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_TREE_HEIGHT: &str = "reading the account tree's height";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_NEXT_LEAF: &str = "reading the account tree's next leaf index";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_TREE_UPDATE: &str = "reading the account tree's last update";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_SETTLEMENT_LEG: &str = "reading the settlement leg";
 
 /// Step 2 — register the confidential accounts.
@@ -510,12 +531,18 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
 #[derive(Debug, thiserror::Error)]
 pub enum SubmitFailure {
     #[error("{step}: the pool refused the submission ({detail})")]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     PoolRefused { step: String, detail: String },
     #[error("{step}: included, and the chain refused it — {reason}")]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Refused { step: String, reason: String },
     #[error(
         "{step}: submitted, but the result was not retrieved (may have landed — #115): {detail}"
     )]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ResultLost { step: String, detail: String },
 }
 
@@ -662,6 +689,7 @@ async fn submit(
 /// One settlement's step list — the C10 shape, applied to settlement from birth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettlementStep {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     CreateSettlement,
 }
 
@@ -774,6 +802,7 @@ pub async fn current_asset_root(ctx: &BurstContext) -> Result<AssetRootAtBlock> 
 /// randomness and yields a different reference, and there is then no handle to
 /// ask the chain "was mine the one that landed".
 pub struct BuiltSettlement {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub settlement_ref: Vec<u8>,
     encoded: Vec<u8>,
 }
@@ -1160,9 +1189,13 @@ pub async fn mint_asset(
 /// One extrinsic the burst may submit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     RegisterAccounts,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     CreateAsset,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     RegisterAccountAssets,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     MintAsset,
 }
 
@@ -1642,6 +1675,7 @@ pub fn build_stranger_settlement(
     })
 }
 
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub async fn submit_sender_affirmation(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
@@ -1724,6 +1758,7 @@ pub async fn submit_sender_counter_update(
     confirm("sender_update_counter", &mut res).await
 }
 
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub async fn submit_sender_revert(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,

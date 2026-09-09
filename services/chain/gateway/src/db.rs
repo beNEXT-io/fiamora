@@ -62,6 +62,7 @@ impl ChainDb {
         Self::connect(&config.database_url).await
     }
 
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new()
             // Small on purpose. The sidecar is one process doing one thing at a

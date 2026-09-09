@@ -133,7 +133,9 @@ pub fn moment_to_datetime(ms: i64) -> Option<chrono::DateTime<chrono::Utc>> {
 /// of patience: longer than a node's restart, shorter than an operator's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub attempts: u32,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub base: Duration,
 }
 
@@ -257,6 +259,7 @@ pub struct Roster {
     /// How many roster names the metadata carries. Equal to `total` whenever
     /// this struct exists at all — a missing name is an error, not a count.
     pub present: usize,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub total: usize,
     /// The vendored artifact's spec version, so the line says WHICH metadata.
     pub spec_version: u32,
@@ -332,11 +335,17 @@ pub fn roster_check_for(kinds: &[&'static str]) -> Result<Roster> {
 /// understand is still an event we hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Harvested {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub block_number: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub event_index: i32,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub kind: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub settlement_ref: [u8; 32],
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub leg_id: Option<i32>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub payload: Vec<u8>,
 }
 
@@ -562,14 +571,24 @@ pub async fn cursor(db: &crate::db::ChainDb) -> Result<Option<i64>> {
 pub enum Classification {
     /// TIER 1 — ours by reference. We raised it, and the row proves it.
     Ours {
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         tenant_id: Uuid,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         settlement_id: Uuid,
     },
     /// TIER 2 — external, in one of our assets, found by decrypting a leg with
     /// our own seat key. R2's default-refuse pipeline owns it from here.
     External {
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         tenant_id: Uuid,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         chain_asset_id: Uuid,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         on_chain_asset_id: u32,
     },
     /// Neither. Other people's settlements are not ours to archive.
@@ -609,6 +628,8 @@ pub enum Classification {
     /// The interpreter can defer it. Dropping would be unrecoverable if the
     /// settlement is one of ours by adoption whose ingest has not yet written its
     /// row; a foreign event kept is inert, and a real event dropped is gone.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Undecided { why: String },
 }
 
@@ -801,12 +822,19 @@ pub async fn owner_of_asset(
 /// watcher keeping up — or not — without reading the database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanReport {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub from: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub to: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub blocks: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub harvested: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub ours: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub external: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub foreign: u64,
     /// Tier 2 could not decide — kept for the interpreter, never a halt.
     /// A rising count means the interpreter is behind the watcher.

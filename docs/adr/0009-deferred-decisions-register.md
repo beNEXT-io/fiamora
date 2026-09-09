@@ -389,4 +389,20 @@ Deliberately deferred from the target architecture, with their triggers:
   D's 22g, not deferred; recorded here so the observation has a home the
   commit message is not.
 
+- The gateway's documentation debt under `deny(missing_docs)` (P49, Checkpoint
+  D · 26) — measured before a line was written: 182 undocumented public items,
+  9 of them the generated `polymesh` module's (allowed as a module), 173 ours
+  across 14 files at 158 sites (126 struct fields, 25 variants, 8 methods, 6
+  constants, 5 associated functions, 5 functions, 2 enums, 2 structs, 1 type
+  alias; burst.rs 32, chain.rs 22, watcher.rs 22, reconcile.rs 19,
+  prover_state.rs 18, interpret.rs 13, metadata.rs 10, replica.rs 9, jobs.rs 5,
+  boot.rs 4, and one each in config.rs, db.rs, identity.rs, keys.rs). Too many
+  to document in one commit with docs that say what each thing IS, so the lint
+  is denied and each existing item carries a dated allow marker;
+  `tests/missing_docs_ratchet.rs` holds the count per file to a table that can
+  only go down, and a filler doc ("The foo.") is forbidden by rule. **Trigger:
+  every commit that touches one of these files documents the items it touches
+  and deletes their markers**; the register entry closes when the table is all
+  zeros.
+
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.

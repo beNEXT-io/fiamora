@@ -54,6 +54,8 @@ pub enum ReplicaFault {
         "replica root disagrees with the chain: recomputed {local}, chain published {chain} \
          — refusing to prove (SPEC-0004 C44)"
     )]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     RootMismatch { local: String, chain: String },
 
     /// One side did not encode. Never reported as agreement.
@@ -62,7 +64,11 @@ pub enum ReplicaFault {
          — refusing rather than treating an empty comparison as a match"
     )]
     RootUnreadable {
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         local_len: usize,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         published_len: usize,
     },
 
@@ -72,8 +78,14 @@ pub enum ReplicaFault {
          — a proof built against it would be refused on submission (SPEC-0004 C31)"
     )]
     RootExpired {
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         tree: &'static str,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         age_seconds: u64,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         window_seconds: u64,
     },
 }
@@ -91,6 +103,7 @@ pub enum Tree {
 }
 
 impl Tree {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn name(self) -> &'static str {
         match self {
             Tree::Account => "account",
@@ -112,7 +125,9 @@ impl Tree {
 pub struct RootCheck {
     /// True only on exact equality of the two encoded roots.
     pub matches: bool,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub local_hex: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub chain_hex: String,
 }
 

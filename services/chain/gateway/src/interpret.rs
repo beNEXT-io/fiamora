@@ -39,9 +39,13 @@ use crate::watcher::{Harvested, SETTLEMENT_KINDS};
 /// What one interpretation pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterpretReport {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub from: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub to: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub events: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub applied: u64,
     /// Events whose settlement we hold no row for — an external settlement not
     /// yet ingested. Deferred, never dropped: the row arrives with the R2 arc and
@@ -130,10 +134,14 @@ impl InterpretReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transition {
     /// A leg's party status moves.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     LegStatus { party: Party, status: &'static str },
     /// The receiver claimed: the leg is claimed and balances move.
     Claimed,
     /// An affirmation was withdrawn.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Reverted { party: Party },
     /// The settlement's own status, as the chain reports it.
     SettlementStatus,
@@ -142,9 +150,13 @@ pub enum Transition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub enum Party {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Sender,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Receiver,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Mediator,
 }
 
@@ -1553,10 +1565,13 @@ pub async fn interpret_pending(
 /// caught up, which is why the count must never be the predicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Window {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     CaughtUp,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Range { from: i64, to: i64 },
 }
 
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub fn window(from: i64, harvested_to: i64, max_blocks: u64) -> Window {
     if from > harvested_to {
         return Window::CaughtUp;
