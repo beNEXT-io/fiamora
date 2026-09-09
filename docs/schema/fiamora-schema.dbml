@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0044 (45 files), main 11914daa172ea799f752ee4d0d346803ea5b52de (PR #123 merged 7 Sep 2026), snapshot 0044_snapshot.json sha256 ade14ec5d9c8e22971ea32443f3ccf41070c54b19ac115be6d9ad7e65c5a6472
-// Snapshot id 91e014cc-31e8-4478-9d82-052973e10f4a (prev f2613604-7b2b-45b4-b2ef-710548c74b60); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0052 (53 files), branch feat/spec-0004-pr9-approve-and-claim at Checkpoint D (PR #124), snapshot 0052_snapshot.json sha256 530119301644b2038fe849e5a06e38e5ca17c47905b70e6fb48ac730820cdc9c
+// Snapshot id 08455d60-9063-461a-a626-ce3919837ad1 (prev 45579202-e312-4987-a79b-68e0d7ef99bc); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0044 (45 files), main 11914daa172ea799f752ee4d0d346803ea5b52de (PR #123 merged 7 Sep 2026), snapshot 0044_snapshot.json sha256 ade14ec5d9c8e22971ea32443f3ccf41070c54b19ac115be6d9ad7e65c5a6472.
+  Fiamora schema as built — migrations 0000–0052 (53 files), branch feat/spec-0004-pr9-approve-and-claim at Checkpoint D (PR #124), snapshot 0052_snapshot.json sha256 530119301644b2038fe849e5a06e38e5ca17c47905b70e6fb48ac730820cdc9c.
   29 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -527,6 +527,7 @@ Table chain_events {
   leg_id integer
   payload bytea [not null]
   observed_at "timestamp with time zone" [not null, default: `now()`]
+  block_time "timestamp with time zone"
 
   Indexes {
     (block_number, event_index) [unique, name: 'chain_events_block_position_key']
@@ -664,6 +665,8 @@ Table chain_jobs {
   settlement_id uuid
   state text [not null, default: 'queued']
   attempts integer [not null, default: 0]
+  deferrals integer [not null, default: 0]
+  absent_reads integer [not null, default: 0]
   last_attempt_at "timestamp with time zone"
   next_attempt_at "timestamp with time zone"
   last_error text
@@ -679,9 +682,12 @@ Table chain_jobs {
   Note: '''
   Created: migration 0026 (+0027 +0029 +0030 +0032 +0041 +0044).
   CHECK constraints:
-    - chain_jobs_kind_check: "chain_jobs"."kind" in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest')
+    - chain_jobs_kind_check: "chain_jobs"."kind" in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest', 'affirm', 'counter_update')
     - chain_jobs_state_check: "chain_jobs"."state" in ('queued', 'running', 'done', 'failed')
     - chain_jobs_attempts_nonnegative: "chain_jobs"."attempts" >= 0
+    - chain_jobs_deferrals_nonnegative: "chain_jobs"."deferrals" >= 0
+    - chain_jobs_absent_reads_nonnegative: "chain_jobs"."absent_reads" >= 0
+    - chain_jobs_absent_reads_within_deferrals: "chain_jobs"."absent_reads" <= "chain_jobs"."deferrals"
   RLS: E+F (0026).
   Policies: chain_jobs_tenant_isolation; chain_jobs_service_drain (0029): FOR SELECT TO fiamora_chain USING (true) — a queue must be visible to its drain.
   Grants — fiamora_app: S (0026) I (0027) — the outbox: INSERT only; fiamora_chain: S I U (0026).
@@ -718,11 +724,14 @@ Table chain_settlement_legs {
   receiver_status text [not null, default: 'pending']
   mediator_status text [not null, default: 'pending']
   claimed_at "timestamp with time zone"
-  reverted_at "timestamp with time zone"
+  sender_reverted_at "timestamp with time zone"
+  receiver_reverted_at "timestamp with time zone"
   created_at "timestamp with time zone" [not null, default: `now()`]
+  sender_key_kind text [not null, default: 'account']
+  receiver_key_kind text [not null, default: 'account']
 
   Indexes {
-    (settlement_id, leg_id) [unique, name: 'chain_settlement_legs_pk']
+    (settlement_id, leg_id) [pk, name: 'chain_settlement_legs_pkey']
     tenant_id [name: 'chain_settlement_legs_tenant_idx']
   }
 
@@ -732,9 +741,11 @@ Table chain_settlement_legs {
     - chain_settlement_legs_amount_non_negative: "chain_settlement_legs"."amount" >= 0
     - chain_settlement_legs_sender_status_check: "chain_settlement_legs"."sender_status" in ('pending', 'affirmed', 'rejected', 'finalized')
     - chain_settlement_legs_receiver_status_check: "chain_settlement_legs"."receiver_status" in ('pending', 'affirmed', 'rejected', 'finalized')
-    - chain_settlement_legs_mediator_status_check: "chain_settlement_legs"."mediator_status" in ('pending', 'affirmed', 'rejected', 'finalized')
+    - chain_settlement_legs_mediator_status_check: "chain_settlement_legs"."mediator_status" in ('pending', 'affirmed', 'rejected')
     - chain_settlement_legs_sender_key_width: octet_length("chain_settlement_legs"."sender_account_key") = 32
     - chain_settlement_legs_receiver_key_width: octet_length("chain_settlement_legs"."receiver_account_key") = 32
+    - chain_settlement_legs_sender_key_kind_check: "chain_settlement_legs"."sender_key_kind" in ('account', 'encryption')
+    - chain_settlement_legs_receiver_key_kind_check: "chain_settlement_legs"."receiver_key_kind" in ('account', 'encryption')
   RLS: E+F (0026).
   Policies: chain_settlement_legs_tenant_isolation.
   Grants — fiamora_app: S (0026); fiamora_chain: S I U (0026).
@@ -755,6 +766,8 @@ Table chain_settlements {
   settled_at "timestamp with time zone"
   rejected_at "timestamp with time zone"
   reverted_at "timestamp with time zone"
+  ingest_disposition text
+  claimed_at "timestamp with time zone"
 
   Indexes {
     (tenant_id, id) [unique, name: 'chain_settlements_tenant_id_key']
@@ -772,6 +785,8 @@ Table chain_settlements {
     - chain_settlements_origin_check: "chain_settlements"."origin" in ('platform', 'external')
     - chain_settlements_domain_state_check: "chain_settlements"."domain_state" in ('pending', 'settled', 'rejected', 'reverted')
     - chain_settlements_origin_order_biconditional: ("chain_settlements"."origin" = 'platform') = ("chain_settlements"."order_id" is not null)
+    - chain_settlements_ingest_disposition_check: "chain_settlements"."ingest_disposition" is null or "chain_settlements"."ingest_disposition" in ('recorded', 'unindexed', 'cleared')
+    - chain_settlements_disposition_is_external: "chain_settlements"."ingest_disposition" is null or "chain_settlements"."origin" = 'external'
   RLS: E+F (0026).
   Policies: chain_settlements_tenant_isolation; chain_settlements_service_discovery (0037): FOR SELECT TO fiamora_chain USING (true) — tier 1, ours by reference.
   Grants — fiamora_app: S (0026); fiamora_chain: S I U (0026).

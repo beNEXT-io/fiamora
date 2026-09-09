@@ -175,4 +175,8 @@ for key in order:
 
 w("// ---- foreign keys (composite where the target is (tenant_id, id): same-tenant by key, ADR-0015) ----")
 out.extend(refs)
-print("\n".join(out))
+# NO TRAILING NEWLINE, deliberately (P11). The parity guard strips at most one
+# trailing newline from each side before diffing; emitting none here means a
+# committed copy and a fresh run agree byte for byte, and a tool that appends
+# one byte to either side (as `gh --json body` does) still agrees.
+sys.stdout.write("\n".join(out))
