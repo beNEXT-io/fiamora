@@ -1,5 +1,5 @@
-import type { IngestedForRefusal } from "@/modules/platform";
-import { Banner, type BannerCode } from "./shared";
+import type { IngestDisposition, IngestedForRefusal } from "@/modules/platform";
+import { Banner, type BannerCode, ChainStatus, bannerFor } from "./shared";
 
 /**
  * INGESTED SETTLEMENTS AWAITING A VERDICT — SPEC-0004 R2, ruling 31.
@@ -39,6 +39,40 @@ import { Banner, type BannerCode } from "./shared";
  * worked. Nothing here is a new state; `refusalRecorded` is derived from a
  * verdict row that exists.
  */
+/**
+ * THE DISPOSITION IN THE OPERATOR'S WORDS — ruling 36.
+ *
+ * Mapped HERE rather than passed as a domain literal: the same discipline the
+ * investor surface learned under ruling 31, one rank up. This is the operator's
+ * screen, so the words may be specific — but they still say what happened and
+ * what it means for them, never the column's value.
+ */
+const INGEST_WORDS: Record<IngestDisposition, string> = {
+  // "Indexed by the chain", not "one you hold" (F-C1). `recorded` means every
+  // party RESOLVED — ours from our tables, a stranger's from the chain's index
+  // — and a settlement between two strangers in our asset is `recorded` too.
+  // The old sentence claimed we held every party, which the code never checked.
+  recorded: "Legs read back — every party is indexed by the chain.",
+  unindexed: "A party is not indexed by the chain, and will not be. Recorded from what the chain published.",
+  cleared: "Already closed on chain when it was read. Recorded from the harvest as history.",
+};
+
+/** `2026-09-08 21:04`, to the minute, in UTC. */
+function stamp(d: Date): string {
+  return d.toISOString().slice(0, 16).replace("T", " ");
+}
+
+/**
+ * THE "RAISED" LINE NAMES ITS CLOCK (P33). The chain's block time when the
+ * harvest carries it, zone-marked; our own record's time otherwise, and it says
+ * so rather than passing one clock off as the other.
+ */
+export function raisedLine(raisedAt: Date | null, createdAt: Date): string {
+  return raisedAt
+    ? `raised ${stamp(raisedAt)} UTC`
+    : `raised ${stamp(createdAt)} UTC (our clock — no block time on this row)`;
+}
+
 export function IngestedSection({
   settlements,
   refuse,
@@ -58,7 +92,11 @@ export function IngestedSection({
         </p>
       </div>
 
-      {msg ? <Banner code={msg} /> : null}
+      {/* ITS OWN CODES ONLY, like every other section (`bannerFor`). This
+          rendered every `msg` on the page, so "Offering drafted." appeared here
+          AND in the offerings section — found when P41's WebKit check asked for
+          the banner and got two of them. */}
+      <Banner code={bannerFor(msg, "settlement_")} />
 
       {settlements.length === 0 ? (
         /* SAYS SO, rather than rendering nothing. An empty section that simply
@@ -83,13 +121,28 @@ export function IngestedSection({
                   {s.settlementRef ?? "reference not yet recorded"}
                 </span>
                 <span className="text-xs text-neutral-600">
-                  raised {s.createdAt.toISOString().slice(0, 16).replace("T", " ")}
+                  {raisedLine(s.raisedAt, s.createdAt)}
+                  <ChainStatus status={s.chainStatus} />
                 </span>
               </div>
 
+              {/* WHAT THE INGEST CONCLUDED, in words — ruling 36.
+                  Before this, a settlement whose party the chain will never
+                  index showed "not read back yet" for ever: the same sentence
+                  for "we are still looking" and "there is nothing more to
+                  find". They are opposite facts and an operator acts on them
+                  differently, so they get different words. */}
+              {s.ingestDisposition ? (
+                <p className="text-xs text-neutral-600">
+                  {INGEST_WORDS[s.ingestDisposition]}
+                </p>
+              ) : null}
+
               {s.legs.length === 0 ? (
                 <p className="text-xs text-neutral-600">
-                  Its legs have not been read back yet, so who is on them is not known.
+                  {s.ingestDisposition
+                    ? "No leg of this settlement opens under a seat you hold."
+                    : "Its legs have not been read back yet, so who is on them is not known."}
                 </p>
               ) : (
                 <ul className="flex flex-col gap-1">

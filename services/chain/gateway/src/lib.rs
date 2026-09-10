@@ -29,6 +29,11 @@
 //! unit test or replays committed fixtures. The replica's live behaviour is
 //! proven by the `chain-info` command, run by hand, and later by the
 //! walkthrough — never by a gate test opening a socket.
+#![deny(missing_docs)]
+// P49 — `missing_docs` is DENIED: a public item with no doc does not compile
+// (the lint that would have caught cfcdc52). The debt that existed on the day
+// the lint landed is allow-listed ITEM BY ITEM, each carrying a dated marker,
+// and `tests/missing_docs_ratchet.rs` lets that list only shrink.
 
 // The generated module is `no_std`-shaped and names `alloc` directly, exactly as
 // it does inside `polymesh-api`. Declared here for the same reason it is
@@ -44,17 +49,33 @@ extern crate alloc;
 /// person refreshed with `chain-gateway vendor-metadata` and committed — so the
 /// build is deterministic and offline, and the artifact's staleness is a
 /// question the runtime preflight answers rather than one nobody asks.
-#[polymesh_api_codegen_macro::codegen_api(metadata_file = "metadata/polymesh.meta")]
-pub mod polymesh {}
+// GENERATED (P49): the codegen's own items carry the metadata's docs and none
+// of ours. The crate-wide `deny(missing_docs)` stops at THIS module's edge —
+// the allow has to sit on a module that CONTAINS the macro's output, because
+// an attribute placed before the macro is consumed by it and lost.
+#[allow(missing_docs)]
+mod generated {
+    #[polymesh_api_codegen_macro::codegen_api(metadata_file = "metadata/polymesh.meta")]
+    pub mod polymesh {}
+}
+pub use generated::polymesh;
 
 pub use polymesh::*;
 pub use polymesh_api_client::{ChainApi, Client};
+
+pub mod boot;
 
 pub mod burst;
 pub mod chain;
 pub mod code;
 pub mod config;
 pub mod db;
+/// R51 — the gate's answer to a missing database, ONE TEXT shared with every
+/// integration binary (`tests/common/gate.rs`) and compiled into this crate's
+/// unit tests only. Zero bytes of it are in the production build.
+#[cfg(test)]
+#[path = "../tests/common/gate.rs"]
+mod gate;
 pub mod identity;
 pub mod interpret;
 pub mod jobs;
@@ -234,6 +255,69 @@ mod dart_gate {
             "these can reach DART proving without passing {GATE}, and two of them \
              running concurrently deadlock rayon (see `warm_dart_parameters`):\n  {}",
             ungated.join("\n  ")
+        );
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    //! R51 — the decision, pure, so the refusal is proven without unsetting
+    //! anything: `gate_verdict` is what `database_urls` acts on.
+    use crate::gate::{gate_verdict, Urls, Verdict};
+
+    #[test]
+    fn both_urls_run_on_and_off_the_gate() {
+        let urls = || (Some("chain".to_string()), Some("owner".to_string()));
+        let run = Verdict::Run(Urls {
+            chain: "chain".into(),
+            owner: "owner".into(),
+        });
+        let (c, o) = urls();
+        assert_eq!(gate_verdict(false, c, o), run);
+        let (c, o) = urls();
+        assert_eq!(gate_verdict(true, c, o), run);
+    }
+
+    #[test]
+    fn off_the_gate_a_missing_url_skips() {
+        assert_eq!(
+            gate_verdict(false, None, Some("owner".into())),
+            Verdict::Skip
+        );
+        assert_eq!(
+            gate_verdict(false, Some("chain".into()), None),
+            Verdict::Skip
+        );
+        assert_eq!(gate_verdict(false, None, None), Verdict::Skip);
+    }
+
+    /// UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST — and the refusal names
+    /// the rule and the variable that was missing.
+    #[test]
+    fn under_the_gate_a_missing_url_refuses_naming_the_rule() {
+        let Verdict::Refuse(why) = gate_verdict(true, None, Some("owner".into())) else {
+            panic!("a missing chain URL under the gate must refuse");
+        };
+        assert!(
+            why.starts_with("R51 — UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST"),
+            "{why}"
+        );
+        assert!(why.contains("CHAIN_DATABASE_URL is not"), "{why}");
+        assert!(
+            !why.contains("CHAIN_TEST_OWNER_DATABASE_URL is not"),
+            "{why}"
+        );
+
+        let Verdict::Refuse(why) = gate_verdict(true, None, None) else {
+            panic!("both missing must refuse");
+        };
+        assert!(
+            why.contains("CHAIN_DATABASE_URL and CHAIN_TEST_OWNER_DATABASE_URL is not"),
+            "{why}"
+        );
+        assert!(
+            why.contains("scratch-database recipe"),
+            "and says where the fix is: {why}"
         );
     }
 }

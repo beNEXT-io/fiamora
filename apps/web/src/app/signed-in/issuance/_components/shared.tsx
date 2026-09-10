@@ -112,6 +112,14 @@ export const BANNERS = {
     tone: "refusal",
     text: "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",
   },
+  // SPEC-0004 P42 — a decision, not a fault: the asset already has a PUBLISHED
+  // offering under that name (live, paused or completed), and two could not be
+  // told apart on this panel or in any statement that cites them. The words
+  // say what the rule does (F-C3).
+  offering_name_taken: {
+    tone: "refusal",
+    text: "An offering of this asset has already been published under that name (live, paused or completed). Rename this draft so the two can be told apart.",
+  },
   offering_unknown_asset: { tone: "refusal", text: "That asset no longer exists." },
   offering_unknown_marketplace: { tone: "refusal", text: "That marketplace no longer exists." },
   offering_created: {
@@ -360,4 +368,40 @@ export function choiceOf(
       </option>
     ),
   };
+}
+
+/**
+ * THE CHAIN'S FOUR STATES, in the operator's words — founder decision 1,
+ * ruling 48. ONE home, imported by both panel sections.
+ *
+ * Shown BESIDE the record's word, never instead of it: our word and the chain's
+ * state answer different questions, and the panel is the one surface where a
+ * divergence between them has to be visible. The INVESTOR sees only ours (C52),
+ * which is why this lives here and nothing under `/m/[slug]/invest` imports it.
+ */
+export const CHAIN_STATUS_WORDS: Record<number, string> = {
+  0: "chain: pending",
+  1: "chain: executed",
+  2: "chain: rejected",
+  3: "chain: finalized",
+};
+
+/**
+ * The chain's state, and a quiet mark when it has finished with the settlement.
+ *
+ * A COMPONENT RATHER THAN A MAP LOOKUP AT EACH SITE, because ruling 48 says one
+ * home and a shared constant with the markup copied twice is two homes wearing
+ * one name. `03` means the chain is done and has cleared its storage; it
+ * changes nothing about our record, and an operator should be able to see that
+ * it changed nothing — hence a mark, not a banner.
+ */
+export function ChainStatus({ status }: { status: number | null }) {
+  if (status === null) return null;
+  return (
+    <>
+      {" · "}
+      <span className="font-mono">{CHAIN_STATUS_WORDS[status] ?? `chain: ${status}`}</span>
+      {status === 3 ? <span className="ml-1 text-neutral-500">· cleared</span> : null}
+    </>
+  );
 }

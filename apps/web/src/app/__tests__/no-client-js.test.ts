@@ -1,5 +1,7 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { filesMatching } from "@/test/source-scan";
+import { SRC, code, filesMatching } from "@/test/source-scan";
 
 /*
  * ⚠ This guard reads the source through `code()` in `@/test/source-scan`, which
@@ -24,33 +26,88 @@ import { filesMatching } from "@/test/source-scan";
  * component still renders server-side, so the page looks fine in review and
  * only the no-JS path quietly dies.
  *
- * This is a phase 0a property, not a permanent vow. When a screen genuinely
- * needs interactivity, deleting this test is the honest way to take it — the
- * point is that it becomes a decision rather than a drift.
+ * THE DECISION THIS FILE ASKED FOR, MADE PER COMPONENT (SPEC-0004 P41, P43).
+ * The original guard forbade every `"use client"` and said that when a screen
+ * genuinely needed interactivity, deleting the test was the honest way to take
+ * it. Two screens now do, and neither needs a form to depend on script — so
+ * the guard is narrowed to the property it protects rather than deleted. Each
+ * client component is NAMED below with what the page does without it, a new
+ * one fails here until it is named, a named one that disappears fails here
+ * until it is unnamed, and none of them may own a form or a server action —
+ * because a form inside a client component is exactly the shape that kills
+ * the no-JS path.
+ *
+ * This remains a phase 0a property, not a permanent vow. The list is where a
+ * later slice takes more of it, deliberately, one entry at a time.
  */
+const ENHANCEMENTS: Record<string, string> = {
+  "app/signed-in/issuance/_components/clear-flash.tsx":
+    "takes a shown ?msg= back out of the URL after the banner renders; without it " +
+    "the flash re-shows on reload, which is the pre-P41 behaviour and nothing more",
+  "app/signed-in/issuance/_components/copy-invite-link.tsx":
+    "fetches the issued invitation link on click and copies it; without it the " +
+    "control is a plain link to the route that answers with the link",
+};
+
+const named = Object.keys(ENHANCEMENTS).sort();
+const isNamed = (file: string) => file in ENHANCEMENTS;
+const notThisFile = (file: string) => file.endsWith("no-client-js.test.ts");
+
 describe("app runs without client JavaScript", () => {
-  it('has no "use client" directive anywhere in src', async () => {
+  it('has no "use client" directive outside the named enhancements', async () => {
     // All of src, not just src/app: a client component is a client component
     // wherever it lives, and src/components is exactly where a future
     // contributor would put the one that slips through. Found by review.
-    const offenders = await filesMatching(/^\s*["']use client["']/m, {
-      excluding: (file) => file.endsWith("no-client-js.test.ts"),
-    });
+    const offenders = await filesMatching(/^\s*["']use client["']/m, { excluding: notThisFile });
 
-    expect(offenders, 'files opting into client rendering').toEqual([]);
+    expect(
+      offenders.filter((file) => !isNamed(file)),
+      "files opting into client rendering that are not named as enhancements — name it " +
+        "with its no-JS story, or make it a server component",
+    ).toEqual([]);
+
+    // THE OTHER DIRECTION. A named file that no longer opts in is a stale entry,
+    // and a stale entry is a hole: the next client component to take its path
+    // would be admitted by name without anyone deciding it.
+    expect(
+      named.filter((file) => !offenders.includes(file)),
+      "enhancements named here that no longer opt into client rendering — remove the entry",
+    ).toEqual([]);
   });
 
-  it("calls no client-only hooks in src", async () => {
+  it("calls no client-only hooks outside the named enhancements", async () => {
     // The directive is the switch; a hook call is the tell, because it cannot
     // run in a server component at all. Matching the CALL rather than the
     // import is deliberate — `cache` and `Suspense` come from react and are
     // perfectly at home on the server (see m/[slug]/page.tsx), so an
     // import-based scan would flag correct code.
     const offenders = await filesMatching(
-      /\buse(State|Effect|LayoutEffect|Reducer|Context|Ref|Memo|Callback|Router|SearchParams|Pathname|FormStatus)\s*\(/,
-      { excluding: (file) => file.endsWith("no-client-js.test.ts") },
+      /\buse(State|Effect|LayoutEffect|Reducer|Context|Ref|Memo|Callback|Router|SearchParams|Pathname|FormStatus|ActionState)\s*\(/,
+      { excluding: notThisFile },
     );
 
-    expect(offenders, "files calling hooks that require a client component").toEqual([]);
+    expect(
+      offenders.filter((file) => !isNamed(file)),
+      "files calling hooks that require a client component, outside the named enhancements",
+    ).toEqual([]);
+  });
+
+  /**
+   * THE NO-JS CONTRACT STAYS IN SERVER COMPONENTS. An enhancement may decorate
+   * a page; it may not own the thing the page is for. A `<form>` in a client
+   * component, a server action declared there, or a form-status hook is the
+   * shape that makes a submission depend on script — and it is asserted on
+   * the source of every named file, so an enhancement cannot grow a form
+   * quietly.
+   */
+  it("gives no enhancement a form or a server action", async () => {
+    expect(named.length, "the list must not be empty while the two enhancements exist").toBeGreaterThan(0);
+    for (const file of named) {
+      const source = code(await readFile(path.join(SRC, file), "utf8"));
+      expect(source, `${file} renders a <form>`).not.toMatch(/<form\b/);
+      expect(source, `${file} declares a server action`).not.toMatch(/["']use server["']/);
+      expect(source, `${file} reads a form's status`).not.toMatch(/\buse(FormStatus|ActionState)\s*\(/);
+      expect(source, `${file} binds a formAction`).not.toMatch(/\bformAction\b/);
+    }
   });
 });

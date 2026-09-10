@@ -1575,8 +1575,9 @@ export const chainSettlements = pgTable(
      * `Executed` IS NOT `settled`. The chain's four states collapse to four
      * domain ones, and the collapse is where the honesty lives: chain `Pending`
      * AND chain `Executed` both map to `pending`, because `Executed` means every
-     * affirmation is in — not that the asset moved. `settled` waits for
-     * `ReceiverClaimed` to carry it to `Finalized` (C38).
+     * affirmation is in — not that the asset moved. `settled` follows the
+     * last claim of ours (C38 as amended at the PR-8 checkpoint); `Finalized`
+     * is the chain's housekeeping after it and changes nothing.
      */
     domainState: text("domain_state", {
       enum: ["pending", "settled", "rejected", "reverted"],
@@ -1603,6 +1604,38 @@ export const chainSettlements = pgTable(
     settledAt: timestamp("settled_at", { withTimezone: true }),
     rejectedAt: timestamp("rejected_at", { withTimezone: true }),
     revertedAt: timestamp("reverted_at", { withTimezone: true }),
+    /**
+     * WHAT THE INGEST CONCLUDED — ruling 36.
+     *
+     * Null until an ingest has run. Then one of three words, and the panel can
+     * ask for it in SQL without decoding a leg or dialling the chain:
+     *
+     * - `recorded` — the parties resolved and the legs are the chain's own.
+     * - `unindexed` — a party's `EncryptionKeyAccount` is absent and the bound
+     *   is spent. The chain will never index them, so waiting longer is not
+     *   patience, it is a job that runs every thirty seconds for ever.
+     * - `cleared`  — the settlement was already finalized when we recorded it,
+     *   so the legs are history rather than live state and nothing more will
+     *   change them.
+     *
+     * A COLUMN RATHER THAN A NOTE IN `chain_jobs.params`, because `params` is
+     * the job's INPUT and this is the settlement's own conclusion — and because
+     * jobs are swept while settlements are durable. The panel filters on it.
+     */
+    ingestDisposition: text("ingest_disposition", {
+      enum: ["recorded", "unindexed", "cleared"],
+    }),
+    /**
+     * WHEN THE LAST LEG OF OURS WAS CLAIMED — the moment of delivery.
+     *
+     * The leg has carried its own `claimed_at` since 0026; the settlement had
+     * none, because `settled` used to be written by the Finalized branch and
+     * `settled_at` was the only time anyone asked for. Ruling 42(c) keys
+     * `settled` on the receiver's claim, so the settlement needs the claim's own
+     * time — and the panel needs to show delivery apart from the chain's later
+     * housekeeping, which is what `03` is.
+     */
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
   },
   (t) => [
     /**
@@ -1676,6 +1709,19 @@ export const chainSettlements = pgTable(
       "chain_settlements_origin_order_biconditional",
       sql`(${t.origin} = 'platform') = (${t.orderId} is not null)`,
     ),
+    check(
+      "chain_settlements_ingest_disposition_check",
+      sql`${t.ingestDisposition} is null or ${t.ingestDisposition} in ('recorded', 'unindexed', 'cleared')`,
+    ),
+    /**
+     * ONLY AN EXTERNAL SETTLEMENT IS INGESTED. A platform settlement raised its
+     * own legs at the settle path and no ingest ever touches it, so a
+     * disposition on one would be a claim about work that did not happen.
+     */
+    check(
+      "chain_settlements_disposition_is_external",
+      sql`${t.ingestDisposition} is null or ${t.origin} = 'external'`,
+    ),
   ],
 );
 
@@ -1708,18 +1754,72 @@ export const chainSettlementLegs = pgTable(
     })
       .notNull()
       .default("pending"),
+    /**
+     * NO `finalized` HERE, and the asymmetry is the pallet's.
+     *
+     * Sender and receiver each have a finalisation the chain emits —
+     * `SenderCounterUpdated` and `ReceiverClaimed`, one `pending_final` apiece.
+     * The mediator has none: the pallet never finalises a mediator's
+     * affirmation separately, so the word had no producer and never could. A
+     * state the schema promises and nothing can reach is a state that reads as
+     * "not yet" for ever.
+     */
     mediatorStatus: text("mediator_status", {
-      enum: ["pending", "affirmed", "rejected", "finalized"],
+      enum: ["pending", "affirmed", "rejected"],
     })
       .notNull()
       .default("pending"),
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
-    revertedAt: timestamp("reverted_at", { withTimezone: true }),
+    /**
+     * REVERTS TOLD APART BY SIDE — ruling 42, and one column could not.
+     *
+     * There was a single `reverted_at`. PR 9 gives the receiver a revert of its
+     * own (`ReceiverAffirmationReverted`, 0x0e), so both sides would have
+     * written the same column and "which side withdrew" would have become
+     * unanswerable from the row — while the interpreter's ruling-40(d) branch
+     * keys on exactly that question.
+     *
+     * The status returns to `pending` on a revert, because the affirmation is
+     * WITHDRAWN rather than refused, so the timestamp is the only thing that can
+     * answer "has this side reverted at all".
+     */
+    senderRevertedAt: timestamp("sender_reverted_at", { withTimezone: true }),
+    receiverRevertedAt: timestamp("receiver_reverted_at", { withTimezone: true }),
     createdAt: createdAt(),
+    /**
+     * WHICH KIND OF 32-BYTE KEY THE COLUMN BESIDE THIS ONE HOLDS.
+     *
+     * Ordinarily an ACCOUNT key, resolved through custody or the chain's
+     * `EncryptionKeyAccount` index. When a party is `unindexed` there is no
+     * account key to resolve — that absence is the whole disposition — so the
+     * leg is recorded with the ENCRYPTION key the leg itself carries, which is
+     * what the chain published and all anyone can know.
+     *
+     * The width CHECK cannot tell them apart: both are 32 bytes. Without this
+     * column a reader would take an encryption key for an account key and join
+     * against custody for ever without a match.
+     */
+    senderKeyKind: text("sender_key_kind", { enum: ["account", "encryption"] })
+      .notNull()
+      .default("account"),
+    receiverKeyKind: text("receiver_key_kind", { enum: ["account", "encryption"] })
+      .notNull()
+      .default("account"),
   },
   (t) => [
     index("chain_settlement_legs_tenant_idx").on(t.tenantId),
-    unique("chain_settlement_legs_pk").on(t.settlementId, t.legId),
+    /**
+     * THE TABLE DECLARES ITS IDENTITY. This was a UNIQUE named `_pk`, which
+     * every tool renders as a primary key and which was not one — the table had
+     * no declared identity at all, and the DBML regeneration is what noticed.
+     * `(settlement_id, leg_id)` IS the leg. No FK references the pair, both
+     * columns are already NOT NULL, and `on conflict (settlement_id, leg_id)`
+     * keeps working because a primary key is a unique index.
+     */
+    primaryKey({
+      columns: [t.settlementId, t.legId],
+      name: "chain_settlement_legs_pkey",
+    }),
     foreignKey({
       columns: [t.tenantId, t.settlementId],
       foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
@@ -1750,7 +1850,7 @@ export const chainSettlementLegs = pgTable(
     ),
     check(
       "chain_settlement_legs_mediator_status_check",
-      sql`${t.mediatorStatus} in ('pending', 'affirmed', 'rejected', 'finalized')`,
+      sql`${t.mediatorStatus} in ('pending', 'affirmed', 'rejected')`,
     ),
     check(
       "chain_settlement_legs_sender_key_width",
@@ -1759,6 +1859,14 @@ export const chainSettlementLegs = pgTable(
     check(
       "chain_settlement_legs_receiver_key_width",
       sql`octet_length(${t.receiverAccountKey}) = 32`,
+    ),
+    check(
+      "chain_settlement_legs_sender_key_kind_check",
+      sql`${t.senderKeyKind} in ('account', 'encryption')`,
+    ),
+    check(
+      "chain_settlement_legs_receiver_key_kind_check",
+      sql`${t.receiverKeyKind} in ('account', 'encryption')`,
     ),
   ],
 );
@@ -1860,7 +1968,20 @@ export const chainJobs = pgTable(
       // RULING 29 — ingesting is an obligation, not a side effect. An external
       // settlement's row and its legs are recorded by a job, because a row with
       // no job sits legless forever and a job with no row fails every drain.
-      "ingest"],
+      "ingest",
+      // RULING 42 — the eighth word. One kind for both sides of a leg: in the
+      // product the issuer's affirmation and the investor's are equally the
+      // platform's custody act, and a sender path only the harness exercises is
+      // a path the product does not test. The side lives in `domain_ref`
+      // (`<settlement>:sender`), because the idempotency key is
+      // `(kind, domain_ref)` and one kind for two obligations on one settlement
+      // would otherwise collide.
+      "affirm",
+      // THE NINTH WORD. `SenderCounterUpdated` has been decoded and recorded
+      // since the watcher was built and nothing produced it, so `pending_final`
+      // never reached zero from our side and no settlement of ours could reach
+      // the chain's Finalized.
+      "counter_update"],
     }).notNull(),
     domainRef: text("domain_ref").notNull(),
     /**
@@ -1908,6 +2029,37 @@ export const chainJobs = pgTable(
       .notNull()
       .default("queued"),
     attempts: integer("attempts").notNull().default(0),
+    /**
+     * HOW MANY TIMES THIS JOB HAS WAITED — and why `attempts` cannot say.
+     *
+     * `claim` increments `attempts`; `defer` decrements it again, deliberately:
+     * a wait is not an attempt at the work, and leaving it counted would burn
+     * the retry budget of a job that has failed at nothing. That property is
+     * right and it stays. The consequence is that `attempts` is 1 on every
+     * drain of a job that keeps deferring, so nothing in the system could count
+     * waits — a job that has waited two hundred times looked exactly like one
+     * that waited once.
+     *
+     * Ruling 36 needs a BOUND on one particular wait (the ingest's party
+     * lookup), and a bound needs a number that grows. This is it. It never
+     * decrements.
+     */
+    deferrals: integer("deferrals").notNull().default(0),
+    /**
+     * HOW MANY TIMES THE CHAIN ANSWERED "I HAVE NO SUCH ACCOUNT" — ruling 45(a).
+     *
+     * A strict subset of `deferrals`, and the distinction is the whole point.
+     * "Not indexed by the chain" is a CLAIM ABOUT THE CHAIN, and only the chain
+     * answering can be evidence for it. A read we could not perform — a node
+     * down, a socket refused, a decode that failed — is not a small amount of
+     * that evidence; it is none of it.
+     *
+     * The ingest's bound counts THIS, never `deferrals`. Counting deferrals
+     * meant three failed dials during a node outage recorded a settlement as
+     * permanently unindexed, which is a false statement about a party who may be
+     * perfectly well registered.
+     */
+    absentReads: integer("absent_reads").notNull().default(0),
     lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
     /** A typed refusal code or a fault sentinel — never a raw driver message. */
@@ -1959,13 +2111,22 @@ export const chainJobs = pgTable(
       .where(sql`${t.state} <> 'failed'`),
     check(
       "chain_jobs_kind_check",
-      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest')`,
+      sql`${t.kind} in ('tokenize', 'provision_investor_account', 'settle', 'mediate', 'claim', 'revert', 'ingest', 'affirm', 'counter_update')`,
     ),
     check(
       "chain_jobs_state_check",
       sql`${t.state} in ('queued', 'running', 'done', 'failed')`,
     ),
     check("chain_jobs_attempts_nonnegative", sql`${t.attempts} >= 0`),
+    check("chain_jobs_deferrals_nonnegative", sql`${t.deferrals} >= 0`),
+    check("chain_jobs_absent_reads_nonnegative", sql`${t.absentReads} >= 0`),
+    /**
+     * AND IT CANNOT EXCEED THE WAITS IT IS A SUBSET OF. Every absent read is a
+     * deferral; not every deferral is an absent read. A row where it were
+     * greater would mean the bound had been advanced by something that never
+     * waited.
+     */
+    check("chain_jobs_absent_reads_within_deferrals", sql`${t.absentReads} <= ${t.deferrals}`),
   ],
 );
 
@@ -2329,6 +2490,14 @@ export const chainEvents = pgTable(
     /** The SCALE-encoded event, unaltered. The fact, as opposed to our reading of it. */
     payload: bytea("payload").notNull(),
     observedAt: timestamp("observed_at", { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * THE BLOCK'S OWN CLOCK (P33, R44). Read by the watcher from `Timestamp::Now`
+     * at the block's hash, and ONLY for blocks that keep at least one event — an
+     * empty block costs no extra node read. Nullable: rows harvested before 0052
+     * have no block time and never will (a backfill would be a live read inside a
+     * migration); the interpreter falls back to `now()` for them and SAYS so.
+     */
+    blockTime: timestamp("block_time", { withTimezone: true }),
   },
   (t) => [
     /**

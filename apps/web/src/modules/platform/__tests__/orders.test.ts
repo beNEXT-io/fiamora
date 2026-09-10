@@ -53,8 +53,10 @@ describe("submitOrder", () => {
       // happens to create sweeps exactly those and accumulates the rest.
       "chain_evidence",
       "chain_settlement_legs",
-      "chain_settlements",
+      // Jobs before settlements: a `mediate` job names its settlement through
+      // `chain_jobs.settlement_id` (P34), and the FK refuses the other order.
       "chain_jobs",
+      "chain_settlements",
       "chain_investor_accounts",
       "chain_assets",
       "ledger_entries",

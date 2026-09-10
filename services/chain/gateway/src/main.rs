@@ -19,6 +19,12 @@ fn main() -> Result<()> {
 
     let command = std::env::args().nth(1).unwrap_or_else(|| "help".into());
 
+    // THE PROLOGUE — the roster asserted against the vendored metadata (P27),
+    // before any command runs. A refusal here is anyhow's `Error: REFUSING: …`
+    // and exit 1; the usage path (an unknown command) is not announced and
+    // prints its own text below. See `boot` for why the channel varies.
+    fiamora_chain_gateway::boot::prologue(&command)?;
+
     match command.as_str() {
         "chain-info" => chain_info(),
         "config-check" => config_check(),
@@ -35,7 +41,14 @@ fn main() -> Result<()> {
         // recognised. Dials a node, so it keeps the walkthrough's company and
         // stays out of the gate (C54).
         "watch-once" => fiamora_chain_gateway::chain::watch_once(),
-        "interpret-once" => fiamora_chain_gateway::chain::interpret_once(),
+        // 22g.4 — what `serve` does every tick, by hand: a failed job whose
+        // backoff has elapsed goes back to the queue.
+        "requeue-due" => fiamora_chain_gateway::chain::requeue_due_once(),
+        "interpret-once" => {
+            // EXIT 3 WHEN CAUGHT UP (P32, F-C2): the hand loop stops by itself.
+            let outcome = fiamora_chain_gateway::chain::interpret_once()?;
+            exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_pass(outcome))
+        }
         "drain-once" => {
             // An OPTIONAL job id (#121). Absent, the drain takes the next job as a
             // worker does; present, it drains exactly that one — which is what a
@@ -50,7 +63,8 @@ fn main() -> Result<()> {
                 },
                 None => None,
             };
-            fiamora_chain_gateway::chain::drain_once(only)
+            let outcome = fiamora_chain_gateway::chain::drain_once(only)?;
+            exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_drain(outcome))
         }
         "decrypt-balance" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
@@ -93,6 +107,28 @@ fn main() -> Result<()> {
             fiamora_chain_gateway::chain::stranger_status(&tag)
         }
         #[cfg(feature = "harness")]
+        "stranger-register" => {
+            let tag = std::env::args().nth(2).unwrap_or_default();
+            let asset = std::env::args().nth(3).unwrap_or_default();
+            if tag.is_empty() || asset.is_empty() {
+                eprintln!("usage: chain-gateway stranger-register <tag> <on-chain-asset-id>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::stranger_register(&tag, &asset)
+        }
+        // P26 — measures the PALLET's refusal of a reject after execution. Our
+        // own guard refuses first unless `--force` says the operator knows.
+        #[cfg(feature = "harness")]
+        "mediator-reject" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            let force = std::env::args().nth(3).as_deref() == Some("--force");
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway mediator-reject <settlement-uuid> [--force]");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::mediator_reject(&settlement, force)
+        }
+        #[cfg(feature = "harness")]
         "stranger-keys" => {
             let tag = std::env::args().nth(2).unwrap_or_default();
             if tag.is_empty() {
@@ -119,7 +155,7 @@ fn main() -> Result<()> {
         "sender-state" => {
             let settlement = std::env::args().nth(2).unwrap_or_default();
             if settlement.is_empty() {
-                eprintln!("usage: chain-gateway sender-state <domain-settlement-uuid>");
+                eprintln!("usage: chain-gateway sender-state <settlement-uuid | job-uuid>");
                 std::process::exit(2);
             }
             fiamora_chain_gateway::chain::sender_state(&settlement)
@@ -164,21 +200,39 @@ fn main() -> Result<()> {
             eprintln!("  identity          the service's address, balance and DID");
             eprintln!("  emit-signer-json  the signer's address and NONCE, as json (C1 witness)");
             eprintln!("  drain-once [job]  claim and run ONE job (any kind, or the one named)");
+            eprintln!("  requeue-due       return failed jobs whose backoff elapsed to the queue");
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!(
-                "  sender-state <settlement>  a settlement's sender: balance, counter, leg amount"
+                "  sender-state <settlement|job>  a settlement's sender: balance, counter, leg amount"
             );
             eprintln!(
                 "  sender-affirm <settlement>  HARNESS: build and submit our leg's affirmation"
             );
             #[cfg(feature = "harness")]
             eprintln!("  stranger-keys <tag>  HARNESS: mint a stranger, print its address only");
+            #[cfg(feature = "harness")]
+            eprintln!(
+                "  stranger-register <tag> <asset>  HARNESS: the stranger registers for the asset"
+            );
+            #[cfg(feature = "harness")]
+            eprintln!(
+                "  mediator-reject <settlement> [--force]  HARNESS: measure the pallet's refusal (P26)"
+            );
             eprintln!("  onboard           ask testnet onboarding for an identity");
             eprintln!("  tokenize <id> <n> <entity>  run one burst by hand (development driver)");
             std::process::exit(2);
         }
     }
+}
+
+/// A non-zero verdict leaves through `process::exit`; zero returns to `main`'s
+/// ordinary `Ok(())`.
+fn exit_unless_zero(code: i32) -> Result<()> {
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 /// Validates configuration and exits. OFFLINE — no node, no keys derived.

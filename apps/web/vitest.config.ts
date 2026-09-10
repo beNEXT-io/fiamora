@@ -14,6 +14,10 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  // The app's surfaces are TSX, and a test that renders one needs the same
+  // automatic JSX runtime Next gives them. Without it a `.tsx` test compiles to
+  // `React.createElement` against a `React` nothing imported.
+  esbuild: { jsx: "automatic" },
   test: {
     environment: "node",
     // Loads .env locally; CI passes both database URLs as workflow env.

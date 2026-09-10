@@ -287,6 +287,14 @@ export interface SettlementSummary {
   /** The chain's own identity for it, hex. `null` until a proof has been built. */
   readonly settlementRef: string | null;
   readonly createdAt: Date;
+  /**
+   * THE CHAIN'S OWN STATUS BYTE, beside the record's word — ruling 48.
+   *
+   * Same field, same meaning and the same read as the ingested view's: the
+   * operator's question is identical on our settlements and on strangers'.
+   * Null until the chain has published one.
+   */
+  readonly chainStatus: number | null;
 }
 
 /**
@@ -334,7 +342,14 @@ export interface IngestedSettlementView {
   /** `0x`-prefixed hex, or null until `SettlementCreated` names it. */
   readonly settlementRef: string | null;
   readonly assetId: string;
+  /** When OUR record of it was written — the database's clock. */
   readonly createdAt: Date;
+  /**
+   * When the CHAIN raised it — `SettlementCreated`'s block time (P33), or null
+   * for a row harvested before the watcher read block times, or one whose
+   * creating event has not been harvested. The panel says which clock it shows.
+   */
+  readonly raisedAt: Date | null;
   readonly legs: readonly IngestedLegView[];
   /**
    * True when EVERY party on EVERY leg resolves to an account we provisioned.
@@ -344,4 +359,29 @@ export interface IngestedSettlementView {
    * `compliance`'s to judge, recorded as a verdict like any other.
    */
   readonly allPartiesKnown: boolean;
+  /**
+   * WHAT THE INGEST CONCLUDED — ruling 36. Null until an ingest has run.
+   *
+   * `recorded` and `cleared` both mean the legs below are complete; `unindexed`
+   * means a party did not resolve and the leg carries the key the CHAIN
+   * published instead of one we hold. The panel needs the difference because
+   * "not read back yet" and "will never be read back" are the same picture and
+   * opposite facts.
+   */
+  readonly ingestDisposition: IngestDisposition | null;
+  /**
+   * THE CHAIN'S OWN STATUS BYTE, beside the record's word — founder decision 1.
+   *
+   * `SettlementStatusUpdated` carries one byte: 0 Pending, 1 Executed, 2
+   * Rejected, 3 Finalized. The OPERATOR needs it because our word and the
+   * chain's state are different questions and the panel is where a divergence
+   * must be visible; the INVESTOR must never see it, which is why it lives on
+   * this view and not on anything the investor surface reads.
+   *
+   * Null until the chain has published one.
+   */
+  readonly chainStatus: number | null;
 }
+
+/** The three terminal readings of an ingest — `chain_settlements.ingest_disposition`. */
+export type IngestDisposition = "recorded" | "unindexed" | "cleared";

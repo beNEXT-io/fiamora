@@ -39,15 +39,22 @@ use crate::{Api, ChainApi};
 /// Where a burst got to. Mirrors `chain_assets.burst_state` exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BurstState {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Pending,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Registering,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Creating,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Minting,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Complete,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Failed,
 }
 
 impl BurstState {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn as_str(self) -> &'static str {
         match self {
             BurstState::Pending => "pending",
@@ -74,15 +81,41 @@ impl BurstState {
 /// row rather than a rewrite: evidence that can be edited is not evidence.
 #[derive(Debug, Clone)]
 pub struct Evidence {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub step: &'static str,
     /// The extrinsic's own hash — what identifies the submission itself.
     pub extrinsic_hash: Vec<u8>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub block_hash: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub block_number: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub events: Vec<String>,
 }
 
 impl Evidence {
+    /// THE INCLUSION LINE — P38, on the model of `sender-affirm`: block NUMBER
+    /// and extrinsic hash, the two coordinates a person needs to find the act
+    /// on chain without following a link. One home, because it was four inline
+    /// copies and four runners that printed only a block-hash URL.
+    ///
+    /// `block_number` is `0` when the header read after inclusion failed (see
+    /// `confirm`); a line that printed `block 0` would be a fabricated fact, so
+    /// that case says what was not read instead.
+    pub fn included_at(&self) -> String {
+        if self.block_number == 0 {
+            return format!(
+                "included (block number not read), extrinsic 0x{}",
+                hex::encode(&self.extrinsic_hash)
+            );
+        }
+        format!(
+            "included at block {}, extrinsic 0x{}",
+            self.block_number,
+            hex::encode(&self.extrinsic_hash)
+        )
+    }
+
     /// The link the founder opens. Testnet subscan, by block.
     pub fn subscan(&self) -> String {
         format!(
@@ -94,7 +127,9 @@ impl Evidence {
 
 /// Everything one burst needs, resolved before the first extrinsic.
 pub struct BurstContext {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub api: Api,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub signer: SigningKeyRef,
     /// THE CONFIDENTIAL ACCOUNT THIS JOB IS ABOUT — the issuer's for a
     /// `tokenize`, the investor's for a `provision_investor_account` (C7).
@@ -107,7 +142,9 @@ pub struct BurstContext {
     /// leaving it called `issuer_keys` while it held an investor's would be a
     /// name that lies at exactly the point where a mistake costs a wrong account.
     pub subject_keys: ConfidentialKeys,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub platform_keys: ConfidentialKeys,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub did: [u8; 32],
     /// The label `subject_keys` was derived under — kept so the account can be
     /// RECORDED with the anchor it was derived from, rather than with an anchor
@@ -156,11 +193,12 @@ impl BurstContext {
             .await
             .with_context(|| format!("REFUSING: could not connect to {}", config.node_ws))?;
 
-        let runtime = api
-            .client()
-            .get_block_runtime_version(None)
-            .await?
-            .context("the node returned no runtime version")?;
+        let runtime = named(
+            READ_RUNTIME_VERSION,
+            api.client().get_block_runtime_version(None),
+        )
+        .await?
+        .context("the node returned no runtime version")?;
         let vendored = crate::metadata::VendoredMetadata::load()?;
         if let Err(skew) =
             crate::metadata::check(&vendored, runtime.spec_version, &runtime.spec_name)
@@ -173,12 +211,12 @@ impl BurstContext {
         );
 
         // The chain's own parameters, never locally generated. See the module doc.
-        let cached = api
-            .query()
-            .confidential_assets()
-            .cached_dart_parameters()
-            .await?
-            .context("the chain published no DART parameters")?;
+        let cached = named(
+            READ_DART_PARAMETERS,
+            api.query().confidential_assets().cached_dart_parameters(),
+        )
+        .await?
+        .context("the chain published no DART parameters")?;
         polymesh_dart::init::load_params(&cached[..]).map_err(|e| {
             anyhow::anyhow!("chain DART parameters rejected by the pinned revision: {e:?}")
         })?;
@@ -189,7 +227,8 @@ impl BurstContext {
 
         let signer = master.signing(&DerivationLabel::platform_tier0())?;
         let did = crate::chain::did_for(&api, signer.account_id())
-            .await?
+            .await
+            .with_context(|| format!("{READ_SIGNER_DID} — no extrinsic was submitted"))?
             .context(
                 "this service's signing account has no DID. Run `chain-gateway onboard` first — \
                  the chain will not accept an extrinsic from an account it has no identity for.",
@@ -327,6 +366,38 @@ pub fn investor_label_for(domain_ref: &str) -> Result<DerivationLabel> {
     Ok(DerivationLabel::investor(&participation.to_string()))
 }
 
+/// A CHAIN READ, NAMED — 22g.3. A runner's read that times out used to say
+/// only `Jsonrpsee error: Request timeout`; the claim's connect failure said
+/// which socket, the sender-affirm's read one step later said nothing. Every
+/// read inside a runner goes through here with its name, and — because every
+/// such read precedes the submit — the line says that no extrinsic was
+/// submitted, which is the fact an operator reading a failed job needs first.
+pub async fn named<T, E>(
+    what: impl std::fmt::Display,
+    read: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    read.await
+        .with_context(|| format!("{what} — no extrinsic was submitted"))
+}
+
+/// The names of the reads the dead-socket drill meets first (22g.3's test).
+pub const READ_RUNTIME_VERSION: &str = "reading the runtime version";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+pub const READ_DART_PARAMETERS: &str = "reading the chain's DART parameters";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+pub const READ_SIGNER_DID: &str = "reading the signing account's DID";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+pub const READ_TREE_HEIGHT: &str = "reading the account tree's height";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+pub const READ_NEXT_LEAF: &str = "reading the account tree's next leaf index";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+pub const READ_TREE_UPDATE: &str = "reading the account tree's last update";
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+pub const READ_SETTLEMENT_LEG: &str = "reading the settlement leg";
+
 /// Step 2 — register the confidential accounts.
 ///
 /// **THE SEED FREEZE POINT.** From the first successful `register_accounts`, the
@@ -460,12 +531,18 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
 #[derive(Debug, thiserror::Error)]
 pub enum SubmitFailure {
     #[error("{step}: the pool refused the submission ({detail})")]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     PoolRefused { step: String, detail: String },
     #[error("{step}: included, and the chain refused it — {reason}")]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Refused { step: String, reason: String },
     #[error(
         "{step}: submitted, but the result was not retrieved (may have landed — #115): {detail}"
     )]
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ResultLost { step: String, detail: String },
 }
 
@@ -612,6 +689,7 @@ async fn submit(
 /// One settlement's step list — the C10 shape, applied to settlement from birth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettlementStep {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     CreateSettlement,
 }
 
@@ -724,6 +802,7 @@ pub async fn current_asset_root(ctx: &BurstContext) -> Result<AssetRootAtBlock> 
 /// randomness and yields a different reference, and there is then no handle to
 /// ask the chain "was mine the one that landed".
 pub struct BuiltSettlement {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub settlement_ref: Vec<u8>,
     encoded: Vec<u8>,
 }
@@ -1110,9 +1189,13 @@ pub async fn mint_asset(
 /// One extrinsic the burst may submit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     RegisterAccounts,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     CreateAsset,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     RegisterAccountAssets,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     MintAsset,
 }
 
@@ -1311,7 +1394,7 @@ pub async fn read_settlement_leg(
         .confidential_assets()
         .settlement_legs(chain_ref, leg_id)
         .await
-        .context("read the settlement leg")?
+        .with_context(|| format!("{READ_SETTLEMENT_LEG} {leg_id} — no extrinsic was submitted"))?
         .with_context(|| {
             format!(
                 "the chain holds no leg {leg_id} for this settlement — it may already have been \
@@ -1592,6 +1675,7 @@ pub fn build_stranger_settlement(
     })
 }
 
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub async fn submit_sender_affirmation(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
@@ -1607,6 +1691,74 @@ pub async fn submit_sender_affirmation(
     confirm("sender_affirmation", &mut res).await
 }
 
+/// Submits the RECEIVER's affirmation — the second of the pallet's four
+/// affirmations and the one that had no submitter.
+///
+/// `build_receiver_affirmation` has existed since PR 5 and nothing called it
+/// outside a test: the receiver's side is PR 9's. The proof takes no amount —
+/// the receiver proves against what the leg carries, not against a figure we
+/// supply — so there is no `tokens` argument here and none is wanted.
+pub async fn submit_receiver_affirmation(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::ReceiverAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof = Decode::decode(&mut &proof.encode()[..])
+        .context("the receiver affirmation into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .receiver_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "receiver_affirmation", call).await?;
+    confirm("receiver_affirmation", &mut res).await
+}
+
+/// BUILDS THE SENDER'S COUNTER UPDATE — the fourth act, and the cheap one.
+///
+/// # What it costs, in the crate's own terms
+///
+/// The crate generates this from `no_balance!` with
+/// `verifier_has_counter_decreased: Some(true)` and no balance predicate at
+/// all. So it IS a zero-knowledge proof — there is no light extrinsic here —
+/// but it proves only that the outstanding-send counter came down, with none of
+/// the balance range work an affirmation carries. Cheaper than an affirmation,
+/// and not free; the actual seconds are a measurement for the gate rather than
+/// a figure to state here.
+pub fn build_sender_counter_update(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::SenderCounterUpdateProof<polymesh_dart::PolymeshLimits, AccountTree>> {
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    // NO AMOUNT. `no_balance!` proofs take none at the pinned rev — the counter
+    // is the only thing being proved down, and there is no balance to range.
+    polymesh_dart::SenderCounterUpdateProof::new(&mut rng, keys.inner(), leg_ref, leg, state, tree)
+        .map_err(|e| anyhow::anyhow!("build the sender counter update: {e:?}"))
+}
+
+/// Submits the sender's counter update and confirms it.
+pub async fn submit_sender_counter_update(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::SenderCounterUpdateProof<polymesh_dart::PolymeshLimits, AccountTree>,
+) -> Result<Evidence> {
+    let chain_proof = Decode::decode(&mut &proof.encode()[..])
+        .context("the sender counter update into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        // `sender_update_counter`, NOT `sender_counter_update`. The pallet's
+        // own word order, read out of the vendored metadata rather than
+        // guessed from the event name (`SenderCounterUpdated`).
+        .sender_update_counter(chain_proof)?;
+    let mut res = submit(ctx, "sender_update_counter", call).await?;
+    confirm("sender_update_counter", &mut res).await
+}
+
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub async fn submit_sender_revert(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
@@ -1622,11 +1774,115 @@ pub async fn submit_sender_revert(
     confirm("sender_revert_affirmation", &mut res).await
 }
 
+/// BUILDS THE RECEIVER'S REVERT — ruling 47, the other side of C40.
+///
+/// # Why the receiver has one at all
+///
+/// A receiver's affirmation raises their outstanding-send counter exactly as a
+/// sender's does; the pallet holds it up until something reverts or claims. So a
+/// rejection after OUR receiver affirmed leaves our own investor encumbered, and
+/// a refusal that leaves a counter raised is not a refusal — the same argument
+/// C40 makes for the sender, one side across.
+///
+/// # It takes no amount
+///
+/// `no_balance!` with `verifier_has_counter_decreased: Some(true)` and no
+/// balance predicate: the receiver never held the tokens, so there is no balance
+/// to put back. Only the counter comes down. That is why this signature differs
+/// from `build_sender_revert`, which is `with_balance!` and takes the amount it
+/// is returning.
+pub fn build_receiver_revert(
+    keys: &crate::keys::ConfidentialKeys,
+    leg_ref: &polymesh_dart::LegRef,
+    leg: &polymesh_dart::LegEncrypted,
+    state: &mut polymesh_dart::AccountAssetState,
+    tree: &crate::chain::Replica,
+) -> Result<polymesh_dart::ReceiverRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>>
+{
+    crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    polymesh_dart::ReceiverRevertAffirmationProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        leg,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the receiver revert: {e:?}"))
+}
+
+/// Submits the receiver's revert and confirms it.
+///
+/// `receiver_revert_affirmation` — the pallet's own word, read out of the
+/// vendored metadata beside `sender_revert_affirmation`, not inferred from the
+/// event name (`ReceiverAffirmationReverted`).
+pub async fn submit_receiver_revert(
+    ctx: &mut BurstContext,
+    proof: polymesh_dart::ReceiverRevertAffirmationProof<
+        polymesh_dart::PolymeshLimits,
+        AccountTree,
+    >,
+) -> Result<Evidence> {
+    let chain_proof = Decode::decode(&mut &proof.encode()[..])
+        .context("the receiver revert into the chain type")?;
+    let call = ctx
+        .api
+        .call()
+        .confidential_assets()
+        .receiver_revert_affirmation(chain_proof)?;
+    let mut res = submit(ctx, "receiver_revert_affirmation", call).await?;
+    confirm("receiver_revert_affirmation", &mut res).await
+}
+
 #[cfg(test)]
 mod tests {
+    /// 22g.3 — the dead-socket drill's message for the two reads it meets first:
+    /// the read is named, and the line says no extrinsic was submitted.
+    #[tokio::test]
+    async fn a_named_read_says_which_read_and_that_nothing_was_submitted() {
+        let timeout =
+            || async { Err::<(), _>(std::io::Error::other("Jsonrpsee error: Request timeout")) };
+        let err = named(READ_DART_PARAMETERS, timeout())
+            .await
+            .expect_err("it failed");
+        assert_eq!(
+            format!("{err:#}"),
+            "reading the chain's DART parameters — no extrinsic was submitted: Jsonrpsee error: \
+             Request timeout"
+        );
+        let err = named(READ_TREE_HEIGHT, timeout())
+            .await
+            .expect_err("it failed");
+        assert!(format!("{err:#}")
+            .starts_with("reading the account tree's height — no extrinsic was submitted: "));
+    }
+
     use super::*;
     use polymesh_dart::SettlementBuilder;
     use serde_json::json;
+
+    /// P38 — the inclusion line, and the one case that must not fabricate a block.
+    #[test]
+    fn the_inclusion_line_carries_block_and_extrinsic_or_says_what_it_lacks() {
+        let mut e = Evidence {
+            step: "x",
+            extrinsic_hash: vec![0xab, 0xcd],
+            block_hash: "0x00".into(),
+            block_number: 25_761_283,
+            events: Vec::new(),
+        };
+        assert_eq!(
+            e.included_at(),
+            "included at block 25761283, extrinsic 0xabcd"
+        );
+        e.block_number = 0;
+        assert_eq!(
+            e.included_at(),
+            "included (block number not read), extrinsic 0xabcd",
+            "block 0 is a header read that failed, not a block"
+        );
+    }
 
     const ENTITY_A: &str = "e1111111-1111-4111-8111-111111111111";
     const ENTITY_B: &str = "e2222222-2222-4222-8222-222222222222";

@@ -19,7 +19,10 @@
 //!   3. current → use it. Absent, unopenable, or superseded → REPLAY from the
 //!      keys and the recorded operations in chain order, verify again, refresh;
 //!   4. a mismatch that survives replay HALTS LOUD. That is an unrecorded
-//!      operation or a defect, and a finding either way — never a retry.
+//!      operation or a defect, and a finding either way — never a retry, ONCE
+//!      the two probes ruling 50 put in front of it have answered: a replica
+//!      older than the cached state, and an account never registered for the
+//!      asset, each halt with their own words and say WAIT, not finding.
 //!
 //! STRICTER THAN THE REFERENCE IMPLEMENTATION, deliberately. `dart-testing-cli`
 //! persists the blob and trusts it. We persist and verify, because a trusted
@@ -44,6 +47,16 @@ use uuid::Uuid;
 use crate::db::ChainDb;
 use crate::keys::EnvMasterSeed;
 
+/// P48 — `provenance : cached (observed at block N)`, the cached arm's twin of
+/// the derived arm's line. A reader that said where a number came from on one
+/// arm and nothing on the other was asking the operator to infer silence.
+pub fn cached_provenance_line(observed_block: Option<i64>) -> String {
+    match observed_block {
+        Some(b) => format!("provenance : cached (observed at block {b})"),
+        None => "provenance : cached".to_string(),
+    }
+}
+
 /// Why a cached state was not usable. Reported so an operator can tell the two
 /// ordinary heals apart from the one that is a finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +73,7 @@ pub enum CacheMiss {
 }
 
 impl CacheMiss {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn as_str(&self) -> &'static str {
         match self {
             CacheMiss::Absent => "no cached state",
@@ -71,6 +85,7 @@ impl CacheMiss {
 
 /// A cached state and the provenance stored beside it.
 pub struct Cached {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub state: AccountAssetState,
     /// The tree block this row was written against. `None` for rows written
     /// before provenance was recorded; treated as "unknown", never as "old".
@@ -166,10 +181,14 @@ enum Role {
 /// # Empty is not unknown
 ///
 /// A returned empty list means one thing only: no harvested event touches this
-/// account, so its state is what registration produced. An assembly that could
-/// not attribute what it found returns an ERROR instead, because replaying from
-/// zero on a history we failed to read would produce a confident wrong state —
-/// and `is_current` would then blame the watcher for a gap that is ours.
+/// account, so its state is what registration produced. A payload in scope that
+/// does not DECODE returns an ERROR — a fact we hold and cannot read is not a
+/// fact we may skip. A leg that opens to another party is SKIPPED, and so is an
+/// event whose `(settlement_ref, leg_id)` is not one of ours: the query scopes
+/// by settlement reference, and a settlement of ours can carry a leg that is
+/// not. Those skips are correct, which is why they are not errors — and the
+/// gap they cannot distinguish (a leg of ours whose `SettlementCreated` never
+/// reached the harvest) is caught downstream by `is_current`, loudly, not here.
 ///
 /// # The fold is the assembly's auditor
 ///
@@ -313,7 +332,10 @@ pub async fn history_for(
                 })
             }
             ("ConfidentialAssets.SenderAffirmationReverted", Role::Sender) => {
-                Some(Operation::SenderRevert { leg: operand })
+                Some(Operation::SenderRevert {
+                    leg: operand,
+                    amount: *amount,
+                })
             }
             ("ConfidentialAssets.ReceiverAffirmationReverted", Role::Receiver) => {
                 Some(Operation::ReceiverRevert { leg: operand })
@@ -441,6 +463,141 @@ pub async fn is_current(
     Ok(!spent.is_spent(&nullifier).await?)
 }
 
+/// WHETHER AN ACCOUNT IS REGISTERED FOR AN ASSET — ruling 50, three ways.
+///
+/// `register_accounts` registers an ACCOUNT (its keys, its DID). It does not
+/// register the account for any ASSET: that is `register_account_assets`, which
+/// inserts the account's initial state leaf for one asset into the curve tree,
+/// and which the tokenize burst runs for the ISSUER only. An investor's account
+/// therefore has no leaf for the asset until something submits that second act
+/// — and a proof built for it replays an empty history to a state with no leaf,
+/// fails `is_current`, and halts with a diagnosis that blames the watcher for
+/// history that never existed. Measured live at the founder's checkpoint on
+/// `085f651`: job `7a01ab08…`, asset 36, "replaying 0 recorded operation(s) does
+/// not reach the account's current state".
+///
+/// Three answers, on ruling 45's discipline: only the CHAIN's answer decides.
+/// `Unreadable` is not a small amount of evidence for either side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Registration {
+    /// `AccountAssetRegistrations(account, asset)` holds an entry.
+    Registered,
+    /// The chain answered, and there is no entry — `register_account_assets`
+    /// has never been submitted for this pair.
+    NotRegistered,
+    /// We could not ask.
+    Unreadable(String),
+}
+
+/// The chain's account-asset registry, behind a trait — the same reason
+/// `SpentNullifiers` is: C54 keeps `pnpm chain` network-free, and the fifth act's
+/// three outcomes have to be drivable without a node.
+///
+/// `probe` is the read; `register` is the act. Both live on one trait because the
+/// runner that asks is the runner that must then submit, and a test double that
+/// records `register` calls is what proves the act happened BEFORE the proof —
+/// offline, where the proof itself can never be built.
+#[async_trait::async_trait]
+pub trait AccountAssetRegistry: Sync {
+    /// Is `account_key` (the SCALE-encoded account public key) registered for
+    /// `asset`?
+    async fn probe(&self, account_key: &[u8], asset: u32) -> Result<Registration>;
+
+    /// Submit `register_account_assets` for the account `label` derives, on the
+    /// platform signer's nonce, and wait for inclusion.
+    async fn register(
+        &self,
+        config: &crate::config::Config,
+        master: &EnvMasterSeed,
+        label: &crate::keys::DerivationLabel,
+        asset: u32,
+    ) -> Result<crate::burst::Evidence>;
+}
+
+/// The registry as the chain holds it.
+///
+/// DIALS PER CALL. A probe is one storage read and a registration is one
+/// `BurstContext`, and both happen at most once per receiver act — the second
+/// only the first time an account meets an asset. Holding a connection open
+/// across the runner's own `BurstContext::open` would be two handles to one node
+/// for the sake of a call that is usually skipped.
+pub struct ChainRegistry {
+    node_ws: String,
+}
+
+impl ChainRegistry {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    pub fn new(node_ws: &str) -> Self {
+        Self {
+            node_ws: node_ws.to_string(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl AccountAssetRegistry for ChainRegistry {
+    async fn probe(&self, account_key: &[u8], asset: u32) -> Result<Registration> {
+        // A KEY THAT DOES NOT DECODE IS OUR FAILURE, not the chain's — and still
+        // not an answer. Unreadable, so the caller waits rather than concludes.
+        let key: crate::polymesh::types::polymesh_dart::bp::keys::AccountPublicKey =
+            match Decode::decode(&mut &account_key[..]) {
+                Ok(k) => k,
+                Err(e) => {
+                    return Ok(Registration::Unreadable(format!(
+                        "the account key did not decode: {e}"
+                    )))
+                }
+            };
+        let api = match tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            crate::Api::new(&self.node_ws),
+        )
+        .await
+        {
+            Ok(Ok(api)) => api,
+            Ok(Err(e)) => return Ok(Registration::Unreadable(format!("{e}"))),
+            Err(_) => {
+                return Ok(Registration::Unreadable(
+                    "connecting to the node timed out".into(),
+                ))
+            }
+        };
+        // THE STORAGE, NOT THE TREE. `AccountAssetRegistrations` is the pallet's
+        // own record — "the chain must prevent the same account from registering
+        // the same asset multiple times" — a double map keyed account then asset.
+        // Asking the tree instead (is the initial leaf present?) would answer the
+        // same question through our replica, which is one more thing that can be
+        // stale.
+        match api
+            .query()
+            .confidential_assets()
+            .account_asset_registrations(key, asset)
+            .await
+        {
+            // A `ValueQuery` double map: the chain answers `true` for a registered
+            // pair and `false` for one it has never seen. The compiler, not a
+            // guess, is what said so — a first draft matched `Option`.
+            Ok(true) => Ok(Registration::Registered),
+            Ok(false) => Ok(Registration::NotRegistered),
+            Err(e) => Ok(Registration::Unreadable(format!(
+                "AccountAssetRegistrations was unreadable: {e}"
+            ))),
+        }
+    }
+
+    async fn register(
+        &self,
+        config: &crate::config::Config,
+        master: &EnvMasterSeed,
+        label: &crate::keys::DerivationLabel,
+        asset: u32,
+    ) -> Result<crate::burst::Evidence> {
+        let mut ctx = crate::burst::BurstContext::open(config, master, label).await?;
+        let (_, evidence) = crate::burst::register_account_assets(&mut ctx, asset).await?;
+        evidence.context("register_account_assets confirmed without evidence")
+    }
+}
+
 /// The chain's answer to "has this state been spent?", behind a trait.
 ///
 /// A trait rather than a direct query for one reason: C54 keeps `pnpm chain`
@@ -450,14 +607,17 @@ pub async fn is_current(
 /// storage read it stands for.
 #[async_trait::async_trait]
 pub trait SpentNullifiers: Sync {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     async fn is_spent(&self, nullifier: &polymesh_dart::AccountStateNullifier) -> Result<bool>;
 }
 
 /// Writes the cache — AFTER inclusion is confirmed, never before (#116).
 ///
 /// Sealed on the way in. `observed_block` is provenance, not authority: it says
-/// how far this row believes it has folded operations in, and nothing reads it
-/// as truth.
+/// how far this row believes it has folded operations in. Two things read it and
+/// neither takes it for truth — `cached_provenance_line` shows it to the
+/// operator (P48), and `state_for` refuses to judge a rebuild against a replica
+/// OLDER than it, which is a wait rather than a verdict.
 pub async fn write_cached(
     db: &ChainDb,
     master: &EnvMasterSeed,
@@ -508,34 +668,55 @@ pub async fn write_cached(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
     /// `AssetMintingProof` — the issuer minted into its own account.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Mint { amount: u64 },
     /// `SenderAffirmationProof` — the sender committed the amount out.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     SenderAffirmation { leg: LegOperand, amount: u64 },
     /// `ReceiverAffirmationProof` — the receiver accepted the leg. NO AMOUNT:
     /// the receiver proves against what the sender encrypted (see
     /// `build_receiver_affirmation`).
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverAffirmation { leg: LegOperand },
     /// `ReceiverClaimProof` — the receiver took the tokens into its balance.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverClaim { leg: LegOperand, amount: u64 },
 
-    // ── ENUMERATED, NOT YET FOLDED ──────────────────────────────────────────
+    // ── ENUMERATED; THE TWO REVERTS FOLD (R47, R49), THE REST HALT BY NAME ──
     //
-    // These advance `AccountAssetState` in the pinned crate and this slice's
-    // flows do not produce them. They are NAMED so that meeting one HALTS with
-    // its own name rather than being absent from the alphabet — a vocabulary
-    // short a letter fires the halt on a complete history and blames the
-    // watcher for the gap.
-    /// `SenderRevertAffirmationProof` — arrives with the R2 refusal arc.
-    SenderRevert { leg: LegOperand },
+    // Every variant below advances `AccountAssetState` in the pinned crate. The
+    // two reverts have replay arms and FOLD — the sender's since ruling 49, the
+    // receiver's since ruling 47 — because the refusal arc produces them. The
+    // rest this slice's flows do not produce, and they are NAMED so that meeting
+    // one HALTS with its own name rather than being absent from the alphabet: a
+    // vocabulary short a letter fires the halt on a complete history and blames
+    // the watcher for the gap.
+    /// `SenderRevertAffirmationProof` — WITH THE AMOUNT (R49): the proof is
+    /// `with_balance!` and puts back exactly what the affirmation took down.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    SenderRevert { leg: LegOperand, amount: u64 },
     /// `ReceiverRevertAffirmationProof` — arrives with the R2 refusal arc.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverRevert { leg: LegOperand },
     /// `SenderCounterUpdateProof` — the chain's `SenderCounterUpdated`, which
     /// the interpreter records and does not yet act on.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     SenderCounterUpdate { leg: LegOperand },
     /// `InstantSenderAffirmationProof` — `execute_instant_settlement`, a flow
     /// this platform does not use.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     InstantSenderAffirmation { leg: LegOperand, amount: u64 },
     /// `InstantReceiverAffirmationProof` — the same flow's other half.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     InstantReceiverAffirmation { leg: LegOperand, amount: u64 },
 }
 
@@ -551,7 +732,9 @@ pub enum Operation {
 /// REPLAY time the chain has forgotten and the harvest is all there is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegOperand {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub settlement_ref: [u8; 32],
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub leg_id: u8,
     /// The leg ciphertext, as harvested.
     pub encrypted: Vec<u8>,
@@ -717,8 +900,64 @@ pub fn replay(
                 .map_err(|e| anyhow::anyhow!("replay operation {i} (receiver claim): {e:?}"))?;
             }
 
+            // THE RECEIVER'S REVERT FOLDS — ruling 47.
+            //
+            // It did not, and that was survivable only while a revert was the
+            // LAST act of a settlement and the cache stayed warm:
+            // `resolve_for_proof` reads the cache first and replays only on a
+            // miss, which is why Sitting Four never met it. It stops being
+            // survivable the moment a receiver revert is producible and the
+            // account goes on to be used again — the next cache miss would halt
+            // on history the chain has already accepted.
+            //
+            // NO AMOUNT — `no_balance!`. The receiver never held the tokens, so
+            // only the counter comes down, and the operand carries everything
+            // the proof needs.
+            Operation::ReceiverRevert { leg } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::ReceiverRevertAffirmationProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (receiver revert): {e:?}"))?;
+            }
+
+            // THE SENDER'S REVERT FOLDS — ruling 49. `with_balance!`: the balance
+            // goes back up by exactly what the affirmation took down and the
+            // counter comes down by one, through the crate's own constructor
+            // (`get_state_for_reversing_send`), as the live path does. Until
+            // this arm existed a refused settlement whose sender was ours left
+            // a history the next cache miss could not replay — survivable only
+            // while the revert stayed the last act of the account's life.
+            Operation::SenderRevert { leg, amount } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::SenderRevertAffirmationProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    *amount,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| anyhow::anyhow!("replay operation {i} (sender revert): {e:?}"))?;
+            }
+
             // ENUMERATED, NOT FOLDABLE HERE — and that is a THIRD condition,
-            // distinct from both of this module's other refusals.
+            // distinct from both of the other refusals that BLAME someone. (The
+            // two WAITs in `state_for` — stale replica, unregistered account —
+            // conclude nothing and blame nobody, which is why they are not in
+            // this list.)
             //
             //   * this arm       — the letter IS in the alphabet and THIS BUILD
             //                      cannot replay it. Blames the build.
@@ -773,8 +1012,11 @@ pub enum Source {
     Replay(CacheMiss),
 }
 
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub struct Resolved {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub state: AccountAssetState,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub source: Source,
 }
 
@@ -798,12 +1040,18 @@ impl std::fmt::Debug for Resolved {
 /// agrees, replay is accepted only when the chain agrees, and when neither
 /// agrees the job HALTS rather than proving something false.
 ///
-/// # Why the halt is loud, and not a retry
+/// # Why the halt is loud, and not a retry — and the two questions asked first
 ///
 /// Replay folds the operations we recorded. If its result is not the chain's
 /// leaf, the chain saw an operation we did not — so the recorded history is
 /// incomplete, and no number of retries adds the missing row. That is a finding
 /// about the watcher, and it is reported as one.
+///
+/// It is reported as one ONLY after two probes refuse to conclude in its place
+/// (ruling 50): a replica older than the cached state cannot judge that state,
+/// and an account never registered for this asset has no leaf to reach. Each
+/// says WAIT in its own words and blames nobody. Three of the four exits from a
+/// failed `is_current` are therefore not findings at all.
 #[allow(clippy::too_many_arguments)]
 pub async fn state_for(
     db: &ChainDb,
@@ -815,6 +1063,7 @@ pub async fn state_for(
     on_chain_asset: polymesh_dart::AssetId,
     tree: &crate::chain::Replica,
     spent: &dyn SpentNullifiers,
+    registry: &dyn AccountAssetRegistry,
     ops: &[Operation],
 ) -> Result<Resolved> {
     let (account_key, _) = keys.public_key_bytes()?;
@@ -872,6 +1121,38 @@ pub async fn state_for(
                      not a finding about the watcher."
                 );
             }
+        }
+
+        // BEFORE ACCUSING THE WATCHER, ASK WHETHER THERE WAS EVER A LEAF TO
+        // REACH — ruling 50(b).
+        //
+        // An account that was never registered for this asset has NO leaf in the
+        // tree, so a replay of its (correctly empty) history reaches a state whose
+        // commitment is nowhere, and `is_current` says false. Read as "the chain
+        // saw an operation we did not record", that is a false accusation: the
+        // watcher recorded everything, and the missing thing is an act nobody has
+        // performed yet. Measured live at the founder's checkpoint — an investor
+        // whose account `register_accounts` had registered, for an asset
+        // `register_account_assets` had never been run against.
+        //
+        // Only the chain's answer decides (ruling 45): an unreadable probe judges
+        // nothing and says so, as the too-old-replica branch above does.
+        match registry.probe(&account_key, on_chain_asset).await? {
+            Registration::NotRegistered => anyhow::bail!(
+                "HALTED: account 0x{} is not registered for asset {on_chain_asset} — \
+                 register_account_assets has never been submitted for it; this is a \
+                 precondition, not a watcher finding. The receiver-side runners perform \
+                 that registration before their first proof (ruling 50); a hand act that \
+                 reaches here has skipped it.",
+                hex::encode(&account_key)
+            ),
+            Registration::Unreadable(why) => anyhow::bail!(
+                "could not ask the chain whether account 0x{} is registered for asset \
+                 {on_chain_asset} ({why}) — the rebuild is not judged, so no conclusion is \
+                 drawn about the watcher. Retry; this is a WAIT, not a finding.",
+                hex::encode(&account_key)
+            ),
+            Registration::Registered => {}
         }
 
         // NOT A RETRY. See the doc comment: a mismatch that survives replay is
@@ -1039,6 +1320,7 @@ pub async fn resolve_for_proof(
     on_chain_asset: polymesh_dart::AssetId,
     tree: &crate::chain::Replica,
     spent: &dyn SpentNullifiers,
+    registry: &dyn AccountAssetRegistry,
     is_issuer: bool,
 ) -> Result<Resolved> {
     let ops = operations_for(
@@ -1064,6 +1346,7 @@ pub async fn resolve_for_proof(
         on_chain_asset,
         tree,
         spent,
+        registry,
         &ops,
     )
     .await?;
@@ -1169,8 +1452,10 @@ pub async fn commit_after_inclusion(
 #[cfg(test)]
 /// THE PROVER'S CACHE, AND THE LEAF THAT ARBITRATES IT — ruling 23.
 //
-/// Four tests, ruled by name: cache-hit, stale-cache heal, cold-start replay,
-/// and the mismatch that survives replay and halts. Network-free (C54): the
+/// Sixteen tests. The four ruled by name are cache-hit, stale-cache heal,
+/// cold-start replay, and the mismatch that survives replay and halts; the rest
+/// are the refusals, folds and alphabet guards added since — a census that had
+/// said "four" through twelve of them. Network-free (C54): the
 /// chain is an in-memory account tree plus a set of published nullifiers, which
 /// is exactly the pair the production check reads.
 //
@@ -1196,18 +1481,7 @@ mod tests {
     const MINTED: u64 = 5_000;
 
     fn urls() -> Option<(String, String)> {
-        dotenvy::from_path("../.env").ok();
-        dotenvy::from_path(".env").ok();
-        let chain = std::env::var("CHAIN_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-            panic!("CI must provide both database URLs; these guards must not skip here.");
-        }
-        Some((chain?, owner?))
+        crate::gate::database_urls().map(|u| (u.chain, u.owner))
     }
 
     /// The chain's nullifier set, in memory. `insert` is "this state was spent".
@@ -1230,6 +1504,28 @@ mod tests {
     impl SpentNullifiers for Published {
         async fn is_spent(&self, n: &polymesh_dart::AccountStateNullifier) -> anyhow::Result<bool> {
             Ok(self.0.contains(&n.encode()))
+        }
+    }
+
+    /// A REGISTRY THAT SAYS ONE THING — ruling 50(b)'s probe, answered by the
+    /// test. `state_for` only ever ASKS; registering is the runners' act, and a
+    /// `state_for` that reached `register` would be judging by doing.
+    struct Says(Registration);
+
+    #[async_trait::async_trait]
+    impl AccountAssetRegistry for Says {
+        async fn probe(&self, _: &[u8], _: u32) -> anyhow::Result<Registration> {
+            Ok(self.0.clone())
+        }
+
+        async fn register(
+            &self,
+            _: &crate::config::Config,
+            _: &EnvMasterSeed,
+            _: &crate::keys::DerivationLabel,
+            _: u32,
+        ) -> anyhow::Result<crate::burst::Evidence> {
+            anyhow::bail!("state_for judges; it never registers")
         }
     }
 
@@ -1256,6 +1552,8 @@ mod tests {
         // exactly what a test creates can only ever catch a failed DELETE.
         for t in [
             "chain_account_states",
+            // The recorded-mint reader test plants one; FK'd to chain_assets.
+            "chain_evidence",
             "chain_assets",
             "assets",
             "legal_entities",
@@ -1355,7 +1653,6 @@ mod tests {
     #[tokio::test]
     async fn a_cold_start_rebuilds_by_replay() {
         let Some((db, tenant, chain_asset)) = dbs(1).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1372,6 +1669,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[],
         )
         .await
@@ -1428,7 +1726,6 @@ mod tests {
     #[tokio::test]
     async fn a_reader_derives_an_absent_state_and_persists_nothing() {
         let Some((db, tenant, chain_asset)) = dbs(9).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1513,6 +1810,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &ops,
         )
         .await
@@ -1531,7 +1829,6 @@ mod tests {
     #[tokio::test]
     async fn a_warm_cache_is_used() {
         let Some((db, tenant, chain_asset)) = dbs(2).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1560,6 +1857,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[],
         )
         .await
@@ -1580,7 +1878,6 @@ mod tests {
     #[tokio::test]
     async fn a_stale_cache_heals_by_replay() {
         let Some((db, tenant, chain_asset)) = dbs(3).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1612,6 +1909,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[Operation::Mint { amount: MINTED }],
         )
         .await
@@ -1647,8 +1945,9 @@ mod tests {
     /// proof would be built on a state the chain has already moved past.
     #[tokio::test]
     async fn a_mismatch_that_survives_replay_halts() {
+        // THE GENUINE CASE: the chain says the account IS registered for the
+        // asset (ruling 50b), so the missing leaf can only be missing history.
         let Some((db, tenant, chain_asset)) = dbs(4).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1668,6 +1967,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[],
         )
         .await
@@ -1684,6 +1984,256 @@ mod tests {
         );
     }
 
+    /// RULING 50(b) — THE HALT NAMES ITS PRECONDITION.
+    ///
+    /// The same evidence as the test above — an empty operation list, a tree the
+    /// rebuilt state cannot be found in — but the chain says this account was
+    /// never registered for the asset. Then there is no missing history to
+    /// accuse the watcher of: the leaf the replay is looking for was never
+    /// inserted, because the act that inserts it (`register_account_assets`) has
+    /// not been performed. Measured live on 085f651, where exactly this case
+    /// wore the message above's clothes and sent the founder hunting the watcher.
+    #[tokio::test]
+    async fn an_unregistered_account_halts_on_its_precondition_not_the_watcher() {
+        let Some((db, tenant, chain_asset)) = dbs(6).await else {
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let mut w = world(6);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let _ = mint_lands(&mut w);
+
+        let err = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &Says(Registration::NotRegistered),
+            &[],
+        )
+        .await
+        .expect_err("an unregistered account cannot be judged");
+
+        let text = format!("{err}");
+        assert!(text.contains("HALTED"), "it is still a halt: {text}");
+        assert!(
+            text.contains("is not registered for asset"),
+            "and it names the precondition: {text}"
+        );
+        assert!(
+            text.contains("precondition, not a watcher finding"),
+            "and says which kind of thing it is: {text}"
+        );
+        assert!(
+            !text.contains("watcher's history is incomplete"),
+            "and does NOT accuse the watcher: {text}"
+        );
+    }
+
+    /// RULING 50(b), THE THIRD ANSWER — AN UNREADABLE PROBE IS A WAIT (ruling 45).
+    ///
+    /// No conclusion about the watcher is drawn from a chain that could not be
+    /// asked. Neither message fires; what fires says "retry", and carries the
+    /// reason the chain gave.
+    #[tokio::test]
+    async fn an_unreadable_registration_probe_is_a_wait_not_a_halt() {
+        let Some((db, tenant, chain_asset)) = dbs(7).await else {
+            return;
+        };
+        let master = EnvMasterSeed::new(MASTER.into());
+        let mut w = world(7);
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        let _ = mint_lands(&mut w);
+
+        let err = state_for(
+            &db,
+            &master,
+            &w.keys,
+            &DID,
+            tenant_id,
+            chain_asset,
+            ASSET,
+            &w.tree,
+            &w.published,
+            &Says(Registration::Unreadable("the node is away".into())),
+            &[],
+        )
+        .await
+        .expect_err("an unanswerable probe must refuse to conclude");
+
+        let text = format!("{err}");
+        assert!(text.contains("WAIT"), "it must say retry: {text}");
+        assert!(
+            text.contains("the node is away"),
+            "and carry the chain's reason: {text}"
+        );
+        assert!(
+            !text.contains("HALTED"),
+            "and must NOT halt on evidence it does not have: {text}"
+        );
+    }
+
+    /// RULING 49 — THE SENDER'S REVERT FOLDS: mint → sender affirm → sender
+    /// revert replays to (minted, 0).
+    ///
+    /// In memory, network-free, through the crate's own constructors. Each
+    /// intermediate leaf is inserted into the tree before the next step, as the
+    /// live replica would hold it; the fold is recomputed from the registered
+    /// state each time, which is what proves the transitions are deterministic —
+    /// replay depends on exactly that.
+    #[test]
+    fn a_sender_revert_folds_the_amount_back() {
+        use codec::Encode as _;
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        let mut w = world(40);
+        let master = EnvMasterSeed::new(MASTER.into());
+        let seat = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let receiver = master
+            .confidential(&crate::keys::DerivationLabel::investor("r49-receiver"))
+            .expect("a receiver");
+
+        // The leg the sender affirmed and then withdrew from.
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc])
+            .expect("asset state");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        const AMOUNT: u64 = 400;
+        let (_, encrypted, _) = Leg::new(
+            w.keys.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+        let leg = LegOperand {
+            settlement_ref: [9u8; 32],
+            leg_id: 0,
+            encrypted: encrypted.encode(),
+        };
+
+        // Step by step, so the tree holds each leaf the next proof needs.
+        let mint = Operation::Mint { amount: MINTED };
+        let affirm = Operation::SenderAffirmation {
+            leg: leg.clone(),
+            amount: AMOUNT,
+        };
+        let revert = Operation::SenderRevert {
+            leg,
+            amount: AMOUNT,
+        };
+
+        let after_mint =
+            replay(&w.keys, &DID, ASSET, &w.tree, std::slice::from_ref(&mint)).expect("mint");
+        insert_leaf(&mut w.tree, &after_mint);
+        let after_affirm = replay(
+            &w.keys,
+            &DID,
+            ASSET,
+            &w.tree,
+            &[mint.clone(), affirm.clone()],
+        )
+        .expect("mint, then affirm");
+        assert_eq!(
+            (
+                after_affirm.current_state.balance,
+                after_affirm.current_state.counter
+            ),
+            (MINTED - AMOUNT, 1),
+            "the affirmation took the amount down and the counter up"
+        );
+        insert_leaf(&mut w.tree, &after_affirm);
+
+        let after_revert = replay(&w.keys, &DID, ASSET, &w.tree, &[mint, affirm, revert])
+            .expect("the sender revert must fold — ruling 49");
+        assert_eq!(
+            (
+                after_revert.current_state.balance,
+                after_revert.current_state.counter
+            ),
+            (MINTED, 0),
+            "the revert puts back exactly what the affirmation took, and the counter comes down"
+        );
+    }
+
+    /// §6a — THE READER WITH A RECORDED MINT, the empty-history case's twin.
+    ///
+    /// `opening_for` is gated on the `mint_asset` EVIDENCE row, not the supply
+    /// column; with that row present the reader's history is exactly one mint
+    /// and its fold is the state `mint_lands` produces. Beside P48's cached
+    /// line because it is the same commit's other arm.
+    #[tokio::test]
+    async fn a_reader_derives_a_state_with_a_recorded_mint() {
+        let Some((db, tenant, chain_asset)) = dbs(10).await else {
+            return;
+        };
+        let (_, owner_url) = urls().expect("urls");
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+        // THE MINT LANDED: its evidence row is what opens the history.
+        sqlx::query(
+            "insert into chain_evidence
+                 (tenant_id, chain_asset_id, step, extrinsic_hash, block_number, block_hash, events,
+                  observed_at)
+             values ($1, $2, 'mint_asset', decode('ab','hex'), 1, decode('cd','hex'), 'MintAsset',
+                     now())",
+        )
+        .bind(tenant_id)
+        .bind(chain_asset)
+        .execute(&owner)
+        .await
+        .expect("the mint's evidence");
+
+        let mut w = world(10);
+        let expected = mint_lands(&mut w);
+
+        let seat = {
+            use crate::keys::MasterKeySource as _;
+            EnvMasterSeed::new(MASTER.into())
+                .confidential(&crate::keys::DerivationLabel::platform_tier0())
+                .expect("seat")
+        };
+        let catalogue = crate::watcher::seat_catalogue(&db)
+            .await
+            .expect("catalogue");
+        let ops = operations_for(
+            &db,
+            &w.keys,
+            &seat.inner().enc,
+            &catalogue,
+            tenant_id,
+            chain_asset,
+            true,
+        )
+        .await
+        .expect("the recorded history reads");
+        assert_eq!(
+            ops,
+            vec![Operation::Mint { amount: MINTED }],
+            "one recorded operation: the mint the evidence says landed"
+        );
+        let derived = replay(&w.keys, &DID, ASSET, &w.tree, &ops).expect("the fold");
+        assert_eq!(
+            derived.current_commitment().unwrap().encode(),
+            expected.current_commitment().unwrap().encode(),
+            "the reader's fold is the minted state"
+        );
+        assert_eq!(
+            cached_provenance_line(Some(77)),
+            "provenance : cached (observed at block 77)"
+        );
+        assert_eq!(cached_provenance_line(None), "provenance : cached");
+    }
+
     /// A REPLICA TOO OLD TO BE AN ARBITER draws no conclusion.
     ///
     /// The halt accuses the watcher of an incomplete history, and that accusation
@@ -1695,7 +2245,6 @@ mod tests {
     #[tokio::test]
     async fn a_replica_older_than_the_cache_refuses_to_conclude() {
         let Some((db, tenant, chain_asset)) = dbs(5).await else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let master = EnvMasterSeed::new(MASTER.into());
@@ -1732,6 +2281,7 @@ mod tests {
             ASSET,
             &w.tree,
             &w.published,
+            &Says(Registration::Registered),
             &[],
         )
         .await
@@ -1799,7 +2349,10 @@ mod tests {
                 leg: leg.clone(),
                 amount: 1,
             },
-            Operation::SenderRevert { leg: leg.clone() },
+            Operation::SenderRevert {
+                leg: leg.clone(),
+                amount: 1,
+            },
             Operation::ReceiverRevert { leg: leg.clone() },
             Operation::SenderCounterUpdate { leg: leg.clone() },
             Operation::InstantSenderAffirmation {
@@ -1876,7 +2429,6 @@ mod tests {
     #[tokio::test]
     async fn one_leg_reads_as_sender_to_one_account_and_receiver_to_the_other() {
         let Some((chain_url, owner_url)) = urls_pair() else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         crate::warm_dart_parameters();
@@ -2097,7 +2649,6 @@ mod tests {
     #[tokio::test]
     async fn the_opening_waits_for_the_mint_to_have_landed() {
         let Some((chain_url, owner_url)) = urls_pair() else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -2192,7 +2743,6 @@ mod tests {
     #[tokio::test]
     async fn the_cache_refuses_a_state_that_no_proof_advanced() {
         let Some((chain_url, _)) = urls_pair() else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         crate::warm_dart_parameters();

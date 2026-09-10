@@ -31,26 +31,19 @@
 
 use anyhow::{Context, Result};
 use codec::Decode;
-use frame_metadata::RuntimeMetadataPrefixed;
-
-/// The vendored metadata, compiled in — the same bytes codegen read.
-const METADATA: &[u8] = include_bytes!("../metadata/polymesh.meta");
 
 /// Reads a `u32`-valued constant from a pallet in the vendored metadata.
 ///
 /// Returns `None` rather than erroring when the constant is absent: a runtime
 /// that does not declare it is a fact to report, not a crash — and the caller
 /// renders "unknown" instead of a number it made up.
+///
+/// THE BYTES COME THROUGH `metadata::vendored_v14` — one copy of the blob, one
+/// decode, shared with the event roster (PR 9). This file used to carry its own
+/// `include_bytes!` of the same artifact; two copies of one file is the mirror
+/// shape rule 15 forbids, even when both point at the same path.
 pub fn pallet_constant_u32(pallet: &str, name: &str) -> Result<Option<u32>> {
-    let prefixed = RuntimeMetadataPrefixed::decode(&mut &METADATA[..])
-        .context("the vendored metadata did not decode — is metadata/polymesh.meta intact?")?;
-
-    let frame_metadata::RuntimeMetadata::V14(v14) = prefixed.1 else {
-        // Stated rather than silently returning None: a metadata version change
-        // is a real event, and "the seat limit is unknown" would be a misleading
-        // way to report it.
-        anyhow::bail!("vendored metadata is not V14 — the constant reader needs updating");
-    };
+    let v14 = crate::metadata::vendored_v14()?;
 
     let Some(entry) = v14
         .pallets

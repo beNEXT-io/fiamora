@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import {
   InvalidRequestError,
   OfferingCurrencyMismatchError,
+  OfferingNameTakenError,
   SupplyExceededError,
   UnknownAssetError,
   UnknownMarketplaceError,
@@ -115,13 +116,25 @@ describe("offerings", () => {
     return assetId;
   }
 
-  async function aDraft(assetId: string, tokens: bigint, tenantId = TENANT_ONE) {
+  /**
+   * A draft named "Series A" unless told otherwise. Tests that publish TWO
+   * offerings of one asset name the second differently, because P42 refuses a
+   * second LIVE offering under a name the asset already has live — and those
+   * tests are about supply or rulesets, not names. The name refusal has its own
+   * describe below, where the collision is the point.
+   */
+  async function aDraft(
+    assetId: string,
+    tokens: bigint,
+    tenantId = TENANT_ONE,
+    name = "Series A",
+  ) {
     const { offeringId } = await createOffering({
       tenantId,
       actorUserId: ACTOR,
       assetId,
       marketplaceId: tenantId === TENANT_ONE ? MARKET_ONE : MARKET_TWO,
-      name: "Series A",
+      name,
       pricePerToken: "12.50",
       tokensOffered: tokens,
     });
@@ -350,7 +363,7 @@ describe("offerings", () => {
 
       const assetId = await anAsset(1000n);
       const trancheA = await aDraft(assetId, 100n);
-      const trancheB = await aDraft(assetId, 200n);
+      const trancheB = await aDraft(assetId, 200n, TENANT_ONE, "Series A — retail");
 
       await publishOffering({
         tenantId: TENANT_ONE,
@@ -395,6 +408,118 @@ describe("offerings", () => {
     });
   });
 
+  /**
+   * P42 — ONE PUBLISHED NAME PER ASSET: live, paused or completed.
+   *
+   * The panel lists offerings as `<STATUS> <name> <asset>`; two offerings of
+   * one asset under one name are indistinguishable on it, and every statement
+   * that cites an offering by name becomes ambiguous — the same defect B17
+   * refuses for assets. Refused at PUBLISH, not at draft: drafts sketch,
+   * publishing enforces (the doctrine the Σ check already follows), so an
+   * operator may keep two "Series A" drafts and must rename one before the
+   * second is published.
+   *
+   * Compared after `tidyName` AND case-folding, so "  series   a " collides
+   * with "Series A" — the pair that diverges most from a byte-equal check.
+   * The rule is PUBLISHED, not live: a paused offering still holds its name,
+   * and so does a COMPLETED one, whose name is on every order it produced.
+   */
+  describe("P42: one published name per asset — live, paused or completed", () => {
+    const publish = (offeringId: string, rulesetVersion: string) =>
+      publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion });
+
+    it("refuses a second live offering of the asset under the same name, however cased or spaced", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      const first = await aDraft(assetId, 100n); // "Series A"
+      // A DRAFT under a colliding name is allowed — this line must not throw.
+      const second = await aDraft(assetId, 100n, TENANT_ONE, "  series   a ");
+
+      await publish(first, ruleset);
+      await expect(publish(second, ruleset)).rejects.toBeInstanceOf(OfferingNameTakenError);
+
+      // Refused means untouched: still a draft, still unpinned.
+      const { rows } = await owner.query(`select status, ruleset_version from offerings where id = $1`, [
+        second,
+      ]);
+      expect(rows[0]).toEqual({ status: "draft", ruleset_version: null });
+    });
+
+    it("names the offering that already holds the name", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      const first = await aDraft(assetId, 100n);
+      const second = await aDraft(assetId, 100n, TENANT_ONE, "SERIES A");
+      await publish(first, ruleset);
+      try {
+        await publish(second, ruleset);
+        expect.unreachable("should have refused");
+      } catch (error) {
+        expect(error).toBeInstanceOf(OfferingNameTakenError);
+        expect((error as OfferingNameTakenError).liveOfferingId).toBe(first);
+      }
+    });
+
+    it("does not refuse an offering for colliding with ITSELF on the idempotent re-publish", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+      await publish(offeringId, ruleset);
+      await expect(publish(offeringId, ruleset)).resolves.toMatchObject({ offeringId });
+    });
+
+    it("is scoped to the asset: the same name goes live on ANOTHER asset", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      // A second asset for the same issuer, so the tenant holds two.
+      const { legalEntityId } = await createLegalEntity({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        legalName: "Acme Holdings Ltd",
+        entityKind: "company",
+        jurisdiction: "GB",
+        registrationRef: TENANT_ONE.slice(0, 8),
+      });
+      const { assetId: otherAsset } = await createAsset({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        legalEntityId,
+        name: "Preference Shares",
+        instrumentType: "equity_share",
+        totalSupply: 1000n,
+      });
+      expect(otherAsset).not.toBe(assetId);
+
+      await publish(await aDraft(assetId, 100n), ruleset);
+      await expect(publish(await aDraft(otherAsset, 100n), ruleset)).resolves.toBeTruthy();
+    });
+
+    it("counts a paused offering as holding its name — published is published", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      const first = await aDraft(assetId, 100n);
+      await publish(first, ruleset);
+      await owner.query(`update offerings set status = 'paused' where id = $1`, [first]);
+
+      const second = await aDraft(assetId, 100n);
+      await expect(publish(second, ruleset)).rejects.toBeInstanceOf(OfferingNameTakenError);
+    });
+
+    it("counts a COMPLETED offering as holding its name — its name is on every order it produced", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      const first = await aDraft(assetId, 100n);
+      await publish(first, ruleset);
+      await owner.query(`update offerings set status = 'completed' where id = $1`, [first]);
+
+      const second = await aDraft(assetId, 100n);
+      await expect(publish(second, ruleset)).rejects.toThrow(
+        "An offering of this asset has already been published under that name (live, paused or " +
+          "completed). Rename this draft so the two can be told apart.",
+      );
+    });
+  });
+
   describe("B13: Σ tokens_offered ≤ total_supply", () => {
     it("allows an exact fit", async () => {
       const ruleset = await aRuleset();
@@ -416,7 +541,7 @@ describe("offerings", () => {
         rulesetVersion: ruleset,
       });
 
-      const second = await aDraft(assetId, 41n);
+      const second = await aDraft(assetId, 41n, TENANT_ONE, "Series B");
       try {
         await publishOffering({
           tenantId: TENANT_ONE,
@@ -466,7 +591,7 @@ describe("offerings", () => {
         });
       await owner.query(`update offerings set status = 'paused' where id = $1`, [first]);
 
-      const second = await aDraft(assetId, 60n);
+      const second = await aDraft(assetId, 60n, TENANT_ONE, "Series B");
       await expect(
         publishOffering({
           tenantId: TENANT_ONE,
@@ -494,12 +619,12 @@ describe("offerings", () => {
     it("serialises concurrent publishes, so exactly one wins", async () => {
       const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
-      const drafts = await Promise.all([
-        aDraft(assetId, 60n),
-        aDraft(assetId, 60n),
-        aDraft(assetId, 60n),
-        aDraft(assetId, 60n),
-      ]);
+      // Four NAMES, so the only thing the losers can lose on is supply.
+      const drafts = await Promise.all(
+        ["Series A", "Series B", "Series C", "Series D"].map((name) =>
+          aDraft(assetId, 60n, TENANT_ONE, name),
+        ),
+      );
 
       const outcomes = await Promise.allSettled(
         drafts.map((offeringId) =>

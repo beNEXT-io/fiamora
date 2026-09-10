@@ -26,10 +26,15 @@ use crate::db::ChainDb;
 /// What a resumed burst needs to know.
 #[derive(Debug, Clone)]
 pub struct ChainAsset {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub id: Uuid,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub code: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub supply: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub on_chain_asset_id: Option<i64>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub burst_state: String,
 }
 
@@ -285,12 +290,19 @@ pub async fn record_heartbeat(db: &ChainDb, instance: &str) -> Result<()> {
 /// What the service last saw.
 #[derive(Debug, Clone)]
 pub struct ServiceStatus {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub instance: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub runtime_spec_version: Option<i64>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub dart_rev: Option<String>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub last_synced_block: Option<i64>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub root_matches: Option<bool>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub account_root_age_seconds: Option<i64>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub asset_root_age_seconds: Option<i64>,
 }
 
@@ -532,9 +544,11 @@ pub async fn begin_settlement(
 /// A settlement as this service tracks it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SettlementRow {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub id: Uuid,
     /// The chain's own identity for it — `None` until a proof has been built.
     pub settlement_ref: Option<Vec<u8>>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub domain_state: String,
 }
 
@@ -567,6 +581,7 @@ pub struct SettlementRow {
 #[must_use]
 pub struct ReferencePersisted(());
 
+#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub async fn record_settlement_ref(
     db: &ChainDb,
     tenant_id: Uuid,
@@ -670,10 +685,14 @@ pub async fn record_settlement_evidence(
 /// One auditor/mediator slot, as the chain reports it.
 #[derive(Debug, Clone)]
 pub struct Seat {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub index: i16,
     /// Mediators carry an account key; auditors are keyed by encryption key alone.
     pub account_key: Option<Vec<u8>>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub encryption_key: Vec<u8>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub is_mediator: bool,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub is_auditor: bool,
 }

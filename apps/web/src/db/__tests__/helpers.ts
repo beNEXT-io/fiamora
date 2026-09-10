@@ -109,8 +109,12 @@ async function deleteChain(owner: Pool): Promise<void> {
     "chain_asset_seats",
     "chain_holdings_events",
     "chain_settlement_legs",
-    "chain_settlements",
+    // BEFORE chain_settlements: a `mediate` job names its settlement in
+    // `settlement_id` (P34's web half), and the FK behind that column refuses
+    // to lose the settlement first. Same lesson as chain_evidence above — the
+    // symptom was every seam test after the first mediate failing in cleanup.
     "chain_jobs",
+    "chain_settlements",
     "chain_investor_accounts",
     "chain_issuer_accounts",
     "chain_assets",

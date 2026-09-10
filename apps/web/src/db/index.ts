@@ -45,6 +45,20 @@ function pool(): Pool {
 
 let drizzle_: ReturnType<typeof drizzle<typeof schema>> | undefined;
 
+/**
+ * Ends the runtime pool, if one was ever opened, so a SCRIPT that imported a
+ * module which queried through `db` can exit when its work is done rather than
+ * when the pool's idle timeout lets it (F-C4: `platform-affirm.mts` lingered
+ * ten seconds after its tick). Idempotent; a later query would reopen it. The
+ * server never calls this — its pool lives as long as the process.
+ */
+export async function closeDatabase(): Promise<void> {
+  const open = pool_;
+  pool_ = undefined;
+  drizzle_ = undefined;
+  if (open) await open.end();
+}
+
 function database(): ReturnType<typeof drizzle<typeof schema>> {
   drizzle_ ??= drizzle(pool(), { schema });
   return drizzle_;

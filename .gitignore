@@ -43,3 +43,8 @@ services/chain/target/
 services/chain/**/*.key
 services/chain/**/*.keystore
 services/chain/**/*-backup.json
+
+# Claude Code per-machine settings (permissions granted on one clone are not the repo's)
+.claude/settings.local.json
+# The watcher's tee from a hand drive (fc2-watcher.log and its kin) — never the repo's
+services/chain/*.log

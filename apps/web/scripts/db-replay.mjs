@@ -61,6 +61,7 @@ if (!url) {
  */
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", ""]);
 const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+const database = new URL(url).pathname.replace(/^\//, "") || "(default database)";
 
 if (!LOCAL_HOSTS.has(host) && !FORCE) {
   console.error(
@@ -72,6 +73,23 @@ if (!LOCAL_HOSTS.has(host) && !FORCE) {
   );
   process.exit(1);
 }
+
+/*
+ * SAID BEFORE IT IS DONE (SPEC-0004 P47).
+ *
+ * The first line this script printed used to be "replayed: schemas dropped" —
+ * after the fact. Under `pnpm gate chain` that made the destructive step the
+ * one step that announced itself only once nothing could be undone. So the
+ * intent is named here, before the connection is even opened: on STDERR, so a
+ * `| tail` or a captured stdout cannot hide it, and naming the host and
+ * database so a reader can tell which rows are about to go. The refusal rail
+ * above still runs first — a non-local target is declined before this prints.
+ * `gate-boundary.test.mjs` asserts the order against this file's source.
+ */
+console.error(
+  `\n  db:replay — DROPPING schemas public and drizzle on ${host || "localhost"}/${database}, ` +
+    `then replaying from 0000 — every local row goes\n`,
+);
 
 const client = new Client({ connectionString: url });
 await client.connect();

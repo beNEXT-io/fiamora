@@ -238,6 +238,56 @@ async function assertSignedInSurface(page) {
   log("the issuance page renders in WebKit behind a __Host- session");
 }
 
+/**
+ * P41 — THE FLASH IS SHOWN ONCE, in an engine, because only an engine runs the
+ * script that clears it.
+ *
+ * Every issuance action redirects to `?msg=<code>` and the banner renders from
+ * the URL; `ClearFlash` then takes the code back out with `history.replaceState`.
+ * `pnpm smoke` runs no JavaScript, so it can assert the redirect carries the
+ * code and nothing about what happens next. This is what happens next.
+ *
+ * Three claims, each of which fails on its own: the URL loses the code AND the
+ * banner stays (shown once, not zero times); a reload shows no banner (the
+ * property — the old page re-showed it forever); and the real path, a form's
+ * soft-navigation redirect, clears it TWICE IN A ROW WITH THE SAME CODE, which
+ * is the case a mount-only effect misses because the component never remounts.
+ */
+async function assertFlashClears(page) {
+  const banner = "Offering drafted. Publish it when the terms are right.";
+  const cleared = () => page.waitForFunction(() => !window.location.search.includes("msg="), null, { timeout: 15_000 });
+
+  await page.goto(`${ORIGIN}/signed-in/issuance?msg=offering_created`, { waitUntil: "domcontentloaded" });
+  await page.getByText(banner).waitFor({ timeout: 15_000 });
+  await cleared();
+  assert(!page.url().includes("msg="), `the flash code stayed in the URL: ${page.url()}`);
+  assert(
+    ((await page.textContent("body")) ?? "").includes(banner),
+    "clearing the URL took the banner with it — the flash must show once, not zero times",
+  );
+
+  await page.reload({ waitUntil: "networkidle" });
+  assert(
+    !((await page.textContent("body")) ?? "").includes(banner),
+    "the flash re-showed on reload — the URL was not cleared",
+  );
+
+  // THE REAL PATH, TWICE. Two legal entities, two `entity_created` redirects.
+  // The redirected page lists the new entity's registration reference, which is
+  // what says the navigation landed before the URL is looked at.
+  for (const ref of ["WK00000001", "WK00000002"]) {
+    await page.fill('input[name="legalName"]', `WebKit Flash ${ref} Ltd`);
+    await page.fill('input[name="jurisdiction"]', "GB");
+    await page.fill('input[name="registrationRef"]', ref);
+    await page.locator('form:has(input[name="legalName"]) button[type="submit"]').first().click();
+    await page.getByText(`· ${ref}`).waitFor({ timeout: 15_000 });
+    await page.getByText("Legal entity recorded.").waitFor({ timeout: 15_000 });
+    await cleared();
+    assert(!page.url().includes("msg="), `after creating ${ref} the flash code stayed in the URL: ${page.url()}`);
+  }
+  log("the ?msg= flash shows once: cleared after render, gone on reload, twice in a row through a form");
+}
+
 /* ------------------------------------------------------------------ */
 
 /**
@@ -323,6 +373,7 @@ async function main() {
   const page = await signIn();
   await assertHardenedSessionCookie(page);
   await assertSignedInSurface(page);
+  await assertFlashClears(page);
 }
 
 try {

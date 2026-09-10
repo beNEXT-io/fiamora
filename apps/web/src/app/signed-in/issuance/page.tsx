@@ -1,7 +1,10 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { readIssuedInviteLink } from "@/app/_lib/invite-link-cookie";
+import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
 import { redirect } from "next/navigation";
 import { getSession } from "@/auth";
+import { authEnv } from "@/auth/env";
 import { listRulesets } from "@/modules/compliance";
 import {
   getTenantForUser,
@@ -15,6 +18,7 @@ import {
   SettlementNotRefusableError,
 } from "@/modules/platform";
 import { AssetSection } from "./_components/asset-section";
+import { ClearFlash } from "./_components/clear-flash";
 import { IngestedSection } from "./_components/ingested-section";
 import { ChainSeam } from "@/modules/chain";
 import { LegalEntitySection } from "./_components/legal-entity-section";
@@ -30,9 +34,12 @@ import { Banner, issuanceSearchParams } from "./_components/shared";
  * owns its own form, server action and error banners, which is what keeps this
  * file readable while the page does four different things.
  *
- * Server components throughout, no client JavaScript. Every form here works
- * with scripting disabled, which is a property the demo claims out loud and
- * `no-client-js.test.ts` holds to.
+ * Server components throughout, and every form works with scripting disabled —
+ * the property the demo claims out loud and `no-client-js.test.ts` holds to.
+ * Two client components ride along as ENHANCEMENTS only: `ClearFlash` (P41)
+ * strips a shown `?msg=` from the URL, and `CopyInviteLink` (P43) fetches the
+ * invitation link on click. Each is named in that guard with what this page
+ * does without it, and neither owns a form.
  */
 export default async function IssuancePage({
   searchParams,
@@ -48,7 +55,17 @@ export default async function IssuancePage({
   const msg = parsed.success ? parsed.data.msg : undefined;
   // Read at render, like the verification simulation reference: the action that
   // minted it wrote the cookie, and a render may only read one.
+  //
+  // MASKED HERE, AT THE ROOT, and the full link goes no further (P43). Rule 19
+  // says a CLIENT component's props are published into the RSC payload; under
+  // `next dev` it is stricter than that — React Flight's debug info serialises
+  // SERVER components' props too (measured 2026-09-08: `InvitationSection`'s
+  // `issuedLink` prop sat in the page source as
+  // `…"props":{"marketplaces":[],"msg":"$undefined","issuedLink":"/m/…"}`).
+  // So the section is handed the string it will show, and only that; the
+  // credential lives in this local and in the cookie, nowhere in the tree.
   const issuedLink = await readIssuedInviteLink();
+  const maskedInviteLink = issuedLink ? maskIssuedInviteLink(issuedLink, authEnv().AUTH_URL) : null;
 
   const tenant = await getTenantForUser(session.userId);
   if (!tenant) {
@@ -188,6 +205,14 @@ export default async function IssuancePage({
       </div>
 
       {msg === "no_tenant" || msg === "failed" ? <Banner code={msg} /> : null}
+      {/* SHOWN ONCE (P41): the banner has rendered from `msg` by the time this
+          mounts, and it takes the code back out of the URL. Always mounted —
+          it reads the URL itself — so nothing about the flash is passed to it.
+          Suspense because `useSearchParams` asks for a boundary, and a boundary
+          around a component that renders nothing costs nothing. */}
+      <Suspense fallback={null}>
+        <ClearFlash />
+      </Suspense>
 
       <LegalEntitySection entities={entities} msg={msg} />
       <AssetSection
@@ -199,7 +224,7 @@ export default async function IssuancePage({
         />
       <IngestedSection settlements={ingested} refuse={refuse} msg={msg} />
       <RulesetSection rulesets={rulesets} msg={msg} />
-      <InvitationSection marketplaces={marketplaces} msg={msg} issuedLink={issuedLink} />
+      <InvitationSection marketplaces={marketplaces} msg={msg} maskedInviteLink={maskedInviteLink} />
       <OfferingSection
         offerings={offerings}
         assets={assets}

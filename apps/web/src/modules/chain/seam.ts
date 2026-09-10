@@ -98,6 +98,67 @@ import type {
  * process. A module-level singleton would make that substitution a global
  * mutation, which is the shape that leaks between test files.
  */
+/**
+ * THE LATEST STATUS BYTE PER SETTLEMENT, from the harvest — ONE home.
+ *
+ * `SettlementStatusUpdated` carries one byte: 0 Pending, 1 Executed, 2
+ * Rejected, 3 Finalized. `distinct on` ordered by (block, event_index)
+ * DESCENDING takes the most recent, which is what "the chain's state now"
+ * means — an earlier Executed must not shadow a later Finalized.
+ *
+ * Read by BOTH panel sections, ours and the strangers' (ruling 48), because the
+ * operator's question is the same on either: does the chain agree with our
+ * record. Written once, because two copies of a `distinct on` drift the first
+ * time one of them learns something.
+ *
+ * `.rows`, NOT the result — `tx.execute` returns a driver result object and
+ * iterating it directly throws "statuses is not iterable".
+ *
+ * NO `Number(...)`: `money-boundary` bans it across all of `src` — it is the
+ * quiet route back to a float and loses precision above 2^53 — and `get_byte`
+ * is `int4`, which node-pg parses to a JS number already.
+ */
+async function latestChainStatusByRef(
+  tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+): Promise<Map<string, number>> {
+  const statuses = await tx.execute(sql`
+    select distinct on (e.settlement_ref)
+           e.settlement_ref as ref,
+           get_byte(e.payload, octet_length(e.payload) - 1)::int as status
+      from chain_events e
+     where e.kind = 'ConfidentialAssets.SettlementStatusUpdated'
+     order by e.settlement_ref, e.block_number desc, e.event_index desc
+  `);
+  const byRef = new Map<string, number>();
+  for (const row of statuses.rows as Array<{ ref: Buffer | null; status: number }>) {
+    if (row.ref) byRef.set(row.ref.toString("hex"), row.status);
+  }
+  return byRef;
+}
+
+/**
+ * When the chain raised each settlement — `SettlementCreated`'s block time, by
+ * reference (P33). Rows without a block time (harvested before 0052) are absent
+ * from the map, and the panel falls back to our own clock and says so.
+ */
+async function raisedAtByRef(
+  tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+): Promise<Map<string, Date>> {
+  const created = await tx.execute(sql`
+    select e.settlement_ref as ref, e.block_time as block_time
+      from chain_events e
+     where e.kind = 'ConfidentialAssets.SettlementCreated'
+       and e.block_time is not null
+  `);
+  const byRef = new Map<string, Date>();
+  for (const row of created.rows as Array<{ ref: Buffer | null; block_time: Date | string }>) {
+    if (!row.ref) continue;
+    const at = row.block_time instanceof Date ? row.block_time : new Date(row.block_time);
+    byRef.set(row.ref.toString("hex"), at);
+  }
+  return byRef;
+}
+
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
    *
@@ -341,10 +402,20 @@ export class ChainSeam {
       // the outcome as its third column. A job claiming "approved" against a
       // verdict that refused cannot be recorded, so it cannot be signed.
       const ref_ = `${domainRefOf(ref)}:${verdict.verdictId}`;
-      return this.enqueue(tx, ref.tenantId, "mediate", ref_, {
-        verdictId: verdict.verdictId,
-        outcome,
-      });
+      // AND THE SETTLEMENT IN ITS OWN COLUMN — P34's web half. The reader's
+      // lookup is `chain_jobs.settlement_id`; a mediate that left it null could
+      // be found only by parsing `domain_ref`, which is a second door nobody
+      // built. `mediate` can fill it because the settlement already exists (it
+      // was checked two statements up); `settle` cannot — its settlement is
+      // created by the worker, and the worker back-fills that column itself.
+      return this.enqueue(
+        tx,
+        ref.tenantId,
+        "mediate",
+        ref_,
+        { verdictId: verdict.verdictId, outcome },
+        ref.settlementId,
+      );
     });
   }
 
@@ -471,12 +542,20 @@ export class ChainSeam {
           .from(chainSettlements)
           .where(inArray(chainSettlements.orderId, [...orderIds]))
           .orderBy(asc(chainSettlements.createdAt));
+        // OURS GET THE CHAIN'S OWN STATE TOO — ruling 48. Founder decision 1 is
+        // about the settlements WE raise: the operator window gains its quiet
+        // cleared mark when 03 lands after the claim, and this section showed
+        // `domainState` alone. Same read as the strangers' section, one home.
+        const byRef = await latestChainStatusByRef(tx);
         return rows.map((r) => ({
           id: r.id,
           orderId: r.orderId!,
           domainState: r.domainState as SettlementSummary["domainState"],
           settlementRef: r.settlementRef ? `0x${r.settlementRef.toString("hex")}` : null,
           createdAt: r.createdAt,
+          chainStatus: r.settlementRef
+            ? (byRef.get(r.settlementRef.toString("hex")) ?? null)
+            : null,
         }));
       }),
       withTenant(ref.tenantId, async (tx) => {
@@ -706,6 +785,7 @@ export class ChainSeam {
           settlementRef: chainSettlements.settlementRef,
           assetId: chainAssets.assetId,
           createdAt: chainSettlements.createdAt,
+          ingestDisposition: chainSettlements.ingestDisposition,
           legId: chainSettlementLegs.legId,
           amount: chainSettlementLegs.amount,
           senderKey: chainSettlementLegs.senderAccountKey,
@@ -752,6 +832,9 @@ export class ChainSeam {
         provisioned.map((p) => [p.key.toString("hex"), p.participationId] as const),
       );
 
+      const byRef = await latestChainStatusByRef(tx);
+      const raised = await raisedAtByRef(tx);
+
       const bySettlement = new Map<string, IngestedSettlementView>();
       for (const row of rows) {
         let view = bySettlement.get(row.id);
@@ -761,8 +844,15 @@ export class ChainSeam {
             settlementRef: row.settlementRef ? `0x${row.settlementRef.toString("hex")}` : null,
             assetId: row.assetId,
             createdAt: row.createdAt,
+            raisedAt: row.settlementRef
+              ? (raised.get(row.settlementRef.toString("hex")) ?? null)
+              : null,
             legs: [],
             allPartiesKnown: false,
+            ingestDisposition: row.ingestDisposition,
+            chainStatus: row.settlementRef
+              ? (byRef.get(row.settlementRef.toString("hex")) ?? null)
+              : null,
           };
           bySettlement.set(row.id, view);
         }
@@ -925,10 +1015,16 @@ export class ChainSeam {
      * so the alternative is not "a number", it is a lossy `Number()` above 2^53.
      */
     params?: Record<string, string>,
+    /**
+     * The settlement this job is about, when it exists at enqueue time (P34).
+     * Only a producer whose settlement row already exists can name it —
+     * `mediate` does; `settle`'s row is the worker's to create.
+     */
+    settlementId?: string,
   ): Promise<Accepted> {
     const [inserted] = await tx
       .insert(chainJobs)
-      .values({ tenantId, kind, domainRef, params: params ?? null })
+      .values({ tenantId, kind, domainRef, params: params ?? null, settlementId: settlementId ?? null })
       // THE PREDICATE MUST MATCH THE INDEX'S (rider 2 on #119). The idempotency
       // key is partial now — `WHERE state <> 'failed'` — and Postgres will not
       // infer a partial index from a bare conflict target. Without this the

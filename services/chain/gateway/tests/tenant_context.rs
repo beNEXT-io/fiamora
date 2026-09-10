@@ -18,49 +18,13 @@
 use fiamora_chain_gateway::db::ChainDb;
 use sqlx::Row;
 
-/// The database URL, or `None` on a machine that has no Postgres.
-///
-/// # When the environment promises the dependency, absence is a failure
-///
-/// Skipping is right on a developer's laptop: `cargo test` should stay green
-/// where there is no database to talk to, and a skip that says so is honest.
-///
-/// It is wrong in CI, and the difference is a promise. The workflow **sets**
-/// `CHAIN_DATABASE_URL` and stands up a Postgres service specifically so these
-/// guards run — so its absence there does not mean "no database available", it
-/// means **the workflow changed and nobody noticed**. A future edit dropping
-/// that env line would leave CI green with the RLS guards silently skipped, and
-/// green-with-skip is the failure shape this whole file exists to prevent: an
-/// empty answer wearing success.
-///
-/// That gap was caught once by reading CI logs by hand. Hand-reading is not a
-/// mechanism, so this is: under `CI`, absence panics and names the rule.
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The sidecar's URL, or `None` with the skip line printed; under the gate, a panic.
 fn database_url() -> Option<String> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-
-    let url = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-
-    // `CI` is set by GitHub Actions (and by every other runner worth naming), so
-    // this reads the environment's own claim about itself rather than a flag we
-    // would have to remember to pass.
-    if url.is_none() && std::env::var("CI").is_ok() {
-        panic!(
-            "CI must provide CHAIN_DATABASE_URL; the RLS guards must not skip here.\n\
-             \n\
-             The workflow sets this variable and stands up a Postgres service so these \
-             tests run. Its absence under CI does not mean there is no database — it \
-             means the workflow changed. Skipping would leave the run green with the \
-             tenant-context guards never executed.\n\
-             \n\
-             Fix: restore the `CHAIN_DATABASE_URL` env entry on the `chain-gateway` job \
-             in .github/workflows/ci.yml."
-        );
-    }
-
-    url
+    gate::database_urls().map(|u| u.chain)
 }
 
 /// A tenant that exists, so the FKs are satisfied. Created and removed by the
@@ -69,35 +33,14 @@ fn database_url() -> Option<String> {
 /// own tenant context.
 const TENANT: uuid::Uuid = uuid::uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 
-/// The OWNER url, for seeding fixtures the chain role may not create.
-///
-/// Same doctrine as `database_url` above, for the same reason: absent on a
-/// laptop is a skip, absent under CI is the workflow having changed. The
-/// recording-gap test is the one that would go quiet, and it is the one guarding
-/// this PR's entire claim.
+/// The owner's URL, through the same gate.
 fn owner_database_url() -> Option<String> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-
-    let url = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-
-    if url.is_none() && std::env::var("CI").is_ok() {
-        panic!(
-            "CI must provide CHAIN_TEST_OWNER_DATABASE_URL; the recording-gap test must not \
-             skip here. It is the only thing asserting that `chain_issuer_accounts` gets a \
-             row at all — without it, deleting the writer leaves every test green and the \
-             table empty, which is the state #111 reports."
-        );
-    }
-    url
+    gate::database_urls().map(|u| u.owner)
 }
 
 #[tokio::test]
 async fn a_query_without_tenant_context_sees_nothing() {
     let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
-        eprintln!("SKIPPED: database URLs not set — this test needs Postgres");
         return;
     };
 
@@ -212,7 +155,6 @@ async fn the_drain_can_see_the_queue_without_a_context() {
     // returns an error or the policy is dropped, the drain silently stops
     // finding jobs — which looks like an idle queue rather than a broken one.
     let Some(url) = database_url() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
     let db = ChainDb::connect(&url)
@@ -228,7 +170,6 @@ async fn the_drain_can_see_the_queue_without_a_context() {
 #[tokio::test]
 async fn with_tenant_sets_the_context_the_policies_read() {
     let Some(url) = database_url() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
     let db = ChainDb::connect(&url)
@@ -265,7 +206,6 @@ async fn the_context_does_not_leak_to_the_next_borrower() {
     // Asserted by using the pool directly AFTER a with_tenant call: if the
     // setting persisted, this would report the tenant rather than '<unset>'.
     let Some(url) = database_url() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL not set — this test needs Postgres");
         return;
     };
     let db = ChainDb::connect(&url)
@@ -320,7 +260,6 @@ async fn the_context_does_not_leak_to_the_next_borrower() {
 #[tokio::test]
 async fn the_issuer_account_is_recorded_against_its_entity() {
     let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
         return;
     };
 
@@ -493,7 +432,6 @@ async fn the_issuer_account_is_recorded_against_its_entity() {
 #[tokio::test]
 async fn a_burst_that_dies_after_create_still_remembers_its_asset_id() {
     let (Some(url), Some(owner_url)) = (database_url(), owner_database_url()) else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
         return;
     };
 
@@ -600,4 +538,188 @@ async fn a_burst_that_dies_after_create_still_remembers_its_asset_id() {
     );
 
     sweep(&owner, TENANT).await;
+}
+
+/// P35 — `sender-state` ACCEPTS A JOB ID, and says which table it looked in.
+///
+/// The real lookup, not a copy of its queries (rule 15): a settlement and a job
+/// that names it are planted; the job's id resolves through `chain_jobs`, the
+/// settlement's own id through `chain_settlements`, and both reach the same
+/// settlement and tenant. A job that names no settlement yet is refused, and the
+/// refusal says why.
+#[tokio::test]
+async fn the_reader_locates_a_settlement_by_job_id_and_names_the_door() {
+    let (Some(chain_url), Some(owner_url)) = (database_url(), owner_database_url()) else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let db = ChainDb::connect(&chain_url).await.expect("chain");
+    let f = |slot: u8| format!("7ec0de00-0035-4000-8000-{slot:012}");
+    let tenant = f(1);
+    for t in [
+        "chain_jobs",
+        "chain_settlements",
+        "chain_assets",
+        "assets",
+        "legal_entities",
+        "tenants",
+    ] {
+        let col = if t == "tenants" { "id" } else { "tenant_id" };
+        sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+            .bind(&tenant)
+            .execute(&owner)
+            .await
+            .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+    }
+    sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Locate Co','locate-p35')")
+        .bind(&tenant)
+        .execute(&owner)
+        .await
+        .expect("tenant");
+    sqlx::query(
+        "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+         values ($1::uuid,$2::uuid,'Locate Ltd','company','GB','LOCATE35')")
+        .bind(f(2)).bind(&tenant)
+        .execute(&owner).await.expect("entity");
+    sqlx::query(
+        "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+         values ($1::uuid,$2::uuid,$3::uuid,'Locate Ordinaries','equity_share',100)",
+    )
+    .bind(f(3))
+    .bind(&tenant)
+    .bind(f(2))
+    .execute(&owner)
+    .await
+    .expect("asset");
+    let chain_asset: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+         values ($1::uuid,$2::uuid,'ZZLOCATE35',100,'complete',9400) returning id",
+    )
+    .bind(&tenant)
+    .bind(f(3))
+    .fetch_one(&owner)
+    .await
+    .expect("chain asset");
+    let mut r = vec![0u8; 32];
+    r[0] = 0x7e;
+    let settlement: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_settlements (tenant_id, origin, chain_asset_id, settlement_ref)
+         values ($1::uuid,'external',$2,$3) returning id",
+    )
+    .bind(&tenant)
+    .bind(chain_asset)
+    .bind(&r)
+    .fetch_one(&owner)
+    .await
+    .expect("settlement");
+    let job: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id)
+         values ($1::uuid,'ingest',$2,'queued',$3) returning id",
+    )
+    .bind(&tenant)
+    .bind(settlement.to_string())
+    .bind(settlement)
+    .fetch_one(&owner)
+    .await
+    .expect("job");
+    let tenant_id: uuid::Uuid = tenant.parse().unwrap();
+
+    let by_job = fiamora_chain_gateway::chain::locate_settlement(&db, job)
+        .await
+        .expect("a job id resolves");
+    assert_eq!(by_job.looked_in, "chain_jobs");
+    assert_eq!(
+        (by_job.settlement_id, by_job.tenant),
+        (settlement, tenant_id)
+    );
+    assert!(by_job
+        .line(job)
+        .starts_with("looked in  : chain_jobs — job "));
+
+    let by_settlement = fiamora_chain_gateway::chain::locate_settlement(&db, settlement)
+        .await
+        .expect("a settlement id resolves");
+    assert_eq!(by_settlement.looked_in, "chain_settlements");
+    assert_eq!(
+        (by_settlement.settlement_id, by_settlement.tenant),
+        (settlement, tenant_id)
+    );
+
+    // A settle job that has not run names an ORDER, not a settlement.
+    let unrun: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
+         values ($1::uuid,'settle',$2,'queued') returning id",
+    )
+    .bind(&tenant)
+    .bind(f(9))
+    .fetch_one(&owner)
+    .await
+    .expect("settle job");
+    let err = fiamora_chain_gateway::chain::locate_settlement(&db, unrun)
+        .await
+        .expect_err("an order reference is not a settlement");
+    assert!(
+        format!("{err}").contains("names no settlement yet"),
+        "the refusal says why: {err}"
+    );
+
+    for t in [
+        "chain_jobs",
+        "chain_settlements",
+        "chain_assets",
+        "assets",
+        "legal_entities",
+        "tenants",
+    ] {
+        let col = if t == "tenants" { "id" } else { "tenant_id" };
+        sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+            .bind(&tenant)
+            .execute(&owner)
+            .await
+            .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+    }
+}
+
+/// P46 — `Config::from_env` IS THE ONLY LOADER, as a test rather than a habit
+/// (ruling 35). Every production source file is read; the text before its first
+/// `#[cfg(test)]` is production, and in that text `dotenvy::` and the database
+/// URL variable appear in `config.rs` and nowhere else. A command that grew its
+/// own `.env` read, or its own `CHAIN_DATABASE_URL`, would be a second loader —
+/// and a second loader is how one command came to need a pre-sourced shell.
+#[test]
+fn config_from_env_is_the_only_loader() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut offenders = Vec::new();
+    let mut files = 0usize;
+    for entry in std::fs::read_dir(&dir).expect("read src") {
+        let path = entry.expect("entry").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        files += 1;
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let text = std::fs::read_to_string(&path).expect("read a source file");
+        let production = text.split("#[cfg(test)]").next().unwrap_or("");
+        for (n, line) in production.lines().enumerate() {
+            let t = line.trim_start();
+            if t.starts_with("//") {
+                continue;
+            }
+            let loader = t.contains("dotenvy::");
+            let url = t.contains("env::var(\"CHAIN_DATABASE_URL\")");
+            if (loader || url) && name != "config.rs" {
+                offenders.push(format!("{name}:{} — {}", n + 1, t));
+            }
+        }
+    }
+    assert!(
+        files > 5,
+        "the scan found almost no source files in {}",
+        dir.display()
+    );
+    assert!(
+        offenders.is_empty(),
+        "a second loader or a second database-URL read outside config.rs:\n  {}",
+        offenders.join("\n  ")
+    );
 }

@@ -31,7 +31,7 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
 // MOVED, NOT COPIED (#PR6). `walkthrough.mjs` drives the same forms and the same
@@ -84,6 +84,37 @@ const ORIGIN = `${HTTPS ? "https" : "http"}://localhost:${PORT}`;
 // so nothing in this process can chain it to a real root. Scoped to a harness
 // talking to its own child on localhost.
 if (HTTPS) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+/*
+ * NEXT'S DEV SERVER PUBLISHES THE REQUEST'S COOKIE JAR — measured 2026-09-08 on
+ * Next 15.5 under `next dev`, fetching /signed-in/issuance with a session. The
+ * page source carried this row (value elided here, 397 characters in the run):
+ *
+ *   6b:[\"fiamora_session\",{\"name\":\"fiamora_session\",\"value\":\"eyJhbGciOi…\"}]
+ *
+ * It is React Flight's DEBUG INFO for the `cookies()` promise the page awaited —
+ * it sits beside `webpack-internal:///(rsc)/…` owner-stack frames, which only a
+ * dev build emits — and it carries every request cookie's name and value, ours
+ * included; a crafted `fiamora_invite_link` appeared the same way on a page
+ * that rendered no box for it. Two negative sweeps here (P43: no invitation
+ * token in the source; P44: no session value in the source) would fail in dev
+ * on that row alone, for a reason that is Next's and not the app's.
+ *
+ * So in dev mode, and ONLY in dev mode, those sweeps look at the page with
+ * exactly those rows removed. The carve-out is the row's own shape — a cookie's
+ * name twice, then its value — so a value rendered into markup or serialised
+ * as a prop is NOT inside it and still fails. Under `--start` nothing is
+ * removed and the sweeps make the production claim about the whole source.
+ * (`--start` cannot currently serve a page at all — the stub identity provider
+ * refuses to construct in production — which is recorded in commit 22's report
+ * rather than papered over here.) A guard-the-guard check at the first use
+ * asserts the row is still there to be carved out; the day it is not, the
+ * carve-out is retired rather than widened.
+ *
+ * MATCHED AGAINST THE PAYLOAD REASSEMBLED, not the raw HTML — see `pageSource`.
+ * The row example above is the decoded form; in the HTML it sits inside a JSON
+ * string literal, split across script tags wherever the stream flushed.
+ */
+const DEV_COOKIE_ROW = /"([A-Za-z_][\w-]*)",\{"name":"\1","value":"[^"\\]*"\}/g;
 // Declared up here, not beside `assertNoServerErrors`: that function is called
 // from top-level code far above its definition, and a `const` is in its temporal
 // dead zone until its own line runs. (The readiness gate's constants learned this
@@ -223,6 +254,10 @@ try {
   // 6. The session actually round-trips. This is the step that fails when the
   //    client would have refused the cookie, or when provisioning threw.
   const cookie = setCookie.split(";")[0];
+  // P44 — the session's NAME, for the guard-the-guard on the dev cookie-jar
+  // carve-out. The VALUES the sweeps look for are per response — see
+  // `sessionValuesOf`, and the mutation that made it so.
+  const sessionName = cookie.slice(0, cookie.indexOf("="));
   const signedIn = await fetch(`${ORIGIN}/signed-in`, {
     headers: { cookie },
     redirect: "manual",
@@ -352,11 +387,15 @@ try {
   const assetName = `Ordinary Shares ${runId}`;
   const offeringName = `Smoke Series A ${runId}`;
   const readIssuance = async () => {
-    const html = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+    const response = await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } });
+    const html = await response.text();
     // Swept on EVERY read rather than once at the end: this page grows and
     // shrinks forms as the chain fills in, and smoke reads it in eight different
     // states. Putting the sweep here covers all eight for free.
     assertActionsUnbound(html, issuanceUrl);
+    // P44, on the same footing: no session value this page could have held
+    // reaches its source.
+    assertNoSessionValue(html, sessionValuesOf(response, cookie), issuanceUrl);
     return html;
   };
 
@@ -1163,17 +1202,64 @@ try {
   const link = decodeURIComponent(linkJar.slice(linkJar.indexOf("=") + 1));
   assert(/^\/m\/[a-z0-9-]+\/join\?invite=.+/.test(link), "no invitation link in the cookie");
 
-  // The box renders from the cookie, so the operator can actually copy it.
-  // Asserted on the BOX, not merely on the link string. The link can appear in a
-  // response for reasons that have nothing to do with the operator being able to
-  // read it — a mutation of the render proved exactly that by passing while the
-  // box was gone. The copy prompt only exists when the box does.
-  const showsBox = (html) => html.includes("Copy this now") && html.includes(link);
+  // THE MASK (P43). The box renders from the cookie so the operator can copy the
+  // link — but the page shows the origin, the path and the token's last six
+  // characters, and hands the full link over only through the copy control's
+  // route. Asserted on the BOX, the MASK and the CONTROL together: the copy
+  // prompt only exists when the box does, the tail only when the mask was
+  // computed from THIS run's token, and the control is the way to the link.
+  const token = link.slice(link.indexOf("invite=") + "invite=".length);
+  const maskedTail = `……${token.slice(-6)}`;
+  const showsBox = (html) =>
+    html.includes("Copy this now") && html.includes(maskedTail) && html.includes("Copy link");
 
   const issuedPage = await (
     await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie: `${cookie}; ${linkJar}` } })
   ).text();
-  assert(showsBox(issuedPage), "the issuance page did not show the issued link");
+  assert(showsBox(issuedPage), "the issuance page did not show the issued link's box, mask and copy control");
+
+  // AND THE TOKEN IS NOWHERE IN THE SOURCE (rule 19). Not in the markup, and
+  // not in the RSC payload as a prop to the copy control — a client component's
+  // props are published whether or not they render. This is the property; the
+  // mask above is only what a reader sees. `pageSource` removes Next's dev-only
+  // cookie-jar rows (its docblock has the measurement); every other appearance
+  // of the token fails here.
+  const issuedSource = pageSource(issuedPage);
+  assert(
+    !issuedSource.includes(token),
+    "the full invitation token reached the issuance page's source — masked on screen, published in the payload",
+  );
+  assert(!issuedSource.includes(link), "the full invitation link reached the issuance page's source");
+  // The carve-out must not have eaten the box, or the negatives above are vacuous.
+  assert(showsBox(issuedSource), "the dev cookie-jar carve-out removed more than cookie rows");
+  if (MODE === "dev") {
+    // GUARD THE GUARD. The carve-out exists because Next's dev server emits that
+    // row; this asserts it still does, on THIS run's session cookie. The day it
+    // stops, this fails — and the answer is to re-measure and retire the
+    // carve-out, never to widen it.
+    const rows = flightOf(issuedPage).match(DEV_COOKIE_ROW) ?? [];
+    assert(
+      rows.some((row) => row.includes(`"${sessionName}"`)),
+      "Next's dev cookie-jar row was not found where it was measured (see pageSource) — re-measure before trusting the sweeps",
+    );
+  }
+
+  // THE ROUTE THE COPY CONTROL FETCHES: the full link, absolute on this origin,
+  // for the browser holding the cookie; 404 without the cookie; 401 without a
+  // session. `no-store`, because a cached credential has a second home.
+  const linkRoute = `${ORIGIN}/signed-in/issuance/invite-link`;
+  const handed = await fetch(linkRoute, { headers: { cookie: `${cookie}; ${linkJar}` } });
+  assert(handed.status === 200, `the link route answered ${handed.status} to the browser holding the cookie`);
+  assert(/no-store/i.test(handed.headers.get("cache-control") ?? ""), "the link route's answer is cacheable");
+  const { link: handedLink } = await handed.json();
+  assert(
+    handedLink === `${ORIGIN}${link}`,
+    `the link route handed back ${handedLink}, not the issued link on this origin`,
+  );
+  const withoutLink = await fetch(linkRoute, { headers: { cookie } });
+  assert(withoutLink.status === 404, `the link route answered ${withoutLink.status} with no link cookie, expected 404`);
+  const noSession = await fetch(linkRoute, { redirect: "manual" });
+  assert(noSession.status === 401, `the link route answered ${noSession.status} to no session, expected 401`);
 
   // AND it survives another section's flash message. That papercut is what
   // surfaced the whole defect: with one query-string slot, drafting an offering
@@ -1203,12 +1289,12 @@ try {
     "a crafted invite-link cookie rendered the copy box — the shape check is not guarding",
   );
   // Asserted on the BOX only, deliberately. The crafted value does appear
-  // elsewhere in the response — Next serialises the request cookie jar into the
-  // RSC flight payload — but that is Next's behaviour with the requester's own
-  // cookies, not this guard's business, and asserting on it would make this test
-  // fail for reasons that have nothing to do with the shape check. What this
-  // proves is the only thing it should: a non-conforming value renders no box.
-  log("operator created an invitation; the link is in a cookie, not the URL");
+  // elsewhere in the response — Next's dev server serialises the request cookie
+  // jar into the RSC flight payload (measured; see `pageSource`) — but that is
+  // Next's behaviour with the requester's own cookies, not this guard's
+  // business. What this proves is the only thing it should: a non-conforming
+  // value renders no box.
+  log("operator created an invitation; the link is in a cookie, masked on the page, handed over by the route");
 
   const tenantsBefore = await tenantCount();
 
@@ -1747,9 +1833,10 @@ try {
        on conflict (order_id) where order_id is not null do nothing`,
       [investorChainAsset.tenant_id, orderRow.id, investorChainAsset.id],
     );
-    const withSettlement = await (
-      await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
-    ).text();
+    const withSettlementResponse = await fetch(`${ORIGIN}/m/${venueSlug}/invest`, {
+      headers: { cookie: inviteSession },
+    });
+    const withSettlement = await withSettlementResponse.text();
     assert(
       withSettlement.includes("Returned"),
       "a reverted settlement did not reach the investor in plain words",
@@ -1769,6 +1856,50 @@ try {
         `the investor surface leaked operator evidence: ${leaked}`,
       );
     }
+
+    // P39 — THE OPERATOR'S VOCABULARY NEVER REACHES THE INVESTOR, and the
+    // vocabulary is READ FROM ITS ONE HOME rather than retyped here (rule 15):
+    // `CHAIN_STATUS_WORDS` in the issuance sections' shared.tsx, and the
+    // `SettlementState` union in the chain module's views. A sweep over a copied
+    // list would agree with the copy forever, including about a fifth word.
+    //
+    // The chain words and the cleared mark are asserted as substrings — nothing
+    // on an investor's page has any business containing "chain: pending". The
+    // raw states are asserted as WORDS, case-sensitive: "Settled" is the
+    // investor's word for `settled` and must stay allowed, while a lowercase
+    // `settled` in the source is the column's value showing through.
+    const chainWords = wordsOf(
+      readFileSync(new URL("../src/app/signed-in/issuance/_components/shared.tsx", import.meta.url), "utf8"),
+      /export const CHAIN_STATUS_WORDS[^{]*\{([^}]*)\}/,
+      /:\s*"([^"]+)"/g,
+    );
+    const stateWords = wordsOf(
+      readFileSync(new URL("../src/modules/chain/views.ts", import.meta.url), "utf8"),
+      /export type SettlementState =([^;]*);/,
+      /"([a-z]+)"/g,
+    );
+    assert(
+      chainWords.length >= 4 && stateWords.length >= 4,
+      `the vocabulary scan found ${chainWords.length} chain words and ${stateWords.length} states — a sweep over nothing agrees with everything`,
+    );
+    for (const word of [...chainWords, "· cleared", "cleared"]) {
+      assert(
+        !withSettlement.includes(word),
+        `the investor surface carries the operator's chain word "${word}"`,
+      );
+    }
+    for (const state of stateWords) {
+      assert(
+        !new RegExp(`\\b${state}\\b`).test(withSettlement),
+        `the investor surface carries the raw settlement state "${state}"`,
+      );
+    }
+    // P44 on the investor's page too: the session that fetched it is not in it.
+    assertNoSessionValue(
+      withSettlement,
+      sessionValuesOf(withSettlementResponse, inviteSession),
+      `/m/${venueSlug}/invest`,
+    );
     log("✓ an investor is told their settlement in plain words, and nothing more");
   }
 
@@ -2385,6 +2516,138 @@ function rulesetVersionFrom(html) {
  * not written. Driving them from one function means a new cookie is one call,
  * and forgetting the call is visible in a way a missing block never was.
  */
+/**
+ * P44 — NO SESSION VALUE IN A PAGE'S SOURCE.
+ *
+ * A page's true surface is its source, RSC payload included (rule 19). The
+ * session cookie is HttpOnly precisely so no script on the page can read it; a
+ * page that carried the value in its own source would hand it to any script
+ * anyway. Both the raw value and its URL-encoded form, because a cookie value
+ * can travel either way.
+ *
+ * Read through `pageSource`, which under `next dev` removes Next's own
+ * cookie-jar debug rows — measured, and documented on that constant — and under
+ * `--start` removes nothing.
+ */
+/**
+ * THE PAGE'S SOURCE AS THE PAGE MEANS IT: the markup, plus the RSC payload
+ * decoded and re-joined.
+ *
+ * Next streams the Flight payload into the HTML as a run of
+ * `<script>self.__next_f.push([1,"…"])</script>` tags, cut wherever the stream
+ * happened to flush. A value — or Next's cookie-jar row — that straddles a cut
+ * is not a contiguous string in the raw HTML, so a search over the raw HTML is
+ * right only when the cut falls somewhere harmless. With identical code the
+ * guard-the-guard passed twice and failed twice; that was the cut moving. So the
+ * chunks are decoded (each argument is a JSON array; `[1, text]` is a text
+ * chunk, `[3, base64]` bytes that did not decode alone) and re-joined, the
+ * dev carve-out runs on the joined payload, and the sweeps read markup plus
+ * payload. A token split across two chunks is found; a cookie row split across
+ * two chunks is carved. Neither was true before.
+ */
+function pageSource(html) {
+  const flight = flightOf(html);
+  return `${markupOf(html)}\n${MODE === "dev" ? flight.replace(DEV_COOKIE_ROW, "") : flight}`;
+}
+
+/** The Flight payload, re-joined from every chunk the page inlined. */
+function flightOf(html) {
+  const parts = [];
+  for (const [, body] of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) {
+    if (!body.includes("__next_f")) continue;
+    for (const literal of pushArgumentsOf(body)) {
+      const [kind, payload] = JSON.parse(literal);
+      if (kind === 1) parts.push(Buffer.from(payload, "utf8"));
+      else if (kind === 3) parts.push(Buffer.from(payload, "base64"));
+    }
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
+/**
+ * Each `.push(<json array>)` argument in a script body. Found by scanning
+ * brackets OUTSIDE strings: the array carries arbitrary page text, so there is
+ * no delimiter a regex could safely stop at.
+ */
+function pushArgumentsOf(body) {
+  const out = [];
+  let at = 0;
+  for (;;) {
+    const start = body.indexOf(".push([", at);
+    if (start === -1) return out;
+    let i = start + ".push(".length;
+    let depth = 0;
+    let inString = false;
+    for (; i < body.length; i += 1) {
+      const ch = body[i];
+      if (inString) {
+        if (ch === "\\") i += 1;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') inString = true;
+      else if (ch === "[") depth += 1;
+      else if (ch === "]") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    out.push(body.slice(start + ".push(".length, i + 1));
+    at = i + 1;
+  }
+}
+
+/** The HTML with the Flight script tags removed — what a reader sees, plus
+ *  every other script the page carries. */
+function markupOf(html) {
+  return html.replace(/<script(?:\s[^>]*)?>[\s\S]*?<\/script>/g, (tag) =>
+    tag.includes("__next_f") ? "" : tag,
+  );
+}
+
+function assertNoSessionValue(html, sessionValues, where) {
+  const source = pageSource(html);
+  for (const value of sessionValues) {
+    // The length floor guards the guard: a value a split got wrong would be
+    // short, and a sweep for the wrong string passes.
+    assert(value.length > 64, `a session value of ${value.length} characters — the P44 sweep would be looking for the wrong thing`);
+    assert(
+      !source.includes(value) && !source.includes(encodeURIComponent(value)),
+      `${where} carries the session cookie's value in its source (P44)`,
+    );
+  }
+}
+
+/**
+ * EVERY SESSION VALUE THE PAGE COULD HAVE HELD — the one this run SENT, and the
+ * one the middleware RENEWED on this very response.
+ *
+ * Found by a mutation, 2026-09-08. The first version swept for the sent value
+ * alone; a page mutated to render `cookies().get(session).value` passed it. The
+ * harness renews on every request (AUTH_SESSION_RENEW_AFTER_SECONDS=0), and
+ * Next merges a cookie set in middleware into the `cookies()` the page reads —
+ * so the page's jar held the RENEWED value, the sweep looked for the old one,
+ * and a real leak was invisible to it. A negative sweep is only as good as its
+ * knowledge of what it is sweeping for.
+ */
+function sessionValuesOf(response, sentJar) {
+  const values = [sentJar.slice(sentJar.indexOf("=") + 1)];
+  const renewed = cookieNamed(response.headers.getSetCookie?.() ?? [], "fiamora_session");
+  if (renewed) {
+    const pair = renewed.split(";")[0];
+    values.push(pair.slice(pair.indexOf("=") + 1));
+  }
+  return values;
+}
+
+/**
+ * The strings inside one block of a source file: `block` captures the block,
+ * `item` (global) captures each word within it. For sweeps that must read the
+ * app's vocabulary from the app rather than from a copy kept here.
+ */
+function wordsOf(source, block, item) {
+  const body = source.match(block)?.[1] ?? "";
+  return [...body.matchAll(item)].map((m) => m[1]);
+}
+
 function assertCookieShape(setCookie, base) {
   const wantSecure = ORIGIN.startsWith("https://");
   assert(/HttpOnly/i.test(setCookie), `${base} is not HttpOnly`);

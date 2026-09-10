@@ -87,6 +87,7 @@ export type {
   EvidenceRow,
   IngestedLegView,
   IngestedSettlementView,
+  IngestDisposition,
   SeatView,
   ServiceObservation,
   HoldingPosition,

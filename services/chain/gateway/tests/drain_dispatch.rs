@@ -49,23 +49,13 @@ const PARTICIPATION: &str = "e1111111-1111-4111-8111-111111111111";
 /// 32 bytes of nothing. Never used — no derivation completes before the dial fails.
 const MASTER: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The two URLs, or `None` with the skip line printed; under the gate, a panic.
 fn urls() -> Option<(String, String)> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-    let chain = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-        panic!(
-            "CI must provide CHAIN_DATABASE_URL and CHAIN_TEST_OWNER_DATABASE_URL; the \
-             one-shot dispatch guard must not skip here — it is the only thing driving \
-             the channel rider 2's defect lived in."
-        );
-    }
-    Some((chain?, owner?))
+    gate::database_urls().map(|u| (u.chain, u.owner))
 }
 
 /// A config pointing nowhere. The dial must fail, and fail locally.
@@ -99,7 +89,6 @@ async fn sweep(owner: &sqlx::PgPool) {
 #[tokio::test]
 async fn the_one_shot_drain_reaches_the_provision_runner() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -186,7 +175,6 @@ async fn the_one_shot_drain_reaches_the_provision_runner() {
 #[tokio::test]
 async fn a_named_claim_skips_an_older_queued_job() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: CHAIN_DATABASE_URL / CHAIN_TEST_OWNER_DATABASE_URL not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
@@ -254,4 +242,131 @@ async fn a_named_claim_skips_an_older_queued_job() {
     );
 
     sweep_tenant(&owner, TENANT_SELECTOR).await;
+}
+
+/// P15 — EVERY KIND THE DATABASE ALLOWS HAS A PLACE IN THE QUEUE.
+///
+/// # Not a mirror (rule 15)
+///
+/// Both sides are asked for themselves: the kinds come out of the
+/// `chain_jobs_kind_check` Postgres is enforcing, and the drainable list comes
+/// out of the binary. A kind added to the CHECK with no runner would be
+/// claimable but not executable — a job marked `done` that nobody ran, which is
+/// the worst outcome this dispatcher has — and a runner with no place in the
+/// queue is work that never happens. Either way this fails.
+///
+/// It is what makes "each kind lands with its runner" a mechanism instead of a
+/// habit: the migration and the runner have to arrive in the same commit or the
+/// gate is red.
+#[tokio::test]
+async fn every_kind_the_check_allows_is_drainable() {
+    let Some((_, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let body: String = sqlx::query_scalar(
+        "select pg_get_constraintdef(c.oid) from pg_constraint c
+           join pg_class t on t.oid = c.conrelid
+          where t.relname = 'chain_jobs' and c.conname = 'chain_jobs_kind_check'",
+    )
+    .fetch_one(&owner)
+    .await
+    .expect("the kind CHECK the database is enforcing");
+
+    // The quoted words inside the CHECK body, which is where the kinds are.
+    let mut from_check: Vec<String> = body
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .map(|s| s.to_string())
+        .collect();
+    from_check.sort();
+    from_check.dedup();
+    assert!(
+        from_check.len() > 5,
+        "parsed {from_check:?} out of {body:?} — a parse that finds nothing agrees with \
+         everything"
+    );
+
+    let mut drainable: Vec<String> = fiamora_chain_gateway::chain::drainable_kinds()
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+    drainable.sort();
+
+    assert_eq!(
+        from_check, drainable,
+        "the kinds the database allows and the kinds a drain will claim have diverged"
+    );
+}
+
+/// 22g.4 — `requeue-due` RETURNS A FAILED JOB WHOSE BACKOFF ELAPSED TO THE
+/// QUEUE, and says so in one line; with nothing due it says that. The same
+/// `jobs::requeue_due` `serve` runs every tick, through the same report text.
+#[tokio::test]
+async fn requeue_due_returns_an_elapsed_failed_job_and_names_the_count() {
+    let Some((chain_url, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    const TENANT_REQUEUE: &str = "e4444444-4444-4444-8444-444444444444";
+    sweep_tenant(&owner, TENANT_REQUEUE).await;
+    sqlx::query(
+        "insert into tenants (id, name, slug) values ($1::uuid,'Requeue Co','requeue-22g')",
+    )
+    .bind(TENANT_REQUEUE)
+    .execute(&owner)
+    .await
+    .expect("tenant");
+    // A failed job whose backoff has elapsed, and one whose backoff has not.
+    let due: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, last_error)
+         values ($1::uuid, 'provision_investor_account', $2, 'failed', now() - interval '1 minute', 'x')
+         returning id",
+    )
+    .bind(TENANT_REQUEUE)
+    .bind("e4444444-4444-4444-8444-000000000001")
+    .fetch_one(&owner)
+    .await
+    .expect("due job");
+    let later: uuid::Uuid = sqlx::query_scalar(
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, last_error)
+         values ($1::uuid, 'provision_investor_account', $2, 'failed', now() + interval '1 hour', 'x')
+         returning id",
+    )
+    .bind(TENANT_REQUEUE)
+    .bind("e4444444-4444-4444-8444-000000000002")
+    .fetch_one(&owner)
+    .await
+    .expect("later job");
+
+    let db = ChainDb::connect(&chain_url).await.expect("chain");
+    let n = fiamora_chain_gateway::jobs::requeue_due(&db)
+        .await
+        .expect("requeue");
+    assert!(
+        n >= 1,
+        "at least the elapsed job (other suites' due jobs may ride along): {n}"
+    );
+    let states: Vec<(uuid::Uuid, String)> = sqlx::query_as(
+        "select id, state from chain_jobs where tenant_id = $1::uuid order by domain_ref",
+    )
+    .bind(TENANT_REQUEUE)
+    .fetch_all(&owner)
+    .await
+    .expect("states");
+    assert_eq!(
+        states,
+        vec![(due, "queued".to_string()), (later, "failed".to_string())]
+    );
+
+    assert_eq!(
+        fiamora_chain_gateway::chain::requeue_report(0),
+        "nothing due"
+    );
+    assert_eq!(
+        fiamora_chain_gateway::chain::requeue_report(2),
+        "requeued 2 job(s) whose backoff elapsed"
+    );
+    sweep_tenant(&owner, TENANT_REQUEUE).await;
 }

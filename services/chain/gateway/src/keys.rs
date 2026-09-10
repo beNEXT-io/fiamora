@@ -106,6 +106,7 @@ impl DerivationLabel {
         Self("platform/tier0-mediator-auditor".into())
     }
 
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn as_str(&self) -> &str {
         &self.0
     }

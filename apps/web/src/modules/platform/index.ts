@@ -742,6 +742,39 @@ export class RulesetNotSelectedError extends Error {
 }
 
 /**
+ * Thrown when publishing would put a second PUBLISHED offering of one asset
+ * under a name the asset already has published — live, paused or completed
+ * (SPEC-0004 P42; the words sized to the rule by F-C3).
+ *
+ * The panel lists offerings as status + name + asset, so two offerings of one
+ * asset under one name cannot be told apart there, and every statement that
+ * cites an offering by name becomes ambiguous — the defect B17 refuses for
+ * assets, one level down. Refused at PUBLISH rather than at draft, on the Σ
+ * check's doctrine: drafts sketch, publishing enforces.
+ *
+ * WHY COMPLETED IS IN. A completed offering is not gone: its name is the name
+ * on every order, statement and event it produced, and investors hold what
+ * they bought under it. A second offering published under that name would be
+ * indistinguishable from it in the history — "Series A" would then name two
+ * different things that both sold. Paused is in for the plainer reason that
+ * unpausing would otherwise create the very pair this refuses.
+ *
+ * Carries the id of the offering that holds the name, so a caller can point at
+ * it; never its stored values.
+ */
+export class OfferingNameTakenError extends Error {
+  readonly name = "OfferingNameTakenError";
+  readonly liveOfferingId: string;
+  constructor(liveOfferingId: string) {
+    super(
+      "An offering of this asset has already been published under that name (live, paused or " +
+        "completed). Rename this draft so the two can be told apart.",
+    );
+    this.liveOfferingId = liveOfferingId;
+  }
+}
+
+/**
  * Offering statuses that count against an asset's supply: everything ever
  * published. Drafts are excluded deliberately — an operator may sketch more
  * than exists, and publishing is where reality is enforced.
@@ -910,6 +943,7 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
       .select({
         id: offerings.id,
         assetId: offerings.assetId,
+        name: offerings.name,
         status: offerings.status,
         tokensOffered: offerings.tokensOffered,
         currency: offerings.currency,
@@ -969,6 +1003,34 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
         asset.denominationCurrency,
       );
     }
+
+    // ONE LIVE NAME PER ASSET (SPEC-0004 P42), checked before the supply
+    // arithmetic for the currency check's reason: a name collision is a
+    // definitional fault, and "not enough tokens" would send the operator to
+    // fix the wrong thing. Under the asset's FOR UPDATE lock, so two same-named
+    // drafts publishing at once cannot both pass — the second reads a set that
+    // now includes the first.
+    //
+    // PUBLISHED, not merely live: a paused offering still holds its name, or
+    // unpausing it would create the very pair this refuses. Compared after
+    // `tidyName` (stored names are already tidied) and case-folded, so
+    // "  series   a " collides with "Series A". In code rather than a unique
+    // index, because the collision is on a case-folded, tidied form of one
+    // column among published rows only — a partial expression index would be a
+    // second copy of `tidyName` in SQL, and iron rule 7 forbids hand-written
+    // DDL besides.
+    const published = await tx
+      .select({ id: offerings.id, name: offerings.name })
+      .from(offerings)
+      .where(
+        and(
+          eq(offerings.assetId, offering.assetId),
+          inArray(offerings.status, [...PUBLISHED_STATUSES]),
+        ),
+      );
+    const wanted = foldName(offering.name);
+    const holder = published.find((o) => o.id !== offering.id && foldName(o.name) === wanted);
+    if (holder) throw new OfferingNameTakenError(holder.id);
 
     const allocated = await tx
       .select({ total: sql<string>`coalesce(sum(${offerings.tokensOffered}), 0)` })
@@ -1219,6 +1281,17 @@ function canonicalRegistrationRef(value: string): string {
  */
 function tidyName(value: string): string {
   return value.normalize("NFC").trim().replace(/\s+/g, " ");
+}
+
+/**
+ * The form two names are compared in when the question is "are these the same
+ * name": tidied, then case-folded. `toLowerCase` after NFC is the fold every
+ * Unicode-aware comparison here has used; a locale-specific fold would make
+ * "same name" depend on the server's locale, which is worse than the edge cases
+ * it would fix.
+ */
+function foldName(value: string): string {
+  return tidyName(value).toLowerCase();
 }
 
 const ENTITY_KINDS = [
@@ -3353,9 +3426,178 @@ export interface SettlementRefusalResult {
  * signed. Neither is a status column and neither is invented; `refusalRecorded`
  * is derived from a verdict row that exists.
  */
+export type { IngestDisposition } from "@/modules/chain";
+
 export interface IngestedForRefusal {
   readonly settlement: IngestedSettlementView;
   readonly refusalRecorded: boolean;
+}
+
+/**
+ * THE SETTLEMENT-TIME VERDICT — ADR-0020's second run, ruling 42(b).
+ *
+ * # Why this composition is `platform`'s and can be nowhere else
+ *
+ * It reads `chain` (which settlement, which order) and `compliance` (the
+ * ruleset, the engine, the verdict) and joins them. Those two are siblings at
+ * rank 2 and cannot import each other; `platform` is the only rank that may
+ * read both. The sidecar could not do it if it wanted to — C21 gives the chain
+ * role no grant on `verdicts` at all — which is what makes ADR-0020's
+ * Decision §2 structural rather than a discipline.
+ *
+ * # The same engine, judged under the offering's pinned ruleset
+ *
+ * Not a second policy. `evaluate` is pure and is handed the pinned definition,
+ * exactly as the order-time path hands it — so a settlement judged today and
+ * the same settlement replayed in five years reach the same answer, which is
+ * the whole point of pinning.
+ *
+ * # It writes whichever letter the rules give
+ *
+ * `allowed` comes back from the engine and goes into the verdict unchanged. A
+ * path that only ever recorded approvals would be a rubber stamp with a rules
+ * engine bolted to its side, and the composite FK would happily sign it.
+ */
+export interface SettlementJudgment {
+  readonly verdictId: string;
+  readonly settlementId: string;
+  readonly allowed: boolean;
+  readonly reasons: readonly string[];
+  readonly rulesetVersion: string;
+  readonly subjectId: string;
+  readonly deduplicated: boolean;
+}
+
+/** The reference a settlement's judgment is recorded under — one per settlement. */
+export function settlementJudgmentReference(settlementId: string): string {
+  return `settlement.judged:${settlementId}`;
+}
+
+/**
+ * Judges a platform settlement at settlement time and raises the mediate job.
+ *
+ * Reads under the tenant's own scope; the caller supplies the tenant because
+ * establishing one is an authority question and this composition is not the
+ * place that answers it (invariant 1).
+ */
+export async function judgeSettlement(
+  tenantId: string,
+  orderId: string,
+): Promise<SettlementJudgment> {
+  // THE SETTLEMENT THROUGH THE SEAM, never through its tables. Iron rule 5:
+  // `platform` orchestrates and `chain` decides; a join across that line here
+  // would be the boundary quietly gone. The seam answers by ORDER, which is
+  // also the right way round — the platform judges an order's settlement, and
+  // the order is the thing it owns.
+  const settlement = await new ChainSeam().settlementFor({ tenantId, orderId });
+  if (!settlement) {
+    throw new Error(`order ${orderId} has raised no settlement yet — nothing to judge`);
+  }
+  if (settlement.origin !== "platform") {
+    throw new Error(
+      `settlement ${settlement.id} is origin='${settlement.origin}'. A settlement-time verdict ` +
+        `names an investor as its subject, and a stranger's settlement has none of ours; it is ` +
+        `judged through the operator's queue, where ruling 31 put that decision.`,
+    );
+  }
+  if (settlement.verdictId) {
+    throw new Error(
+      `settlement ${settlement.id} already carries verdict ${settlement.verdictId} — a second ` +
+        `judgment is not this act's to make`,
+    );
+  }
+
+  // AND THE REST FROM `platform`'s OWN TABLES.
+  const facts = await withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        participationId: orders.participationId,
+        tokens: orders.tokens,
+        offeringId: offerings.id,
+        rulesetVersion: offerings.rulesetVersion,
+        userId: participations.userId,
+        investorCategory: participations.investorCategory,
+        jurisdiction: participations.jurisdiction,
+        // THE PARTICIPATION'S OWN SNAPSHOT, not `kyc_cases`. That table is
+        // `compliance`'s and `module-boundaries` caught the reach — correctly.
+        // `participations.verified_at` is written when a case is approved, so
+        // the fact is already on this side of the line and needed no crossing.
+        verifiedAt: participations.verifiedAt,
+      })
+      .from(orders)
+      .innerJoin(
+        offerings,
+        and(eq(offerings.tenantId, orders.tenantId), eq(offerings.id, orders.offeringId)),
+      )
+      .innerJoin(
+        participations,
+        and(
+          eq(participations.tenantId, orders.tenantId),
+          eq(participations.id, orders.participationId),
+        ),
+      )
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
+      .limit(1);
+    return rows[0] ?? null;
+  });
+  if (!facts) throw new Error(`order ${orderId} is not in tenant ${tenantId}`);
+  const subjectId = facts.userId;
+  if (!subjectId) throw new Error(`the order's participation names no user`);
+  if (!facts.rulesetVersion) {
+    throw new Error(
+      `the offering behind order ${orderId} pins no ruleset version — a settlement-time ` +
+        `verdict is ruleset-JUDGED, and 0043 refuses one without a version`,
+    );
+  }
+
+  // THE PINNED DEFINITION, not a live lookup — the same discipline the
+  // order-time path keeps, and the reason a verdict replays identically years
+  // later (ADR-0016).
+  const definitions = await resolveDefinitions(tenantId, [facts.rulesetVersion]);
+  const definition = definitions.get(facts.rulesetVersion);
+  if (!definition) {
+    throw new Error(`ruleset ${facts.rulesetVersion} does not resolve in tenant ${tenantId}`);
+  }
+
+  const outcome = evaluate({
+    action: "SETTLE",
+    subject: {
+      investorCategory: facts.investorCategory,
+      jurisdiction: facts.jurisdiction,
+      verifiedAt: facts.verifiedAt,
+    },
+    definition,
+    rulesetVersion: facts.rulesetVersion,
+  });
+
+  const { verdictId, deduplicated } = await recordVerdict({
+    tenantId,
+    subjectId,
+    action: "SETTLE",
+    allowed: outcome.allowed,
+    reasons: outcome.reasons,
+    rulesetVersion: facts.rulesetVersion,
+    context: {
+      settlementId: settlement.id,
+      orderId,
+      offeringId: facts.offeringId,
+      tokens: facts.tokens.toString(),
+    },
+    reference: settlementJudgmentReference(settlement.id),
+  });
+
+  return {
+    verdictId,
+    settlementId: settlement.id,
+    allowed: outcome.allowed,
+    reasons: outcome.reasons,
+    // THE OFFERING'S PINNED VERSION, which this function proved non-null
+    // above. `EvaluationResult.rulesetVersion` is nullable because a GRANT_
+    // carries none, and a settlement-time judgment is never one.
+    rulesetVersion: facts.rulesetVersion,
+    subjectId,
+    deduplicated,
+  };
 }
 
 /** The reference a settlement's refusal is recorded under. ONE definition,

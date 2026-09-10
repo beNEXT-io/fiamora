@@ -670,11 +670,18 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       );
       expect(isAccepted(mediated), JSON.stringify(mediated)).toBe(true);
 
+      // AND THE SETTLEMENT IS NAMED IN ITS OWN COLUMN — P34's web half. The
+      // reader's lookup (`chain_jobs.settlement_id`) has more than one door only
+      // if every settlement-bearing producer fills it; the seam produces
+      // `mediate` and used to leave it null, so the mediate job could be found
+      // by parsing `domain_ref` and no other way. `settle` cannot fill it — its
+      // settlement does not exist until the worker creates it — and is not
+      // asserted here.
       const { rows } = await owner.query(
-        `select domain_ref from chain_jobs where kind = 'mediate' and tenant_id = $1`,
+        `select domain_ref, settlement_id from chain_jobs where kind = 'mediate' and tenant_id = $1`,
         [TENANT_A],
       );
-      expect(rows).toEqual([{ domain_ref: `${settlementId}:${verdictId}` }]);
+      expect(rows).toEqual([{ domain_ref: `${settlementId}:${verdictId}`, settlement_id: settlementId }]);
 
       // AND THE OUTCOME IS IN THE PARAMS, as a named value. The runner derives
       // its `accept` from this after the FK has confirmed the verdict said it

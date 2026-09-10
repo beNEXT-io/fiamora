@@ -57,6 +57,33 @@ const EXAMPLE = path.join(SERVICE, ".env.example");
  */
 const CUSTODY_PROVISIONED = existsSync(ENV);
 
+/**
+ * R51 — UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST. `pnpm chain` runs
+ * vitest with `CHAIN_GATE=1` and CI sets it in the job's env (provisioning the
+ * custody file first). Off the gate a missing `.env` is still a skip that says
+ * so; under it, the same absence is a failure naming the rule, because the gate
+ * promised custody and a skip would leave the run green with these three never
+ * executed.
+ */
+const UNDER_GATE = process.env.CHAIN_GATE === "1" || Boolean(process.env.CI);
+
+/** `it`, gated on custody: run when provisioned, FAIL under the gate, skip otherwise. */
+function provisioned(name: string, fn: () => Promise<void>): void {
+  if (CUSTODY_PROVISIONED) {
+    it(name, fn);
+  } else if (UNDER_GATE) {
+    it(name, () => {
+      throw new Error(
+        `R51 — UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST: ${ENV} is not provisioned and ` +
+          "CHAIN_GATE=1 (or CI) is set. The gate promised custody; provision the file (CI copies " +
+          ".env.example to .env at mode 600) or run off the gate.",
+      );
+    });
+  } else {
+    it.skip(name, fn);
+  }
+}
+
 /** True when git would refuse to track `p`. Asked of git, not of the file. */
 function ignored(p: string): boolean {
   try {
@@ -153,7 +180,9 @@ describe("SPEC-0004 C4/C8: the chain sidecar's custody posture", () => {
     console.info(
       CUSTODY_PROVISIONED
         ? "services/chain/.env present — custody assertions active"
-        : "services/chain/.env absent — custody assertions SKIPPED (expected in CI)",
+        : UNDER_GATE
+          ? "services/chain/.env absent UNDER THE GATE — custody assertions FAIL (R51)"
+          : "services/chain/.env absent — custody assertions SKIPPED (off the gate)",
     );
   });
 
@@ -170,7 +199,7 @@ describe("SPEC-0004 C4/C8: the chain sidecar's custody posture", () => {
     expect(populated, "keys carrying a value in the committed example").toEqual([]);
   });
 
-  it.skipIf(!CUSTODY_PROVISIONED)("keeps the master seed readable by its owner alone", async () => {
+  provisioned("keeps the master seed readable by its owner alone", async () => {
     // Compared as a NUMBER against an octal literal, not as a zero-padded
     // string. The string form wanted `padStart(3, "0")`, and `money-boundary`
     // rightly flagged that: it scans `modules/` for a hardcoded pad width, and
@@ -183,7 +212,7 @@ describe("SPEC-0004 C4/C8: the chain sidecar's custody posture", () => {
     ).toBe(0o600);
   });
 
-  it.skipIf(!CUSTODY_PROVISIONED)("documents every key it uses", async () => {
+  provisioned("documents every key it uses", async () => {
     const example = await readFile(EXAMPLE, "utf8");
     const local = await readFile(ENV, "utf8");
 
@@ -195,7 +224,7 @@ describe("SPEC-0004 C4/C8: the chain sidecar's custody posture", () => {
     );
   });
 
-  it.skipIf(!CUSTODY_PROVISIONED)(
+  provisioned(
     "permits a single master seed only while the network is a testnet (C4)",
     async () => {
     const local = await readFile(ENV, "utf8");

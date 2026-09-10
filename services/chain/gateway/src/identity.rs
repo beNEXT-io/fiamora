@@ -46,6 +46,7 @@ const TESTNET_ONBOARDING: &str = "https://pnlytqkx.testnet-onboarding.polymesh.l
 pub struct Did(pub [u8; 32]);
 
 impl Did {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub fn hex(&self) -> String {
         format!("0x{}", hex::encode(self.0))
     }

@@ -33,11 +33,22 @@ use crate::db::ChainDb;
 /// A claimed unit of work.
 #[derive(Debug, Clone)]
 pub struct Job {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub id: Uuid,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub tenant_id: Uuid,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub kind: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub domain_ref: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub attempts: i32,
+    /// How many times this job has been EARLY — ruling 36. Never decrements.
+    /// See `defer`, and `chain_jobs.deferrals` in migration 0045.
+    pub deferrals: i32,
+    /// Of those waits, how many were the CHAIN ANSWERING "no such account" —
+    /// ruling 45(a). A strict subset of `deferrals`; see `defer_absent`.
+    pub absent_reads: i32,
     /// The command's own parameters (C29). See `chain_jobs.params`.
     pub params: Option<serde_json::Value>,
 }
@@ -111,7 +122,8 @@ pub async fn claim(db: &ChainDb, kind: &str, only: Option<Uuid>) -> Result<Optio
                         last_attempt_at = now()
                   where id = $1
                     and state = 'queued'
-              returning id, tenant_id, kind, domain_ref, attempts, params",
+              returning id, tenant_id, kind, domain_ref, attempts, deferrals,
+                        absent_reads, params",
             )
             .bind(id)
             .fetch_optional(&mut **tx)
@@ -125,6 +137,8 @@ pub async fn claim(db: &ChainDb, kind: &str, only: Option<Uuid>) -> Result<Optio
                 kind: r.get("kind"),
                 domain_ref: r.get("domain_ref"),
                 attempts: r.get("attempts"),
+                deferrals: r.get("deferrals"),
+                absent_reads: r.get("absent_reads"),
                 params: r.get("params"),
             }))
         })
@@ -244,6 +258,13 @@ pub async fn requeue_due(db: &ChainDb) -> Result<u64> {
 /// would burn the retry budget and lengthen the backoff of a job that has not
 /// failed at anything.
 ///
+/// THE WAIT IS COUNTED INSTEAD — ruling 36, migration 0045. `deferrals` goes up
+/// where `attempts` goes back down, and it never decrements. The two say
+/// different things and both are needed: `attempts` is "how many times has this
+/// been TRIED", `deferrals` is "how many times has it been EARLY". Nothing
+/// counted the second, so a job that had waited two hundred times looked exactly
+/// like one that waited once — and R36's bound is a bound on waiting.
+///
 /// `last_error` carries the reason. On a `queued` row it reads as "waiting
 /// because", not "failed because" — the state column is what disambiguates, and
 /// an operator with psql needs to see why a job keeps coming back.
@@ -256,6 +277,7 @@ pub async fn defer(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
                 "update chain_jobs
                     set state = 'queued',
                         attempts = greatest(attempts - 1, 0),
+                        deferrals = deferrals + 1,
                         next_attempt_at = now() + interval '30 seconds',
                         last_error = $2
                   where id = $1",
@@ -265,6 +287,44 @@ pub async fn defer(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
             .execute(&mut **tx)
             .await
             .context("defer a job whose precondition is not met")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// A wait caused by the CHAIN ANSWERING that it has no such account.
+///
+/// # Why this is not a flag on `defer`
+///
+/// Ruling 45(a). `defer` counts waits; this counts the one KIND of wait that is
+/// evidence about the chain. The ingest's bound reads `absent_reads`, so a node
+/// outage — however long — can never spend it: three refused sockets say nothing
+/// whatsoever about whether a party is registered, and recording `unindexed`
+/// from them is a false statement about a party who may be perfectly well known.
+///
+/// Every absent read is also a deferral, which is why this increments both and
+/// why the CHECK `absent_reads <= deferrals` holds.
+pub async fn defer_absent(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
+    let id = job.id;
+    let why = why.to_string();
+    db.with_tenant(job.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "update chain_jobs
+                    set state = 'queued',
+                        attempts = greatest(attempts - 1, 0),
+                        deferrals = deferrals + 1,
+                        absent_reads = absent_reads + 1,
+                        next_attempt_at = now() + interval '30 seconds',
+                        last_error = $2
+                  where id = $1",
+            )
+            .bind(id)
+            .bind(&why)
+            .execute(&mut **tx)
+            .await
+            .context("defer a job whose party the chain says it does not know")?;
             Ok(())
         })
     })
@@ -404,6 +464,9 @@ pub fn legal_entity_from(params: Option<&serde_json::Value>) -> Result<uuid::Uui
 /// has stopped existing.
 #[cfg(test)]
 pub mod tests_support {
+    /// The committed job-row contract, `apps/web/src/modules/chain/__tests__/
+    /// fixtures/job-row.json`, parsed — the one file both the web and the
+    /// gateway tests read to agree on a job row's shape.
     pub fn committed_contract() -> serde_json::Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../apps/web/src/modules/chain/__tests__/fixtures/job-row.json");

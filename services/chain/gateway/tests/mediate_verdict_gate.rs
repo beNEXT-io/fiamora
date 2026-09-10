@@ -25,19 +25,13 @@ use fiamora_chain_gateway::keys::EnvMasterSeed;
 
 const MASTER: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// R51 — one text for every binary; see tests/common/gate.rs.
+#[path = "common/gate.rs"]
+mod gate;
+
+/// The two URLs, or `None` with the skip line printed; under the gate, a panic.
 fn urls() -> Option<(String, String)> {
-    dotenvy::from_path("../.env").ok();
-    dotenvy::from_path(".env").ok();
-    let chain = std::env::var("CHAIN_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    let owner = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty());
-    if (chain.is_none() || owner.is_none()) && std::env::var("CI").is_ok() {
-        panic!("CI must provide both database URLs; the verdict gate must not skip here.");
-    }
-    Some((chain?, owner?))
+    gate::database_urls().map(|u| (u.chain, u.owner))
 }
 
 /// Points nowhere. Reaching a node at all would mean the gate was skipped.
@@ -236,7 +230,6 @@ async fn job_row(owner: &sqlx::PgPool, job: uuid::Uuid) -> (String, Option<Strin
 #[tokio::test]
 async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -269,6 +262,123 @@ async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
     );
 }
 
+/// P17 — THE APPROVE SIDE, AGAINST AN ALLOWED `SETTLE` VERDICT.
+///
+/// # The runner needed no change, and that is worth recording
+///
+/// The plan gave commit 8 to "build the approve-side mediate". It was already
+/// built: `accept` is DERIVED from the linked outcome (ruling 26), so the same
+/// runner that signs a rejection signs an approval, and `an_outcome_that_the_
+/// verdict_did_not_give_fails_the_job` already proves the FK refuses a job that
+/// claims one when the verdict said the other. What was missing was a test that
+/// the APPROVE half is reachable with the letter PR 9 introduces.
+///
+/// # Why `SETTLE` rather than `INVEST`
+///
+/// The settlement-time verdict is a second run of the rules engine (C35), and
+/// its action is `SETTLE` — not `INVEST`, which is the order-time letter, and
+/// not a `GRANT_`, which is the unjudged family 0043 keeps ruleset-free. The
+/// runner is action-agnostic by design: it reads `allowed` and nothing else. So
+/// this proves the letter PR 9 writes passes the gate the sidecar enforces,
+/// while `verdicts` needs no new CHECK — 0043's biconditionals already bind a
+/// non-GRANT, non-REFUSE action to a ruleset version and a subject.
+#[tokio::test]
+async fn an_allowed_settle_verdict_passes_the_gate_and_links_as_approved() {
+    let Some((chain_url, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (tenant, settlement, _) = seed(&owner, 11, true).await;
+
+    let user: uuid::Uuid =
+        sqlx::query_scalar("select subject_id from verdicts where tenant_id = $1 limit 1")
+            .bind(tenant)
+            .fetch_one(&owner)
+            .await
+            .expect("the seeded subject");
+    let settle: uuid::Uuid = sqlx::query_scalar(
+        "insert into verdicts (tenant_id, subject_id, action, allowed, reasons,
+                               ruleset_version, context)
+         values ($1,$2,'SETTLE',true,'[]'::jsonb,'gate.1','{}'::jsonb) returning id",
+    )
+    .bind(tenant)
+    .bind(user)
+    .fetch_one(&owner)
+    .await
+    .expect("an allowed SETTLE verdict");
+
+    let job = enqueue_mediate(&owner, &tenant.to_string(), settlement, settle, "approved").await;
+    drain(&chain_url, job).await;
+
+    let linked: (Option<uuid::Uuid>, Option<bool>) =
+        sqlx::query_as("select verdict_id, verdict_allowed from chain_settlements where id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("read back");
+    assert_eq!(
+        linked,
+        (Some(settle), Some(true)),
+        "an allowed SETTLE must link as approved — `accept` is derived from this pair, so \
+         this IS the proof the mediator would sign accept=true"
+    );
+}
+
+/// P7 — THE MEDIATOR NEEDS NO RECORDED LEGS, AND RULING 36 MUST NOT CHANGE THAT.
+///
+/// The mediate runner reads the leg's ciphertext from the CHAIN, never from our
+/// tables: it is what the mediator's own encryption slice is carved out of, and
+/// a local copy could be stale in a way the proof would not survive. So a
+/// settlement we have never ingested is still refusable — which is the whole
+/// reason the refusal arc works against a stranger.
+///
+/// Asserted rather than assumed because ruling 36 gave the ingest three new
+/// terminal states, and the tempting next step is to make mediation wait for
+/// one. R25/R29 say it must not, and this is what would notice.
+#[tokio::test]
+async fn the_mediator_needs_no_recorded_legs() {
+    let Some((chain_url, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+    let (_, settlement, job) = seed(&owner, 12, true).await;
+
+    // THE FIXTURE'S OWN EMPTINESS, ASSERTED. Without this the test passes for
+    // whatever reason the fixture happens to have, and would go on passing if
+    // someone started planting legs in `seed`.
+    let legs: i64 =
+        sqlx::query_scalar("select count(*) from chain_settlement_legs where settlement_id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("count the legs");
+    assert_eq!(legs, 0, "this settlement has never been ingested");
+
+    drain(&chain_url, job).await;
+
+    let linked: Option<uuid::Uuid> =
+        sqlx::query_scalar("select verdict_id from chain_settlements where id = $1")
+            .bind(settlement)
+            .fetch_one(&owner)
+            .await
+            .expect("read back");
+    assert!(
+        linked.is_some(),
+        "the gate must pass with no leg recorded — mediation reads the chain, not our tables"
+    );
+    let (state, why) = job_row(&owner, job).await;
+    assert_eq!(state, "queued");
+    let why = why.unwrap_or_default();
+    assert!(
+        why.contains("no recorded mediator seat"),
+        "and it must wait on the SEAT, never on the legs; got {why:?}"
+    );
+    assert!(
+        !why.contains("leg"),
+        "a leg-shaped precondition here would be R25/R29 quietly reversed; got {why:?}"
+    );
+}
+
 /// RULING 31 END TO END — THE RUNNER ACCEPTS A REFUSAL SHAPED AS RULED.
 ///
 /// `REFUSE_SETTLEMENT` carries NO SUBJECT and NO RULESET VERSION, which is a
@@ -286,7 +396,6 @@ async fn a_persisted_verdict_passes_the_gate_and_is_linked() {
 #[tokio::test]
 async fn a_settlement_refusal_passes_the_gate_and_links_as_rejected() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -360,7 +469,6 @@ async fn a_settlement_refusal_passes_the_gate_and_links_as_rejected() {
 #[tokio::test]
 async fn the_mediator_seat_is_not_borrowed_from_a_sibling_asset() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -420,7 +528,6 @@ async fn the_mediator_seat_is_not_borrowed_from_a_sibling_asset() {
 #[tokio::test]
 async fn a_verdict_that_does_not_exist_fails_the_job_and_signs_nothing() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -467,7 +574,6 @@ async fn a_verdict_that_does_not_exist_fails_the_job_and_signs_nothing() {
 #[tokio::test]
 async fn the_verdict_key_is_composite_so_tenancy_rides_it() {
     let Some((_, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -502,7 +608,6 @@ async fn the_verdict_key_is_composite_so_tenancy_rides_it() {
 #[tokio::test]
 async fn a_verdict_from_another_tenant_is_refused_like_an_absent_one() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -566,7 +671,6 @@ async fn a_verdict_from_another_tenant_is_refused_like_an_absent_one() {
 #[tokio::test]
 async fn an_outcome_that_the_verdict_did_not_give_fails_the_job() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -627,7 +731,6 @@ async fn an_outcome_that_the_verdict_did_not_give_fails_the_job() {
 #[tokio::test]
 async fn an_unrecognised_outcome_is_refused_rather_than_defaulted() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -795,17 +898,24 @@ async fn seed_rejected(
     (tenant.parse().unwrap(), settlement)
 }
 
+/// A revert job, NAMING ITS SIDE — ruling 47.
+///
+/// The domain_ref was a bare settlement uuid, and the runner reverted the
+/// sender by assumption. It names the side now, because a revert discharges one
+/// side of one settlement and a bare reference cannot say which. These three
+/// tests are all about the SENDER's arc, so they say so.
 async fn enqueue_revert(
     owner: &sqlx::PgPool,
     tenant: uuid::Uuid,
     settlement: uuid::Uuid,
 ) -> uuid::Uuid {
     sqlx::query_scalar(
-        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
-         values ($1,'revert',$2::text,'queued') returning id",
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id)
+         values ($1,'revert',$2::text,'queued',$3) returning id",
     )
     .bind(tenant)
-    .bind(settlement.to_string())
+    .bind(format!("{settlement}:sender"))
+    .bind(settlement)
     .fetch_one(owner)
     .await
     .expect("revert job")
@@ -816,7 +926,6 @@ async fn enqueue_revert(
 #[tokio::test]
 async fn a_settlement_with_no_leg_of_ours_is_done() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -853,7 +962,6 @@ async fn a_settlement_with_no_leg_of_ours_is_done() {
 #[tokio::test]
 async fn the_revert_header_refuses_on_its_own_asset_not_the_tenants_first() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
@@ -869,22 +977,35 @@ async fn the_revert_header_refuses_on_its_own_asset_not_the_tenants_first() {
     .await
     .expect("strip the real asset's on-chain id");
 
-    // THE PLANT IS ONLY DECISIVE WHILE THE DECOY IS WHAT A TENANT-JOIN RETURNS.
-    // Asserted, because if that ever stopped holding this test would go green
-    // while proving nothing — the silence being the failure mode worth refusing.
-    let arbitrary: Option<i64> = sqlx::query_scalar(
-        "select ca.on_chain_asset_id from chain_settlements cs
+    // THE PLANT IS DECISIVE BECAUSE A WRONG ANSWER IS AVAILABLE, not because of
+    // which row comes back first.
+    //
+    // This asserted that the tenant-join's `limit 1` with no ORDER BY returns
+    // the DECOY, on the strength of insertion order. Physical order is not
+    // insertion order: free space reclaimed from any other test's deleted rows
+    // moves a tuple earlier, and the assertion then turns on something nothing
+    // in this file controls. MEASURED: five consecutive runs of this file gave
+    // FAIL, ok, FAIL, FAIL, FAIL with no change in between, always
+    // `left: None, right: Some(5807)` — `None` being the REAL asset, whose
+    // on-chain id was just stripped, arriving first.
+    //
+    // This is the second site of one species; the first was
+    // `interpret::tests::a_claim_attributes_its_delta_to_the_right_asset`,
+    // fixed in checkpoint A. Rule 9 counts the third as the one that gets
+    // missed, so the shape is worth naming: DO NOT ASSERT WHICH ROW AN
+    // UNORDERED PICK RETURNS. Assert that a wrong answer is reachable.
+    let candidates: i64 = sqlx::query_scalar(
+        "select count(*) from chain_settlements cs
            join chain_assets ca on ca.tenant_id = cs.tenant_id
-          where cs.id = $1 limit 1",
+          where cs.id = $1 and ca.on_chain_asset_id is not null",
     )
     .bind(settlement)
     .fetch_one(&owner)
     .await
-    .expect("what the old guessing join would pick");
+    .expect("how many wrong answers the old guessing join had available");
     assert_eq!(
-        arbitrary,
-        Some(5807),
-        "the decoy must be what an unordered tenant-join returns, or this pins nothing"
+        candidates, 1,
+        "the decoy must be present and burst, and the real asset stripped — otherwise a          guessing join has no wrong answer to give and this pins nothing"
     );
 
     let job = enqueue_revert(&owner, tenant, settlement).await;
@@ -905,7 +1026,6 @@ async fn the_revert_header_refuses_on_its_own_asset_not_the_tenants_first() {
 #[tokio::test]
 async fn our_leg_is_found_even_when_it_is_not_the_first() {
     let Some((chain_url, owner_url)) = urls() else {
-        eprintln!("SKIPPED: database URLs not set");
         return;
     };
     let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");

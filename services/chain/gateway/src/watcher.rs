@@ -32,7 +32,174 @@
 use anyhow::{Context, Result};
 use codec::{Decode, Encode};
 use polymesh_api_client::EnumInfo as _;
+use polymesh_api_client::{BlockHash, EventRecord};
+use std::future::Future;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// The runtime's event enum, named through the public door: the codegen's
+/// `RuntimeEvent` is private, but `ChainApi` carries it as an associated type,
+/// and `block_events` returns records of exactly this.
+pub type RuntimeEvent = <crate::Api as polymesh_api_client::ChainApi>::RuntimeEvent;
+
+/// WHERE THE WATCHER READS BLOCKS FROM.
+///
+/// A trait so the scan can be driven without a node (C54, P33a): the count of
+/// node reads a cycle costs, and which blocks cost a time read, are properties
+/// of the LOOP, and a loop that could only run against a socket could only be
+/// measured against one. Production implements it for `Api`; a test writes its
+/// own over a fake chain. No test double lives here.
+///
+/// `live()` is the one concession to tier 2: the classifier's live arm probes
+/// pallet storage through the real `Api`, and a source with no node says
+/// `None`, which the classifier already treats as "no live storage" (ruling 34).
+pub trait BlockSource {
+    /// The finalized head: its hash and its number.
+    fn finalized_head(&self) -> impl Future<Output = Result<(BlockHash, i64)>> + Send;
+    /// A block's hash, or `None` if this node cannot give it.
+    fn hash_at(&self, number: u32) -> impl Future<Output = Result<Option<BlockHash>>> + Send;
+    /// A block's events.
+    fn events_at(
+        &self,
+        hash: BlockHash,
+    ) -> impl Future<Output = Result<Vec<EventRecord<RuntimeEvent>>>> + Send;
+    /// The block's own clock: `Timestamp::Now` at that block's hash, in
+    /// milliseconds since the epoch (the runtime's `Moment`). Asked ONLY for
+    /// blocks that keep at least one event (P33a, R44).
+    fn time_at(&self, hash: BlockHash) -> impl Future<Output = Result<Option<i64>>> + Send;
+    /// The live node, for the classifier's storage probe. `None`: no node.
+    fn live(&self) -> Option<&crate::Api>;
+}
+
+impl BlockSource for crate::Api {
+    async fn finalized_head(&self) -> Result<(BlockHash, i64)> {
+        use crate::ChainApi as _;
+        let hash = self
+            .client()
+            .get_finalized_block()
+            .await
+            .context("read the finalized head")?;
+        let number = self
+            .client()
+            .get_block_header(Some(hash))
+            .await
+            .context("read the finalized head's header")?
+            .context("the finalized head has no header")?
+            .number;
+        Ok((hash, i64::from(number)))
+    }
+
+    async fn hash_at(&self, number: u32) -> Result<Option<BlockHash>> {
+        use crate::ChainApi as _;
+        self.client()
+            .get_block_hash(number)
+            .await
+            .context("resolve a block hash")
+    }
+
+    async fn events_at(&self, hash: BlockHash) -> Result<Vec<EventRecord<RuntimeEvent>>> {
+        use crate::ChainApi as _;
+        self.block_events(Some(hash))
+            .await
+            .context("read a block's events")
+    }
+
+    async fn time_at(&self, hash: BlockHash) -> Result<Option<i64>> {
+        let moment = self
+            .query_at(hash)
+            .timestamp()
+            .now()
+            .await
+            .context("read Timestamp::Now at the block")?;
+        Ok(Some(
+            i64::try_from(moment).context("the block's timestamp does not fit an i64")?,
+        ))
+    }
+
+    fn live(&self) -> Option<&crate::Api> {
+        Some(self)
+    }
+}
+
+/// A chain `Moment` (milliseconds since the epoch) as a timestamp, or `None`
+/// for a value the calendar cannot hold.
+pub fn moment_to_datetime(ms: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+}
+
+/// HOW A CONNECT IS RETRIED — P30. Bounded, doubling from `base`.
+///
+/// Five attempts two, four, eight and sixteen seconds apart is thirty seconds
+/// of patience: longer than a node's restart, shorter than an operator's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backoff {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    pub attempts: u32,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    pub base: Duration,
+}
+
+impl Backoff {
+    /// The watcher's policy.
+    pub const WATCH: Backoff = Backoff {
+        attempts: 5,
+        base: Duration::from_secs(2),
+    };
+
+    /// How long to wait after the `attempt`th failure (1-based).
+    pub fn delay_after(self, attempt: u32) -> Duration {
+        self.base * 2u32.saturating_pow(attempt.saturating_sub(1))
+    }
+}
+
+/// CONNECT, AND RETRY A FAILURE WITH BOUNDED BACKOFF — P30.
+///
+/// The watcher used to open a fresh connection per cycle and propagate the
+/// first failure, so the runbook's hand loop (`watch-once || break`) stopped on
+/// a single connect timeout — the 25761283 break the charter names. A timeout
+/// is a moment, not a verdict; this asks again, a bounded number of times, and
+/// says each time that it is doing so.
+///
+/// `connect`, `sleep` and `report` are injected so the policy is provable
+/// without a socket or a clock: the test hands in a connector that fails, a
+/// sleeper that records what it was asked to wait, and reads the lines back.
+pub async fn retry_connect<T, C, F, S, SF>(
+    policy: Backoff,
+    what: &str,
+    mut connect: C,
+    mut sleep: S,
+    mut report: impl FnMut(&str),
+) -> Result<T>
+where
+    C: FnMut() -> F,
+    F: Future<Output = Result<T>>,
+    S: FnMut(Duration) -> SF,
+    SF: Future<Output = ()>,
+{
+    let mut attempt = 1u32;
+    loop {
+        match connect().await {
+            Ok(t) => return Ok(t),
+            Err(e) if attempt < policy.attempts => {
+                let delay = policy.delay_after(attempt);
+                report(&format!(
+                    "{what}: connect failed (attempt {attempt} of {}), retrying in {}s — {e:#}",
+                    policy.attempts,
+                    delay.as_secs()
+                ));
+                sleep(delay).await;
+                attempt += 1;
+            }
+            Err(e) => {
+                return Err(e.context(format!(
+                    "{what}: connect failed on every one of {} attempts — the node stayed \
+                     unreachable",
+                    policy.attempts
+                )));
+            }
+        }
+    }
+}
 
 /// The pallet every settlement-lifecycle event belongs to, as the generated
 /// bindings name it. `EventRecord::name()` renders `"{pallet}.{variant}"`.
@@ -71,6 +238,96 @@ pub const SETTLEMENT_LEVEL_KINDS: [&str; 2] = [
     "ConfidentialAssets.SettlementStatusUpdated",
 ];
 
+/// THE ROSTER, CHECKED AGAINST THE METADATA IT CLAIMS TO DESCRIBE — P27.
+///
+/// # What is asserted, and what is not (F2)
+///
+/// Production keys on NAMES: `harvest_block` keeps a record when its
+/// `as_name()` is in `SETTLEMENT_KINDS`. A renamed event therefore stops
+/// matching and is never harvested — silently, forever, with every count on
+/// every surface still adding up. That is the exposure, so the roster is
+/// asserted against the vendored metadata's event list at boot, and a name the
+/// metadata does not carry is a refusal before any command runs.
+///
+/// Variant NUMBERS are not asserted in production. The typed decoder tracks a
+/// renumber on its own (`#[codec(index = …)]` is emitted from the metadata), so
+/// a number check here would guard a risk that is not there. The numbers ARE
+/// pinned for the tests, whose fixtures build event bytes by hand — that is
+/// `index_of`, and P28's test reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roster {
+    /// How many roster names the metadata carries. Equal to `total` whenever
+    /// this struct exists at all — a missing name is an error, not a count.
+    pub present: usize,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    pub total: usize,
+    /// The vendored artifact's spec version, so the line says WHICH metadata.
+    pub spec_version: u32,
+    /// The pallet's index in the runtime event enum — the first byte of every
+    /// event it emits. The test fixtures type this by hand; P28 pins it.
+    pub pallet_index: u8,
+    /// `(roster name, variant index)`, in roster order — the second byte.
+    pub index_of: Vec<(&'static str, u8)>,
+}
+
+impl Roster {
+    /// The boot line: `roster       : 10 of 10 present in metadata 8001000`.
+    pub fn line(&self) -> String {
+        format!(
+            "roster       : {} of {} present in metadata {}",
+            self.present, self.total, self.spec_version
+        )
+    }
+}
+
+/// The roster, checked. What the boot prologue runs.
+pub fn roster_check() -> Result<Roster> {
+    roster_check_for(&SETTLEMENT_KINDS)
+}
+
+/// As `roster_check`, for a roster the caller names — so the refusal has a test
+/// that does not need the metadata to be wrong.
+pub fn roster_check_for(kinds: &[&'static str]) -> Result<Roster> {
+    let vendored = crate::metadata::VendoredMetadata::load()?;
+    let events = crate::metadata::vendored_events(PALLET)?.with_context(|| {
+        format!(
+            "REFUSING: pallet {PALLET} is not in the vendored metadata (spec {}) — the \
+             roster and the runtime have drifted",
+            vendored.spec_version
+        )
+    })?;
+
+    let mut index_of = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let variant = kind
+            .strip_prefix(PALLET)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .with_context(|| format!("roster entry {kind:?} is not a {PALLET} event name"))?;
+        match events.variants.iter().find(|(name, _)| name == variant) {
+            Some((_, index)) => index_of.push((*kind, *index)),
+            None => {
+                let listed: Vec<&str> = events.variants.iter().map(|(n, _)| n.as_str()).collect();
+                anyhow::bail!(
+                    "REFUSING: {kind} is not in the vendored metadata — the roster and the \
+                     runtime have drifted. Metadata {} lists {PALLET} events: {}. A renamed \
+                     event would otherwise stop being harvested with every count still adding \
+                     up; fix the roster, or re-vendor and read what the chain now calls it.",
+                    vendored.spec_version,
+                    listed.join(", ")
+                );
+            }
+        }
+    }
+
+    Ok(Roster {
+        present: index_of.len(),
+        total: kinds.len(),
+        spec_version: vendored.spec_version,
+        pallet_index: events.pallet_index,
+        index_of,
+    })
+}
+
 /// One harvested event, in the chain's own coordinates.
 ///
 /// `payload` is the SCALE encoding of the runtime event, unaltered — the fact,
@@ -78,11 +335,17 @@ pub const SETTLEMENT_LEVEL_KINDS: [&str; 2] = [
 /// understand is still an event we hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Harvested {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub block_number: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub event_index: i32,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub kind: String,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub settlement_ref: [u8; 32],
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub leg_id: Option<i32>,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub payload: Vec<u8>,
 }
 
@@ -232,16 +495,20 @@ pub async fn commit_block(
     db: &crate::db::ChainDb,
     block_number: i64,
     events: &[Harvested],
+    block_time: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<u64> {
     let events = events.to_vec();
     db.untenanted_transaction(move |tx| {
         Box::pin(async move {
             let mut written = 0u64;
             for e in &events {
+                // THE BLOCK'S OWN CLOCK rides with every row of the block (P33):
+                // one read per kept block, the same value on each of its events.
                 let r = sqlx::query(
                     "insert into chain_events
-                         (block_number, event_index, kind, settlement_ref, leg_id, payload)
-                     values ($1, $2, $3, $4, $5, $6)
+                         (block_number, event_index, kind, settlement_ref, leg_id, payload,
+                          block_time)
+                     values ($1, $2, $3, $4, $5, $6, $7)
                      on conflict (block_number, event_index) do nothing",
                 )
                 .bind(e.block_number)
@@ -250,6 +517,7 @@ pub async fn commit_block(
                 .bind(e.settlement_ref.to_vec())
                 .bind(e.leg_id)
                 .bind(&e.payload)
+                .bind(block_time)
                 .execute(&mut **tx)
                 .await
                 .with_context(|| {
@@ -303,14 +571,24 @@ pub async fn cursor(db: &crate::db::ChainDb) -> Result<Option<i64>> {
 pub enum Classification {
     /// TIER 1 — ours by reference. We raised it, and the row proves it.
     Ours {
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         tenant_id: Uuid,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         settlement_id: Uuid,
     },
     /// TIER 2 — external, in one of our assets, found by decrypting a leg with
     /// our own seat key. R2's default-refuse pipeline owns it from here.
     External {
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         tenant_id: Uuid,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         chain_asset_id: Uuid,
+        #[allow(missing_docs)]
+        // P49 debt, allow-listed 2026-09-09 — document, then delete this line
         on_chain_asset_id: u32,
     },
     /// Neither. Other people's settlements are not ours to archive.
@@ -350,6 +628,8 @@ pub enum Classification {
     /// The interpreter can defer it. Dropping would be unrecoverable if the
     /// settlement is one of ours by adoption whose ingest has not yet written its
     /// row; a foreign event kept is inert, and a real event dropped is gone.
+    #[allow(missing_docs)]
+    // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Undecided { why: String },
 }
 
@@ -542,16 +822,52 @@ pub async fn owner_of_asset(
 /// watcher keeping up — or not — without reading the database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanReport {
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub from: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub to: i64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub blocks: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub harvested: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub ours: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub external: u64,
+    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub foreign: u64,
     /// Tier 2 could not decide — kept for the interpreter, never a halt.
     /// A rising count means the interpreter is behind the watcher.
     pub undecided: u64,
+    /// Node round trips the cycle made (P31): two per block scanned, plus the
+    /// head. Counted by the loop as it makes them, so the figure is what
+    /// happened rather than what the loop is believed to do.
+    pub node_reads: u64,
+    /// Wall-clock milliseconds the cycle took, head read to last commit.
+    pub elapsed_ms: u64,
+    /// Blocks whose time was read (P33a): exactly the blocks that kept an
+    /// event. Counted as made, like `node_reads`, and included in it.
+    pub time_reads: u64,
+}
+
+impl ScanReport {
+    /// The cost figure on the cycle line: measured, so the next number is a
+    /// measurement and not a guess (P31).
+    pub fn cost(&self) -> String {
+        if self.blocks == 0 {
+            return format!(
+                "{} ms, {} node reads, {} time reads",
+                self.elapsed_ms, self.node_reads, self.time_reads
+            );
+        }
+        format!(
+            "{} ms, {} ms/block, {} node reads, {} time reads",
+            self.elapsed_ms,
+            self.elapsed_ms / self.blocks,
+            self.node_reads,
+            self.time_reads
+        )
+    }
 }
 
 /// WHERE A WATCHER THAT HAS NEVER RUN SHOULD START.
@@ -599,25 +915,14 @@ pub async fn backfill_start(db: &crate::db::ChainDb, head: i64) -> Result<i64> {
 /// cursor advance so a crash mid-catch-up loses at most one block's work.
 pub async fn scan_once(
     db: &crate::db::ChainDb,
-    api: &crate::Api,
+    source: &impl BlockSource,
     seat: &polymesh_dart::EncryptionKeyPair,
     max_blocks: u64,
 ) -> Result<ScanReport> {
-    use crate::ChainApi as _;
-
-    let head_hash = api
-        .client()
-        .get_finalized_block()
-        .await
-        .context("read the finalized head")?;
-    let head = api
-        .client()
-        .get_block_header(Some(head_hash))
-        .await
-        .context("read the finalized head's header")?
-        .context("the finalized head has no header")?
-        .number;
-    let head = i64::from(head);
+    let started = Instant::now();
+    // TWO ROUND TRIPS for the head: chain_getFinalizedHead, then its header.
+    let (_, head) = source.finalized_head().await?;
+    let head_reads = 2u64;
 
     let from = match cursor(db).await? {
         Some(c) => c + 1,
@@ -627,11 +932,38 @@ pub async fn scan_once(
         return Ok(ScanReport {
             from,
             to: head,
+            node_reads: head_reads,
+            elapsed_ms: elapsed_ms(started),
             ..Default::default()
         });
     }
     let to = head.min(from + i64::try_from(max_blocks).unwrap_or(i64::MAX) - 1);
 
+    let mut report = scan_window(db, source, seat, from, to, head).await?;
+    report.node_reads += head_reads;
+    report.elapsed_ms = elapsed_ms(started);
+    Ok(report)
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// THE WINDOW ITSELF — `from..=to`, each block fetched, harvested, classified
+/// and committed. Separated from `scan_once` so a test can drive exactly the
+/// blocks it planted without the global cursor deciding where the window is.
+///
+/// `head` is only for the halt message. `node_reads` and `elapsed_ms` cover
+/// this window alone; `scan_once` adds the head's reads on top.
+pub async fn scan_window(
+    db: &crate::db::ChainDb,
+    source: &impl BlockSource,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    from: i64,
+    to: i64,
+    head: i64,
+) -> Result<ScanReport> {
+    let started = Instant::now();
     let catalogue = seat_catalogue(db).await?;
     let mut report = ScanReport {
         from,
@@ -641,12 +973,8 @@ pub async fn scan_once(
 
     for block in from..=to {
         let number = u32::try_from(block).context("block number does not fit a u32")?;
-        let Some(hash) = api
-            .client()
-            .get_block_hash(number)
-            .await
-            .context("resolve a block hash")?
-        else {
+        report.node_reads += 1;
+        let Some(hash) = source.hash_at(number).await? else {
             // HALTS LOUD, never skips. A block the node cannot give us is either
             // beneath a pruning horizon or a node fault, and both mean the
             // harvest would acquire a GAP — which is exactly the thing ruling 23's
@@ -660,8 +988,9 @@ pub async fn scan_once(
             );
         };
 
-        let records = api
-            .block_events(Some(hash))
+        report.node_reads += 1;
+        let records = source
+            .events_at(hash)
             .await
             .with_context(|| format!("read events for block {block}"))?;
         let harvested = harvest_block(block, &records)?;
@@ -669,7 +998,9 @@ pub async fn scan_once(
 
         if harvested.is_empty() {
             // Still commits: the cursor must move, or the block is consumed again.
-            commit_block(db, block, &[]).await?;
+            // NO TIME READ (P33a): an empty block costs the two reads above and
+            // nothing more.
+            commit_block(db, block, &[], None).await?;
             continue;
         }
 
@@ -685,7 +1016,7 @@ pub async fn scan_once(
         for event in harvested {
             let verdict = match known.get(&event.settlement_ref) {
                 Some(c) => c.clone(),
-                None => classify_by_key(db, Some(api), seat, &catalogue, &event).await?,
+                None => classify_by_key(db, source.live(), seat, &catalogue, &event).await?,
             };
             match verdict {
                 Classification::Ours { .. } => {
@@ -719,9 +1050,24 @@ pub async fn scan_once(
             }
         }
 
-        report.harvested += commit_block(db, block, &keep).await?;
+        // THE TIME READ, ONLY NOW — R44. A block that kept nothing (every event
+        // foreign) reaches here with an empty `keep` and costs no extra read; a
+        // block that kept something pays one read for all of its rows.
+        let block_time = if keep.is_empty() {
+            None
+        } else {
+            report.node_reads += 1;
+            report.time_reads += 1;
+            source
+                .time_at(hash)
+                .await
+                .with_context(|| format!("read the time of block {block}"))?
+                .and_then(moment_to_datetime)
+        };
+        report.harvested += commit_block(db, block, &keep, block_time).await?;
     }
 
+    report.elapsed_ms = elapsed_ms(started);
     Ok(report)
 }
 
@@ -844,18 +1190,34 @@ pub async fn classify_by_key(
                 ),
             })
         }
-        (None, Some(api)) => match api
-            .query()
-            .confidential_assets()
-            .settlement_leg_count(chain_ref.clone())
-            .await
-        {
-            Ok(c) => Some(c.unwrap_or(0)),
+        // THE PROBE ANSWERS "IS THIS SETTLEMENT STILL LIVE" AND NOTHING ELSE
+        // (§6a, narrowed). A count of zero — or an absent key — used to fall
+        // through to an empty loop and `Foreign`: a settlement whose legs the
+        // chain had cleaned up at Finalized was DROPPED as somebody else's. It
+        // is undecided, kept, and the interpreter's to defer.
+        (None, Some(api)) => match liveness(
+            api.query()
+                .confidential_assets()
+                .settlement_leg_count(chain_ref.clone())
+                .await
+                .map_err(|e| format!("{e}")),
+        ) {
+            Liveness::Live(count) => Some(count),
+            Liveness::NotLive => {
+                return Ok(Classification::Undecided {
+                    why: format!(
+                        "{} at block {} carries no legs and the chain holds none for its \
+                         settlement — finalized (legs are removed then) or never created. Not \
+                         decided from live storage; the reference is in the harvest.",
+                        event.kind, event.block_number
+                    ),
+                });
+            }
             // THIS IS THE WEDGE'S GRAVE — and what is buried here is the HALT,
             // not a diagnosis. The read failed; why it failed is open (see this
             // function's doc). Whatever the cause, one settlement we cannot read
             // must not stop the cursor for every settlement after it.
-            Err(e) => {
+            Liveness::Unreadable(e) => {
                 return Ok(Classification::Undecided {
                     // THE OBSERVATION, NOT A CAUSE. This string is read by a
                     // person at 3am; testifying to a cleanup nobody observed
@@ -951,6 +1313,29 @@ pub async fn classify_by_key(
     Ok(Classification::Foreign)
 }
 
+/// What the live leg-count probe is allowed to say — §6a's narrowing. It was a
+/// number that drove the loop; it is a liveness answer with the count riding
+/// along, and the two non-live answers are both `Undecided` upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Liveness {
+    /// The chain holds legs for the settlement: still live, this many.
+    Live(u32),
+    /// No legs in storage — finalized (they are removed then) or never created.
+    NotLive,
+    /// The read failed; the reason, as the client gave it.
+    Unreadable(String),
+}
+
+/// The probe's raw answer into a liveness verdict. Pure, so the mapping has a
+/// test without a node (the live arm itself is PR 9a's, see §6a).
+pub fn liveness(count: Result<Option<u32>, String>) -> Liveness {
+    match count {
+        Ok(Some(n)) if n > 0 => Liveness::Live(n),
+        Ok(_) => Liveness::NotLive,
+        Err(e) => Liveness::Unreadable(e),
+    }
+}
+
 /// A belt on the leg loop, not the authority.
 ///
 /// The authority is `MaxSettlementLegs`, read from the chain's constants — this
@@ -969,11 +1354,47 @@ mod tests {
     /// The runtime event's own SCALE shape, assembled by hand so the decoder can
     /// be exercised with no chain: `[pallet_index, variant_index, fields…]`.
     ///
-    /// 70 is `ConfidentialAssets`' index in the runtime's event enum, read from
-    /// the vendored metadata. If a runtime upgrade moves it, the first assertion
-    /// below fails by NAME — which is the failure we want, because the name is
-    /// what the watcher keys on and the index is only scaffolding for this test.
+    /// 70 is `ConfidentialAssets`' index in the runtime's event enum. TYPED BY
+    /// HAND, and pinned against the vendored metadata by
+    /// `the_fixture_numbers_are_the_metadatas` (P28): if a runtime upgrade moves
+    /// it, that test fails by name and number before any fixture here can pass
+    /// against the wrong bytes.
     const CONFIDENTIAL_ASSETS_INDEX: u8 = 70;
+
+    /// The ten variants the fixtures build bytes for, `(index, name)` — the
+    /// numbers F2 keeps OUT of production and IN the tests. One table, so the
+    /// pin below has one thing to compare with the metadata.
+    const FIXTURE_VARIANTS: [(u8, &str); 10] = [
+        (7, "ConfidentialAssets.SettlementCreated"),
+        (8, "ConfidentialAssets.SenderAffirmed"),
+        (9, "ConfidentialAssets.ReceiverAffirmed"),
+        (10, "ConfidentialAssets.MediatorAffirmed"),
+        (11, "ConfidentialAssets.MediatorRejected"),
+        (12, "ConfidentialAssets.SenderCounterUpdated"),
+        (13, "ConfidentialAssets.SenderAffirmationReverted"),
+        (14, "ConfidentialAssets.ReceiverAffirmationReverted"),
+        (15, "ConfidentialAssets.ReceiverClaimed"),
+        (16, "ConfidentialAssets.SettlementStatusUpdated"),
+    ];
+
+    /// P28 — THE FIXTURES' NUMBERS ARE THE METADATA'S.
+    ///
+    /// A renumbered event is handled correctly by the typed decoder and WRONGLY
+    /// by these fixtures, which would go on building bytes for the old variant
+    /// and passing. This is the assertion that fails first.
+    #[test]
+    fn the_fixture_numbers_are_the_metadatas() {
+        let roster = roster_check().expect("the roster is in the metadata");
+        assert_eq!(
+            roster.pallet_index, CONFIDENTIAL_ASSETS_INDEX,
+            "the pallet index the fixtures type is not the metadata's"
+        );
+        let pinned: Vec<(&str, u8)> = FIXTURE_VARIANTS.iter().map(|(i, n)| (*n, *i)).collect();
+        assert_eq!(
+            roster.index_of, pinned,
+            "a variant number the fixtures type is not the metadata's"
+        );
+    }
 
     fn event_bytes(variant: u8, fields: &[u8]) -> Vec<u8> {
         let mut v = vec![CONFIDENTIAL_ASSETS_INDEX, variant];
@@ -992,13 +1413,9 @@ mod tests {
         v
     }
 
-    /// THE RUNTIME EVENT, NAMED THROUGH A PUBLIC DOOR.
-    ///
-    /// The codegen's `RuntimeEvent` is private, but `ChainApi` — which is public
-    /// and re-exported by this crate — carries it as an associated type. So the
-    /// tests decode through the SAME type `block_events` returns, which is the
-    /// point: a guard that read anything else would be checking a stand-in.
-    type RuntimeEvent = <crate::Api as polymesh_api_client::ChainApi>::RuntimeEvent;
+    // `RuntimeEvent` is the crate's public alias (see the module top): the tests
+    // decode through the SAME type `block_events` returns, which is the point —
+    // a guard that read anything else would be checking a stand-in.
 
     fn decode_record(bytes: &[u8]) -> Result<polymesh_api_client::EventRecord<RuntimeEvent>> {
         polymesh_api_client::EventRecord::<RuntimeEvent>::decode(&mut &bytes[..])
@@ -1052,16 +1469,9 @@ mod tests {
         let r = a_ref();
 
         // The eight per-leg kinds: LegRef { settlement, leg_id }.
-        for (variant, kind) in [
-            (8u8, "ConfidentialAssets.SenderAffirmed"),
-            (9, "ConfidentialAssets.ReceiverAffirmed"),
-            (10, "ConfidentialAssets.MediatorAffirmed"),
-            (11, "ConfidentialAssets.MediatorRejected"),
-            (12, "ConfidentialAssets.SenderCounterUpdated"),
-            (13, "ConfidentialAssets.SenderAffirmationReverted"),
-            (14, "ConfidentialAssets.ReceiverAffirmationReverted"),
-            (15, "ConfidentialAssets.ReceiverClaimed"),
-        ] {
+        // The eight per-leg variants: FIXTURE_VARIANTS minus the two
+        // settlement-level ones at either end.
+        for (variant, kind) in FIXTURE_VARIANTS[1..9].iter().copied() {
             let mut fields = r.to_vec();
             fields.push(3); // leg_id
                             // MediatorAffirmed and MediatorRejected carry a trailing key_index.
@@ -1116,15 +1526,7 @@ mod tests {
     // rather than being spread across several that would interfere.
 
     fn urls() -> Option<String> {
-        dotenvy::from_path("../.env").ok();
-        dotenvy::from_path(".env").ok();
-        let chain = std::env::var("CHAIN_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty());
-        if chain.is_none() && std::env::var("CI").is_ok() {
-            panic!("CI must provide CHAIN_DATABASE_URL; this guard must not skip here.");
-        }
-        chain
+        crate::gate::database_urls().map(|u| u.chain)
     }
 
     fn at(block: i64, index: i32, kind: &str, tag: u8) -> Harvested {
@@ -1212,7 +1614,6 @@ mod tests {
     #[tokio::test]
     async fn harvesting_a_block_twice_writes_it_once() {
         let Some(db) = db().await else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         let block = fresh_base(&db, 0).await;
@@ -1222,10 +1623,14 @@ mod tests {
         ];
 
         assert_eq!(count_at(&db, block).await, 0, "the range must start empty");
-        let first = commit_block(&db, block, &events).await.expect("first");
+        let first = commit_block(&db, block, &events, None)
+            .await
+            .expect("first");
         assert_eq!(first, 2, "both events are new the first time");
 
-        let second = commit_block(&db, block, &events).await.expect("second");
+        let second = commit_block(&db, block, &events, None)
+            .await
+            .expect("second");
         assert_eq!(
             second, 0,
             "the second harvest of the same block must write nothing"
@@ -1251,13 +1656,12 @@ mod tests {
     #[tokio::test]
     async fn a_failed_cursor_takes_the_harvest_down_with_it() {
         let Some(db) = db().await else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         let block = fresh_base(&db, 1).await;
         let events = vec![at(block, 0, "ConfidentialAssets.ReceiverClaimed", 0xb2)];
 
-        let err = commit_block(&db, -1, &events)
+        let err = commit_block(&db, -1, &events, None)
             .await
             .expect_err("a negative cursor must be refused");
         assert!(
@@ -1285,12 +1689,17 @@ mod tests {
     #[tokio::test]
     async fn the_cursor_advances_on_empty_blocks_and_never_rewinds() {
         let Some(db) = db().await else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
-        let target = fresh_base(&db, 2).await;
+        // THE HIGHEST LANE, deliberately. This is the one test that asserts the
+        // cursor's exact value, and the cursor is a singleton `greatest()`: any
+        // concurrent test committing a higher block wins it. The fake-chain
+        // scans (lanes 6 and 7) do exactly that, so this lane sits above them.
+        let target = fresh_base(&db, 9).await;
 
-        let written = commit_block(&db, target, &[]).await.expect("empty block");
+        let written = commit_block(&db, target, &[], None)
+            .await
+            .expect("empty block");
         assert_eq!(written, 0, "there was nothing to write");
         assert_eq!(
             cursor(&db).await.expect("read"),
@@ -1298,7 +1707,9 @@ mod tests {
             "an empty block is still consumed, and the cursor must say so"
         );
 
-        commit_block(&db, target - 100, &[]).await.expect("older");
+        commit_block(&db, target - 100, &[], None)
+            .await
+            .expect("older");
         assert_eq!(
             cursor(&db).await.expect("read"),
             Some(target),
@@ -1314,11 +1725,7 @@ mod tests {
     // first draft and nothing but this class of test would have caught it.
 
     async fn owner() -> Option<sqlx::PgPool> {
-        dotenvy::from_path("../.env").ok();
-        dotenvy::from_path(".env").ok();
-        let url = std::env::var("CHAIN_TEST_OWNER_DATABASE_URL")
-            .ok()
-            .filter(|u| !u.trim().is_empty())?;
+        let url = crate::gate::database_urls()?.owner;
         Some(sqlx::PgPool::connect(&url).await.expect("owner pool"))
     }
 
@@ -1409,6 +1816,302 @@ mod tests {
         (tenant.parse().unwrap(), settlement_ref, on_chain)
     }
 
+    // ── P30: the connect, retried ─────────────────────────────────────────
+
+    /// P30 — A CONNECT THAT KEEPS FAILING IS RETRIED, BOUNDED, DOUBLING.
+    ///
+    /// Injected connector, injected sleeper, no socket and no clock: the policy
+    /// is the thing under test. Five attempts, waits of 2, 4, 8 and 16 seconds
+    /// between them, one line per wait in the runbook's shape, and a final error
+    /// that says how many times it asked.
+    #[tokio::test]
+    async fn a_connect_that_fails_is_retried_with_bounded_backoff() {
+        let attempts = std::cell::Cell::new(0u32);
+        let sleeps = std::cell::RefCell::new(Vec::new());
+        let lines = std::cell::RefCell::new(Vec::new());
+
+        let err = retry_connect::<(), _, _, _, _>(
+            Backoff::WATCH,
+            "watch",
+            || {
+                attempts.set(attempts.get() + 1);
+                async { Err(anyhow::anyhow!("boom")) }
+            },
+            |d| {
+                sleeps.borrow_mut().push(d.as_secs());
+                async {}
+            },
+            |l| lines.borrow_mut().push(l.to_string()),
+        )
+        .await
+        .expect_err("a node that never answers is an error in the end");
+
+        assert_eq!(attempts.get(), 5, "bounded: exactly the policy's attempts");
+        assert_eq!(
+            *sleeps.borrow(),
+            vec![2, 4, 8, 16],
+            "doubling from two seconds"
+        );
+        assert_eq!(
+            lines.borrow().len(),
+            4,
+            "one line per wait, none after the last failure"
+        );
+        assert_eq!(
+            lines.borrow()[1],
+            "watch: connect failed (attempt 2 of 5), retrying in 4s — boom"
+        );
+        let text = format!("{err:#}");
+        assert!(text.contains("every one of 5 attempts"), "{text}");
+        assert!(text.contains("boom"), "and carries the last error: {text}");
+        assert!(
+            !text.contains("HALTED"),
+            "a dead node is not a watcher halt: {text}"
+        );
+    }
+
+    /// … and a node that comes back stops the retrying where it is.
+    #[tokio::test]
+    async fn a_connect_that_recovers_stops_retrying() {
+        let attempts = std::cell::Cell::new(0u32);
+        let sleeps = std::cell::RefCell::new(Vec::new());
+        let got = retry_connect(
+            Backoff::WATCH,
+            "watch",
+            || {
+                attempts.set(attempts.get() + 1);
+                let n = attempts.get();
+                async move {
+                    if n < 3 {
+                        Err(anyhow::anyhow!("not yet"))
+                    } else {
+                        Ok(n * 10)
+                    }
+                }
+            },
+            |d| {
+                sleeps.borrow_mut().push(d.as_secs());
+                async {}
+            },
+            |_| {},
+        )
+        .await
+        .expect("the third attempt connects");
+        assert_eq!(got, 30);
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(*sleeps.borrow(), vec![2, 4]);
+    }
+
+    // ── P31: the cycle's cost, measured against a fake chain ──────────────
+
+    /// A chain that exists only in this test: a window of blocks, most of them
+    /// empty, one carrying a settlement of ours. It counts every read it is
+    /// asked for, so the report's count has a second source to agree with.
+    struct FakeChain {
+        first: i64,
+        head: i64,
+        /// Block number → the SCALE bytes of each `EventRecord` in it.
+        events: std::collections::BTreeMap<i64, Vec<Vec<u8>>>,
+        calls: std::sync::atomic::AtomicU64,
+        time_calls: std::sync::atomic::AtomicU64,
+    }
+
+    /// The fake chain's clock for block `n`: a fixed epoch plus the block.
+    fn fake_moment(n: i64) -> i64 {
+        1_600_000_000_000 + n
+    }
+
+    fn hash_of(n: i64) -> BlockHash {
+        BlockHash::from_low_u64_be(u64::try_from(n).expect("a positive block number"))
+    }
+
+    impl FakeChain {
+        fn count(&self, n: u64) {
+            self.calls.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl BlockSource for FakeChain {
+        async fn finalized_head(&self) -> Result<(BlockHash, i64)> {
+            self.count(2);
+            Ok((hash_of(self.head), self.head))
+        }
+
+        async fn hash_at(&self, number: u32) -> Result<Option<BlockHash>> {
+            self.count(1);
+            let n = i64::from(number);
+            Ok((self.first..=self.head).contains(&n).then(|| hash_of(n)))
+        }
+
+        async fn events_at(&self, hash: BlockHash) -> Result<Vec<EventRecord<RuntimeEvent>>> {
+            self.count(1);
+            let n = i64::try_from(hash.to_low_u64_be()).expect("a block number");
+            self.events
+                .get(&n)
+                .map(|recs| recs.iter().map(|b| decode_record(b)).collect())
+                .unwrap_or_else(|| Ok(Vec::new()))
+        }
+
+        async fn time_at(&self, hash: BlockHash) -> Result<Option<i64>> {
+            self.count(1);
+            self.time_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let n = i64::try_from(hash.to_low_u64_be()).expect("a block number");
+            Ok(Some(fake_moment(n)))
+        }
+
+        fn live(&self) -> Option<&crate::Api> {
+            None
+        }
+    }
+
+    /// P31 — THE REPORT'S READ COUNT IS WHAT THE SOURCE WAS ASKED.
+    ///
+    /// Eleven blocks, one of them carrying a settlement we raised (tier 1 finds
+    /// it, so it is kept and written); the loop makes two round trips per block
+    /// and says so, and the fake's own tally agrees. The elapsed figure is
+    /// measured rather than asserted — a speed claim in the gate would be a
+    /// claim about the machine.
+    #[tokio::test]
+    async fn a_scan_over_a_fake_chain_counts_its_reads() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            return;
+        };
+        let (_tenant, ours, _) = seed_tier_fixture(&owner, 6).await;
+        let from = fresh_base(&db, 6).await;
+        let to = from + 10;
+
+        // The one block that carries something: SettlementCreated for OUR ref.
+        let mut fields = ours.to_vec();
+        fields.push(0); // memo: empty
+        fields.extend_from_slice(&7_777u32.encode()); // asset_root_block
+        fields.push(0); // legs: empty
+        let mut events = std::collections::BTreeMap::new();
+        events.insert(from + 4, vec![record_bytes(7, &fields)]);
+        let chain = FakeChain {
+            first: from,
+            head: to,
+            events,
+            calls: std::sync::atomic::AtomicU64::new(0),
+            time_calls: std::sync::atomic::AtomicU64::new(0),
+        };
+
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let report = scan_window(&db, &chain, &seat.inner().enc, from, to, to)
+            .await
+            .expect("the window scans");
+
+        assert_eq!(report.blocks, 11);
+        assert_eq!(
+            (report.harvested, report.ours),
+            (1, 1),
+            "ours, kept and written"
+        );
+        assert_eq!(
+            report.node_reads, 23,
+            "two round trips per block plus one time read for the kept block"
+        );
+        assert_eq!(
+            report.node_reads,
+            chain.calls.load(std::sync::atomic::Ordering::SeqCst),
+            "and the source's own tally agrees with the report"
+        );
+        assert!(
+            report
+                .cost()
+                .ends_with("ms/block, 23 node reads, 1 time reads"),
+            "the cycle line carries the figure: {}",
+            report.cost()
+        );
+        assert!(
+            cursor(&db).await.expect("read") >= Some(to),
+            "every block in the window was committed"
+        );
+    }
+
+    /// P33a — EMPTY BLOCKS COST NO TIME READ (R44).
+    ///
+    /// Eleven blocks scanned, one kept: exactly one time read, and it is the
+    /// kept block's, and the row it wrote carries that block's clock. Asserted
+    /// against the fake's own tally as well as the report, so a loop that read
+    /// the time and forgot to count it would fail too.
+    #[tokio::test]
+    async fn empty_blocks_cost_no_time_read() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            return;
+        };
+        let (_tenant, ours, _) = seed_tier_fixture(&owner, 7).await;
+        let from = fresh_base(&db, 7).await;
+        let to = from + 10;
+        let kept = from + 8;
+
+        let mut fields = ours.to_vec();
+        fields.push(0);
+        fields.extend_from_slice(&7_777u32.encode());
+        fields.push(0);
+        let mut events = std::collections::BTreeMap::new();
+        events.insert(kept, vec![record_bytes(7, &fields)]);
+        let chain = FakeChain {
+            first: from,
+            head: to,
+            events,
+            calls: std::sync::atomic::AtomicU64::new(0),
+            time_calls: std::sync::atomic::AtomicU64::new(0),
+        };
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+
+        let report = scan_window(&db, &chain, &seat.inner().enc, from, to, to)
+            .await
+            .expect("the window scans");
+
+        assert_eq!(report.blocks, 11);
+        assert_eq!(report.time_reads, 1, "one kept block, one time read");
+        assert_eq!(
+            chain.time_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "and the source was asked exactly once"
+        );
+
+        // The row that was kept carries the block's clock, not the wall's.
+        let stamped: Option<i64> = db
+            .untenanted_transaction(move |tx| {
+                Box::pin(async move {
+                    let v: Option<i64> = sqlx::query_scalar(
+                        "select (extract(epoch from block_time) * 1000)::bigint
+                           from chain_events where block_number = $1 and event_index = 0",
+                    )
+                    .bind(kept)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                    Ok(v)
+                })
+            })
+            .await
+            .expect("read the stamp");
+        assert_eq!(
+            stamped,
+            Some(fake_moment(kept)),
+            "the kept row carries its block's time"
+        );
+    }
+
+    /// §6a — THE PROBE IS A LIVENESS QUESTION. Zero legs and an absent key are
+    /// the same non-answer, and neither is "foreign".
+    #[test]
+    fn the_leg_count_probe_answers_liveness_and_nothing_else() {
+        assert_eq!(liveness(Ok(Some(2))), Liveness::Live(2));
+        assert_eq!(liveness(Ok(Some(0))), Liveness::NotLive);
+        assert_eq!(liveness(Ok(None)), Liveness::NotLive);
+        assert_eq!(
+            liveness(Err("Not enough data to fill buffer".into())),
+            Liveness::Unreadable("Not enough data to fill buffer".into())
+        );
+    }
+
     /// TIER 1 RECOGNISES OURS AND SAYS NOTHING ABOUT THE REST.
     ///
     /// And it does so across tenants without a tenant context — which is the
@@ -1416,7 +2119,6 @@ mod tests {
     #[tokio::test]
     async fn tier_one_matches_our_references_across_tenants() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (tenant, ours, _) = seed_tier_fixture(&owner, 1).await;
@@ -1484,7 +2186,6 @@ mod tests {
     #[tokio::test]
     async fn tier_one_on_an_empty_block_asks_nothing() {
         let Some(db) = db().await else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         assert!(classify_by_reference(&db, &[])
@@ -1501,7 +2202,6 @@ mod tests {
     #[tokio::test]
     async fn the_seat_catalogue_reads_what_we_actually_registered() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (_, _, on_chain) = seed_tier_fixture(&owner, 2).await;
@@ -1528,7 +2228,6 @@ mod tests {
     #[tokio::test]
     async fn an_on_chain_asset_id_maps_back_to_its_tenant() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (tenant, _, on_chain) = seed_tier_fixture(&owner, 3).await;
@@ -1639,7 +2338,6 @@ mod tests {
     #[tokio::test]
     async fn a_backfill_starts_where_our_history_does() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
-            eprintln!("SKIPPED: database URLs not set");
             return;
         };
         let (_, _, _) = seed_tier_fixture(&owner, 5).await;
@@ -1784,11 +2482,9 @@ mod tests {
         use crate::keys::{DerivationLabel, MasterKeySource as _};
         use polymesh_dart::{AssetState, Leg, PolymeshLimits};
         let Some(chain_url) = urls() else {
-            eprintln!("SKIPPED: CHAIN_DATABASE_URL not set");
             return;
         };
         let Some(owner) = owner().await else {
-            eprintln!("SKIPPED: CHAIN_TEST_OWNER_DATABASE_URL not set");
             return;
         };
         crate::warm_dart_parameters();
