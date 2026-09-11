@@ -3613,16 +3613,21 @@ async fn tenant_of_settlement_inner(
     }
 }
 
-/// THE CHAIN'S RECORD OF A SETTLEMENT'S STATUS, as we harvested it: the last
-/// `SettlementStatusUpdated` byte and where it was — or `None` if the harvest
-/// holds no status event for the reference yet.
+/// THE CHAIN'S RECORD OF A SETTLEMENT'S STATUS, as we harvested it: the FINAL
+/// BASE64 GROUP of the last `SettlementStatusUpdated` payload — its last one
+/// to three bytes, by the alignment the whole encoding has, the SQL mirror of
+/// `interpret::final_group` — and where it was; or `None` if the harvest holds
+/// no status event for the reference yet. The group rather than the byte
+/// (5(d), Sitting Five's register): the byte alone rendered a tail Studio
+/// never shows, and the two renderings of one byte read as two facts.
 #[cfg(feature = "harness")]
-async fn recorded_status(
+pub async fn recorded_status(
     db: &crate::db::ChainDb,
     settlement_ref: &[u8],
-) -> Result<Option<(u8, i64, i32)>> {
-    let row: Option<(i32, i64, i32)> = sqlx::query_as(
-        "select get_byte(payload, octet_length(payload) - 1), block_number, event_index
+) -> Result<Option<(Vec<u8>, i64, i32)>> {
+    let row: Option<(Vec<u8>, i64, i32)> = sqlx::query_as(
+        "select substring(payload from ((octet_length(payload) - 1) / 3) * 3 + 1),
+                block_number, event_index
            from chain_events
           where kind = 'ConfidentialAssets.SettlementStatusUpdated' and settlement_ref = $1
           order by block_number desc, event_index desc
@@ -3632,7 +3637,7 @@ async fn recorded_status(
     .fetch_optional(db.untenanted_pool())
     .await
     .context("read the settlement's recorded status")?;
-    Ok(row.map(|(b, n, i)| (u8::try_from(b).unwrap_or(u8::MAX), n, i)))
+    Ok(row)
 }
 
 /// P26 — `mediator-reject <settlement> [--force]`: A HARNESS ACT THAT MEASURES
@@ -3707,14 +3712,17 @@ pub async fn mediator_reject_inner(
     let status = recorded_status(db, &reference).await?;
     println!("── mediator-reject (HARNESS: this measures the PALLET, not us) ──");
     println!("settlement : {settlement_id}");
-    match status {
-        Some((byte, block, index)) => println!(
+    match &status {
+        Some((tail, block, index)) => println!(
             "record     : {} — settlement {settlement_id} at {block}:{index}",
-            crate::interpret::status_line(&[byte])
+            crate::interpret::status_line(tail)
         ),
         None => println!("record     : no status event harvested for this settlement"),
     }
-    let executed = matches!(status, Some((1..=3, _, _)));
+    let executed = matches!(
+        status.as_ref().and_then(|(tail, _, _)| tail.last()),
+        Some(1..=3)
+    );
     if !executed {
         anyhow::bail!(
             "REFUSING: settlement {settlement_id} is not Executed on our record — \

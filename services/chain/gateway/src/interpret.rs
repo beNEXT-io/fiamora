@@ -1600,11 +1600,20 @@ pub fn window(from: i64, harvested_to: i64, max_blocks: u64) -> Window {
 /// full encoding ends with.
 pub fn status_line(payload: &[u8]) -> String {
     let byte = payload.last().copied().unwrap_or(0);
-    let start = payload.len().saturating_sub(1) / 3 * 3;
     format!(
         "status : {byte:02} (0x{byte:02x}, base64 …{})",
-        base64_chunk(&payload[start..])
+        base64_chunk(final_group(payload))
     )
+}
+
+/// The payload's FINAL base64 group — its last one to three bytes, by the
+/// alignment the whole encoding has — which is exactly what `status_line`
+/// renders and what a reader that keeps only the tail must select (5(d),
+/// Sitting Five's register): the harness's SQL mirrors this arithmetic, so
+/// the two renderings of one byte became one.
+pub fn final_group(payload: &[u8]) -> &[u8] {
+    let start = payload.len().saturating_sub(1) / 3 * 3;
+    &payload[start..]
 }
 
 /// Standard-alphabet base64 of ONE final group (1 to 3 bytes), padded.
@@ -3532,6 +3541,41 @@ mod tests {
         assert_eq!(base64_chunk(&[0x03]), "Aw==");
         assert_eq!(base64_chunk(&[0x08, 0x03]), "CAM=");
         assert_eq!(base64_chunk(&[0x01, 0x08, 0x03]), "AQgD");
+    }
+
+    /// 5(d), Sitting Five's register — ONE RENDERING. The harness printed the
+    /// status byte alone (`…AQ==`) where the interpreter printed the payload's
+    /// tail (`…4AE=`): the same byte, two strings, and only the interpreter's
+    /// matched what Studio shows. `status_line` was already the one function;
+    /// the harness fed it a one-byte slice because its SQL threw the tail away.
+    /// The property the fix rests on, at every alignment: the payload's FINAL
+    /// base64 group renders exactly as the whole payload does — so a reader
+    /// that keeps that group, and nothing more, prints the same line.
+    #[test]
+    fn the_final_group_renders_as_the_whole_payload_does() {
+        for len in 33..=38 {
+            let mut payload = vec![70u8, 16];
+            payload.extend((2..len).map(|i| (i * 7 % 251) as u8));
+            *payload.last_mut().unwrap() = 0x03;
+            assert_eq!(payload.len(), len);
+            let whole = status_line(&payload);
+            assert_eq!(
+                status_line(final_group(&payload)),
+                whole,
+                "at length {len} the final group must render as the whole does"
+            );
+            assert_ne!(
+                status_line(&[0x03]),
+                whole,
+                "at length {len} the byte alone invents a tail Studio never shows"
+            );
+        }
+        // The pallet's own shape: [70, 16] + a 32-byte ref ending in 0x00 + the byte.
+        let mut payload = vec![70u8, 16];
+        payload.extend_from_slice(&[0u8; 32]);
+        payload.push(0x01);
+        assert_eq!(final_group(&payload), &[0x00, 0x01]);
+        assert_eq!(status_line(&payload), "status : 01 (0x01, base64 …AAE=)");
     }
 
     /// F-D2 — THE BUCKETS SUM TO THE EVENTS, for the three histories the drive
