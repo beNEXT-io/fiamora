@@ -1,6 +1,6 @@
 {
-  "specVersion": 8001000,
+  "specVersion": 8001010,
   "specName": "polymesh_testnet",
   "transactionVersion": 8,
-  "bytes": 490827
+  "bytes": 498806
 }

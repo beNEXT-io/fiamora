@@ -85,22 +85,95 @@ fn read(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|u| !u.trim().is_empty())
 }
 
+/// Where the two URLs came from — the shell, or one of the two `.env` files.
+///
+/// THE GATE SAYS WHICH DATABASE IT IS ABOUT TO TOUCH (Sitting Five's register
+/// item 5(g), PR 9b). With both URLs present in `services/chain/.env`, a
+/// scratch run that forgot to override them fell through to the shared —
+/// sealed — database silently, and nothing said which database the tests had
+/// chosen. `from_path` sets only absent keys, so a value present BEFORE the
+/// load came from the shell: "from the shell" is the scratch recipe working,
+/// "from ../.env" is the fall-through. Refusing it is PR 10's; saying it is
+/// this file's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Both variables were set before any `.env` was read.
+    Shell,
+    /// At least one came from `services/chain/.env`, the crate's parent.
+    ParentEnv,
+    /// At least one came from a `.env` in the cwd.
+    LocalEnv,
+}
+
+impl Source {
+    fn as_str(self) -> &'static str {
+        match self {
+            Source::Shell => "from the shell",
+            Source::ParentEnv => "from ../.env",
+            Source::LocalEnv => "from .env",
+        }
+    }
+}
+
+/// The database a URL points at — its path segment, and nothing else. Never
+/// the URL: it carries a password, and the line this feeds lands in every
+/// gate log and every pasted report.
+pub fn database_name(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let name = rest.split_once('/').map(|(_, p)| p).unwrap_or("");
+    let name = name.split('?').next().unwrap_or("");
+    if name.is_empty() {
+        "(default database)".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// `gate database : <name> (<source>)` — and when the two URLs name two
+/// databases, both, because that is exactly the mistake worth seeing.
+pub fn target_line(chain: &str, owner: &str, source: Source) -> String {
+    let (c, o) = (database_name(chain), database_name(owner));
+    if c == o {
+        format!("gate database : {c} ({})", source.as_str())
+    } else {
+        format!("gate database : chain {c}, owner {o} ({})", source.as_str())
+    }
+}
+
 /// The URLs, or `None` with the skip line printed — or a panic naming the rule
 /// when the gate promised a database it did not deliver.
 ///
 /// `.env` is loaded from `services/chain/` (the crate's parent, where the
 /// tests' cwd is `gateway/`) or from the cwd; `from_path` sets only ABSENT
 /// keys, so a variable set in the shell — including one set to the empty
-/// string — is what this reads.
+/// string — is what this reads. The first call in a process prints the target
+/// line (5(g)); later calls are silent.
 pub fn database_urls() -> Option<Urls> {
+    let both =
+        || read("CHAIN_DATABASE_URL").is_some() && read("CHAIN_TEST_OWNER_DATABASE_URL").is_some();
+    let from_shell = both();
     dotenvy::from_path("../.env").ok();
+    let from_parent = !from_shell && both();
     dotenvy::from_path(".env").ok();
     match gate_verdict(
         under_gate(),
         read("CHAIN_DATABASE_URL"),
         read("CHAIN_TEST_OWNER_DATABASE_URL"),
     ) {
-        Verdict::Run(urls) => Some(urls),
+        Verdict::Run(urls) => {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                let source = if from_shell {
+                    Source::Shell
+                } else if from_parent {
+                    Source::ParentEnv
+                } else {
+                    Source::LocalEnv
+                };
+                eprintln!("{}", target_line(&urls.chain, &urls.owner, source));
+            });
+            Some(urls)
+        }
         Verdict::Skip => {
             eprintln!("{SKIP_LINE}");
             None

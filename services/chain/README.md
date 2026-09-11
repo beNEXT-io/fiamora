@@ -34,25 +34,35 @@ endpoint named — loudly, rather than hanging.
 ## The build recipe is the doctrine
 
 **The prover pins to the verifier by SHA, with that revision's own patch block
-(C59).** `polymesh-dart` is pinned to `bbfb31e3b1eda…` — branch `dart-v0.1.0`,
-which is what the deployed testnet verifier runs — and the workspace root carries
-that revision's `[patch.crates-io]` block verbatim. **Both halves are required**:
+(C59).** `polymesh-dart` is pinned to `bbfb31e3b1eda…` — branch `dart-v0.1.0` —
+and the workspace root carries that revision's `[patch.crates-io]` block
+verbatim. **The pairing, stated (PR 9b):** the deployed testnet runtime pins
+`polymesh-dart` at `c9dc01d` (unchanged from v8.1.0 to v8.1.1), and `bbfb31e3` is
+that commit plus one manifest-only commit (`Cargo.toml`/`Cargo.lock` branch
+names, no source); proofs built here were accepted at nonces 165–177 on runtime
+8001000 and the pin did not move at 8001010 — a pairing measured, not a
+coincidence, and no instrument asserts it when the runtime's pin next moves
+(register note for PR 10). **Both halves are required**:
 cargo applies `[patch.crates-io]` only from the top-level manifest, so without it
 `ark-dlog-gadget` does not resolve at all; and the block is versioned with the
 DART branch, so `main`'s block against the `v0.1.0` crate fails with 29 compile
 errors. Building against the wrong revision produces `InvalidProof`; building with
 the wrong patch block does not compile.
 
-**Metadata.** `polymesh-api` 3.14 can codegen its bindings from a live node
-(`--features live-metadata`, requiring `POLYMESH_NODE_URL`) or use the bundled
-spec. The bundled one is 8000010 and testnet runs 8001000; signing against the
-stale one fails with `BadProof` — *"Invalid proof provided"*, which reads as a
-zero-knowledge failure and is a **signature** error. The default is bundled,
-because `download_metadata` dials a node inside a proc macro at compile time and
-bakes the result into an artefact cargo never invalidates — two bad properties for
-a deterministic build. **PR 3 signs nothing, so that is safe here**, and
-`chain-info` prints which metadata a given binary carries so the question is
-never assumed. After a runtime upgrade: `cargo clean -p polymesh-api`.
+**Metadata.** The bindings are generated from ONE vendored file,
+`gateway/metadata/polymesh.meta`, with its record beside it
+(`polymesh.meta.json`: spec, chain, transaction version, byte count); the
+preflight compares the live node against the record and REFUSES a mismatch at
+every node-dialling command's boot (P29-refusal), because signing against stale
+metadata fails with `BadProof` — *"Invalid proof provided"*, which reads as a
+zero-knowledge failure and is a **signature** error. `polymesh-api`'s
+`download_metadata` is never used: it dials a node inside a proc macro at compile
+time and bakes the result into an artefact cargo never invalidates — stale while
+reporting itself fresh. The file is refreshed by a person, in a diff:
+`cargo run --bin chain-gateway -- vendor-metadata`, then commit BOTH files. The
+vendored spec is 8001010 since PR 9b (testnet v8.1.1, 11 Sep 2026); the spec it
+replaced, 8001000, is kept under `metadata/prior/` as the fixture the
+cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
 
 ## Testing
 
