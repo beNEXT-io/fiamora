@@ -2521,6 +2521,7 @@ async fn watch_cycle(
     // RETRIED, BOUNDED — P30. A connect timeout is a moment, not a verdict;
     // the runbook's hand loop used to stop on the first one.
     let node_ws = config.node_ws.clone();
+    let connecting = std::time::Instant::now();
     let api = crate::watcher::retry_connect(
         crate::watcher::Backoff::WATCH,
         "watch",
@@ -2541,9 +2542,16 @@ async fn watch_cycle(
     // THE SEAT IS THE PLATFORM'S TIER-0 KEY, one label for every asset — the
     // same key `create_asset` registers as both mediator and auditor at index 0.
     // Derived per cycle and dropped with it; nothing here is stored (C8).
+    let connect_ms = u64::try_from(connecting.elapsed().as_millis()).unwrap_or(u64::MAX);
     let seat = master.confidential(&DerivationLabel::platform_tier0())?;
 
-    crate::watcher::scan_once(db, &api, &seat.inner().enc, MAX_BLOCKS_PER_CYCLE).await
+    let mut report =
+        crate::watcher::scan_once(db, &api, &seat.inner().enc, MAX_BLOCKS_PER_CYCLE).await?;
+    // THE COST LINE NAMES THE CONNECT AND THE PROLOGUE (PR 9b, 5(f)): the
+    // measurement first; the optimisation is PR 10's, on this number.
+    report.connect_ms = connect_ms;
+    report.prologue_ms = crate::boot::prologue_elapsed_ms().unwrap_or(0);
+    Ok(report)
 }
 
 /// One line for a cycle worth mentioning.

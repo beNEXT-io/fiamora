@@ -218,14 +218,27 @@ pub fn announce(out: Stdout, line: &str) {
     }
 }
 
-/// The prologue, as `main` runs it.
+/// The prologue, as `main` runs it — and it measures itself, because its
+/// runtime read is a whole handshake the cycle's cost line could not see
+/// (PR 9b, 5(f)).
 pub fn prologue(command: &str) -> Result<()> {
-    prologue_with(
+    let started = std::time::Instant::now();
+    let result = prologue_with(
         command,
         crate::watcher::roster_check,
         read_runtime_blocking,
         record_version_pair_blocking,
-    )
+    );
+    let _ = PROLOGUE_MS.set(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    result
+}
+
+static PROLOGUE_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// How long the prologue took, once it has run: the figure the cost line
+/// carries as `prologue`. `None` before the prologue has run in this process.
+pub fn prologue_elapsed_ms() -> Option<u64> {
+    PROLOGUE_MS.get().copied()
 }
 
 /// The pair's write, from a synchronous `main`: a runtime of its own for one

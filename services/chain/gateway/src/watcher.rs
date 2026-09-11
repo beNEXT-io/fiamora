@@ -874,6 +874,15 @@ pub struct ScanReport {
     /// sides decode: the driver prints it once, because an absence is not a
     /// measurement (§2, condition 1).
     pub crossing: Option<Crossing>,
+    /// The command's own connect to the node, through the watcher's retry
+    /// (PR 9b, 5(f)): milliseconds, measured around `retry_connect` by the
+    /// driver. Zero when the source needed no connect (a test's fake chain).
+    pub connect_ms: u64,
+    /// The prologue's whole elapsed time — its runtime read is a second
+    /// handshake on a runtime of its own, and on the public endpoint it timed
+    /// out at 20 s thirteen times in a day (R-S5-conn). Measured by the
+    /// prologue itself and read back by the driver; zero when none ran.
+    pub prologue_ms: u64,
 }
 
 /// A runtime boundary inside a window: the first block executed under the
@@ -1032,14 +1041,21 @@ impl ScanReport {
     /// The cost figure on the cycle line: measured, so the next number is a
     /// measurement and not a guess (P31).
     pub fn cost(&self) -> String {
+        // THE TWO FIGURES THAT WERE INVISIBLE (PR 9b, 5(f)): the elapsed clock
+        // starts at the head read, so neither the command's connect nor the
+        // prologue's dial was ever on this line. Both branches carry them.
+        let tail = format!(
+            "connect {} ms, prologue {} ms",
+            self.connect_ms, self.prologue_ms
+        );
         if self.blocks == 0 {
             return format!(
-                "{} ms, {} node reads, {} time reads",
+                "{} ms, {} node reads, {} time reads, {tail}",
                 self.elapsed_ms, self.node_reads, self.time_reads
             );
         }
         format!(
-            "{} ms, {} ms/block, {} node reads, {} time reads",
+            "{} ms, {} ms/block, {} node reads, {} time reads, {tail}",
             self.elapsed_ms,
             self.elapsed_ms / self.blocks,
             self.node_reads,
@@ -2240,8 +2256,9 @@ mod tests {
         assert!(
             report
                 .cost()
-                .ends_with("ms/block, 27 node reads, 1 time reads"),
-            "the cycle line carries the figure: {}",
+                .ends_with("ms/block, 27 node reads, 1 time reads, connect 0 ms, prologue 0 ms"),
+            "the cycle line carries the figure (the window fills neither connect nor prologue; \
+             the driver does): {}",
             report.cost()
         );
         assert!(
@@ -3023,6 +3040,37 @@ mod tests {
             cursor(&db).await.expect("read"),
             Some(u),
             "the cursor rests on the last block executed under a spec we decode"
+        );
+    }
+
+    /// P31, 5(f) — THE COST LINE NAMES THE TWO FIGURES THAT WERE INVISIBLE:
+    /// the command's own connect and the prologue's dial, in BOTH of its
+    /// branches. The mutation the design named: dropping `prologue` from the
+    /// zero-block arm alone turns the second assertion red while the first
+    /// stays green — the shape the existing `cost()` bug class lives in.
+    #[test]
+    fn the_cost_line_names_the_connect_and_the_prologue() {
+        let mut report = ScanReport {
+            blocks: 250,
+            elapsed_ms: 12_040,
+            node_reads: 501,
+            time_reads: 3,
+            connect_ms: 210,
+            prologue_ms: 19_840,
+            ..Default::default()
+        };
+        assert_eq!(
+            report.cost(),
+            "12040 ms, 48 ms/block, 501 node reads, 3 time reads, connect 210 ms, prologue 19840 ms"
+        );
+        report.blocks = 0;
+        report.elapsed_ms = 400;
+        report.node_reads = 2;
+        report.time_reads = 0;
+        assert_eq!(
+            report.cost(),
+            "400 ms, 2 node reads, 0 time reads, connect 210 ms, prologue 19840 ms",
+            "the zero-block branch formats separately and must carry the same terms"
         );
     }
 }
