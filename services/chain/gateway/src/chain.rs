@@ -2127,7 +2127,11 @@ pub async fn serve() -> Result<()> {
         } else if let Err(e) = watch_cycle(&db, &config, &master).await.map(|r| {
             // `undecided` joins the reasons to speak: a cycle that could not
             // decide something is a cycle worth a line, even if nothing landed.
-            if r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0) {
+            // A crossing speaks too: the boundary line is the measurement
+            // even when the blocks around it harvested nothing (PR 9b).
+            if r.crossing.is_some()
+                || (r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0))
+            {
                 report_cycle(&r);
             }
         }) {
@@ -2549,6 +2553,12 @@ async fn watch_cycle(
 /// log stops being read. `watch-once` calls it always, because a person who
 /// typed the command is owed an answer either way.
 fn report_cycle(report: &crate::watcher::ScanReport) {
+    // THE CROSSING, FIRST AND ONCE (PR 9b, §2): a runtime boundary inside the
+    // window names the first block executed under the new spec, both specs,
+    // and the decision. An absence is not a measurement.
+    if let Some(crossing) = &report.crossing {
+        println!("{}", crossing.line());
+    }
     // THE COST FIGURE IS MEASURED (P31): milliseconds, per block, and the node
     // round trips the cycle made — so the next figure is a measurement.
     println!(
