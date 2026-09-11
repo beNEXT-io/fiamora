@@ -277,6 +277,34 @@ describe("SPEC-0004: the seam's reads", () => {
       await owner.query(`delete from chain_service_status`);
     });
 
+    it("shows the version pair a hand command wrote, with no worker pulse (PR 9b)", async () => {
+      // THE PAIR UNDER A HAND DRIVE (the architect's §3). Every node-dialling
+      // command writes the pair onto the continuous row at boot — the node's
+      // spec, the vendored spec, the dart rev, its own name and the pair's own
+      // clock — with the heartbeat left at the epoch on insert: a pair is not
+      // a pulse. Planted as that write leaves the row, the panel's read must
+      // carry all of it and report no live worker.
+      await owner.query(`delete from chain_service_status`);
+      await owner.query(
+        `insert into chain_service_status
+           (instance, runtime_spec_version, dart_rev, heartbeat_at, updated_at,
+            vendored_spec_version, version_pair_at, version_pair_by)
+         values ('gateway', 8001010, 'bbfb31e3b1edacb860ba87d5862437b67aac391a', to_timestamp(0), now(),
+                 8001000, '2026-09-11T19:20:00Z', 'emit-signer-json')`,
+      );
+
+      const health = await seam.serviceHealth(TENANT_A);
+      expect(health.observed?.runtimeSpecVersion, "a pair written at boot is still a pair").toBe(8001010);
+      expect(health.observed?.vendoredSpecVersion).toBe(8001000);
+      expect(health.observed?.versionPairBy).toBe("emit-signer-json");
+      expect(health.observed?.versionPairAt?.toISOString()).toBe("2026-09-11T19:20:00.000Z");
+      expect(health.observed?.rootMatches).toBeNull();
+      // The pulse is the epoch, which the panel renders STALE: no worker was faked.
+      expect(health.observed?.heartbeatAt.getTime()).toBe(0);
+
+      await owner.query(`delete from chain_service_status`);
+    });
+
     it("reports an empty queue as empty, not as missing", async () => {
       // The distinction an operator needs: no queued jobs is a fact, and it is
       // different from not knowing. `oldestQueuedAgeSeconds` is null here

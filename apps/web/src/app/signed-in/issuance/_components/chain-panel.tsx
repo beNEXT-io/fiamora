@@ -1,4 +1,4 @@
-import type { ChainPanelView } from "@/modules/chain";
+import type { ChainPanelView, ServiceObservation } from "@/modules/chain";
 import { ChainStatus } from "./shared";
 
 /**
@@ -41,11 +41,7 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
             halves or neither: a runtime without the revision it was proved
             against answers half the question a mismatch asks. */}
         {observed?.runtimeSpecVersion != null && observed.dartRev ? (
-          <Field
-            label="Version pair"
-            value={`spec ${observed.runtimeSpecVersion} · dart ${observed.dartRev.slice(0, 8)}`}
-            mono
-          />
+          <Field label="Version pair" value={versionPairLine(observed)} mono />
         ) : (
           <NotRecorded label="Version pair" why="the service has not reported one yet" />
         )}
@@ -366,6 +362,30 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
       {children}
     </section>
   );
+}
+
+/**
+ * THE PAIR, IN WORDS (PR 9b, the architect's §3):
+ *
+ *     spec 8001010 · vendored 8001010 · dart bbfb31e3 — by watch-once at 2026-09-11T20:20:00Z
+ *
+ * and, when the node's spec and the vendored spec differ, the same line
+ * prefixed `MISMATCH:` — a word an operator cannot read past. Sitting Five
+ * ran a whole day with the boundary invisible here; every node-dialling
+ * command now writes the pair on boot, before the P29 refusal decides, and
+ * this line is where the operator sees it. A row written before the vendored
+ * half existed says so rather than guessing.
+ */
+export function versionPairLine(o: ServiceObservation): string {
+  const spec = o.runtimeSpecVersion;
+  const vendored = o.vendoredSpecVersion;
+  const mismatch = vendored != null && spec != null && vendored !== spec;
+  const head = `spec ${spec} · vendored ${vendored ?? "(not recorded)"} · dart ${(o.dartRev ?? "").slice(0, 8)}`;
+  const tail =
+    o.versionPairBy && o.versionPairAt
+      ? ` — by ${o.versionPairBy} at ${o.versionPairAt.toISOString().replace(/\.\d{3}Z$/, "Z")}`
+      : "";
+  return `${mismatch ? "MISMATCH: " : ""}${head}${tail}`;
 }
 
 function Field({ label, value, mono }: { label: string; value: string; mono?: boolean }) {

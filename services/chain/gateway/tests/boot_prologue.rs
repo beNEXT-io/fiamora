@@ -10,6 +10,16 @@ fn matching_runtime(_: &str) -> anyhow::Result<(u32, String)> {
     Ok((v.spec_version, v.spec_name))
 }
 
+/// A recorder that writes nothing — for the tests that are not about the pair.
+fn no_record(
+    _: &fiamora_chain_gateway::config::Config,
+    _: u32,
+    _: u32,
+    _: &str,
+) -> anyhow::Result<()> {
+    Ok(())
+}
+
 /// The environment every `Dials` command needs before it can name its node.
 fn with_config_env<T>(f: impl FnOnce() -> T) -> T {
     // Tests in this file run in one process; the variables are the same values
@@ -104,6 +114,7 @@ fn an_unknown_command_owes_no_prologue() {
         "bogus",
         || anyhow::bail!("REFUSING: this must not be called"),
         |_| anyhow::bail!("REFUSING: nor this"),
+        no_record,
     )
     .expect("the usage path is gated by nothing");
 }
@@ -116,6 +127,7 @@ fn a_drifted_roster_refuses_a_checked_command() {
             "chain-info",
             || anyhow::bail!("REFUSING: ConfidentialAssets.X is not in the vendored metadata"),
             matching_runtime,
+            no_record,
         )
     })
     .expect_err("drift must refuse");
@@ -131,6 +143,7 @@ fn a_spec_mismatch_refuses_a_dialling_command_first() {
             "drain-once",
             || panic!("the roster must not be consulted after the runtime refused"),
             |_| Ok((1, "polymesh_testnet".to_string())),
+            no_record,
         )
     })
     .expect_err("a mismatch must refuse");
@@ -148,9 +161,12 @@ fn a_spec_mismatch_refuses_a_dialling_command_first() {
 #[test]
 fn an_unreadable_runtime_does_not_refuse() {
     with_config_env(|| {
-        prologue_with("drain-once", roster_check, |node| {
-            anyhow::bail!("could not connect to {node}")
-        })
+        prologue_with(
+            "drain-once",
+            roster_check,
+            |node| anyhow::bail!("could not connect to {node}"),
+            no_record,
+        )
     })
     .expect("an unreadable node is the command's to judge");
 }
@@ -158,9 +174,12 @@ fn an_unreadable_runtime_does_not_refuse() {
 /// The vendored spec is what an offline command reports; it never dials.
 #[test]
 fn an_offline_command_reports_the_vendored_spec() {
-    prologue_with("interpret-once", roster_check, |_| {
-        panic!("an offline command must not dial")
-    })
+    prologue_with(
+        "interpret-once",
+        roster_check,
+        |_| panic!("an offline command must not dial"),
+        no_record,
+    )
     .expect("offline needs no node");
 }
 
@@ -175,6 +194,7 @@ fn vendor_metadata_is_exempt_from_the_roster_refusal() {
         "vendor-metadata",
         || anyhow::bail!("REFUSING: ConfidentialAssets.X is not in the vendored metadata"),
         |_| Ok((1, "a chain that moved".to_string())),
+        no_record,
     )
     .expect("the fix for a drifted roster and a stale artifact must be able to run");
     let exempt: Vec<&str> = COMMANDS
@@ -190,7 +210,7 @@ fn vendor_metadata_is_exempt_from_the_roster_refusal() {
 /// The real check, through the real prologue, for a real command.
 #[test]
 fn the_prologue_passes_on_the_committed_artifact() {
-    with_config_env(|| prologue_with("chain-info", roster_check, matching_runtime))
+    with_config_env(|| prologue_with("chain-info", roster_check, matching_runtime, no_record))
         .expect("the committed roster is in the metadata and the runtime agrees");
 }
 
@@ -286,4 +306,76 @@ fn the_binary_prints_usage_and_no_roster_for_an_unknown_command() {
     assert!(err.contains("unknown command"), "{err}");
     assert!(!err.contains("roster"), "{err}");
     assert!(!err.contains("runtime      :"), "{err}");
+}
+
+// ── PR 9b, the architect's §3: the pair is recorded at boot ─────────────────
+
+/// THE WRITE PRECEDES THE COMPARISON. A dialling command that meets a
+/// mismatched node records the pair it is about to refuse on — the node's
+/// spec, the vendored spec, its own name — and then refuses exactly as before.
+/// Under a hand drive that write is the only way the boundary reaches the panel.
+#[test]
+fn a_dialling_command_records_the_pair_before_the_mismatch_refuses() {
+    let vendored = fiamora_chain_gateway::metadata::VendoredMetadata::load().expect("the record");
+    let recorded = std::cell::RefCell::new(None);
+    let err = with_config_env(|| {
+        prologue_with(
+            "watch-once",
+            roster_check,
+            |_| Ok((vendored.spec_version + 10, vendored.spec_name.clone())),
+            |_, node, ours, by| {
+                *recorded.borrow_mut() = Some((node, ours, by.to_string()));
+                Ok(())
+            },
+        )
+    })
+    .expect_err("a spec mismatch still refuses");
+    assert!(
+        format!("{err}").starts_with("REFUSING: node runtime"),
+        "{err}"
+    );
+    assert_eq!(
+        recorded.into_inner(),
+        Some((
+            vendored.spec_version + 10,
+            vendored.spec_version,
+            "watch-once".to_string()
+        )),
+        "the pair was written — node spec, vendored spec, the command — before the refusal"
+    );
+}
+
+/// An unreadable node records nothing: there is no node spec to pair, and the
+/// prologue's line says so (the `unreadable` arm is unchanged).
+#[test]
+fn an_unreadable_node_records_no_pair() {
+    let called = std::cell::Cell::new(false);
+    with_config_env(|| {
+        prologue_with(
+            "drain-once",
+            roster_check,
+            |node| Err(anyhow::anyhow!("no response from {node} within 20s")),
+            |_, _, _, _| {
+                called.set(true);
+                Ok(())
+            },
+        )
+    })
+    .expect("an unreadable node is a line, not a verdict");
+    assert!(!called.get(), "nothing to pair, nothing written");
+}
+
+/// A failed write is a line, never a refusal: the command still runs, and the
+/// runtime line is still the first thing it prints.
+#[test]
+fn a_failed_pair_write_does_not_refuse() {
+    with_config_env(|| {
+        prologue_with(
+            "chain-info",
+            roster_check,
+            matching_runtime,
+            |_, _, _, _| Err(anyhow::anyhow!("connection refused")),
+        )
+    })
+    .expect("the pair's write is best-effort");
 }

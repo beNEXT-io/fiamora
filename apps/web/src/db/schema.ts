@@ -2406,6 +2406,23 @@ export const chainServiceStatus = pgTable("chain_service_status", {
   runtimeSpecVersion: bigint("runtime_spec_version", { mode: "number" }),
   /** The `polymesh-dart` commit this binary was built against — the other half. */
   dartRev: text("dart_rev"),
+  /**
+   * The spec the binary's vendored metadata was taken at (PR 9b, the
+   * architect's §3). Beside `runtime_spec_version` it is what makes a runtime
+   * boundary VISIBLE on the panel: equal is the pair, unequal is a MISMATCH in
+   * words. Written by every node-dialling command at boot, before the P29
+   * refusal decides — so a refused command has written the mismatch it refused
+   * on. Nullable: rows written before this column carry no vendored spec.
+   */
+  vendoredSpecVersion: bigint("vendored_spec_version", { mode: "number" }),
+  /**
+   * When the pair was last written — its own clock. `heartbeat_at` is the
+   * worker's pulse and a hand command must not fake one; `updated_at` moves
+   * with the pulse too. A pair without its clock is the Studio disease (§3).
+   */
+  versionPairAt: timestamp("version_pair_at", { withTimezone: true }),
+  /** Which command wrote the pair — a hand command's name, or `serve`. */
+  versionPairBy: text("version_pair_by"),
   /** The block the replica last synced to. */
   lastSyncedBlock: bigint("last_synced_block", { mode: "bigint" }),
   /** C44: does the recomputed root equal the published one? */

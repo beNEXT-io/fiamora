@@ -220,9 +220,35 @@ pub fn announce(out: Stdout, line: &str) {
 
 /// The prologue, as `main` runs it.
 pub fn prologue(command: &str) -> Result<()> {
-    prologue_with(command, crate::watcher::roster_check, |node_ws| {
-        read_runtime_blocking(node_ws)
-    })
+    prologue_with(
+        command,
+        crate::watcher::roster_check,
+        read_runtime_blocking,
+        record_version_pair_blocking,
+    )
+}
+
+/// The pair's write, from a synchronous `main`: a runtime of its own for one
+/// round trip to our own database, like the runtime read above it (PR 9b, §3).
+fn record_version_pair_blocking(
+    config: &crate::config::Config,
+    node_spec: u32,
+    vendored_spec: u32,
+    by: &str,
+) -> Result<()> {
+    tokio::runtime::Runtime::new()
+        .context("could not build a runtime for the version pair's write")?
+        .block_on(async {
+            let db = crate::db::ChainDb::from_config(config).await?;
+            crate::reconcile::record_version_pair(
+                &db,
+                i64::from(node_spec),
+                i64::from(vendored_spec),
+                crate::version::DART_REV,
+                by,
+            )
+            .await
+        })
 }
 
 /// The prologue with its two reads named by the caller, so the refusals and
@@ -233,6 +259,7 @@ pub fn prologue_with(
     command: &str,
     roster: impl FnOnce() -> Result<crate::watcher::Roster>,
     runtime: impl FnOnce(&str) -> Result<LiveRuntime>,
+    record: impl FnOnce(&crate::config::Config, u32, u32, &str) -> Result<()>,
 ) -> Result<()> {
     let Some(class) = class_of(command) else {
         return Ok(());
@@ -245,7 +272,17 @@ pub fn prologue_with(
             // The command reads its own configuration again a moment later;
             // this read exists so that a mis-set node is reported here, first.
             let config = crate::config::Config::from_env()?;
-            announce(out, &runtime_line(&vendored, runtime(&config.node_ws))?);
+            let live = runtime(&config.node_ws);
+            // THE PAIR IS WRITTEN BEFORE THE COMPARISON (PR 9b, §3): a refused
+            // command has recorded the mismatch it refuses on, which is the
+            // only way a runtime boundary reaches the panel under a hand
+            // drive. Best-effort — a failed write is a line, never a refusal.
+            if let Ok((spec, _)) = &live {
+                if let Err(e) = record(&config, *spec, vendored.spec_version, command) {
+                    announce(out, &format!("version pair : not recorded — {e:#}"));
+                }
+            }
+            announce(out, &runtime_line(&vendored, live)?);
         }
         NodeGate::Offline => {
             let vendored = crate::metadata::VendoredMetadata::load()?;

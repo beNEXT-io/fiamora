@@ -149,6 +149,9 @@ describe("the panel's root-age clock says when it is true (§6a)", () => {
           accountRootAgeSeconds,
           assetRootAgeSeconds: null,
           heartbeatAt: HEARTBEAT,
+          vendoredSpecVersion: 7000000,
+          versionPairAt: null,
+          versionPairBy: null,
         },
       },
     };
