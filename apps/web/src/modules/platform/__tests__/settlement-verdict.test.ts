@@ -408,6 +408,47 @@ describe("judgeSettlement — the second run of the verdict (P55)", () => {
     }
   });
 
+  it("a converged run reports the verdict it names, not the fresh evaluation nobody persisted", async () => {
+    // F1 (the PR 9 review, confirmed): `recordVerdict` dedups on the reference
+    // and compares no content, so a second judgment's fresh outcome is never
+    // persisted — yet `judgeSettlement` returned it, and platform-affirm.mts
+    // printed `decision : refused` beside a verdict and a mediate job that both
+    // said approved. The convergence test above re-runs over identical facts,
+    // so the two evaluations agreed by construction and could not see it.
+    // Here THE FACTS MOVE UNDER V — the jurisdiction column the verification
+    // webhook rewrites across a user's participations — and the return must
+    // still describe the row it names.
+    const { owner, orderId } = await seed(true);
+    try {
+      const { judgeSettlement } = await import("@/modules/platform");
+      const first = await judgeSettlement(T, orderId);
+      expect(first.allowed, "control: GB is allowed, so V says yes").toBe(true);
+
+      await owner.query(`update participations set jurisdiction = 'FR' where tenant_id = $1`, [T]);
+      const again = await judgeSettlement(T, orderId);
+      expect(again.verdictId).toBe(first.verdictId);
+      const [v] = (
+        await owner.query(`select allowed, reasons from verdicts where id = $1`, [again.verdictId])
+      ).rows;
+      // THE PROPERTY FIRST: the decision is the row's, read live (rule 15), and
+      // the pair diverges — allowed against refused (rule 20).
+      expect(
+        again.allowed,
+        "the judgment names V, so its decision is V's — not the fresh evaluation nobody persisted",
+      ).toBe(v.allowed);
+      expect([...again.reasons]).toEqual(v.reasons);
+      expect(again.deduplicated).toBe(true);
+      const { rows } = await owner.query(
+        `select count(*)::int as n from verdicts where tenant_id = $1 and action = 'SETTLE'`,
+        [T],
+      );
+      expect(rows[0].n, "still one settlement-time verdict").toBe(1);
+    } finally {
+      await teardown(owner);
+      await owner.end();
+    }
+  });
+
   async function settlementId(owner: ReturnType<typeof ownerPool>): Promise<string | undefined> {
     const { rows } = await owner.query(`select id from chain_settlements where tenant_id = $1`, [T]);
     return rows[0]?.id as string | undefined;
