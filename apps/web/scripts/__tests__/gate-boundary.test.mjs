@@ -46,6 +46,49 @@ function chainReaches() {
   return seen;
 }
 
+/** One shell word-run per invocation: trim, collapse whitespace as the shell does. */
+const norm = (s) => s.trim().replace(/\s+/g, " ");
+
+/**
+ * The cargo invocations of a `&&`-chained script, WHOLE (F7/F10, the PR 9
+ * review). `cargo test` is a prefix of `cargo test --features harness --test
+ * harness_reject`, so a substring check stayed green with the bare run deleted
+ * — the crate's unit tests gone from the house chain while CI still ran them:
+ * R46's split, under R46's own guard. Not a shell parser: a quoted `&&` inside
+ * a step would mis-split, and that fails RED (a step CI runs not found), never
+ * green.
+ */
+const cargoStepsOf = (script) =>
+  script
+    .split("&&")
+    .map(norm)
+    .filter((t) => t.startsWith("cargo "));
+
+/** CI's cargo steps that `script` does not run, as whole invocations — `[]` is parity. */
+const unmatched = (ciSteps, script) => {
+  const local = new Set(cargoStepsOf(script));
+  return ciSteps.map(norm).filter((step) => !local.has(step));
+};
+
+/** CI's cargo steps, read out of one job's block, as whole invocations. */
+const ciCargoSteps = (job) =>
+  [...job.matchAll(/^\s*-\s*run:\s*(cargo .+?)\s*$/gm)].map((m) => norm(m[1]));
+
+const readWorkflow = () => readFileSync(path.join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
+
+/**
+ * One job's own block of the workflow: from its key to the next job key at the
+ * same indentation. Sliced rather than searched whole so a step in some other
+ * job cannot satisfy a check about this one.
+ */
+const jobBlock = (workflow, name) => {
+  const start = workflow.indexOf(`\n  ${name}:`);
+  expect(start, `the workflow must still define a ${name} job`).toBeGreaterThan(-1);
+  const rest = workflow.slice(start + 1);
+  const next = rest.slice(1).search(/\n {2}[a-z][\w-]*:\n/);
+  return next === -1 ? rest : rest.slice(0, next + 1);
+};
+
 describe("SPEC-0004 C54/C57: the deterministic gate", () => {
   it("does not reach any script that touches a node", () => {
     const reached = chainReaches();
@@ -76,35 +119,56 @@ describe("SPEC-0004 C54/C57: the deterministic gate", () => {
    * are read out of the workflow YAML that GitHub actually runs, and checked
    * against the script `pnpm chain` actually calls. A step added to CI fails
    * this until the local gate gains it — which is the property, stated as a
-   * mechanism rather than a sentence.
+   * mechanism rather than a sentence. Compared as WHOLE invocations: a CI step
+   * that is a prefix of a longer local step (or the reverse) is not the same
+   * step.
    */
   it("runs every cargo step CI runs, read from the workflow itself", () => {
-    const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
-    // The chain-gateway job's own block: from its key to the next job key at the
-    // same indentation. Sliced rather than searched whole so a cargo step in
-    // some other job cannot satisfy this.
-    const start = workflow.indexOf("\n  chain-gateway:");
-    expect(start, "the workflow must still define a chain-gateway job").toBeGreaterThan(-1);
-    const rest = workflow.slice(start + 1);
-    const nextJob = rest.slice(1).search(/\n {2}[a-z][\w-]*:\n/);
-    const job = nextJob === -1 ? rest : rest.slice(0, nextJob + 1);
-
-    const ciSteps = [...job.matchAll(/^\s*-\s*run:\s*(cargo .+?)\s*$/gm)].map((m) => m[1]);
+    const ciSteps = ciCargoSteps(jobBlock(readWorkflow(), "chain-gateway"));
     expect(
       ciSteps.length,
       "no cargo steps found in the chain-gateway job — the parse is wrong, and a guard " +
         "that finds nothing agrees with everything",
     ).toBeGreaterThan(0);
 
-    const local = scriptsOf("package.json")["chain:rust"] ?? "";
-    for (const step of ciSteps) {
-      expect(
-        local.includes(step),
-        `CI runs \`${step}\` in chain-gateway and \`pnpm chain:rust\` does not. ` +
-          `A local chain at exit 0 would say nothing about it — R46.`,
-      ).toBe(true);
-    }
+    const script = scriptsOf("package.json")["chain:rust"] ?? "";
+    const localSteps = cargoStepsOf(script);
+    expect(
+      localSteps.length,
+      "no cargo steps found in chain:rust — the split is wrong, and a guard that finds " +
+        "nothing agrees with everything",
+    ).toBeGreaterThan(0);
+    expect(
+      unmatched(ciSteps, script),
+      `CI runs these in chain-gateway and \`pnpm chain:rust\` does not — its cargo steps are ` +
+        localSteps.map((s) => `\`${s}\``).join(", ") +
+        `. A local chain at exit 0 would say nothing about them — R46.`,
+    ).toEqual([]);
     expect(chainReaches().has("chain:rust"), "`pnpm chain` must reach chain:rust").toBe(true);
+  });
+
+  it("compares whole invocations: chain:rust with only its bare `cargo test` removed is reported as missing it — the harness step is not the step", () => {
+    // THE OTHER HALF (rule 20 — the pair that diverges). A substring check read
+    // `cargo test` inside the harness step and agreed. The live script and the
+    // live workflow, with the finding's mutation applied IN MEMORY: the bare
+    // run deleted, the harness run kept — and the decoy must be present, or a
+    // script with no harness step would pass this vacuously (rule 16).
+    const ciSteps = ciCargoSteps(jobBlock(readWorkflow(), "chain-gateway"));
+    const live = scriptsOf("package.json")["chain:rust"] ?? "";
+    expect(cargoStepsOf(live), "the live script must carry the bare run").toContain("cargo test");
+    expect(
+      cargoStepsOf(live).some((s) => s !== "cargo test" && s.startsWith("cargo test ")),
+      "and a longer step that begins with it — the prefix pair the old guard could not tell apart",
+    ).toBe(true);
+    const mutated = live
+      .split("&&")
+      .filter((t) => norm(t) !== "cargo test")
+      .join("&&");
+    expect(mutated, "the mutation removed exactly the bare run").not.toBe(live);
+    expect(unmatched(ciSteps, mutated), "CI's bare `cargo test` is missing from the mutated script").toEqual([
+      "cargo test",
+    ]);
+    expect(unmatched(ciSteps, live), "and the live script runs them all").toEqual([]);
   });
 
   /**
@@ -149,17 +213,10 @@ describe("SPEC-0004 C54/C57: the deterministic gate", () => {
    * the reverse. Both sides are read for themselves.
    */
   it("sets CHAIN_GATE=1 on both sides, for cargo and for vitest alike", () => {
-    const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "ci.yml"), "utf8");
-    const jobBlock = (name) => {
-      const start = workflow.indexOf(`\n  ${name}:`);
-      expect(start, `the workflow must still define a ${name} job`).toBeGreaterThan(-1);
-      const rest = workflow.slice(start + 1);
-      const next = rest.slice(1).search(/\n {2}[a-z][\w-]*:\n/);
-      return next === -1 ? rest : rest.slice(0, next + 1);
-    };
+    const workflow = readWorkflow();
     for (const job of ["chain-gateway", "build-test"]) {
       expect(
-        /^ {6}CHAIN_GATE:\s*"?1"?\s*$/m.test(jobBlock(job)),
+        /^ {6}CHAIN_GATE:\s*"?1"?\s*$/m.test(jobBlock(workflow, job)),
         `CI's ${job} job must set CHAIN_GATE=1 in its env — R51`,
       ).toBe(true);
     }
