@@ -116,3 +116,91 @@ fn preflight_refuses_a_spec_mismatch() {
     assert!(unreadable.starts_with("runtime      : unreadable — could not connect to ws://x"));
     assert!(unreadable.contains("the command decides"));
 }
+
+/// PR 9b (the architect's §2, condition 4) — the claim "the ten events did not
+/// change between 8001000 and 8001010" becomes a FACT in the tree: for every
+/// prior spec the watcher may decode with today's bindings, the roster's
+/// layouts are identical — the pallet index, each variant's index, each
+/// field's name and its type rendered all the way down. The list is bound to
+/// the proof: a spec listed without its fixture, or without equality, is red
+/// here, and the failure names the event.
+#[test]
+fn the_roster_is_laid_out_identically_across_every_listed_prior_spec() {
+    use fiamora_chain_gateway::metadata::{
+        prior_v14, roster_layout, vendored_v14, COMPATIBLE_PRIOR_SPECS,
+    };
+    let vendored = vendored_v14().expect("the vendored metadata");
+    let now =
+        roster_layout(&vendored, &SETTLEMENT_KINDS).expect("the roster in the vendored metadata");
+    assert!(
+        !COMPATIBLE_PRIOR_SPECS.is_empty(),
+        "the list carries the boundary this branch crossed"
+    );
+    for &spec in COMPATIBLE_PRIOR_SPECS {
+        let prior = prior_v14(spec).unwrap_or_else(|e| panic!("{e:#}"));
+        let then = roster_layout(&prior, &SETTLEMENT_KINDS)
+            .unwrap_or_else(|e| panic!("spec {spec}: {e:#}"));
+        assert_eq!(then.len(), now.len());
+        for ((kind, a), (_, b)) in then.iter().zip(&now) {
+            assert_eq!(
+                a, b,
+                "{kind}: laid out differently in {spec} and the vendored spec — {spec} cannot \
+                 stay in COMPATIBLE_PRIOR_SPECS"
+            );
+        }
+    }
+}
+
+/// The value-level corroboration (§2, condition 4): six blocks the sitting
+/// produced under 8001000, their `System.Events` bytes read ONCE from the
+/// node's historical state (`tests/fixtures/events/provenance.json` carries
+/// each block's hash, the node and the date), decode with the 8001010 bindings
+/// into exactly the roster events the sitting recorded for them. If the node
+/// ever stops serving that state the fixtures stay; they were read while it did.
+#[test]
+fn blocks_produced_under_8001000_decode_with_the_vendored_bindings() {
+    use codec::Decode;
+    use fiamora_chain_gateway::watcher::RuntimeEvent;
+    use polymesh_api_client::{EnumInfo as _, EventRecord};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events");
+    let expect: [(u32, &[&str]); 6] = [
+        (25803994, &["ConfidentialAssets.SettlementCreated"]),
+        (25805716, &["ConfidentialAssets.SenderAffirmed"]),
+        (25805983, &["ConfidentialAssets.ReceiverAffirmed"]),
+        (
+            25806232,
+            &[
+                "ConfidentialAssets.MediatorAffirmed",
+                "ConfidentialAssets.SettlementStatusUpdated",
+            ],
+        ),
+        (25806759, &["ConfidentialAssets.ReceiverClaimed"]),
+        (
+            25806922,
+            &[
+                "ConfidentialAssets.SenderCounterUpdated",
+                "ConfidentialAssets.SettlementStatusUpdated",
+            ],
+        ),
+    ];
+    for (block, kinds) in expect {
+        let bytes = std::fs::read(dir.join(format!("events-{block}.scale")))
+            .unwrap_or_else(|e| panic!("fixture for block {block}: {e}"));
+        let records: Vec<EventRecord<RuntimeEvent>> = Decode::decode(&mut &bytes[..])
+            .unwrap_or_else(|e| {
+                panic!("block {block} did not decode with the vendored bindings: {e}")
+            });
+        // The roster's kinds only — an affirmation's block also carries the
+        // leaf and root events the watcher does not key on. Sorted: the claim
+        // is which events, not the block's order of them.
+        let mut ours: Vec<&str> = records
+            .iter()
+            .map(|r| r.event.as_name())
+            .filter(|n| SETTLEMENT_KINDS.contains(n))
+            .collect();
+        ours.sort_unstable();
+        let mut want = kinds.to_vec();
+        want.sort_unstable();
+        assert_eq!(ours, want, "block {block}");
+    }
+}

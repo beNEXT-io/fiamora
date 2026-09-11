@@ -1,0 +1,45 @@
+{
+ "what": "raw SCALE bytes of System.Events (Vec<EventRecord<RuntimeEvent>>) at each block's state, read once by state_getStorage(0x26aa\u2026c9d7, <hash>)",
+ "node": "https://testnet-rpc.polymesh.live",
+ "fetched_utc": "2026-09-11T21:40:33Z",
+ "runtime_that_executed_them": 8001000,
+ "purpose": "value-level corroboration that blocks produced under 8001000 decode with the 8001010 bindings (PR 9b, E1 commit 2)",
+ "blocks": {
+  "25803994": {
+   "hash": "0x28888f3aec053be763a3fe1ec96725d886ef48d995c9810153d651585c7e9b45",
+   "bytes": 735,
+   "sha256": "66a97edefd34e5c8dd7786e99539a2426d24c91465f58155a346d9fff91f74f2",
+   "carries": "SettlementCreated (S1 created; extrinsic 0x55c30e94\u2026)"
+  },
+  "25805716": {
+   "hash": "0xe39b4766d718ea42496b9310c2c8aaf7cf3ec5d916e6a4887a4c0583676581d0",
+   "bytes": 421,
+   "sha256": "a5f320e5a7903242e7d77caa536ce36e86a63d61c94669a8e4380bae15111219",
+   "carries": "SenderAffirmed (nonce 171)"
+  },
+  "25805983": {
+   "hash": "0x5f716660e0f64af6bdadc13123991b1a036ee106a7267ced65806c536961da2d",
+   "bytes": 421,
+   "sha256": "1912ad3adccf1b1b7a4cd806886c8fcf0981044a5d2da59e4155a926f99a4cc9",
+   "carries": "ReceiverAffirmed (nonce 173, after the fifth act at 172)"
+  },
+  "25806232": {
+   "hash": "0x2cb926e5557f1f87d7a321ae47d1b17b02d4d581a50fc5bd3ab35d61d613a7a6",
+   "bytes": 300,
+   "sha256": "dd8bda5eca40530770057851d1f94b45eccfb879ed7946c3d5d7e7372f6a9427",
+   "carries": "SettlementStatusUpdated 01 + MediatorAffirmed (nonce 174)"
+  },
+  "25806759": {
+   "hash": "0x23dc1511ea0d7d36845e078307a3cbd1399106e0c1b0a766aadc1713bc7e27b7",
+   "bytes": 421,
+   "sha256": "5fb4de29ea360927c24b00074f0c05dada67a52c3f2a72edebef80c197150f5d",
+   "carries": "ReceiverClaimed (nonce 176)"
+  },
+  "25806922": {
+   "hash": "0xab74188eb9811801566ecd7e069faf5a7a8d6ad1718ef2c3bc189e68653e51c4",
+   "bytes": 462,
+   "sha256": "87725cc9861fd256528392050931449de47a12a2a560a0690c54db99878cf466",
+   "carries": "SenderCounterUpdated + SettlementStatusUpdated 03 (nonce 177)"
+  }
+ }
+}
