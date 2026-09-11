@@ -71,8 +71,9 @@ pnpm chain:walkthrough # the M1 acceptance narrative — TESTNET, mints, never i
 
 **`pnpm chain` is the verification chain**, and it is one object rather than a
 remembered sequence: `clean` → `db:replay` (from `0000`) → `typecheck` → `lint`
-→ `test` → `smoke` → `smoke:https` → `smoke:webkit`, stopping at the first
-non-zero exit. Evidence claims are made about *chains* — "three consecutive
+→ `test` (under `CHAIN_GATE=1`) → `chain:rust` (fmt, clippy, cargo test, the
+harness tests) → `smoke` → `smoke:https` → `smoke:webkit`, stopping at the
+first non-zero exit. Evidence claims are made about *chains* — "three consecutive
 chains at exit 0" — so there has to be something to run three times. It starts by
 removing `.next`: a per-PR local `pnpm smoke` may keep its incremental cache for
 speed, the chain may not, because a corrupted cache has already produced a

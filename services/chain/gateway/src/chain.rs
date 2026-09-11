@@ -3841,14 +3841,22 @@ pub async fn stranger_register(tag: &str, on_chain_asset: &str) -> Result<()> {
 
 /// H2 — A TEST-HARNESS ACT: build and submit OUR leg's sender affirmation.
 ///
-/// # Why this is a hand act and not a runner
+/// # Why this is a hand act as well as a runner
 ///
-/// There is no sender-affirm runner on this branch and deliberately so: the
-/// claim/affirm wiring is PR 9's, carried there by ADR-0009 register entry 17.
-/// Part 4 of the gate runbook nevertheless needs the sender's balance to move,
-/// because R1 = R0 − leg amount is the measurement A1 discharges on. So this is
-/// the hand that performs the one act the gate needs and the drain does not
-/// provide. It is named a harness act here, in its doc, and in its output.
+/// The drain has affirmed senders since PR 9: the interpreter raises the job
+/// `<settlement>:sender` when `SettlementCreated` is ours to act on (ruling
+/// 42(a)), `affirm` is a DRAINABLE kind, and `run_affirm_job`'s
+/// `AffirmSide::Sender` arm builds and submits the same proof this command
+/// does. This command survives because Part 4 of the gate runbook needs the
+/// sender's balance to move with `serve` OFF — R1 = R0 − leg amount is the
+/// measurement A1 discharges on — and a runbook step is a one-line act a
+/// person performs, not a worker to start and stop. It is named a harness act
+/// here, in its doc, and in its output.
+///
+/// Plan Q1 (SPEC-0004-pr9-plan.md) intended this to become a THIN driver that
+/// enqueues the job and drains it, so the code under the runbook's act is
+/// production's. It is not that yet: the proof below is built by hand, so this
+/// body and the runner's Sender arm are two copies of one act.
 ///
 /// `serve` must be OFF while this runs, exactly as for `drain-once`: a worker
 /// holding the same asset would race this command's replica and cache.

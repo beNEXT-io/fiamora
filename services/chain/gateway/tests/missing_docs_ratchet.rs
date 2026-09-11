@@ -1,7 +1,7 @@
 //! P49 — `missing_docs` IS DENIED, AND THE DEBT CAN ONLY SHRINK (Checkpoint D · 26).
 //!
 //! `#![deny(missing_docs)]` sits at the crate root: a public item with no doc
-//! does not compile — the lint that would have caught cfcdc52. The 158 sites
+//! does not compile — the lint that would have caught cfcdc52. The 156 sites
 //! (173 items) that had no doc on the day the lint landed are allow-listed one
 //! by one, each attribute carrying the same dated marker, and this test holds
 //! that list to a table that can only go DOWN: documenting an item means
@@ -20,7 +20,7 @@ const MARKER: &str = "// P49 debt, allow-listed 2026-09-09";
 /// document an item; never raise one.
 const DEBT_ON_2026_09_09: &[(&str, usize)] = &[
     ("boot.rs", 4),
-    ("burst.rs", 32),
+    ("burst.rs", 30),
     ("chain.rs", 22),
     ("config.rs", 1),
     ("db.rs", 1),
