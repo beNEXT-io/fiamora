@@ -228,6 +228,7 @@ pub fn prologue(command: &str) -> Result<()> {
         crate::watcher::roster_check,
         read_runtime_blocking,
         record_version_pair_blocking,
+        &mut announce,
     );
     let _ = PROLOGUE_MS.set(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
     result
@@ -273,6 +274,7 @@ pub fn prologue_with(
     roster: impl FnOnce() -> Result<crate::watcher::Roster>,
     runtime: impl FnOnce(&str) -> Result<LiveRuntime>,
     record: impl FnOnce(&crate::config::Config, u32, u32, &str) -> Result<()>,
+    announce: &mut dyn FnMut(Stdout, &str),
 ) -> Result<()> {
     let Some(class) = class_of(command) else {
         return Ok(());
@@ -289,13 +291,32 @@ pub fn prologue_with(
             // THE PAIR IS WRITTEN BEFORE THE COMPARISON (PR 9b, §3): a refused
             // command has recorded the mismatch it refuses on, which is the
             // only way a runtime boundary reaches the panel under a hand
-            // drive. Best-effort — a failed write is a line, never a refusal.
-            if let Ok((spec, _)) = &live {
-                if let Err(e) = record(&config, *spec, vendored.spec_version, command) {
-                    announce(out, &format!("version pair : not recorded — {e:#}"));
+            // drive. Best-effort — a failed write is a line, never a refusal —
+            // and the line is ANNOUNCED AFTER THE RUNTIME LINE (F-E1-3): the
+            // command's first line stays P29's, the two-line opening the
+            // runbook reads; when the command refuses, the warning goes out
+            // before the refusal is returned, so it is not lost with the line
+            // that never prints.
+            let warning = match &live {
+                Ok((spec, _)) => record(&config, *spec, vendored.spec_version, command)
+                    .err()
+                    .map(|e| format!("version pair : not recorded — {e:#}")),
+                Err(_) => None,
+            };
+            match runtime_line(&vendored, live) {
+                Ok(line) => {
+                    announce(out, &line);
+                    if let Some(w) = &warning {
+                        announce(out, w);
+                    }
+                }
+                Err(refusal) => {
+                    if let Some(w) = &warning {
+                        announce(out, w);
+                    }
+                    return Err(refusal);
                 }
             }
-            announce(out, &runtime_line(&vendored, live)?);
         }
         NodeGate::Offline => {
             let vendored = crate::metadata::VendoredMetadata::load()?;

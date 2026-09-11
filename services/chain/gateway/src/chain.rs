@@ -2129,7 +2129,7 @@ pub async fn serve() -> Result<()> {
             // decide something is a cycle worth a line, even if nothing landed.
             // A crossing speaks too: the boundary line is the measurement
             // even when the blocks around it harvested nothing (PR 9b).
-            if r.crossing.is_some()
+            if !r.crossings.is_empty()
                 || (r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0))
             {
                 report_cycle(&r);
@@ -2564,7 +2564,7 @@ fn report_cycle(report: &crate::watcher::ScanReport) {
     // THE CROSSING, FIRST AND ONCE (PR 9b, §2): a runtime boundary inside the
     // window names the first block executed under the new spec, both specs,
     // and the decision. An absence is not a measurement.
-    if let Some(crossing) = &report.crossing {
+    for crossing in &report.crossings {
         println!("{}", crossing.line());
     }
     // THE COST FIGURE IS MEASURED (P31): milliseconds, per block, and the node

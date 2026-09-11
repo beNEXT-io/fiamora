@@ -170,7 +170,15 @@ pub fn database_urls() -> Option<Urls> {
                 } else {
                     Source::LocalEnv
                 };
-                eprintln!("{}", target_line(&urls.chain, &urls.owner, source));
+                // THE RAW HANDLE, NOT THE MACRO (F-E1-4): libtest captures the
+                // print macros' output in a green run and this line never
+                // reached the gate log; the raw stderr handle is not captured.
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{}",
+                    target_line(&urls.chain, &urls.owner, source)
+                );
             });
             Some(urls)
         }

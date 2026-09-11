@@ -292,7 +292,7 @@ pub async fn record_version_pair(
         "insert into chain_service_status
              (instance, runtime_spec_version, vendored_spec_version, dart_rev,
               version_pair_at, version_pair_by, heartbeat_at, updated_at)
-         values ('gateway', $1, $2, $3, now(), $4, to_timestamp(0), now())
+         values ($5, $1, $2, $3, now(), $4, to_timestamp(0), now())
          on conflict (instance) do update set
               runtime_spec_version  = excluded.runtime_spec_version,
               vendored_spec_version = excluded.vendored_spec_version,
@@ -305,6 +305,10 @@ pub async fn record_version_pair(
     .bind(vendored_spec)
     .bind(dart_rev)
     .bind(by)
+    // THE CONTINUOUS INSTANCE, BY ITS ONE NAME (#117; F-E1-2): a hand-typed
+    // 'gateway' here would send the pair to a row the panel never reads the
+    // day the convention moves, and the contract test would not notice.
+    .bind(crate::chain::instance_name())
     .execute(db.untenanted_pool())
     .await
     .context("write the version pair to chain_service_status")?;

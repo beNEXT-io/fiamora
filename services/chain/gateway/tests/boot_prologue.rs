@@ -20,6 +20,9 @@ fn no_record(
     Ok(())
 }
 
+/// An announce sink that drops every line — for the tests that are not about the lines.
+fn discard(_: Stdout, _: &str) {}
+
 /// The environment every `Dials` command needs before it can name its node.
 fn with_config_env<T>(f: impl FnOnce() -> T) -> T {
     // Tests in this file run in one process; the variables are the same values
@@ -115,6 +118,7 @@ fn an_unknown_command_owes_no_prologue() {
         || anyhow::bail!("REFUSING: this must not be called"),
         |_| anyhow::bail!("REFUSING: nor this"),
         no_record,
+        &mut discard,
     )
     .expect("the usage path is gated by nothing");
 }
@@ -128,6 +132,7 @@ fn a_drifted_roster_refuses_a_checked_command() {
             || anyhow::bail!("REFUSING: ConfidentialAssets.X is not in the vendored metadata"),
             matching_runtime,
             no_record,
+            &mut discard,
         )
     })
     .expect_err("drift must refuse");
@@ -144,6 +149,7 @@ fn a_spec_mismatch_refuses_a_dialling_command_first() {
             || panic!("the roster must not be consulted after the runtime refused"),
             |_| Ok((1, "polymesh_testnet".to_string())),
             no_record,
+            &mut discard,
         )
     })
     .expect_err("a mismatch must refuse");
@@ -166,6 +172,7 @@ fn an_unreadable_runtime_does_not_refuse() {
             roster_check,
             |node| anyhow::bail!("could not connect to {node}"),
             no_record,
+            &mut discard,
         )
     })
     .expect("an unreadable node is the command's to judge");
@@ -179,6 +186,7 @@ fn an_offline_command_reports_the_vendored_spec() {
         roster_check,
         |_| panic!("an offline command must not dial"),
         no_record,
+        &mut discard,
     )
     .expect("offline needs no node");
 }
@@ -195,6 +203,7 @@ fn vendor_metadata_is_exempt_from_the_roster_refusal() {
         || anyhow::bail!("REFUSING: ConfidentialAssets.X is not in the vendored metadata"),
         |_| Ok((1, "a chain that moved".to_string())),
         no_record,
+        &mut discard,
     )
     .expect("the fix for a drifted roster and a stale artifact must be able to run");
     let exempt: Vec<&str> = COMMANDS
@@ -210,8 +219,16 @@ fn vendor_metadata_is_exempt_from_the_roster_refusal() {
 /// The real check, through the real prologue, for a real command.
 #[test]
 fn the_prologue_passes_on_the_committed_artifact() {
-    with_config_env(|| prologue_with("chain-info", roster_check, matching_runtime, no_record))
-        .expect("the committed roster is in the metadata and the runtime agrees");
+    with_config_env(|| {
+        prologue_with(
+            "chain-info",
+            roster_check,
+            matching_runtime,
+            no_record,
+            &mut discard,
+        )
+    })
+    .expect("the committed roster is in the metadata and the runtime agrees");
 }
 
 // ───────────── THE BINARY ITSELF, OFFLINE ─────────────
@@ -327,6 +344,7 @@ fn a_dialling_command_records_the_pair_before_the_mismatch_refuses() {
                 *recorded.borrow_mut() = Some((node, ours, by.to_string()));
                 Ok(())
             },
+            &mut discard,
         )
     })
     .expect_err("a spec mismatch still refuses");
@@ -359,6 +377,7 @@ fn an_unreadable_node_records_no_pair() {
                 called.set(true);
                 Ok(())
             },
+            &mut discard,
         )
     })
     .expect("an unreadable node is a line, not a verdict");
@@ -375,7 +394,68 @@ fn a_failed_pair_write_does_not_refuse() {
             roster_check,
             matching_runtime,
             |_, _, _, _| Err(anyhow::anyhow!("connection refused")),
+            &mut discard,
         )
     })
     .expect("the pair's write is best-effort");
+}
+
+/// F-E1-3 — THE WARNING COMES AFTER THE RUNTIME LINE. A failed pair write is a
+/// line, but the command's first line stays P29's — the two-line opening the
+/// runbook reads and STOPs on when it is anything else. Captured through the
+/// announce sink, in order. The mutation: the warning announced first — red.
+#[test]
+fn a_failed_pair_write_is_announced_after_the_runtime_line() {
+    let mut lines: Vec<String> = Vec::new();
+    with_config_env(|| {
+        prologue_with(
+            "chain-info",
+            roster_check,
+            matching_runtime,
+            |_, _, _, _| Err(anyhow::anyhow!("connection refused")),
+            &mut |_, line: &str| lines.push(line.to_string()),
+        )
+    })
+    .expect("the pair's write is best-effort");
+    assert!(
+        lines[0].starts_with("runtime      : "),
+        "first line: {:?}",
+        lines
+    );
+    assert_eq!(
+        lines[1], "version pair : not recorded — connection refused",
+        "the warning is second: {:?}",
+        lines
+    );
+    assert!(
+        lines[2].starts_with("roster       : "),
+        "then the roster: {:?}",
+        lines
+    );
+}
+
+/// F-E1-3 — and when the command refuses, the warning is announced before the
+/// refusal is returned, so it is not lost with the line that never prints.
+#[test]
+fn a_failed_pair_write_is_not_lost_when_the_command_refuses() {
+    let vendored = fiamora_chain_gateway::metadata::VendoredMetadata::load().expect("the record");
+    let mut lines: Vec<String> = Vec::new();
+    let err = with_config_env(|| {
+        prologue_with(
+            "watch-once",
+            roster_check,
+            |_| Ok((vendored.spec_version + 10, vendored.spec_name.clone())),
+            |_, _, _, _| Err(anyhow::anyhow!("connection refused")),
+            &mut |_, line: &str| lines.push(line.to_string()),
+        )
+    })
+    .expect_err("a spec mismatch still refuses");
+    assert!(
+        format!("{err}").starts_with("REFUSING: node runtime"),
+        "{err}"
+    );
+    assert_eq!(
+        lines,
+        vec!["version pair : not recorded — connection refused".to_string()]
+    );
 }

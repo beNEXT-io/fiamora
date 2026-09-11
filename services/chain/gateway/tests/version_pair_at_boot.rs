@@ -56,8 +56,9 @@ async fn a_dialling_command_records_the_pair_without_faking_a_pulse() {
         "select runtime_spec_version, vendored_spec_version, dart_rev, version_pair_by,
                 extract(epoch from heartbeat_at)::bigint as pulse,
                 version_pair_at > now() - interval '5 minutes' as fresh
-           from chain_service_status where instance = 'gateway'",
+           from chain_service_status where instance = $1",
     )
+    .bind(fiamora_chain_gateway::chain::instance_name())
     .fetch_one(&owner)
     .await
     .expect("the continuous row");
@@ -90,7 +91,8 @@ async fn a_dialling_command_records_the_pair_without_faking_a_pulse() {
     );
 
     // A live worker's pulse survives a hand command's write.
-    sqlx::query("update chain_service_status set heartbeat_at = now() where instance = 'gateway'")
+    sqlx::query("update chain_service_status set heartbeat_at = now() where instance = $1")
+        .bind(fiamora_chain_gateway::chain::instance_name())
         .execute(&owner)
         .await
         .expect("a live pulse");
@@ -99,8 +101,9 @@ async fn a_dialling_command_records_the_pair_without_faking_a_pulse() {
         .expect("the third write");
     let recent: bool = sqlx::query_scalar(
         "select heartbeat_at > now() - interval '1 minute' from chain_service_status \
-         where instance = 'gateway'",
+         where instance = $1",
     )
+    .bind(fiamora_chain_gateway::chain::instance_name())
     .fetch_one(&owner)
     .await
     .expect("read the pulse");

@@ -870,10 +870,10 @@ pub struct ScanReport {
     /// differ. Counted as made, and included in `node_reads` (their hash
     /// lookups count there too).
     pub runtime_reads: u64,
-    /// The runtime boundary this window crossed, if it crossed one that both
-    /// sides decode: the driver prints it once, because an absence is not a
-    /// measurement (§2, condition 1).
-    pub crossing: Option<Crossing>,
+    /// Every runtime boundary this window crossed that both sides decode, in
+    /// block order: the driver prints each once, because an absence is not a
+    /// measurement (§2, condition 1; F-E1-1 for the plural).
+    pub crossings: Vec<Crossing>,
     /// The command's own connect to the node, through the watcher's retry
     /// (PR 9b, 5(f)): milliseconds, measured around `retry_connect` by the
     /// driver. Zero when the source needed no connect (a test's fake chain).
@@ -951,13 +951,16 @@ pub fn halt_line(block: i64, executing: u32, vendored: u32) -> String {
     )
 }
 
-/// A window's plan, decided before any block is read: the crossing to print,
-/// and the block to halt at (with the spec that executed it), if any.
+/// A window's plan, decided before any block is read: every boundary the
+/// window holds that both sides decode (each printed by the driver, first and
+/// once), and the block to halt at — the first executed under a spec this
+/// build must not decode — with that spec.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WindowPlan {
-    /// A boundary both sides of which decode.
-    pub crossing: Option<Crossing>,
-    /// The first block executed under a spec this build must not decode.
+    /// The crossings, in block order.
+    pub crossings: Vec<Crossing>,
+    /// The first block executed under a spec that is neither vendored nor
+    /// proven, and that spec.
     pub halt_at: Option<(i64, u32)>,
 }
 
@@ -982,59 +985,68 @@ async fn executing_spec(source: &impl BlockSource, b: i64, report: &mut ScanRepo
         .with_context(|| format!("read the runtime that executed block {b}"))
 }
 
-/// THE PLAN FOR A WINDOW (§2): two runtime reads — the spec that executed
-/// `from` and the spec that executed `to` — and, when they differ, a binary
-/// search for the first block executed under the later one. Each side is
-/// judged by `spec_verdict`; an unknown spec on the near side is a halt at
-/// `from` (returned as the error), an unknown spec on the far side is a halt
-/// at the boundary (returned in the plan), and a proven pair is a crossing.
-/// A failed read fails the plan, and the cycle with it: nothing is consumed.
+/// THE PLAN FOR A WINDOW (§2, and F-E1-1). The spec that executed `from` is
+/// judged first — unknown halts at `from`, before any block. Then a loop: read
+/// the spec that executed `to`; equal to the current one and the plan is done;
+/// otherwise a binary search finds the first block executed under a DIFFERENT
+/// spec and records the spec it actually observed there — never the window's
+/// last, which may be two upgrades away — and that spec is judged: unknown
+/// halts there, proven or vendored is a crossing, and the loop re-plans the
+/// remainder from that block. A 250-block catch-up window can hold a hotfix
+/// twenty-five minutes after an upgrade; a plan that assumed one boundary
+/// decoded the middle spec's blocks under the last one's verdict. Every read
+/// is counted; a failed read fails the plan, and the cycle with it: nothing is
+/// consumed.
 pub async fn plan_window(
     source: &impl BlockSource,
     from: i64,
     to: i64,
     vendored: u32,
+    proven: &[u32],
     report: &mut ScanReport,
 ) -> Result<WindowPlan> {
-    let proven = crate::metadata::COMPATIBLE_PRIOR_SPECS;
-    let first = executing_spec(source, from, report).await?;
-    if spec_verdict(first, vendored, proven) == SpecVerdict::Unknown {
-        anyhow::bail!(halt_line(from, first, vendored));
+    let mut plan = WindowPlan::default();
+    let mut lo = from;
+    let mut current = executing_spec(source, from, report).await?;
+    if spec_verdict(current, vendored, proven) == SpecVerdict::Unknown {
+        anyhow::bail!(halt_line(from, current, vendored));
     }
-    let last = if to > from {
-        executing_spec(source, to, report).await?
-    } else {
-        first
-    };
-    if last == first {
-        return Ok(WindowPlan::default());
-    }
-    // The boundary: the first block in from..=to executed under `last`.
-    // `lo` executed under `first`, `hi` under `last`; halve until adjacent.
-    let (mut lo, mut hi) = (from, to);
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if executing_spec(source, mid, report).await? == first {
-            lo = mid;
-        } else {
-            hi = mid;
+    while lo < to {
+        let last = executing_spec(source, to, report).await?;
+        if last == current {
+            break;
+        }
+        // The first block in (lo, to] executed under a spec other than
+        // `current`: `l` executed under `current`, `h` under `h_spec`.
+        let (mut l, mut h, mut h_spec) = (lo, to, last);
+        while h - l > 1 {
+            let mid = l + (h - l) / 2;
+            let spec = executing_spec(source, mid, report).await?;
+            if spec == current {
+                l = mid;
+            } else {
+                h = mid;
+                h_spec = spec;
+            }
+        }
+        match spec_verdict(h_spec, vendored, proven) {
+            SpecVerdict::Unknown => {
+                plan.halt_at = Some((h, h_spec));
+                break;
+            }
+            SpecVerdict::Vendored | SpecVerdict::ProvenPrior => {
+                plan.crossings.push(Crossing {
+                    first_new: h,
+                    old_spec: current,
+                    new_spec: h_spec,
+                    vendored,
+                });
+                lo = h;
+                current = h_spec;
+            }
         }
     }
-    Ok(match spec_verdict(last, vendored, proven) {
-        SpecVerdict::Unknown => WindowPlan {
-            crossing: None,
-            halt_at: Some((hi, last)),
-        },
-        SpecVerdict::Vendored | SpecVerdict::ProvenPrior => WindowPlan {
-            crossing: Some(Crossing {
-                first_new: hi,
-                old_spec: first,
-                new_spec: last,
-                vendored,
-            }),
-            halt_at: None,
-        },
-    })
+    Ok(plan)
 }
 
 impl ScanReport {
@@ -1171,8 +1183,16 @@ pub async fn scan_window(
     // halts the scan before its first block — never a block decoded under a
     // guess — and the halt below leaves the cursor on the block before.
     let vendored = crate::metadata::VendoredMetadata::load()?.spec_version;
-    let plan = plan_window(source, from, to, vendored, &mut report).await?;
-    report.crossing = plan.crossing;
+    let plan = plan_window(
+        source,
+        from,
+        to,
+        vendored,
+        crate::metadata::COMPATIBLE_PRIOR_SPECS,
+        &mut report,
+    )
+    .await?;
+    report.crossings = plan.crossings;
 
     for block in from..=to {
         if let Some((halt, executing)) = plan.halt_at {
@@ -2122,12 +2142,13 @@ mod tests {
         events: std::collections::BTreeMap<i64, Vec<Vec<u8>>>,
         calls: std::sync::atomic::AtomicU64,
         time_calls: std::sync::atomic::AtomicU64,
-        /// `(U, old, new)`: `runtime_at(hash(n))` — the POST-state of block
-        /// `n` — answers `old` for `n < U` and `new` from `U` on. So `U` is the
-        /// block that carried the upgrade (executed under `old`), and `U + 1`
-        /// is the first block executed under `new`. `None`: the vendored spec
-        /// everywhere.
-        runtime: Option<(i64, u32, u32)>,
+        /// `(base, upgrades)`: `runtime_at(hash(n))` — the POST-state of block
+        /// `n` — answers the spec of the last `(U, spec)` with `U <= n`, else
+        /// `base`. So each `U` is a block that carried an upgrade (executed
+        /// under the spec before it), and `U + 1` is the first block executed
+        /// under the new one. Several upgrades in one window are the point
+        /// (F-E1-1). `None`: the vendored spec everywhere.
+        runtime: Option<(u32, Vec<(i64, u32)>)>,
     }
 
     /// The fake chain's clock for block `n`: a fixed epoch plus the block.
@@ -2177,19 +2198,18 @@ mod tests {
         async fn runtime_at(&self, hash: BlockHash) -> Result<u32> {
             self.count(1);
             let n = i64::try_from(hash.to_low_u64_be()).expect("a block number");
-            Ok(match self.runtime {
+            Ok(match &self.runtime {
                 None => {
                     crate::metadata::VendoredMetadata::load()
                         .expect("the committed record")
                         .spec_version
                 }
-                Some((u, old, new)) => {
-                    if n < u {
-                        old
-                    } else {
-                        new
-                    }
-                }
+                Some((base, upgrades)) => upgrades
+                    .iter()
+                    .rev()
+                    .find(|(u, _)| *u <= n)
+                    .map(|(_, spec)| *spec)
+                    .unwrap_or(*base),
             })
         }
 
@@ -2926,7 +2946,7 @@ mod tests {
         );
     }
 
-    fn boundary_chain(first: i64, head: i64, runtime: Option<(i64, u32, u32)>) -> FakeChain {
+    fn boundary_chain(first: i64, head: i64, runtime: Option<(u32, Vec<(i64, u32)>)>) -> FakeChain {
         FakeChain {
             first,
             head,
@@ -2936,6 +2956,9 @@ mod tests {
             runtime,
         }
     }
+
+    /// The proven list as production reads it, for the tests that cross it.
+    const PROVEN: &[u32] = crate::metadata::COMPATIBLE_PRIOR_SPECS;
 
     fn vendored_spec() -> u32 {
         crate::metadata::VendoredMetadata::load()
@@ -2953,19 +2976,19 @@ mod tests {
         let vendored = vendored_spec();
         let prior = crate::metadata::COMPATIBLE_PRIOR_SPECS[0];
         let (from, to, u) = (1_000, 1_249, 1_100); // U carried the upgrade
-        let chain = boundary_chain(from - 1, to, Some((u, prior, vendored)));
+        let chain = boundary_chain(from - 1, to, Some((prior, vec![(u, vendored)])));
         let mut report = ScanReport::default();
-        let plan = plan_window(&chain, from, to, vendored, &mut report)
+        let plan = plan_window(&chain, from, to, vendored, PROVEN, &mut report)
             .await
             .expect("both sides decode");
         assert_eq!(
-            plan.crossing,
-            Some(Crossing {
+            plan.crossings,
+            vec![Crossing {
                 first_new: u + 1,
                 old_spec: prior,
                 new_spec: vendored,
                 vendored,
-            }),
+            }],
             "U executed under the prior spec; U + 1 is the first block under the new one"
         );
         assert_eq!(plan.halt_at, None, "a proven prior halts nothing");
@@ -2988,9 +3011,9 @@ mod tests {
     async fn a_window_under_an_unknown_spec_halts_before_its_first_block() {
         let vendored = vendored_spec();
         let (from, to) = (2_000, 2_249);
-        let chain = boundary_chain(from - 1, to, Some((to + 10, 7_999_999, vendored)));
+        let chain = boundary_chain(from - 1, to, Some((7_999_999, vec![(to + 10, vendored)])));
         let mut report = ScanReport::default();
-        let err = plan_window(&chain, from, to, vendored, &mut report)
+        let err = plan_window(&chain, from, to, vendored, PROVEN, &mut report)
             .await
             .expect_err("an unknown executing spec halts");
         assert_eq!(format!("{err}"), halt_line(from, 7_999_999, vendored));
@@ -3008,14 +3031,14 @@ mod tests {
     async fn a_window_into_an_unknown_spec_halts_at_the_first_block_past_the_boundary() {
         let vendored = vendored_spec();
         let (from, to, u) = (3_000, 3_249, 3_120);
-        let chain = boundary_chain(from - 1, to, Some((u, vendored, 8_009_999)));
+        let chain = boundary_chain(from - 1, to, Some((vendored, vec![(u, 8_009_999)])));
         let mut report = ScanReport::default();
-        let plan = plan_window(&chain, from, to, vendored, &mut report)
+        let plan = plan_window(&chain, from, to, vendored, PROVEN, &mut report)
             .await
             .expect("the near side decodes; the halt is in the plan");
         assert_eq!(plan.halt_at, Some((u + 1, 8_009_999)));
-        assert_eq!(
-            plan.crossing, None,
+        assert!(
+            plan.crossings.is_empty(),
             "no crossing line for a boundary we halt at"
         );
     }
@@ -3032,7 +3055,7 @@ mod tests {
         let vendored = vendored_spec();
         let from = fresh_base(&db, 8).await;
         let (to, u) = (from + 10, from + 4);
-        let chain = boundary_chain(from - 1, to, Some((u, vendored, 8_009_999)));
+        let chain = boundary_chain(from - 1, to, Some((vendored, vec![(u, 8_009_999)])));
         let seat = EnvMasterSeed::new(MASTER.into())
             .confidential(&crate::keys::DerivationLabel::platform_tier0())
             .expect("the platform seat");
@@ -3076,5 +3099,61 @@ mod tests {
             "400 ms, 2 node reads, 0 time reads, connect 210 ms, prologue 19840 ms",
             "the zero-block branch formats separately and must carry the same terms"
         );
+    }
+
+    /// F-E1-1 — TWO UPGRADES IN ONE WINDOW ARE TWO CROSSINGS, each at its own
+    /// first block. A 250-block catch-up window can hold a hotfix twenty-five
+    /// minutes after an upgrade; the plan that assumed one boundary named the
+    /// last spec for blocks executed under the middle one. The proven list is
+    /// injected so the test can prove two priors without a second fixture.
+    /// The mutation: the re-planning loop removed, and the second crossing is
+    /// gone — red.
+    #[tokio::test]
+    async fn two_proven_upgrades_in_one_window_are_two_crossings_at_their_own_blocks() {
+        let vendored = vendored_spec();
+        let (a, b) = (7_000_000u32, 7_500_000u32);
+        let (from, to, u1, u2) = (4_000, 4_249, 4_060, 4_180);
+        let chain = boundary_chain(from - 1, to, Some((a, vec![(u1, b), (u2, vendored)])));
+        let mut report = ScanReport::default();
+        let plan = plan_window(&chain, from, to, vendored, &[a, b], &mut report)
+            .await
+            .expect("every side is proven or vendored");
+        assert_eq!(
+            plan.crossings,
+            vec![
+                Crossing {
+                    first_new: u1 + 1,
+                    old_spec: a,
+                    new_spec: b,
+                    vendored,
+                },
+                Crossing {
+                    first_new: u2 + 1,
+                    old_spec: b,
+                    new_spec: vendored,
+                    vendored,
+                },
+            ],
+            "the first crossing names B, not the window's last spec, and the second names C"
+        );
+        assert_eq!(plan.halt_at, None);
+    }
+
+    /// F-E1-1 — the middle spec unknown: the plan halts at ITS first block,
+    /// before any block executed under it, and there is no crossing to the
+    /// spec beyond it. A plan that judged the far side by the window's last
+    /// spec would have decoded B's blocks under a guess.
+    #[tokio::test]
+    async fn an_unknown_middle_spec_halts_at_its_first_block_with_no_crossing_beyond() {
+        let vendored = vendored_spec();
+        let (a, b) = (7_000_000u32, 7_600_000u32);
+        let (from, to, u1, u2) = (5_000, 5_249, 5_070, 5_200);
+        let chain = boundary_chain(from - 1, to, Some((a, vec![(u1, b), (u2, vendored)])));
+        let mut report = ScanReport::default();
+        let plan = plan_window(&chain, from, to, vendored, &[a], &mut report)
+            .await
+            .expect("the near side is proven; the halt is in the plan");
+        assert_eq!(plan.halt_at, Some((u1 + 1, b)), "halt at B's first block");
+        assert!(plan.crossings.is_empty(), "no crossing to C past a halt");
     }
 }
