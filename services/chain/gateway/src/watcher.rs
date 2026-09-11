@@ -2222,7 +2222,9 @@ mod tests {
         let mut events = std::collections::BTreeMap::new();
         events.insert(from + 4, vec![record_bytes(7, &fields)]);
         let chain = FakeChain {
-            first: from,
+            // The fake serves the PARENT of the window's first block, as a node
+            // does: the scan asks it which runtime executed `from` (PR 9b).
+            first: from - 1,
             head: to,
             events,
             calls: std::sync::atomic::AtomicU64::new(0),
@@ -2290,7 +2292,9 @@ mod tests {
         let mut events = std::collections::BTreeMap::new();
         events.insert(kept, vec![record_bytes(7, &fields)]);
         let chain = FakeChain {
-            first: from,
+            // The fake serves the PARENT of the window's first block, as a node
+            // does: the scan asks it which runtime executed `from` (PR 9b).
+            first: from - 1,
             head: to,
             events,
             calls: std::sync::atomic::AtomicU64::new(0),
