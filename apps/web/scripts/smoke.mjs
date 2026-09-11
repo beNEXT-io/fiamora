@@ -37,6 +37,7 @@ import { sweepFixtures } from "./sweep-fixtures.mjs";
 // MOVED, NOT COPIED (#PR6). `walkthrough.mjs` drives the same forms and the same
 // two-step sign-in; a second implementation of either would be two harnesses
 // agreeing with each other forever about an app neither had re-checked.
+import { DEV_COOKIE_ROW, flightOf, investorVocabularyLeaks, pageSource } from "./_page-source.mjs";
 import {
   assert,
   assertActionsUnbound,
@@ -84,37 +85,9 @@ const ORIGIN = `${HTTPS ? "https" : "http"}://localhost:${PORT}`;
 // so nothing in this process can chain it to a real root. Scoped to a harness
 // talking to its own child on localhost.
 if (HTTPS) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-/*
- * NEXT'S DEV SERVER PUBLISHES THE REQUEST'S COOKIE JAR — measured 2026-09-08 on
- * Next 15.5 under `next dev`, fetching /signed-in/issuance with a session. The
- * page source carried this row (value elided here, 397 characters in the run):
- *
- *   6b:[\"fiamora_session\",{\"name\":\"fiamora_session\",\"value\":\"eyJhbGciOi…\"}]
- *
- * It is React Flight's DEBUG INFO for the `cookies()` promise the page awaited —
- * it sits beside `webpack-internal:///(rsc)/…` owner-stack frames, which only a
- * dev build emits — and it carries every request cookie's name and value, ours
- * included; a crafted `fiamora_invite_link` appeared the same way on a page
- * that rendered no box for it. Two negative sweeps here (P43: no invitation
- * token in the source; P44: no session value in the source) would fail in dev
- * on that row alone, for a reason that is Next's and not the app's.
- *
- * So in dev mode, and ONLY in dev mode, those sweeps look at the page with
- * exactly those rows removed. The carve-out is the row's own shape — a cookie's
- * name twice, then its value — so a value rendered into markup or serialised
- * as a prop is NOT inside it and still fails. Under `--start` nothing is
- * removed and the sweeps make the production claim about the whole source.
- * (`--start` cannot currently serve a page at all — the stub identity provider
- * refuses to construct in production — which is recorded in commit 22's report
- * rather than papered over here.) A guard-the-guard check at the first use
- * asserts the row is still there to be carved out; the day it is not, the
- * carve-out is retired rather than widened.
- *
- * MATCHED AGAINST THE PAYLOAD REASSEMBLED, not the raw HTML — see `pageSource`.
- * The row example above is the decoded form; in the HTML it sits inside a JSON
- * string literal, split across script tags wherever the stream flushed.
- */
-const DEV_COOKIE_ROW = /"([A-Za-z_][\w-]*)",\{"name":"\1","value":"[^"\\]*"\}/g;
+// NEXT'S DEV SERVER PUBLISHES THE REQUEST'S COOKIE JAR — the measurement, the
+// carve-out and `DEV_COOKIE_ROW` live in `_page-source.mjs` (PR 9b, F8), with
+// `pageSource`, so the sweeps can be driven by a unit test.
 // Declared up here, not beside `assertNoServerErrors`: that function is called
 // from top-level code far above its definition, and a `const` is in its temporal
 // dead zone until its own line runs. (The readiness gate's constants learned this
@@ -1224,7 +1197,7 @@ try {
   // mask above is only what a reader sees. `pageSource` removes Next's dev-only
   // cookie-jar rows (its docblock has the measurement); every other appearance
   // of the token fails here.
-  const issuedSource = pageSource(issuedPage);
+  const issuedSource = pageSource(issuedPage, MODE);
   assert(
     !issuedSource.includes(token),
     "the full invitation token reached the issuance page's source — masked on screen, published in the payload",
@@ -1818,6 +1791,7 @@ try {
   // would be caught here and nowhere else. "Settling" would have passed against
   // `pending` even if the mapping had been dropped entirely, because the word
   // and the state share a stem.
+  const PLANTED_STATE = "reverted";
   const [investorChainAsset] = await sql(
     `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
      select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
@@ -1829,9 +1803,9 @@ try {
     await sql(
       `insert into chain_settlements
          (tenant_id, origin, order_id, domain_state, chain_asset_id, reverted_at)
-       values ($1, 'platform', $2, 'reverted', $3, now())
+       values ($1, 'platform', $2, $4, $3, now())
        on conflict (order_id) where order_id is not null do nothing`,
-      [investorChainAsset.tenant_id, orderRow.id, investorChainAsset.id],
+      [investorChainAsset.tenant_id, orderRow.id, investorChainAsset.id, PLANTED_STATE],
     );
     const withSettlementResponse = await fetch(`${ORIGIN}/m/${venueSlug}/invest`, {
       headers: { cookie: inviteSession },
@@ -1841,22 +1815,6 @@ try {
       withSettlement.includes("Returned"),
       "a reverted settlement did not reach the investor in plain words",
     );
-    // AND THE DOMAIN WORD ITSELF NEVER APPEARS. This is the half that catches a
-    // page rendering the raw state alongside — or instead of — the plain one.
-    assert(
-      !withSettlement.includes("reverted"),
-      "the investor surface leaked the domain state word",
-    );
-    // NOR ANY OF THE OPERATOR'S EVIDENCE. Grounds, references and mechanisms
-    // stay on the operator's screen — ADR-0013's default-deny failing from the
-    // inside out is what this prevents.
-    for (const leaked of ["settlement_ref", "verdict", "subscan", "extrinsic"]) {
-      assert(
-        !withSettlement.toLowerCase().includes(leaked),
-        `the investor surface leaked operator evidence: ${leaked}`,
-      );
-    }
-
     // P39 — THE OPERATOR'S VOCABULARY NEVER REACHES THE INVESTOR, and the
     // vocabulary is READ FROM ITS ONE HOME rather than retyped here (rule 15):
     // `CHAIN_STATUS_WORDS` in the issuance sections' shared.tsx, and the
@@ -1882,18 +1840,25 @@ try {
       chainWords.length >= 4 && stateWords.length >= 4,
       `the vocabulary scan found ${chainWords.length} chain words and ${stateWords.length} states — a sweep over nothing agrees with everything`,
     );
-    for (const word of [...chainWords, "· cleared", "cleared"]) {
-      assert(
-        !withSettlement.includes(word),
-        `the investor surface carries the operator's chain word "${word}"`,
-      );
-    }
-    for (const state of stateWords) {
-      assert(
-        !new RegExp(`\\b${state}\\b`).test(withSettlement),
-        `the investor surface carries the raw settlement state "${state}"`,
-      );
-    }
+    // SWEPT OVER THE PAGE AS THE PAGE MEANS IT — markup plus the payload
+    // re-joined (rule 30; `_page-source.mjs`): the domain word itself, which
+    // catches a page rendering the raw state alongside — or instead of — the
+    // plain one; the operator's evidence (grounds, references and mechanisms
+    // stay on the operator's screen — ADR-0013's default-deny failing from the
+    // inside out is what this prevents); the operator's chain words; and the
+    // planted state as a substring too, because `reverted_at` is what a raw
+    // row or a view would carry and `\b` cannot see it.
+    const leaks = investorVocabularyLeaks(withSettlement, {
+      chainWords,
+      stateWords,
+      evidenceWords: ["settlement_ref", "verdict", "subscan", "extrinsic"],
+      plantedState: PLANTED_STATE,
+      mode: MODE,
+    });
+    assert(
+      leaks.length === 0,
+      `the investor surface carries ${leaks.map((l) => `${l.kind} "${l.word}"`).join(", ")}`,
+    );
     // P44 on the investor's page too: the session that fetched it is not in it.
     assertNoSessionValue(
       withSettlement,
@@ -2529,82 +2494,11 @@ function rulesetVersionFrom(html) {
  * cookie-jar debug rows — measured, and documented on that constant — and under
  * `--start` removes nothing.
  */
-/**
- * THE PAGE'S SOURCE AS THE PAGE MEANS IT: the markup, plus the RSC payload
- * decoded and re-joined.
- *
- * Next streams the Flight payload into the HTML as a run of
- * `<script>self.__next_f.push([1,"…"])</script>` tags, cut wherever the stream
- * happened to flush. A value — or Next's cookie-jar row — that straddles a cut
- * is not a contiguous string in the raw HTML, so a search over the raw HTML is
- * right only when the cut falls somewhere harmless. With identical code the
- * guard-the-guard passed twice and failed twice; that was the cut moving. So the
- * chunks are decoded (each argument is a JSON array; `[1, text]` is a text
- * chunk, `[3, base64]` bytes that did not decode alone) and re-joined, the
- * dev carve-out runs on the joined payload, and the sweeps read markup plus
- * payload. A token split across two chunks is found; a cookie row split across
- * two chunks is carved. Neither was true before.
- */
-function pageSource(html) {
-  const flight = flightOf(html);
-  return `${markupOf(html)}\n${MODE === "dev" ? flight.replace(DEV_COOKIE_ROW, "") : flight}`;
-}
-
-/** The Flight payload, re-joined from every chunk the page inlined. */
-function flightOf(html) {
-  const parts = [];
-  for (const [, body] of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) {
-    if (!body.includes("__next_f")) continue;
-    for (const literal of pushArgumentsOf(body)) {
-      const [kind, payload] = JSON.parse(literal);
-      if (kind === 1) parts.push(Buffer.from(payload, "utf8"));
-      else if (kind === 3) parts.push(Buffer.from(payload, "base64"));
-    }
-  }
-  return Buffer.concat(parts).toString("utf8");
-}
-
-/**
- * Each `.push(<json array>)` argument in a script body. Found by scanning
- * brackets OUTSIDE strings: the array carries arbitrary page text, so there is
- * no delimiter a regex could safely stop at.
- */
-function pushArgumentsOf(body) {
-  const out = [];
-  let at = 0;
-  for (;;) {
-    const start = body.indexOf(".push([", at);
-    if (start === -1) return out;
-    let i = start + ".push(".length;
-    let depth = 0;
-    let inString = false;
-    for (; i < body.length; i += 1) {
-      const ch = body[i];
-      if (inString) {
-        if (ch === "\\") i += 1;
-        else if (ch === '"') inString = false;
-      } else if (ch === '"') inString = true;
-      else if (ch === "[") depth += 1;
-      else if (ch === "]") {
-        depth -= 1;
-        if (depth === 0) break;
-      }
-    }
-    out.push(body.slice(start + ".push(".length, i + 1));
-    at = i + 1;
-  }
-}
-
-/** The HTML with the Flight script tags removed — what a reader sees, plus
- *  every other script the page carries. */
-function markupOf(html) {
-  return html.replace(/<script(?:\s[^>]*)?>[\s\S]*?<\/script>/g, (tag) =>
-    tag.includes("__next_f") ? "" : tag,
-  );
-}
-
+// `pageSource`, `flightOf`, `pushArgumentsOf`, `markupOf` and the investor
+// sweep live in `_page-source.mjs` — pure and importable, because this script
+// exports nothing and runs top-level (PR 9b, F8).
 function assertNoSessionValue(html, sessionValues, where) {
-  const source = pageSource(html);
+  const source = pageSource(html, MODE);
   for (const value of sessionValues) {
     // The length floor guards the guard: a value a split got wrong would be
     // short, and a sweep for the wrong string passes.
