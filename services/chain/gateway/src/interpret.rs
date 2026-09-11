@@ -3564,11 +3564,24 @@ mod tests {
                 whole,
                 "at length {len} the final group must render as the whole does"
             );
-            assert_ne!(
-                status_line(&[0x03]),
-                whole,
-                "at length {len} the byte alone invents a tail Studio never shows"
-            );
+            // The byte alone renders a tail Studio never shows — EXCEPT when
+            // the final group IS that one byte (a length one past a multiple of
+            // three), where the two coincide legitimately; that is why the
+            // harness's byte-alone read passed the eye for some payloads and
+            // not others.
+            if final_group(&payload).len() > 1 {
+                assert_ne!(
+                    status_line(&[0x03]),
+                    whole,
+                    "at length {len} the byte alone invents a tail Studio never shows"
+                );
+            } else {
+                assert_eq!(
+                    status_line(&[0x03]),
+                    whole,
+                    "at length {len} the group is the byte"
+                );
+            }
         }
         // The pallet's own shape: [70, 16] + a 32-byte ref ending in 0x00 + the byte.
         let mut payload = vec![70u8, 16];
