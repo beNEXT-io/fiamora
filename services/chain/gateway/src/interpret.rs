@@ -3038,21 +3038,62 @@ mod tests {
     /// AND THE MEDIATOR HAS NO SUCH STATE (0049).
     ///
     /// Asserted against the DATABASE rather than the enum, because the enum is
-    /// ours and the CHECK is what actually refuses.
+    /// ours and the CHECK is what actually refuses — INSIDE A TRANSACTION THAT
+    /// ALWAYS ROLLS BACK (rule 10; F3 of the PR 9 review). The refusal is the
+    /// assertion, so the attempt has to be made; and when the CHECK regresses
+    /// the attempt SUCCEEDS and leaves the row behind, which then blocks the
+    /// constraint from being restored — twice a two-second mutation check
+    /// became a hunt. The order below is load-bearing: Postgres aborts a
+    /// transaction at its first error, so the contrast write precedes the
+    /// refused attempt, and the rollback sits on the straight-line path
+    /// before any judgement, so a panic can never pre-empt it.
     #[tokio::test]
     async fn the_mediator_has_no_finalized_state() {
         let Some(f) = fixture(19, 250).await else {
             return;
         };
+        let mut tx = f.owner.begin().await.expect("begin");
+        // THE CONTRAST: an UPDATE of this column with a legal word is otherwise
+        // permitted and reaches the row — so the refusal that follows is about
+        // the WORD, not the statement. 'rejected' is the pair that diverges
+        // most from the fixture's planted 'pending' (rule 20).
+        let contrast = sqlx::query(
+            "update chain_settlement_legs set mediator_status = 'rejected'
+              where settlement_id = $1",
+        )
+        .bind(f.settlement)
+        .execute(&mut *tx)
+        .await
+        .expect("a legal word is accepted");
+        assert_eq!(
+            contrast.rows_affected(),
+            1,
+            "the contrast write reached the leg"
+        );
+        // THE ATTEMPT, captured and not yet judged.
         let refused = sqlx::query(
             "update chain_settlement_legs set mediator_status = 'finalized'
               where settlement_id = $1",
         )
         .bind(f.settlement)
-        .execute(&f.owner)
+        .execute(&mut *tx)
         .await;
+        // THE ROLLBACK, unconditional and explicit (rule 17: assert only what
+        // this process owns) — before any judgement.
+        tx.rollback().await.expect("rollback");
+        // THE ROLLBACK PROOF, live on every green run: the contrast write was
+        // carried away with the attempt, and the leg reads what the fixture
+        // planted. Red without the transaction: 'rejected' would have committed.
+        let (_, _, mediator, _) = f.leg_statuses().await;
+        assert_eq!(
+            mediator, "pending",
+            "the contrast write must have been carried away with the attempt — rule 10"
+        );
         let Err(e) = refused else {
-            panic!("the database accepted a mediator status nothing can produce");
+            panic!(
+                "the database accepted a mediator status nothing can produce — the row would \
+                 have committed"
+            );
         };
         assert!(
             format!("{e}").contains("chain_settlement_legs_mediator_status_check"),
