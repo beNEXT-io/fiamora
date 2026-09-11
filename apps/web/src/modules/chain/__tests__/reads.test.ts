@@ -956,8 +956,10 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
       index: number,
       opts: { status?: number; blockTime?: string | null } = {},
     ) {
-      const payload =
-        kind === STATUS ? `4610${ref}${(opts.status ?? 1).toString(16).padStart(2, "0")}` : `4607${ref}`;
+      // The byte as a byte: a Buffer's hex, never a width padded by hand
+      // (rule 1's idiom guard reads every module file for `padStart(<n>`).
+      const byte = Buffer.from([opts.status ?? 1]).toString("hex");
+      const payload = kind === STATUS ? `4610${ref}${byte}` : `4607${ref}`;
       await owner.query(
         `insert into chain_events (block_number, event_index, kind, settlement_ref, payload, block_time)
          values ($1, $2, $3, decode($4, 'hex'), decode($5, 'hex'), $6)`,
