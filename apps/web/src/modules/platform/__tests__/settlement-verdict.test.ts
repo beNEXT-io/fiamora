@@ -1,7 +1,10 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { PoolClient } from "pg";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { RULESET_JUDGED_ACTIONS, isGrantAction, isUnjudgedAction } from "@/modules/compliance";
+import { SRC, code } from "@/test/source-scan";
 
 /**
  * P55, P56 — THE SETTLEMENT-TIME VERDICT'S LETTER.
@@ -138,17 +141,63 @@ describe("SETTLE — the settlement-time verdict (ruling 42b)", () => {
  * chain's 03.
  */
 describe("the investor's settlement words (C52)", () => {
-  const WORDS: Record<string, string> = {
-    pending: "Settling",
-    settled: "Settled",
-    rejected: "Not completed",
-    reverted: "Returned",
-  };
+  // READ FROM THEIR HOMES, NOT RETYPED HERE (F6 of the PR 9 review; rule 15).
+  // The old describe held a copy of the page's map and asserted the copy
+  // against itself — the harness supplying the value under test — so a page
+  // re-paired to `pending: "Not completed"` passed every test here, tsc, lint
+  // and the smoke. Each reader guards its own parse before anything compares:
+  // a parse that finds nothing must not be allowed to agree with another parse
+  // that finds nothing.
+  const PAGE = path.join(SRC, "app", "m", "[slug]", "invest", "page.tsx");
+  const VIEWS = path.join(SRC, "modules", "chain", "views.ts");
+  const SHARED = path.join(SRC, "app", "signed-in", "issuance", "_components", "shared.tsx");
 
-  it("gives every domain state a plain word", () => {
-    for (const state of ["pending", "settled", "rejected", "reverted"]) {
-      expect(WORDS[state], `${state} has no plain word`).toBeTruthy();
+  /** The page's own map, parsed from its source with the comments stripped. */
+  async function investorWords(): Promise<Record<string, string>> {
+    const src = code(await readFile(PAGE, "utf8"));
+    const block = src.match(/const SETTLEMENT_WORDS: Record<SettlementState, string> = \{([\s\S]*?)\};/);
+    expect(block, "the investor page must hold SETTLEMENT_WORDS as a total map over SettlementState").not.toBeNull();
+    const pairs = [...block![1]!.matchAll(/^\s*(\w+):\s*"([^"]*)",?\s*$/gm)].map((m) => [m[1]!, m[2]!] as const);
+    expect(pairs.length, "a map this scan cannot read is a scan that passes for the wrong reason").toBeGreaterThan(0);
+    return Object.fromEntries(pairs);
+  }
+
+  /** The states the chain module declares — the smoke's own regexes. */
+  async function settlementStates(): Promise<string[]> {
+    const src = await readFile(VIEWS, "utf8");
+    const block = src.match(/export type SettlementState =([^;]*);/);
+    expect(block, "views.ts must declare SettlementState").not.toBeNull();
+    const states = [...block![1]!.matchAll(/"([a-z]+)"/g)].map((m) => m[1]!);
+    expect(states.length).toBeGreaterThan(0);
+    return states;
+  }
+
+  /** The operator's chain words — the smoke's own regexes over their one home. */
+  async function chainWords(): Promise<string[]> {
+    const src = await readFile(SHARED, "utf8");
+    const block = src.match(/export const CHAIN_STATUS_WORDS[^{]*\{([^}]*)\}/);
+    expect(block, "shared.tsx must hold CHAIN_STATUS_WORDS").not.toBeNull();
+    const words = [...block![1]!.matchAll(/:\s*"([^"]+)"/g)].map((m) => m[1]!);
+    expect(words.length, "a sweep over nothing agrees with everything").toBeGreaterThanOrEqual(4);
+    return words;
+  }
+
+  it("names the states once — the page's map has exactly the keys views.ts declares, each with a word", async () => {
+    const words = await investorWords();
+    const states = await settlementStates();
+    expect(Object.keys(words).sort()).toEqual([...states].sort());
+    for (const state of states) {
+      expect(words[state], `${state} has no plain word`).toBeTruthy();
     }
+  });
+
+  it("pairs every state with its C52 word — the map read from the page, the words from the charter", async () => {
+    expect(await investorWords()).toEqual({
+      pending: "Settling",
+      settled: "Settled",
+      rejected: "Not completed",
+      reverted: "Returned",
+    });
   });
 
   /**
@@ -156,25 +205,25 @@ describe("the investor's settlement words (C52)", () => {
    * catch a dropped mapping, because the raw value reads as the translation.
    * Only `reverted → "Returned"` and `rejected → "Not completed"` can.
    */
-  it("never gives back the domain state as the word", () => {
-    for (const [state, word] of Object.entries(WORDS)) {
+  it("never gives back the domain state as the word", async () => {
+    for (const [state, word] of Object.entries(await investorWords())) {
       if (state === "settled") continue; // the one pair that cannot diverge
       expect(word.toLowerCase(), `${state} reads as its own domain literal`).not.toBe(state);
     }
   });
 
-  it("keeps the source of truth in one place — the page's own map", async () => {
-    const { readFile } = await import("node:fs/promises");
-    const page = await readFile("src/app/m/[slug]/invest/page.tsx", "utf8");
-    for (const word of Object.values(WORDS)) {
-      expect(page, `the investor page must carry "${word}"`).toContain(`"${word}"`);
+  it("keeps the operator's chain vocabulary out of the page's source", async () => {
+    // THE OPERATOR'S VOCABULARY MUST NOT BE THERE, and the vocabulary is read
+    // from its one home rather than retyped. The chain's status byte is the
+    // operator's evidence; an investor reading "chain: finalized" would be
+    // reading the mechanism rather than what happened to their money. Bare
+    // "cleared" is deliberately not swept here: the raw page carries
+    // "Verification cleared." in its prose, and this sweep reads the source
+    // where the smoke reads the rendered page.
+    const page = code(await readFile(PAGE, "utf8"));
+    for (const word of [...(await chainWords()), "· cleared"]) {
+      expect(page, `the investor page carries the operator's chain word "${word}"`).not.toContain(word);
     }
-    // AND THE OPERATOR'S VOCABULARY MUST NOT BE THERE. The chain's status byte
-    // is the operator's evidence; an investor reading "chain: finalized" would
-    // be reading the mechanism rather than what happened to their money.
-    expect(page, "the chain's status vocabulary must not reach the investor").not.toContain(
-      "chain: finalized",
-    );
   });
 
   /**
