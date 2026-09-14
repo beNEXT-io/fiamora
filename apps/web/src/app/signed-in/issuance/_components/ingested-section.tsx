@@ -104,8 +104,15 @@ function groundsLine(grounds: readonly string[] | null): string {
  * runner writes one step label for an affirmation and a rejection alike. So
  * the VERB comes from the first and the LINK from the second, never the verb
  * from the evidence; and where there is no block to open, there is no link.
+ *
+ * AND IT KNOWS THE VERDICT'S WORD (F-9a-F1-1). For an allowed verdict the
+ * extrinsic we submitted is a mediate, not a reject, so the two states that
+ * name OUR act say "mediate"; the state the chain has spoken in is unchanged
+ * — the chain contradicting our verdict is exactly what two witnesses should
+ * show. Unreachable today (no approve path exists), said correctly anyway.
  */
 function ChainAnswer({ settlement: s }: { settlement: JudgedExternal["settlement"] }) {
+  const ours = s.verdictAllowed === true ? "mediate" : "reject";
   const link = s.reject ? (
     <>
       {" · "}
@@ -132,13 +139,17 @@ function ChainAnswer({ settlement: s }: { settlement: JudgedExternal["settlement
   if (!s.rejectedAt && s.reject) {
     return (
       <span className="text-neutral-700">
-        reject submitted · not yet harvested
+        {`${ours} submitted · not yet harvested`}
         {link}
       </span>
     );
   }
   if (!s.rejectedAt && !s.reject) {
-    return <span className="text-neutral-700">refused · reject not yet on chain</span>;
+    return (
+      <span className="text-neutral-700">
+        {ours === "reject" ? "refused · reject not yet on chain" : "mediate not yet on chain"}
+      </span>
+    );
   }
   return <span className="text-neutral-700">rejected on chain · extrinsic not recorded</span>;
 }

@@ -125,6 +125,40 @@ describe("the panel's history of refused external settlements (9a)", () => {
     expect(html).not.toContain("refused");
   });
 
+  /**
+   * F-9a-F1-1 — THE ALLOWED CASE'S CHAIN ANSWER. `judgedPhrase(true)` said
+   * "allowed, not a refusal" while `ChainAnswer`, not knowing `allowed`, went
+   * on to say "reject submitted" or "refused · reject not yet on chain" — both
+   * false for an allowed verdict, the second putting "refused" on the very
+   * line pinned above. Unreachable today (no approve path), fixed anyway: the
+   * chain answer takes the verdict's word too. With `rejected_at` set the
+   * line is unchanged — the chain contradicting our verdict is exactly what
+   * two witnesses should show.
+   */
+  describe("an allowed verdict's chain answer names a mediate, never a reject", () => {
+    it("with our evidence and no chain word: mediate submitted, the link stays", () => {
+      const html = line([judged({ verdictAllowed: true, rejectedAt: null })]);
+      expect(html).toContain("mediate submitted · not yet harvested");
+      expect(html).toContain(`href="${SUBSCAN}"`);
+      expect(html).not.toContain("refused");
+      expect(html).not.toContain("reject");
+    });
+
+    it("with neither: mediate not yet on chain, no link", () => {
+      const html = line([judged({ verdictAllowed: true, rejectedAt: null, reject: null })]);
+      expect(html).toContain("mediate not yet on chain");
+      expect(html).not.toContain("subscan.io");
+      expect(html).not.toContain("refused");
+      expect(html).not.toContain("reject");
+    });
+
+    it("with the chain's word set: unchanged — two witnesses, the chain contradicting our verdict", () => {
+      const html = line([judged({ verdictAllowed: true })]);
+      expect(html).toContain("rejected on chain");
+      expect(html).toContain("verdict recorded — allowed, not a refusal");
+    });
+  });
+
   it("names the reference abbreviated, the asset, the raise's block clock and the legs", () => {
     const html = line([judged()]);
     expect(html).toContain("0xea2601eb…cce673");
