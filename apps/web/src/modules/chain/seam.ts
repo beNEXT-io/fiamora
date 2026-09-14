@@ -969,17 +969,18 @@ export class ChainSeam {
         created_at: Date | string;
         asset_id: string;
         code: string;
-        on_chain_asset_id: string | number | null;
+        on_chain_asset_id: string | null;
         raised_at: Date | string | null;
-        block_number: string | number | null;
+        block_number: string | null;
         block_hash: Buffer | null;
         extrinsic_hash: Buffer | null;
         observed_at: Date | string | null;
         leg_id: number | null;
-        amount: string | number | null;
+        amount: string | null;
       };
-      // node-postgres hands timestamps back as Dates and bigints as strings;
-      // said once here rather than trusted at each field.
+      // node-postgres hands timestamps back as Dates and every bigint back as a
+      // STRING — never a `number`, which is the float type C26 keeps off the seam
+      // (`seam-scans.test.ts` reads these declarations); said once here.
       const asDate = (v: Date | string | null | undefined): Date | null =>
         v === null || v === undefined ? null : v instanceof Date ? v : new Date(v);
       const hex = (b: Buffer): string => `0x${b.toString("hex")}`;
@@ -994,7 +995,7 @@ export class ChainSeam {
             assetId: row.asset_id,
             assetCode: row.code,
             onChainAssetId:
-              row.on_chain_asset_id === null ? null : Number.parseInt(String(row.on_chain_asset_id), 10),
+              row.on_chain_asset_id === null ? null : Number.parseInt(row.on_chain_asset_id, 10),
             createdAt: asDate(row.created_at) ?? new Date(row.created_at),
             raisedAt: asDate(row.raised_at),
             rejectedAt: asDate(row.rejected_at),
