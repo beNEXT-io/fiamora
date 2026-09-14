@@ -500,7 +500,10 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   verifier. Source-verified against the deployed testnet branch
   (`spec_version 8_001_000`): `pallets/confidential-assets/src/lib.rs:1975-1988`,
   and `polymesh-dart@bbfb31e src/bp/asset.rs:228-230`, `src/bp/leg.rs:971-1005`.
-  Witnessed live from a foreign vantage at PR 9a.
+  Witnessed live at Sitting Five, Part 4, 12 September 2026 — two strangers'
+  settlements in asset 38 recognised by trial decryption, refused and rejected
+  on chain (blocks 25832749/25833034 and 25833256/25833460); see
+  `docs/gates/pr-9a-external-probe.md`.
 
   Decrypted legs yield **encryption** public keys, while
   `chain_settlement_legs` stores **account** public keys; the pallet's
@@ -1267,6 +1270,8 @@ protocol makes the attempt **unconstructible**, in which case that is the
 **closed-holder invariant's best evidence** and is recorded as the finding.
 **Timebox is half a day**; past it, whatever was learned is written down and the
 probe stops — a named blocker is a result.
+*Discharged* — the probe at Sitting Five (Part 4, 12 September 2026); the panel
+line and the recorded outcome in PR 9a.
 
 **PR 10 — The vantage table [A2 discharge] and the Q6 re-measure**
 Criteria: C53, plus ADR-0009 item 8.
