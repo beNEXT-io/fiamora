@@ -63,19 +63,27 @@ strangers rode their own nonces, 0 → 1 each (lines 583, 588).
 | verdict — id, reasons | `9611c282-7d92-4e5e-a8c5-45822a0c7aeb` · `REFUSE_SETTLEMENT` · allowed `false` · `[UNKNOWN_COUNTERPARTY]` (line 585, paste 90) | `854e55ee-9ea8-40ee-9300-f452d228869d` · `REFUSE_SETTLEMENT` · allowed `false` · `[LEGS_NOT_YET_INGESTED]` (line 592, paste 97) |
 | mediate job | `ec5e5474-45ed-4ba8-80cb-40babd895ef4` (line 585) | `071fec87-c38e-45a9-ab6e-16633ae26a12` (line 591, paste 96) |
 | our reject — nonce, block, block clock (UTC) | 184, 25833034, 18:01:06 (lines 585, 587; acts table line 307) | 185, 25833460, 18:44:24.001 (line 591; acts table line 309) |
-| our reject — block hash | `0x8267fc5d3b152d84a891ae7c0ab21d6f8b89d050c0eeb8b7dafb73d0ab37d884` (line 585) | `0xeb2290995047c0983fd13c807904e16330d7f0d6f43ca4607af91473c43b531a` (line 591) |
+| our reject — block hash | `0x8267fc5d3b152d84a891ae7c0ab21d6f8b89d050c0eeb8b7dafb73d0ab37d884` (line 585) | stored by the runner: `0xeb2290995047c0983fd13c807904e16330d7f0d6f43ca4607af91473c43b531a` (line 591) — the inclusion block's; the finalized block at 25833460 is `0xb1cebe4906ecbc7b1848bdb6247dfd8e265703de695befcca83b773f7be9ece7` (F-S6-1, below) |
 | our reject — extrinsic | `0x9ee7bbaf55df743cec32811dfe036997e2f1e061c3659f5a79a4ed39e6ca7275` (line 585) | `0x71cb7af0c682ab335cc228e0b6b0314d053f4ba181cacf4dd31aa4d6d6b02901` (line 591) |
 | the chain's events at the reject | `SettlementStatusUpdated` (`03`) then `MediatorRejected` (line 585) | `SettlementStatusUpdated` (`03`) then `MediatorRejected` (line 591) |
 | the record's state after the harvest | `rejected`, `rejected_at` = the block's clock, `reverted_at` null, disposition `unindexed` (line 587, paste 92) | `rejected`, `rejected_at` = the block's clock, disposition `cleared` (line 592) |
 | leg 0 statuses (sender / receiver / mediator) | `pending / pending / rejected` (the 7.1 read, line 592) | `pending / pending / pending` — **F-S5C-1**, below |
 
-**Subscan.** The reject blocks, from the hashes the runner stored
-(`chain_evidence.block_hash`, the same values as the record's lines 585 and
-591), in the gateway's own link form —
-`https://polymesh-testnet.subscan.io/block/0x8267fc5d3b152d84a891ae7c0ab21d6f8b89d050c0eeb8b7dafb73d0ab37d884`
-and
-`https://polymesh-testnet.subscan.io/block/0xeb2290995047c0983fd13c807904e16330d7f0d6f43ca4607af91473c43b531a`
-— and the raise blocks likewise from the hashes at lines 583 and 588. The
+**Subscan.** The reject blocks, in the gateway's own link form — line A from
+the hash the runner stored (`chain_evidence.block_hash`, the record's line
+585), `https://polymesh-testnet.subscan.io/block/0x8267fc5d3b152d84a891ae7c0ab21d6f8b89d050c0eeb8b7dafb73d0ab37d884`;
+line B from the FINALIZED block's hash,
+`https://polymesh-testnet.subscan.io/block/0xb1cebe4906ecbc7b1848bdb6247dfd8e265703de695befcca83b773f7be9ece7`,
+beside which the runner stored `0xeb2290995047c0983fd13c807904e16330d7f0d6f43ca4607af91473c43b531a`
+(the record's line 591) — **F-S6-1**, found at Sitting Six (14 September
+2026): `confirm()` in `burst.rs` stores the inclusion block's hash, and for
+stranger B's reject that block was abandoned by a fork at 25833460, our
+extrinsic `0x71cb7af0…2901` sitting at index 1 of the finalized block instead,
+so the harvest's clock is right, the evidence row's hash is stale, the
+panel's link built from it as ruled is dead, and the fix is PR 10's (the
+runner records the finalized hash; a sweep of every evidence row against the
+canonical hash at its number; a ruling on linking by number). The raise
+blocks likewise from the hashes at lines 583 and 588. The
 gateway's own `subscan :` lines for the extrinsics were recorded abbreviated
 once (line 585, `…/block/0x8267fc5d…d884`) and not at all on the other three
 pastes, so no extrinsic link is composed here: the extrinsic hashes above are
