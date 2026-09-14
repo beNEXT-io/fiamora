@@ -13,6 +13,7 @@ import {
   listMarketplaces,
   listOfferings,
   listIngestedForRefusal,
+  listJudgedExternal,
   listOrdersForOffering,
   refuseIngestedSettlement,
   SettlementNotRefusableError,
@@ -123,6 +124,9 @@ export default async function IssuancePage({
   // Tenant-scoped rather than per-asset: they arrive from outside, so they hang
   // off the venue rather than off any one asset's panel.
   const ingested = await listIngestedForRefusal(tenant.id);
+  // And the ones already judged — the history beside the queue (PR 9a, item
+  // 1), with the grounds read through `compliance`'s door by `platform`.
+  const judged = await listJudgedExternal(tenant.id);
 
   /**
    * THE REFUSAL — ruling 31, and the only act this queue offers.
@@ -222,7 +226,7 @@ export default async function IssuancePage({
           chainPanels={chainPanels}
           msg={msg}
         />
-      <IngestedSection settlements={ingested} refuse={refuse} msg={msg} />
+      <IngestedSection settlements={ingested} judged={judged} refuse={refuse} msg={msg} />
       <RulesetSection rulesets={rulesets} msg={msg} />
       <InvitationSection marketplaces={marketplaces} msg={msg} maskedInviteLink={maskedInviteLink} />
       <OfferingSection

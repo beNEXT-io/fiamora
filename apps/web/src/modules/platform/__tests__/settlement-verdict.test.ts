@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { PoolClient } from "pg";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { RULESET_JUDGED_ACTIONS, isGrantAction, isUnjudgedAction } from "@/modules/compliance";
+import { listJudgedExternal } from "@/modules/platform";
 import { SRC, code } from "@/test/source-scan";
 
 /**
@@ -502,4 +503,77 @@ describe("judgeSettlement — the second run of the verdict (P55)", () => {
     const { rows } = await owner.query(`select id from chain_settlements where tenant_id = $1`, [T]);
     return rows[0]?.id as string | undefined;
   }
+});
+
+/**
+ * PR 9a, item 1 — THE GROUNDS THROUGH COMPLIANCE'S DOOR.
+ *
+ * `chain` reports the judged settlement with its `verdict_id`; the reasons live
+ * in `verdicts`, which is `compliance`'s table (C28). The composition is
+ * `platform`'s and can be nowhere else — the same shape as
+ * `listIngestedForRefusal`. A verdict row that cannot be read is unreachable
+ * under ruling 26's FK, so the `null` branch is pinned at the component
+ * (`judged-words.test.tsx`), not here.
+ */
+describe("listJudgedExternal — the grounds through compliance's door (9a)", () => {
+  const T = "9a9a9a9a-9a9a-49a9-8a9a-9a9a9a9a9a9a";
+
+  async function teardown(owner: ReturnType<typeof ownerPool>) {
+    for (const t of ["chain_settlement_legs", "chain_jobs", "chain_settlements", "chain_assets", "verdicts", "assets", "legal_entities"]) {
+      await owner.query(`delete from ${t} where tenant_id = $1`, [T]);
+    }
+    await owner.query(`delete from tenants where id = $1`, [T]);
+  }
+
+  it("returns each judged settlement with its verdict's reasons, as recorded", async () => {
+    const owner = ownerPool();
+    const q = async (sql: string, params: unknown[] = []) => (await owner.query(sql, params)).rows;
+    try {
+      await teardown(owner);
+      await q(`insert into tenants (id,name,slug) values ($1,'Probe Co','probe-9a')`, [T]);
+      const [e] = await q(
+        `insert into legal_entities (tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+         values ($1,'Probe Ltd','company','GB','PROBE9A') returning id`,
+        [T],
+      );
+      const [a] = await q(
+        `insert into assets (tenant_id,legal_entity_id,name,instrument_type,total_supply)
+         values ($1,$2,'Probe Ordinaries','equity_share',1000) returning id`,
+        [T, e.id],
+      );
+      const [ca] = await q(
+        `insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+         values ($1,$2,'ZZPROBE9A0',1000,'complete',9138) returning id`,
+        [T, a.id],
+      );
+      const ids: string[] = [];
+      for (const [byte, reasons] of [
+        ["e1", ["UNKNOWN_COUNTERPARTY"]],
+        ["e2", ["LEGS_NOT_YET_INGESTED"]],
+      ] as const) {
+        const [s] = await q(
+          `insert into chain_settlements (tenant_id,origin,chain_asset_id,settlement_ref)
+           values ($1,'external',$2,decode(repeat($3,32),'hex')) returning id`,
+          [T, ca.id, byte],
+        );
+        const [v] = await q(
+          `insert into verdicts (tenant_id,subject_id,action,allowed,reasons,ruleset_version,context,reference)
+           values ($1,null,'REFUSE_SETTLEMENT',false,$2::jsonb,null,'{}'::jsonb,$3) returning id`,
+          [T, JSON.stringify(reasons), `settlement.refused:${s.id}`],
+        );
+        await q(`update chain_settlements set verdict_id = $1, verdict_allowed = false where id = $2`, [v.id, s.id]);
+        ids.push(s.id as string);
+      }
+
+      const rows = await listJudgedExternal(T);
+
+      expect(rows.map((r) => [r.settlement.id, r.grounds])).toEqual([
+        [ids[0], ["UNKNOWN_COUNTERPARTY"]],
+        [ids[1], ["LEGS_NOT_YET_INGESTED"]],
+      ]);
+    } finally {
+      await teardown(owner);
+      await owner.end();
+    }
+  });
 });

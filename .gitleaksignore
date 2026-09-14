@@ -1,0 +1,16 @@
+# gitleaks fingerprints — two lines of the PR 9 gate record, pinned on purpose.
+#
+# (a) What the value is: the issuer's confidential-account PUBLIC key, on the
+#     `sender key :` line of two `sender-state` reads (2.4's first read of S1;
+#     paste 74's read of S2). It is chain_issuer_accounts.account_public_key —
+#     registered on chain, already in the PR's captures — public by
+#     construction, not key material. gitleaks' generic-api-key rule matched
+#     the word "key" beside a 64-hex run.
+# (b) Why two line numbers: the record is frozen at 440,145 bytes, sha256
+#     abe33a24…ed13, so lines 227 and 569 never move; if they ever do, the
+#     hook is meant to block again, and this file must not be widened.
+# (c) Why the commit-less form: a fingerprint without a commit hash is matched
+#     independent of the commit, so the same two lines pass the staged
+#     pre-commit hook and CI's whole-history scan.
+docs/gates/pr-9-sitting-5-record.md:generic-api-key:227
+docs/gates/pr-9-sitting-5-record.md:generic-api-key:569

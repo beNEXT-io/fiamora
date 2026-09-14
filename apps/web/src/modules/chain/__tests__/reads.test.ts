@@ -1055,4 +1055,255 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
       expect(e1?.raisedAt, "no block time means our clock, said so — never 1970").toBeNull();
     });
   });
+
+  /**
+   * PR 9a, item 1 — JUDGED EXTERNAL SETTLEMENTS: the history beside the queue.
+   *
+   * `ingestedAwaitingVerdict` is keyed on `verdict_id is null`; the moment the
+   * mediate runner links the verdict, a stranger's settlement leaves the queue
+   * and — until this read — was listed nowhere (Sitting Five: B-11 falsified;
+   * captures s5c-21/22/25 read "None awaiting a verdict." while two refused
+   * settlements sat in `chain_settlements`). This read is the complement:
+   * external, judged, tenant-scoped, with TWO WITNESSES KEPT APART (9a ruling
+   * 1.2): `rejected_at` is the CHAIN'S word, written by the interpreter from
+   * the harvested `SettlementStatusUpdated`/`MediatorRejected`; the
+   * `mediator_affirmation` evidence row proves OUR extrinsic landed and cannot
+   * say what the chain decided — the same step label is written for an
+   * affirmation and a rejection (`burst.rs:1372`).
+   *
+   * EVERY DECOY IS PLANTED TO WIN (rule 16): the unjudged twin, a platform
+   * settlement carrying a verdict, another tenant's judged settlement inserted
+   * FIRST, and a later `create_settlement` evidence row on the same settlement
+   * — each is exactly what the read would return if one predicate fell.
+   */
+  describe("judged external settlements — the history beside the queue (9a)", () => {
+    // ITS OWN LANE (rule 27): F9 above holds 990_000; these events sit in
+    // 991_000 and are swept by reference, the lane asserted empty around it.
+    const LANE = 991_000;
+    const refOf = (n: number) => "9a".repeat(31) + Buffer.from([n]).toString("hex");
+    const REFS = [1, 2, 3, 4, 5, 6].map(refOf);
+
+    /** An external settlement of ANY tenant — `anIngested` above is TENANT_A's. */
+    async function anExternalOf(
+      tenantId: string,
+      chainAssetId: string,
+      ref: string,
+      amounts: number[],
+    ): Promise<string> {
+      const { rows } = await owner.query(
+        `insert into chain_settlements
+           (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+         values ($1,'external',null,'pending',decode($2,'hex'),$3) returning id`,
+        [tenantId, ref, chainAssetId],
+      );
+      const id = rows[0].id as string;
+      for (const [i, amount] of amounts.entries()) {
+        await owner.query(
+          `insert into chain_settlement_legs
+             (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount)
+           values ($1,$2,$3,decode($4,'hex'),decode($5,'hex'),$6)`,
+          [tenantId, id, i, "f1".repeat(32), "f2".repeat(32), amount],
+        );
+      }
+      return id;
+    }
+
+    /**
+     * A refusal verdict linked onto the settlement, as `link_verdict` writes
+     * it: both columns, because ruling 26's FK is composite on
+     * `(tenant_id, verdict_id, verdict_allowed)`. No subject and no ruleset —
+     * 0043 forbids both on `REFUSE_SETTLEMENT`.
+     */
+    async function judged(
+      tenantId: string,
+      settlementId: string,
+      reasons: string[],
+      allowed = false,
+    ): Promise<string> {
+      const { rows } = await owner.query(
+        `insert into verdicts
+           (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+         values ($1, null, 'REFUSE_SETTLEMENT', $2, $3::jsonb, null, '{}'::jsonb, $4) returning id`,
+        [tenantId, allowed, JSON.stringify(reasons), `settlement.refused:${settlementId}`],
+      );
+      await owner.query(
+        `update chain_settlements set verdict_id = $1, verdict_allowed = $2 where id = $3`,
+        [rows[0].id as string, allowed, settlementId],
+      );
+      return rows[0].id as string;
+    }
+
+    /** The chain's word — the interpreter's write from the harvested 03 + MediatorRejected. */
+    async function rejectedOnChain(settlementId: string, at: string): Promise<void> {
+      await owner.query(
+        `update chain_settlements set domain_state = 'rejected', rejected_at = $1 where id = $2`,
+        [at, settlementId],
+      );
+    }
+
+    /** Our extrinsic's evidence — the runner's row: a step LABEL, a block, its hash. */
+    async function evidence(
+      tenantId: string,
+      settlementId: string,
+      step: string,
+      block: number,
+      hashByte: number,
+    ): Promise<void> {
+      await owner.query(
+        `insert into chain_evidence
+           (tenant_id, settlement_id, step, block_number, block_hash, extrinsic_hash, events, observed_at)
+         values ($1,$2,$3,$4,$5,$6,'ConfidentialAssets(SettlementStatusUpdated', now())`,
+        [tenantId, settlementId, step, block, Buffer.alloc(32, hashByte), Buffer.alloc(32, hashByte + 1)],
+      );
+    }
+
+    /** `SettlementCreated` in the harvest with its block time — where "raised" comes from (P33). */
+    async function created(ref: string, block: number, blockTime: string): Promise<void> {
+      await owner.query(
+        `insert into chain_events
+           (block_number, event_index, kind, settlement_ref, payload, observed_at, block_time)
+         values ($1, 0, 'ConfidentialAssets.SettlementCreated', decode($2,'hex'), decode('00','hex'), now(), $3)`,
+        [block, ref, blockTime],
+      );
+    }
+
+    const laneCount = async () =>
+      (
+        await owner.query(`select count(*)::int as n from chain_events where block_number between $1 and $2`, [
+          LANE,
+          LANE + 999,
+        ])
+      ).rows[0].n as number;
+
+    beforeAll(async () => {
+      expect(
+        await laneCount(),
+        "block lane 991_000 is occupied — another fixture; db:replay the scratch database",
+      ).toBe(0);
+    });
+    afterEach(async () => {
+      await owner.query(`delete from chain_events where settlement_ref = any($1::bytea[])`, [
+        REFS.map((h) => Buffer.from(h, "hex")),
+      ]);
+    });
+    afterAll(async () => {
+      expect(await laneCount(), "the lane must be empty after the sweep").toBe(0);
+    });
+
+    it("reports a judged settlement — the chain's word, our reject's evidence, the raise's block time — and not its unjudged twin", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const judgedId = await anExternalOf(TENANT_A, chainAssetId, refOf(1), [7]);
+      await judged(TENANT_A, judgedId, ["UNKNOWN_COUNTERPARTY"]);
+      await rejectedOnChain(judgedId, "2026-09-12T18:01:06Z");
+      await evidence(TENANT_A, judgedId, "mediator_affirmation", LANE + 34, 0x82);
+      // THE DECOY THE STEP PREDICATE EXISTS FOR: a LATER evidence row on the
+      // same settlement under another label. Without `step = 'mediator_affirmation'`
+      // the lateral's `order by block_number desc limit 1` returns this one.
+      await evidence(TENANT_A, judgedId, "create_settlement", LANE + 99, 0x11);
+      await created(refOf(1), LANE + 1, "2026-09-12T17:31:30.001Z");
+      const unjudgedId = await anExternalOf(TENANT_A, chainAssetId, refOf(2), [11]);
+
+      const history = await seam.judgedExternal(TENANT_A);
+
+      expect(history.map((s) => s.id)).toEqual([judgedId]);
+      const [s] = history;
+      expect(s!.settlementRef).toBe(`0x${refOf(1)}`);
+      expect(s!.assetId).toBe(ASSET_A);
+      expect(s!.assetCode).toBe("ZZREADS001");
+      expect(s!.onChainAssetId).toBe(55);
+      expect(s!.raisedAt?.toISOString()).toBe("2026-09-12T17:31:30.001Z");
+      expect(
+        s!.rejectedAt?.toISOString(),
+        "the chain's word, from the interpreter's write — never from the step label",
+      ).toBe("2026-09-12T18:01:06.000Z");
+      expect(s!.verdictAllowed).toBe(false);
+      expect(s!.legs).toEqual([{ legId: 0, amount: 7n }]);
+      expect(
+        s!.reject?.blockNumber,
+        "the MEDIATE's row, not the later create_settlement decoy",
+      ).toBe(BigInt(LANE + 34));
+      expect(s!.reject?.blockHash).toBe(`0x${"82".repeat(32)}`);
+      expect(s!.reject?.extrinsicHash).toBe(`0x${"83".repeat(32)}`);
+
+      // THE TWO READS ARE COMPLEMENTS: the twin is still awaiting, and only it.
+      expect((await seam.ingestedAwaitingVerdict(TENANT_A)).map((s) => s.id)).toEqual([unjudgedId]);
+    });
+
+    it("reports a judged settlement whose reject has not landed — no evidence, no chain word, no block time", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const id = await anExternalOf(TENANT_A, chainAssetId, refOf(3), [11]);
+      await judged(TENANT_A, id, ["LEGS_NOT_YET_INGESTED"]);
+
+      const [s] = await seam.judgedExternal(TENANT_A);
+      expect(s?.id).toBe(id);
+      expect(s?.reject, "no evidence row: the mediate is queued, failing, or unobserved").toBeNull();
+      expect(s?.rejectedAt, "nothing harvested: the chain has not spoken").toBeNull();
+      expect(s?.raisedAt, "no SettlementCreated with a block time: our clock, said so").toBeNull();
+    });
+
+    /**
+     * 1.1 — A PLATFORM SETTLEMENT CARRYING A VERDICT is the decoy for
+     * `origin = 'external'`: `fiamora` itself holds two (S1's SETTLE verdict,
+     * S2's harness refusal), and a history that listed them would file our own
+     * settlements under "refused by you".
+     */
+    it("does not report a platform settlement that carries a verdict", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const orderId = "0e9a0000-0000-4000-8000-000000000001";
+      await anOrder(TENANT_A, ASSET_A, orderId, "9a01");
+      const { rows } = await owner.query(
+        `insert into chain_settlements
+           (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+         values ($1,'platform',$2,'pending',decode($3,'hex'),$4) returning id`,
+        [TENANT_A, orderId, refOf(4), chainAssetId],
+      );
+      await judged(TENANT_A, rows[0].id as string, ["UNKNOWN_COUNTERPARTY"]);
+
+      expect(
+        await seam.judgedExternal(TENANT_A),
+        "ours is judged too, and it is not a stranger's — origin decides, not the verdict",
+      ).toEqual([]);
+    });
+
+    it("does not report another tenant's judged settlement — planted first, where an unscoped read would reach it", async () => {
+      const bAsset = await bTokenizedAsset();
+      const bId = await anExternalOf(TENANT_B, bAsset, refOf(5), [3]);
+      await judged(TENANT_B, bId, ["UNKNOWN_COUNTERPARTY"]);
+      await evidence(TENANT_B, bId, "mediator_affirmation", LANE + 40, 0x44);
+      const aAsset = await aTokenizedAsset();
+      const aId = await anExternalOf(TENANT_A, aAsset, refOf(6), [5]);
+      await judged(TENANT_A, aId, ["UNKNOWN_COUNTERPARTY"]);
+
+      expect((await seam.judgedExternal(TENANT_A)).map((s) => s.id), "RLS, asked at the seam").toEqual([aId]);
+      expect((await seam.judgedExternal(TENANT_B)).map((s) => s.id)).toEqual([bId]);
+      // THE DECOY WINS WITHOUT THE SCOPE: the owner, with no tenant context and
+      // the same predicate, sees both — B first. Narrowed to the two fixture
+      // tenants because the scratch database keeps other suites' rows (rule 27).
+      const { rows } = await owner.query(
+        `select id from chain_settlements
+          where origin = 'external' and verdict_id is not null and tenant_id = any($1::uuid[])
+          order by created_at`,
+        [[TENANT_A, TENANT_B]],
+      );
+      expect(rows.map((r) => r.id)).toEqual([bId, aId]);
+    });
+
+    it("orders the history by the raise's block time and folds each settlement's legs", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      // Inserted FIRST, raised LATER — insertion order must not win.
+      const later = await anExternalOf(TENANT_A, chainAssetId, refOf(2), [2, 3]);
+      await judged(TENANT_A, later, ["UNKNOWN_COUNTERPARTY"]);
+      await created(refOf(2), LANE + 60, "2026-09-12T18:23:30Z");
+      const earlier = await anExternalOf(TENANT_A, chainAssetId, refOf(1), [1]);
+      await judged(TENANT_A, earlier, ["UNKNOWN_COUNTERPARTY"]);
+      await created(refOf(1), LANE + 50, "2026-09-12T17:31:30Z");
+
+      const history = await seam.judgedExternal(TENANT_A);
+      expect(history.map((s) => s.id), "by the chain's clock, not our insertion order").toEqual([earlier, later]);
+      expect(history[1]!.legs).toEqual([
+        { legId: 0, amount: 2n },
+        { legId: 1, amount: 3n },
+      ]);
+    });
+  });
 });

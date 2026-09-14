@@ -1,5 +1,5 @@
-import type { IngestDisposition, IngestedForRefusal } from "@/modules/platform";
-import { Banner, type BannerCode, ChainStatus, bannerFor } from "./shared";
+import type { IngestDisposition, IngestedForRefusal, JudgedExternal } from "@/modules/platform";
+import { Banner, type BannerCode, ChainStatus, bannerFor, truncate } from "./shared";
 
 /**
  * INGESTED SETTLEMENTS AWAITING A VERDICT — SPEC-0004 R2, ruling 31.
@@ -73,12 +73,96 @@ export function raisedLine(raisedAt: Date | null, createdAt: Date): string {
     : `raised ${stamp(createdAt)} UTC (our clock — no block time on this row)`;
 }
 
+/**
+ * THE SPEC'S PHRASE, verbatim — SPEC-0004 §PR 9a: "the panel showing
+ * 'unauthorized settlement attempted — refused'". The spec's spelling.
+ */
+const REFUSED_PHRASE = "unauthorized settlement attempted — refused";
+
+/** 9a ruling 1.3: the panel KNOWS `allowed`, so it says it — C48a cuts both ways. */
+function judgedPhrase(allowed: boolean | null): string {
+  if (allowed === true) return "verdict recorded — allowed, not a refusal";
+  if (allowed === false) return REFUSED_PHRASE;
+  // Unrepresentable — `(verdict_id is null) = (verdict_allowed is null)` is a
+  // CHECK — but a surface that cannot show a thing says so (C48a).
+  return "verdict recorded — outcome not recorded";
+}
+
+/** The grounds as the verdict recorded them; the codes are the operator's citation (9a ruling 1.4). */
+function groundsLine(grounds: readonly string[] | null): string {
+  if (grounds === null) return "grounds not readable — the verdict row was not found";
+  if (grounds.length === 0) return "grounds: none recorded";
+  return `grounds: ${grounds.join(", ")}`;
+}
+
+/**
+ * THE CHAIN'S ANSWER HAS FOUR STATES — 9a ruling 1.2.
+ *
+ * Two witnesses, kept apart. `rejectedAt` is the CHAIN'S word, written by the
+ * interpreter from the harvest. `reject` is OUR evidence — the mediate
+ * extrinsic and where it landed — and it cannot say which way, because the
+ * runner writes one step label for an affirmation and a rejection alike. So
+ * the VERB comes from the first and the LINK from the second, never the verb
+ * from the evidence; and where there is no block to open, there is no link.
+ *
+ * AND IT KNOWS THE VERDICT'S WORD (F-9a-F1-1). For an allowed verdict the
+ * extrinsic we submitted is a mediate, not a reject, so the two states that
+ * name OUR act say "mediate"; the state the chain has spoken in is unchanged
+ * — the chain contradicting our verdict is exactly what two witnesses should
+ * show. Unreachable today (no approve path exists), said correctly anyway.
+ */
+function ChainAnswer({ settlement: s }: { settlement: JudgedExternal["settlement"] }) {
+  const ours = s.verdictAllowed === true ? "mediate" : "reject";
+  const link = s.reject ? (
+    <>
+      {" · "}
+      {/* THE INDEPENDENT WITNESS — built from the block hash the runner
+          stored, exactly as the chain panel builds every other link. */}
+      <a
+        href={`https://polymesh-testnet.subscan.io/block/${s.reject.blockHash}`}
+        className="underline"
+        rel="noreferrer noopener"
+        target="_blank"
+      >
+        open on subscan
+      </a>
+    </>
+  ) : null;
+  if (s.rejectedAt && s.reject) {
+    return (
+      <span className="text-neutral-700">
+        rejected on chain
+        {link}
+      </span>
+    );
+  }
+  if (!s.rejectedAt && s.reject) {
+    return (
+      <span className="text-neutral-700">
+        {`${ours} submitted · not yet harvested`}
+        {link}
+      </span>
+    );
+  }
+  if (!s.rejectedAt && !s.reject) {
+    return (
+      <span className="text-neutral-700">
+        {ours === "reject" ? "refused · reject not yet on chain" : "mediate not yet on chain"}
+      </span>
+    );
+  }
+  return <span className="text-neutral-700">rejected on chain · extrinsic not recorded</span>;
+}
+
 export function IngestedSection({
   settlements,
+  judged,
   refuse,
   msg,
 }: {
   settlements: readonly IngestedForRefusal[];
+  /** The history beside the queue — judged, with the grounds (PR 9a, item 1). */
+  judged: readonly JudgedExternal[];
   refuse: (formData: FormData) => Promise<void>;
   msg: BannerCode | undefined;
 }) {
@@ -204,6 +288,51 @@ export function IngestedSection({
           ))}
         </ul>
       )}
+
+      {/* THE HISTORY BESIDE THE QUEUE — PR 9a, item 1 (SPEC-0004 §PR 9a's
+          checkpoint). The queue above is keyed on "no verdict yet" and empties
+          the moment the runner links one, so until this block a refused
+          stranger's settlement was listed nowhere — "None awaiting a verdict."
+          was true and said nothing about what had been refused (Sitting Five,
+          B-11). Both truths, each shown as itself (ruling 31). */}
+      <div className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium">Refused</h3>
+        <p className="text-xs text-neutral-600">
+          Settlements raised by others that you refused, and what the chain did with the
+          refusal.
+        </p>
+        {judged.length === 0 ? (
+          <p className="text-xs text-neutral-600">No refused settlements recorded.</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {judged.map(({ settlement: s, grounds }) => (
+              <li
+                key={s.id}
+                data-judged={s.id}
+                className="flex flex-col gap-0.5 rounded border border-neutral-300 bg-neutral-50 p-3 text-xs"
+              >
+                <span className="font-medium">{judgedPhrase(s.verdictAllowed)}</span>
+                <span className="font-mono text-neutral-600">
+                  {s.settlementRef ? truncate(s.settlementRef) : "reference not yet recorded"}
+                </span>
+                <span className="text-neutral-600">
+                  {`asset ${s.assetCode} · ${
+                    s.onChainAssetId === null ? "on-chain id not recorded" : `on-chain ${s.onChainAssetId}`
+                  }`}
+                </span>
+                <span className="text-neutral-600">{raisedLine(s.raisedAt, s.createdAt)}</span>
+                {s.legs.map((leg) => (
+                  <span key={leg.legId} className="text-neutral-600">
+                    {`leg ${leg.legId} · ${leg.amount.toString()} tokens`}
+                  </span>
+                ))}
+                <span className="text-neutral-600">{groundsLine(grounds)}</span>
+                <ChainAnswer settlement={s} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }

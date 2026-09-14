@@ -396,3 +396,69 @@ export interface IngestedSettlementView {
 
 /** The three terminal readings of an ingest — `chain_settlements.ingest_disposition`. */
 export type IngestDisposition = "recorded" | "unindexed" | "cleared";
+
+/** One leg of a judged external settlement — the amount is all the operator's line needs. */
+export interface JudgedLegView {
+  readonly legId: number;
+  readonly amount: bigint;
+}
+
+/**
+ * WHERE OUR REJECT LANDED — the mediate runner's `chain_evidence` row.
+ *
+ * This witness proves that OUR extrinsic was included, and nothing more: the
+ * runner writes the same step label, `mediator_affirmation`, for an affirmation
+ * and a rejection alike (`burst.rs`), so the row cannot say what the chain
+ * decided. The subscan link is built from `blockHash`, never from a search.
+ */
+export interface RejectEvidence {
+  readonly blockNumber: bigint;
+  /** Hex, `0x`-prefixed. */
+  readonly blockHash: string;
+  /** Hex, `0x`-prefixed; null when the chain reported no extrinsic hash. */
+  readonly extrinsicHash: string | null;
+  readonly observedAt: Date;
+}
+
+/**
+ * A JUDGED EXTERNAL SETTLEMENT — the history beside the queue (PR 9a, item 1).
+ *
+ * The complement of `IngestedSettlementView`: a stranger's settlement in one of
+ * our assets that HAS a verdict. It left the queue the moment the mediate
+ * runner linked the verdict, and until PR 9a it was then listed nowhere.
+ *
+ * # Two witnesses, kept apart (9a ruling 1.2)
+ *
+ * `rejectedAt` is the CHAIN'S word — written by the interpreter from the
+ * harvested `SettlementStatusUpdated` and `MediatorRejected`. `reject` is OUR
+ * evidence — the extrinsic we submitted, where it landed. The panel derives its
+ * verb from the first and its link from the second, and never the verb from
+ * the evidence's step label.
+ *
+ * # What is NOT here
+ *
+ * The grounds. They live in `verdicts`, which is `compliance`'s table; this
+ * view carries `verdictId` and `platform` reads the reasons through
+ * `compliance`'s own door, as it composes the queue today.
+ */
+export interface JudgedExternalView {
+  readonly id: string;
+  /** `0x`-prefixed hex, or null until `SettlementCreated` named it. */
+  readonly settlementRef: string | null;
+  readonly assetId: string;
+  /** The asset's neutral on-chain code, as the panel names assets. */
+  readonly assetCode: string;
+  readonly onChainAssetId: number | null;
+  /** When OUR record of it was written — the database's clock. */
+  readonly createdAt: Date;
+  /** When the CHAIN raised it — `SettlementCreated`'s block time (P33), or null. */
+  readonly raisedAt: Date | null;
+  /** The chain's word: the block clock of the harvested rejection, or null until harvested. */
+  readonly rejectedAt: Date | null;
+  readonly verdictId: string;
+  /** As `link_verdict` wrote it beside the id; the words follow it (9a ruling 1.3). */
+  readonly verdictAllowed: boolean | null;
+  readonly legs: readonly JudgedLegView[];
+  /** Our reject's evidence, or null while the mediate is queued, failing or unobserved. */
+  readonly reject: RejectEvidence | null;
+}

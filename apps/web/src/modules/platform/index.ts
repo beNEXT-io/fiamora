@@ -41,7 +41,7 @@ import {
 // `chain` at 2 and `platform` at 3 before either needed the other, precisely so
 // this edge would either fit or fail loudly. It fits: strictly below.
 import { ChainSeam, SUPPLY_CEILING, isRefusal } from "@/modules/chain";
-import type { IngestedSettlementView } from "@/modules/chain";
+import type { IngestedSettlementView, JudgedExternalView } from "@/modules/chain";
 import type { Money } from "@/modules/ledger";
 import {
   assertCurrency,
@@ -3640,6 +3640,38 @@ export async function listIngestedForRefusal(
     settlement,
     refusalRecorded: recorded.has(refusalReference(settlement.id)),
   }));
+}
+
+/**
+ * A judged external settlement with what `compliance` recorded about it —
+ * the operator's history line (PR 9a, item 1).
+ *
+ * `grounds` is the verdict's `reasons`, as recorded, or null when the verdict
+ * row could not be read — unreachable under ruling 26's composite FK, and
+ * kept as a branch because C48a asks a surface to say what it cannot show
+ * rather than render a dash.
+ */
+export interface JudgedExternal {
+  readonly settlement: JudgedExternalView;
+  readonly grounds: readonly string[] | null;
+}
+
+/**
+ * THE HISTORY BESIDE THE QUEUE — PR 9a, item 1, composed where both halves
+ * are legal.
+ *
+ * `chain` reports which settlements have been judged and where our reject
+ * landed; `compliance` owns the grounds. Siblings at rank 2, so the join is
+ * `platform`'s — the same shape as `listIngestedForRefusal`, one door up.
+ */
+export async function listJudgedExternal(tenantId: string): Promise<readonly JudgedExternal[]> {
+  const settlements = await new ChainSeam().judgedExternal(tenantId);
+  return Promise.all(
+    settlements.map(async (settlement) => {
+      const verdict = await readVerdict(tenantId, settlement.verdictId);
+      return { settlement, grounds: verdict ? verdict.reasons : null };
+    }),
+  );
 }
 
 /** Raised when the settlement named is not one this refusal can act on. */

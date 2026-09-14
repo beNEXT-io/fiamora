@@ -33,6 +33,8 @@ import type {
   HoldingPosition,
   HoldingsView,
   IngestedSettlementView,
+  JudgedExternalView,
+  JudgedLegView,
   ServiceHealth,
   SettlementState,
   SeatView,
@@ -879,6 +881,142 @@ export class ChainSeam {
           allPartiesKnown:
             (view.legs.length === 0 || view.allPartiesKnown) && sender !== null && receiver !== null,
         });
+      }
+      return [...bySettlement.values()];
+    });
+  }
+
+  /**
+   * JUDGED EXTERNAL SETTLEMENTS — the history beside the queue (PR 9a, item 1).
+   *
+   * The complement of `ingestedAwaitingVerdict`: `origin = 'external'` and
+   * `verdict_id IS NOT NULL`. Sitting Five measured the gap this closes (B-11
+   * falsified): a stranger's settlement was listed while unjudged and listed
+   * with the mark while its mediate was queued, and vanished the moment the
+   * runner linked the verdict — "None awaiting a verdict." was true and said
+   * nothing about what had been refused.
+   *
+   * # Two witnesses, kept apart (9a ruling 1.2)
+   *
+   * `rejected_at` is the CHAIN'S word, written by the interpreter from the
+   * harvest. The `mediator_affirmation` evidence row is OURS: it proves the
+   * mediate extrinsic landed and cannot say which way — the runner writes the
+   * same step label for an affirmation and a rejection (`burst.rs`). The panel
+   * takes its verb from the first and its link from the second.
+   *
+   * # Why raw SQL
+   *
+   * Two `LEFT JOIN LATERAL … LIMIT 1` arms — the raise's block time by
+   * reference from the global `chain_events`, and the LATEST mediate evidence
+   * row — which the query builder does not express. The tenant scope is RLS
+   * through `withTenant` on every tenant-scoped table here; `chain_events` is
+   * the global chain-facts table, joined by reference as `raisedAtByRef` does.
+   *
+   * # What is not here
+   *
+   * The grounds: `verdicts` is `compliance`'s table (C28, module boundaries).
+   * `platform` reads the reasons through `readVerdict`, as it composes the
+   * queue's `refusalRecorded` today.
+   */
+  async judgedExternal(tenantId: string): Promise<readonly JudgedExternalView[]> {
+    return withTenant(tenantId, async (tx) => {
+      const result = await tx.execute(sql`
+        select s.id,
+               s.settlement_ref,
+               s.verdict_id,
+               s.verdict_allowed,
+               s.rejected_at,
+               s.created_at,
+               ca.asset_id,
+               ca.code,
+               ca.on_chain_asset_id,
+               raised.block_time    as raised_at,
+               reject.block_number,
+               reject.block_hash,
+               reject.extrinsic_hash,
+               reject.observed_at,
+               l.leg_id,
+               l.amount
+          from chain_settlements s
+          join chain_assets ca
+            on ca.tenant_id = s.tenant_id and ca.id = s.chain_asset_id
+          left join chain_settlement_legs l
+            on l.tenant_id = s.tenant_id and l.settlement_id = s.id
+          left join lateral (
+               select e.block_time
+                 from chain_events e
+                where e.kind = 'ConfidentialAssets.SettlementCreated'
+                  and e.settlement_ref = s.settlement_ref
+                order by e.block_number desc limit 1) raised on true
+          left join lateral (
+               select e.block_number, e.block_hash, e.extrinsic_hash, e.observed_at
+                 from chain_evidence e
+                where e.tenant_id = s.tenant_id
+                  and e.settlement_id = s.id
+                  and e.step = 'mediator_affirmation'
+                order by e.block_number desc limit 1) reject on true
+         where s.origin = 'external'
+           and s.verdict_id is not null
+         order by coalesce(raised.block_time, s.created_at), s.id, l.leg_id
+      `);
+
+      type Row = {
+        id: string;
+        settlement_ref: Buffer | null;
+        verdict_id: string;
+        verdict_allowed: boolean | null;
+        rejected_at: Date | string | null;
+        created_at: Date | string;
+        asset_id: string;
+        code: string;
+        on_chain_asset_id: string | null;
+        raised_at: Date | string | null;
+        block_number: string | null;
+        block_hash: Buffer | null;
+        extrinsic_hash: Buffer | null;
+        observed_at: Date | string | null;
+        leg_id: number | null;
+        amount: string | null;
+      };
+      // node-postgres hands timestamps back as Dates and every bigint back as a
+      // STRING — never a `number`, which is the float type C26 keeps off the seam
+      // (`seam-scans.test.ts` reads these declarations); said once here.
+      const asDate = (v: Date | string | null | undefined): Date | null =>
+        v === null || v === undefined ? null : v instanceof Date ? v : new Date(v);
+      const hex = (b: Buffer): string => `0x${b.toString("hex")}`;
+
+      const bySettlement = new Map<string, JudgedExternalView>();
+      for (const row of result.rows as Row[]) {
+        let view = bySettlement.get(row.id);
+        if (!view) {
+          view = {
+            id: row.id,
+            settlementRef: row.settlement_ref ? hex(row.settlement_ref) : null,
+            assetId: row.asset_id,
+            assetCode: row.code,
+            onChainAssetId:
+              row.on_chain_asset_id === null ? null : Number.parseInt(row.on_chain_asset_id, 10),
+            createdAt: asDate(row.created_at) ?? new Date(row.created_at),
+            raisedAt: asDate(row.raised_at),
+            rejectedAt: asDate(row.rejected_at),
+            verdictId: row.verdict_id,
+            verdictAllowed: row.verdict_allowed,
+            legs: [],
+            reject:
+              row.block_hash && row.block_number !== null
+                ? {
+                    blockNumber: BigInt(row.block_number),
+                    blockHash: hex(row.block_hash),
+                    extrinsicHash: row.extrinsic_hash ? hex(row.extrinsic_hash) : null,
+                    observedAt: asDate(row.observed_at) ?? new Date(0),
+                  }
+                : null,
+          };
+          bySettlement.set(row.id, view);
+        }
+        if (row.leg_id === null || row.amount === null) continue;
+        const leg: JudgedLegView = { legId: row.leg_id, amount: BigInt(row.amount) };
+        bySettlement.set(row.id, { ...view, legs: [...view.legs, leg] });
       }
       return [...bySettlement.values()];
     });
