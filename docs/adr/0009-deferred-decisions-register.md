@@ -405,4 +405,23 @@ Deliberately deferred from the target architecture, with their triggers:
   and deletes their markers**; the register entry closes when the table is all
   zeros.
 
+- The live-arm regression test of the watcher's external classifier —
+  `classify_by_key` with `api: Some` (`services/chain/gateway/src/watcher.rs`,
+  the arm that reads `settlement_leg_count` and live `SettlementLegs` for an
+  unmatched event carrying no legs). The `None` arm is tested — it proves a
+  `SettlementCreated` classifies from its harvested payload and never dials;
+  the `Some` arm is not. PR 9's plan deferred it "to PR 9a, tracked in
+  ADR-0009" (`docs/specs/SPEC-0004-pr9-plan.md`), expecting 9a's probe to be
+  the first object that could stand in for a node — and no entry was written
+  here (found at PR 9a's charter). Still deferred, and why: the probe became
+  the harness's `stranger-raise`, which dials the real chain and cannot be a
+  CI fixture; a stand-in is a recorded `Api` for those two reads — a trait
+  over them, a signature change through the watcher and its callers — which
+  is a watcher change, and PR 9a's charter forbids one. **Vehicle: PR 10**
+  (ruled at PR 9a's plan): PR 10 instruments the tier-2 live reads to
+  re-measure the external-cycle cost (48–51 s against 3–8 s at Sitting Five,
+  paste 94 — a figure itself to be re-measured on a quiet machine, F-9a-F1-2),
+  and the trait that instruments those reads is the object this test needs.
+  **Trigger: PR 10, when the external classification path is instrumented.**
+
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.
