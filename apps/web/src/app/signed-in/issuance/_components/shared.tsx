@@ -387,6 +387,15 @@ export const CHAIN_STATUS_WORDS: Record<number, string> = {
 };
 
 /**
+ * `0xabcd…1234`. Keys and hashes are pseudonymous; full length is noise.
+ * ONE home (rule 9): the chain panel and the refused-settlements history both
+ * abbreviate, and two copies of a width are two widths.
+ */
+export function truncate(hex: string): string {
+  return hex.length <= 18 ? hex : `${hex.slice(0, 10)}…${hex.slice(-6)}`;
+}
+
+/**
  * The chain's state, and a quiet mark when it has finished with the settlement.
  *
  * A COMPONENT RATHER THAN A MAP LOOKUP AT EACH SITE, because ruling 48 says one

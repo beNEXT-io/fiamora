@@ -1,5 +1,5 @@
 import type { ChainPanelView, ServiceObservation } from "@/modules/chain";
-import { ChainStatus } from "./shared";
+import { ChainStatus, truncate } from "./shared";
 
 /**
  * THE CHAIN PANEL — SPEC-0004 C48, operator-only (rule 12).
@@ -416,7 +416,3 @@ function NotRecorded({ label, why }: { label: string; why: string }) {
   );
 }
 
-/** `0xabcd…1234`. Keys and hashes are pseudonymous; full length is noise. */
-function truncate(hex: string): string {
-  return hex.length <= 18 ? hex : `${hex.slice(0, 10)}…${hex.slice(-6)}`;
-}
