@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0052 (53 files), branch feat/spec-0004-pr9-approve-and-claim at Checkpoint D (PR #124), snapshot 0052_snapshot.json sha256 530119301644b2038fe849e5a06e38e5ca17c47905b70e6fb48ac730820cdc9c
-// Snapshot id 08455d60-9063-461a-a626-ce3919837ad1 (prev 45579202-e312-4987-a79b-68e0d7ef99bc); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0053 (54 files), branch feat/spec-0004-pr9b-runtime-boundary at E1 (PR 9b), snapshot 0053_snapshot.json sha256 1bf6abb73f18cebb32592bf7cbd30a6356360287e11afe00a09a99493fdda7bb
+// Snapshot id f6239241-531f-4a1c-9c47-07f0da7ee70b (prev 08455d60-9063-461a-a626-ce3919837ad1); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0052 (53 files), branch feat/spec-0004-pr9-approve-and-claim at Checkpoint D (PR #124), snapshot 0052_snapshot.json sha256 530119301644b2038fe849e5a06e38e5ca17c47905b70e6fb48ac730820cdc9c.
+  Fiamora schema as built — migrations 0000–0053 (54 files), branch feat/spec-0004-pr9b-runtime-boundary at E1 (PR 9b), snapshot 0053_snapshot.json sha256 1bf6abb73f18cebb32592bf7cbd30a6356360287e11afe00a09a99493fdda7bb.
   29 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -698,6 +698,9 @@ Table chain_service_status {
   instance text [pk]
   runtime_spec_version bigint
   dart_rev text
+  vendored_spec_version bigint
+  version_pair_at "timestamp with time zone"
+  version_pair_by text
   last_synced_block bigint
   root_matches boolean
   account_root_age_seconds bigint

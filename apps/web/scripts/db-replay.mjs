@@ -28,6 +28,11 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { Client } from "pg";
 
+import { sourceOf, targetLine } from "./_gate-target.mjs";
+
+// READ BEFORE `.env` IS LOADED, so the source can be told: `loadEnvFile` sets
+// only absent keys, so a value present here came from the shell (PR 9b, 5(g)).
+const fromShell = process.env.MIGRATION_DATABASE_URL;
 if (existsSync(".env")) process.loadEnvFile(".env");
 
 const FORCE = process.argv.includes("--force");
@@ -86,6 +91,9 @@ if (!LOCAL_HOSTS.has(host) && !FORCE) {
  * above still runs first — a non-local target is declined before this prints.
  * `gate-boundary.test.mjs` asserts the order against this file's source.
  */
+// THE GATE SAYS WHICH DATABASE, AND FROM WHERE, before the step that cannot be
+// undone announces itself. The name and the source — never the URL (5(g)).
+console.error(`\n  ${targetLine("gate", url, sourceOf(fromShell, url))}`);
 console.error(
   `\n  db:replay — DROPPING schemas public and drizzle on ${host || "localhost"}/${database}, ` +
     `then replaying from 0000 — every local row goes\n`,

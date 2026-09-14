@@ -320,4 +320,42 @@ mod gate_tests {
             "and says where the fix is: {why}"
         );
     }
+
+    /// THE GATE SAYS WHICH DATABASE IT IS ABOUT TO TOUCH — the name and the
+    /// source, never the URL. Sitting Five's register item 5(g): with both
+    /// URLs in `.env`, a scratch run that forgot to override them fell through
+    /// to the sealed database silently. The line is what makes that visible;
+    /// refusing it is PR 10's.
+    #[test]
+    fn the_target_line_names_the_database_and_its_source_never_the_url() {
+        use crate::gate::{database_name, target_line, Source};
+        let chain =
+            "postgres://fiamora_chain:hunter2@localhost:5432/fiamora_scratch?sslmode=disable";
+        let owner = "postgres://fiamora:hunter2@localhost:5432/fiamora_scratch";
+        let line = target_line(chain, owner, Source::Shell);
+        assert_eq!(line, "gate database : fiamora_scratch (from the shell)");
+        // THE NEGATIVE HALF IS THE POINT: the URL carries a password and this
+        // line lands in every gate log and every pasted report.
+        assert!(
+            !line.contains("hunter2")
+                && !line.contains("localhost")
+                && !line.contains("postgres://"),
+            "{line}"
+        );
+        // Two URLs naming two databases is exactly the mistake worth seeing.
+        assert_eq!(
+            target_line(
+                chain,
+                "postgres://fiamora:x@localhost/fiamora",
+                Source::ParentEnv
+            ),
+            "gate database : chain fiamora_scratch, owner fiamora (from ../.env)"
+        );
+        assert_eq!(
+            target_line(chain, owner, Source::LocalEnv),
+            "gate database : fiamora_scratch (from .env)"
+        );
+        assert_eq!(database_name("postgres://u:p@h:1"), "(default database)");
+        assert_eq!(database_name("postgres://u:p@h:1/fiamora?x=1"), "fiamora");
+    }
 }

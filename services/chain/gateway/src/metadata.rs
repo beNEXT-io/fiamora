@@ -250,6 +250,193 @@ pub fn check(
     })
 }
 
+/// PRIOR SPECS PROVEN COMPATIBLE WITH THE VENDORED ONE (PR 9b, the architect's
+/// §2 — the register's "cold-start backfill across a runtime boundary", live).
+///
+/// The bindings are generated from ONE metadata, so a block produced under an
+/// earlier runtime is decoded with the bindings of after. That is safe exactly
+/// when the ten roster events are laid out identically in both specs — the
+/// same pallet index, the same variant indices, the same fields, the same
+/// types beneath them — and a wrong guess otherwise. So the list is PROVEN,
+/// not declared: one entry per prior spec, each backed by that spec's deployed
+/// metadata under `metadata/prior/polymesh-<spec>.meta` and by the equality
+/// test that loads it (`tests/event_roster.rs`), which is red for a listed
+/// spec without its file or without equality. The watcher consults the list
+/// when a cycle's two runtime reads differ; a spec that is neither vendored
+/// nor listed HALTS the scan before the block is read.
+///
+/// 8001000 — the deployed pre-upgrade testnet metadata (`state_getMetadata` at
+/// block 25816586: 490,827 bytes, sha256 `58b87713…`), byte-identical to the
+/// file this tree carried until PR 9b vendored 8001010.
+pub const COMPATIBLE_PRIOR_SPECS: &[u32] = &[8_001_000];
+
+/// A prior spec's metadata, read from `metadata/prior/polymesh-<spec>.meta` at
+/// call time — from disk, not baked in, so nothing at boot or codegen reads
+/// `prior/`, and a listed spec without its file fails NAMING the path.
+pub fn prior_v14(spec: u32) -> Result<frame_metadata::v14::RuntimeMetadataV14> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("metadata/prior")
+        .join(format!("polymesh-{spec}.meta"));
+    let bytes = std::fs::read(&path).with_context(|| {
+        format!(
+            "spec {spec} is listed in COMPATIBLE_PRIOR_SPECS and has no fixture at {}",
+            path.display()
+        )
+    })?;
+    let prefixed = RuntimeMetadataPrefixed::decode(&mut &bytes[..]).with_context(|| {
+        format!(
+            "{} did not decode as RuntimeMetadataPrefixed",
+            path.display()
+        )
+    })?;
+    match prefixed.1 {
+        RuntimeMetadata::V14(v14) => Ok(v14),
+        _ => anyhow::bail!("{} is not V14", path.display()),
+    }
+}
+
+/// One roster event's layout, rendered structurally: the pallet's index (the
+/// first byte on the wire), the variant's index (the second), and each field's
+/// name with its type rendered all the way down — so a type registry that
+/// renumbers between two specs can neither hide a change nor invent one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventLayout {
+    /// The pallet's index in the runtime's event enum.
+    pub pallet_index: u8,
+    /// The variant's index in the pallet's event enum.
+    pub variant_index: u8,
+    /// `(field name, rendered type)`, in declaration order.
+    pub fields: Vec<(Option<String>, String)>,
+}
+
+/// The layouts of the roster's events in one metadata, keyed `Pallet.Event`,
+/// in the roster's order.
+pub fn roster_layout(
+    v14: &frame_metadata::v14::RuntimeMetadataV14,
+    kinds: &[&str],
+) -> Result<Vec<(String, EventLayout)>> {
+    let mut out = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let (pallet, event) = kind
+            .split_once('.')
+            .with_context(|| format!("{kind}: a roster kind is Pallet.Event"))?;
+        let p = v14
+            .pallets
+            .iter()
+            .find(|p| p.name == pallet)
+            .with_context(|| format!("{kind}: pallet {pallet} is not in the metadata"))?;
+        let ty_id = p
+            .event
+            .as_ref()
+            .with_context(|| format!("{kind}: {pallet} declares no events"))?
+            .ty
+            .id;
+        let ty = v14
+            .types
+            .resolve(ty_id)
+            .with_context(|| format!("{kind}: event type {ty_id} is not in the registry"))?;
+        let TypeDef::Variant(def) = &ty.type_def else {
+            anyhow::bail!("{kind}: {pallet}'s event type is not an enum");
+        };
+        let v = def
+            .variants
+            .iter()
+            .find(|v| v.name == event)
+            .with_context(|| format!("{kind}: {event} is not a variant of {pallet}'s events"))?;
+        let fields = v
+            .fields
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    render_type(&v14.types, f.ty.id, &mut Vec::new()),
+                )
+            })
+            .collect();
+        out.push((
+            kind.to_string(),
+            EventLayout {
+                pallet_index: p.index,
+                variant_index: v.index,
+                fields,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// A type rendered by structure, recursively, with a cycle guard. Docs are
+/// left out — they are not layout — and type ids never appear in the
+/// rendering, which is the whole point: two registries that number the same
+/// shape differently render the same string.
+fn render_type(registry: &scale_info::PortableRegistry, id: u32, stack: &mut Vec<u32>) -> String {
+    if stack.contains(&id) {
+        return "<recursion>".to_string();
+    }
+    let Some(ty) = registry.resolve(id) else {
+        return format!("<unresolved {id}>");
+    };
+    stack.push(id);
+    let field = |f: &scale_info::Field<scale_info::form::PortableForm>, stack: &mut Vec<u32>| {
+        format!(
+            "{}: {}",
+            f.name.clone().unwrap_or_default(),
+            render_type(registry, f.ty.id, stack)
+        )
+    };
+    let path = ty.path.segments.join("::");
+    let params: Vec<String> = ty
+        .type_params
+        .iter()
+        .map(|p| match &p.ty {
+            Some(t) => format!("{}={}", p.name, render_type(registry, t.id, stack)),
+            None => p.name.to_string(),
+        })
+        .collect();
+    let def = match &ty.type_def {
+        TypeDef::Composite(c) => {
+            let fields: Vec<String> = c.fields.iter().map(|f| field(f, stack)).collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        TypeDef::Variant(v) => {
+            let variants: Vec<String> = v
+                .variants
+                .iter()
+                .map(|v| {
+                    let fields: Vec<String> = v.fields.iter().map(|f| field(f, stack)).collect();
+                    format!("{}={}({})", v.name, v.index, fields.join(", "))
+                })
+                .collect();
+            format!("enum{{{}}}", variants.join(" | "))
+        }
+        TypeDef::Sequence(s) => format!("Vec<{}>", render_type(registry, s.type_param.id, stack)),
+        TypeDef::Array(a) => format!(
+            "[{}; {}]",
+            render_type(registry, a.type_param.id, stack),
+            a.len
+        ),
+        TypeDef::Tuple(t) => {
+            let fields: Vec<String> = t
+                .fields
+                .iter()
+                .map(|f| render_type(registry, f.id, stack))
+                .collect();
+            format!("({})", fields.join(", "))
+        }
+        TypeDef::Primitive(p) => format!("{p:?}"),
+        TypeDef::Compact(c) => {
+            format!("Compact<{}>", render_type(registry, c.type_param.id, stack))
+        }
+        TypeDef::BitSequence(b) => format!(
+            "BitSeq<{}, {}>",
+            render_type(registry, b.bit_store_type.id, stack),
+            render_type(registry, b.bit_order_type.id, stack)
+        ),
+    };
+    stack.pop();
+    format!("{path}<{}>{def}", params.join(","))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,5 +515,79 @@ mod tests {
             rendered.contains("BadProof"),
             "must name the failure it prevents"
         );
+    }
+
+    /// The list is bound to the proof: a listed prior spec must have its file,
+    /// and the failure names the path it looked at (PR 9b, §2 condition 4).
+    #[test]
+    fn a_listed_prior_spec_without_its_fixture_is_red() {
+        let err = prior_v14(8_000_010).expect_err("there is no fixture for 8000010");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("spec 8000010 is listed in COMPATIBLE_PRIOR_SPECS"),
+            "{text}"
+        );
+        assert!(
+            text.contains("polymesh-8000010.meta"),
+            "and names the path: {text}"
+        );
+    }
+
+    /// The comparator sees a changed field and names the event it is in —
+    /// the mutation, kept as a test: one field of one roster event repointed
+    /// at a primitive, and exactly that event reads as different.
+    #[test]
+    fn a_changed_field_type_is_named() {
+        let kinds = crate::watcher::SETTLEMENT_KINDS;
+        let mut v14 = vendored_v14().expect("the vendored metadata");
+        let before = roster_layout(&v14, &kinds).expect("the roster's layouts");
+        let event_ty = v14
+            .pallets
+            .iter()
+            .find(|p| p.name == "ConfidentialAssets")
+            .and_then(|p| p.event.as_ref())
+            .map(|e| e.ty.id)
+            .expect("ConfidentialAssets declares events");
+        let ty = v14
+            .types
+            .types
+            .iter_mut()
+            .find(|t| t.id == event_ty)
+            .expect("the enum");
+        let TypeDef::Variant(def) = &mut ty.ty.type_def else {
+            panic!("the event type is an enum");
+        };
+        let status = def
+            .variants
+            .iter_mut()
+            .find(|v| v.name == "SettlementStatusUpdated")
+            .and_then(|v| {
+                v.fields
+                    .iter_mut()
+                    .find(|f| f.name.as_deref() == Some("status"))
+            })
+            .expect("SettlementStatusUpdated { status }");
+        status.ty.id = 2; // a primitive in every registry; never the SettlementStatus enum
+        let after = roster_layout(&v14, &kinds).expect("still renders");
+        let changed: Vec<&str> = before
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a.1 != b.1)
+            .map(|(a, _)| a.0.as_str())
+            .collect();
+        assert_eq!(changed, ["ConfidentialAssets.SettlementStatusUpdated"]);
+    }
+
+    /// A renumbered registry renders the same layout — the reason the
+    /// comparator renders structure rather than comparing type ids: 8001010
+    /// gained types elsewhere, and the roster's ten did not move.
+    #[test]
+    fn a_renumbered_registry_renders_the_same_layout() {
+        let kinds = crate::watcher::SETTLEMENT_KINDS;
+        let v14 = vendored_v14().expect("the vendored metadata");
+        let before = roster_layout(&v14, &kinds).expect("the roster's layouts");
+        let prior = prior_v14(8_001_000).expect("the prior spec's fixture");
+        let then = roster_layout(&prior, &kinds).expect("the roster in the prior spec");
+        assert_eq!(then, before);
     }
 }

@@ -946,6 +946,9 @@ export class ChainSeam {
         accountRootAgeSeconds: chainServiceStatus.accountRootAgeSeconds,
         assetRootAgeSeconds: chainServiceStatus.assetRootAgeSeconds,
         heartbeatAt: chainServiceStatus.heartbeatAt,
+        vendoredSpecVersion: chainServiceStatus.vendoredSpecVersion,
+        versionPairAt: chainServiceStatus.versionPairAt,
+        versionPairBy: chainServiceStatus.versionPairBy,
       })
       .from(chainServiceStatus)
       // THE CONTINUOUS WORKER, NOT WHICHEVER ROW COMES BACK FIRST.
@@ -982,6 +985,9 @@ export class ChainSeam {
       accountRootAgeSeconds: row.accountRootAgeSeconds,
       assetRootAgeSeconds: row.assetRootAgeSeconds,
       heartbeatAt: row.heartbeatAt,
+      vendoredSpecVersion: row.vendoredSpecVersion,
+      versionPairAt: row.versionPairAt,
+      versionPairBy: row.versionPairBy,
     };
   }
 

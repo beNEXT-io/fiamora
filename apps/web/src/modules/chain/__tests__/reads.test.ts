@@ -277,6 +277,34 @@ describe("SPEC-0004: the seam's reads", () => {
       await owner.query(`delete from chain_service_status`);
     });
 
+    it("shows the version pair a hand command wrote, with no worker pulse (PR 9b)", async () => {
+      // THE PAIR UNDER A HAND DRIVE (the architect's §3). Every node-dialling
+      // command writes the pair onto the continuous row at boot — the node's
+      // spec, the vendored spec, the dart rev, its own name and the pair's own
+      // clock — with the heartbeat left at the epoch on insert: a pair is not
+      // a pulse. Planted as that write leaves the row, the panel's read must
+      // carry all of it and report no live worker.
+      await owner.query(`delete from chain_service_status`);
+      await owner.query(
+        `insert into chain_service_status
+           (instance, runtime_spec_version, dart_rev, heartbeat_at, updated_at,
+            vendored_spec_version, version_pair_at, version_pair_by)
+         values ('gateway', 8001010, 'bbfb31e3b1edacb860ba87d5862437b67aac391a', to_timestamp(0), now(),
+                 8001000, '2026-09-11T19:20:00Z', 'emit-signer-json')`,
+      );
+
+      const health = await seam.serviceHealth(TENANT_A);
+      expect(health.observed?.runtimeSpecVersion, "a pair written at boot is still a pair").toBe(8001010);
+      expect(health.observed?.vendoredSpecVersion).toBe(8001000);
+      expect(health.observed?.versionPairBy).toBe("emit-signer-json");
+      expect(health.observed?.versionPairAt?.toISOString()).toBe("2026-09-11T19:20:00.000Z");
+      expect(health.observed?.rootMatches).toBeNull();
+      // The pulse is the epoch, which the panel renders STALE: no worker was faked.
+      expect(health.observed?.heartbeatAt.getTime()).toBe(0);
+
+      await owner.query(`delete from chain_service_status`);
+    });
+
     it("reports an empty queue as empty, not as missing", async () => {
       // The distinction an operator needs: no queued jobs is a fact, and it is
       // different from not knowing. `oldestQueuedAgeSeconds` is null here
@@ -732,30 +760,32 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
    * to an account WE PROVISIONED is a different question from whether it has
    * standing, and only `platform` may ask both.
    */
+  /** An ingested (external) settlement of TENANT_A with the given reference and legs — shared by the two describes below. */
+  async function anIngested(
+    chainAssetId: string,
+    ref: string,
+    legs: { sender: string; receiver: string }[],
+  ) {
+    const { rows } = await owner.query(
+      `insert into chain_settlements
+         (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+       values ($1,'external',null,'pending',decode($2,'hex'),$3) returning id`,
+      [TENANT_A, ref, chainAssetId],
+    );
+    const id = rows[0].id as string;
+    for (const [i, leg] of legs.entries()) {
+      await owner.query(
+        `insert into chain_settlement_legs
+           (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount)
+         values ($1,$2,$3,decode($4,'hex'),decode($5,'hex'),100)`,
+        [TENANT_A, id, i, leg.sender.repeat(32), leg.receiver.repeat(32)],
+      );
+    }
+    return id;
+  }
+
   describe("ingested settlements awaiting a verdict", () => {
     /** An external settlement in TENANT_A's asset, optionally with legs. */
-    async function anIngested(
-      chainAssetId: string,
-      ref: string,
-      legs: { sender: string; receiver: string }[],
-    ) {
-      const { rows } = await owner.query(
-        `insert into chain_settlements
-           (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
-         values ($1,'external',null,'pending',decode($2,'hex'),$3) returning id`,
-        [TENANT_A, ref, chainAssetId],
-      );
-      const id = rows[0].id as string;
-      for (const [i, leg] of legs.entries()) {
-        await owner.query(
-          `insert into chain_settlement_legs
-             (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount)
-           values ($1,$2,$3,decode($4,'hex'),decode($5,'hex'),100)`,
-          [TENANT_A, id, i, leg.sender.repeat(32), leg.receiver.repeat(32)],
-        );
-      }
-      return id;
-    }
 
     /**
      * An investor account we provisioned, so its key resolves to a party.
@@ -892,6 +922,137 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
 
       const awaiting = await seam.ingestedAwaitingVerdict(TENANT_B);
       expect(awaiting, "RLS, asked at the seam").toEqual([]);
+    });
+  });
+
+  /**
+   * F9 (the PR 9 review) — THE CHAIN'S OWN STATUS BYTE AND CLOCK, BY REFERENCE.
+   *
+   * PR 9 gave the panel the chain's status byte beside our settlement's word
+   * (ruling 48) and dated "raised" by `SettlementCreated`'s block time (P33),
+   * both read from `chain_events` by reference — and no web test planted a
+   * harvest row, so every assertion on `chainStatus` and `raisedAt` was fed a
+   * literal by a component test and the seam's two maps were empty in every
+   * run. The rows here are what the watcher stores: the SCALE-encoded event,
+   * unaltered — pallet and variant discriminants, the reference, the byte —
+   * under a block lane of this describe's own, asserted empty before the first
+   * plant and after the last delete (rule 27), and swept by reference.
+   */
+  describe("the chain's own status byte and clock, by reference (F9)", () => {
+    const CREATED = "ConfidentialAssets.SettlementCreated";
+    const STATUS = "ConfidentialAssets.SettlementStatusUpdated";
+    const E1 = "e1".repeat(32);
+    const E2 = "e2".repeat(32);
+    const E3 = "e3".repeat(32);
+    const E4 = "e4".repeat(32);
+    const REFS = [E1, E2, E3, E4];
+    const LANE = 990_000;
+
+    /** A harvest row as the watcher stores it — the SCALE-encoded event, unaltered. */
+    async function harvested(
+      ref: string,
+      kind: string,
+      block: number,
+      index: number,
+      opts: { status?: number; blockTime?: string | null } = {},
+    ) {
+      // The byte as a byte: a Buffer's hex, never a width padded by hand
+      // (rule 1's idiom guard reads every module file for `padStart(<n>`).
+      const byte = Buffer.from([opts.status ?? 1]).toString("hex");
+      const payload = kind === STATUS ? `4610${ref}${byte}` : `4607${ref}`;
+      await owner.query(
+        `insert into chain_events (block_number, event_index, kind, settlement_ref, payload, block_time)
+         values ($1, $2, $3, decode($4, 'hex'), decode($5, 'hex'), $6)`,
+        [block, index, kind, ref, payload, opts.blockTime ?? null],
+      );
+    }
+    const laneCount = async () =>
+      (
+        await owner.query(`select count(*)::int as n from chain_events where block_number between $1 and $2`, [
+          LANE,
+          LANE + 999,
+        ])
+      ).rows[0].n as number;
+
+    beforeAll(async () => {
+      expect(
+        await laneCount(),
+        "block lane 990_000 is occupied — another fixture, or Rust's relative lanes climbed on an " +
+          "un-replayed database; db:replay the scratch database",
+      ).toBe(0);
+    });
+    afterEach(async () => {
+      // BUFFERS, not hex strings: node-pg serialises a Buffer inside an array
+      // as \\x<hex>; a hex string cast to bytea[] becomes 64 ASCII bytes that
+      // match nothing, and the sweep would delete nothing, silently.
+      await owner.query(`delete from chain_events where settlement_ref = any($1::bytea[])`, [
+        REFS.map((h) => Buffer.from(h, "hex")),
+      ]);
+    });
+    afterAll(async () => {
+      // THE CLEANUP GUARD IS BROADER THAN THE DELETE (rule 3): the lane count
+      // catches a plant the reference sweep did not reach, not merely a failed
+      // delete.
+      expect(await laneCount(), "the lane must be empty after the sweep").toBe(0);
+    });
+
+    it("reports the chain's latest status byte per reference — an earlier Executed never shadows a later Finalized", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, E1, [{ sender: "f1", receiver: "f2" }]);
+      await anIngested(chainAssetId, E2, [{ sender: "f1", receiver: "f2" }]);
+      // E1, the cross-block decoy: Executed at a LATER index of an EARLIER
+      // block, Finalized at index 0 of the block after — a wrong block order
+      // would return 1.
+      await harvested(E1, STATUS, LANE + 1, 7, { status: 1 });
+      await harvested(E1, STATUS, LANE + 2, 0, { status: 3 });
+      // E2, the same-block decoy: Executed at index 2, Finalized at index 5 —
+      // a wrong index order would return 1 while E1 stays right.
+      await harvested(E2, STATUS, LANE + 3, 2, { status: 1 });
+      await harvested(E2, STATUS, LANE + 3, 5, { status: 3 });
+
+      const awaiting = await seam.ingestedAwaitingVerdict(TENANT_A);
+      const byRef = new Map(awaiting.map((s) => [s.settlementRef, s.chainStatus]));
+      expect(byRef.get(`0x${E1}`), "an earlier Executed must not shadow a later Finalized").toBe(3);
+      expect(byRef.get(`0x${E2}`), "within one block, the later index wins").toBe(3);
+    });
+
+    it("shows the byte beside OUR settlement too — ruling 48", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anOrder(TENANT_A, ASSET_A, ORDER_A, "f9f9");
+      await owner.query(
+        `insert into chain_settlements
+           (tenant_id, origin, order_id, domain_state, settlement_ref, chain_asset_id)
+         values ($1,'platform',$2,'settled',decode($3,'hex'),$4)`,
+        [TENANT_A, ORDER_A, E3, chainAssetId],
+      );
+      await harvested(E3, STATUS, LANE + 4, 0, { status: 3 });
+
+      const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A, [
+        ORDER_A,
+      ]);
+      expect(panel?.settlements).toHaveLength(1);
+      expect(panel!.settlements[0]!.chainStatus, "the chain's byte beside our word").toBe(3);
+    });
+
+    it("dates 'raised' by SettlementCreated's block time, and by that event only", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, E4, [{ sender: "f1", receiver: "f2" }]);
+      await harvested(E4, CREATED, LANE + 5, 0, { blockTime: "2020-01-02T03:04:05Z" });
+      // The decoy, inserted LAST: a status event with its own block time, which
+      // a read that matched any kind would let overwrite the map.
+      await harvested(E4, STATUS, LANE + 6, 0, { status: 1, blockTime: "2021-06-07T08:09:10Z" });
+
+      const [e4] = (await seam.ingestedAwaitingVerdict(TENANT_A)).filter((s) => s.settlementRef === `0x${E4}`);
+      expect(e4?.raisedAt?.toISOString()).toBe("2020-01-02T03:04:05.000Z");
+    });
+
+    it("leaves 'raised' null for a row harvested before 0052, never the epoch", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      await anIngested(chainAssetId, E1, [{ sender: "f1", receiver: "f2" }]);
+      await harvested(E1, CREATED, LANE + 7, 0, { blockTime: null });
+
+      const [e1] = (await seam.ingestedAwaitingVerdict(TENANT_A)).filter((s) => s.settlementRef === `0x${E1}`);
+      expect(e1?.raisedAt, "no block time means our clock, said so — never 1970").toBeNull();
     });
   });
 });

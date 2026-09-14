@@ -686,15 +686,17 @@ pub enum Operation {
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverClaim { leg: LegOperand, amount: u64 },
 
-    // ── ENUMERATED; THE TWO REVERTS FOLD (R47, R49), THE REST HALT BY NAME ──
+    // ── ENUMERATED; THE TWO REVERTS AND THE COUNTER UPDATE FOLD (R47, R49,
+    // F4), THE REST HALT BY NAME ──
     //
     // Every variant below advances `AccountAssetState` in the pinned crate. The
-    // two reverts have replay arms and FOLD — the sender's since ruling 49, the
-    // receiver's since ruling 47 — because the refusal arc produces them. The
-    // rest this slice's flows do not produce, and they are NAMED so that meeting
-    // one HALTS with its own name rather than being absent from the alphabet: a
-    // vocabulary short a letter fires the halt on a complete history and blames
-    // the watcher for the gap.
+    // two reverts and the counter update have replay arms and FOLD — the
+    // sender's revert since ruling 49, the receiver's since ruling 47, the
+    // counter update since F4 — because the refusal arc and the approve arc
+    // produce them. The two instant affirmations this platform's flows do not
+    // produce, and they are NAMED so that meeting one HALTS with its own name
+    // rather than being absent from the alphabet: a vocabulary short a letter
+    // fires the halt on a complete history and blames the watcher for the gap.
     /// `SenderRevertAffirmationProof` — WITH THE AMOUNT (R49): the proof is
     /// `with_balance!` and puts back exactly what the affirmation took down.
     #[allow(missing_docs)]
@@ -704,8 +706,9 @@ pub enum Operation {
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     ReceiverRevert { leg: LegOperand },
-    /// `SenderCounterUpdateProof` — the chain's `SenderCounterUpdated`, which
-    /// the interpreter records and does not yet act on.
+    /// `SenderCounterUpdateProof` — the sender's finalisation, the fourth act:
+    /// raised at Executed by the interpreter, run by `counter_update`, and
+    /// folded here (F4).
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     SenderCounterUpdate { leg: LegOperand },
@@ -951,6 +954,34 @@ pub fn replay(
                     tree,
                 )
                 .map_err(|e| anyhow::anyhow!("replay operation {i} (sender revert): {e:?}"))?;
+            }
+
+            // THE SENDER'S COUNTER UPDATE FOLDS — F4 (the PR 9 review, PR 9b).
+            // `no_balance!`, and the same `get_state_for_decreasing_counter` the
+            // receiver's revert takes: the counter comes down by one and the
+            // balance does not move, through the crate's own constructor, as
+            // `custody_act` builds it live. No amount — the variant carries none
+            // because the proof takes none. Producible since PR 9 raised
+            // `counter_update` at Executed, so an issuer's history holds one
+            // after every completed settlement and the next cache miss —
+            // Diverged, Unsealable or Absent — has to replay it. Ruling 49's
+            // argument, one operation along.
+            Operation::SenderCounterUpdate { leg } => {
+                let (leg_ref, encrypted) = leg.decode(i)?;
+                let _discarded = polymesh_dart::SenderCounterUpdateProof::<
+                    PolymeshLimits,
+                    polymesh_dart::curve_tree::AccountTreeConfig,
+                >::new(
+                    &mut rng,
+                    keys.inner(),
+                    &leg_ref,
+                    &encrypted,
+                    &mut state,
+                    tree,
+                )
+                .map_err(|e| {
+                    anyhow::anyhow!("replay operation {i} (sender counter update): {e:?}")
+                })?;
             }
 
             // ENUMERATED, NOT FOLDABLE HERE — and that is a THIRD condition,
@@ -1452,7 +1483,7 @@ pub async fn commit_after_inclusion(
 #[cfg(test)]
 /// THE PROVER'S CACHE, AND THE LEAF THAT ARBITRATES IT — ruling 23.
 //
-/// Sixteen tests. The four ruled by name are cache-hit, stale-cache heal,
+/// Seventeen tests. The four ruled by name are cache-hit, stale-cache heal,
 /// cold-start replay, and the mismatch that survives replay and halts; the rest
 /// are the refusals, folds and alphabet guards added since — a census that had
 /// said "four" through twelve of them. Network-free (C54): the
@@ -2162,6 +2193,114 @@ mod tests {
             ),
             (MINTED, 0),
             "the revert puts back exactly what the affirmation took, and the counter comes down"
+        );
+    }
+
+    /// F4 (the PR 9 review, confirmed) — THE SENDER'S COUNTER UPDATE FOLDS.
+    ///
+    /// Producible since PR 9 raised `counter_update` at Executed, so an issuer's
+    /// history holds one after every completed settlement, and the next cache
+    /// miss has to replay it. Ruling 49's argument, one operation along. The
+    /// revert fold test's shape step for step; three assertions: the fold
+    /// succeeds (red on c372aa1 with the HALTED line naming
+    /// `SenderCounterUpdateProof`), the state reads the pair only a counter
+    /// update produces, and the fold's leaf is byte-equal to the leaf the live
+    /// constructor — the one `custody_act` submits — builds from the same
+    /// state (§5(b): the measured constructor pinned against the new fold).
+    #[test]
+    fn a_sender_counter_update_folds_the_counter_down() {
+        use codec::Encode as _;
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        let mut w = world(41);
+        let master = EnvMasterSeed::new(MASTER.into());
+        let seat = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let receiver = master
+            .confidential(&crate::keys::DerivationLabel::investor("f4-receiver"))
+            .expect("a receiver");
+
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc])
+            .expect("asset state");
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        const AMOUNT: u64 = 400;
+        let (_, encrypted, _) = Leg::new(
+            w.keys.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ASSET,
+            AMOUNT,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+        let leg = LegOperand {
+            settlement_ref: [10u8; 32],
+            leg_id: 0,
+            encrypted: encrypted.encode(),
+        };
+
+        let mint = Operation::Mint { amount: MINTED };
+        let affirm = Operation::SenderAffirmation {
+            leg: leg.clone(),
+            amount: AMOUNT,
+        };
+        let update = Operation::SenderCounterUpdate { leg: leg.clone() };
+
+        let after_mint =
+            replay(&w.keys, &DID, ASSET, &w.tree, std::slice::from_ref(&mint)).expect("mint");
+        insert_leaf(&mut w.tree, &after_mint);
+        let after_affirm = replay(
+            &w.keys,
+            &DID,
+            ASSET,
+            &w.tree,
+            &[mint.clone(), affirm.clone()],
+        )
+        .expect("mint, then affirm");
+        assert_eq!(
+            (
+                after_affirm.current_state.balance,
+                after_affirm.current_state.counter
+            ),
+            (MINTED - AMOUNT, 1),
+            "the affirmation took the amount down and the counter up"
+        );
+        insert_leaf(&mut w.tree, &after_affirm);
+
+        let after_update = replay(&w.keys, &DID, ASSET, &w.tree, &[mint, affirm, update])
+            .expect("the sender counter update must fold — F4");
+        // THE PAIR ONLY A COUNTER UPDATE PRODUCES (rule 20): an affirmation
+        // reads counter 1, a sender revert reads the balance back at MINTED.
+        assert_eq!(
+            (
+                after_update.current_state.balance,
+                after_update.current_state.counter
+            ),
+            (MINTED - AMOUNT, 0),
+            "the counter update leaves the balance where the affirmation put it and takes the \
+             counter down by one"
+        );
+
+        // THE LEAF THE CHAIN HOLDS: the live constructor, from the same state.
+        let mut live = after_affirm.clone();
+        let (leg_ref, encrypted) = leg.decode(2).expect("the operand decodes");
+        let _proof = crate::burst::build_sender_counter_update(
+            &w.keys, &leg_ref, &encrypted, &mut live, &w.tree,
+        )
+        .expect("the live constructor");
+        assert!(
+            live.commit_pending_state().expect("promote"),
+            "the live build advanced the account"
+        );
+        assert_eq!(
+            after_update
+                .current_commitment()
+                .expect("the fold's leaf")
+                .encode(),
+            live.current_commitment().expect("the live leaf").encode(),
+            "the fold's leaf is the leaf custody_act submitted"
         );
     }
 

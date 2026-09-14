@@ -813,9 +813,11 @@ so opacity would cost recovery legibility and buy nothing.
 | `order_id` | uuid | composite FK → `orders(tenant_id, id)`; `unique(order_id)` where not null (C32) |
 | `settlement_ref` | bytea | 32 bytes; null until `SettlementCreated`; unique where not null |
 | `domain_state` | text not null | `pending \| settled \| rejected \| reverted` — CHECK pins the domain |
-| `verdict_id` | uuid | FK → `verdicts(id)`; the settlement-time verdict (C35) |
+| `verdict_id` | uuid | the settlement-time verdict (C35); composite FK `(tenant_id, verdict_id, verdict_allowed)` → `verdicts(tenant_id, id, allowed)` — **ruling 26, migration 0040** |
+| `verdict_allowed` | boolean | the verdict's outcome, carried so the FK binds it; paired with `verdict_id` by CHECK (both null or neither) — **ruling 26, migration 0040** |
 | `chain_asset_id` | uuid not null | composite FK → `chain_assets(tenant_id, id)` — **added by ruling 30** |
-| `created_at`, `settled_at`, `rejected_at`, `reverted_at` | timestamptz | |
+| `ingest_disposition` | text | `unindexed \| cleared`, null until the ingest reaches its terminal disposition (R36, R45) — **PR 9, migrations 0045/0047** |
+| `created_at`, `settled_at`, `claimed_at`, `rejected_at`, `reverted_at` | timestamptz | `claimed_at` and `settled_at` are the claim's block time (C38 as amended) — **PR 9** |
 
 **The settlement names its asset — ruling 30 (2026-08-30), migration 0042.**
 It previously recorded none, so every consumer needing one reached it by
@@ -855,8 +857,10 @@ settlement came from, not what shape it has or how it is walked (C36a).
 | `sender_account_key` | bytea not null | 32 bytes |
 | `receiver_account_key` | bytea not null | 32 bytes |
 | `amount` | bigint not null | token count, CHECK `> 0` |
-| `sender_status`, `receiver_status`, `mediator_status` | text not null | `pending \| affirmed \| rejected \| finalized` |
-| `claimed_at`, `reverted_at` | timestamptz | |
+| `sender_status`, `receiver_status` | text not null | `pending \| affirmed \| rejected \| finalized` |
+| `mediator_status` | text not null | `pending \| affirmed \| rejected` — NO `finalized`: the mediator affirms or rejects and has no finalising act, and the asymmetry is the pallet's — **migration 0049** |
+| `sender_key_kind`, `receiver_key_kind` | text not null | `account \| encryption`, default `account` — which kind of 32-byte key the column beside it holds; `encryption` when the party's account key could not be resolved as the legs were recorded — the `unindexed` disposition, or `cleared` when the chain had already finalised (ruling 45(b)) — since both kinds are 32 bytes and the width CHECK cannot tell them apart — **PR 9, migration 0045** |
+| `claimed_at`, `sender_reverted_at`, `receiver_reverted_at` | timestamptz | the reverts told apart by side (rulings 47/49) — **migrations 0050/0051**; the old `reverted_at` is gone |
 
 Plural by construction; single-leg by domain rule (C33).
 
@@ -1053,8 +1057,8 @@ fails the gate rather than the watcher.
 | `SettlementStatusUpdated(Rejected)` | `rejected_at` | `rejected` |
 | `ReceiverClaimed` | projection deltas: −sender, +receiver; leg `claimed_at`, `receiver_status = finalized` | **`settled`** when every leg of ours is claimed (C38 as amended) |
 | `SenderCounterUpdated` | leg `sender_status = finalized` | unchanged — the chain's housekeeping |
-| `SenderAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
-| `ReceiverAffirmationReverted` | leg `reverted_at` | `reverted` when finalized |
+| `SenderAffirmationReverted` | leg `sender_reverted_at`, `sender_status = pending` | `reverted` when every affirmed side of ours has reverted |
+| `ReceiverAffirmationReverted` | leg `receiver_reverted_at`, `receiver_status = pending` | `reverted` when every affirmed side of ours has reverted |
 | `SettlementStatusUpdated(Finalized)` | nothing when the history already reached the state (`settled` by the claim); otherwise the terminal timestamp the history names | `settled` (already, by the claim), `reverted` (after revert) or `rejected` |
 | `AccountCurveTreeRootUpdated` | replica sync + root check (C44) | replica health |
 | `AssetCurveTreeRootUpdated` | replica sync + root check | replica health |

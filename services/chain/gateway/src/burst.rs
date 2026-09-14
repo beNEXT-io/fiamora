@@ -1565,17 +1565,6 @@ pub fn build_sender_revert(
     .map_err(|e| anyhow::anyhow!("build the sender revert: {e:?}"))
 }
 
-/// Submits a sender revert and confirms it.
-/// Submits a sender affirmation — the act that ENCUMBERS the sender's balance.
-///
-/// A TEST-HARNESS SUBMITTER, and the only caller is `chain::sender_affirm`.
-/// There is no runner for the sender side (register entry 17 carries the
-/// claim/affirm wiring to PR 9); this exists so the gate can perform by hand
-/// the one act Part 4's four readings measure, and nothing in the production
-/// drain reaches it.
-///
-/// The pallet call is `sender_affirmation`, read from the committed metadata
-/// rather than remembered.
 /// H1'S DOOR — submits a `create_settlement` whose reference was NEVER recorded.
 ///
 /// # Why this exists, and why it is fenced
@@ -1675,7 +1664,14 @@ pub fn build_stranger_settlement(
     })
 }
 
-#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+/// Submits a sender affirmation — the act that ENCUMBERS the sender's balance.
+///
+/// TWO CALLERS, and both build the same proof: `run_affirm_job`'s
+/// `AffirmSide::Sender` arm — the production drain, since PR 9 — and the
+/// test-harness act `chain::sender_affirm`, the runbook step that runs with
+/// `serve` OFF so the gate can measure the sender's balance move by hand.
+/// The pallet call is `sender_affirmation`, read from the committed metadata
+/// rather than remembered.
 pub async fn submit_sender_affirmation(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,
@@ -1758,7 +1754,11 @@ pub async fn submit_sender_counter_update(
     confirm("sender_update_counter", &mut res).await
 }
 
-#[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+/// Submits a sender revert and confirms it — the refusal arc's sender-side
+/// undo (ruling 49): after a mediator's rejection, the sender takes back
+/// exactly what the affirmation encumbered. Run by `run_revert_job`; the
+/// pallet call is `sender_revert_affirmation`, read from the committed
+/// metadata rather than remembered.
 pub async fn submit_sender_revert(
     ctx: &mut BurstContext,
     proof: polymesh_dart::SenderRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>,

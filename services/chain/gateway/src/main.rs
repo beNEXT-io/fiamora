@@ -138,9 +138,10 @@ fn main() -> Result<()> {
             fiamora_chain_gateway::chain::stranger_keys(&tag)
         }
         // H2 — A TEST-HARNESS ACT (ruling 32). Builds and SUBMITS our leg's
-        // sender affirmation, the one act Part 4 needs and the drain does not
-        // provide: there is no sender-affirm runner on this branch, and the
-        // claim/affirm wiring is PR 9's. `serve` must be off.
+        // sender affirmation BY HAND, for the runbook step that runs with
+        // `serve` OFF. The drain affirms senders too since PR 9
+        // (`run_affirm_job`, `AffirmSide::Sender`); this is its hand twin and
+        // builds the same proof.
         "sender-affirm" => {
             let settlement = std::env::args().nth(2).unwrap_or_default();
             if settlement.is_empty() {

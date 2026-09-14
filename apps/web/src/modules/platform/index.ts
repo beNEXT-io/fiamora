@@ -30,6 +30,7 @@ import {
   readCaseByProviderRef,
   resolveDefinitions,
   readCaseStatusForUser,
+  readVerdict,
   recordVerdict,
   resolveForPublish,
   startVerification,
@@ -3586,11 +3587,24 @@ export async function judgeSettlement(
     reference: settlementJudgmentReference(settlement.id),
   });
 
+  // THE ROW IT NAMES, NOT THE EVALUATION IT RAN (F1, the PR 9 review). On a
+  // converged run the fresh outcome was never persisted — `recordVerdict`
+  // dedups on the reference and compares no content — so the decision this
+  // returns comes from V, the verdict every reader of this result acts on: the
+  // mediate job it raises, the composite FK that signs against it, the
+  // operator's `decision :` line. A second judgment is not this act's to make.
+  let decision: { readonly allowed: boolean; readonly reasons: readonly string[] } = outcome;
+  if (deduplicated) {
+    const stored = await readVerdict(tenantId, verdictId);
+    if (!stored) throw new Error(`verdict ${verdictId} converged on but could not be read back`);
+    decision = stored;
+  }
+
   return {
     verdictId,
     settlementId: settlement.id,
-    allowed: outcome.allowed,
-    reasons: outcome.reasons,
+    allowed: decision.allowed,
+    reasons: decision.reasons,
     // THE OFFERING'S PINNED VERSION, which this function proved non-null
     // above. `EvaluationResult.rulesetVersion` is nullable because a GRANT_
     // carries none, and a settlement-time judgment is never one.

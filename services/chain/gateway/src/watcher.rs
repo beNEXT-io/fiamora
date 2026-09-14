@@ -67,6 +67,12 @@ pub trait BlockSource {
     /// milliseconds since the epoch (the runtime's `Moment`). Asked ONLY for
     /// blocks that keep at least one event (P33a, R44).
     fn time_at(&self, hash: BlockHash) -> impl Future<Output = Result<Option<i64>>> + Send;
+    /// The runtime spec in force in the state AFTER this block — what
+    /// `state_getRuntimeVersion(hash)` answers. A block is executed by the
+    /// runtime of its PARENT's state, so the spec that executed block `b` is
+    /// `runtime_at(hash(b - 1))`; the block that carries an upgrade reports
+    /// the new spec here while having executed under the old one (PR 9b, §1).
+    fn runtime_at(&self, hash: BlockHash) -> impl Future<Output = Result<u32>> + Send;
     /// The live node, for the classifier's storage probe. `None`: no node.
     fn live(&self) -> Option<&crate::Api>;
 }
@@ -114,6 +120,17 @@ impl BlockSource for crate::Api {
         Ok(Some(
             i64::try_from(moment).context("the block's timestamp does not fit an i64")?,
         ))
+    }
+
+    async fn runtime_at(&self, hash: BlockHash) -> Result<u32> {
+        use crate::ChainApi as _;
+        Ok(self
+            .client()
+            .get_block_runtime_version(Some(hash))
+            .await
+            .context("read the runtime version at the block")?
+            .context("the node returned no runtime version for the block")?
+            .spec_version)
     }
 
     fn live(&self) -> Option<&crate::Api> {
@@ -848,20 +865,209 @@ pub struct ScanReport {
     /// Blocks whose time was read (P33a): exactly the blocks that kept an
     /// event. Counted as made, like `node_reads`, and included in it.
     pub time_reads: u64,
+    /// Runtime reads the cycle made (PR 9b): the spec that executed the
+    /// window's first block and its last, plus the binary search when they
+    /// differ. Counted as made, and included in `node_reads` (their hash
+    /// lookups count there too).
+    pub runtime_reads: u64,
+    /// Every runtime boundary this window crossed that both sides decode, in
+    /// block order: the driver prints each once, because an absence is not a
+    /// measurement (§2, condition 1; F-E1-1 for the plural).
+    pub crossings: Vec<Crossing>,
+    /// The command's own connect to the node, through the watcher's retry
+    /// (PR 9b, 5(f)): milliseconds, measured around `retry_connect` by the
+    /// driver. Zero when the source needed no connect (a test's fake chain).
+    pub connect_ms: u64,
+    /// The prologue's whole elapsed time — its runtime read is a second
+    /// handshake on a runtime of its own, and on the public endpoint it timed
+    /// out at 20 s thirteen times in a day (R-S5-conn). Measured by the
+    /// prologue itself and read back by the driver; zero when none ran.
+    pub prologue_ms: u64,
+}
+
+/// A runtime boundary inside a window: the first block executed under the
+/// new spec, the two specs, and the spec whose bindings decode both sides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crossing {
+    /// The first block executed under `new_spec`.
+    pub first_new: i64,
+    /// The spec that executed every block before it.
+    pub old_spec: u32,
+    /// The spec that executes it and everything after.
+    pub new_spec: u32,
+    /// The vendored spec — the bindings both sides decode with.
+    pub vendored: u32,
+}
+
+impl Crossing {
+    /// The one line a crossing prints (§2, condition 1): the first block
+    /// executed under the new spec, both specs, and the decision.
+    pub fn line(&self) -> String {
+        format!(
+            "runtime boundary: {} executed under {}; {} and before under {} — a \
+             proven-compatible prior spec, decoding with vendored {}",
+            self.first_new,
+            self.new_spec,
+            self.first_new - 1,
+            self.old_spec,
+            self.vendored
+        )
+    }
+}
+
+/// What a block's executing spec means for the scan (PR 9b, §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecVerdict {
+    /// The vendored spec: decode.
+    Vendored,
+    /// A prior spec on the proven list (`COMPATIBLE_PRIOR_SPECS`, each entry
+    /// backed by its fixture and the equality test): decode with the vendored
+    /// bindings.
+    ProvenPrior,
+    /// Neither: halt before the block. Never decode under a guess.
+    Unknown,
+}
+
+/// The decision for one executing spec — pure, and the only place the
+/// three-way answer is made.
+pub fn spec_verdict(executing: u32, vendored: u32, proven_prior: &[u32]) -> SpecVerdict {
+    if executing == vendored {
+        SpecVerdict::Vendored
+    } else if proven_prior.contains(&executing) {
+        SpecVerdict::ProvenPrior
+    } else {
+        SpecVerdict::Unknown
+    }
+}
+
+/// The halt's text (§2, condition 2): the block, the spec that executed it,
+/// the vendored spec, and the fix. The driver's exit is non-zero, so a hand
+/// loop's `|| break` ends on it; the cursor rests on the block before.
+pub fn halt_line(block: i64, executing: u32, vendored: u32) -> String {
+    format!(
+        "HALTED: block {block} executed under runtime {executing} — neither vendored {vendored} \
+         nor a proven-compatible prior spec; fix: vendor-metadata against {executing}, prove \
+         the roster's layouts, commit both"
+    )
+}
+
+/// A window's plan, decided before any block is read: every boundary the
+/// window holds that both sides decode (each printed by the driver, first and
+/// once), and the block to halt at — the first executed under a spec this
+/// build must not decode — with that spec.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WindowPlan {
+    /// The crossings, in block order.
+    pub crossings: Vec<Crossing>,
+    /// The first block executed under a spec that is neither vendored nor
+    /// proven, and that spec.
+    pub halt_at: Option<(i64, u32)>,
+}
+
+/// The spec that executed block `b`: the runtime in the state after its
+/// parent. Two node reads — the parent's hash, then the runtime there — both
+/// counted. A parent this node cannot give halts as an unavailable block does.
+async fn executing_spec(source: &impl BlockSource, b: i64, report: &mut ScanReport) -> Result<u32> {
+    let parent = u32::try_from(b - 1).context("a block's parent number does not fit a u32")?;
+    report.node_reads += 1;
+    let Some(hash) = source.hash_at(parent).await? else {
+        anyhow::bail!(
+            "HALTED: block {parent} (the parent of {b}) is not available from this node, so the \
+             runtime that executed {b} cannot be read. Point the watcher at an archive node; do \
+             NOT let it skip."
+        );
+    };
+    report.node_reads += 1;
+    report.runtime_reads += 1;
+    source
+        .runtime_at(hash)
+        .await
+        .with_context(|| format!("read the runtime that executed block {b}"))
+}
+
+/// THE PLAN FOR A WINDOW (§2, and F-E1-1). The spec that executed `from` is
+/// judged first — unknown halts at `from`, before any block. Then a loop: read
+/// the spec that executed `to`; equal to the current one and the plan is done;
+/// otherwise a binary search finds the first block executed under a DIFFERENT
+/// spec and records the spec it actually observed there — never the window's
+/// last, which may be two upgrades away — and that spec is judged: unknown
+/// halts there, proven or vendored is a crossing, and the loop re-plans the
+/// remainder from that block. A 250-block catch-up window can hold a hotfix
+/// twenty-five minutes after an upgrade; a plan that assumed one boundary
+/// decoded the middle spec's blocks under the last one's verdict. Every read
+/// is counted; a failed read fails the plan, and the cycle with it: nothing is
+/// consumed.
+pub async fn plan_window(
+    source: &impl BlockSource,
+    from: i64,
+    to: i64,
+    vendored: u32,
+    proven: &[u32],
+    report: &mut ScanReport,
+) -> Result<WindowPlan> {
+    let mut plan = WindowPlan::default();
+    let mut lo = from;
+    let mut current = executing_spec(source, from, report).await?;
+    if spec_verdict(current, vendored, proven) == SpecVerdict::Unknown {
+        anyhow::bail!(halt_line(from, current, vendored));
+    }
+    while lo < to {
+        let last = executing_spec(source, to, report).await?;
+        if last == current {
+            break;
+        }
+        // The first block in (lo, to] executed under a spec other than
+        // `current`: `l` executed under `current`, `h` under `h_spec`.
+        let (mut l, mut h, mut h_spec) = (lo, to, last);
+        while h - l > 1 {
+            let mid = l + (h - l) / 2;
+            let spec = executing_spec(source, mid, report).await?;
+            if spec == current {
+                l = mid;
+            } else {
+                h = mid;
+                h_spec = spec;
+            }
+        }
+        match spec_verdict(h_spec, vendored, proven) {
+            SpecVerdict::Unknown => {
+                plan.halt_at = Some((h, h_spec));
+                break;
+            }
+            SpecVerdict::Vendored | SpecVerdict::ProvenPrior => {
+                plan.crossings.push(Crossing {
+                    first_new: h,
+                    old_spec: current,
+                    new_spec: h_spec,
+                    vendored,
+                });
+                lo = h;
+                current = h_spec;
+            }
+        }
+    }
+    Ok(plan)
 }
 
 impl ScanReport {
     /// The cost figure on the cycle line: measured, so the next number is a
     /// measurement and not a guess (P31).
     pub fn cost(&self) -> String {
+        // THE TWO FIGURES THAT WERE INVISIBLE (PR 9b, 5(f)): the elapsed clock
+        // starts at the head read, so neither the command's connect nor the
+        // prologue's dial was ever on this line. Both branches carry them.
+        let tail = format!(
+            "connect {} ms, prologue {} ms",
+            self.connect_ms, self.prologue_ms
+        );
         if self.blocks == 0 {
             return format!(
-                "{} ms, {} node reads, {} time reads",
+                "{} ms, {} node reads, {} time reads, {tail}",
                 self.elapsed_ms, self.node_reads, self.time_reads
             );
         }
         format!(
-            "{} ms, {} ms/block, {} node reads, {} time reads",
+            "{} ms, {} ms/block, {} node reads, {} time reads, {tail}",
             self.elapsed_ms,
             self.elapsed_ms / self.blocks,
             self.node_reads,
@@ -971,7 +1177,29 @@ pub async fn scan_window(
         ..Default::default()
     };
 
+    // THE RUNTIME BOUNDARY, DECIDED BEFORE ANY BLOCK IS READ (PR 9b, §2).
+    // Which spec executed the window's first block and its last; a boundary
+    // inside it is found by binary search. A spec this build has no proof for
+    // halts the scan before its first block — never a block decoded under a
+    // guess — and the halt below leaves the cursor on the block before.
+    let vendored = crate::metadata::VendoredMetadata::load()?.spec_version;
+    let plan = plan_window(
+        source,
+        from,
+        to,
+        vendored,
+        crate::metadata::COMPATIBLE_PRIOR_SPECS,
+        &mut report,
+    )
+    .await?;
+    report.crossings = plan.crossings;
+
     for block in from..=to {
+        if let Some((halt, executing)) = plan.halt_at {
+            if block == halt {
+                anyhow::bail!(halt_line(halt, executing, vendored));
+            }
+        }
         let number = u32::try_from(block).context("block number does not fit a u32")?;
         report.node_reads += 1;
         let Some(hash) = source.hash_at(number).await? else {
@@ -1914,6 +2142,13 @@ mod tests {
         events: std::collections::BTreeMap<i64, Vec<Vec<u8>>>,
         calls: std::sync::atomic::AtomicU64,
         time_calls: std::sync::atomic::AtomicU64,
+        /// `(base, upgrades)`: `runtime_at(hash(n))` — the POST-state of block
+        /// `n` — answers the spec of the last `(U, spec)` with `U <= n`, else
+        /// `base`. So each `U` is a block that carried an upgrade (executed
+        /// under the spec before it), and `U + 1` is the first block executed
+        /// under the new one. Several upgrades in one window are the point
+        /// (F-E1-1). `None`: the vendored spec everywhere.
+        runtime: Option<(u32, Vec<(i64, u32)>)>,
     }
 
     /// The fake chain's clock for block `n`: a fixed epoch plus the block.
@@ -1960,6 +2195,24 @@ mod tests {
             Ok(Some(fake_moment(n)))
         }
 
+        async fn runtime_at(&self, hash: BlockHash) -> Result<u32> {
+            self.count(1);
+            let n = i64::try_from(hash.to_low_u64_be()).expect("a block number");
+            Ok(match &self.runtime {
+                None => {
+                    crate::metadata::VendoredMetadata::load()
+                        .expect("the committed record")
+                        .spec_version
+                }
+                Some((base, upgrades)) => upgrades
+                    .iter()
+                    .rev()
+                    .find(|(u, _)| *u <= n)
+                    .map(|(_, spec)| *spec)
+                    .unwrap_or(*base),
+            })
+        }
+
         fn live(&self) -> Option<&crate::Api> {
             None
         }
@@ -1989,11 +2242,14 @@ mod tests {
         let mut events = std::collections::BTreeMap::new();
         events.insert(from + 4, vec![record_bytes(7, &fields)]);
         let chain = FakeChain {
-            first: from,
+            // The fake serves the PARENT of the window's first block, as a node
+            // does: the scan asks it which runtime executed `from` (PR 9b).
+            first: from - 1,
             head: to,
             events,
             calls: std::sync::atomic::AtomicU64::new(0),
             time_calls: std::sync::atomic::AtomicU64::new(0),
+            runtime: None,
         };
 
         let seat = EnvMasterSeed::new(MASTER.into())
@@ -2010,8 +2266,9 @@ mod tests {
             "ours, kept and written"
         );
         assert_eq!(
-            report.node_reads, 23,
-            "two round trips per block plus one time read for the kept block"
+            report.node_reads, 27,
+            "two round trips per block plus one time read for the kept block, plus the \
+             window's two runtime reads and their two hash lookups (PR 9b)"
         );
         assert_eq!(
             report.node_reads,
@@ -2021,8 +2278,9 @@ mod tests {
         assert!(
             report
                 .cost()
-                .ends_with("ms/block, 23 node reads, 1 time reads"),
-            "the cycle line carries the figure: {}",
+                .ends_with("ms/block, 27 node reads, 1 time reads, connect 0 ms, prologue 0 ms"),
+            "the cycle line carries the figure (the window fills neither connect nor prologue; \
+             the driver does): {}",
             report.cost()
         );
         assert!(
@@ -2054,11 +2312,14 @@ mod tests {
         let mut events = std::collections::BTreeMap::new();
         events.insert(kept, vec![record_bytes(7, &fields)]);
         let chain = FakeChain {
-            first: from,
+            // The fake serves the PARENT of the window's first block, as a node
+            // does: the scan asks it which runtime executed `from` (PR 9b).
+            first: from - 1,
             head: to,
             events,
             calls: std::sync::atomic::AtomicU64::new(0),
             time_calls: std::sync::atomic::AtomicU64::new(0),
+            runtime: None,
         };
         let seat = EnvMasterSeed::new(MASTER.into())
             .confidential(&crate::keys::DerivationLabel::platform_tier0())
@@ -2645,5 +2906,254 @@ mod tests {
             format!("{err:#}").contains("only SettlementCreated carries legs"),
             "and it must say which kinds do: {err:#}"
         );
+    }
+
+    // ── PR 9b: a runtime boundary inside a window ────────────────────────────
+
+    /// The decision is three-way and pure, and the halt names all three specs
+    /// and its fix (the architect's §2, condition 2).
+    #[test]
+    fn the_spec_verdict_is_three_way_and_the_halt_names_its_fix() {
+        let proven = [8_001_000u32];
+        assert_eq!(
+            spec_verdict(8_001_010, 8_001_010, &proven),
+            SpecVerdict::Vendored
+        );
+        assert_eq!(
+            spec_verdict(8_001_000, 8_001_010, &proven),
+            SpecVerdict::ProvenPrior
+        );
+        assert_eq!(
+            spec_verdict(8_000_010, 8_001_010, &proven),
+            SpecVerdict::Unknown
+        );
+        assert_eq!(
+            halt_line(25_816_588, 8_001_010, 8_001_000),
+            "HALTED: block 25816588 executed under runtime 8001010 — neither vendored 8001000 \
+             nor a proven-compatible prior spec; fix: vendor-metadata against 8001010, prove \
+             the roster's layouts, commit both"
+        );
+        assert_eq!(
+            Crossing {
+                first_new: 25_816_588,
+                old_spec: 8_001_000,
+                new_spec: 8_001_010,
+                vendored: 8_001_010,
+            }
+            .line(),
+            "runtime boundary: 25816588 executed under 8001010; 25816587 and before under \
+             8001000 — a proven-compatible prior spec, decoding with vendored 8001010"
+        );
+    }
+
+    fn boundary_chain(first: i64, head: i64, runtime: Option<(u32, Vec<(i64, u32)>)>) -> FakeChain {
+        FakeChain {
+            first,
+            head,
+            events: std::collections::BTreeMap::new(),
+            calls: std::sync::atomic::AtomicU64::new(0),
+            time_calls: std::sync::atomic::AtomicU64::new(0),
+            runtime,
+        }
+    }
+
+    /// The proven list as production reads it, for the tests that cross it.
+    const PROVEN: &[u32] = crate::metadata::COMPATIBLE_PRIOR_SPECS;
+
+    fn vendored_spec() -> u32 {
+        crate::metadata::VendoredMetadata::load()
+            .expect("the committed record")
+            .spec_version
+    }
+
+    /// §2 condition 1 — a window that crosses a PROVEN boundary walks it and
+    /// says so: the crossing names the first block executed under the new
+    /// spec, which is one AFTER the block whose post-state first reports it.
+    /// The mutation the design checker named: asking `runtime_at(hash(b))`
+    /// instead of the parent's shifts `first_new` down by one and this is red.
+    #[tokio::test]
+    async fn a_window_across_a_proven_boundary_plans_a_crossing_at_the_right_block() {
+        let vendored = vendored_spec();
+        let prior = crate::metadata::COMPATIBLE_PRIOR_SPECS[0];
+        let (from, to, u) = (1_000, 1_249, 1_100); // U carried the upgrade
+        let chain = boundary_chain(from - 1, to, Some((prior, vec![(u, vendored)])));
+        let mut report = ScanReport::default();
+        let plan = plan_window(&chain, from, to, vendored, PROVEN, &mut report)
+            .await
+            .expect("both sides decode");
+        assert_eq!(
+            plan.crossings,
+            vec![Crossing {
+                first_new: u + 1,
+                old_spec: prior,
+                new_spec: vendored,
+                vendored,
+            }],
+            "U executed under the prior spec; U + 1 is the first block under the new one"
+        );
+        assert_eq!(plan.halt_at, None, "a proven prior halts nothing");
+        assert!(
+            report.runtime_reads >= 2 && report.runtime_reads <= 12,
+            "two reads, then a binary search over 250 blocks: {}",
+            report.runtime_reads
+        );
+        assert_eq!(
+            report.node_reads,
+            chain.calls.load(std::sync::atomic::Ordering::SeqCst),
+            "every read the plan made is on the tally"
+        );
+    }
+
+    /// §2 condition 2 — a window whose FIRST block executed under an unknown
+    /// spec halts before it, naming the block, the spec, the vendored spec and
+    /// the fix; no block's events are read.
+    #[tokio::test]
+    async fn a_window_under_an_unknown_spec_halts_before_its_first_block() {
+        let vendored = vendored_spec();
+        let (from, to) = (2_000, 2_249);
+        let chain = boundary_chain(from - 1, to, Some((7_999_999, vec![(to + 10, vendored)])));
+        let mut report = ScanReport::default();
+        let err = plan_window(&chain, from, to, vendored, PROVEN, &mut report)
+            .await
+            .expect_err("an unknown executing spec halts");
+        assert_eq!(format!("{err}"), halt_line(from, 7_999_999, vendored));
+        assert_eq!(
+            chain.time_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    /// §2 condition 2 — a window that runs INTO an unknown spec consumes up to
+    /// the boundary and halts at the first block past it: the plan says
+    /// which, and `scan_window` (below, database-backed) leaves the cursor
+    /// there.
+    #[tokio::test]
+    async fn a_window_into_an_unknown_spec_halts_at_the_first_block_past_the_boundary() {
+        let vendored = vendored_spec();
+        let (from, to, u) = (3_000, 3_249, 3_120);
+        let chain = boundary_chain(from - 1, to, Some((vendored, vec![(u, 8_009_999)])));
+        let mut report = ScanReport::default();
+        let plan = plan_window(&chain, from, to, vendored, PROVEN, &mut report)
+            .await
+            .expect("the near side decodes; the halt is in the plan");
+        assert_eq!(plan.halt_at, Some((u + 1, 8_009_999)));
+        assert!(
+            plan.crossings.is_empty(),
+            "no crossing line for a boundary we halt at"
+        );
+    }
+
+    /// §2 condition 2, on the cursor: the halt happens before the block is
+    /// consumed, so every block before it is committed and the cursor rests
+    /// at N − 1; the error carries the halt line and the exit is the
+    /// driver's non-zero.
+    #[tokio::test]
+    async fn a_halt_at_a_boundary_leaves_the_cursor_on_the_last_decoded_block() {
+        let (Some(db), Some(_owner)) = (db().await, owner().await) else {
+            return;
+        };
+        let vendored = vendored_spec();
+        let from = fresh_base(&db, 8).await;
+        let (to, u) = (from + 10, from + 4);
+        let chain = boundary_chain(from - 1, to, Some((vendored, vec![(u, 8_009_999)])));
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let err = scan_window(&db, &chain, &seat.inner().enc, from, to, to)
+            .await
+            .expect_err("the far side is unknown");
+        assert_eq!(format!("{err}"), halt_line(u + 1, 8_009_999, vendored));
+        assert_eq!(
+            cursor(&db).await.expect("read"),
+            Some(u),
+            "the cursor rests on the last block executed under a spec we decode"
+        );
+    }
+
+    /// P31, 5(f) — THE COST LINE NAMES THE TWO FIGURES THAT WERE INVISIBLE:
+    /// the command's own connect and the prologue's dial, in BOTH of its
+    /// branches. The mutation the design named: dropping `prologue` from the
+    /// zero-block arm alone turns the second assertion red while the first
+    /// stays green — the shape the existing `cost()` bug class lives in.
+    #[test]
+    fn the_cost_line_names_the_connect_and_the_prologue() {
+        let mut report = ScanReport {
+            blocks: 250,
+            elapsed_ms: 12_040,
+            node_reads: 501,
+            time_reads: 3,
+            connect_ms: 210,
+            prologue_ms: 19_840,
+            ..Default::default()
+        };
+        assert_eq!(
+            report.cost(),
+            "12040 ms, 48 ms/block, 501 node reads, 3 time reads, connect 210 ms, prologue 19840 ms"
+        );
+        report.blocks = 0;
+        report.elapsed_ms = 400;
+        report.node_reads = 2;
+        report.time_reads = 0;
+        assert_eq!(
+            report.cost(),
+            "400 ms, 2 node reads, 0 time reads, connect 210 ms, prologue 19840 ms",
+            "the zero-block branch formats separately and must carry the same terms"
+        );
+    }
+
+    /// F-E1-1 — TWO UPGRADES IN ONE WINDOW ARE TWO CROSSINGS, each at its own
+    /// first block. A 250-block catch-up window can hold a hotfix twenty-five
+    /// minutes after an upgrade; the plan that assumed one boundary named the
+    /// last spec for blocks executed under the middle one. The proven list is
+    /// injected so the test can prove two priors without a second fixture.
+    /// The mutation: the re-planning loop removed, and the second crossing is
+    /// gone — red.
+    #[tokio::test]
+    async fn two_proven_upgrades_in_one_window_are_two_crossings_at_their_own_blocks() {
+        let vendored = vendored_spec();
+        let (a, b) = (7_000_000u32, 7_500_000u32);
+        let (from, to, u1, u2) = (4_000, 4_249, 4_060, 4_180);
+        let chain = boundary_chain(from - 1, to, Some((a, vec![(u1, b), (u2, vendored)])));
+        let mut report = ScanReport::default();
+        let plan = plan_window(&chain, from, to, vendored, &[a, b], &mut report)
+            .await
+            .expect("every side is proven or vendored");
+        assert_eq!(
+            plan.crossings,
+            vec![
+                Crossing {
+                    first_new: u1 + 1,
+                    old_spec: a,
+                    new_spec: b,
+                    vendored,
+                },
+                Crossing {
+                    first_new: u2 + 1,
+                    old_spec: b,
+                    new_spec: vendored,
+                    vendored,
+                },
+            ],
+            "the first crossing names B, not the window's last spec, and the second names C"
+        );
+        assert_eq!(plan.halt_at, None);
+    }
+
+    /// F-E1-1 — the middle spec unknown: the plan halts at ITS first block,
+    /// before any block executed under it, and there is no crossing to the
+    /// spec beyond it. A plan that judged the far side by the window's last
+    /// spec would have decoded B's blocks under a guess.
+    #[tokio::test]
+    async fn an_unknown_middle_spec_halts_at_its_first_block_with_no_crossing_beyond() {
+        let vendored = vendored_spec();
+        let (a, b) = (7_000_000u32, 7_600_000u32);
+        let (from, to, u1, u2) = (5_000, 5_249, 5_070, 5_200);
+        let chain = boundary_chain(from - 1, to, Some((a, vec![(u1, b), (u2, vendored)])));
+        let mut report = ScanReport::default();
+        let plan = plan_window(&chain, from, to, vendored, &[a], &mut report)
+            .await
+            .expect("the near side is proven; the halt is in the plan");
+        assert_eq!(plan.halt_at, Some((u1 + 1, b)), "halt at B's first block");
+        assert!(plan.crossings.is_empty(), "no crossing to C past a halt");
     }
 }

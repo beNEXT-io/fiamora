@@ -61,6 +61,20 @@ const chainDir = path.join(repoRoot, "services", "chain");
 const PORT = Number(process.env.WALKTHROUGH_PORT ?? 3410);
 const ORIGIN = `http://localhost:${PORT}`;
 const SUPPLY = Number(process.env.WALKTHROUGH_SUPPLY ?? 1000);
+/*
+ * THE RE-ENTRY DOOR (Sitting Five, register item 5(c)). A burst that died past
+ * `create_asset` used to leave beats 4 and 5 — the evidence, the panel, the
+ * observer export that is the only material for M1's human half — unreachable:
+ * the script had no way back in, and its failure text still cited #113 as
+ * unfixed. The gateway persists the on-chain id before anything else can fail
+ * and `plan(Some(id))` cannot re-create, so the persisted `chain_assets` row IS
+ * the resumption point. `WALKTHROUGH_RESUME=<domain asset uuid>` re-enters from
+ * it: signs in as that run's operator, adopts a complete burst or drains the
+ * queued job by id, and carries on from the evidence. The fresh-run-only claim
+ * — four extrinsics against this process's own nonce mark — is not made on a
+ * resume; the evidence rows, read from the database, are.
+ */
+const RESUME = process.env.WALKTHROUGH_RESUME ?? "";
 
 const log = (m) => console.log(`  ${m}`);
 const beat = (n, title) => console.log(`\n── ${n} ${title} ${"─".repeat(Math.max(0, 46 - title.length))}`);
@@ -242,169 +256,209 @@ try {
   const issuanceUrl = "/signed-in/issuance";
 
   // ── 0 · a person, and a tenant ──────────────────────────────────────────
-  beat("0 ·", "sign in");
-  const cookie = await signInAs(`walkthrough-${runId.toLowerCase()}@fiamora.test`);
-  let issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+  beat("0 ·", RESUME ? `sign in — resuming ${RESUME}` : "sign in");
+  // ON A RESUME the operator is the run's own: the asset's name carries the
+  // run id this script gave it, so the sign-in is the same person's.
+  let resumed = null;
+  if (RESUME) {
+    [resumed] = await sql(
+      `select a.id, a.legal_entity_id, a.total_supply::text as total_supply, a.name
+         from assets a where a.id = $1`,
+      [RESUME],
+    );
+    assert(resumed, `WALKTHROUGH_RESUME names no asset: ${RESUME}`);
+    assert(
+      /^Walkthrough Ordinaries [0-9A-F]{8}$/.test(resumed.name),
+      `the asset ${RESUME} is not one this script created: ${resumed.name}`,
+    );
+  }
+  const runIdOf = resumed ? resumed.name.slice(-8) : runId;
+  const cookie = await signInAs(`walkthrough-${runIdOf.toLowerCase()}@fiamora.test`);
+  let issuance;
+  let asset;
+  let mark3;
+  if (!resumed) {
+    issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
 
-  if (!issuance.includes("Legal entities")) {
-    const signedIn = await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } })).text();
-    const done = await submitForm(
-      signedIn,
+    if (!issuance.includes("Legal entities")) {
+      const signedIn = await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } })).text();
+      const done = await submitForm(
+        signedIn,
+        cookie,
+        { name: `Walkthrough Co ${runId}`, slug: `walkthrough-${runId.toLowerCase()}` },
+        "/signed-in",
+        0,
+      );
+      assert(
+        done.location.includes("msg=tenant_created") || done.location.includes("/signed-in"),
+        `provisioning a tenant redirected to ${done.location}`,
+      );
+      issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+    }
+    assert(issuance.includes("Legal entities"), "the issuance page did not render");
+    assertActionsUnbound(issuance, issuanceUrl);
+    log(`✓ signed in, tenant ready`);
+
+    // ── MARK 1 ──────────────────────────────────────────────────────────────
+    const mark1 = signerState();
+    const rows1 = await chainRowCounts();
+    log(`mark 1 — signer ${mark1.address}`);
+    log(`         nonce ${mark1.nonce}, chain rows ${JSON.stringify(rows1)}`);
+
+    // ── 1 · a NEW legal entity, chain-silent ────────────────────────────────
+    beat("1 ·", "a new legal entity — and the chain stays silent");
+    const entityDone = await submitForm(
+      issuance,
       cookie,
-      { name: `Walkthrough Co ${runId}`, slug: `walkthrough-${runId.toLowerCase()}` },
-      "/signed-in",
-      0,
+      {
+        legalName: entityName,
+        entityKind: "company",
+        jurisdiction: "GB",
+        registrationRef: `WALK${runId}`,
+      },
+      issuanceUrl,
+      { near: "Record legal entity" },
     );
     assert(
-      done.location.includes("msg=tenant_created") || done.location.includes("/signed-in"),
-      `provisioning a tenant redirected to ${done.location}`,
+      entityDone.location.includes("msg=entity_created"),
+      `creating a legal entity redirected to ${entityDone.location}`,
     );
     issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-  }
-  assert(issuance.includes("Legal entities"), "the issuance page did not render");
-  assertActionsUnbound(issuance, issuanceUrl);
-  log(`✓ signed in, tenant ready`);
+    assert(issuance.includes(entityName), "the legal entity is not listed");
+    log(`created ${entityName}`);
+    assertSilent("creating a legal entity", mark1, signerState(), rows1, await chainRowCounts());
 
-  // ── MARK 1 ──────────────────────────────────────────────────────────────
-  const mark1 = signerState();
-  const rows1 = await chainRowCounts();
-  log(`mark 1 — signer ${mark1.address}`);
-  log(`         nonce ${mark1.nonce}, chain rows ${JSON.stringify(rows1)}`);
-
-  // ── 1 · a NEW legal entity, chain-silent ────────────────────────────────
-  beat("1 ·", "a new legal entity — and the chain stays silent");
-  const entityDone = await submitForm(
-    issuance,
-    cookie,
-    {
-      legalName: entityName,
-      entityKind: "company",
-      jurisdiction: "GB",
-      registrationRef: `WALK${runId}`,
-    },
-    issuanceUrl,
-    { near: "Record legal entity" },
-  );
-  assert(
-    entityDone.location.includes("msg=entity_created"),
-    `creating a legal entity redirected to ${entityDone.location}`,
-  );
-  issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-  assert(issuance.includes(entityName), "the legal entity is not listed");
-  log(`created ${entityName}`);
-  assertSilent("creating a legal entity", mark1, signerState(), rows1, await chainRowCounts());
-
-  // ── 2 · a NEW asset under it, chain-silent ──────────────────────────────
-  beat("2 ·", "a new asset — and the chain stays silent");
-  const mark2 = signerState();
-  const rows2 = await chainRowCounts();
-  const assetDone = await submitForm(
-    issuance,
-    cookie,
-    {
-      legalEntityId: optionValueByLabel(issuance, "legalEntityId", entityName),
-      name: assetName,
-      instrumentType: "equity_share",
-      totalSupply: String(SUPPLY),
-    },
-    issuanceUrl,
-    { near: "Record asset" },
-  );
-  assert(
-    assetDone.location.includes("msg=asset_created"),
-    `creating an asset redirected to ${assetDone.location}`,
-  );
-  issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-  assert(issuance.includes(assetName), "the asset is not listed");
-  log(`created ${assetName}`);
-  assertSilent("creating an asset", mark2, signerState(), rows2, await chainRowCounts());
-
-  const [asset] = await sql(
-    `select a.id, a.legal_entity_id, a.total_supply::text as total_supply
-       from assets a where a.name = $1`,
-    [assetName],
-  );
-  assert(asset, "the asset this script created is not in the database");
-
-  // ── 3 · tokenize: intent first, then the burst ──────────────────────────
-  beat("3 ·", "tokenize — the burst lands");
-  const mark3 = signerState();
-  // NO SUPPLY IS TYPED (ruling 21). The form no longer carries the field, and
-  // the action derives the number from the asset it declared — so the mint is
-  // asserted against the DECLARED supply below rather than against a value this
-  // script chose. A harness that supplied the number under test would be
-  // asserting against itself.
-  const tokenizeDone = await submitForm(
-    issuance,
-    cookie,
-    { tokenizeAssetId: asset.id },
-    issuanceUrl,
-    { near: "Tokenize" },
-  );
-  assert(
-    tokenizeDone.location.includes("msg=asset_tokenize_queued"),
-    `tokenize redirected to ${tokenizeDone.location}`,
-  );
-
-  // THE INTENT, WHOLE (#111). Asserted on the row the worker will read, before
-  // the worker reads it — a job carrying less than this is a command the
-  // service cannot execute, and that has been the defect twice.
-  const [job] = await sql(
-    `select id, params from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
-    [asset.id],
-  );
-  assert(job, "tokenize enqueued no job");
-  assert(
-    job.params?.supply === String(asset.total_supply),
-    `the job carries supply ${JSON.stringify(job.params?.supply)}, expected the DECLARED ` +
-      `"${asset.total_supply}" (ruling 21: the chain mints exactly what the domain declares)`,
-  );
-  assert(
-    job.params?.legalEntityId === asset.legal_entity_id,
-    `the job carries entity ${JSON.stringify(job.params?.legalEntityId)}, ` +
-      `expected ${asset.legal_entity_id} — the issuer account is anchored to it (C16)`,
-  );
-  log(`✓ the queue carries the whole intent: supply ${SUPPLY}, entity ${asset.legal_entity_id}`);
-
-  // ENQUEUEING IS STILL SILENT. The command returned without touching a node
-  // (C25), and this is where that is observable rather than argued.
-  assert(
-    signerState().nonce === mark3.nonce,
-    "tokenize submitted an extrinsic in the request — commands enqueue and return (C25)",
-  );
-  log(`✓ the command enqueued and returned — nonce still ${mark3.nonce}`);
-
-  log("draining the queue — this is the burst, and it takes a few minutes\n");
-  // ONE ATTEMPT, DELIBERATELY, AND IT IS NOT A RETRY POLICY (#113).
-  //
-  // The burst is designed to resume, so wrapping this in a loop looks like the
-  // obvious kindness against a transient RPC error — and on the first real run of
-  // this script that is exactly what a transient RPC error produced: the burst
-  // died between `create_asset` and the record of its id, and a resume would have
-  // called `create_asset` AGAIN, minting a second chain asset for one domain
-  // asset (#113, C10/C30).
-  //
-  // So a failure here stops and says so. Retrying would convert a visible fault
-  // into an orphan on chain that nothing references and nothing reports.
-  try {
-    // NAMED, NOT NEXT (#121). `drain-once` is FIFO across the whole queue — right
-    // for a worker, wrong for a script that just enqueued one specific piece of
-    // work and is about to assert about it.
-    //
-    // It bit exactly that way: this script enqueued its tokenize, the drain
-    // claimed an older stranger's, burst THAT asset, and this script then
-    // reported "the burst wrote no chain_assets row" — true, and pointing nowhere
-    // near the cause. Ruling 21 made `smoke` tokenize, so a stray queued job is
-    // now the normal case rather than the exceptional one.
-    gateway(["drain-once", job.id]);
-  } catch (e) {
-    throw new Error(
-      `the burst did not complete: ${e.message}\n\n` +
-        "  DO NOT simply re-run until #113 is fixed. A burst that failed after\n" +
-        "  `create_asset` did not record its on-chain id, so resuming mints a SECOND\n" +
-        "  chain asset and leaves the first orphaned. Check `chain_assets.burst_state`\n" +
-        "  and `on_chain_asset_id` before doing anything with the queued job.",
+    // ── 2 · a NEW asset under it, chain-silent ──────────────────────────────
+    beat("2 ·", "a new asset — and the chain stays silent");
+    const mark2 = signerState();
+    const rows2 = await chainRowCounts();
+    const assetDone = await submitForm(
+      issuance,
+      cookie,
+      {
+        legalEntityId: optionValueByLabel(issuance, "legalEntityId", entityName),
+        name: assetName,
+        instrumentType: "equity_share",
+        totalSupply: String(SUPPLY),
+      },
+      issuanceUrl,
+      { near: "Record asset" },
     );
+    assert(
+      assetDone.location.includes("msg=asset_created"),
+      `creating an asset redirected to ${assetDone.location}`,
+    );
+    issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
+    assert(issuance.includes(assetName), "the asset is not listed");
+    log(`created ${assetName}`);
+    assertSilent("creating an asset", mark2, signerState(), rows2, await chainRowCounts());
+
+    [asset] = await sql(
+      `select a.id, a.legal_entity_id, a.total_supply::text as total_supply
+         from assets a where a.name = $1`,
+      [assetName],
+    );
+    assert(asset, "the asset this script created is not in the database");
+
+    // ── 3 · tokenize: intent first, then the burst ──────────────────────────
+    beat("3 ·", "tokenize — the burst lands");
+    mark3 = signerState();
+    // NO SUPPLY IS TYPED (ruling 21). The form no longer carries the field, and
+    // the action derives the number from the asset it declared — so the mint is
+    // asserted against the DECLARED supply below rather than against a value this
+    // script chose. A harness that supplied the number under test would be
+    // asserting against itself.
+    const tokenizeDone = await submitForm(
+      issuance,
+      cookie,
+      { tokenizeAssetId: asset.id },
+      issuanceUrl,
+      { near: "Tokenize" },
+    );
+    assert(
+      tokenizeDone.location.includes("msg=asset_tokenize_queued"),
+      `tokenize redirected to ${tokenizeDone.location}`,
+    );
+
+    // THE INTENT, WHOLE (#111). Asserted on the row the worker will read, before
+    // the worker reads it — a job carrying less than this is a command the
+    // service cannot execute, and that has been the defect twice.
+    const [job] = await sql(
+      `select id, params from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
+      [asset.id],
+    );
+    assert(job, "tokenize enqueued no job");
+    assert(
+      job.params?.supply === String(asset.total_supply),
+      `the job carries supply ${JSON.stringify(job.params?.supply)}, expected the DECLARED ` +
+        `"${asset.total_supply}" (ruling 21: the chain mints exactly what the domain declares)`,
+    );
+    assert(
+      job.params?.legalEntityId === asset.legal_entity_id,
+      `the job carries entity ${JSON.stringify(job.params?.legalEntityId)}, ` +
+        `expected ${asset.legal_entity_id} — the issuer account is anchored to it (C16)`,
+    );
+    log(`✓ the queue carries the whole intent: supply ${SUPPLY}, entity ${asset.legal_entity_id}`);
+
+    // ENQUEUEING IS STILL SILENT. The command returned without touching a node
+    // (C25), and this is where that is observable rather than argued.
+    assert(
+      signerState().nonce === mark3.nonce,
+      "tokenize submitted an extrinsic in the request — commands enqueue and return (C25)",
+    );
+    log(`✓ the command enqueued and returned — nonce still ${mark3.nonce}`);
+
+    log("draining the queue — this is the burst, and it takes a few minutes\n");
+    // ONE ATTEMPT, DELIBERATELY, AND IT IS NOT A RETRY POLICY.
+    //
+    // On the first real run of this script a transient RPC error killed the burst
+    // between `create_asset` and the record of its id, and a blind retry would
+    // have called `create_asset` AGAIN — a second chain asset for one domain asset
+    // (#113, C10/C30). #113 is fixed: the id is persisted before anything else can
+    // fail and a resumed burst cannot re-create. A failure here still stops and
+    // says so, and says how to come back in: a retry policy hidden in a loop would
+    // turn a visible fault into a silent one.
+    try {
+      // NAMED, NOT NEXT (#121). `drain-once` is FIFO across the whole queue — right
+      // for a worker, wrong for a script that just enqueued one specific piece of
+      // work and is about to assert about it.
+      //
+      // It bit exactly that way: this script enqueued its tokenize, the drain
+      // claimed an older stranger's, burst THAT asset, and this script then
+      // reported "the burst wrote no chain_assets row" — true, and pointing nowhere
+      // near the cause. Ruling 21 made `smoke` tokenize, so a stray queued job is
+      // now the normal case rather than the exceptional one.
+      gateway(["drain-once", job.id]);
+    } catch (e) {
+      throw new Error(
+        `the burst did not complete: ${e.message}\n\n` +
+          "  The gateway persisted the on-chain id before anything else could fail (#113\n" +
+          "  is fixed: a resumed burst cannot re-create the asset), so `drain-once` on\n" +
+          `  the same job is safe to re-run. To re-enter this script from the persisted\n` +
+          `  row — the evidence, the panel, the observer export — run it again with\n` +
+          `  WALKTHROUGH_RESUME=${asset.id}`,
+      );
+    }
+  } else {
+    // RESUMED: the tenant, the entity and the asset exist; the burst either
+    // completed or left a queued job. Adopt the one, drain the other by id.
+    asset = resumed;
+    mark3 = signerState();
+    beat("1-3 ·", "resumed — the entity and the asset exist");
+    const [row] = await sql(`select burst_state from chain_assets where asset_id = $1`, [asset.id]);
+    assert(row, `no chain_assets row for ${asset.id} — the tokenize was never enqueued or never ran`);
+    if (row.burst_state === "complete") {
+      log(`✓ adopting the burst that already landed (burst_state complete)`);
+    } else {
+      const [job] = await sql(
+        `select id, state from chain_jobs where kind = 'tokenize' and domain_ref = $1`,
+        [asset.id],
+      );
+      assert(job, `burst_state is ${row.burst_state} and no tokenize job names ${asset.id}`);
+      log(`resuming the burst: draining job ${job.id} (${job.state}) — the persisted id makes this safe`);
+      gateway(["drain-once", job.id]);
+    }
+    issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
   }
 
   // ── 4 · the evidence, and what the panel shows ──────────────────────────
@@ -437,11 +491,16 @@ try {
     `expected four extrinsics for a fresh entity's first burst, got ${evidence.length}: ` +
       evidence.map((e) => e.step).join(", "),
   );
-  assert(
-    spent === 4,
-    `the chain accepted ${spent} extrinsics from our signer but ${evidence.length} were recorded ` +
-      `— evidence and the nonce must agree (C14)`,
-  );
+  // THE NONCE WITNESS IS A FRESH-RUN-ONLY CLAIM: on a resume the mark was
+  // taken after the burst, and the evidence rows, read from the database, are
+  // the claim that stands.
+  if (!resumed) {
+    assert(
+      spent === 4,
+      `the chain accepted ${spent} extrinsics from our signer but ${evidence.length} were recorded ` +
+        `— evidence and the nonce must agree (C14)`,
+    );
+  }
   for (const e of evidence) {
     assert(e.block_hash && e.block_number > 0, `${e.step} has no block`);
     log(`${e.step.padEnd(24)} https://polymesh-testnet.subscan.io/block/0x${e.block_hash}`);

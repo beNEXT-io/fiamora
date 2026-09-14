@@ -1600,11 +1600,20 @@ pub fn window(from: i64, harvested_to: i64, max_blocks: u64) -> Window {
 /// full encoding ends with.
 pub fn status_line(payload: &[u8]) -> String {
     let byte = payload.last().copied().unwrap_or(0);
-    let start = payload.len().saturating_sub(1) / 3 * 3;
     format!(
         "status : {byte:02} (0x{byte:02x}, base64 …{})",
-        base64_chunk(&payload[start..])
+        base64_chunk(final_group(payload))
     )
+}
+
+/// The payload's FINAL base64 group — its last one to three bytes, by the
+/// alignment the whole encoding has — which is exactly what `status_line`
+/// renders and what a reader that keeps only the tail must select (5(d),
+/// Sitting Five's register): the harness's SQL mirrors this arithmetic, so
+/// the two renderings of one byte became one.
+pub fn final_group(payload: &[u8]) -> &[u8] {
+    let start = payload.len().saturating_sub(1) / 3 * 3;
+    &payload[start..]
 }
 
 /// Standard-alphabet base64 of ONE final group (1 to 3 bytes), padded.
@@ -3038,21 +3047,62 @@ mod tests {
     /// AND THE MEDIATOR HAS NO SUCH STATE (0049).
     ///
     /// Asserted against the DATABASE rather than the enum, because the enum is
-    /// ours and the CHECK is what actually refuses.
+    /// ours and the CHECK is what actually refuses — INSIDE A TRANSACTION THAT
+    /// ALWAYS ROLLS BACK (rule 10; F3 of the PR 9 review). The refusal is the
+    /// assertion, so the attempt has to be made; and when the CHECK regresses
+    /// the attempt SUCCEEDS and leaves the row behind, which then blocks the
+    /// constraint from being restored — twice a two-second mutation check
+    /// became a hunt. The order below is load-bearing: Postgres aborts a
+    /// transaction at its first error, so the contrast write precedes the
+    /// refused attempt, and the rollback sits on the straight-line path
+    /// before any judgement, so a panic can never pre-empt it.
     #[tokio::test]
     async fn the_mediator_has_no_finalized_state() {
         let Some(f) = fixture(19, 250).await else {
             return;
         };
+        let mut tx = f.owner.begin().await.expect("begin");
+        // THE CONTRAST: an UPDATE of this column with a legal word is otherwise
+        // permitted and reaches the row — so the refusal that follows is about
+        // the WORD, not the statement. 'rejected' is the pair that diverges
+        // most from the fixture's planted 'pending' (rule 20).
+        let contrast = sqlx::query(
+            "update chain_settlement_legs set mediator_status = 'rejected'
+              where settlement_id = $1",
+        )
+        .bind(f.settlement)
+        .execute(&mut *tx)
+        .await
+        .expect("a legal word is accepted");
+        assert_eq!(
+            contrast.rows_affected(),
+            1,
+            "the contrast write reached the leg"
+        );
+        // THE ATTEMPT, captured and not yet judged.
         let refused = sqlx::query(
             "update chain_settlement_legs set mediator_status = 'finalized'
               where settlement_id = $1",
         )
         .bind(f.settlement)
-        .execute(&f.owner)
+        .execute(&mut *tx)
         .await;
+        // THE ROLLBACK, unconditional and explicit (rule 17: assert only what
+        // this process owns) — before any judgement.
+        tx.rollback().await.expect("rollback");
+        // THE ROLLBACK PROOF, live on every green run: the contrast write was
+        // carried away with the attempt, and the leg reads what the fixture
+        // planted. Red without the transaction: 'rejected' would have committed.
+        let (_, _, mediator, _) = f.leg_statuses().await;
+        assert_eq!(
+            mediator, "pending",
+            "the contrast write must have been carried away with the attempt — rule 10"
+        );
         let Err(e) = refused else {
-            panic!("the database accepted a mediator status nothing can produce");
+            panic!(
+                "the database accepted a mediator status nothing can produce — the row would \
+                 have committed"
+            );
         };
         assert!(
             format!("{e}").contains("chain_settlement_legs_mediator_status_check"),
@@ -3491,6 +3541,54 @@ mod tests {
         assert_eq!(base64_chunk(&[0x03]), "Aw==");
         assert_eq!(base64_chunk(&[0x08, 0x03]), "CAM=");
         assert_eq!(base64_chunk(&[0x01, 0x08, 0x03]), "AQgD");
+    }
+
+    /// 5(d), Sitting Five's register — ONE RENDERING. The harness printed the
+    /// status byte alone (`…AQ==`) where the interpreter printed the payload's
+    /// tail (`…4AE=`): the same byte, two strings, and only the interpreter's
+    /// matched what Studio shows. `status_line` was already the one function;
+    /// the harness fed it a one-byte slice because its SQL threw the tail away.
+    /// The property the fix rests on, at every alignment: the payload's FINAL
+    /// base64 group renders exactly as the whole payload does — so a reader
+    /// that keeps that group, and nothing more, prints the same line.
+    #[test]
+    fn the_final_group_renders_as_the_whole_payload_does() {
+        for len in 33..=38 {
+            let mut payload = vec![70u8, 16];
+            payload.extend((2..len).map(|i| (i * 7 % 251) as u8));
+            *payload.last_mut().unwrap() = 0x03;
+            assert_eq!(payload.len(), len);
+            let whole = status_line(&payload);
+            assert_eq!(
+                status_line(final_group(&payload)),
+                whole,
+                "at length {len} the final group must render as the whole does"
+            );
+            // The byte alone renders a tail Studio never shows — EXCEPT when
+            // the final group IS that one byte (a length one past a multiple of
+            // three), where the two coincide legitimately; that is why the
+            // harness's byte-alone read passed the eye for some payloads and
+            // not others.
+            if final_group(&payload).len() > 1 {
+                assert_ne!(
+                    status_line(&[0x03]),
+                    whole,
+                    "at length {len} the byte alone invents a tail Studio never shows"
+                );
+            } else {
+                assert_eq!(
+                    status_line(&[0x03]),
+                    whole,
+                    "at length {len} the group is the byte"
+                );
+            }
+        }
+        // The pallet's own shape: [70, 16] + a 32-byte ref ending in 0x00 + the byte.
+        let mut payload = vec![70u8, 16];
+        payload.extend_from_slice(&[0u8; 32]);
+        payload.push(0x01);
+        assert_eq!(final_group(&payload), &[0x00, 0x01]);
+        assert_eq!(status_line(&payload), "status : 01 (0x01, base64 …AAE=)");
     }
 
     /// F-D2 — THE BUCKETS SUM TO THE EVENTS, for the three histories the drive

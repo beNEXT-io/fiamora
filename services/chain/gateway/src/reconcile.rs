@@ -264,6 +264,57 @@ pub async fn record_status(db: &ChainDb, status: &ServiceStatus) -> Result<()> {
     Ok(())
 }
 
+/// THE VERSION PAIR, WRITTEN AT BOOT BY EVERY DIALLING COMMAND (PR 9b, the
+/// architect's §3).
+///
+/// Onto the CONTINUOUS row — the one the panel reads — and only the pair: the
+/// node's spec, the spec our vendored metadata was taken at, the dart rev, the
+/// command's name, and the pair's own clock. `heartbeat_at` is the worker's
+/// pulse and a hand command must not fake one: it is `to_timestamp(0)` on the
+/// INSERT branch alone (a cold table renders STALE, which is true) and the
+/// conflict branch never touches it, so a running `serve` keeps its real pulse.
+/// `updated_at` moves with the pulse too, which is why the pair carries
+/// `version_pair_at` of its own (§3: a pair without its clock is the Studio
+/// disease).
+///
+/// Called BEFORE the P29 refusal decides, so a refused command has written the
+/// mismatch it refused on — the only way a boundary reaches the panel under a
+/// hand drive. Best-effort at the call site: a failed write is a printed line,
+/// never a refusal.
+pub async fn record_version_pair(
+    db: &ChainDb,
+    node_spec: i64,
+    vendored_spec: i64,
+    dart_rev: &str,
+    by: &str,
+) -> Result<()> {
+    sqlx::query(
+        "insert into chain_service_status
+             (instance, runtime_spec_version, vendored_spec_version, dart_rev,
+              version_pair_at, version_pair_by, heartbeat_at, updated_at)
+         values ($5, $1, $2, $3, now(), $4, to_timestamp(0), now())
+         on conflict (instance) do update set
+              runtime_spec_version  = excluded.runtime_spec_version,
+              vendored_spec_version = excluded.vendored_spec_version,
+              dart_rev              = excluded.dart_rev,
+              version_pair_at       = now(),
+              version_pair_by       = excluded.version_pair_by,
+              updated_at            = now()",
+    )
+    .bind(node_spec)
+    .bind(vendored_spec)
+    .bind(dart_rev)
+    .bind(by)
+    // THE CONTINUOUS INSTANCE, BY ITS ONE NAME (#117; F-E1-2): a hand-typed
+    // 'gateway' here would send the pair to a row the panel never reads the
+    // day the convention moves, and the contract test would not notice.
+    .bind(crate::chain::instance_name())
+    .execute(db.untenanted_pool())
+    .await
+    .context("write the version pair to chain_service_status")?;
+    Ok(())
+}
+
 /// A heartbeat with nothing else to say.
 ///
 /// SEPARATE FROM `record_status` BECAUSE IT IS CHEAP. The full report needs the

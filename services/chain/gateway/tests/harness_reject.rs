@@ -242,3 +242,35 @@ async fn a_pending_settlement_is_refused_with_or_without_force() {
     }
     sweep(&f.owner, &f.tenant, &f.settlement_ref).await;
 }
+
+/// 5(d), Sitting Five's register — ONE RENDERING, against the real SQL: what
+/// the harness reads back for a planted status event renders the very string
+/// the interpreter prints for the planted payload. The mutation (the SQL and
+/// the call site reverted to the byte alone) is red here on that string.
+#[tokio::test]
+async fn the_harness_reads_the_group_the_interpreter_renders() {
+    let Some((chain_url, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let f = seed(owner, 4, Some(1)).await;
+    let db = ChainDb::connect(&chain_url).await.expect("chain pool");
+    let (tail, _block, _index) =
+        fiamora_chain_gateway::chain::recorded_status(&db, &f.settlement_ref)
+            .await
+            .expect("read the record")
+            .expect("a status event was planted");
+    let mut planted = vec![70u8, 16];
+    planted.extend_from_slice(&f.settlement_ref);
+    planted.push(1);
+    assert_eq!(
+        fiamora_chain_gateway::interpret::status_line(&tail),
+        fiamora_chain_gateway::interpret::status_line(&planted),
+        "the harness renders what the interpreter renders — one string for one byte"
+    );
+    assert_eq!(
+        fiamora_chain_gateway::interpret::status_line(&tail),
+        "status : 01 (0x01, base64 …AAE=)"
+    );
+    sweep(&f.owner, &f.tenant, &f.settlement_ref).await;
+}

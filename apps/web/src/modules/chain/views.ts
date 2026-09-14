@@ -154,6 +154,17 @@ export interface ServiceObservation {
   readonly assetRootAgeSeconds: number | null;
   /** Rewritten every drain cycle. Its AGE is the signal, not its presence. */
   readonly heartbeatAt: Date;
+  /**
+   * The spec the binary's vendored metadata was taken at (PR 9b, §3). Beside
+   * `runtimeSpecVersion`: equal is the pair, unequal is a MISMATCH in words —
+   * the runtime boundary a hand drive could not see. Null for rows written
+   * before the column existed.
+   */
+  readonly vendoredSpecVersion: number | null;
+  /** The pair's own clock: when it was last written. Not the worker's pulse. */
+  readonly versionPairAt: Date | null;
+  /** Which command wrote the pair — a hand command's name, or `serve`. */
+  readonly versionPairBy: string | null;
 }
 
 /**

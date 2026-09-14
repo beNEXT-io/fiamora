@@ -2127,7 +2127,11 @@ pub async fn serve() -> Result<()> {
         } else if let Err(e) = watch_cycle(&db, &config, &master).await.map(|r| {
             // `undecided` joins the reasons to speak: a cycle that could not
             // decide something is a cycle worth a line, even if nothing landed.
-            if r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0) {
+            // A crossing speaks too: the boundary line is the measurement
+            // even when the blocks around it harvested nothing (PR 9b).
+            if !r.crossings.is_empty()
+                || (r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0))
+            {
                 report_cycle(&r);
             }
         }) {
@@ -2517,6 +2521,7 @@ async fn watch_cycle(
     // RETRIED, BOUNDED — P30. A connect timeout is a moment, not a verdict;
     // the runbook's hand loop used to stop on the first one.
     let node_ws = config.node_ws.clone();
+    let connecting = std::time::Instant::now();
     let api = crate::watcher::retry_connect(
         crate::watcher::Backoff::WATCH,
         "watch",
@@ -2537,9 +2542,16 @@ async fn watch_cycle(
     // THE SEAT IS THE PLATFORM'S TIER-0 KEY, one label for every asset — the
     // same key `create_asset` registers as both mediator and auditor at index 0.
     // Derived per cycle and dropped with it; nothing here is stored (C8).
+    let connect_ms = u64::try_from(connecting.elapsed().as_millis()).unwrap_or(u64::MAX);
     let seat = master.confidential(&DerivationLabel::platform_tier0())?;
 
-    crate::watcher::scan_once(db, &api, &seat.inner().enc, MAX_BLOCKS_PER_CYCLE).await
+    let mut report =
+        crate::watcher::scan_once(db, &api, &seat.inner().enc, MAX_BLOCKS_PER_CYCLE).await?;
+    // THE COST LINE NAMES THE CONNECT AND THE PROLOGUE (PR 9b, 5(f)): the
+    // measurement first; the optimisation is PR 10's, on this number.
+    report.connect_ms = connect_ms;
+    report.prologue_ms = crate::boot::prologue_elapsed_ms().unwrap_or(0);
+    Ok(report)
 }
 
 /// One line for a cycle worth mentioning.
@@ -2549,6 +2561,12 @@ async fn watch_cycle(
 /// log stops being read. `watch-once` calls it always, because a person who
 /// typed the command is owed an answer either way.
 fn report_cycle(report: &crate::watcher::ScanReport) {
+    // THE CROSSING, FIRST AND ONCE (PR 9b, §2): a runtime boundary inside the
+    // window names the first block executed under the new spec, both specs,
+    // and the decision. An absence is not a measurement.
+    for crossing in &report.crossings {
+        println!("{}", crossing.line());
+    }
     // THE COST FIGURE IS MEASURED (P31): milliseconds, per block, and the node
     // round trips the cycle made — so the next figure is a measurement.
     println!(
@@ -3595,16 +3613,21 @@ async fn tenant_of_settlement_inner(
     }
 }
 
-/// THE CHAIN'S RECORD OF A SETTLEMENT'S STATUS, as we harvested it: the last
-/// `SettlementStatusUpdated` byte and where it was — or `None` if the harvest
-/// holds no status event for the reference yet.
+/// THE CHAIN'S RECORD OF A SETTLEMENT'S STATUS, as we harvested it: the FINAL
+/// BASE64 GROUP of the last `SettlementStatusUpdated` payload — its last one
+/// to three bytes, by the alignment the whole encoding has, the SQL mirror of
+/// `interpret::final_group` — and where it was; or `None` if the harvest holds
+/// no status event for the reference yet. The group rather than the byte
+/// (5(d), Sitting Five's register): the byte alone rendered a tail Studio
+/// never shows, and the two renderings of one byte read as two facts.
 #[cfg(feature = "harness")]
-async fn recorded_status(
+pub async fn recorded_status(
     db: &crate::db::ChainDb,
     settlement_ref: &[u8],
-) -> Result<Option<(u8, i64, i32)>> {
-    let row: Option<(i32, i64, i32)> = sqlx::query_as(
-        "select get_byte(payload, octet_length(payload) - 1), block_number, event_index
+) -> Result<Option<(Vec<u8>, i64, i32)>> {
+    let row: Option<(Vec<u8>, i64, i32)> = sqlx::query_as(
+        "select substring(payload from ((octet_length(payload) - 1) / 3) * 3 + 1),
+                block_number, event_index
            from chain_events
           where kind = 'ConfidentialAssets.SettlementStatusUpdated' and settlement_ref = $1
           order by block_number desc, event_index desc
@@ -3614,7 +3637,7 @@ async fn recorded_status(
     .fetch_optional(db.untenanted_pool())
     .await
     .context("read the settlement's recorded status")?;
-    Ok(row.map(|(b, n, i)| (u8::try_from(b).unwrap_or(u8::MAX), n, i)))
+    Ok(row)
 }
 
 /// P26 — `mediator-reject <settlement> [--force]`: A HARNESS ACT THAT MEASURES
@@ -3689,14 +3712,17 @@ pub async fn mediator_reject_inner(
     let status = recorded_status(db, &reference).await?;
     println!("── mediator-reject (HARNESS: this measures the PALLET, not us) ──");
     println!("settlement : {settlement_id}");
-    match status {
-        Some((byte, block, index)) => println!(
+    match &status {
+        Some((tail, block, index)) => println!(
             "record     : {} — settlement {settlement_id} at {block}:{index}",
-            crate::interpret::status_line(&[byte])
+            crate::interpret::status_line(tail)
         ),
         None => println!("record     : no status event harvested for this settlement"),
     }
-    let executed = matches!(status, Some((1..=3, _, _)));
+    let executed = matches!(
+        status.as_ref().and_then(|(tail, _, _)| tail.last()),
+        Some(1..=3)
+    );
     if !executed {
         anyhow::bail!(
             "REFUSING: settlement {settlement_id} is not Executed on our record — \
@@ -3823,14 +3849,22 @@ pub async fn stranger_register(tag: &str, on_chain_asset: &str) -> Result<()> {
 
 /// H2 — A TEST-HARNESS ACT: build and submit OUR leg's sender affirmation.
 ///
-/// # Why this is a hand act and not a runner
+/// # Why this is a hand act as well as a runner
 ///
-/// There is no sender-affirm runner on this branch and deliberately so: the
-/// claim/affirm wiring is PR 9's, carried there by ADR-0009 register entry 17.
-/// Part 4 of the gate runbook nevertheless needs the sender's balance to move,
-/// because R1 = R0 − leg amount is the measurement A1 discharges on. So this is
-/// the hand that performs the one act the gate needs and the drain does not
-/// provide. It is named a harness act here, in its doc, and in its output.
+/// The drain has affirmed senders since PR 9: the interpreter raises the job
+/// `<settlement>:sender` when `SettlementCreated` is ours to act on (ruling
+/// 42(a)), `affirm` is a DRAINABLE kind, and `run_affirm_job`'s
+/// `AffirmSide::Sender` arm builds and submits the same proof this command
+/// does. This command survives because Part 4 of the gate runbook needs the
+/// sender's balance to move with `serve` OFF — R1 = R0 − leg amount is the
+/// measurement A1 discharges on — and a runbook step is a one-line act a
+/// person performs, not a worker to start and stop. It is named a harness act
+/// here, in its doc, and in its output.
+///
+/// Plan Q1 (SPEC-0004-pr9-plan.md) intended this to become a THIN driver that
+/// enqueues the job and drains it, so the code under the runbook's act is
+/// production's. It is not that yet: the proof below is built by hand, so this
+/// body and the runner's Sender arm are two copies of one act.
 ///
 /// `serve` must be OFF while this runs, exactly as for `drain-once`: a worker
 /// holding the same asset would race this command's replica and cache.
