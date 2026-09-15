@@ -52,6 +52,18 @@ fn main() -> Result<()> {
             let outcome = fiamora_chain_gateway::chain::interpret_once()?;
             exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_pass(outcome))
         }
+        // F-S6-1 (PR 10, 3(b)). The sweep reads every evidence row against the
+        // finalized chain and writes nothing; the correction writes ONE new row
+        // by id, on the architect's ruling — never a rewrite.
+        "evidence-sweep" => fiamora_chain_gateway::evidence::evidence_sweep(),
+        "evidence-correct" => {
+            let id = std::env::args().nth(2).unwrap_or_default();
+            if id.is_empty() {
+                eprintln!("usage: chain-gateway evidence-correct <chain_evidence row uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::evidence::evidence_correct(&id)
+        }
         "drain-once" => {
             // An OPTIONAL job id (#121). Absent, the drain takes the next job as a
             // worker does; present, it drains exactly that one — which is what a

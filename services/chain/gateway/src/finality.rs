@@ -177,16 +177,7 @@ pub async fn finalized_evidence(
                     "finalized where included (seen by poll)",
                 ),
                 _ => {
-                    let mut found = None;
-                    for n in included_at..=included_at.saturating_add(policy.search_blocks) {
-                        let Some(h) = reads.block_hash(n).await? else {
-                            break;
-                        };
-                        if reads.block_holds_extrinsic(h, &tx).await? {
-                            found = Some((n, h));
-                            break;
-                        }
-                    }
+                    let found = locate_final(reads, &tx, included_at, policy.search_blocks).await?;
                     let (n, h) = found.with_context(|| {
                         format!(
                             "{step}: included in 0x{} at {included_at}, which the chain \
@@ -225,6 +216,28 @@ pub async fn finalized_evidence(
     }
     println!("    {}", evidence.subscan());
     Ok(evidence)
+}
+
+/// Where the finalized chain holds an extrinsic: the first finalized block at
+/// or after `from` whose body carries `extrinsic` — `None` within the search
+/// window. ONE search for the two callers that need it (rule 9): `confirm()`'s
+/// fallback and `evidence-correct`, whose stale row is exactly this question
+/// asked after the fact.
+pub async fn locate_final(
+    reads: &impl ChainReads,
+    extrinsic: &[u8; 32],
+    from: u32,
+    search_blocks: u32,
+) -> Result<Option<(u32, BlockHash)>> {
+    for n in from..=from.saturating_add(search_blocks) {
+        let Some(h) = reads.block_hash(n).await? else {
+            break;
+        };
+        if reads.block_holds_extrinsic(h, extrinsic).await? {
+            return Ok(Some((n, h)));
+        }
+    }
+    Ok(None)
 }
 
 /// A recorded status stream — what a submission's subscription said, replayed.

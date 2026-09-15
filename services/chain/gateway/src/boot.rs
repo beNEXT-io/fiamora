@@ -124,6 +124,8 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("bench-decrypt", checked(Stdout::Human, NodeGate::Offline)),
     ("requeue-due", checked(Stdout::Human, NodeGate::Offline)),
     ("drain-once", checked(Stdout::Human, NodeGate::Dials)),
+    ("evidence-sweep", checked(Stdout::Human, NodeGate::Dials)),
+    ("evidence-correct", checked(Stdout::Human, NodeGate::Dials)),
     ("decrypt-balance", checked(Stdout::Human, NodeGate::Dials)),
     ("stranger-raise", checked(Stdout::Human, NodeGate::Dials)),
     ("stranger-onboard", checked(Stdout::Human, NodeGate::Dials)),

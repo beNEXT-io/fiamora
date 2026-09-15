@@ -71,6 +71,7 @@ pub mod chain;
 pub mod code;
 pub mod config;
 pub mod db;
+pub mod evidence;
 pub mod finality;
 /// R51 — the gate's answer to a missing database, ONE TEXT shared with every
 /// integration binary (`tests/common/gate.rs`) and compiled into this crate's
