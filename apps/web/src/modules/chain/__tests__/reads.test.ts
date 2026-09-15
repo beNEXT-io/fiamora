@@ -520,6 +520,48 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
     expect(panel?.evidence[0]?.blockHash).toMatch(/^0x[0-9a-f]{64}$/);
   });
 
+  /**
+   * PR 10, 3(b) — A CORRECTED EVIDENCE ROW SUPERSEDES ITS PREDECESSOR ON THE
+   * PANEL. `evidence-correct` writes a NEW row (the service holds INSERT and
+   * no UPDATE); the burst's list is per step, so the panel shows the latest
+   * row of each step and says how many earlier rows it supersedes — never two
+   * `mint_asset` lines for one mint.
+   */
+  it("shows the latest row per step and counts the rows it supersedes", async () => {
+    const { rows: asset } = await owner.query(
+      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+       values ($1, $2, 'ZZPANEL003', 1000, 'complete', 11) returning id`,
+      [TENANT_A, ASSET_A],
+    );
+    const chainAssetId = asset[0].id as string;
+    // The stale row first (an inclusion's hash, observed a day ago), then its
+    // correction (the finalized hash, observed now) — same step, same block.
+    for (const [hash, observed] of [
+      ["eb", "now() - interval '1 day'"],
+      ["b1", "now()"],
+    ] as const) {
+      await owner.query(
+        `insert into chain_evidence
+           (tenant_id, chain_asset_id, step, block_number, block_hash, events, observed_at)
+         values ($1, $2, 'mint_asset', 25833460, decode($3,'hex'), 'ConfidentialAssets(AssetMinted', ${observed})`,
+        [TENANT_A, chainAssetId, hash.repeat(32)],
+      );
+    }
+    await owner.query(
+      `insert into chain_evidence
+         (tenant_id, chain_asset_id, step, block_number, block_hash, events, observed_at)
+       values ($1, $2, 'create_asset', 25833400, decode($3,'hex'), 'ConfidentialAssets(AssetCreated', now())`,
+      [TENANT_A, chainAssetId, "cc".repeat(32)],
+    );
+
+    const panel = await seam.chainPanelFor({ tenantId: TENANT_A, assetId: ASSET_A }, 1_000n, ENTITY_A);
+    expect(panel?.evidence.map((e) => e.step)).toEqual(["create_asset", "mint_asset"]);
+    const mint = panel?.evidence.find((e) => e.step === "mint_asset");
+    expect(mint?.blockHash, "the LATEST row's hash — the correction's").toBe(`0x${"b1".repeat(32)}`);
+    expect(mint?.superseded, "one earlier row superseded").toBe(1);
+    expect(panel?.evidence.find((e) => e.step === "create_asset")?.superseded).toBe(0);
+  });
+
   it("reports the chain-read supply as NULL rather than echoing the request (C48a)", async () => {
     // THE AUDIT THAT MUST BE ABLE TO FAIL. `chain_assets.supply` is what the
     // operator asked for; returning it as the chain's figure would make the

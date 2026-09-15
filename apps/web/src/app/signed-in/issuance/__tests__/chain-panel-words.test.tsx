@@ -186,3 +186,60 @@ describe("the panel's root-age clock says when it is true (§6a)", () => {
     expect(html).not.toContain("at the last heartbeat");
   });
 });
+
+/**
+ * PR 10, 3(b) — THE SUPERSEDED COUNT, IN WORDS. A corrected evidence row is a
+ * second row; the panel shows the latest per step and says `1 earlier row
+ * superseded` beside it, so a reader knows the row replaced one rather than
+ * wondering where the burst's other line went.
+ */
+describe("the burst's evidence names the rows a correction superseded", () => {
+  function withEvidence(superseded: number): ChainPanelView {
+    return {
+      identity: {
+        id: "c1a10000-0001-4000-8000-000000000001",
+        code: "ZZPANEL001",
+        onChainAssetId: 4242,
+        supply: 1000n,
+        decimals: 0,
+        chainTotalSupply: 1000n,
+        maxSeats: 4,
+        burstState: "complete",
+      } as ChainPanelView["identity"],
+      domainSupply: 1000n,
+      chainReportedSupply: 1000n,
+      evidence: [
+        {
+          step: "mint_asset",
+          extrinsicHash: `0x${"9e".repeat(32)}`,
+          blockNumber: 25833460n,
+          blockHash: `0x${"b1".repeat(32)}`,
+          events: "ConfidentialAssets(AssetMinted",
+          observedAt: new Date("2026-09-15T20:00:00Z"),
+          superseded,
+        },
+      ],
+      settlements: [],
+      issuerKeys: null,
+      seats: [],
+      maxSeats: 4,
+      health: {
+        queued: 0,
+        failed: 0,
+        oldestQueuedAgeSeconds: null,
+        observed: null,
+      } as unknown as ChainPanelView["health"],
+    };
+  }
+  const render = (superseded: number) =>
+    renderToStaticMarkup(<ChainPanel panel={withEvidence(superseded)} />);
+
+  it("says how many earlier rows the shown one supersedes", () => {
+    expect(render(1)).toContain("1 earlier row superseded");
+    expect(render(2)).toContain("2 earlier rows superseded");
+  });
+
+  it("says nothing when the row superseded none", () => {
+    expect(render(0)).not.toContain("superseded");
+  });
+});

@@ -99,6 +99,14 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
                   {row.extrinsicHash ? `extrinsic ${truncate(row.extrinsicHash)}` : "extrinsic hash not recorded"}
                 </span>
                 <span className="text-xs text-neutral-500">{row.events}</span>
+                {/* A CORRECTION IS A SECOND ROW (PR 10, 3(b)): the latest per
+                    step is shown, and the count it supersedes is said, so the
+                    reader knows a row replaced one. */}
+                {row.superseded > 0 ? (
+                  <span className="text-xs text-neutral-500">
+                    {`${row.superseded} earlier row${row.superseded === 1 ? "" : "s"} superseded`}
+                  </span>
+                ) : null}
                 {/* THE INDEPENDENT WITNESS. Built from the block hash the
                     watcher stored, so the link resolves to the block the
                     evidence names — not to a search. */}
