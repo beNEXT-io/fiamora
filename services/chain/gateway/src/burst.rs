@@ -943,17 +943,15 @@ pub fn settlement_ref_from(bytes: &[u8]) -> Result<polymesh_dart::SettlementRef>
 /// is precisely the case where the node accepted a submission and we lost the
 /// result, and re-creating on that basis would produce a second settlement for
 /// one order.
-pub async fn settlement_exists(ctx: &BurstContext, settlement_ref: &[u8]) -> Result<bool> {
-    let our_ref = settlement_ref_from(settlement_ref)?;
-    let chain_ref = Decode::decode(&mut &our_ref.encode()[..])
-        .context("settlement reference into the chain type")?;
-    Ok(ctx
-        .api
-        .query()
-        .confidential_assets()
-        .settlement_state(chain_ref)
-        .await?
-        .is_some())
+pub async fn settlement_exists(
+    reads: &impl crate::reads::ChainReads,
+    settlement_ref: &[u8],
+) -> Result<bool> {
+    // THROUGH THE SEAM, AT THE FINALIZED HEAD (PR 10, G1). A read that fails is
+    // an error, never "does not exist": "not found" and "could not ask" are the
+    // two facts C30 keeps apart, and #115's window lives in the second.
+    let reference = settlement_ref_from(settlement_ref)?.0;
+    Ok(reads.settlement_state(&reference).await?.is_some())
 }
 
 /// Waits for inclusion and captures what confirmed.
@@ -2195,6 +2193,33 @@ mod tests {
         let contract = crate::jobs::tests_support::committed_contract();
         let label = subject_label_for(contract.get("params")).unwrap();
         assert_eq!(label.as_str(), format!("issuer/{ENTITY_A}"));
+    }
+
+    /// C30's ask-the-chain, THROUGH THE SEAM (PR 10, G1): the settle runner asks
+    /// `SettlementState` at the finalized head and adopts a settlement the chain
+    /// holds. Driven through a recorded stand-in — the first caller of the seam.
+    #[tokio::test]
+    async fn settlement_exists_asks_settlement_state_through_the_seam() {
+        use crate::reads::{keys, Recorded, RecordedReads};
+        let held = [0x11u8; 32];
+        let unknown = [0x22u8; 32];
+        let reads = RecordedReads::at(
+            25_871_126,
+            polymesh_api_client::BlockHash::from_slice(&[7u8; 32]),
+        )
+        .record(keys::settlement_state(&held), Recorded::Bytes(vec![0]))
+        .record(keys::settlement_state(&unknown), Recorded::Absent);
+        assert!(
+            settlement_exists(&reads, &held).await.unwrap(),
+            "the chain holds it"
+        );
+        assert!(
+            !settlement_exists(&reads, &unknown).await.unwrap(),
+            "the chain has never seen it"
+        );
+        // A read the stand-in cannot answer is an ERROR, never "does not exist":
+        // "not found" and "could not ask" are the two facts C30 keeps apart.
+        assert!(settlement_exists(&reads, &[0x33u8; 32]).await.is_err());
     }
 
     /// THE MEDIATOR'S AFFIRMATION, BUILT OFFLINE — the first proof this PR signs.

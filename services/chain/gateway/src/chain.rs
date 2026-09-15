@@ -1794,7 +1794,8 @@ async fn run_settle_job(
     // answer, and #115's window is exactly the case where we cannot know locally.
     let adopted = match &settlement_ref {
         Some(r) => {
-            let known = crate::burst::settlement_exists(&ctx, r).await?;
+            let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+            let known = crate::burst::settlement_exists(&reads, r).await?;
             if known {
                 println!(
                     "  settlement 0x{} already on chain — adopting it",

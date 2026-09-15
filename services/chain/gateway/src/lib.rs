@@ -83,6 +83,7 @@ pub mod jobs;
 pub mod keys;
 pub mod metadata;
 pub mod prover_state;
+pub mod reads;
 pub mod reconcile;
 pub mod replica;
 pub mod seats;
