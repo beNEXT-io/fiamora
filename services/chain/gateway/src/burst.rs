@@ -102,15 +102,17 @@ impl Evidence {
     /// `block_number` is `0` when the header read after inclusion failed (see
     /// `confirm`); a line that printed `block 0` would be a fabricated fact, so
     /// that case says what was not read instead.
-    pub fn included_at(&self) -> String {
+    /// `final at block N, extrinsic 0x…` — the FINALIZED block (PR 10, 3(a)):
+    /// the line a runner prints when its act is done, and done means final.
+    pub fn final_at(&self) -> String {
         if self.block_number == 0 {
             return format!(
-                "included (block number not read), extrinsic 0x{}",
+                "final (block number not read), extrinsic 0x{}",
                 hex::encode(&self.extrinsic_hash)
             );
         }
         format!(
-            "included at block {}, extrinsic 0x{}",
+            "final at block {}, extrinsic 0x{}",
             self.block_number,
             hex::encode(&self.extrinsic_hash)
         )
@@ -479,7 +481,9 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
         .register_accounts(chain_proof)?;
     let mut res = submit(ctx, "register_accounts", call).await?;
 
-    Ok(Some(confirm("register_accounts", &mut res).await?))
+    Ok(Some(
+        confirm(&ctx.api, "register_accounts", &mut res).await?,
+    ))
 }
 
 /// EVERY SUBMISSION GOES THROUGH HERE — the #113 half-ii instrument.
@@ -914,7 +918,7 @@ pub async fn submit_settlement(
         .confidential_assets()
         .create_settlement(chain_proof)?;
     let mut res = submit(ctx, "create_settlement", call).await?;
-    confirm("create_settlement", &mut res).await
+    confirm(&ctx.api, "create_settlement", &mut res).await
 }
 
 /// The stored 32 bytes as the chain's own reference type — F4.
@@ -954,59 +958,19 @@ pub async fn settlement_exists(
     Ok(reads.settlement_state(&reference).await?.is_some())
 }
 
-/// Waits for inclusion and captures what confirmed.
-///
-/// One place, so every step's evidence has the same shape and the same
-/// failure-reporting — a step that awaited differently would be a step whose
-/// evidence meant something different.
+/// Waits for FINALITY and captures what the chain kept — one place, so every
+/// step's evidence has the same shape and the same failure-reporting
+/// (`finality::finalized_evidence`; PR 10 item 3(a), F-S6-1). A step that
+/// awaited differently would be a step whose evidence meant something
+/// different — and an inclusion is not evidence.
 async fn confirm(
+    api: &crate::Api,
     step: &'static str,
     res: &mut polymesh_api_client::TransactionResults<crate::Api>,
 ) -> Result<Evidence> {
-    let block_hash_raw = res.wait_in_block().await.context("waiting for inclusion")?;
-    let block_hash = block_hash_raw
-        .map(|h| format!("0x{}", hex::encode(h.0)))
-        .unwrap_or_else(|| "<not included>".into());
-
-    // The extrinsic's own hash, distinct from the block's. A block carries many
-    // extrinsics, so the block hash alone identifies where a submission landed
-    // and not which submission it was.
-    let extrinsic_hash = res.hash().0.to_vec();
-
-    // The block NUMBER, read from the header rather than inferred. A subscan
-    // link works from either, but a person reading a row wants the number and an
-    // ordering wants it too.
-    let block_number = match res.get_block_header().await {
-        Ok(Some(header)) => i64::from(header.number),
-        _ => 0,
-    };
-
-    // Event names only. The full records are large and carry chain internals; a
-    // name is what says "the thing we asked for happened", which is the whole
-    // question C14 is asking.
-    let events = match res.events().await {
-        Ok(Some(records)) => format!("{records:?}")
-            .split("event: ")
-            .skip(1)
-            .map(|s| s.split(&[',', ' '][..]).next().unwrap_or("").to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        _ => Vec::new(),
-    };
-
-    let evidence = Evidence {
-        step,
-        extrinsic_hash,
-        block_hash,
-        block_number,
-        events,
-    };
-    println!("  {step}: in block {}", evidence.block_hash);
-    for e in &evidence.events {
-        println!("    event: {e}");
-    }
-    println!("    {}", evidence.subscan());
-    Ok(evidence)
+    let reads = crate::reads::LiveReads::at_finalized(api).await?;
+    crate::finality::finalized_evidence(step, res, &reads, crate::finality::FinalityPolicy::LIVE)
+        .await
 }
 
 /// Step 3 — create the asset under its neutral code (C12, C13).
@@ -1059,7 +1023,7 @@ pub async fn create_asset(ctx: &mut BurstContext, code: &str) -> Result<(u32, Op
     )?;
     let mut res = submit(ctx, "create_asset", call).await?;
 
-    let evidence = confirm("create_asset", &mut res).await?;
+    let evidence = confirm(&ctx.api, "create_asset", &mut res).await?;
 
     let after = ctx
         .api
@@ -1120,7 +1084,7 @@ pub async fn register_account_assets(
         .register_account_assets(chain_proof)?;
     let mut res = submit(ctx, "register_account_assets", call).await?;
 
-    let evidence = confirm("register_account_assets", &mut res).await?;
+    let evidence = confirm(&ctx.api, "register_account_assets", &mut res).await?;
     Ok((state, Some(evidence)))
 }
 
@@ -1181,7 +1145,7 @@ pub async fn mint_asset(
         .mint_asset(chain_proof)?;
     let mut res = submit(ctx, "mint_asset", call).await?;
 
-    Ok(Some(confirm("mint_asset", &mut res).await?))
+    Ok(Some(confirm(&ctx.api, "mint_asset", &mut res).await?))
 }
 
 /// One extrinsic the burst may submit.
@@ -1368,7 +1332,7 @@ pub async fn submit_mediator_affirmation(
         .confidential_assets()
         .mediator_affirmation(chain_proof)?;
     let mut res = submit(ctx, "mediator_affirmation", call).await?;
-    confirm("mediator_affirmation", &mut res).await
+    confirm(&ctx.api, "mediator_affirmation", &mut res).await
 }
 
 /// Reads a settlement's leg ciphertext from the chain.
@@ -1518,7 +1482,7 @@ pub async fn submit_receiver_claim(
         .confidential_assets()
         .receiver_claim(chain_proof)?;
     let mut res = submit(ctx, "receiver_claim", call).await?;
-    confirm("receiver_claim", &mut res).await
+    confirm(&ctx.api, "receiver_claim", &mut res).await
 }
 
 /// BUILDS THE SENDER'S REVERT — C40, and the other end of an affirmation.
@@ -1594,7 +1558,12 @@ pub async fn submit_unrecorded_settlement(
         .confidential_assets()
         .create_settlement(chain_proof)?;
     let mut res = submit(ctx, "create_settlement (UNRECORDED, harness)", call).await?;
-    confirm("create_settlement (UNRECORDED, harness)", &mut res).await
+    confirm(
+        &ctx.api,
+        "create_settlement (UNRECORDED, harness)",
+        &mut res,
+    )
+    .await
 }
 
 /// H1'S PROOF — a settlement built from a STRANGER's keys against OUR asset.
@@ -1682,7 +1651,7 @@ pub async fn submit_sender_affirmation(
         .confidential_assets()
         .sender_affirmation(chain_proof)?;
     let mut res = submit(ctx, "sender_affirmation", call).await?;
-    confirm("sender_affirmation", &mut res).await
+    confirm(&ctx.api, "sender_affirmation", &mut res).await
 }
 
 /// Submits the RECEIVER's affirmation — the second of the pallet's four
@@ -1704,7 +1673,7 @@ pub async fn submit_receiver_affirmation(
         .confidential_assets()
         .receiver_affirmation(chain_proof)?;
     let mut res = submit(ctx, "receiver_affirmation", call).await?;
-    confirm("receiver_affirmation", &mut res).await
+    confirm(&ctx.api, "receiver_affirmation", &mut res).await
 }
 
 /// BUILDS THE SENDER'S COUNTER UPDATE — the fourth act, and the cheap one.
@@ -1749,7 +1718,7 @@ pub async fn submit_sender_counter_update(
         // guessed from the event name (`SenderCounterUpdated`).
         .sender_update_counter(chain_proof)?;
     let mut res = submit(ctx, "sender_update_counter", call).await?;
-    confirm("sender_update_counter", &mut res).await
+    confirm(&ctx.api, "sender_update_counter", &mut res).await
 }
 
 /// Submits a sender revert and confirms it — the refusal arc's sender-side
@@ -1769,7 +1738,7 @@ pub async fn submit_sender_revert(
         .confidential_assets()
         .sender_revert_affirmation(chain_proof)?;
     let mut res = submit(ctx, "sender_revert_affirmation", call).await?;
-    confirm("sender_revert_affirmation", &mut res).await
+    confirm(&ctx.api, "sender_revert_affirmation", &mut res).await
 }
 
 /// BUILDS THE RECEIVER'S REVERT — ruling 47, the other side of C40.
@@ -1830,7 +1799,7 @@ pub async fn submit_receiver_revert(
         .confidential_assets()
         .receiver_revert_affirmation(chain_proof)?;
     let mut res = submit(ctx, "receiver_revert_affirmation", call).await?;
-    confirm("receiver_revert_affirmation", &mut res).await
+    confirm(&ctx.api, "receiver_revert_affirmation", &mut res).await
 }
 
 #[cfg(test)]
@@ -1870,14 +1839,11 @@ mod tests {
             block_number: 25_761_283,
             events: Vec::new(),
         };
-        assert_eq!(
-            e.included_at(),
-            "included at block 25761283, extrinsic 0xabcd"
-        );
+        assert_eq!(e.final_at(), "final at block 25761283, extrinsic 0xabcd");
         e.block_number = 0;
         assert_eq!(
-            e.included_at(),
-            "included (block number not read), extrinsic 0xabcd",
+            e.final_at(),
+            "final (block number not read), extrinsic 0xabcd",
             "block 0 is a header read that failed, not a block"
         );
     }

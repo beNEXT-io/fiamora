@@ -92,6 +92,11 @@ pub struct AssetRootRead {
 pub trait ChainReads {
     /// The finalized head the reads are taken at — number and hash.
     fn at(&self) -> (u32, BlockHash);
+    /// The finalized head as it is NOW — a fresh `chain_getFinalizedHead`, for a
+    /// caller waiting for finality to pass a block. `at()` is fixed; this moves.
+    async fn finalized_head_now(&self) -> Result<(u32, BlockHash)>;
+    /// The block number of a hash, from its header — `None` for a hash the node does not hold.
+    async fn header_number(&self, hash: BlockHash) -> Result<Option<u32>>;
     /// The canonical hash at a number on the finalized chain — `None` past the head.
     async fn block_hash(&self, number: u32) -> Result<Option<BlockHash>>;
     /// Whether the block at `hash` carries the extrinsic with that hash.
@@ -131,6 +136,10 @@ fn hex(b: &[u8]) -> String {
 /// the stand-in so a key typed twice cannot drift.
 pub mod keys {
     use super::{hex, LegParty};
+    /// `header_number:<hash>`.
+    pub fn header_number(hash: &[u8]) -> String {
+        format!("header_number:{}", hex(hash))
+    }
     /// `block_hash:<number>`.
     pub fn block_hash(number: u32) -> String {
         format!("block_hash:{number}")
@@ -217,6 +226,32 @@ impl<'a> LiveReads<'a> {
 impl ChainReads for LiveReads<'_> {
     fn at(&self) -> (u32, BlockHash) {
         (self.number, self.hash)
+    }
+
+    async fn finalized_head_now(&self) -> Result<(u32, BlockHash)> {
+        use crate::ChainApi as _;
+        let hash = self
+            .api
+            .client()
+            .get_finalized_block()
+            .await
+            .context("read the finalized head (chain_getFinalizedHead)")?;
+        let number = self
+            .header_number(hash)
+            .await?
+            .context("the finalized head has no header")?;
+        Ok((number, hash))
+    }
+
+    async fn header_number(&self, hash: BlockHash) -> Result<Option<u32>> {
+        use crate::ChainApi as _;
+        Ok(self
+            .api
+            .client()
+            .get_block_header(Some(hash))
+            .await
+            .with_context(|| format!("read the header of 0x{}", hex(&hash.0)))?
+            .map(|h| h.number))
     }
 
     async fn block_hash(&self, number: u32) -> Result<Option<BlockHash>> {
@@ -393,11 +428,14 @@ pub enum Recorded {
 /// fact ("the chain held nothing"); a missing key is the stand-in's gap, and it
 /// says so, naming the key, so a test that forgot a read fails on the read and
 /// not on some downstream consequence of a silent `None`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RecordedReads {
     number: u32,
     hash: BlockHash,
     values: BTreeMap<String, Recorded>,
+    /// The finalized heads `finalized_head_now` hands out in turn; the last one
+    /// repeats once the sequence is spent, and an empty sequence answers `at()`.
+    heads: std::sync::Mutex<std::collections::VecDeque<(u32, BlockHash)>>,
 }
 
 impl RecordedReads {
@@ -407,12 +445,19 @@ impl RecordedReads {
             number,
             hash,
             values: BTreeMap::new(),
+            heads: std::sync::Mutex::new(std::collections::VecDeque::new()),
         }
     }
 
     /// Records one answer under its key (see [`keys`]).
     pub fn record(mut self, key: impl Into<String>, value: Recorded) -> Self {
         self.values.insert(key.into(), value);
+        self
+    }
+
+    /// The finalized heads a waiting caller sees, in order.
+    pub fn heads(self, sequence: impl IntoIterator<Item = (u32, BlockHash)>) -> Self {
+        self.heads.lock().expect("heads").extend(sequence);
         self
     }
 
@@ -439,6 +484,22 @@ impl RecordedReads {
 impl ChainReads for RecordedReads {
     fn at(&self) -> (u32, BlockHash) {
         (self.number, self.hash)
+    }
+
+    async fn finalized_head_now(&self) -> Result<(u32, BlockHash)> {
+        let mut heads = self.heads.lock().expect("heads");
+        if heads.len() > 1 {
+            return Ok(heads.pop_front().expect("non-empty"));
+        }
+        Ok(heads.front().copied().unwrap_or((self.number, self.hash)))
+    }
+
+    async fn header_number(&self, hash: BlockHash) -> Result<Option<u32>> {
+        match self.get(&keys::header_number(&hash.0))? {
+            Recorded::U32(n) => Ok(Some(*n)),
+            Recorded::Absent => Ok(None),
+            other => anyhow::bail!("header_number: recorded as {other:?}"),
+        }
     }
 
     async fn block_hash(&self, number: u32) -> Result<Option<BlockHash>> {

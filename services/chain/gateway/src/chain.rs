@@ -1567,7 +1567,7 @@ async fn run_provision_investor_account_job(
     let evidence = crate::burst::register_accounts(&mut ctx).await?;
     match &evidence {
         Some(e) => {
-            println!("  registered — {}", e.included_at());
+            println!("  registered — {}", e.final_at());
             println!("  subscan    : {}", e.subscan());
         }
         None => println!("  already registered on chain — adopting it"),
@@ -1843,7 +1843,7 @@ async fn run_settle_job(
                     crate::burst::submit_settlement(&mut ctx, &built, &persisted).await?;
                 crate::reconcile::record_settlement_evidence(db, tenant, settlement.id, &evidence)
                     .await?;
-                println!("  create_settlement — {}", evidence.included_at());
+                println!("  create_settlement — {}", evidence.final_at());
                 println!("  subscan    : {}", evidence.subscan());
             }
         }
@@ -2029,7 +2029,7 @@ async fn run_tokenize_job(
 
     println!("\n  ✓ asset {on_chain}, code {}", chain_asset.code);
     for e in &evidence {
-        println!("    {:<26} {}", e.step, e.included_at());
+        println!("    {:<26} {}", e.step, e.final_at());
         println!("    {:<26} {}", "", e.subscan());
     }
     Ok(())
@@ -2965,7 +2965,7 @@ async fn run_mediate_job(
         accept,
     )?;
     let evidence = crate::burst::submit_mediator_affirmation(&mut ctx, proof).await?;
-    println!("  mediator affirmation — {}", evidence.included_at());
+    println!("  mediator affirmation — {}", evidence.final_at());
     println!("  subscan    : {}", evidence.subscan());
 
     crate::reconcile::record_settlement_evidence(db, tenant, settlement_id, &evidence).await?;
@@ -3761,7 +3761,7 @@ pub async fn mediator_reject_inner(
     )?;
     match crate::burst::submit_mediator_affirmation(&mut ctx, proof).await {
         Ok(evidence) => {
-            println!("  THE PALLET ACCEPTED IT — {}", evidence.included_at());
+            println!("  THE PALLET ACCEPTED IT — {}", evidence.final_at());
             println!("  subscan    : {}", evidence.subscan());
             println!("  (founder addition 2 expected a refusal; this is the measurement)");
         }
@@ -3815,7 +3815,7 @@ pub async fn stranger_register(tag: &str, on_chain_asset: &str) -> Result<()> {
 
     let mut ctx = crate::burst::BurstContext::open(&config, &stranger, &sender_label).await?;
     match crate::burst::register_accounts(&mut ctx).await? {
-        Some(e) => println!("  account    : registered — {}", e.included_at()),
+        Some(e) => println!("  account    : registered — {}", e.final_at()),
         None => println!("  account    : already registered"),
     }
 
@@ -3836,7 +3836,7 @@ pub async fn stranger_register(tag: &str, on_chain_asset: &str) -> Result<()> {
                 Some(e) => {
                     println!(
                         "  asset      : registered for asset {asset} — {}",
-                        e.included_at()
+                        e.final_at()
                     );
                     println!("  subscan    : {}", e.subscan());
                 }
@@ -4473,7 +4473,7 @@ async fn ensure_registered_for_asset(
             println!(
                 "  registered: 0x{} for asset {on_chain} — {}",
                 hex::encode(account_key),
-                evidence.included_at()
+                evidence.final_at()
             );
             crate::reconcile::record_settlement_evidence(
                 db,
@@ -4801,7 +4801,7 @@ async fn run_affirm_job(
 
         println!(
             "  affirm: {side:?} affirmed leg {leg_id} — {}",
-            evidence.included_at()
+            evidence.final_at()
         );
 
         crate::prover_state::commit_after_inclusion(
@@ -5133,7 +5133,7 @@ async fn custody_act(
                 CustodyAct::Claim => "claimed",
                 CustodyAct::CounterUpdate => "finalized",
             },
-            evidence.included_at()
+            evidence.final_at()
         );
 
         crate::prover_state::commit_after_inclusion(
@@ -5435,7 +5435,7 @@ async fn run_revert_job(
         };
         println!(
             "  revert: leg {leg_id} {side:?} reverted — {}",
-            evidence.included_at()
+            evidence.final_at()
         );
 
         // THE CACHE, AND ONLY NOW. Written before, a lost acknowledgement would
