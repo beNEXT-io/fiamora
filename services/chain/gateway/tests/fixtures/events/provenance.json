@@ -1,15 +1,16 @@
 {
- "what": "raw SCALE bytes of System.Events (Vec<EventRecord<RuntimeEvent>>) at each block's state, read once by state_getStorage(0x26aa\u2026c9d7, <hash>)",
+ "what": "raw SCALE bytes of System.Events (Vec<EventRecord<RuntimeEvent>>) at each block's state, read once by state_getStorage(0x26aa…c9d7, <hash>)",
  "node": "https://testnet-rpc.polymesh.live",
  "fetched_utc": "2026-09-11T21:40:33Z",
  "runtime_that_executed_them": 8001000,
  "purpose": "value-level corroboration that blocks produced under 8001000 decode with the 8001010 bindings (PR 9b, E1 commit 2)",
+ "hashes_verified_finalized": "all six block hashes equal chain_getBlockHash(number) on the finalized chain at head #25871126 (0xa414fcc3ef1a91366ee8971d4c40c2721f954fc06739814c362ceca78125fab8), read 2026-09-15T11:45:00Z — PR 10 G0 (F-10-r1-2): every fixture recorded from here is read at a finalized hash and says so",
  "blocks": {
   "25803994": {
    "hash": "0x28888f3aec053be763a3fe1ec96725d886ef48d995c9810153d651585c7e9b45",
    "bytes": 735,
    "sha256": "66a97edefd34e5c8dd7786e99539a2426d24c91465f58155a346d9fff91f74f2",
-   "carries": "SettlementCreated (S1 created; extrinsic 0x55c30e94\u2026)"
+   "carries": "SettlementCreated (S1 created; extrinsic 0x55c30e94…)"
   },
   "25805716": {
    "hash": "0xe39b4766d718ea42496b9310c2c8aaf7cf3ec5d916e6a4887a4c0583676581d0",
