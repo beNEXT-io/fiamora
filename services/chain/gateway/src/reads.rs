@@ -76,6 +76,19 @@ pub mod affirmation {
     pub const FINALIZED: u8 = 3;
 }
 
+/// `SettlementStatus` as the pallet stores it, by index.
+pub mod settlement {
+    /// Created; affirmations outstanding.
+    pub const PENDING: u8 = 0;
+    /// Every party affirmed; the receiver's claim and the sender's counter update are owed.
+    pub const EXECUTED: u8 = 1;
+    /// A party rejected it.
+    pub const REJECTED: u8 = 2;
+    /// Every party's final act landed. The pallet's `finalize()` prunes the legs and
+    /// every affirmation status at this moment; the state is what survives.
+    pub const FINALIZED: u8 = 3;
+}
+
 /// The asset tree's current root as the chain publishes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRootRead {

@@ -4399,6 +4399,60 @@ async fn sender_of(
     Ok(LegSender::Foreign)
 }
 
+/// THE CHAIN'S WORD FOR A LEG WHOSE FINAL ACT HAS ALREADY LANDED — F5 (PR 10, item 5).
+///
+/// Printed by the claim and the counter update when they converge instead of
+/// submitting. A result lost after inclusion (#115 — `FinalityTimeout`,
+/// `Dropped`) failed the job; the retry rebuilt the proof and resubmitted it,
+/// and the pallet refused the second final act with `AlreadyFinalized`
+/// (`set_party_status`, `pallets/confidential-assets/src/settlement.rs`): a
+/// party whose status is `Finalized` may not finalize again. The retry was
+/// failing a job whose work was done. Now the runner asks first, at the
+/// finalized head, and this is the word it prints when the answer is yes.
+pub const LEG_FINALIZED: &str = "LEG_FINALIZED";
+
+/// What the chain said when asked whether a party's final act has landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainSays {
+    /// Not final. Build the proof and submit it.
+    Proceed,
+    /// The party's leg is final on chain — the act landed. Converge; submit nothing.
+    AlreadyFinal,
+}
+
+/// Asks the chain, at the finalized head `reads` fixes, whether `party`'s final
+/// act on leg `leg_id` of `reference` has landed.
+///
+/// Two reads, because the pallet keeps two records and prunes one. While another
+/// party's final act is still owed, the party's own `LegAffirmationStatus` is
+/// `Finalized`. When the LAST party finalizes, `finalize()` removes every leg
+/// and every affirmation status and sets `SettlementState` to `Finalized` — so
+/// a counter update retried after a lost result finds no status at all, and
+/// only the settlement's state says why. The state is read first: it is the
+/// answer that survives the pruning, and when it says final nothing else is read.
+///
+/// A read that fails is an ERROR, never `Proceed`. A blind resubmit is the thing
+/// this exists to end, and "could not ask" is not "not final".
+pub async fn party_already_final(
+    reads: &impl crate::reads::ChainReads,
+    reference: &[u8; 32],
+    leg_id: u8,
+    party: crate::reads::LegParty,
+) -> Result<ChainSays> {
+    use crate::reads::{affirmation, settlement};
+    let state = reads.settlement_state(reference).await?;
+    if state.as_deref().and_then(|b| b.first().copied()) == Some(settlement::FINALIZED) {
+        return Ok(ChainSays::AlreadyFinal);
+    }
+    let status = reads
+        .leg_affirmation_status(reference, leg_id, party)
+        .await?;
+    if status == Some(affirmation::FINALIZED) {
+        return Ok(ChainSays::AlreadyFinal);
+    }
+    Ok(ChainSays::Proceed)
+}
+
 /// What the fifth act concluded.
 enum FifthAct {
     /// The account is registered for the asset — either it already was, or it
@@ -5080,7 +5134,35 @@ async fn custody_act(
         }
 
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
+        // ONE FINALIZED HEAD PER LEG (PR 10, 3(d) and item 5). The question
+        // below, the replica and the leg are all read at it — after the fifth
+        // act, so that a registration it just landed is in the head the
+        // replica is built from.
         let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+
+        // THE CHAIN IS ASKED BEFORE THE BUILD — F5 (PR 10, item 5). A claim or
+        // counter update retried after a lost result finds its act already
+        // landed; it converges and submits nothing, rather than building a
+        // proof the pallet will refuse with `AlreadyFinalized`. No evidence row
+        // is written here: the harvest carries the landed act's event, and a row
+        // this runner did not observe is not this runner's to invent.
+        let party = match side {
+            AffirmSide::Sender => crate::reads::LegParty::Sender,
+            AffirmSide::Receiver => crate::reads::LegParty::Receiver,
+        };
+        match party_already_final(&reads, &facts.reference.0, leg_id_u8, party).await? {
+            ChainSays::AlreadyFinal => {
+                println!(
+                    "  {}: leg {leg_id} already final on chain ({LEG_FINALIZED}) — converging, \
+                     nothing to submit",
+                    act.word()
+                );
+                acted += 1;
+                continue;
+            }
+            ChainSays::Proceed => {}
+        }
+
         let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
@@ -6036,6 +6118,118 @@ mod replica_tests {
             direct.root().unwrap().encode(),
             "the same leaves, the same root"
         );
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+    use crate::reads::{affirmation, keys, settlement, LegParty, Recorded, RecordedReads};
+
+    fn at() -> RecordedReads {
+        RecordedReads::at(
+            25_871_126,
+            polymesh_api_client::BlockHash::from_slice(&[7u8; 32]),
+        )
+    }
+
+    /// A settlement executed and awaiting its final acts — the state every
+    /// retried claim finds, and every counter update but the last.
+    fn executed(reference: &[u8; 32]) -> RecordedReads {
+        at().record(
+            keys::settlement_state(reference),
+            Recorded::Bytes(vec![settlement::EXECUTED]),
+        )
+    }
+
+    /// F5 — THE CHAIN SAYS WHEN A PARTY'S LEG IS ALREADY FINAL. A claim retried
+    /// after a lost result (#115) whose first attempt landed finds the
+    /// receiver's status Finalized on chain; the runner converges instead of
+    /// resubmitting a claim the pallet would refuse (`AlreadyFinalized`) and
+    /// failing the job over work already done.
+    #[tokio::test]
+    async fn the_chain_says_when_a_partys_leg_is_already_final() {
+        let reference = [0x5au8; 32];
+        // While another party's final act is owed, the party's own status says it.
+        for (status, expected) in [
+            (affirmation::FINALIZED, ChainSays::AlreadyFinal),
+            (affirmation::AFFIRMED, ChainSays::Proceed),
+            (affirmation::PENDING, ChainSays::Proceed),
+        ] {
+            let reads = executed(&reference).record(
+                keys::leg_affirmation_status(&reference, 0, LegParty::Receiver),
+                Recorded::U8(status),
+            );
+            assert_eq!(
+                party_already_final(&reads, &reference, 0, LegParty::Receiver)
+                    .await
+                    .unwrap(),
+                expected,
+                "status {status}"
+            );
+        }
+        // No status recorded for the party: nothing is final; proceed.
+        let reads = executed(&reference).record(
+            keys::leg_affirmation_status(&reference, 0, LegParty::Sender),
+            Recorded::Absent,
+        );
+        assert_eq!(
+            party_already_final(&reads, &reference, 0, LegParty::Sender)
+                .await
+                .unwrap(),
+            ChainSays::Proceed
+        );
+    }
+
+    /// THE LAST PARTY'S ACT PRUNED EVERY STATUS. The pallet's `finalize()`
+    /// removes the legs and every `LegAffirmationStatus` and leaves
+    /// `SettlementState = Finalized` — a counter update retried after the last
+    /// lost result finds no status at all. The state answers, and NO status is
+    /// read: none is recorded here, and a read nobody recorded is an error.
+    #[tokio::test]
+    async fn a_finalized_settlement_is_final_for_every_party_with_no_status_left() {
+        let reference = [0x5bu8; 32];
+        let reads = at().record(
+            keys::settlement_state(&reference),
+            Recorded::Bytes(vec![settlement::FINALIZED]),
+        );
+        assert_eq!(
+            party_already_final(&reads, &reference, 0, LegParty::Sender)
+                .await
+                .unwrap(),
+            ChainSays::AlreadyFinal
+        );
+    }
+
+    /// THE CHAIN COULD NOT BE ASKED — either read: an ERROR, never "proceed".
+    /// A blind resubmit is the thing this exists to end.
+    #[tokio::test]
+    async fn an_unreadable_answer_is_an_error_not_a_proceed() {
+        let reference = [0x5cu8; 32];
+        let reads = at().record(
+            keys::settlement_state(&reference),
+            Recorded::Unreadable("timed out".into()),
+        );
+        let err = party_already_final(&reads, &reference, 0, LegParty::Receiver)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("timed out"), "{err}");
+
+        let reads = executed(&reference).record(
+            keys::leg_affirmation_status(&reference, 0, LegParty::Receiver),
+            Recorded::Unreadable("timed out".into()),
+        );
+        let err = party_already_final(&reads, &reference, 0, LegParty::Receiver)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("timed out"), "{err}");
+    }
+
+    #[test]
+    fn the_word_the_runner_prints_is_the_constant() {
+        assert_eq!(LEG_FINALIZED, "LEG_FINALIZED");
     }
 }
 
