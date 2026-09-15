@@ -537,17 +537,6 @@ impl ChainRegistry {
 #[async_trait::async_trait]
 impl AccountAssetRegistry for ChainRegistry {
     async fn probe(&self, account_key: &[u8], asset: u32) -> Result<Registration> {
-        // A KEY THAT DOES NOT DECODE IS OUR FAILURE, not the chain's — and still
-        // not an answer. Unreadable, so the caller waits rather than concludes.
-        let key: crate::polymesh::types::polymesh_dart::bp::keys::AccountPublicKey =
-            match Decode::decode(&mut &account_key[..]) {
-                Ok(k) => k,
-                Err(e) => {
-                    return Ok(Registration::Unreadable(format!(
-                        "the account key did not decode: {e}"
-                    )))
-                }
-            };
         let api = match tokio::time::timeout(
             std::time::Duration::from_secs(20),
             crate::Api::new(&self.node_ws),
@@ -562,25 +551,25 @@ impl AccountAssetRegistry for ChainRegistry {
                 ))
             }
         };
-        // THE STORAGE, NOT THE TREE. `AccountAssetRegistrations` is the pallet's
-        // own record — "the chain must prevent the same account from registering
-        // the same asset multiple times" — a double map keyed account then asset.
-        // Asking the tree instead (is the initial leaf present?) would answer the
-        // same question through our replica, which is one more thing that can be
-        // stale.
-        match api
-            .query()
-            .confidential_assets()
-            .account_asset_registrations(key, asset)
-            .await
-        {
-            // A `ValueQuery` double map: the chain answers `true` for a registered
-            // pair and `false` for one it has never seen. The compiler, not a
-            // guess, is what said so — a first draft matched `Option`.
+        // THE STORAGE, NOT THE TREE — through the seam, at the finalized head
+        // (PR 10, G1). `AccountAssetRegistrations` is the pallet's own record —
+        // "the chain must prevent the same account from registering the same
+        // asset multiple times" — a `ValueQuery` double map: `true` for a
+        // registered pair, `false` for one it has never seen. Asking the tree
+        // instead (is the initial leaf present?) would answer the same question
+        // through our replica, which is one more thing that can be stale. A key
+        // that does not decode is our failure, not the chain's — and still not
+        // an answer: the seam's read errors, and an error is Unreadable.
+        use crate::reads::ChainReads as _;
+        let reads = match crate::reads::LiveReads::at_finalized(&api).await {
+            Ok(reads) => reads,
+            Err(e) => return Ok(Registration::Unreadable(format!("{e:#}"))),
+        };
+        match reads.account_asset_registered(account_key, asset).await {
             Ok(true) => Ok(Registration::Registered),
             Ok(false) => Ok(Registration::NotRegistered),
             Err(e) => Ok(Registration::Unreadable(format!(
-                "AccountAssetRegistrations was unreadable: {e}"
+                "AccountAssetRegistrations was unreadable: {e:#}"
             ))),
         }
     }

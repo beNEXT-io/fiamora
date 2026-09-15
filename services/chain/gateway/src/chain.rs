@@ -1325,6 +1325,12 @@ impl crate::burst::BurstProgress for DbProgress<'_> {
         crate::reconcile::record_evidence(self.db, self.tenant_id, self.chain_asset_id, evidence)
             .await
     }
+
+    async fn state(&mut self, state: crate::burst::BurstState) -> Result<()> {
+        crate::reconcile::set_state(self.db, self.tenant_id, self.chain_asset_id, state).await?;
+        println!("  burst_state → {}", state.as_str());
+        Ok(())
+    }
 }
 
 /// THE KINDS THIS WORKER DRAINS, IN DEPENDENCY ORDER.
@@ -1924,13 +1930,9 @@ async fn run_tokenize_job(
 
     let mut ctx = crate::burst::BurstContext::open(config, master, &subject_label).await?;
 
-    crate::reconcile::set_state(
-        db,
-        job.tenant_id,
-        chain_asset.id,
-        crate::burst::BurstState::Registering,
-    )
-    .await?;
+    // THE STATE IS WRITTEN FROM INSIDE `run` (5(b)), at each step's entry, through
+    // `DbProgress::state` — not here, before the first step, and then nowhere
+    // until `complete`.
     let mut progress = DbProgress {
         db,
         tenant_id: job.tenant_id,

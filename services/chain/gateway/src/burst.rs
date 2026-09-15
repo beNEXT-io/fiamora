@@ -299,6 +299,17 @@ pub trait BurstProgress {
     /// burst. The rows are append-only (rule 3), so a genuinely repeated step
     /// appends a second row, which is honest — it was a second extrinsic.
     async fn step_confirmed(&mut self, evidence: &Evidence) -> Result<()>;
+
+    /// The burst has entered a state — `chain_assets.burst_state`, written from
+    /// INSIDE `run` at the step boundary that makes it true (PR 10, item 6, 5(b)).
+    ///
+    /// The runner used to write `registering` before `run` and `complete` after
+    /// it, and nothing in between: a burst that died at any step, and a burst
+    /// whose `create_asset` had landed, both read `registering` — the second with
+    /// an asset id beside it. `Step::entering` names the state each step enters;
+    /// `run` announces it before the step runs, so the row says what the burst
+    /// is doing while it does it.
+    async fn state(&mut self, state: BurstState) -> Result<()>;
 }
 
 /// For callers with nothing to persist into — the by-hand `tokenize` driver.
@@ -313,6 +324,9 @@ impl BurstProgress for NoProgress {
         Ok(())
     }
     async fn step_confirmed(&mut self, _evidence: &Evidence) -> Result<()> {
+        Ok(())
+    }
+    async fn state(&mut self, _state: BurstState) -> Result<()> {
         Ok(())
     }
 }
@@ -1055,7 +1069,41 @@ pub async fn create_asset(ctx: &mut BurstContext, code: &str) -> Result<(u32, Op
     Ok((before, Some(evidence)))
 }
 
+/// What step 3 does, decided from the chain's answer — 5(a) (PR 10, item 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepThree {
+    /// The chain holds no registration for the pair: build the proof and submit.
+    Submit,
+    /// The chain already holds it — a previous attempt landed and the result
+    /// was lost (#115). Nothing to submit; resume past the step.
+    Skip,
+    /// The chain could not be asked. Nothing is built on a guess; the burst
+    /// stops here and the job retries.
+    Halt(String),
+}
+
+/// Decides step 3 from the read of `AccountAssetRegistrations((account, asset))`.
+///
+/// Pure, so the three arms are pinned without a node. `register_account_assets`
+/// is not idempotent on the pallet's side — "the chain must prevent the same
+/// account from registering the same asset multiple times" — so a resumed burst
+/// whose first attempt landed step 3 and lost the result used to resubmit it
+/// blind and fail on the refusal. Step 1 already asks (`settlement_exists`,
+/// C30); step 3 now asks the same way. `Unreadable` HALTS: "could not ask" is
+/// not "not registered", exactly as the fifth act's probe holds (ruling 45).
+pub fn step_three_action(read: Result<bool>) -> StepThree {
+    match read {
+        Ok(true) => StepThree::Skip,
+        Ok(false) => StepThree::Submit,
+        Err(e) => StepThree::Halt(format!("{e:#}")),
+    }
+}
+
 /// Step 4a — register the issuer's account against the asset.
+///
+/// Idempotent by asking the chain, not by a local flag (C30, and 5(a)): the
+/// pair's `AccountAssetRegistrations` entry is read at the finalized head
+/// through the seam, and [`step_three_action`] says whether to submit.
 pub async fn register_account_assets(
     ctx: &mut BurstContext,
     asset_id: u32,
@@ -1066,6 +1114,23 @@ pub async fn register_account_assets(
     // Structural beats audited: the gate IS the door.
     crate::warm_dart_parameters();
     use polymesh_dart::{BatchedAccountAssetRegistrationProof, PolymeshLimits};
+
+    // ASK THE CHAIN FIRST (5(a)). The account key as the chain stores it, the
+    // registry as the chain holds it, at the finalized head.
+    use crate::reads::ChainReads as _;
+    let account_key = ctx.subject_keys.inner().public_keys().acct.encode();
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    match step_three_action(reads.account_asset_registered(&account_key, asset_id).await) {
+        StepThree::Submit => {}
+        StepThree::Skip => {
+            println!("  issuer already registered for asset {asset_id} — resuming past this step");
+            return Ok((Vec::new(), None));
+        }
+        StepThree::Halt(why) => anyhow::bail!(
+            "register_account_assets: could not ask whether the issuer is registered for \
+             asset {asset_id} — {why}; nothing was submitted"
+        ),
+    }
 
     // ChaCha20 seeded from the OS, not `thread_rng()`. `thread_rng` is `Rc`-backed
     // and therefore not `Send`, so holding one across an `.await` does not
@@ -1177,6 +1242,21 @@ pub enum Step {
     MintAsset,
 }
 
+impl Step {
+    /// The state the burst enters when this step begins — `None` when the state
+    /// does not move (the mint is still `minting`). 5(b): `run` announces it
+    /// through `BurstProgress::state` before the step runs, so the row never
+    /// says `registering` once `create_asset` has landed.
+    pub fn entering(self) -> Option<BurstState> {
+        match self {
+            Step::RegisterAccounts => Some(BurstState::Registering),
+            Step::CreateAsset => Some(BurstState::Creating),
+            Step::RegisterAccountAssets => Some(BurstState::Minting),
+            Step::MintAsset => None,
+        }
+    }
+}
+
 /// WHICH STEPS THIS ATTEMPT WILL RUN — the C10 adoption, decided in one place.
 ///
 /// # Why a plan rather than four `if`s inside `run`
@@ -1235,6 +1315,10 @@ pub async fn run(
 
     for (i, step) in steps.iter().enumerate() {
         let n = i + 1;
+        // THE STATE, AS IT BECOMES TRUE (5(b)) — before the step, from here.
+        if let Some(state) = step.entering() {
+            progress.state(state).await?;
+        }
         let confirmed = match step {
             Step::RegisterAccounts => {
                 println!("\n[{n}/{total}] register_accounts");
@@ -1942,6 +2026,53 @@ mod tests {
         let resumed = plan(Some(14));
         let skipped: Vec<_> = first.iter().filter(|s| !resumed.contains(s)).collect();
         assert_eq!(skipped, vec![&Step::CreateAsset]);
+    }
+
+    /// 5(a) — STEP 3 ASKS THE CHAIN, and the three answers are three actions.
+    /// `register_account_assets` is not idempotent on the pallet's side: a second
+    /// registration of a pair is a dispatch error and a fee, and a resumed burst
+    /// whose first attempt landed step 3 and lost the result (#115) used to
+    /// resubmit it blind. The chain's `AccountAssetRegistrations` decides —
+    /// and "could not ask" HALTS. It is not "not registered".
+    #[test]
+    fn step_three_is_decided_by_the_chains_answer_and_halts_when_it_cannot_ask() {
+        assert_eq!(step_three_action(Ok(true)), StepThree::Skip);
+        assert_eq!(step_three_action(Ok(false)), StepThree::Submit);
+        match step_three_action(Err(anyhow::anyhow!(
+            "read AccountAssetRegistrations: timed out"
+        ))) {
+            StepThree::Halt(why) => assert!(why.contains("timed out"), "{why}"),
+            other => panic!("an unreadable answer must halt, not {other:?}"),
+        }
+    }
+
+    /// 5(b) — THE STATE MOVES WITH THE STEPS, from inside `run`. `burst_state`
+    /// used to be written to `registering` by the runner before `run` and to
+    /// `complete` after it, so a burst that died anywhere in between — and a
+    /// burst whose `create_asset` had LANDED — read `registering` with an asset
+    /// id beside it. Each step names the state it enters; `run` announces it
+    /// before the step, and the plan is what pins the order.
+    #[test]
+    fn the_state_a_burst_reads_after_create_asset_landed_is_never_registering() {
+        let entered: Vec<BurstState> = plan(None).iter().filter_map(|s| s.entering()).collect();
+        assert_eq!(
+            entered,
+            vec![
+                BurstState::Registering,
+                BurstState::Creating,
+                BurstState::Minting
+            ]
+        );
+        // The step after `create_asset` moves the state past `registering`.
+        assert_eq!(
+            Step::RegisterAccountAssets.entering(),
+            Some(BurstState::Minting)
+        );
+        // The mint is still minting; no state to enter.
+        assert_eq!(Step::MintAsset.entering(), None);
+        // A resume adopts the id and never re-enters `creating`.
+        let resumed: Vec<BurstState> = plan(Some(14)).iter().filter_map(|s| s.entering()).collect();
+        assert_eq!(resumed, vec![BurstState::Registering, BurstState::Minting]);
     }
 
     const PARTICIPATION_A: &str = "aa111111-1111-4111-8111-111111111111";
