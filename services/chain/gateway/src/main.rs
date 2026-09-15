@@ -27,6 +27,9 @@ fn main() -> Result<()> {
 
     match command.as_str() {
         "chain-info" => chain_info(),
+        // THE Q6 RE-MEASURE (PR 10, item 2). Offline: a leg encrypted and
+        // decrypted in-process, three vantages, the curve printed whole.
+        "bench-decrypt" => fiamora_chain_gateway::bench::run(),
         "config-check" => config_check(),
         "emit-health-json" => fiamora_chain_gateway::chain::emit_health_json(),
         "vendor-metadata" => fiamora_chain_gateway::chain::vendor_metadata(),

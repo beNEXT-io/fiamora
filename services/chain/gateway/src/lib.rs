@@ -63,6 +63,7 @@ pub use generated::polymesh;
 pub use polymesh::*;
 pub use polymesh_api_client::{ChainApi, Client};
 
+pub mod bench;
 pub mod boot;
 
 pub mod burst;
