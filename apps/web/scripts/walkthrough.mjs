@@ -503,7 +503,8 @@ try {
   }
   for (const e of evidence) {
     assert(e.block_hash && e.block_number > 0, `${e.step} has no block`);
-    log(`${e.step.padEnd(24)} https://polymesh-testnet.subscan.io/block/0x${e.block_hash}`);
+    // BY NUMBER, as every other link (PR 10, 3(c)); the hash beside it.
+    log(`${e.step.padEnd(24)} https://polymesh-testnet.subscan.io/block/${e.block_number} · hash 0x${e.block_hash}`);
   }
 
   // SUPPLY TWICE, FROM TWO SOURCES (C49). `supply` is what the operator asked

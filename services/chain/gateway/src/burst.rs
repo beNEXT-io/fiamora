@@ -118,11 +118,14 @@ impl Evidence {
         )
     }
 
-    /// The link the founder opens. Testnet subscan, by block.
+    /// The link the founder opens. Testnet subscan, BY BLOCK NUMBER (PR 10,
+    /// 3(c)): a number resolves on the witness once finality has passed,
+    /// always; the hash is our claim, printed beside it to compare — a hash
+    /// recorded at inclusion named a block the chain abandoned (F-S6-1).
     pub fn subscan(&self) -> String {
         format!(
             "https://polymesh-testnet.subscan.io/block/{}",
-            self.block_hash
+            self.block_number
         )
     }
 }
@@ -1837,6 +1840,26 @@ mod tests {
     use super::*;
     use polymesh_dart::SettlementBuilder;
     use serde_json::json;
+
+    /// PR 10, 3(c) — THE EXPLORER LINK IS BY BLOCK NUMBER. A number resolves on
+    /// the witness once finality has passed, always; a hash we stored at
+    /// inclusion may name a block the chain abandoned (F-S6-1), and the link
+    /// built from it was dead at Sitting Six.
+    #[test]
+    fn the_subscan_link_is_by_block_number_never_by_hash() {
+        let e = Evidence {
+            step: "x",
+            extrinsic_hash: vec![0xab],
+            block_hash: format!("0x{}", "eb".repeat(32)),
+            block_number: 25_833_460,
+            events: Vec::new(),
+        };
+        assert_eq!(
+            e.subscan(),
+            "https://polymesh-testnet.subscan.io/block/25833460"
+        );
+        assert!(!e.subscan().contains("0xeb"), "never the hash in the link");
+    }
 
     /// P38 — the inclusion line, and the one case that must not fabricate a block.
     #[test]

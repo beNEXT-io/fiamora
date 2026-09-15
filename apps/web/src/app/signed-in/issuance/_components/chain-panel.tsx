@@ -107,11 +107,17 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
                     {`${row.superseded} earlier row${row.superseded === 1 ? "" : "s"} superseded`}
                   </span>
                 ) : null}
-                {/* THE INDEPENDENT WITNESS. Built from the block hash the
-                    watcher stored, so the link resolves to the block the
-                    evidence names — not to a search. */}
+                {/* THE INDEPENDENT WITNESS, BY BLOCK NUMBER (PR 10, 3(c)). A
+                    number resolves on the explorer once finality has passed,
+                    always; a hash we stored at inclusion named a block the
+                    chain abandoned (F-S6-1) and the link built from it was
+                    dead. The stored hash is our claim, shown beside the link
+                    so a reader can compare the two. */}
+                <span className="font-mono text-xs text-neutral-500">
+                  {`block hash ${truncate(row.blockHash)}`}
+                </span>
                 <a
-                  href={`https://polymesh-testnet.subscan.io/block/${row.blockHash}`}
+                  href={`https://polymesh-testnet.subscan.io/block/${row.blockNumber.toString()}`}
                   className="text-xs underline"
                   rel="noreferrer noopener"
                   target="_blank"

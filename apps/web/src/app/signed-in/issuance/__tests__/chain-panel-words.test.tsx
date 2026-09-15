@@ -242,4 +242,12 @@ describe("the burst's evidence names the rows a correction superseded", () => {
   it("says nothing when the row superseded none", () => {
     expect(render(0)).not.toContain("superseded");
   });
+
+  /** PR 10, 3(c) — the link BY NUMBER, the stored hash beside it. */
+  it("links the block by number and shows the stored hash beside it", () => {
+    const html = render(0);
+    expect(html).toContain('href="https://polymesh-testnet.subscan.io/block/25833460"');
+    expect(html).toContain("0xb1b1b1b1…b1b1b1");
+    expect(html).not.toContain(`/block/0x${"b1".repeat(32)}`);
+  });
 });
