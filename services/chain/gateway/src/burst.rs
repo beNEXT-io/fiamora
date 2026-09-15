@@ -391,6 +391,19 @@ pub const READ_RUNTIME_VERSION: &str = "reading the runtime version";
 pub const READ_DART_PARAMETERS: &str = "reading the chain's DART parameters";
 #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_SIGNER_DID: &str = "reading the signing account's DID";
+/// `named` for a read that comes through the seam — an `anyhow` future, which
+/// `named`'s `E: std::error::Error` bound does not admit. Same sentence: the
+/// read is named, and nothing went out.
+pub async fn named_read<T>(
+    what: impl std::fmt::Display,
+    read: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    read.await
+        .with_context(|| format!("{what} — no extrinsic was submitted"))
+}
+
+/// The asset root read, named (22g.3).
+pub const READ_ASSET_ROOT: &str = "reading the asset tree's current root";
 #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_TREE_HEIGHT: &str = "reading the account tree's height";
 #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
@@ -772,12 +785,11 @@ pub struct AssetRootAtBlock {
 /// The age is checked here rather than reported: a root already past its window
 /// cannot produce a usable proof, and finding that out after a fee is the
 /// discovery C31 exists to prevent.
-pub async fn current_asset_root(ctx: &BurstContext) -> Result<AssetRootAtBlock> {
-    let published = ctx
-        .api
-        .query()
-        .confidential_assets()
-        .asset_curve_tree_current_root()
+pub async fn current_asset_root(reads: &impl crate::reads::ChainReads) -> Result<AssetRootAtBlock> {
+    // AT THE FINALIZED HEAD, through the seam (PR 10, 3(d)): the proof binds
+    // to a root the finalized chain published, never to one a fork can take
+    // away — the pallet keeps a root history and refuses a root it never had.
+    let published = named_read(READ_ASSET_ROOT, reads.asset_tree_current_root())
         .await?
         .context("the chain published no asset root")?;
 
@@ -785,14 +797,14 @@ pub async fn current_asset_root(ctx: &BurstContext) -> Result<AssetRootAtBlock> 
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock is after 1970")
         .as_millis() as u64;
-    let age = crate::chain::age_from_moment(now_ms, published.timestamp.timestamp);
+    let age = crate::chain::age_from_moment(now_ms, published.timestamp_ms);
     crate::replica::check_age(crate::replica::Tree::Asset, age)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-    let root = Decode::decode(&mut &published.root.encode()[..])
-        .context("asset root into the prover's type")?;
+    let root =
+        Decode::decode(&mut &published.root[..]).context("asset root into the prover's type")?;
     Ok(AssetRootAtBlock {
-        block_number: published.timestamp.block_number,
+        block_number: published.block_number,
         root,
         age,
     })
@@ -1118,7 +1130,8 @@ pub async fn mint_asset(
     // THE REPLICA, BUILT AT SUBMISSION AND CHECKED BEFORE USE (C44, C31). A
     // membership proof is built against a curve-tree root, and a root that has
     // moved makes the proof invalid — so the tree is read now rather than cached.
-    let tree = crate::chain::build_account_replica(&ctx.api).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    let tree = crate::chain::build_account_replica(&reads).await?;
 
     let proof =
         AssetMintingProof::<PolymeshLimits, polymesh_dart::curve_tree::AccountTreeConfig>::new(
@@ -1343,18 +1356,14 @@ pub async fn submit_mediator_affirmation(
 /// failure is a round trip and a rejected extrinsic in the permanent record
 /// rather than a question we could have asked first.
 pub async fn read_settlement_leg(
-    ctx: &BurstContext,
+    reads: &impl crate::reads::ChainReads,
     settlement: polymesh_dart::SettlementRef,
     leg_id: u8,
 ) -> Result<polymesh_dart::LegEncrypted> {
-    let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
-        Decode::decode(&mut &settlement.encode()[..])
-            .context("the reference as the chain's own type")?;
-    let raw = ctx
-        .api
-        .query()
-        .confidential_assets()
-        .settlement_legs(chain_ref, leg_id)
+    // THE SAME FINALIZED STATE AS THE ROOT (PR 10, 3(d)): the ciphertext the
+    // proof is built against and the tree it is proved in are one head.
+    let raw = reads
+        .settlement_leg(&settlement.0, leg_id)
         .await
         .with_context(|| format!("{READ_SETTLEMENT_LEG} {leg_id} — no extrinsic was submitted"))?
         .with_context(|| {
@@ -1363,7 +1372,7 @@ pub async fn read_settlement_leg(
                  finalized, which cleans its legs up"
             )
         })?;
-    Decode::decode(&mut &raw.encode()[..]).context("the leg as the prover's type")
+    Decode::decode(&mut &raw[..]).context("the leg as the prover's type")
 }
 
 /// The account-tree config every affirmation in this slice proves against.
@@ -2186,6 +2195,108 @@ mod tests {
         // A read the stand-in cannot answer is an ERROR, never "does not exist":
         // "not found" and "could not ask" are the two facts C30 keeps apart.
         assert!(settlement_exists(&reads, &[0x33u8; 32]).await.is_err());
+    }
+
+    /// 3(d) — THE ASSET ROOT AT THE FINALIZED HEAD, through the seam: the
+    /// prover binds its settlement proof to the root the finalized chain
+    /// published, never to one a fork can take away. Fresh and stale.
+    #[tokio::test]
+    async fn current_asset_root_reads_the_root_at_the_finalized_head() {
+        use crate::reads::{keys, AssetRootRead, Recorded, RecordedReads};
+        crate::warm_dart_parameters();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_millis() as u64;
+        let root = empty_asset_root();
+        let fresh = RecordedReads::at(
+            25_871_126,
+            polymesh_api_client::BlockHash::from_slice(&[7u8; 32]),
+        )
+        .record(
+            keys::ASSET_TREE_CURRENT_ROOT,
+            Recorded::AssetRoot(AssetRootRead {
+                block_number: 25_871_100,
+                timestamp_ms: now_ms - 1_000,
+                root: root.encode(),
+            }),
+        );
+        let read = current_asset_root(&fresh).await.expect("a fresh root");
+        assert_eq!(read.block_number, 25_871_100);
+        assert!(
+            read.age < std::time::Duration::from_secs(60),
+            "{:?}",
+            read.age
+        );
+        assert_eq!(read.root.encode(), root.encode(), "the root, as published");
+
+        // Older than the asset window (24 h): refused BEFORE a proof is built.
+        let stale = RecordedReads::at(1, polymesh_api_client::BlockHash::from_slice(&[7u8; 32]))
+            .record(
+                keys::ASSET_TREE_CURRENT_ROOT,
+                Recorded::AssetRoot(AssetRootRead {
+                    block_number: 1,
+                    timestamp_ms: now_ms - 2 * 24 * 3600 * 1000,
+                    root: root.encode(),
+                }),
+            );
+        assert!(
+            current_asset_root(&stale).await.is_err(),
+            "a stale root is refused"
+        );
+    }
+
+    /// 3(d) — A LEG READ AT THE SAME FINALIZED STATE AS THE ROOT, through the seam.
+    #[tokio::test]
+    async fn read_settlement_leg_decodes_the_seams_bytes_and_names_a_cleared_leg() {
+        use crate::reads::{keys, Recorded, RecordedReads};
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        crate::warm_dart_parameters();
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .unwrap();
+        let a = source
+            .confidential(&DerivationLabel::issuer("l-1"))
+            .unwrap();
+        let b = source
+            .confidential(&DerivationLabel::investor("l-2"))
+            .unwrap();
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(3, &[(p.acct, p.enc)], &[p.enc]).unwrap();
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().unwrap();
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            a.inner().public_keys().enc,
+            b.inner().public_keys().enc,
+            3,
+            5,
+        )
+        .unwrap()
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .unwrap();
+        let reference = polymesh_dart::SettlementRef([0x5au8; 32]);
+        let reads = RecordedReads::at(9, polymesh_api_client::BlockHash::from_slice(&[9u8; 32]))
+            .record(
+                keys::settlement_leg(&reference.0, 0),
+                Recorded::Bytes(encrypted.encode()),
+            )
+            .record(keys::settlement_leg(&reference.0, 1), Recorded::Absent);
+        let leg = read_settlement_leg(&reads, reference, 0)
+            .await
+            .expect("the leg");
+        assert_eq!(
+            leg.encode(),
+            encrypted.encode(),
+            "decoded from the seam's bytes, byte for byte"
+        );
+        let err = read_settlement_leg(&reads, reference, 1)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("holds no leg 1"), "{err}");
     }
 
     /// THE MEDIATOR'S AFFIRMATION, BUILT OFFLINE — the first proof this PR signs.

@@ -535,46 +535,34 @@ pub async fn onboard_identity() -> Result<()> {
 /// `set_block_number` is not decoration: the proof carries the root's block, and
 /// a tree that does not know which block it represents produces a proof the
 /// pallet cannot match against its own history.
-pub async fn build_account_replica(api: &Api) -> Result<Replica> {
-    use crate::burst::{named, READ_NEXT_LEAF, READ_TREE_HEIGHT, READ_TREE_UPDATE};
+pub async fn build_account_replica(reads: &impl crate::reads::ChainReads) -> Result<Replica> {
+    use crate::burst::{named_read, READ_NEXT_LEAF, READ_TREE_HEIGHT, READ_TREE_UPDATE};
     // EVERY READ NAMED (22g.3): the replica precedes every submit, so a read
-    // that times out here says which one, and that nothing went out.
-    let height = named(
-        READ_TREE_HEIGHT,
-        api.query()
-            .confidential_assets()
-            .account_curve_tree_height(),
-    )
-    .await?;
-    let next = named(
-        READ_NEXT_LEAF,
-        api.query().confidential_assets().next_account_leaf_index(),
-    )
-    .await?;
+    // that times out here says which one, and that nothing went out. AT THE
+    // FINALIZED HEAD, through the seam (PR 10, 3(d)): with `confirm()` waiting
+    // for finality, the next act's replica read this way holds the previous
+    // act's leaf, and never a leaf a fork takes away.
+    let height = named_read(READ_TREE_HEIGHT, reads.account_tree_height()).await?;
+    let next = named_read(READ_NEXT_LEAF, reads.next_account_leaf_index()).await?;
 
     let mut tree = Replica::new(height)?;
     for i in 0..next {
-        if let Some(leaf) = named(
+        if let Some(leaf) = named_read(
             format!("reading account leaf {i} of {next}"),
-            api.query().confidential_assets().account_leaves(i),
+            reads.account_leaf(i),
         )
         .await?
         {
-            tree.insert(Decode::decode(&mut &leaf.encode()[..])?)?;
+            tree.insert(Decode::decode(&mut &leaf[..])?)?;
         }
     }
 
-    let update = named(
-        READ_TREE_UPDATE,
-        api.query()
-            .confidential_assets()
-            .account_curve_tree_last_update(),
-    )
-    .await?;
-    tree.set_block_number(update.block_number)?;
+    let update = named_read(READ_TREE_UPDATE, reads.account_tree_last_update_block()).await?;
+    tree.set_block_number(update)?;
+    let (head, hash) = reads.at();
     println!(
-        "  replica: {next} leaves, root at block {}",
-        update.block_number
+        "  replica: {next} leaves, root at block {update} · read at finalized #{head} 0x{}…",
+        &hex::encode(hash.0)[..8]
     );
     Ok(tree)
 }
@@ -1113,7 +1101,9 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
     println!("account    : 0x{}", hex::encode(&derived_acct));
     println!("entity     : {}", row.legal_entity_id);
 
-    let tree = build_account_replica(&ctx.api).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+
+    let tree = build_account_replica(&reads).await?;
     let next_leaf = ctx
         .api
         .query()
@@ -1822,7 +1812,8 @@ async fn run_settle_job(
                 // read, checked against C31's 24h window, never cached — a proof
                 // binds to the root it was built against, so a stale one fails at
                 // submission for a reason nothing local can see.
-                let asset_root = crate::burst::current_asset_root(&ctx).await?;
+                let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+                let asset_root = crate::burst::current_asset_root(&reads).await?;
                 let built = crate::burst::build_settlement_proof(
                     &ctx,
                     on_chain_asset_id,
@@ -2364,7 +2355,9 @@ async fn full_status(config: &Config, instance: &str) -> Result<crate::reconcile
         .await?
         .context("no published account root")?;
 
-    let tree = build_account_replica(&api).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&api).await?;
+
+    let tree = build_account_replica(&reads).await?;
     let local = tree.root()?.encode();
     let published = chain_root.root.encode();
     // The same pure comparison the gate tests drive with committed bytes.
@@ -2954,7 +2947,8 @@ async fn run_mediate_job(
     // it is what the mediator's own encryption slice is carved out of, and a
     // local copy could be stale in a way the proof would not survive.
     let leg_id: u8 = 0;
-    let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id).await?;
     let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id);
 
     let proof = crate::burst::build_mediator_affirmation(
@@ -3113,7 +3107,9 @@ pub async fn stranger_raise(tag: &str, on_chain_asset: &str, tokens: &str) -> Re
         }
     );
 
-    let root = crate::burst::current_asset_root(&ctx).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+
+    let root = crate::burst::current_asset_root(&reads).await?;
     let built = crate::burst::build_stranger_settlement(
         &ctx.subject_keys,
         &receiver,
@@ -3750,7 +3746,8 @@ pub async fn mediator_reject_inner(
     )
     .await?;
     let leg_id: u8 = 0;
-    let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id).await?;
     let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id);
     let proof = crate::burst::build_mediator_affirmation(
         &leg_ref,
@@ -3995,7 +3992,8 @@ pub async fn sender_affirm(settlement_uuid: &str) -> Result<()> {
 
         let mut ctx = crate::burst::BurstContext::open(&config, &master, &label).await?;
         // FRESH PER PROOF (F-A) — the proof binds to the tree as it stands now.
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
             &db,
@@ -4016,7 +4014,7 @@ pub async fn sender_affirm(settlement_uuid: &str) -> Result<()> {
         .await?;
         println!("  state      : resolved from {:?}", resolved.source);
 
-        let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id_u8).await?;
+        let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id_u8);
         let proof = crate::burst::build_sender_affirmation(
             &ctx.subject_keys,
@@ -4234,7 +4232,8 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
                 .await?;
         // STALENESS IS REPORTED, NEVER SILENTLY SERVED. `is_current` is the
         // leaf-and-nullifier pair: present in the tree AND unspent.
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
 
         // ABSENT IS NOT UNKNOWABLE — ruling 39.
@@ -4750,7 +4749,8 @@ async fn run_affirm_job(
         }
 
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
             db,
@@ -4769,7 +4769,8 @@ async fn run_affirm_job(
         )
         .await?;
 
-        let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref_typed, leg_id_u8).await?;
+        let leg =
+            crate::burst::read_settlement_leg(&reads, settlement_ref_typed, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(settlement_ref_typed, leg_id_u8);
 
         let evidence = match side {
@@ -5079,7 +5080,8 @@ async fn custody_act(
         }
 
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
             db,
@@ -5098,7 +5100,7 @@ async fn custody_act(
         )
         .await?;
 
-        let leg = crate::burst::read_settlement_leg(&ctx, facts.reference, leg_id_u8).await?;
+        let leg = crate::burst::read_settlement_leg(&reads, facts.reference, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(facts.reference, leg_id_u8);
 
         let evidence = match act {
@@ -5374,7 +5376,8 @@ async fn run_revert_job(
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
         // THE REPLICA IS FRESH PER PROOF (F-A) — and per LEG, because each leg's
         // proof binds to the tree as it stands when that proof is built.
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
             db,
@@ -5401,7 +5404,7 @@ async fn run_revert_job(
             resolved.source
         );
 
-        let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id_u8).await?;
+        let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id_u8);
         let evidence = match side {
             AffirmSide::Sender => {
@@ -5973,6 +5976,67 @@ async fn run_ingest_job(
 
     println!("  ingest: settlement {settlement_id} {disposition} with {written} leg(s)");
     Ok(JobOutcome::Done)
+}
+
+#[cfg(test)]
+mod replica_tests {
+    use super::*;
+    use crate::keys::{DerivationLabel, MasterKeySource as _};
+    use crate::reads::{keys, Recorded, RecordedReads};
+    use codec::Encode;
+
+    /// 3(d) — THE REPLICA IS BUILT FROM THE SEAM'S READS, at the finalized head:
+    /// the same leaves through the recorded stand-in give the same root as a
+    /// tree built directly, and the tree knows the block the chain last
+    /// updated it at. With `confirm()` waiting for finality (3(a)), the next
+    /// act's replica read this way holds the previous act's leaf.
+    #[tokio::test]
+    async fn the_replica_is_built_from_the_seams_reads() {
+        crate::warm_dart_parameters();
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let did = [4u8; 32];
+        let leaves: Vec<Vec<u8>> = ["r-1", "r-2"]
+            .iter()
+            .map(|tag| {
+                let keys = source
+                    .confidential(&DerivationLabel::investor(tag))
+                    .unwrap();
+                let (state, _) = keys.inner().init_asset_state(3, 0, &did).unwrap();
+                state
+                    .current_commitment()
+                    .unwrap()
+                    .as_leaf_value()
+                    .unwrap()
+                    .encode()
+            })
+            .collect();
+
+        let mut direct = Replica::new(2).unwrap();
+        for l in &leaves {
+            direct
+                .insert(codec::Decode::decode(&mut &l[..]).unwrap())
+                .unwrap();
+        }
+        direct.set_block_number(77).unwrap();
+
+        let reads = RecordedReads::at(
+            25_871_126,
+            polymesh_api_client::BlockHash::from_slice(&[7u8; 32]),
+        )
+        .record(keys::ACCOUNT_TREE_HEIGHT, Recorded::U8(2))
+        .record(keys::NEXT_ACCOUNT_LEAF_INDEX, Recorded::U64(2))
+        .record(keys::account_leaf(0), Recorded::Bytes(leaves[0].clone()))
+        .record(keys::account_leaf(1), Recorded::Bytes(leaves[1].clone()))
+        .record(keys::ACCOUNT_TREE_LAST_UPDATE_BLOCK, Recorded::U32(77));
+        let replica = build_account_replica(&reads).await.expect("the replica");
+        assert_eq!(
+            replica.root().unwrap().encode(),
+            direct.root().unwrap().encode(),
+            "the same leaves, the same root"
+        );
+    }
 }
 
 #[cfg(test)]
