@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0053 (54 files), branch feat/spec-0004-pr9b-runtime-boundary at E1 (PR 9b), snapshot 0053_snapshot.json sha256 1bf6abb73f18cebb32592bf7cbd30a6356360287e11afe00a09a99493fdda7bb
-// Snapshot id f6239241-531f-4a1c-9c47-07f0da7ee70b (prev 08455d60-9063-461a-a626-ce3919837ad1); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0054 (55 files), branch feat/spec-0004-pr10-vantage-table at G2 (PR 10), snapshot 0054_snapshot.json sha256 640dbc5f4e3ece88b1bbb0591b385c7908c59b55501648ac70191de861376033
+// Snapshot id 5f454879-6c68-49b6-87f6-cbb4472e31a6 (prev f6239241-531f-4a1c-9c47-07f0da7ee70b); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0053 (54 files), branch feat/spec-0004-pr9b-runtime-boundary at E1 (PR 9b), snapshot 0053_snapshot.json sha256 1bf6abb73f18cebb32592bf7cbd30a6356360287e11afe00a09a99493fdda7bb.
+  Fiamora schema as built — migrations 0000–0054 (55 files), branch feat/spec-0004-pr10-vantage-table at G2 (PR 10), snapshot 0054_snapshot.json sha256 640dbc5f4e3ece88b1bbb0591b385c7908c59b55501648ac70191de861376033.
   29 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -585,6 +585,7 @@ Table chain_holdings_events {
   block_number bigint [not null]
   event_index integer [not null]
   observed_at "timestamp with time zone" [not null]
+  block_time "timestamp with time zone"
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   Indexes {
@@ -594,7 +595,7 @@ Table chain_holdings_events {
   }
 
   Note: '''
-  Created: migration 0026 (+0038).
+  Created: migration 0026 (+0038 +0054).
   CHECK constraints:
     - chain_holdings_events_account_key_width: octet_length("chain_holdings_events"."account_public_key") = 32
     - chain_holdings_events_delta_nonzero: "chain_holdings_events"."delta" <> 0

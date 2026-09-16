@@ -1349,10 +1349,15 @@ async fn apply_one(
                     if amount != 0 {
                         for (key, delta) in [(sender, -amount), (receiver, amount)] {
                             sqlx::query(
+                                // TWO CLOCKS (5(e), migration 0054): `observed_at`
+                                // is when we wrote it and stays now(); `block_time`
+                                // is when it happened, the block's own, null only
+                                // for a row harvested before 0052.
                                 "insert into chain_holdings_events
                                      (tenant_id, chain_asset_id, account_public_key, delta,
-                                      settlement_id, block_number, event_index, observed_at)
-                                 select tenant_id, $1, $2, $3, id, $4, $5, now()
+                                      settlement_id, block_number, event_index, observed_at,
+                                      block_time)
+                                 select tenant_id, $1, $2, $3, id, $4, $5, now(), $7
                                    from chain_settlements where id = $6
                                  on conflict (block_number, event_index, account_public_key)
                                  do nothing",
@@ -1363,6 +1368,7 @@ async fn apply_one(
                             .bind(r.event.block_number)
                             .bind(r.event.event_index)
                             .bind(r.settlement_id)
+                            .bind(r.block_time)
                             .execute(&mut **tx)
                             .await
                             .context("append a holdings delta")?;
@@ -2721,12 +2727,13 @@ mod tests {
             return;
         };
 
-        f.harvest(
+        f.harvest_at(
             0,
             0,
             "ConfidentialAssets.ReceiverClaimed",
             Some(0),
             vec![70, 15],
+            Some("2021-03-04T05:06:07Z"),
         )
         .await;
         f.interpret().await;
@@ -2737,6 +2744,38 @@ mod tests {
         assert!(
             claimed_at.is_some(),
             "and the settlement carries the claim's own time, not only the leg"
+        );
+
+        // 5(e) — THE HOLDINGS ROWS CARRY THE BLOCK'S OWN CLOCK (PR 10, item 7,
+        // migration 0054). `observed_at` is the ingestion clock and stays
+        // `now()`; `block_time` is when it happened. 7.1's Q8 read an
+        // observed_at of 20:47:58Z for a block of 20:40:18Z and could not tell
+        // the reader which was which. Both deltas of the claim, stamped.
+        let (from_block, rows): (i64, i64) = sqlx::query_as(
+            "select count(*) filter (where block_time = '2021-03-04T05:06:07Z'::timestamptz),
+                    count(*)
+               from chain_holdings_events where settlement_id = $1",
+        )
+        .bind(f.settlement)
+        .fetch_one(&f.owner)
+        .await
+        .expect("the holdings rows' clocks");
+        assert_eq!(rows, 2, "the claim moves two balances");
+        assert_eq!(
+            from_block, 2,
+            "and both carry the block's time, not the wall's"
+        );
+        let observed_is_the_wall: bool = sqlx::query_scalar(
+            "select bool_and(observed_at > now() - interval '5 minutes' and observed_at <= now())
+               from chain_holdings_events where settlement_id = $1",
+        )
+        .bind(f.settlement)
+        .fetch_one(&f.owner)
+        .await
+        .expect("observed_at");
+        assert!(
+            observed_is_the_wall,
+            "observed_at is untouched — the ingestion clock"
         );
     }
 
