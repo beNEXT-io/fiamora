@@ -4369,6 +4369,300 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
     Ok(())
 }
 
+/// THE VANTAGE TABLE, READ — `vantage-read <settlement-id | job-id>` (C53,
+/// A2's discharge; PR 10, item 1). Read-only; dials the node; writes nothing.
+///
+/// A settlement of ours, read at the finalized head — one `chain_getFinalizedHead`,
+/// every storage read at that hash: `SettlementState` for the state word,
+/// `SettlementLegs` for each leg's ciphertext; where the storage is cleared
+/// (Finalized prunes the legs and their statuses), the harvested
+/// `SettlementCreated` still carries the creation's ciphertext and the harvest's
+/// last status byte carries the state. Then four attempts per leg: the sender's
+/// account keys, the receiver's, the platform seat, and a key we do not hold.
+/// The keys are resolved from the settlement's OWN rows — the leg's party keys
+/// looked up in the custody tables, the label built from the row's id by the
+/// constructors, never a stored string, never a scan (`custody_label_of`).
+/// One line per key, in words; a read that fails is `unreadable — <which read>`
+/// on its line and the other lines still print.
+#[tokio::main]
+pub async fn vantage_read(settlement_uuid: &str) -> Result<()> {
+    use crate::keys::MasterKeySource as _;
+    use crate::reads::ChainReads as _;
+    use crate::vantage::{self, Answer, Source};
+    crate::warm_dart_parameters();
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let argument: uuid::Uuid = settlement_uuid
+        .parse()
+        .with_context(|| format!("{settlement_uuid:?} is not a uuid"))?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+
+    println!("── vantage-read ─────────────────────────────────");
+    let located = locate_settlement(&db, argument).await?;
+    println!("{}", located.line(argument));
+    let settlement_id = located.settlement_id;
+    let tenant = located.tenant;
+
+    #[allow(clippy::type_complexity)]
+    let header: Option<(Option<Vec<u8>>, String, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, ca.code, ca.on_chain_asset_id, cs.domain_state
+                       from chain_settlements cs
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((reference, code, on_chain, domain_state)) = header else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+    let Some(reference) = reference else {
+        anyhow::bail!(
+            "settlement {settlement_id} has no settlement_ref yet — nothing on chain to read"
+        );
+    };
+    let reference_arr: [u8; 32] = reference
+        .as_slice()
+        .try_into()
+        .context("the settlement_ref is not 32 bytes")?;
+    println!(
+        "settlement : {settlement_id} · ref 0x{} · asset {} ({code}) · ours: {domain_state}",
+        hex::encode(&reference),
+        on_chain
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into())
+    );
+
+    let legs: Vec<(i16, Vec<u8>, Vec<u8>, i64)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select leg_id, sender_account_key, receiver_account_key, amount
+                       from chain_settlement_legs
+                      where settlement_id = $1
+                      order by leg_id",
+                )
+                .bind(settlement_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlement's legs")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    // THE SEAT AND THE CATALOGUE — reads, no writes.
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    let seat = master.confidential(&crate::keys::DerivationLabel::platform_tier0())?;
+    let seat_key = format!(
+        "platform tier-0, index {}",
+        catalogue
+            .key_indices
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+
+    // THE FINALIZED HEAD, ONCE; every read at it.
+    let api = Api::new(&config.node_ws)
+        .await
+        .with_context(|| format!("connect to {}", config.node_ws))?;
+    let reads = crate::reads::LiveReads::at_finalized(&api).await?;
+    let (head_number, head_hash) = reads.at();
+    println!(
+        "head       : finalized #{head_number} 0x{}",
+        hex::encode(head_hash.0)
+    );
+
+    // THE STATE: the chain's, or the harvest's when the storage is cleared.
+    let state = match reads.settlement_state(&reference_arr).await {
+        Ok(Some(bytes)) => vantage::state_word(bytes.first().copied()),
+        Ok(None) => {
+            let reference_q = reference.clone();
+            let last: Option<(Vec<u8>, i64, i32)> = db
+                .untenanted_transaction(move |tx| {
+                    Box::pin(async move {
+                        let row = sqlx::query_as(
+                            "select payload, block_number, event_index from chain_events
+                              where kind = 'ConfidentialAssets.SettlementStatusUpdated'
+                                and settlement_ref = $1
+                              order by block_number desc, event_index desc
+                              limit 1",
+                        )
+                        .bind(&reference_q)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .context("read the harvest's last status")?;
+                        Ok(row)
+                    })
+                })
+                .await?;
+            match last {
+                Some((payload, block, index)) => format!(
+                    "{} (from the harvest at {block}:{index} — the storage is cleared)",
+                    vantage::state_word(payload.last().copied())
+                ),
+                None => vantage::state_word(None),
+            }
+        }
+        Err(e) => format!("unreadable — SettlementState ({e:#})"),
+    };
+    println!("state      : {state}");
+
+    // THE CREATION'S CIPHERTEXT, for when the storage is cleared.
+    let reference_q = reference.clone();
+    let created: Option<(Vec<u8>, i64, i32)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select payload, block_number, event_index from chain_events
+                      where kind = 'ConfidentialAssets.SettlementCreated'
+                        and settlement_ref = $1
+                      order by block_number, event_index
+                      limit 1",
+                )
+                .bind(&reference_q)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the harvested SettlementCreated")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let harvested_legs: Option<(Vec<Vec<u8>>, i64, i32)> = match &created {
+        Some((payload, block, index)) => Some((crate::watcher::legs_of(payload)?, *block, *index)),
+        None => None,
+    };
+
+    let leg_count = legs.len().max(
+        harvested_legs
+            .as_ref()
+            .map(|(l, _, _)| l.len())
+            .unwrap_or(0),
+    );
+    if leg_count == 0 {
+        println!("legs       : none recorded and none harvested — nothing to read yet");
+        return Ok(());
+    }
+
+    for leg_index in 0..leg_count {
+        let id = u8::try_from(leg_index).context("a leg index does not fit a u8")?;
+        let row = legs.iter().find(|(l, _, _, _)| *l == i16::from(id));
+        match row {
+            Some((_, _, _, amount)) => println!("leg {id}      : amount {amount} (recorded)"),
+            None => println!("leg {id}      : no row recorded — the ingest has not written it"),
+        }
+
+        // THE CIPHERTEXT: storage at the head, else the harvested creation.
+        let (source, ciphertext): (String, std::result::Result<Vec<u8>, Answer>) =
+            match reads.settlement_leg(&reference_arr, id).await {
+                Ok(Some(bytes)) => (
+                    vantage::source_words(&Source::Storage { block: head_number }),
+                    Ok(bytes),
+                ),
+                Ok(None) => match &harvested_legs {
+                    Some((hl, block, index)) if leg_index < hl.len() => (
+                        vantage::source_words(&Source::Harvest {
+                            block: *block,
+                            index: *index,
+                        }),
+                        Ok(hl[leg_index].clone()),
+                    ),
+                    _ => {
+                        let (words, answer) = vantage::unreadable(
+                            "SettlementLegs cleared and no harvested SettlementCreated",
+                        );
+                        (words, Err(answer))
+                    }
+                },
+                Err(e) => {
+                    let (words, answer) =
+                        vantage::unreadable(&format!("SettlementLegs leg {id} ({e:#})"));
+                    (words, Err(answer))
+                }
+            };
+        let leg: std::result::Result<polymesh_dart::LegEncrypted, Answer> = match ciphertext {
+            Ok(bytes) => match <polymesh_dart::LegEncrypted as Decode>::decode(&mut &bytes[..]) {
+                Ok(l) => Ok(l),
+                Err(e) => Err(Answer::Unreadable(format!("leg {id} did not decode: {e}"))),
+            },
+            Err(a) => Err(a),
+        };
+
+        // THE FOUR KEYS.
+        let mut lines = Vec::new();
+        for (who, role, key) in [
+            (
+                "sender",
+                polymesh_dart::LegRole::sender(),
+                row.map(|r| r.1.clone()),
+            ),
+            (
+                "receiver",
+                polymesh_dart::LegRole::receiver(),
+                row.map(|r| r.2.clone()),
+            ),
+        ] {
+            let label = match key {
+                Some(k) => custody_label_of(&db, tenant, k).await?,
+                None => None,
+            };
+            let (key_words, answer) = match (&leg, label) {
+                (Err(a), _) => ("no ciphertext".to_string(), a.clone()),
+                (Ok(_), None) => ("not a key we hold".to_string(), Answer::NotHeld),
+                (Ok(l), Some(label)) => {
+                    let keys = master.confidential(&label)?;
+                    (
+                        label.as_str().replacen('/', " ", 1),
+                        vantage::open_as_party(l, role, &keys, vantage::TRIAL_LIMIT),
+                    )
+                }
+            };
+            lines.push(vantage::vantage_line(
+                who, &key_words, &state, &source, &answer,
+            ));
+        }
+        let seat_answer = match &leg {
+            Ok(l) => vantage::open_as_seat(l, &seat, &catalogue, vantage::TRIAL_LIMIT),
+            Err(a) => a.clone(),
+        };
+        lines.push(vantage::vantage_line(
+            "seat",
+            &seat_key,
+            &state,
+            &source,
+            &seat_answer,
+        ));
+        let control_answer = match &leg {
+            Ok(l) => vantage::open_as_control(l, &catalogue, vantage::TRIAL_LIMIT),
+            Err(a) => a.clone(),
+        };
+        lines.push(vantage::vantage_line(
+            "control",
+            "a key we do not hold",
+            &state,
+            &source,
+            &control_answer,
+        ));
+        for line in lines {
+            println!("  {line}");
+        }
+    }
+    Ok(())
+}
+
 /// Looks one leg's sender up across every table that holds custody keys.
 async fn sender_of(
     db: &crate::db::ChainDb,

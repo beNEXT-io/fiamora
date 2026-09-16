@@ -110,17 +110,19 @@ fn the_offline_commands_are_the_six_that_dial_nothing() {
     );
 }
 
-/// PR 10, item 11 — THE COMMANDS THAT CAN DECRYPT are exactly the seven whose
+/// PR 10, item 11 — THE COMMANDS THAT CAN DECRYPT are exactly the eight whose
 /// bodies reach a leg or balance decryption: the drain and the watcher (the
 /// runners' proof state opens legs through `try_open_leg`; the classifier's
 /// tier 2 trial-decrypts), the interpreter (`ingest_external` opens the
 /// created settlement's legs), the two harness commands that build a sender's
-/// proof or read a sender's state, and the bench. `decrypt-balance` confirms a
-/// candidate against the chain's leaf and decrypts nothing; `mediator-reject`
-/// builds its affirmation without opening the leg. Read from the tree when
-/// this was written; an eighth is added here deliberately or not at all.
+/// proof or read a sender's state, the bench, and `vantage-read` (item 1: a
+/// leg opened from three keys we hold — the eighth, added deliberately, named
+/// in the G0 ruling). `decrypt-balance` confirms a candidate against the
+/// chain's leaf and decrypts nothing; `mediator-reject` builds its
+/// affirmation without opening the leg. Read from the tree when this was
+/// written; a ninth is added here deliberately or not at all.
 #[test]
-fn the_decrypting_commands_are_the_seven_that_reach_a_decrypt() {
+fn the_decrypting_commands_are_the_eight_that_reach_a_decrypt() {
     let decrypting: Vec<&str> = COMMANDS
         .iter()
         .filter(|(_, c)| c.decrypts == Decrypts::Yes)
@@ -136,6 +138,7 @@ fn the_decrypting_commands_are_the_seven_that_reach_a_decrypt() {
             "drain-once",
             "sender-affirm",
             "sender-state",
+            "vantage-read",
         ]
     );
 }

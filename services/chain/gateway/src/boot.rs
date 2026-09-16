@@ -215,6 +215,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
         checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
     ),
     (
+        "vantage-read",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
         "export-observer",
         checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
     ),

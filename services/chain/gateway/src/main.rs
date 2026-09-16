@@ -176,6 +176,17 @@ fn main() -> Result<()> {
             }
             fiamora_chain_gateway::chain::sender_state(&settlement)
         }
+        // C53'S READER — read-only, the vantage table's instrument (PR 10, item 1).
+        // Dials a node for the finalized head and the storage, so it keeps the
+        // walkthrough's company and stays out of the gate (C54).
+        "vantage-read" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway vantage-read <settlement-uuid | job-uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::vantage_read(&settlement)
+        }
         "export-observer" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
             if asset.is_empty() {
@@ -221,6 +232,9 @@ fn main() -> Result<()> {
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!(
                 "  sender-state <settlement|job>  a settlement's sender: balance, counter, leg amount"
+            );
+            eprintln!(
+                "  vantage-read <settlement|job>  a leg from three keys we hold, and a control, at the finalized head"
             );
             eprintln!(
                 "  sender-affirm <settlement>  HARNESS: build and submit our leg's affirmation"

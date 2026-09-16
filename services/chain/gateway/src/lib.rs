@@ -65,6 +65,7 @@ pub use polymesh_api_client::{ChainApi, Client};
 
 pub mod bench;
 pub mod boot;
+pub mod vantage;
 
 pub mod burst;
 pub mod chain;
@@ -104,18 +105,20 @@ pub mod widths;
 /// `None` when the process is already warm. A failed warm-up is reported and
 /// does not refuse: the first real decryption will fail with its own context.
 pub fn warm_baby_steps() -> Option<u64> {
-    static BUILT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    if BUILT.get().is_some() {
-        return None;
-    }
-    warm_dart_parameters();
-    let started = std::time::Instant::now();
-    if let Err(e) = bench::warm_up() {
-        eprintln!("WARNING: the baby-steps warm-up failed: {e:#}");
-    }
-    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let _ = BUILT.set(ms);
-    Some(ms)
+    // ONE BUILD, EVERY OTHER CALLER WAITS FOR IT — `Once`, as `warm_dart_parameters`
+    // is: two callers racing would build the table twice, and a test binary
+    // whose tests each warm first races by construction.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let mut built_now: Option<u64> = None;
+    ONCE.call_once(|| {
+        warm_dart_parameters();
+        let started = std::time::Instant::now();
+        if let Err(e) = bench::warm_up() {
+            eprintln!("WARNING: the baby-steps warm-up failed: {e:#}");
+        }
+        built_now = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    });
+    built_now
 }
 
 /// GENERATES THE DART PARAMETERS ONCE, SERIALLY, BEFORE ANYTHING RUNS IN PARALLEL.

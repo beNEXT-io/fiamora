@@ -1,0 +1,298 @@
+//! THE VANTAGE TABLE, READ — C53, A2's discharge (PR 10, item 1).
+//!
+//! What each key we hold can decrypt of a settlement's leg at each of the
+//! chain's states, measured rather than read from the protocol's documents.
+//! The command `vantage-read <settlement-id>` (`chain::vantage_read`) reads a
+//! settlement of ours at the finalized head — the state, the ciphertext — and
+//! attempts the decryption three times with three keys we hold: the sender's
+//! account key, the receiver's, and the platform seat (mediator and auditor);
+//! then a fourth time with a key we do not hold, the control. One line per
+//! key, in words. No write of any kind.
+//!
+//! This module is the pure half: the answers, the words, the state's name.
+//! The command is the reads and the rows.
+
+use std::time::Duration;
+
+/// How long one trial decryption may take before the line says so. A key of
+/// ours opens its leg in about a millisecond under release and ten under
+/// debug; a key that is not a recipient's has no bounded refusal in
+/// polymesh-dart bbfb31e — the key-distribution recovery runs to 2^48 per
+/// chunk, six chunks — so the bound is the only answer the control can get.
+pub const TRIAL_LIMIT: Duration = Duration::from_secs(10);
+
+/// What one key made of the ciphertext.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The key opened it: the role it opened as, and what it read.
+    Decrypts {
+        /// `sender`, `receiver`, `mediator N` or `auditor N` — the vantage.
+        role: String,
+        /// The leg's amount, in tokens.
+        amount: u64,
+        /// The leg's asset id.
+        asset: u32,
+    },
+    /// The key did not open it and the crate said so.
+    DoesNotDecrypt,
+    /// The key did not open it within the bound — the crate was still
+    /// searching. This is the answer a key that is not a recipient's gets.
+    NoAnswerWithin(Duration),
+    /// No key of ours for this party: nothing was attempted.
+    NotHeld,
+    /// The ciphertext could not be read — which read, in words (C48a).
+    Unreadable(String),
+}
+
+/// Where the ciphertext came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// `SettlementLegs` storage at the finalized head.
+    Storage {
+        /// The finalized head's number.
+        block: u32,
+    },
+    /// The storage is cleared (Finalized prunes it); the harvested
+    /// `SettlementCreated` still carries the creation's ciphertext.
+    Harvest {
+        /// The harvested event's block.
+        block: i64,
+        /// And its index in the block.
+        index: i32,
+    },
+}
+
+/// The chain's state word from `SettlementState`'s byte, or the harvest's.
+pub fn state_word(byte: Option<u8>) -> String {
+    use crate::reads::settlement;
+    match byte {
+        Some(settlement::PENDING) => "Pending".into(),
+        Some(settlement::EXECUTED) => "Executed".into(),
+        Some(settlement::REJECTED) => "Rejected".into(),
+        Some(settlement::FINALIZED) => "Finalized".into(),
+        Some(other) => format!("unknown ({other:02})"),
+        None => "unknown — no status on chain or in the harvest".into(),
+    }
+}
+
+/// The source, in words.
+pub fn source_words(source: &Source) -> String {
+    match source {
+        Source::Storage { block } => format!("storage SettlementLegs at block {block}"),
+        Source::Harvest { block, index } => {
+            format!("storage cleared · from the harvested SettlementCreated at {block}:{index}")
+        }
+    }
+}
+
+fn role_words(role: polymesh_dart::LegRole) -> String {
+    use polymesh_dart::LegRoleKind;
+    match (role.kind, role.index) {
+        (LegRoleKind::Sender, _) => "sender".into(),
+        (LegRoleKind::Receiver, _) => "receiver".into(),
+        (LegRoleKind::Mediator, Some(i)) => format!("mediator {i}"),
+        (LegRoleKind::Mediator, None) => "mediator".into(),
+        (LegRoleKind::Auditor, Some(i)) => format!("auditor {i}"),
+        (LegRoleKind::Auditor, None) => "auditor".into(),
+    }
+}
+
+fn opened(role: polymesh_dart::LegRole, leg: polymesh_dart::Leg) -> Answer {
+    Answer::Decrypts {
+        role: role_words(role),
+        amount: leg.amount,
+        asset: leg.asset_id,
+    }
+}
+
+/// ONE TRIAL, BOUNDED, IN A POOL OF ITS OWN. The decryption runs on its own
+/// thread inside a two-thread rayon pool; the caller waits `limit` for its
+/// answer and otherwise reports the bound. A trial that outlives the bound is
+/// abandoned, not killed — its pool runs on until the process ends, which for
+/// the command is the next few lines and for a test is its own binary's exit.
+///
+/// THE POOL IS THE POINT. The crate's search is parallel on rayon's GLOBAL
+/// pool; an abandoned search there starved every later legitimate decryption
+/// in the same process — measured: the sender opening its own leg got no
+/// answer in 3 s while two abandoned trials ran beside it. Installed in a
+/// pool of its own, an abandoned trial costs two busy threads and nothing
+/// else's answer.
+fn bounded<T: Send + 'static>(
+    limit: Duration,
+    trial: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    // THE GATE, AT THIS DOOR: every trial decrypts, and the parameters are
+    // initialised once, outside rayon, before any thread of ours reaches them.
+    crate::warm_dart_parameters();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("vantage-trial".into())
+        .spawn(move || {
+            let answer = match rayon::ThreadPoolBuilder::new().num_threads(2).build() {
+                Ok(pool) => pool.install(trial),
+                // No pool: the trial still runs, on the global one.
+                Err(_) => trial(),
+            };
+            let _ = tx.send(answer);
+        });
+    rx.recv_timeout(limit).ok()
+}
+
+/// A party's vantage: the leg decrypted in the named role with that party's
+/// account keys — `LegEncrypted::decrypt`, the sender's and receiver's own
+/// door. Only ever called with a key resolved from the settlement's own row,
+/// so the role is the key's by construction.
+pub fn open_as_party(
+    leg: &polymesh_dart::LegEncrypted,
+    role: polymesh_dart::LegRole,
+    keys: &crate::keys::ConfidentialKeys,
+    limit: Duration,
+) -> Answer {
+    let (leg, keys) = (leg.clone(), keys.inner().clone());
+    match bounded(limit, move || leg.decrypt(role, &keys).ok()) {
+        Some(Some(opened_leg)) => opened(role, opened_leg),
+        Some(None) => Answer::DoesNotDecrypt,
+        None => Answer::NoAnswerWithin(limit),
+    }
+}
+
+/// The seat's vantage: `try_decrypt_with_key` at each seat index we occupy,
+/// bounded by the catalogue's highest asset — exactly as the watcher's tier 2
+/// opens a leg (`try_open_leg`), with the role it opened as kept.
+pub fn open_as_seat(
+    leg: &polymesh_dart::LegEncrypted,
+    seat: &crate::keys::ConfidentialKeys,
+    catalogue: &crate::watcher::SeatCatalogue,
+    limit: Duration,
+) -> Answer {
+    let (leg, enc, indices, max) = (
+        leg.clone(),
+        seat.inner().enc.clone(),
+        catalogue.key_indices.clone(),
+        catalogue.max_asset_id,
+    );
+    match bounded(limit, move || {
+        for index in indices {
+            if let Ok(found) = leg.try_decrypt_with_key(&enc, Some(index), max) {
+                return Some(found);
+            }
+        }
+        None
+    }) {
+        Some(Some((opened_leg, role))) => opened(role, opened_leg),
+        Some(None) => Answer::DoesNotDecrypt,
+        None => Answer::NoAnswerWithin(limit),
+    }
+}
+
+/// The control: a key nobody holds — fresh, from this process's entropy —
+/// tried through the seat's door at the seat's index and bound. It gets no
+/// answer within the bound, at every state, or the table would be saying
+/// something about the protocol that is not true.
+pub fn open_as_control(
+    leg: &polymesh_dart::LegEncrypted,
+    catalogue: &crate::watcher::SeatCatalogue,
+    limit: Duration,
+) -> Answer {
+    use crate::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
+    use rand::RngCore as _;
+    let mut entropy = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut entropy);
+    let throwaway = EnvMasterSeed::new(hex::encode(entropy));
+    let keys = match throwaway.confidential(&DerivationLabel::investor("vantage-control")) {
+        Ok(k) => k,
+        Err(e) => return Answer::Unreadable(format!("the control key did not derive: {e:#}")),
+    };
+    open_as_seat(leg, &keys, catalogue, limit)
+}
+
+/// One line of the table, in words: the key, the state read, the source, the answer.
+pub fn vantage_line(who: &str, key: &str, state: &str, source: &str, answer: &Answer) -> String {
+    let answer = match answer {
+        Answer::Decrypts {
+            role,
+            amount,
+            asset,
+        } => format!("decrypts as {role} · amount {amount} · asset {asset}"),
+        Answer::DoesNotDecrypt => "does not decrypt".into(),
+        Answer::NoAnswerWithin(limit) => format!(
+            "does not decrypt (no answer within {} s — a key that is not a recipient's has no \
+             bounded refusal in polymesh-dart bbfb31e; the seat's own key answers in ms)",
+            limit.as_secs()
+        ),
+        Answer::NotHeld => "not attempted — no key of ours".into(),
+        Answer::Unreadable(which) => format!("unreadable — {which}"),
+    };
+    format!(
+        "{who:<10} {:<30} · state {state} · {source} · {answer}",
+        format!("({key})")
+    )
+}
+
+/// A read that failed, as a line's source AND its answer: C48a's words.
+pub fn unreadable(which: &str) -> (String, Answer) {
+    (
+        format!("unreadable — {which}"),
+        Answer::Unreadable(which.to_string()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// THE FOUR LINES' WORDS, and the state's name from its byte — the pair
+    /// that diverges most: Finalized is `03`, and `storage cleared · from the
+    /// harvested SettlementCreated at N:I` is the source that only Finalized
+    /// produces. The decryptions themselves are measured in `tests/vantage.rs`,
+    /// a binary of their own, because a trial a non-recipient's key starts is
+    /// abandoned at the bound and must die with its process.
+    #[test]
+    fn the_lines_read_in_words() {
+        assert_eq!(state_word(Some(0)), "Pending");
+        assert_eq!(state_word(Some(1)), "Executed");
+        assert_eq!(state_word(Some(2)), "Rejected");
+        assert_eq!(state_word(Some(3)), "Finalized");
+        assert_eq!(state_word(Some(9)), "unknown (09)");
+        assert_eq!(
+            state_word(None),
+            "unknown — no status on chain or in the harvest"
+        );
+        assert_eq!(
+            source_words(&Source::Storage { block: 25_901_234 }),
+            "storage SettlementLegs at block 25901234"
+        );
+        assert_eq!(
+            source_words(&Source::Harvest {
+                block: 25_803_994,
+                index: 2
+            }),
+            "storage cleared · from the harvested SettlementCreated at 25803994:2"
+        );
+        let decrypts = Answer::Decrypts {
+            role: "mediator 0".into(),
+            amount: 100,
+            asset: 39,
+        };
+        assert_eq!(
+            vantage_line("seat", "platform tier-0, index 0", "Executed", "storage SettlementLegs at block 25901234", &decrypts),
+            "seat       (platform tier-0, index 0)     · state Executed · storage SettlementLegs at block 25901234 · decrypts as mediator 0 · amount 100 · asset 39"
+        );
+        assert_eq!(
+            vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NoAnswerWithin(Duration::from_secs(10))),
+            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — a key that is not a recipient's has no bounded refusal in polymesh-dart bbfb31e; the seat's own key answers in ms)"
+        );
+        assert_eq!(
+            vantage_line("sender", "not a key we hold", "Pending", "storage SettlementLegs at block 1", &Answer::NotHeld),
+            "sender     (not a key we hold)            · state Pending · storage SettlementLegs at block 1 · not attempted — no key of ours"
+        );
+        assert_eq!(
+            vantage_line("receiver", "investor 8c1d", "Pending", "unreadable — SettlementLegs leg 0", &Answer::Unreadable("SettlementLegs leg 0".into())),
+            "receiver   (investor 8c1d)                · state Pending · unreadable — SettlementLegs leg 0 · unreadable — SettlementLegs leg 0"
+        );
+        assert_eq!(
+            vantage_line("seat", "platform tier-0, index 0", "Pending", "storage SettlementLegs at block 1", &Answer::DoesNotDecrypt),
+            "seat       (platform tier-0, index 0)     · state Pending · storage SettlementLegs at block 1 · does not decrypt"
+        );
+    }
+}
