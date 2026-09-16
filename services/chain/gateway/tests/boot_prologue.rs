@@ -1,6 +1,6 @@
 //! THE BOOT PROLOGUE — the command table and the refusal (Checkpoint C commit 16).
 use fiamora_chain_gateway::boot::{
-    class_of, prologue_with, Decrypts, NodeGate, RosterGate, Stdout, COMMANDS,
+    class_of, profile_line, prologue_with, Decrypts, NodeGate, RosterGate, Stdout, COMMANDS,
 };
 use fiamora_chain_gateway::watcher::roster_check;
 
@@ -183,6 +183,45 @@ fn a_decrypting_command_announces_the_baby_steps_table_after_the_roster() {
     );
 }
 
+/// PR 10, item 11 — THE BUILD PROFILE ON THE RUNTIME LINE. G0 measured the
+/// decrypt curve ~10× slower under debug (7 ms flat, the self-stop at 10^12)
+/// than under release (0.7 ms, 2^45), and the baby-steps table's build with
+/// it (1.2 s against 26 s); a figure pasted without its profile is half a
+/// figure. The word is the build's own (`cfg!(debug_assertions)`), and every
+/// runtime line ends with it — dialling, offline and exempt alike — so no
+/// other line moves.
+#[test]
+fn the_runtime_line_ends_with_the_build_profile() {
+    assert_eq!(profile_line(true), "profile : debug");
+    assert_eq!(profile_line(false), "profile : release");
+    let here = profile_line(cfg!(debug_assertions));
+    for command in ["chain-info", "config-check", "vendor-metadata"] {
+        let mut lines: Vec<String> = Vec::new();
+        prologue_with(
+            command,
+            roster_check,
+            matching_runtime,
+            no_record,
+            &mut |_, line: &str| lines.push(line.to_string()),
+            || None,
+        )
+        .expect("the prologue passes");
+        assert!(
+            lines[0].starts_with("runtime      :"),
+            "{command}: {lines:?}"
+        );
+        assert!(
+            lines[0].ends_with(&format!(" · {here}")),
+            "{command}: the runtime line carries the profile: {}",
+            lines[0]
+        );
+        assert!(
+            !lines.iter().skip(1).any(|l| l.contains("profile :")),
+            "{command}: nowhere else: {lines:?}"
+        );
+    }
+}
+
 /// An unknown command is the usage path: not announced, not refused here.
 #[test]
 fn an_unknown_command_owes_no_prologue() {
@@ -350,7 +389,7 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
     );
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(
-        lines[0].starts_with("runtime      : vendored ") && lines[0].ends_with("(no node dialled)"),
+        lines[0].starts_with("runtime      : vendored ") && lines[0].contains("(no node dialled)"),
         "the runtime is the FIRST line, and config-check dials nothing: {stdout}"
     );
     assert!(

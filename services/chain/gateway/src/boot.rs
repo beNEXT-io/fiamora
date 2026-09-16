@@ -236,6 +236,21 @@ pub fn class_of(command: &str) -> Option<Class> {
 /// What the node said it runs: `(spec_version, spec_name)`.
 pub type LiveRuntime = (u32, String);
 
+/// THE BUILD PROFILE, ON THE RUNTIME LINE (PR 10, item 11). G0 measured the
+/// decrypt curve ~10× slower under debug than under release, and the
+/// baby-steps table's build with it (1.2 s against 26 s); a figure pasted
+/// without its profile is half a figure. `debug` is the build's own word —
+/// `cfg!(debug_assertions)` at the call site — and every runtime line ends
+/// with it: `runtime      : 8001010 · profile : release`.
+pub fn profile_line(debug: bool) -> String {
+    format!("profile : {}", if debug { "debug" } else { "release" })
+}
+
+/// A runtime line with the build profile on it.
+fn with_profile(line: &str) -> String {
+    format!("{line} · {}", profile_line(cfg!(debug_assertions)))
+}
+
 /// The runtime line, or the refusal — pure, so the mismatch has a test that
 /// needs no node (`preflight_refuses_a_spec_mismatch`).
 ///
@@ -395,7 +410,7 @@ pub fn prologue_with(
             };
             match runtime_line(&vendored, live) {
                 Ok(line) => {
-                    announce(out, &line);
+                    announce(out, &with_profile(&line));
                     if let Some(w) = &warning {
                         announce(out, w);
                     }
@@ -410,9 +425,12 @@ pub fn prologue_with(
         }
         NodeGate::Offline => {
             let vendored = crate::metadata::VendoredMetadata::load()?;
-            announce(out, &offline_runtime_line(&vendored));
+            announce(out, &with_profile(&offline_runtime_line(&vendored)));
         }
-        NodeGate::Exempt(why) => announce(out, &format!("runtime      : not checked — {why}")),
+        NodeGate::Exempt(why) => announce(
+            out,
+            &with_profile(&format!("runtime      : not checked — {why}")),
+        ),
     }
 
     match class.roster {
