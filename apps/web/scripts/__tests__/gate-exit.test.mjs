@@ -117,7 +117,9 @@ describe("scripts/gate.mjs", () => {
         const m = out.match(/probe child (\d+) grandchild (\d+)/);
         if (m) {
           clearTimeout(t);
-          resolve({ child: Number(m[1]), grandchild: Number(m[2]) });
+          // Pids are integers; `parseInt` says so, and the money-boundary guard
+          // keeps `Number(` for the one place it belongs.
+          resolve({ child: parseInt(m[1], 10), grandchild: parseInt(m[2], 10) });
         }
       };
       runner.stdout.on("data", look);
