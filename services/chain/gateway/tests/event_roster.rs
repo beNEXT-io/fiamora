@@ -204,3 +204,51 @@ fn blocks_produced_under_8001000_decode_with_the_vendored_bindings() {
         assert_eq!(ours, want, "block {block}");
     }
 }
+
+/// PR 10, G2, item 4 — THE STRANGERS' TWO BLOCKS, at their canonical hashes.
+/// Stranger B's settlement was created at 25833256 and refused at 25833460;
+/// both blocks decode with the vendored bindings, the second carries the
+/// status `03` and the `MediatorRejected` the refuse-first path is about, and
+/// the two blocks name ONE settlement reference — the tie the fixed-history
+/// test in `interpret.rs` stands on.
+#[test]
+fn the_strangers_two_blocks_decode_and_name_one_settlement() {
+    use codec::Decode;
+    use fiamora_chain_gateway::watcher::{harvest_block, RuntimeEvent};
+    use polymesh_api_client::EventRecord;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events");
+    let rows = |block: i64| {
+        let bytes = std::fs::read(dir.join(format!("events-{block}.scale")))
+            .unwrap_or_else(|e| panic!("fixture for block {block}: {e}"));
+        let records: Vec<EventRecord<RuntimeEvent>> = Decode::decode(&mut &bytes[..])
+            .unwrap_or_else(|e| panic!("block {block} did not decode: {e}"));
+        harvest_block(block, &records).expect("the settlement events harvest")
+    };
+    let created = rows(25833256);
+    let refused = rows(25833460);
+    assert_eq!(
+        created.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(),
+        vec!["ConfidentialAssets.SettlementCreated"]
+    );
+    assert_eq!(
+        refused
+            .iter()
+            .map(|r| (r.kind.as_str(), r.leg_id))
+            .collect::<Vec<_>>(),
+        vec![
+            ("ConfidentialAssets.SettlementStatusUpdated", None),
+            ("ConfidentialAssets.MediatorRejected", Some(0)),
+        ],
+        "the status first, then the refusal — the measured order"
+    );
+    assert_eq!(
+        refused[0].payload.last().copied(),
+        Some(3),
+        "the status byte is 03"
+    );
+    let reference = created[0].settlement_ref;
+    assert!(
+        refused.iter().all(|r| r.settlement_ref == reference),
+        "both blocks name stranger B's one settlement"
+    );
+}

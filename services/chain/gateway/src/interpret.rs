@@ -81,6 +81,12 @@ pub struct InterpretReport {
     /// history already reached (F-D3). Distinct from a zero-row apply, which
     /// MEANT to write.
     pub nothing_to_write: u64,
+    /// Leg writes that preceded their leg — F-S5C-1 (PR 10, item 4). A per-leg
+    /// event for a settlement whose legs the ingest has not written yet is
+    /// EARLY rather than "matched nothing": the event was right and the row was
+    /// late. Counted here, named in words, and replayed by the ingest once it
+    /// writes the legs (`replay_leg_events`).
+    pub early: u64,
 }
 
 impl InterpretReport {
@@ -93,6 +99,7 @@ impl InterpretReport {
         self.events
             == self.applied
                 + self.raised
+                + self.early
                 + self.deferred
                 + self.uninterpreted
                 + self.nothing_to_write
@@ -113,13 +120,14 @@ impl InterpretReport {
                 .join(", ")
         };
         format!(
-            "blocks {}..{} — {} events: {} applied, {} raised, {} deferred, {} recorded only, \
-             {} nothing to write, {} matched nothing — settlements: {touched}",
+            "blocks {}..{} — {} events: {} applied, {} raised, {} early, {} deferred, \
+             {} recorded only, {} nothing to write, {} matched nothing — settlements: {touched}",
             self.from,
             self.to,
             self.events,
             self.applied,
             self.raised,
+            self.early,
             self.deferred,
             self.uninterpreted,
             self.nothing_to_write,
@@ -547,6 +555,10 @@ enum Applied {
     /// The event's only effect was to raise a job (F-D2): a bucket of its own,
     /// and the settlement it raised for is touched.
     Raised,
+    /// A leg write for a settlement that has NO leg rows yet — F-S5C-1. Not
+    /// `Rows(0)`: the row is late, not missing, and the ingest replays the
+    /// write once it has written the legs.
+    Early,
     Nothing,
 }
 
@@ -561,8 +573,13 @@ struct BlockApplied {
     recorded_only: u64,
     /// Events the interpreter had nothing to write for.
     nothing_to_write: u64,
+    /// Leg writes that preceded their leg (F-S5C-1).
+    early: u64,
     touched: Vec<Uuid>,
     zero_row_notes: Vec<String>,
+    /// Each early write named — the event, its coordinates, and that the
+    /// ingest replays it.
+    early_notes: Vec<String>,
 }
 
 /// Applies one block's resolved events, grouped by tenant: the buckets, the
@@ -594,6 +611,15 @@ async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result
                                 part.raised += 1;
                                 part.touched.push(r.settlement_id);
                             }
+                            Applied::Early => {
+                                part.early += 1;
+                                part.touched.push(r.settlement_id);
+                                part.early_notes.push(format!(
+                                    "leg write for {} at {}:{} is early — the legs are not \
+                                     ingested yet; replayed by the ingest",
+                                    r.event.kind, r.event.block_number, r.event.event_index
+                                ));
+                            }
                             Applied::Nothing => {
                                 if matches!(
                                     transition_for(&r.event.kind),
@@ -614,10 +640,123 @@ async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result
         total.raised += part.raised;
         total.recorded_only += part.recorded_only;
         total.nothing_to_write += part.nothing_to_write;
+        total.early += part.early;
         total.touched.extend(part.touched);
         total.zero_row_notes.extend(part.zero_row_notes);
+        total.early_notes.extend(part.early_notes);
     }
     Ok(total)
+}
+
+/// WHAT A LEG WRITE THAT MATCHED NO ROW MEANS — F-S5C-1 (PR 10, item 4).
+///
+/// Zero rows for a settlement that has leg rows is `Rows(0)`: the leg id was
+/// not where the interpreter expected, a zero-row note (P36). Zero rows for a
+/// settlement that has NO leg rows is `Early`: the ingest has not written them
+/// yet — the event was right and the row was late — and the ingest replays
+/// the reference's harvested leg events once it has (`replay_leg_events`).
+/// One writer of leg statuses, the transition table; one replay routine.
+async fn leg_write(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    settlement_id: Uuid,
+    rows: u64,
+) -> Result<Applied> {
+    if rows > 0 {
+        return Ok(Applied::Rows(rows));
+    }
+    let legs: i64 =
+        sqlx::query_scalar("select count(*) from chain_settlement_legs where settlement_id = $1")
+            .bind(settlement_id)
+            .fetch_one(&mut **tx)
+            .await
+            .context("count the settlement's legs")?;
+    Ok(if legs == 0 {
+        Applied::Early
+    } else {
+        Applied::Rows(0)
+    })
+}
+
+/// REPLAYS A REFERENCE'S HARVESTED LEG EVENTS through the one transition table
+/// — the ingest's half of F-S5C-1, called INSIDE its transaction, after it has
+/// written the legs. Every per-leg event of the reference, in `(block, index)`
+/// order, through `apply_one`: assignment, so a write that already landed
+/// lands in the same place, and a write that was early lands for the first
+/// time. The ingest never composes a status itself.
+///
+/// Returns how many events were replayed.
+pub async fn replay_leg_events(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    tenant_id: Uuid,
+    settlement_id: Uuid,
+    reference: &[u8],
+) -> Result<u64> {
+    let Ok(settlement_ref) = <[u8; 32]>::try_from(reference) else {
+        anyhow::bail!("a settlement reference is not 32 bytes");
+    };
+    let rows: Vec<HarvestRow> = sqlx::query_as(
+        "select event_index, kind, settlement_ref, leg_id, payload, block_time
+           from chain_events
+          where settlement_ref = $1 and leg_id is not null
+          order by block_number, event_index",
+    )
+    .bind(reference)
+    .fetch_all(&mut **tx)
+    .await
+    .context("read the reference's harvested leg events")?;
+    let blocks: Vec<i64> = sqlx::query_scalar(
+        "select block_number from chain_events
+          where settlement_ref = $1 and leg_id is not null
+          order by block_number, event_index",
+    )
+    .bind(reference)
+    .fetch_all(&mut **tx)
+    .await
+    .context("read the leg events' blocks")?;
+    let mut replayed = 0u64;
+    for ((event_index, kind, _, leg_id, payload, block_time), block_number) in
+        rows.into_iter().zip(blocks)
+    {
+        let resolved = Resolved {
+            tenant_id,
+            settlement_id,
+            event: Harvested {
+                block_number,
+                event_index,
+                kind,
+                settlement_ref,
+                leg_id,
+                payload,
+            },
+            block_time,
+        };
+        apply_one(tx, &resolved).await?;
+        replayed += 1;
+    }
+    Ok(replayed)
+}
+
+/// HOW MANY LEG WRITES ARE STILL EARLY — the epilogue's count (item 4):
+/// harvested per-leg events whose settlement we hold a row for and whose legs
+/// the ingest has not written yet. Zero once every ingest has run and
+/// replayed; a number is the queue's backlog, or a finding.
+pub async fn early_not_yet_replayed(db: &crate::db::ChainDb) -> Result<i64> {
+    db.untenanted_transaction(move |tx| {
+        Box::pin(async move {
+            let n: i64 = sqlx::query_scalar(
+                "select count(*) from chain_events e
+                   join chain_settlements s on s.settlement_ref = e.settlement_ref
+                  where e.leg_id is not null
+                    and not exists (select 1 from chain_settlement_legs l
+                                     where l.settlement_id = s.id)",
+            )
+            .fetch_one(&mut **tx)
+            .await
+            .context("count the leg writes not yet replayed")?;
+            Ok(n)
+        })
+    })
+    .await
 }
 
 /// HOW MANY LEGS OF OURS ARE STILL AFFIRMED, EITHER SIDE — rulings 37, 40, 42.
@@ -1078,7 +1217,7 @@ async fn apply_one(
                     );
                 }
             }
-            Ok(Applied::Rows(done.rows_affected()))
+            leg_write(tx, r.settlement_id, done.rows_affected()).await
         }
 
         Transition::Reverted { party } => {
@@ -1153,7 +1292,7 @@ async fn apply_one(
                 .await
                 .context("carry a completed revert to the settlement")?;
             }
-            Ok(Applied::Rows(done.rows_affected()))
+            leg_write(tx, r.settlement_id, done.rows_affected()).await
         }
 
         Transition::Claimed => {
@@ -1262,7 +1401,7 @@ async fn apply_one(
                 .await
                 .context("carry the last claim to the settlement")?;
             }
-            Ok(Applied::Rows(done.rows_affected()))
+            leg_write(tx, r.settlement_id, done.rows_affected()).await
         }
 
         Transition::SettlementStatus => {
@@ -1729,6 +1868,7 @@ pub async fn interpret_pending(
         report.uninterpreted += one.uninterpreted;
         report.raised += one.raised;
         report.nothing_to_write += one.nothing_to_write;
+        report.early += one.early;
         report.touched.extend(one.touched);
         report.zero_row_notes.extend(one.zero_row_notes);
         advance(db, block).await?;
@@ -1849,6 +1989,9 @@ pub async fn interpret_block(
     for note in &applied.zero_row_notes {
         println!("  {note}");
     }
+    for note in &applied.early_notes {
+        println!("  {note}");
+    }
     applied.touched.sort_unstable();
     applied.touched.dedup();
     let report = InterpretReport {
@@ -1863,6 +2006,7 @@ pub async fn interpret_block(
         zero_row_notes: applied.zero_row_notes,
         raised: applied.raised,
         nothing_to_write: applied.nothing_to_write,
+        early: applied.early,
     };
     // EVERY EVENT IN EXACTLY ONE BUCKET (F-D2) — enforced, not hoped. A pass
     // whose arithmetic does not close is a pass that lost an event somewhere,
@@ -3686,11 +3830,13 @@ mod tests {
             zero_row_notes: Vec::new(),
             raised: 0,
             nothing_to_write: 0,
+            early: 0,
         };
         assert_eq!(
             r.pass_line(),
-            "blocks 1..5 — 3 events: 2 applied, 0 raised, 1 deferred, 0 recorded only, 0 nothing \
-             to write, 0 matched nothing — settlements: 00000000-0000-4000-8000-00000000000a"
+            "blocks 1..5 — 3 events: 2 applied, 0 raised, 0 early, 1 deferred, 0 recorded only, \
+             0 nothing to write, 0 matched nothing — settlements: \
+             00000000-0000-4000-8000-00000000000a"
         );
         assert!(InterpretReport::default()
             .pass_line()
@@ -3860,6 +4006,7 @@ mod tests {
         let finalized_after_settled = InterpretReport {
             events: 1,
             nothing_to_write: 1,
+            early: 0,
             ..base.clone()
         };
         assert!(finalized_after_settled.accounted());
@@ -4241,6 +4388,333 @@ mod tests {
     /// Here a leg of OURS is affirmed, so the rejection raises exactly one
     /// revert — the obligation C40 names, and the one ruling 40(c) makes
     /// conditional rather than automatic.
+    /// F-S5C-1 — A LEG WRITE THAT PRECEDES ITS LEG IS EARLY, AND THE INGEST
+    /// REPLAYS IT (PR 10, G2, item 4). Sitting Five measured it on stranger B:
+    /// the harvest carried `MediatorRejected` at 25833460:3, the interpreter's
+    /// leg write ran before the ingest had written the leg row — `applied 0
+    /// rows … nothing matched` — and the ingest then wrote leg 0 with default
+    /// statuses. The record read `pending` where the chain said `rejected`.
+    ///
+    /// The fixed history, ON THE REFUSAL'S REAL BYTES: block 25833460's events
+    /// as the chain produced them (the fixture, at its canonical hash), applied
+    /// to a settlement created for the SAME reference. The creation itself is
+    /// built for the test seat, because stranger B's real leg is encrypted for
+    /// the platform seat and no test seed holds it; the refusal and the status
+    /// are the chain's own bytes, and they are the half F-S5C-1 is about.
+    ///
+    /// raise → refuse-first → ingest: the created block classifies the
+    /// settlement as ours-by-seat and raises the ingest; the refusal's block
+    /// finds no leg and the write is EARLY — a bucket, not a zero-row note —
+    /// and the pass still sums; the ingest writes the legs and REPLAYS the
+    /// reference's harvested leg events through the one transition table, so
+    /// leg 0 reads `rejected`. The mutation is today's order: the ingest not
+    /// replaying, and the leg reading `pending`.
+    #[tokio::test]
+    async fn a_leg_write_that_precedes_its_leg_is_early_and_the_ingest_replays_it() {
+        use crate::keys::{EnvMasterSeed, MasterKeySource as _};
+        use codec::{Decode as _, Encode as _};
+        const MASTER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const TENANT: &str = "e54e0000-0001-4000-8000-000000000001";
+        const ENTITY: &str = "e54e0000-0001-4000-8000-000000000002";
+        const ASSET: &str = "e54e0000-0001-4000-8000-000000000003";
+        const ON_CHAIN: u32 = 8394;
+
+        let Some((chain_url, owner_url)) = urls() else {
+            return;
+        };
+        crate::warm_dart_parameters();
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let db = crate::db::ChainDb::connect(&chain_url)
+            .await
+            .expect("chain pool");
+        for (t, col) in [
+            ("chain_jobs", "tenant_id"),
+            ("chain_settlement_legs", "tenant_id"),
+            ("chain_settlements", "tenant_id"),
+            ("chain_asset_seats", "tenant_id"),
+            ("chain_assets", "tenant_id"),
+            ("assets", "tenant_id"),
+            ("legal_entities", "tenant_id"),
+            ("tenants", "id"),
+        ] {
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(TENANT)
+                .execute(&owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Early Co','early-3e')")
+            .bind(TENANT)
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Early Ltd','company','GB','EARLY4')",
+        )
+        .bind(ENTITY)
+        .bind(TENANT)
+        .execute(&owner)
+        .await
+        .expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Early Ordinaries','equity_share',1000)",
+        )
+        .bind(ASSET)
+        .bind(TENANT)
+        .bind(ENTITY)
+        .execute(&owner)
+        .await
+        .expect("asset");
+        let chain_asset: Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,'ZZEARLY004',1000,'complete',$3) returning id",
+        )
+        .bind(TENANT)
+        .bind(ASSET)
+        .bind(i64::from(ON_CHAIN))
+        .fetch_one(&owner)
+        .await
+        .expect("chain asset");
+
+        // THE SEAT, from the test seed, catalogued at index 0 for the asset.
+        let master = EnvMasterSeed::new(MASTER.into());
+        let seat = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let (seat_acct_bytes, seat_enc_bytes) = seat.public_key_bytes().expect("public halves");
+        sqlx::query(
+            "insert into chain_asset_seats
+                 (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+                  is_mediator, is_auditor, observed_at)
+             values ($1::uuid,$2,0,$3,$4,true,true,now())",
+        )
+        .bind(TENANT)
+        .bind(chain_asset)
+        .bind(&seat_acct_bytes)
+        .bind(&seat_enc_bytes)
+        .execute(&owner)
+        .await
+        .expect("seat row");
+        let seat_acct = polymesh_dart::AccountPublicKey::decode(&mut &seat_acct_bytes[..]).unwrap();
+        let seat_enc =
+            polymesh_dart::EncryptionPublicKey::decode(&mut &seat_enc_bytes[..]).unwrap();
+
+        // THE REFUSAL'S REAL BYTES — block 25833460 at its canonical hash.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events");
+        let bytes = std::fs::read(dir.join("events-25833460.scale")).expect("the fixture");
+        let records: Vec<polymesh_api_client::EventRecord<crate::watcher::RuntimeEvent>> =
+            codec::Decode::decode(&mut &bytes[..]).expect("the block decodes");
+        let refused = crate::watcher::harvest_block(25_833_460, &records).expect("harvested");
+        assert_eq!(refused.len(), 2, "the status and the refusal");
+        let reference: Vec<u8> = refused[0].settlement_ref.to_vec();
+
+        // THE CREATION, for the same reference, encrypted for the test seat: a
+        // stranger's sender and receiver, neither in our custody.
+        let strange = EnvMasterSeed::new(
+            "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into(),
+        );
+        let party = |label: crate::keys::DerivationLabel| {
+            let keys = strange.confidential(&label).expect("a stranger's keys");
+            let (_, enc) = keys.public_key_bytes().expect("public halves");
+            polymesh_dart::EncryptionPublicKey::decode(&mut &enc[..]).unwrap()
+        };
+        let from_enc = party(crate::keys::DerivationLabel::issuer("early-from"));
+        let to_enc = party(crate::keys::DerivationLabel::investor("early-to"));
+        let asset_state = polymesh_dart::AssetState::new::<polymesh_dart::PolymeshLimits>(
+            ON_CHAIN,
+            &[(seat_acct, seat_enc)],
+            &[seat_enc],
+        )
+        .expect("asset");
+        let (enc_keys, med_keys) = asset_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = polymesh_dart::Leg::new(from_enc, to_enc, ON_CHAIN, 250)
+            .expect("leg")
+            .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+        let mut payload = vec![70u8, 7];
+        payload.extend_from_slice(&reference);
+        payload.push(0); // memo: empty
+        payload.extend_from_slice(&9999u32.encode()); // asset_root_block
+        payload.push(1 << 2); // legs: compact length 1
+        payload.extend_from_slice(&encrypted.encode());
+
+        // A LANE OF THIS TEST'S OWN, above every fixture's (rule 27). The
+        // reference is stranger B's real one and is constant across runs;
+        // `chain_events` is append-only, so a prior run's rows under it stay
+        // and are replayed again — the same events, assigned again, which is
+        // what idempotent means. Every assertion below is on this run's rows.
+        let base: i64 = sqlx::query_scalar(
+            "select coalesce(max(block_number),0) + 1000 + 46 * 300 from chain_events",
+        )
+        .fetch_one(&owner)
+        .await
+        .expect("a free block");
+        sqlx::query(
+            "insert into chain_events (block_number, event_index, kind, settlement_ref, payload)
+             values ($1, 0, 'ConfidentialAssets.SettlementCreated', $2, $3)",
+        )
+        .bind(base)
+        .bind(&reference)
+        .bind(&payload)
+        .execute(&owner)
+        .await
+        .expect("harvested SettlementCreated");
+        for r in &refused {
+            sqlx::query(
+                "insert into chain_events (block_number, event_index, kind, settlement_ref, leg_id, payload)
+                 values ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(base + 1)
+            .bind(r.event_index)
+            .bind(&r.kind)
+            .bind(&reference)
+            .bind(r.leg_id)
+            .bind(&r.payload)
+            .execute(&owner)
+            .await
+            .expect("harvested the refusal's block");
+        }
+
+        // RAISE: the created block classifies the settlement as ours-by-seat,
+        // writes its row and raises the ingest.
+        let catalogue = crate::watcher::seat_catalogue(&db)
+            .await
+            .expect("the seat catalogue");
+        interpret_block(&db, Some((&seat.inner().enc, &catalogue)), base)
+            .await
+            .expect("the created block interprets");
+        let settlement: Uuid = sqlx::query_scalar(
+            "select id from chain_settlements where settlement_ref = $1 and tenant_id = $2::uuid",
+        )
+        .bind(&reference)
+        .bind(TENANT)
+        .fetch_one(&owner)
+        .await
+        .expect("the settlement's row");
+        let job: Uuid = sqlx::query_scalar(
+            "select id from chain_jobs where kind = 'ingest' and settlement_id = $1",
+        )
+        .bind(settlement)
+        .fetch_one(&owner)
+        .await
+        .expect("the ingest job");
+
+        // REFUSE-FIRST: the status and the rejection land before any leg row
+        // exists. The leg write is EARLY — counted, named, and the pass sums.
+        let report = interpret_block(&db, None, base + 1)
+            .await
+            .expect("the refusal's block interprets");
+        assert_eq!(report.events, 2);
+        assert_eq!(
+            report.early, 1,
+            "the leg write preceded its leg: {report:?}"
+        );
+        assert!(
+            report.zero_row_notes.is_empty(),
+            "an early write is not a zero-row note: {:?}",
+            report.zero_row_notes
+        );
+        assert!(report.accounted(), "the buckets still sum: {report:?}");
+        assert!(
+            report.pass_line().contains("1 early"),
+            "{}",
+            report.pass_line()
+        );
+        let legs_before: i64 = sqlx::query_scalar(
+            "select count(*) from chain_settlement_legs where settlement_id = $1",
+        )
+        .bind(settlement)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        assert_eq!(legs_before, 0, "no leg row yet — the ingest has not run");
+        assert!(
+            early_not_yet_replayed(&db)
+                .await
+                .expect("the epilogue's count")
+                >= 1,
+            "the epilogue counts the early write while its legs are unwritten"
+        );
+
+        // INGEST: the legs are written (cleared — the chain finalized it), and
+        // the reference's harvested leg events are REPLAYED through the same
+        // transition table. Leg 0 reads what the chain said.
+        struct ChainSaysNo;
+        impl crate::chain::PartyIndex for ChainSaysNo {
+            async fn account_for(
+                &mut self,
+                _key: &polymesh_dart::EncryptionPublicKey,
+            ) -> Result<crate::chain::PartyLookup> {
+                Ok(crate::chain::PartyLookup::Absent)
+            }
+        }
+        let config = crate::config::Config {
+            network: crate::config::Network::PolymeshLocal,
+            node_ws: "ws://127.0.0.1:1".into(),
+            allow_single_master_seed: true,
+            database_url: "postgres://unused-by-this-test".into(),
+        };
+        crate::chain::claim_and_run_with(
+            &db,
+            &config,
+            &master,
+            b"salt-early",
+            Some(job),
+            &mut ChainSaysNo,
+            &crate::prover_state::ChainRegistry::new("ws://127.0.0.1:1"),
+        )
+        .await
+        .expect("the drain itself succeeds");
+
+        let (state, disposition): (String, Option<String>) = sqlx::query_as(
+            "select j.state, s.ingest_disposition from chain_jobs j
+               join chain_settlements s on s.id = j.settlement_id where j.id = $1",
+        )
+        .bind(job)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        assert_eq!(state, "done");
+        assert_eq!(
+            disposition.as_deref(),
+            Some("cleared"),
+            "the chain had finalized it"
+        );
+        let legs: Vec<(i16, String, String, String)> = sqlx::query_as(
+            "select leg_id, sender_status, receiver_status, mediator_status
+               from chain_settlement_legs where settlement_id = $1 order by leg_id",
+        )
+        .bind(settlement)
+        .fetch_all(&owner)
+        .await
+        .unwrap();
+        assert_eq!(
+            legs,
+            vec![(0, "pending".into(), "pending".into(), "rejected".into())],
+            "leg 0 reads pending / pending / rejected — the harvest's word, replayed"
+        );
+        let still_early: i64 = sqlx::query_scalar(
+            "select count(*) from chain_events e
+              where e.settlement_ref = $1 and e.leg_id is not null
+                and not exists (select 1 from chain_settlement_legs l
+                                 join chain_settlements s on s.id = l.settlement_id
+                                where s.settlement_ref = e.settlement_ref)",
+        )
+        .bind(&reference)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        assert_eq!(
+            still_early, 0,
+            "nothing of this reference is early any more"
+        );
+    }
+
     #[tokio::test]
     async fn an_affirmed_rejection_raises_exactly_one_revert() {
         let Some(f) = fixture(12, 250).await else {

@@ -2673,6 +2673,12 @@ pub async fn interpret_once() -> Result<PassOutcome> {
 /// change; nothing when there is nothing to say, and nothing before the
 /// interpreter has a cursor to measure against.
 async fn interpret_epilogue(db: &crate::db::ChainDb) -> Result<()> {
+    // EARLY, NOT YET REPLAYED — F-S5C-1 (item 4): leg writes that preceded
+    // their legs and whose ingest has not run yet. Zero is the ordinary word.
+    println!(
+        "  early, not yet replayed: {}",
+        crate::interpret::early_not_yet_replayed(db).await?
+    );
     let Some(cursor) = crate::interpret::cursor(db).await? else {
         return Ok(());
     };
@@ -5876,6 +5882,7 @@ async fn run_ingest_job(
 
     // KEPT FOR THE SECOND READ. The payload query moves it into its closure.
     let reference_bytes = reference.clone();
+    let reference_for_replay = reference.clone();
     let payload: Option<Vec<u8>> = db
         .untenanted_transaction(move |tx| {
             Box::pin(async move {
@@ -6072,12 +6079,29 @@ async fn run_ingest_job(
                     .execute(&mut **tx)
                     .await
                     .context("record what the ingest concluded")?;
-                Ok(n)
+                // THE REPLAY — F-S5C-1 (PR 10, item 4), in this transaction, after
+                // the legs and whatever the disposition: every harvested per-leg
+                // event of this reference, through the interpreter's own
+                // transition table. A leg write the interpreter made before these
+                // rows existed was EARLY; it lands now. Stranger B's leg read
+                // `pending` where the chain said `rejected` because this did not.
+                let replayed = crate::interpret::replay_leg_events(
+                    tx,
+                    tenant,
+                    settlement_id,
+                    &reference_for_replay,
+                )
+                .await?;
+                Ok((n, replayed))
             })
         })
         .await?;
+    let (written, replayed) = written;
 
-    println!("  ingest: settlement {settlement_id} {disposition} with {written} leg(s)");
+    println!(
+        "  ingest: settlement {settlement_id} {disposition} with {written} leg(s) — {replayed} \
+         harvested leg event(s) replayed"
+    );
     Ok(JobOutcome::Done)
 }
 
