@@ -423,5 +423,20 @@ Deliberately deferred from the target architecture, with their triggers:
   paste 94 — a figure itself to be re-measured on a quiet machine, F-9a-F1-2),
   and the trait that instruments those reads is the object this test needs.
   **Trigger: PR 10, when the external classification path is instrumented.**
+  **Closed — PR 10, G2 (16 Sep 2026).** The trigger fired: the tier-2 cost is
+  on the cycle line (`tier2 <ms> (<n> legs tried, <k> live reads)`), the two
+  reads were folded into the recorded-reads seam (`ChainReads::
+  settlement_leg_count` and `settlement_leg`, read at the finalized head), and
+  `classify_by_key` takes `Option<&impl ChainReads>` where it took
+  `Option<&Api>`. The `Some` arm is tested through `RecordedReads` in
+  `watcher::tests::the_live_arm_classifies_through_recorded_reads`: stranger
+  B's settlement (reference `0x0dab77…c113`, the two fixtures' one) with the
+  leg count and leg 0 recorded as the finalized chain answered at head
+  #25882434 (`0x7d7e876f…ae40`, 2026-09-16T07:15:01Z) — none, the pallet
+  having pruned them at finalization — classifies `Undecided` naming that
+  cause; a recorded leg count of one with a leg encrypted for the test seat
+  classifies `External`; an unreadable count and an unreadable leg each
+  classify `Undecided` naming the read; and the instrument counts every live
+  read. No node is dialled by any of it.
 
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.

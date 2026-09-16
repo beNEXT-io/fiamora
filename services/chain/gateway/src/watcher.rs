@@ -1254,11 +1254,20 @@ pub async fn scan_window(
             let verdict = match known.get(&event.settlement_ref) {
                 Some(c) => c.clone(),
                 None => {
-                    // TIER 2, TIMED AND COUNTED (PR 10, item 11).
+                    // TIER 2, TIMED AND COUNTED (PR 10, item 11) — its live reads
+                    // through the seam at the finalized head, one head per block
+                    // that needs one (the head read is a node read, counted).
                     let started = Instant::now();
                     let mut cost = Tier2Cost::default();
+                    let live = match source.live() {
+                        Some(api) => {
+                            report.node_reads += 1;
+                            Some(crate::reads::LiveReads::at_finalized(api).await?)
+                        }
+                        None => None,
+                    };
                     let verdict =
-                        classify_by_key(db, source.live(), seat, &catalogue, &event, &mut cost)
+                        classify_by_key(db, live.as_ref(), seat, &catalogue, &event, &mut cost)
                             .await?;
                     report.tier2_ms += elapsed_ms(started);
                     report.legs_tried += cost.legs_tried;
@@ -1411,16 +1420,13 @@ pub struct Tier2Cost {
 /// test that opts out when its fixture is missing reports on the fixture.
 pub async fn classify_by_key(
     db: &crate::db::ChainDb,
-    api: Option<&crate::Api>,
+    reads: Option<&impl crate::reads::ChainReads>,
     seat: &polymesh_dart::EncryptionKeyPair,
     catalogue: &SeatCatalogue,
     event: &Harvested,
     cost: &mut Tier2Cost,
 ) -> Result<Classification> {
     let settlement_ref = &event.settlement_ref;
-    let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
-        Decode::decode(&mut &polymesh_dart::SettlementRef(*settlement_ref).encode()[..])
-            .context("the reference as the chain's own type")?;
 
     // THE LEGS, DURABLY, when the event is the one that carries them.
     let harvested_legs: Option<Vec<Vec<u8>>> =
@@ -1442,7 +1448,7 @@ pub async fn classify_by_key(
             None
         };
 
-    let live_count = match (&harvested_legs, api) {
+    let live_count = match (&harvested_legs, reads) {
         (Some(_), _) => None,
         // NO HANDLE, NO READ. An event carrying no legs cannot be decided
         // without live storage, and without an API there is no live storage to
@@ -1460,13 +1466,14 @@ pub async fn classify_by_key(
         // through to an empty loop and `Foreign`: a settlement whose legs the
         // chain had cleaned up at Finalized was DROPPED as somebody else's. It
         // is undecided, kept, and the interpreter's to defer.
-        (None, Some(api)) => match liveness({
+        (None, Some(reads)) => match liveness({
+            // THROUGH THE SEAM, AT THE FINALIZED HEAD (PR 10, item 11 — the
+            // fold): the read the recorded stand-in answers for in tests.
             cost.live_reads += 1;
-            api.query()
-                .confidential_assets()
-                .settlement_leg_count(chain_ref.clone())
+            reads
+                .settlement_leg_count(settlement_ref)
                 .await
-                .map_err(|e| format!("{e}"))
+                .map_err(|e| format!("{e:#}"))
         }) {
             Liveness::Live(count) => Some(count),
             Liveness::NotLive => {
@@ -1512,7 +1519,7 @@ pub async fn classify_by_key(
         let encoded: Vec<u8> = match &harvested_legs {
             Some(legs) => legs[leg_id as usize].clone(),
             None => {
-                let Some(api) = api else { continue };
+                let Some(reads) = reads else { continue };
                 cost.live_reads += 1;
                 // THE SECOND READ DEGRADES TOO — and the first version of this
                 // fix forgot it. `settlement_leg_count` was made non-fatal while
@@ -1521,13 +1528,8 @@ pub async fn classify_by_key(
                 // That is F2's species exactly, introduced by the commit that
                 // fixed F2. Ruling 34's rule is about the harvest path, not
                 // about one call in it.
-                match api
-                    .query()
-                    .confidential_assets()
-                    .settlement_legs(chain_ref.clone(), id)
-                    .await
-                {
-                    Ok(Some(encrypted)) => encrypted.encode(),
+                match reads.settlement_leg(settlement_ref, id).await {
+                    Ok(Some(encrypted)) => encrypted,
                     // An observed absence, mid-loop. The count said there were
                     // legs and this one is not there — odd, but the chain's
                     // answer, and the remaining legs may still decide it.
@@ -2913,9 +2915,16 @@ mod tests {
         // is missing reports on the fixture, not on the code.
         let catalogue = seat_catalogue(&db).await.expect("catalogue");
         let mut cost = Tier2Cost::default();
-        let verdict = classify_by_key(&db, None, &seat.inner().enc, &catalogue, &event, &mut cost)
-            .await
-            .expect("a SettlementCreated must classify with live storage gone, never error");
+        let verdict = classify_by_key(
+            &db,
+            Option::<&crate::reads::RecordedReads>::None,
+            &seat.inner().enc,
+            &catalogue,
+            &event,
+            &mut cost,
+        )
+        .await
+        .expect("a SettlementCreated must classify with live storage gone, never error");
         // THE INSTRUMENT (PR 10, item 11): one leg tried, opened under our seat;
         // no live read — the payload carried the legs.
         assert_eq!(
@@ -3208,6 +3217,258 @@ mod tests {
             .expect("the near side is proven; the halt is in the plan");
         assert_eq!(plan.halt_at, Some((u1 + 1, b)), "halt at B's first block");
         assert!(plan.crossings.is_empty(), "no crossing to C past a halt");
+    }
+
+    /// PR 10, item 11 — THE LIVE ARM, through recorded reads (ADR-0009's entry,
+    /// closed here). An event that carries no legs sends tier 2 to live storage:
+    /// `SettlementLegCount`, then `SettlementLegs` per leg. Those two reads are
+    /// the seam's now, and the stand-in records what the chain answered.
+    ///
+    /// The recorded case is stranger B's own settlement — the reference the two
+    /// fixtures name — as the finalized chain answered at head #25882434
+    /// (0x7d7e876f…ae40, 2026-09-16T07:15:01Z): NO leg count and NO leg 0, the
+    /// pallet having pruned them at finalization. That is `Undecided` naming
+    /// the cause. The other arms are synthetic and say so: a leg count of one
+    /// with a leg encrypted for the test seat classifies `External`; an
+    /// unreadable count and an unreadable leg each classify `Undecided` naming
+    /// the read. The instrument counts every live read. Nothing dials.
+    #[tokio::test]
+    async fn the_live_arm_classifies_through_recorded_reads() {
+        use crate::keys::{DerivationLabel, MasterKeySource as _};
+        use crate::reads::{keys, Recorded, RecordedReads};
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        let Some(chain_url) = urls() else {
+            return;
+        };
+        let Some(owner) = owner().await else {
+            return;
+        };
+        crate::warm_dart_parameters();
+        let db = crate::db::ChainDb::connect(&chain_url)
+            .await
+            .expect("chain pool");
+
+        let n = 78u8;
+        let f = |slot: u8| format!("dd44bb00-{n:04}-4000-8000-{slot:012}");
+        let tenant = f(1);
+        for t in [
+            "chain_asset_seats",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(&tenant)
+                .execute(&owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+        sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Live Arm Co',$2)")
+            .bind(&tenant)
+            .bind(format!("live-arm-{n}"))
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
+             values ($1::uuid,$2::uuid,'Live Arm Ltd','company','GB',$3)")
+            .bind(f(2)).bind(&tenant).bind(format!("LIVEARM{n:03}"))
+            .execute(&owner).await.expect("entity");
+        sqlx::query(
+            "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
+             values ($1::uuid,$2::uuid,$3::uuid,'Live Arm','equity_share',1000)",
+        )
+        .bind(f(3))
+        .bind(&tenant)
+        .bind(f(2))
+        .execute(&owner)
+        .await
+        .expect("asset");
+        const ASSET: u32 = 4478;
+        let chain_asset: uuid::Uuid = sqlx::query_scalar(
+            "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
+             values ($1::uuid,$2::uuid,$3,1000,'complete',$4) returning id")
+            .bind(&tenant).bind(f(3)).bind(format!("ZZLIVEA{n:03}")).bind(i64::from(ASSET))
+            .fetch_one(&owner).await.expect("chain asset");
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .expect("seat");
+        let p = seat.inner().public_keys();
+        sqlx::query(
+            "insert into chain_asset_seats
+                 (tenant_id, chain_asset_id, seat_index, account_key, encryption_key,
+                  is_mediator, is_auditor, observed_at)
+             values ($1::uuid,$2::uuid,0,$3,$4,true,true,now())",
+        )
+        .bind(&tenant)
+        .bind(chain_asset)
+        .bind(p.acct.encode())
+        .bind(p.enc.encode())
+        .execute(&owner)
+        .await
+        .expect("seat row");
+        let catalogue = seat_catalogue(&db).await.expect("catalogue");
+
+        // STRANGER B's REFERENCE, from the fixture at its canonical hash.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events");
+        let bytes = std::fs::read(dir.join("events-25833460.scale")).expect("the fixture");
+        let records: Vec<EventRecord<RuntimeEvent>> =
+            Decode::decode(&mut &bytes[..]).expect("the block decodes");
+        let refused = harvest_block(25_833_460, &records).expect("harvested");
+        let reference = refused[0].settlement_ref;
+        // The status event: settlement-level, no legs in its payload.
+        let event = refused
+            .iter()
+            .find(|r| r.kind == "ConfidentialAssets.SettlementStatusUpdated")
+            .expect("the 03")
+            .clone();
+        let head = BlockHash::from_slice(
+            &hex::decode("7d7e876f8e6a3a2aa09f993c4924c7e4018a4a3ca02629b210978df21e40ae40")
+                .unwrap(),
+        );
+        let at = || RecordedReads::at(25_882_434, head);
+
+        // (a) AS THE CHAIN ANSWERED: no leg count — pruned at finalization.
+        let reads = at().record(keys::settlement_leg_count(&reference), Recorded::Absent);
+        let mut cost = Tier2Cost::default();
+        let verdict = classify_by_key(
+            &db,
+            Some(&reads),
+            &seat.inner().enc,
+            &catalogue,
+            &event,
+            &mut cost,
+        )
+        .await
+        .expect("classifies");
+        match verdict {
+            Classification::Undecided { why } => assert!(
+                why.contains("carries no legs and the chain holds none for its settlement"),
+                "{why}"
+            ),
+            other => panic!("a pruned settlement is undecided, not {other:?}"),
+        }
+        assert_eq!(
+            cost,
+            Tier2Cost {
+                legs_tried: 0,
+                live_reads: 1
+            }
+        );
+
+        // (b) SYNTHETIC: one leg, encrypted for the test seat — External.
+        let stranger = crate::keys::EnvMasterSeed::new(
+            "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into(),
+        );
+        let from = stranger
+            .confidential(&DerivationLabel::issuer("live-x"))
+            .expect("stranger sender");
+        let to = stranger
+            .confidential(&DerivationLabel::investor("live-y"))
+            .expect("stranger receiver");
+        let asset_state =
+            AssetState::new::<PolymeshLimits>(ASSET, &[(p.acct, p.enc)], &[p.enc]).expect("asset");
+        let (enc_keys, med_keys) = asset_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            ASSET,
+            250,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+        let reads = at()
+            .record(keys::settlement_leg_count(&reference), Recorded::U32(1))
+            .record(
+                keys::settlement_leg(&reference, 0),
+                Recorded::Bytes(encrypted.encode()),
+            );
+        let mut cost = Tier2Cost::default();
+        let verdict = classify_by_key(
+            &db,
+            Some(&reads),
+            &seat.inner().enc,
+            &catalogue,
+            &event,
+            &mut cost,
+        )
+        .await
+        .expect("classifies");
+        match verdict {
+            Classification::External {
+                on_chain_asset_id, ..
+            } => assert_eq!(on_chain_asset_id, ASSET),
+            other => panic!("a leg under our seat classifies External, not {other:?}"),
+        }
+        assert_eq!(
+            cost,
+            Tier2Cost {
+                legs_tried: 1,
+                live_reads: 2
+            }
+        );
+
+        // (c) THE COUNT UNREADABLE — undecided, naming the read.
+        let reads = at().record(
+            keys::settlement_leg_count(&reference),
+            Recorded::Unreadable("timed out".into()),
+        );
+        let mut cost = Tier2Cost::default();
+        match classify_by_key(
+            &db,
+            Some(&reads),
+            &seat.inner().enc,
+            &catalogue,
+            &event,
+            &mut cost,
+        )
+        .await
+        .expect("classifies")
+        {
+            Classification::Undecided { why } => assert!(why.contains("timed out"), "{why}"),
+            other => panic!("an unreadable count is undecided, not {other:?}"),
+        }
+
+        // (d) THE LEG UNREADABLE — undecided, naming the leg.
+        let reads = at()
+            .record(keys::settlement_leg_count(&reference), Recorded::U32(1))
+            .record(
+                keys::settlement_leg(&reference, 0),
+                Recorded::Unreadable("boom".into()),
+            );
+        let mut cost = Tier2Cost::default();
+        match classify_by_key(
+            &db,
+            Some(&reads),
+            &seat.inner().enc,
+            &catalogue,
+            &event,
+            &mut cost,
+        )
+        .await
+        .expect("classifies")
+        {
+            Classification::Undecided { why } => {
+                assert!(why.contains("leg 0") && why.contains("boom"), "{why}")
+            }
+            other => panic!("an unreadable leg is undecided, not {other:?}"),
+        }
+        assert_eq!(
+            cost,
+            Tier2Cost {
+                legs_tried: 0,
+                live_reads: 2
+            }
+        );
     }
 
     /// PR 10, item 11 — THE TIER-2 COST ON THE LINE, in both branches of the
