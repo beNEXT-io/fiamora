@@ -1456,6 +1456,177 @@ async fn apply_one(
     }
 }
 
+/// THE DONE-JOB PRINT — 3(e) (PR 10, item 3). How far behind the interpreter's
+/// cursor a done job's evidence may sit before the harvest's silence about
+/// its act is a disagreement rather than the watcher's slack.
+pub const NOT_HARVESTED_LAG: i64 = 10;
+
+/// The chain act a settlement-bearing job performs: the word the runner uses
+/// for it, the evidence step it records, and the harvested event(s) that carry
+/// it — the chain's word for the same act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobAct {
+    /// The act as the runner names it: `mediate`, `affirm :receiver`.
+    pub word: &'static str,
+    /// The `chain_evidence.step` the act records.
+    pub step: &'static str,
+    /// The `chain_events.kind`(s) that carry the act. The mediator's has two:
+    /// the refusal is one of the mediator's words.
+    pub events: &'static [&'static str],
+}
+
+/// Names the act a job of `kind` performs on its settlement, or `None` for a
+/// job with no settlement act of its own (`tokenize`, `provision_investor_account`,
+/// `ingest`). The side of an `affirm` or a `revert` is carried by its
+/// `domain_ref` (`<settlement>:sender` / `:receiver`, ruling 42), and the side
+/// IS the act: an affirm with no side names none.
+pub fn act_of(kind: &str, domain_ref: &str) -> Option<JobAct> {
+    let side = domain_ref.split_once(':').map(|(_, side)| side);
+    let act = |word, step, events| Some(JobAct { word, step, events });
+    match (kind, side) {
+        ("settle", _) => act(
+            "settle",
+            "create_settlement",
+            &["ConfidentialAssets.SettlementCreated"],
+        ),
+        ("affirm", Some("sender")) => act(
+            "affirm :sender",
+            "sender_affirmation",
+            &["ConfidentialAssets.SenderAffirmed"],
+        ),
+        ("affirm", Some("receiver")) => act(
+            "affirm :receiver",
+            "receiver_affirmation",
+            &["ConfidentialAssets.ReceiverAffirmed"],
+        ),
+        ("mediate", _) => act(
+            "mediate",
+            "mediator_affirmation",
+            &[
+                "ConfidentialAssets.MediatorAffirmed",
+                "ConfidentialAssets.MediatorRejected",
+            ],
+        ),
+        ("claim", _) => act(
+            "claim",
+            "receiver_claim",
+            &["ConfidentialAssets.ReceiverClaimed"],
+        ),
+        ("counter_update", _) => act(
+            "counter_update",
+            "sender_update_counter",
+            &["ConfidentialAssets.SenderCounterUpdated"],
+        ),
+        ("revert", Some("sender")) => act(
+            "revert :sender",
+            "sender_revert_affirmation",
+            &["ConfidentialAssets.SenderAffirmationReverted"],
+        ),
+        ("revert", Some("receiver")) => act(
+            "revert :receiver",
+            "receiver_revert_affirmation",
+            &["ConfidentialAssets.ReceiverAffirmationReverted"],
+        ),
+        _ => None,
+    }
+}
+
+/// Every done settlement-bearing job whose evidence row for its act is more
+/// than `lag` blocks behind `cursor` and whose act no harvested event carries
+/// for its settlement — one line each, `done, not harvested: <job> (<act>,
+/// block N)`, sorted by block then job. A print's input, never a state change.
+///
+/// Two witnesses stay two: the evidence row is what the runner observed, the
+/// harvest is what the chain said. A job whose act converged without a row
+/// (item 5) has no evidence row for it and is not a candidate here; the
+/// harvest carries its event. Three queries whatever the number of jobs: the
+/// jobs with their references, the latest evidence block per (settlement,
+/// step), the kinds harvested per reference.
+pub async fn done_not_harvested(
+    db: &crate::db::ChainDb,
+    cursor: i64,
+    lag: i64,
+) -> Result<Vec<String>> {
+    use std::collections::{HashMap, HashSet};
+    let jobs: Vec<(Uuid, String, String, Uuid, Vec<u8>)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select j.id, j.kind, j.domain_ref, s.id, s.settlement_ref
+                       from chain_jobs j join chain_settlements s on s.id = j.settlement_id
+                      where j.state = 'done'
+                      order by j.created_at, j.id",
+                )
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the done jobs with their settlements")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+    let acts: Vec<(Uuid, JobAct, Uuid, Vec<u8>)> = jobs
+        .into_iter()
+        .filter_map(|(job, kind, domain_ref, settlement, reference)| {
+            act_of(&kind, &domain_ref).map(|act| (job, act, settlement, reference))
+        })
+        .collect();
+    if acts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let settlements: Vec<Uuid> = acts.iter().map(|a| a.2).collect();
+    let references: Vec<Vec<u8>> = acts.iter().map(|a| a.3.clone()).collect();
+    let (latest, harvested) = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let latest: Vec<(Uuid, String, i64)> = sqlx::query_as(
+                    "select settlement_id, step, max(block_number)
+                       from chain_evidence
+                      where settlement_id = any($1)
+                      group by settlement_id, step",
+                )
+                .bind(&settlements)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the latest evidence block per act")?;
+                let harvested: Vec<(Vec<u8>, String)> = sqlx::query_as(
+                    "select distinct settlement_ref, kind from chain_events
+                      where settlement_ref = any($1)",
+                )
+                .bind(&references)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the kinds harvested per settlement")?;
+                Ok((latest, harvested))
+            })
+        })
+        .await?;
+    let latest: HashMap<(Uuid, String), i64> = latest
+        .into_iter()
+        .map(|(s, step, block)| ((s, step), block))
+        .collect();
+    let harvested: HashSet<(Vec<u8>, String)> = harvested.into_iter().collect();
+
+    let mut named: Vec<(i64, Uuid, &'static str)> = acts
+        .iter()
+        .filter_map(|(job, act, settlement, reference)| {
+            let block = *latest.get(&(*settlement, act.step.to_string()))?;
+            if block + lag >= cursor {
+                return None;
+            }
+            let carried = act
+                .events
+                .iter()
+                .any(|kind| harvested.contains(&(reference.clone(), kind.to_string())));
+            (!carried).then_some((block, *job, act.word))
+        })
+        .collect();
+    named.sort();
+    Ok(named
+        .into_iter()
+        .map(|(block, job, word)| format!("done, not harvested: {job} ({word}, block {block})"))
+        .collect())
+}
+
 /// The interpreter's own position in the harvest.
 pub async fn cursor(db: &crate::db::ChainDb) -> Result<Option<i64>> {
     db.untenanted_transaction(move |tx| {
@@ -3524,6 +3695,72 @@ mod tests {
         assert!(InterpretReport::default()
             .pass_line()
             .ends_with("settlements: none"));
+    }
+
+    /// 3(e) — EVERY SETTLEMENT-BEARING JOB NAMES ITS ACT: the evidence step
+    /// it records and the harvested event(s) that carry it. The pairs that
+    /// diverge most (rule 20): the two sides of `affirm` and `revert` are two
+    /// acts, and the mediator's act has two words on chain — the refusal is
+    /// one of them. Jobs with no settlement act are not candidates.
+    #[test]
+    fn a_done_job_names_the_act_the_harvest_must_carry() {
+        let s = "00000000-0000-4000-8000-00000000000a";
+        let act = |kind: &str, domain_ref: &str| {
+            act_of(kind, domain_ref).map(|a| (a.word, a.step, a.events))
+        };
+        assert_eq!(
+            act("affirm", &format!("{s}:sender")),
+            Some((
+                "affirm :sender",
+                "sender_affirmation",
+                &["ConfidentialAssets.SenderAffirmed"][..]
+            ))
+        );
+        assert_eq!(
+            act("affirm", &format!("{s}:receiver")),
+            Some((
+                "affirm :receiver",
+                "receiver_affirmation",
+                &["ConfidentialAssets.ReceiverAffirmed"][..]
+            ))
+        );
+        assert_eq!(
+            act("mediate", s),
+            Some((
+                "mediate",
+                "mediator_affirmation",
+                &[
+                    "ConfidentialAssets.MediatorAffirmed",
+                    "ConfidentialAssets.MediatorRejected"
+                ][..]
+            ))
+        );
+        assert_eq!(
+            act("claim", s).map(|a| a.2),
+            Some(&["ConfidentialAssets.ReceiverClaimed"][..])
+        );
+        assert_eq!(
+            act("counter_update", s).map(|a| a.1),
+            Some("sender_update_counter")
+        );
+        assert_eq!(
+            act("settle", s).map(|a| a.2),
+            Some(&["ConfidentialAssets.SettlementCreated"][..])
+        );
+        assert_eq!(
+            act("revert", &format!("{s}:receiver")).map(|a| a.1),
+            Some("receiver_revert_affirmation")
+        );
+        for kind in [
+            "ingest",
+            "tokenize",
+            "provision_investor_account",
+            "unheard_of",
+        ] {
+            assert_eq!(act(kind, s), None, "{kind} performs no settlement act");
+        }
+        // An affirm or revert with no side is not an act either: the side IS the act.
+        assert_eq!(act("affirm", s), None);
     }
 
     /// P37 — decimal, hex, and the base64 tail Studio shows: `…CAI=` is 02,

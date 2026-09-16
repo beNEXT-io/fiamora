@@ -2656,6 +2656,7 @@ pub async fn interpret_once() -> Result<PassOutcome> {
     // `from > harvested_to`, the branch that used to print `N+1..N`.
     if r.caught_up {
         println!("{}", r.caught_up_line());
+        interpret_epilogue(&db).await?;
         return Ok(PassOutcome::CaughtUp);
     }
     println!("{}", r.pass_line());
@@ -2663,7 +2664,25 @@ pub async fn interpret_once() -> Result<PassOutcome> {
         Some(c) => println!("cursor  : block {c} (after)"),
         None => println!("cursor  : still none"),
     }
+    interpret_epilogue(&db).await?;
     Ok(PassOutcome::Interpreted)
+}
+
+/// THE EPILOGUE — 3(e) (PR 10, item 3): every done job the harvest never
+/// carried, by the cursor as it stands after the pass. A print, never a state
+/// change; nothing when there is nothing to say, and nothing before the
+/// interpreter has a cursor to measure against.
+async fn interpret_epilogue(db: &crate::db::ChainDb) -> Result<()> {
+    let Some(cursor) = crate::interpret::cursor(db).await? else {
+        return Ok(());
+    };
+    for line in
+        crate::interpret::done_not_harvested(db, cursor, crate::interpret::NOT_HARVESTED_LAG)
+            .await?
+    {
+        println!("  {line}");
+    }
+    Ok(())
 }
 
 /// THE VERDICT'S ANSWER, as a VALUE — ruling 26.
