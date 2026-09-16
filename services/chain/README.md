@@ -141,12 +141,26 @@ the shell (dotenvy's `from_path` sets only absent keys; Node's
 the target and run the chain:
 
 ```sh
+CHAIN_GATE_DATABASE=fiamora_scratch \
 MIGRATION_DATABASE_URL=postgres://fiamora:…@localhost:5432/fiamora_scratch \
 APP_DATABASE_URL=postgres://fiamora_app:…@localhost:5432/fiamora_scratch \
 CHAIN_DATABASE_URL=postgres://fiamora_chain:…@localhost:5432/fiamora_scratch \
 CHAIN_TEST_OWNER_DATABASE_URL=postgres://fiamora:…@localhost:5432/fiamora_scratch \
-pnpm chain
+caffeinate -i pnpm gate chain
 ```
+
+**No gate targets a database the shell did not name (5(g), PR 10).**
+`CHAIN_GATE_DATABASE` is the name of the one database this run may touch, set
+on the shell and nowhere else — a value in a `.env` file is exactly the
+fall-through the rule refuses, so both readers take it before they load one.
+Under the gate (`CHAIN_GATE=1` or `CI`) it is required; everywhere, a URL that
+resolves to another database refuses, naming the rule, both names and where
+the URL came from — and `db:replay` refuses *before* its DROP, because the
+drop is the dangerous half. Off the gate an absent name keeps today's
+`gate database : … (from …)` print and refuses nothing. `pnpm db:replay
+--dry-run` says what a replay would do and does nothing, which is how the
+refusal is tested without a database. CI names its own (`fiamora`) on both
+jobs.
 
 Three constraints on the target:
 

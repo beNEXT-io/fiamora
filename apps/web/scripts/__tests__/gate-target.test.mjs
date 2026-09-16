@@ -18,7 +18,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { databaseName, sourceOf, targetLine } from "../_gate-target.mjs";
+import { spawnSync } from "node:child_process";
+
+import { databaseName, sourceOf, targetLine, verdict } from "../_gate-target.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPLAY = path.join(here, "..", "db-replay.mjs");
@@ -65,5 +67,62 @@ describe("the gate's database print line", () => {
     const shellRead = src.search(/process\.env\.MIGRATION_DATABASE_URL/);
     const envLoad = src.search(/process\.loadEnvFile/);
     expect(shellRead, "the shell value is read before .env is loaded").toBeLessThan(envLoad);
+  });
+
+  /**
+   * 5(g) — THE REFUSAL HALF (PR 10, item 8). `CHAIN_GATE_DATABASE=<name>` on
+   * the shell is compared with the migration URL's database BEFORE the DROP,
+   * because the drop is the dangerous half. Under the gate the name is
+   * required; a mismatch refuses everywhere; absence off the gate keeps the
+   * print. `--dry-run` says what the replay would do and does nothing: no
+   * connection, no drop, no migrate.
+   */
+  it("verdict: the shell's name must match the URL's database", () => {
+    const scratch = "postgres://fiamora:hunter2@localhost:5432/fiamora_scratch";
+    expect(verdict("fiamora_scratch", scratch, "from the shell", true)).toEqual({ ok: true });
+    const missing = verdict(undefined, scratch, "from the shell", true);
+    expect(missing.ok).toBe(false);
+    expect(missing.reason).toMatch(/^R51/);
+    expect(missing.reason).toContain("CHAIN_GATE_DATABASE");
+    const mismatch = verdict("fiamora_scratch", "postgres://fiamora:hunter2@localhost:5432/fiamora", "from .env", true);
+    expect(mismatch.ok).toBe(false);
+    expect(mismatch.reason).toContain("fiamora_scratch");
+    expect(mismatch.reason).toContain("fiamora (from .env)");
+    expect(mismatch.reason).not.toContain("hunter2");
+    // Off the gate: a mismatch still refuses; an absence keeps today's print.
+    expect(verdict("fiamora_scratch", "postgres://fiamora:x@localhost:5432/fiamora", "from .env", false).ok).toBe(false);
+    expect(verdict(undefined, "postgres://fiamora:x@localhost:5432/fiamora", "from .env", false)).toEqual({ ok: true });
+  });
+
+  const dryRun = (env) =>
+    spawnSync("node", [REPLAY, "--dry-run"], {
+      cwd: path.join(here, "..", ".."),
+      encoding: "utf8",
+      // PORT 1: nothing listens there. A dry run that connected would fail
+      // loudly here, so a clean exit is proof that it did not.
+      env: { ...process.env, MIGRATION_DATABASE_URL: "postgres://fiamora:x@localhost:1/fiamora_scratch", CHAIN_GATE: "1", ...env },
+    });
+
+  it("db:replay --dry-run refuses a database the shell did not name, before any DROP", () => {
+    const r = dryRun({ CHAIN_GATE_DATABASE: "fiamora" });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
+    expect(r.stderr).toMatch(/REPLAY REFUSED/);
+    expect(r.stderr).toContain("fiamora_scratch");
+    expect(r.stderr).not.toMatch(/DROPPING/);
+  });
+
+  it("db:replay --dry-run under the gate requires the name", () => {
+    const r = dryRun({ CHAIN_GATE_DATABASE: "" });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
+    expect(r.stderr).toMatch(/REPLAY REFUSED/);
+    expect(r.stderr).toContain("CHAIN_GATE_DATABASE");
+  });
+
+  it("db:replay --dry-run with the right name prints the target and does nothing", () => {
+    const r = dryRun({ CHAIN_GATE_DATABASE: "fiamora_scratch" });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    expect(r.stderr).toContain("gate database : fiamora_scratch (from the shell)");
+    expect(r.stdout + r.stderr).toMatch(/dry run/);
+    expect(r.stderr).not.toMatch(/DROPPING/);
   });
 });

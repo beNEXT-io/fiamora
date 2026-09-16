@@ -44,3 +44,36 @@ export function sourceOf(shellValue, loadedValue) {
 export function targetLine(step, url, source) {
   return `${step} database : ${databaseName(url)} (${source})`;
 }
+
+/**
+ * 5(g) — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME (PR 10, item 8).
+ * `expected` is CHAIN_GATE_DATABASE as the SHELL set it; `url` is the step's
+ * URL and `source` where it came from. Under the gate the name is required
+ * and must equal the URL's database; off the gate a mismatch refuses too, and
+ * an absence keeps the print. The reason names the rule, both names and the
+ * source — never the URL, which carries a password.
+ */
+export function verdict(expected, url, source, underGate) {
+  const name = (expected ?? "").trim();
+  if (!name) {
+    if (!underGate) return { ok: true };
+    return {
+      ok: false,
+      reason:
+        "R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME. CHAIN_GATE=1 (or CI) is set " +
+        "and CHAIN_GATE_DATABASE is not: name the database the gate may touch " +
+        "(CHAIN_GATE_DATABASE=fiamora_scratch, see services/chain/README.md, the scratch-database " +
+        "recipe), or run off the gate.",
+    };
+  }
+  const resolved = databaseName(url);
+  if (resolved === name) return { ok: true };
+  return {
+    ok: false,
+    reason:
+      `R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME. The shell named ` +
+      `CHAIN_GATE_DATABASE=${name}, but MIGRATION_DATABASE_URL resolves to ${resolved} (${source}). ` +
+      `Nothing was touched. Set the URLs to ${name} (services/chain/README.md, the scratch-database ` +
+      `recipe) or name the database you mean.`,
+  };
+}

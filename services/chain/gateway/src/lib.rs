@@ -271,35 +271,53 @@ mod gate_tests {
 
     #[test]
     fn both_urls_run_on_and_off_the_gate() {
-        let urls = || (Some("chain".to_string()), Some("owner".to_string()));
+        use crate::gate::Source;
+        // Off the gate an unnamed database keeps the print; on the gate the
+        // shell has to name it (5(g)) — with the name, both run.
+        let urls = || {
+            (
+                Some("postgres://c:x@localhost/db".to_string()),
+                Some("postgres://o:x@localhost/db".to_string()),
+            )
+        };
         let run = Verdict::Run(Urls {
-            chain: "chain".into(),
-            owner: "owner".into(),
+            chain: "postgres://c:x@localhost/db".into(),
+            owner: "postgres://o:x@localhost/db".into(),
         });
         let (c, o) = urls();
-        assert_eq!(gate_verdict(false, c, o), run);
+        assert_eq!(gate_verdict(false, None, c, o, Source::Shell), run);
         let (c, o) = urls();
-        assert_eq!(gate_verdict(true, c, o), run);
+        assert_eq!(
+            gate_verdict(true, Some("db".into()), c, o, Source::Shell),
+            run
+        );
     }
 
     #[test]
     fn off_the_gate_a_missing_url_skips() {
+        use crate::gate::Source;
         assert_eq!(
-            gate_verdict(false, None, Some("owner".into())),
+            gate_verdict(false, None, None, Some("owner".into()), Source::Shell),
             Verdict::Skip
         );
         assert_eq!(
-            gate_verdict(false, Some("chain".into()), None),
+            gate_verdict(false, None, Some("chain".into()), None, Source::Shell),
             Verdict::Skip
         );
-        assert_eq!(gate_verdict(false, None, None), Verdict::Skip);
+        assert_eq!(
+            gate_verdict(false, None, None, None, Source::Shell),
+            Verdict::Skip
+        );
     }
 
     /// UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST — and the refusal names
     /// the rule and the variable that was missing.
     #[test]
     fn under_the_gate_a_missing_url_refuses_naming_the_rule() {
-        let Verdict::Refuse(why) = gate_verdict(true, None, Some("owner".into())) else {
+        use crate::gate::Source;
+        let Verdict::Refuse(why) =
+            gate_verdict(true, None, None, Some("owner".into()), Source::Shell)
+        else {
             panic!("a missing chain URL under the gate must refuse");
         };
         assert!(
@@ -312,7 +330,7 @@ mod gate_tests {
             "{why}"
         );
 
-        let Verdict::Refuse(why) = gate_verdict(true, None, None) else {
+        let Verdict::Refuse(why) = gate_verdict(true, None, None, None, Source::Shell) else {
             panic!("both missing must refuse");
         };
         assert!(
@@ -330,6 +348,96 @@ mod gate_tests {
     /// URLs in `.env`, a scratch run that forgot to override them fell through
     /// to the sealed database silently. The line is what makes that visible;
     /// refusing it is PR 10's.
+    /// 5(g) — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME (PR 10, item 8).
+    /// `CHAIN_GATE_DATABASE=<name>` on the shell is compared with what both
+    /// URLs resolve to. Under the gate it is REQUIRED and must match; off the
+    /// gate a mismatch refuses too, and an absence keeps today's print. The
+    /// refusal names the rule, the expected name, the resolved name and where
+    /// the URL came from — never the URL.
+    #[test]
+    fn the_gate_targets_only_the_database_the_shell_named() {
+        use crate::gate::Source;
+        let scratch = |role: &str| {
+            Some(format!(
+                "postgres://{role}:hunter2@localhost:5432/fiamora_scratch"
+            ))
+        };
+        let sealed = |role: &str| Some(format!("postgres://{role}:hunter2@localhost:5432/fiamora"));
+        let named = Some("fiamora_scratch".to_string());
+
+        // The shell named it and the URLs agree: run.
+        assert!(matches!(
+            gate_verdict(
+                true,
+                named.clone(),
+                scratch("fiamora_chain"),
+                scratch("fiamora"),
+                Source::Shell
+            ),
+            Verdict::Run(_)
+        ));
+        // Under the gate, the name is required.
+        let Verdict::Refuse(why) = gate_verdict(
+            true,
+            None,
+            scratch("fiamora_chain"),
+            scratch("fiamora"),
+            Source::Shell,
+        ) else {
+            panic!("under the gate an unnamed database must refuse");
+        };
+        assert!(why.starts_with("R51"), "{why}");
+        assert!(why.contains("CHAIN_GATE_DATABASE"), "{why}");
+        // A mismatch refuses, naming both sides and the source, never the URL.
+        let Verdict::Refuse(why) = gate_verdict(
+            true,
+            named.clone(),
+            sealed("fiamora_chain"),
+            sealed("fiamora"),
+            Source::ParentEnv,
+        ) else {
+            panic!("a URL resolving to a database the shell did not name must refuse");
+        };
+        assert!(why.contains("fiamora_scratch"), "{why}");
+        assert!(why.contains("fiamora (from ../.env)"), "{why}");
+        assert!(
+            !why.contains("hunter2") && !why.contains("postgres://"),
+            "{why}"
+        );
+        // Off the gate: a mismatch still refuses; an absence keeps today's print.
+        assert!(matches!(
+            gate_verdict(
+                false,
+                named,
+                sealed("fiamora_chain"),
+                sealed("fiamora"),
+                Source::LocalEnv
+            ),
+            Verdict::Refuse(_)
+        ));
+        assert!(matches!(
+            gate_verdict(
+                false,
+                None,
+                sealed("fiamora_chain"),
+                sealed("fiamora"),
+                Source::LocalEnv
+            ),
+            Verdict::Run(_)
+        ));
+        // One URL on the wrong database is enough.
+        assert!(matches!(
+            gate_verdict(
+                true,
+                Some("fiamora_scratch".into()),
+                scratch("fiamora_chain"),
+                sealed("fiamora"),
+                Source::Shell
+            ),
+            Verdict::Refuse(_)
+        ));
+    }
+
     #[test]
     fn the_target_line_names_the_database_and_its_source_never_the_url() {
         use crate::gate::{database_name, target_line, Source};

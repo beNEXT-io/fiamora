@@ -49,9 +49,53 @@ pub enum Verdict {
 
 /// THE DECISION, PURE. `gate` is whether the run promised a database
 /// (`CHAIN_GATE=1` or `CI`); the readings are the variables after `.env`.
-pub fn gate_verdict(gate: bool, chain: Option<String>, owner: Option<String>) -> Verdict {
+/// `expected` is `CHAIN_GATE_DATABASE` as the SHELL set it (5(g), PR 10 item
+/// 8): under the gate it is required and both URLs must resolve to it; off the
+/// gate a mismatch refuses too, and an absence keeps the print. The refusal
+/// names the rule, the expected name, the resolved name and its source —
+/// never a URL, which carries a password.
+pub fn gate_verdict(
+    gate: bool,
+    expected: Option<String>,
+    chain: Option<String>,
+    owner: Option<String>,
+    source: Source,
+) -> Verdict {
     match (chain, owner) {
-        (Some(chain), Some(owner)) => Verdict::Run(Urls { chain, owner }),
+        (Some(chain), Some(owner)) => {
+            let expected = expected
+                .map(|e| e.trim().to_string())
+                .filter(|e| !e.is_empty());
+            match expected {
+                None if gate => Verdict::Refuse(
+                    "R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME. CHAIN_GATE=1 (or \
+                     CI) is set and CHAIN_GATE_DATABASE is not: name the database the gate may \
+                     touch (CHAIN_GATE_DATABASE=fiamora_scratch, see services/chain/README.md, \
+                     the scratch-database recipe), or run off the gate."
+                        .into(),
+                ),
+                None => Verdict::Run(Urls { chain, owner }),
+                Some(expected) => {
+                    let (c, o) = (database_name(&chain), database_name(&owner));
+                    if c == expected && o == expected {
+                        Verdict::Run(Urls { chain, owner })
+                    } else {
+                        let resolved = if c == o {
+                            format!("{c} ({})", source.as_str())
+                        } else {
+                            format!("chain {c}, owner {o} ({})", source.as_str())
+                        };
+                        Verdict::Refuse(format!(
+                            "R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME. The shell \
+                             named CHAIN_GATE_DATABASE={expected}, but the URLs resolve to \
+                             {resolved}. Nothing was touched. Set the four URLs to {expected} \
+                             (services/chain/README.md, the scratch-database recipe) or name \
+                             the database you mean."
+                        ))
+                    }
+                }
+            }
+        }
         (chain, owner) if gate => {
             let missing: Vec<&str> = [
                 (chain.is_none(), "CHAIN_DATABASE_URL"),
@@ -106,7 +150,7 @@ pub enum Source {
 }
 
 impl Source {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Source::Shell => "from the shell",
             Source::ParentEnv => "from ../.env",
@@ -151,25 +195,31 @@ pub fn target_line(chain: &str, owner: &str, source: Source) -> String {
 pub fn database_urls() -> Option<Urls> {
     let both =
         || read("CHAIN_DATABASE_URL").is_some() && read("CHAIN_TEST_OWNER_DATABASE_URL").is_some();
+    // THE SHELL'S NAME, read BEFORE either .env is loaded: only the shell can
+    // name the database the gate may touch (5(g)); a name in a .env file is
+    // the fall-through the rule exists to refuse.
+    let expected = read("CHAIN_GATE_DATABASE");
     let from_shell = both();
     dotenvy::from_path("../.env").ok();
     let from_parent = !from_shell && both();
     dotenvy::from_path(".env").ok();
+    let source = if from_shell {
+        Source::Shell
+    } else if from_parent {
+        Source::ParentEnv
+    } else {
+        Source::LocalEnv
+    };
     match gate_verdict(
         under_gate(),
+        expected,
         read("CHAIN_DATABASE_URL"),
         read("CHAIN_TEST_OWNER_DATABASE_URL"),
+        source,
     ) {
         Verdict::Run(urls) => {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| {
-                let source = if from_shell {
-                    Source::Shell
-                } else if from_parent {
-                    Source::ParentEnv
-                } else {
-                    Source::LocalEnv
-                };
                 // THE RAW HANDLE, NOT THE MACRO (F-E1-4): libtest captures the
                 // print macros' output in a green run and this line never
                 // reached the gate log; the raw stderr handle is not captured.

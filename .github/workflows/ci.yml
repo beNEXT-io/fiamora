@@ -53,6 +53,9 @@ jobs:
       # database-backed test that finds a URL missing panics naming the rule
       # rather than printing SKIPPED and passing. `pnpm chain:rust` sets it too.
       CHAIN_GATE: "1"
+      # 5(g) — no gate targets a database the shell did not name: CI's shell names
+      # its own, and every database step compares its URL against it before acting.
+      CHAIN_GATE_DATABASE: fiamora
       CHAIN_DATABASE_URL: postgres://fiamora_chain:fiamora_chain_ci@localhost:5432/fiamora
       # TESTS ONLY, and the service never reads it. The recording-gap test seeds
       # a `legal_entities` parent for the row it asserts, and C21 grants
@@ -130,6 +133,8 @@ jobs:
       # R51 — the custody-posture tests fail rather than skip when the gate
       # promised custody and found none; the step below provisions it.
       CHAIN_GATE: "1"
+      # 5(g) — the database this job's replay and tests may touch, by name.
+      CHAIN_GATE_DATABASE: fiamora
       # Throwaway CI values. The stub provider is refused under NODE_ENV=production
       # by construction, so CI exercising it carries no production risk.
       AUTH_PROVIDER: stub
