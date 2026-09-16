@@ -439,4 +439,32 @@ Deliberately deferred from the target architecture, with their triggers:
   classify `Undecided` naming the read; and the instrument counts every live
   read. No node is dialled by any of it.
 
+- The proof-crate pairing is stated, not asserted — the deployed runtime pins
+  `polymesh-dart` at `c9dc01d` (v8.1.0 `6041f9f8…1b95`, v8.1.1
+  `356b7fe8…9d3e`, read through `gh api` on 16 September 2026) and the
+  gateway pins `bbfb31e3`, that commit plus one manifest-only commit
+  (`services/chain/README.md`, the build-recipe paragraph). Proofs built here
+  were accepted at nonces 165–177 on runtime 8001000 and the pin did not move
+  at 8001010: a pairing measured, not a coincidence. Nothing in the tree
+  reads the runtime's pin back — no test, no fixture, no prologue line — so
+  the day the runtime moves its `polymesh-dart` and ours does not, the first
+  sign is `InvalidProof` on a live act (SPIKE-0001 paid for exactly that at
+  `main @ 175cbcf`). **Trigger: the next runtime upgrade** — its
+  `vendor-metadata` commit states the `polymesh-dart` pin it read from the
+  release's `Cargo.lock` beside the spec version it vendored, and the pairing
+  is re-stated or the gateway's pin moves with it before any act is raised
+  on the new runtime.
+- 5(f), the prologue's dial — the two figures the cost line could not show
+  before PR 9b (`connect <ms>, prologue <ms>`), and an optimisation deferred
+  to PR 10 "on the measured number" (`docs/gates/pr-9b-body.md:85–87`).
+  **Closed — PR 10, G0 (15 September 2026), by the number.** Ten plain cycles
+  on a quiet machine: connect 2,370–3,037 ms, prologue 2,538–3,089 ms with one
+  7,909 ms outlier — about 5.5 s of a cycle of 88–121 s. Ruled DROPPED at G0:
+  a dial skipped when the pair is fresh would save ~5.5 s of a ~100 s cycle,
+  and the +23–43 s the register had attributed to the same neighbourhood was
+  the baby-steps table (F-10-G0-1, discharged at G2: the table is built once
+  per process at boot, on its own line, 1.2 s release / 26 s debug). The
+  figures live in `docs/gates/pr-10-decrypt-curve.md`'s companion — the G0
+  report — and on every cycle line since.
+
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.

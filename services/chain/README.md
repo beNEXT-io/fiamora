@@ -37,12 +37,19 @@ endpoint named — loudly, rather than hanging.
 (C59).** `polymesh-dart` is pinned to `bbfb31e3b1eda…` — branch `dart-v0.1.0` —
 and the workspace root carries that revision's `[patch.crates-io]` block
 verbatim. **The pairing, stated (PR 9b):** the deployed testnet runtime pins
-`polymesh-dart` at `c9dc01d` (unchanged from v8.1.0 to v8.1.1), and `bbfb31e3` is
-that commit plus one manifest-only commit (`Cargo.toml`/`Cargo.lock` branch
-names, no source); proofs built here were accepted at nonces 165–177 on runtime
-8001000 and the pin did not move at 8001010 — a pairing measured, not a
-coincidence, and no instrument asserts it when the runtime's pin next moves
-(register note for PR 10). **Both halves are required**:
+`polymesh-dart` at `c9dc01d` — unchanged from v8.1.0 (tag commit
+`6041f9f8e511a49013f3bda92090ffbba75e1b95`, runtime spec 8001000) to v8.1.1 (tag
+commit `356b7fe88ca5491b4217434fdaa48434f6f69d3e`, runtime spec 8001010) — and
+`bbfb31e3` is that commit plus one manifest-only commit (`Cargo.toml`/`Cargo.lock`
+branch names, no source); proofs built here were accepted at nonces 165–177 on
+runtime 8001000 and the pin did not move at 8001010 — a pairing measured, not a
+coincidence, and no instrument asserts it when the runtime's pin next moves:
+ADR-0009 carries the entry and its trigger. The two tag commits were read
+through `gh api repos/PolymeshAssociation/Polymesh/git/ref/tags/v8.1.0` and
+`…/v8.1.1` on 16 September 2026 (PR 10): both are lightweight tags on commits,
+each release's `target_commitish` equals its tag's commit, and the v8.1.1
+release body names `spec_version` 8001010; neither release body names a build
+commit, so the tag ref is the corroboration. **Both halves are required**:
 cargo applies `[patch.crates-io]` only from the top-level manifest, so without it
 `ark-dlog-gadget` does not resolve at all; and the block is versioned with the
 DART branch, so `main`'s block against the `v0.1.0` crate fails with 29 compile
