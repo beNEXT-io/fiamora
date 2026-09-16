@@ -106,6 +106,12 @@ will not have changed, but the numbers are **measured-at-main**. M2 re-measures
 on the pinned rev (ADR-0009 item 8). If the flat zone's edge moves materially,
 the ceiling is revisited as a founder ruling — it is not silently adjusted.
 
+*Re-measured* — PR 10, 16 September 2026: `docs/gates/pr-10-decrypt-curve.md`.
+The flat zone's edge is 2·10⁸ under release and 10⁸ under debug, by the rule
+the r1 ruling set (the largest measured amount whose median is within 2× of
+the median at 10²), both at or above the `main` measurement's 10⁸. The
+ceiling stands — ruled at G0, 15 September 2026.
+
 ### `decimals = 0` — chain amounts are token counts
 
 On-chain `decimals` is **0**. Chain amounts are counts of whole tokens; money
