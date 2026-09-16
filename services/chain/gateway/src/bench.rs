@@ -154,10 +154,24 @@ fn time<T>(n: usize, mut f: impl FnMut() -> T) -> Vec<Duration> {
         .collect()
 }
 
-/// The bench itself — the command's body.
-pub fn run() -> Result<()> {
+/// One leg as the settle runner encrypts one — the bench's and the warm-up's
+/// shared build (PR 10, item 11): a throwaway seed's issuer, investor and
+/// platform seat, the asset with the seat at index 0, the asset id revealed.
+pub struct BenchLeg {
+    /// The ciphertext.
+    pub encrypted: polymesh_dart::LegEncrypted,
+    /// The platform seat (mediator and auditor, index 0).
+    pub seat: crate::keys::ConfidentialKeys,
+    /// The sender's keys.
+    pub sender: crate::keys::ConfidentialKeys,
+    /// The receiver's keys.
+    pub receiver: crate::keys::ConfidentialKeys,
+}
+
+/// Builds and encrypts a leg of `amount` tokens under the bench's keys.
+pub fn bench_leg(amount: u64) -> Result<BenchLeg> {
     use crate::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
-    use polymesh_dart::{AssetState, Leg, LegConfig, LegRole, PolymeshLimits};
+    use polymesh_dart::{AssetState, Leg, LegConfig, PolymeshLimits};
     // THE ONE GATE (see `warm_dart_parameters`) — the decrypt path needs the
     // DART parameters like every proof path does.
     crate::warm_dart_parameters();
@@ -184,6 +198,47 @@ pub fn run() -> Result<()> {
         ..Default::default()
     };
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+    let leg = Leg::new(
+        sender.inner().public_keys().enc,
+        receiver.inner().public_keys().enc,
+        BENCH_ASSET_ID,
+        amount,
+    )
+    .map_err(|e| anyhow::anyhow!("a leg of {amount}: {e:?}"))?;
+    let (_, encrypted, _) = leg
+        .encrypt(&mut rng, config.into(), enc_keys, med_keys, Vec::new())
+        .map_err(|e| anyhow::anyhow!("encrypt a leg of {amount}: {e:?}"))?;
+    Ok(BenchLeg {
+        encrypted,
+        seat,
+        sender,
+        receiver,
+    })
+}
+
+/// THE WARM-UP: one decryption, as the mediator, of a one-token leg — the
+/// first decryption of a process is what builds `BabyStepsTable` for the
+/// encryption generator (F-10-G0-1: 23–43 s, paid by whichever act came
+/// first; the external cycle wore it). Called once per process by the boot
+/// prologue for a command that can decrypt, on its own printed line.
+pub fn warm_up() -> Result<()> {
+    let leg = bench_leg(1)?;
+    let (opened, _) = leg
+        .encrypted
+        .try_decrypt_with_key(&leg.seat.inner().enc, Some(0), Some(BENCH_ASSET_ID))
+        .map_err(|e| anyhow::anyhow!("the warm-up decryption failed: {e:?}"))?;
+    anyhow::ensure!(
+        opened.amount == 1,
+        "the warm-up read {} for 1",
+        opened.amount
+    );
+    Ok(())
+}
+
+/// The bench itself — the command's body.
+pub fn run() -> Result<()> {
+    use polymesh_dart::LegRole;
+    crate::warm_dart_parameters();
 
     println!("bench-decrypt — polymesh-dart {}", crate::version::DART_REV);
     println!(
@@ -199,22 +254,12 @@ pub fn run() -> Result<()> {
         "amount", "(tokens)", "n", "mediator med", "mediator max", "sender med", "receiver med"
     );
     for &amount in AMOUNTS {
-        let leg = Leg::new(
-            sender.inner().public_keys().enc,
-            receiver.inner().public_keys().enc,
-            BENCH_ASSET_ID,
-            amount,
-        )
-        .map_err(|e| anyhow::anyhow!("a leg of {amount}: {e:?}"))?;
-        let (_, encrypted, _) = leg
-            .encrypt(
-                &mut rng,
-                config.into(),
-                enc_keys.clone(),
-                med_keys.clone(),
-                Vec::new(),
-            )
-            .map_err(|e| anyhow::anyhow!("encrypt a leg of {amount}: {e:?}"))?;
+        let BenchLeg {
+            encrypted,
+            seat,
+            sender,
+            receiver,
+        } = bench_leg(amount)?;
 
         // EACH VANTAGE MUST OPEN THE LEG TO THE AMOUNT before its time counts:
         // a timing of a failed decryption is a timing of nothing.

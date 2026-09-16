@@ -93,6 +93,31 @@ pub mod version;
 pub mod watcher;
 pub mod widths;
 
+/// THE BABY-STEPS TABLE, BUILT ONCE PER PROCESS (F-10-G0-1; PR 10, item 11).
+///
+/// `init_params()` does not build it: `BabyStepsTable::new` runs lazily on
+/// the first decryption, per process, and cost 23–43 s at G0 — paid by
+/// whichever act came first, which at Sitting Five was the external cycle
+/// (paste 94's 48–51 s). The boot prologue calls this for every command that
+/// can decrypt and prints the figure on its own line, so the cost is named
+/// once at boot rather than worn by the first act. `Some(ms)` the first time;
+/// `None` when the process is already warm. A failed warm-up is reported and
+/// does not refuse: the first real decryption will fail with its own context.
+pub fn warm_baby_steps() -> Option<u64> {
+    static BUILT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if BUILT.get().is_some() {
+        return None;
+    }
+    warm_dart_parameters();
+    let started = std::time::Instant::now();
+    if let Err(e) = bench::warm_up() {
+        eprintln!("WARNING: the baby-steps warm-up failed: {e:#}");
+    }
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let _ = BUILT.set(ms);
+    Some(ms)
+}
+
 /// GENERATES THE DART PARAMETERS ONCE, SERIALLY, BEFORE ANYTHING RUNS IN PARALLEL.
 ///
 /// # A deadlock, measured

@@ -76,6 +76,18 @@ pub enum NodeGate {
     Exempt(&'static str),
 }
 
+/// Whether the command's body can reach a decryption (PR 10, item 11): a leg
+/// opened under our seat or a balance solved. Such a command has the
+/// baby-steps table built at boot, on its own printed line, rather than by its
+/// first act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decrypts {
+    /// The body reaches a decryption; the table is built at boot.
+    Yes,
+    /// Nothing in the body decrypts; the table is never built.
+    No,
+}
+
 /// One command's classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
@@ -85,24 +97,33 @@ pub struct Class {
     pub roster: RosterGate,
     #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     pub node: NodeGate,
+    /// Whether the body can decrypt — the baby-steps warm-up's gate.
+    pub decrypts: Decrypts,
 }
 
-const fn checked(stdout: Stdout, node: NodeGate) -> Class {
+const fn checked(stdout: Stdout, node: NodeGate, decrypts: Decrypts) -> Class {
     Class {
         stdout,
         roster: RosterGate::Checked,
         node,
+        decrypts,
     }
 }
 
 /// Every command `main.rs` dispatches, classified. The test that keeps this
 /// list and the match arms equal is `every_main_arm_is_classified_and_vice_versa`.
 pub const COMMANDS: &[(&str, Class)] = &[
-    ("chain-info", checked(Stdout::Human, NodeGate::Dials)),
-    ("config-check", checked(Stdout::Human, NodeGate::Offline)),
+    (
+        "chain-info",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "config-check",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
+    ),
     (
         "emit-health-json",
-        checked(Stdout::Payload, NodeGate::Dials),
+        checked(Stdout::Payload, NodeGate::Dials, Decrypts::No),
     ),
     (
         "vendor-metadata",
@@ -110,33 +131,97 @@ pub const COMMANDS: &[(&str, Class)] = &[
             stdout: Stdout::Human,
             roster: RosterGate::Exempt("vendor-metadata is the fix for a drifted roster"),
             node: NodeGate::Exempt("vendor-metadata is the fix for a stale artifact"),
+            decrypts: Decrypts::No,
         },
     ),
-    ("serve", checked(Stdout::Human, NodeGate::Dials)),
-    ("identity", checked(Stdout::Human, NodeGate::Dials)),
-    ("onboard", checked(Stdout::Human, NodeGate::Dials)),
+    (
+        "serve",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
+        "identity",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "onboard",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
     (
         "emit-signer-json",
-        checked(Stdout::Payload, NodeGate::Dials),
+        checked(Stdout::Payload, NodeGate::Dials, Decrypts::No),
     ),
-    ("watch-once", checked(Stdout::Human, NodeGate::Dials)),
-    ("interpret-once", checked(Stdout::Human, NodeGate::Offline)),
-    ("bench-decrypt", checked(Stdout::Human, NodeGate::Offline)),
-    ("requeue-due", checked(Stdout::Human, NodeGate::Offline)),
-    ("drain-once", checked(Stdout::Human, NodeGate::Dials)),
-    ("evidence-sweep", checked(Stdout::Human, NodeGate::Dials)),
-    ("evidence-correct", checked(Stdout::Human, NodeGate::Dials)),
-    ("decrypt-balance", checked(Stdout::Human, NodeGate::Dials)),
-    ("stranger-raise", checked(Stdout::Human, NodeGate::Dials)),
-    ("stranger-onboard", checked(Stdout::Human, NodeGate::Dials)),
-    ("stranger-status", checked(Stdout::Human, NodeGate::Dials)),
-    ("stranger-keys", checked(Stdout::Human, NodeGate::Offline)),
-    ("stranger-register", checked(Stdout::Human, NodeGate::Dials)),
-    ("mediator-reject", checked(Stdout::Human, NodeGate::Dials)),
-    ("sender-affirm", checked(Stdout::Human, NodeGate::Dials)),
-    ("sender-state", checked(Stdout::Human, NodeGate::Dials)),
-    ("export-observer", checked(Stdout::Human, NodeGate::Offline)),
-    ("tokenize", checked(Stdout::Human, NodeGate::Dials)),
+    (
+        "watch-once",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
+        "interpret-once",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::Yes),
+    ),
+    (
+        "bench-decrypt",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::Yes),
+    ),
+    (
+        "requeue-due",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
+    ),
+    (
+        "drain-once",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
+        "evidence-sweep",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "evidence-correct",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "decrypt-balance",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "stranger-raise",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "stranger-onboard",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "stranger-status",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "stranger-keys",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
+    ),
+    (
+        "stranger-register",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "mediator-reject",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
+    (
+        "sender-affirm",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
+        "sender-state",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
+        "export-observer",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
+    ),
+    (
+        "tokenize",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
+    ),
 ];
 
 /// The class of a command, or `None` for a name `main.rs` does not dispatch —
@@ -232,6 +317,7 @@ pub fn prologue(command: &str) -> Result<()> {
         read_runtime_blocking,
         record_version_pair_blocking,
         &mut announce,
+        crate::warm_baby_steps,
     );
     let _ = PROLOGUE_MS.set(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
     result
@@ -278,6 +364,7 @@ pub fn prologue_with(
     runtime: impl FnOnce(&str) -> Result<LiveRuntime>,
     record: impl FnOnce(&crate::config::Config, u32, u32, &str) -> Result<()>,
     announce: &mut dyn FnMut(Stdout, &str),
+    warm: impl FnOnce() -> Option<u64>,
 ) -> Result<()> {
     let Some(class) = class_of(command) else {
         return Ok(());
@@ -331,6 +418,15 @@ pub fn prologue_with(
     match class.roster {
         RosterGate::Checked => announce(out, &roster()?.line()),
         RosterGate::Exempt(why) => announce(out, &format!("roster       : not checked — {why}")),
+    }
+
+    // THE BABY-STEPS TABLE, ONCE PER PROCESS, ON ITS OWN LINE (PR 10, item 11;
+    // F-10-G0-1) — only for a command that can decrypt, after the roster so a
+    // refused command never pays for it.
+    if class.decrypts == Decrypts::Yes {
+        if let Some(ms) = warm() {
+            announce(out, &format!("baby-steps table: {ms} ms"));
+        }
     }
     Ok(())
 }
