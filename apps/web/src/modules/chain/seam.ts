@@ -993,7 +993,9 @@ export class ChainSeam {
         block_number: string | null;
         block_hash: Buffer | null;
         extrinsic_hash: Buffer | null;
-        observed_at: Date | string | null;
+        // NOT NULL on chain_evidence (0028): a row always says when it was
+        // observed, so no epoch stands in for one (F-9a-F1-3, PR 10 item 10).
+        observed_at: Date | string;
         leg_id: number | null;
         amount: string | null;
       };
@@ -1027,7 +1029,7 @@ export class ChainSeam {
                     blockNumber: BigInt(row.block_number),
                     blockHash: hex(row.block_hash),
                     extrinsicHash: row.extrinsic_hash ? hex(row.extrinsic_hash) : null,
-                    observedAt: asDate(row.observed_at) ?? new Date(0),
+                    observedAt: asDate(row.observed_at) ?? new Date(row.observed_at),
                   }
                 : null,
           };

@@ -303,7 +303,12 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
  * normal work is an alarm people learn to ignore.
  */
 function Heartbeat({ at }: { at: Date | null }) {
-  if (!at) {
+  // THE EPOCH IS "NEVER" (PR 10, item 10). The version-pair writer inserts the
+  // status row with `to_timestamp(0)` for a heartbeat no worker has beaten,
+  // and the fact is the same as an absent row's — so the words are the same.
+  // Counting seconds since 1970 read as a worker that had stopped, which no
+  // worker had.
+  if (!at || at.getTime() === 0) {
     return (
       <NotRecorded label="Worker heartbeat" why="no worker has ever reported — is `chain-gateway serve` running?" />
     );
