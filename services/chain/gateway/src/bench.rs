@@ -168,8 +168,10 @@ pub struct BenchLeg {
     pub receiver: crate::keys::ConfidentialKeys,
 }
 
-/// Builds and encrypts a leg of `amount` tokens under the bench's keys.
-pub fn bench_leg(amount: u64) -> Result<BenchLeg> {
+/// Builds and encrypts a leg of `amount` tokens under the bench's keys —
+/// the asset id revealed (`reveal`, ruling 22's shape, the settle runner's)
+/// or hidden, as a stranger's leg is.
+pub fn bench_leg(amount: u64, reveal: bool) -> Result<BenchLeg> {
     use crate::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
     use polymesh_dart::{AssetState, Leg, LegConfig, PolymeshLimits};
     // THE ONE GATE (see `warm_dart_parameters`) — the decrypt path needs the
@@ -194,7 +196,7 @@ pub fn bench_leg(amount: u64) -> Result<BenchLeg> {
         .map_err(|e| anyhow::anyhow!("the seat's keys: {e:?}"))?;
     // RULING 22 — the shape the runner builds: the asset id revealed.
     let config = LegConfig {
-        reveal_asset_id: true,
+        reveal_asset_id: reveal,
         ..Default::default()
     };
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
@@ -222,7 +224,9 @@ pub fn bench_leg(amount: u64) -> Result<BenchLeg> {
 /// first; the external cycle wore it). Called once per process by the boot
 /// prologue for a command that can decrypt, on its own printed line.
 pub fn warm_up() -> Result<()> {
-    let leg = bench_leg(1)?;
+    // THE ASSET ID HIDDEN, as a stranger's leg is: opening it is what builds
+    // the asset-id base's table — the one the external cycle paid for.
+    let leg = bench_leg(1, false)?;
     let (opened, _) = leg
         .encrypted
         .try_decrypt_with_key(&leg.seat.inner().enc, Some(0), Some(BENCH_ASSET_ID))
@@ -259,7 +263,7 @@ pub fn run() -> Result<()> {
             seat,
             sender,
             receiver,
-        } = bench_leg(amount)?;
+        } = bench_leg(amount, true)?;
 
         // EACH VANTAGE MUST OPEN THE LEG TO THE AMOUNT before its time counts:
         // a timing of a failed decryption is a timing of nothing.
