@@ -860,6 +860,13 @@ pub struct ScanReport {
     /// head. Counted by the loop as it makes them, so the figure is what
     /// happened rather than what the loop is believed to do.
     pub node_reads: u64,
+    /// Milliseconds spent in tier 2 — `classify_by_key`, the trial decryptions
+    /// and the live reads — summed over the cycle (PR 10, item 11).
+    pub tier2_ms: u64,
+    /// Legs trial-decrypted under our seat this cycle.
+    pub legs_tried: u64,
+    /// Live storage reads tier 2 made this cycle for events carrying no legs.
+    pub live_reads: u64,
     /// Wall-clock milliseconds the cycle took, head read to last commit.
     pub elapsed_ms: u64,
     /// Blocks whose time was read (P33a): exactly the blocks that kept an
@@ -1056,9 +1063,11 @@ impl ScanReport {
         // THE TWO FIGURES THAT WERE INVISIBLE (PR 9b, 5(f)): the elapsed clock
         // starts at the head read, so neither the command's connect nor the
         // prologue's dial was ever on this line. Both branches carry them.
+        // AND TIER 2's (PR 10, item 11): the time, the legs tried and the live
+        // reads, on both branches — the external-cycle figure, measured.
         let tail = format!(
-            "connect {} ms, prologue {} ms",
-            self.connect_ms, self.prologue_ms
+            "tier2 {} ms ({} legs tried, {} live reads), connect {} ms, prologue {} ms",
+            self.tier2_ms, self.legs_tried, self.live_reads, self.connect_ms, self.prologue_ms
         );
         if self.blocks == 0 {
             return format!(
@@ -1244,7 +1253,18 @@ pub async fn scan_window(
         for event in harvested {
             let verdict = match known.get(&event.settlement_ref) {
                 Some(c) => c.clone(),
-                None => classify_by_key(db, source.live(), seat, &catalogue, &event).await?,
+                None => {
+                    // TIER 2, TIMED AND COUNTED (PR 10, item 11).
+                    let started = Instant::now();
+                    let mut cost = Tier2Cost::default();
+                    let verdict =
+                        classify_by_key(db, source.live(), seat, &catalogue, &event, &mut cost)
+                            .await?;
+                    report.tier2_ms += elapsed_ms(started);
+                    report.legs_tried += cost.legs_tried;
+                    report.live_reads += cost.live_reads;
+                    verdict
+                }
             };
             match verdict {
                 Classification::Ours { .. } => {
@@ -1297,6 +1317,22 @@ pub async fn scan_window(
 
     report.elapsed_ms = elapsed_ms(started);
     Ok(report)
+}
+
+/// WHAT TIER 2 COST, counted as it happens (PR 10, item 11 — the instrument).
+///
+/// `legs_tried` is every leg trial-decrypted under our seat; `live_reads` is
+/// every storage read the classifier made because the event carried no legs
+/// (`SettlementLegCount`, then `SettlementLegs` per leg). The cycle sums them
+/// with the time and prints `tier2 <ms> (<n> legs tried, <k> live reads)` on
+/// its cost tail — the figure paste 94 asked for (48–51 s against 3–8 s),
+/// printed rather than believed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tier2Cost {
+    /// Legs trial-decrypted under our seat.
+    pub legs_tried: u64,
+    /// Live storage reads made for an event that carried no legs.
+    pub live_reads: u64,
 }
 
 /// TIER 2, for one unmatched reference — FROM THE HARVESTED EVENT (ruling 34).
@@ -1379,6 +1415,7 @@ pub async fn classify_by_key(
     seat: &polymesh_dart::EncryptionKeyPair,
     catalogue: &SeatCatalogue,
     event: &Harvested,
+    cost: &mut Tier2Cost,
 ) -> Result<Classification> {
     let settlement_ref = &event.settlement_ref;
     let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
@@ -1423,13 +1460,14 @@ pub async fn classify_by_key(
         // through to an empty loop and `Foreign`: a settlement whose legs the
         // chain had cleaned up at Finalized was DROPPED as somebody else's. It
         // is undecided, kept, and the interpreter's to defer.
-        (None, Some(api)) => match liveness(
+        (None, Some(api)) => match liveness({
+            cost.live_reads += 1;
             api.query()
                 .confidential_assets()
                 .settlement_leg_count(chain_ref.clone())
                 .await
-                .map_err(|e| format!("{e}")),
-        ) {
+                .map_err(|e| format!("{e}"))
+        }) {
             Liveness::Live(count) => Some(count),
             Liveness::NotLive => {
                 return Ok(Classification::Undecided {
@@ -1475,6 +1513,7 @@ pub async fn classify_by_key(
             Some(legs) => legs[leg_id as usize].clone(),
             None => {
                 let Some(api) = api else { continue };
+                cost.live_reads += 1;
                 // THE SECOND READ DEGRADES TOO — and the first version of this
                 // fix forgot it. `settlement_leg_count` was made non-fatal while
                 // THIS read kept its `?`, so a failure here still halted the
@@ -1519,6 +1558,7 @@ pub async fn classify_by_key(
             }
         };
 
+        cost.legs_tried += 1;
         let Some(opened) = try_open_leg(seat, catalogue, &ours) else {
             continue;
         };
@@ -2276,11 +2316,12 @@ mod tests {
             "and the source's own tally agrees with the report"
         );
         assert!(
-            report
-                .cost()
-                .ends_with("ms/block, 27 node reads, 1 time reads, connect 0 ms, prologue 0 ms"),
+            report.cost().ends_with(
+                "ms/block, 27 node reads, 1 time reads, tier2 0 ms (0 legs tried, 0 live \
+                 reads), connect 0 ms, prologue 0 ms"
+            ),
             "the cycle line carries the figure (the window fills neither connect nor prologue; \
-             the driver does): {}",
+             the driver does; the event was ours by reference, so tier 2 cost nothing): {}",
             report.cost()
         );
         assert!(
@@ -2871,9 +2912,19 @@ mod tests {
         // `Api::new` refuses a dead port — a test that opts out when its fixture
         // is missing reports on the fixture, not on the code.
         let catalogue = seat_catalogue(&db).await.expect("catalogue");
-        let verdict = classify_by_key(&db, None, &seat.inner().enc, &catalogue, &event)
+        let mut cost = Tier2Cost::default();
+        let verdict = classify_by_key(&db, None, &seat.inner().enc, &catalogue, &event, &mut cost)
             .await
             .expect("a SettlementCreated must classify with live storage gone, never error");
+        // THE INSTRUMENT (PR 10, item 11): one leg tried, opened under our seat;
+        // no live read — the payload carried the legs.
+        assert_eq!(
+            cost,
+            Tier2Cost {
+                legs_tried: 1,
+                live_reads: 0
+            }
+        );
 
         match verdict {
             Classification::External {
@@ -3088,7 +3139,8 @@ mod tests {
         };
         assert_eq!(
             report.cost(),
-            "12040 ms, 48 ms/block, 501 node reads, 3 time reads, connect 210 ms, prologue 19840 ms"
+            "12040 ms, 48 ms/block, 501 node reads, 3 time reads, tier2 0 ms (0 legs tried, 0 live \
+             reads), connect 210 ms, prologue 19840 ms"
         );
         report.blocks = 0;
         report.elapsed_ms = 400;
@@ -3096,7 +3148,8 @@ mod tests {
         report.time_reads = 0;
         assert_eq!(
             report.cost(),
-            "400 ms, 2 node reads, 0 time reads, connect 210 ms, prologue 19840 ms",
+            "400 ms, 2 node reads, 0 time reads, tier2 0 ms (0 legs tried, 0 live reads), connect \
+             210 ms, prologue 19840 ms",
             "the zero-block branch formats separately and must carry the same terms"
         );
     }
@@ -3155,5 +3208,34 @@ mod tests {
             .expect("the near side is proven; the halt is in the plan");
         assert_eq!(plan.halt_at, Some((u1 + 1, b)), "halt at B's first block");
         assert!(plan.crossings.is_empty(), "no crossing to C past a halt");
+    }
+
+    /// PR 10, item 11 — THE TIER-2 COST ON THE LINE, in both branches of the
+    /// tail: the external-cycle question (paste 94's 48–51 s against 3–8 s)
+    /// is answered by a figure the cycle prints, not one it is believed to have.
+    #[test]
+    fn the_cost_tail_carries_the_tier_two_figure_in_both_branches() {
+        let base = ScanReport {
+            elapsed_ms: 900,
+            node_reads: 5,
+            time_reads: 1,
+            tier2_ms: 7,
+            legs_tried: 3,
+            live_reads: 2,
+            connect_ms: 11,
+            prologue_ms: 13,
+            ..Default::default()
+        };
+        assert_eq!(
+            base.cost(),
+            "900 ms, 5 node reads, 1 time reads, tier2 7 ms (3 legs tried, 2 live reads), \
+             connect 11 ms, prologue 13 ms"
+        );
+        let blocks = ScanReport { blocks: 3, ..base };
+        assert_eq!(
+            blocks.cost(),
+            "900 ms, 300 ms/block, 5 node reads, 1 time reads, tier2 7 ms (3 legs tried, \
+             2 live reads), connect 11 ms, prologue 13 ms"
+        );
     }
 }
