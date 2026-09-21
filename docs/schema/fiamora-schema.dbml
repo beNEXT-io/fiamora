@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0054 (55 files), branch feat/spec-0004-pr10-vantage-table at G2 (PR 10), snapshot 0054_snapshot.json sha256 640dbc5f4e3ece88b1bbb0591b385c7908c59b55501648ac70191de861376033
-// Snapshot id 5f454879-6c68-49b6-87f6-cbb4472e31a6 (prev f6239241-531f-4a1c-9c47-07f0da7ee70b); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0055 (56 files), branch feat/spec-0004-pr11-holdings-durability at G1 (PR 11), snapshot 0055_snapshot.json sha256 8af8f656a387c40922fe2017ec6e2bd880c8d450dd4f00327179c8ac94710441
+// Snapshot id c613fc7f-899f-4b5a-bcd3-3ef6641bf372 (prev 5f454879-6c68-49b6-87f6-cbb4472e31a6); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0054 (55 files), branch feat/spec-0004-pr10-vantage-table at G2 (PR 10), snapshot 0054_snapshot.json sha256 640dbc5f4e3ece88b1bbb0591b385c7908c59b55501648ac70191de861376033.
+  Fiamora schema as built — migrations 0000–0055 (56 files), branch feat/spec-0004-pr11-holdings-durability at G1 (PR 11), snapshot 0055_snapshot.json sha256 8af8f656a387c40922fe2017ec6e2bd880c8d450dd4f00327179c8ac94710441.
   29 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.

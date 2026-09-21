@@ -124,8 +124,8 @@ describe("SPEC-0004: the seam's reads", () => {
       await owner.query(
         `insert into chain_holdings_events
            (tenant_id, chain_asset_id, account_public_key, delta, block_number,
-            event_index, observed_at)
-         values ($1, $2, $3, $4, 1, $5, now())`,
+            event_index, observed_at, block_time)
+         values ($1, $2, $3, $4, 1, $5, now(), now())`,
         [TENANT_A, chainAssetId, key, delta, index],
       );
     }
@@ -164,8 +164,8 @@ describe("SPEC-0004: the seam's reads", () => {
       await owner.query(
         `insert into chain_holdings_events
            (tenant_id, chain_asset_id, account_public_key, delta, block_number,
-            event_index, observed_at)
-         values ($1, $2, $3, $4, 1, $5, now())`,
+            event_index, observed_at, block_time)
+         values ($1, $2, $3, $4, 1, $5, now(), now())`,
         [TENANT_A, asset[0].id, key, delta, index],
       );
     }
