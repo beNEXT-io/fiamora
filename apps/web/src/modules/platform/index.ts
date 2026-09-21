@@ -3296,6 +3296,76 @@ export async function listOwnOrders(
   });
 }
 
+/**
+ * ONE OF AN INVESTOR'S HOLDINGS, for the investor (PR 11, item 3; C52).
+ *
+ * The three facts the line needs and nothing of the chain's: no chain code, no
+ * account key, no chain asset id — a server component's props are PUBLISHED
+ * in the RSC payload whether or not anything renders them (rule 19), so what
+ * is not here cannot cross.
+ */
+export interface OwnHolding {
+  /** The asset's name, the investor's word for it. */
+  assetName: string;
+  /** The projection's sum — a token count, `bigint` to the page's edge (C26). */
+  tokens: bigint;
+  /** Rows summed: 0 tokens over some rows is "delivered and returned"; no rows is nothing. */
+  eventCount: number;
+}
+
+/**
+ * An investor's holdings at one venue — the projection's derived sum by the
+ * asset's NAME (PR 11, item 3).
+ *
+ * COMPOSED HERE, WHERE BOTH HALVES ARE LEGAL — `listIngestedForRefusal`'s
+ * shape. The sum is the chain seam's (`holdingsFor`, C19: derived, never
+ * stored) and it carries the domain asset's id; the name is in `assets`,
+ * this module's table, which the seam may not read (module rule 2). Keyed on
+ * that id, never on the tenant: a tenant with two tokenized assets would
+ * otherwise hand one asset the other's name (rule 16 — the test plants two).
+ *
+ * THE NAME IS READ UNDER TENANT CONTEXT, SCOPED TO THE IDS THE SEAM RETURNED
+ * — the page's own precedent for `settlementStatesFor`: the ids come from
+ * this participation's holdings, so the read cannot widen. `withUser` alone
+ * would reach `assets` only through `assets_participant_read`, which admits
+ * an asset while an offering references it — and a holding does not end when
+ * its offering is paused.
+ *
+ * The chain code is deliberately not here: it is the operator's identifier
+ * (`chain-panel.tsx` renders it) and the investor's page names the asset as
+ * the offering did. Every name resolves — `chain_assets` carries a same-tenant
+ * FK to `assets` — and a position without one is a halt, not a blank.
+ */
+export async function listOwnHoldings(
+  userId: string,
+  marketplaceSlug: string,
+): Promise<readonly OwnHolding[]> {
+  const standing = await readParticipantStanding(userId, marketplaceSlug);
+  if (!standing) return [];
+
+  const holdings = await new ChainSeam().holdingsFor({
+    tenantId: standing.tenantId,
+    participationId: standing.participationId,
+  });
+  if (holdings.positions.length === 0) return [];
+
+  const ids = [...new Set(holdings.positions.map((p) => p.assetId))];
+  const names = await withTenant(standing.tenantId, (tx) =>
+    tx.select({ id: assets.id, name: assets.name }).from(assets).where(inArray(assets.id, ids)),
+  );
+  const nameOf = new Map(names.map((n) => [n.id, n.name] as const));
+
+  return holdings.positions
+    .map((p): OwnHolding => {
+      const assetName = nameOf.get(p.assetId);
+      if (assetName === undefined) {
+        throw new Error(`holding in asset ${p.assetId} has no assets row in tenant ${standing.tenantId}`);
+      }
+      return { assetName, tokens: p.tokens, eventCount: p.eventCount };
+    })
+    .sort((a, b) => a.assetName.localeCompare(b.assetName));
+}
+
 export interface OperatorOrder extends OwnOrder {
   verdictId: string | null;
   decidedAt: Date | null;

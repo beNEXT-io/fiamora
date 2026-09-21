@@ -134,6 +134,9 @@ describe("SPEC-0004: the seam's reads", () => {
     expect(holdings.positions).toHaveLength(1);
     expect(holdings.positions[0]).toMatchObject({
       chainAssetId,
+      // THE DOMAIN ASSET'S ID (PR 11, item 3): the opaque key `platform`
+      // resolves a name by — the seam never reads `assets` (module rule 2).
+      assetId: ASSET_A,
       code: "ZZZZREAD02",
       tokens: 70n,
       eventCount: 3,

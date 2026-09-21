@@ -92,6 +92,15 @@ export interface HoldingsView {
 
 export interface HoldingPosition {
   readonly chainAssetId: string;
+  /**
+   * THE DOMAIN ASSET'S ID (PR 11, item 3) — `chain_assets.asset_id`, the
+   * opaque key `platform` resolves a NAME by. The seam never reads `assets`
+   * (module rule 2: it is `platform`'s table); it hands back the reference and
+   * `platform` composes the name where both halves are legal, as it composes
+   * the queue's grounds. The investor's line shows the name and never `code`.
+   */
+  readonly assetId: string;
+  /** The neutral on-chain code (C12). Public — the operator's panel renders it. */
   readonly code: string;
   /** Sum of the projection's deltas. `bigint`: a token count (C26). */
   readonly tokens: bigint;

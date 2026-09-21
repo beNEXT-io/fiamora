@@ -734,12 +734,18 @@ export class ChainSeam {
    * An account that received and sent everything back appears with `tokens: 0n`
    * and a non-zero `eventCount`, deliberately distinguishable from one that
    * never held anything and does not appear at all.
+   *
+   * IT CARRIES THE DOMAIN ASSET'S ID AND NOT ITS NAME (PR 11, item 3): the
+   * name is in `assets`, `platform`'s table, which this module may not read
+   * (rule 2; the boundaries guard reads this file's imports). `platform`
+   * composes the two — `listOwnHoldings` — as it composes the queue's grounds.
    */
   async holdingsFor(ref: ParticipationRef): Promise<HoldingsView> {
     const positions = await withTenant(ref.tenantId, async (tx) => {
       const rows = await tx
         .select({
           chainAssetId: chainHoldingsEvents.chainAssetId,
+          assetId: chainAssets.assetId,
           code: chainAssets.code,
           // `sum` over bigint returns numeric, which the driver hands back as a
           // string — parsed with BigInt, never Number. A token count above
@@ -755,11 +761,12 @@ export class ChainSeam {
           eq(chainInvestorAccounts.accountPublicKey, chainHoldingsEvents.accountPublicKey),
         )
         .where(eq(chainInvestorAccounts.participationId, ref.participationId))
-        .groupBy(chainHoldingsEvents.chainAssetId, chainAssets.code);
+        .groupBy(chainHoldingsEvents.chainAssetId, chainAssets.assetId, chainAssets.code);
 
       return rows.map(
         (r): HoldingPosition => ({
           chainAssetId: r.chainAssetId,
+          assetId: r.assetId,
           code: r.code,
           tokens: BigInt(r.tokens),
           eventCount: Number.parseInt(r.eventCount, 10),
