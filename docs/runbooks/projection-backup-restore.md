@@ -87,6 +87,8 @@ One process, the baby-steps table once, every pass line printed as the hand loop
 
 Two words on what the walk prints: a pass with a claim in it prints `holdings : N row(s) written, M refused (already present)` under its pass line; a pass without one prints no such line. The seven-bucket pass line reads the same on a rebuild as on the first interpretation — a replayed claim's leg assignment still matches a row, so it counts as `applied` — which is why the `holdings :` line exists.
 
+**A rebuild copies the harvest's clock and no more.** Each rebuilt row's `block_time` is the harvest row's at the same coordinates; where the harvest carries none, the rebuilt row carries none, and the `N with block_time` count says so (G1's walk on scratch: `6 rows summed · 4 with block_time` — the two unclocked rows were re-derived from a test fixture's unclocked harvest rows, which only a scratch database holds). A rebuild is faithful to the harvest it is given, residue included.
+
 ## 5 · What this page does not do
 
 It does not restore over `fiamora` (never — rule 24; a dump is the insurance, restored on a ruling into a named database). It does not backfill: a holdings row without a clock takes it from the harvest by migration 0055, once, at migrator privilege, and refuses rather than guesses. It does not recover a settlement the record lost — that is item 6's section, written with the recovery it performs.
