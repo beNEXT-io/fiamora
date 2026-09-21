@@ -740,23 +740,60 @@ pub async fn replay_leg_events(
 /// harvested per-leg events whose settlement we hold a row for and whose legs
 /// the ingest has not written yet. Zero once every ingest has run and
 /// replayed; a number is the queue's backlog, or a finding.
+///
+/// TAKEN UNDER EACH SETTLEMENT'S TENANT — F-S7-2 (Sitting Seven, record 0.8,
+/// ruled at 2.13). This ran in one untenanted transaction, and
+/// `chain_settlement_legs` has only its tenant-isolation policy under FORCE
+/// RLS (0026): the service role saw no leg row of anyone's, the `not exists`
+/// was vacuously true, and the count was every harvested leg event of every
+/// settlement — 12 on a database where every leg existed, 23 by the close,
+/// never falling (the pass line's `early` bucket, decided inside the apply's
+/// tenant context, was right throughout). The tenants are discovered through
+/// `chain_settlements`' service discovery policy (0037) — what that policy is
+/// for — and the count itself runs in `with_tenant`, where that tenant's legs
+/// are visible. The predicate names the tenant because the discovery policy
+/// shows every tenant's settlements there too. No policy widens; the tenant
+/// is plumbed. `tests/early_not_yet_replayed.rs` is the service-role test
+/// that would have caught it.
 pub async fn early_not_yet_replayed(db: &crate::db::ChainDb) -> Result<i64> {
-    db.untenanted_transaction(move |tx| {
-        Box::pin(async move {
-            let n: i64 = sqlx::query_scalar(
-                "select count(*) from chain_events e
-                   join chain_settlements s on s.settlement_ref = e.settlement_ref
-                  where e.leg_id is not null
-                    and not exists (select 1 from chain_settlement_legs l
-                                     where l.settlement_id = s.id)",
-            )
-            .fetch_one(&mut **tx)
-            .await
-            .context("count the leg writes not yet replayed")?;
-            Ok(n)
+    let tenants: Vec<Uuid> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "select distinct s.tenant_id from chain_settlements s
+                      where exists (select 1 from chain_events e
+                                     where e.settlement_ref = s.settlement_ref
+                                       and e.leg_id is not null)",
+                )
+                .fetch_all(&mut **tx)
+                .await
+                .context("discover the tenants with harvested leg events")
+            })
         })
-    })
-    .await
+        .await?;
+    let mut total = 0i64;
+    for tenant_id in tenants {
+        let n: i64 = db
+            .with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    sqlx::query_scalar(
+                        "select count(*) from chain_events e
+                           join chain_settlements s on s.settlement_ref = e.settlement_ref
+                          where s.tenant_id = $1
+                            and e.leg_id is not null
+                            and not exists (select 1 from chain_settlement_legs l
+                                             where l.settlement_id = s.id)",
+                    )
+                    .bind(tenant_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .context("count the tenant's leg writes not yet replayed")
+                })
+            })
+            .await?;
+        total += n;
+    }
+    Ok(total)
 }
 
 /// HOW MANY LEGS OF OURS ARE STILL AFFIRMED, EITHER SIDE — rulings 37, 40, 42.
