@@ -186,7 +186,7 @@ pub const COMMANDS: &[(&str, Class)] = &[
         checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
     ),
     (
-        "decrypt-balance",
+        "mint-audit",
         checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
     ),
     (

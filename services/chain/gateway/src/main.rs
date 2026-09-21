@@ -92,13 +92,13 @@ fn main() -> Result<()> {
             let outcome = fiamora_chain_gateway::chain::drain_once(only)?;
             exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_drain(outcome))
         }
-        "decrypt-balance" => {
+        "mint-audit" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
             if asset.is_empty() {
-                eprintln!("usage: chain-gateway decrypt-balance <domain-asset-uuid>");
+                eprintln!("usage: chain-gateway mint-audit <domain-asset-uuid>");
                 std::process::exit(2);
             }
-            fiamora_chain_gateway::chain::decrypt_balance(&asset)
+            fiamora_chain_gateway::chain::mint_audit(&asset)
         }
         // H1 STEP 1 — BEHIND THE `harness` FEATURE (ruling 32a decision 2).
         // Built without it, this arm does not exist and neither does the
@@ -243,7 +243,9 @@ fn main() -> Result<()> {
                 "  holdings-read     the projection's derived sum per (asset, account) — offline"
             );
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
-            eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
+            eprintln!(
+                "  mint-audit <asset>       the issuer's post-mint leaf, found in the chain's tree"
+            );
             eprintln!(
                 "  sender-state <settlement|job>  a settlement's sender: balance, counter, leg amount"
             );

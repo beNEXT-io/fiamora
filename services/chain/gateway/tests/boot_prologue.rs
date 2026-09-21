@@ -1,6 +1,6 @@
 //! THE BOOT PROLOGUE — the command table and the refusal (Checkpoint C commit 16).
 use fiamora_chain_gateway::boot::{
-    class_of, profile_line, prologue_with, Decrypts, NodeGate, RosterGate, Stdout, COMMANDS,
+    class_of, profile_line, prologue_with, Class, Decrypts, NodeGate, RosterGate, Stdout, COMMANDS,
 };
 use fiamora_chain_gateway::watcher::roster_check;
 
@@ -120,7 +120,7 @@ fn the_offline_commands_are_the_seven_that_dial_nothing() {
 /// created settlement's legs), the two harness commands that build a sender's
 /// proof or read a sender's state, the bench, and `vantage-read` (item 1: a
 /// leg opened from three keys we hold — the eighth, added deliberately, named
-/// in the G0 ruling). `decrypt-balance` confirms a candidate against the
+/// in the G0 ruling). `mint-audit` confirms a candidate against the
 /// chain's leaf and decrypts nothing; `mediator-reject` builds its
 /// affirmation without opening the leg. Read from the tree when this was
 /// written; a ninth is added here deliberately or not at all.
@@ -226,6 +226,29 @@ fn the_runtime_line_ends_with_the_build_profile() {
             "{command}: nowhere else: {lines:?}"
         );
     }
+}
+
+/// PR 11, item 10 — THE NAME SAYS WHAT IT MEASURES. `decrypt-balance` never
+/// decrypted anything: it rebuilds the post-mint account state from the keys
+/// and finds that leaf in the chain's tree — a mint audit. Renamed; the old
+/// arm is gone, not aliased. Its class is unchanged: it dials, and decrypts
+/// nothing, so it sits in neither by-name census above — this is its line.
+#[test]
+fn mint_audit_is_a_command_and_decrypt_balance_is_not() {
+    assert_eq!(
+        class_of("mint-audit"),
+        Some(Class {
+            stdout: Stdout::Human,
+            roster: RosterGate::Checked,
+            node: NodeGate::Dials,
+            decrypts: Decrypts::No,
+        })
+    );
+    assert_eq!(
+        class_of("decrypt-balance"),
+        None,
+        "the old name is gone, not aliased"
+    );
 }
 
 /// An unknown command is the usage path: not announced, not refused here.

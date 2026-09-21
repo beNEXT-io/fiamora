@@ -883,40 +883,14 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
 
     let db = crate::db::ChainDb::from_config(&config).await?;
 
-    // THROUGH THE QUEUE, not `chain_assets` directly. That table is tenant-scoped
-    // with FORCE RLS, so an untenanted read of it returns zero rows and no error —
-    // the silent-empty hazard `db.rs` documents, and the one that made the #110
-    // healing pass silently heal nothing. `chain_jobs` is the one table this role
-    // may read un-contexted (#103), so the tenant is discovered there first.
-    let tenant: uuid::Uuid = sqlx::query_scalar(
-        "select tenant_id from chain_jobs where kind = 'tokenize' and domain_ref = $1::text",
-    )
-    .bind(asset_id.to_string())
-    .fetch_optional(db.untenanted_pool())
-    .await?
-    .with_context(|| format!("no tokenize job for asset {asset_id} — has it been tokenized?"))?;
-
-    let (code, on_chain, supply, entity): (String, Option<i64>, i64, uuid::Uuid) = db
-        .with_tenant(tenant, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query_as(
-                    "select a.code, a.on_chain_asset_id, a.supply, i.legal_entity_id
-                       from chain_assets a
-                       join chain_issuer_accounts i on i.tenant_id = a.tenant_id
-                      where a.asset_id = $1",
-                )
-                .bind(asset_id)
-                .fetch_optional(&mut **tx)
-                .await?
-                .context(
-                    "no chain asset with a recorded issuer account for that domain asset —                      the burst may not have completed",
-                )?;
-                Ok(row)
-            })
-        })
-        .await?;
-
-    let on_chain = on_chain.context("the chain asset has no on-chain id yet")?;
+    // THE ISSUER BY THE ENTITY THE JOB NAMES (F-11-G1-2) — through the queue,
+    // then under the tenant's context, in `issuer_of_asset`; this used to join
+    // on tenant alone and export whichever issuer's keys the scan met first.
+    let issuer = issuer_of_asset(&db, asset_id).await?;
+    let (code, supply, entity) = (issuer.code, issuer.supply, issuer.legal_entity_id);
+    let on_chain = issuer
+        .on_chain_asset_id
+        .context("the chain asset has no on-chain id yet")?;
 
     let master = crate::keys::EnvMasterSeed::new(
         std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
@@ -999,23 +973,101 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
     Ok(())
 }
 
-/// Confirms the issuer's on-chain balance for a tokenized asset — the M1 witness.
+/// A DOMAIN ASSET'S ISSUER, resolved once for every command that takes the
+/// asset's uuid and needs the issuer's account (F-11-G1-2; rule 9).
 ///
-/// `chain-gateway decrypt-balance <domain-asset-uuid>`.
+/// `decrypt-balance` and `export-observer` both joined `chain_issuer_accounts`
+/// to `chain_assets` on TENANT alone and took the first row — right only while
+/// a tenant holds one issuing entity, and the settle precondition had already
+/// been fixed once for exactly that shape (F2). Found a third time, it is
+/// written once here.
 ///
-/// # It CONFIRMS rather than decrypts, and the difference is the design's, not ours
+/// THROUGH THE QUEUE FIRST. `chain_jobs` is the one table this role may read
+/// without a tenant context (#103; `chain_assets` is FORCE RLS and an
+/// untenanted read of it returns zero rows and no error — the silent-empty
+/// hazard `db.rs` documents). The `tokenize` job's params name the legal
+/// entity the burst derived the issuer's label from (`burst::subject_label_for`
+/// → `jobs::legal_entity_from`, C21): the identity the account row was created
+/// under. `state <> 'failed'` is the idempotency index's own predicate, so at
+/// most one row answers — a failed twin can sit beside the job that ran. Then,
+/// under the tenant's context, the asset joined to THAT entity's account.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct IssuerOfAsset {
+    /// The tenant the tokenize job belongs to — the context the rest was read under.
+    pub tenant_id: uuid::Uuid,
+    /// The neutral on-chain code (C12).
+    pub code: String,
+    /// The chain's asset id, once `create_asset` has landed; the width is checked by the caller.
+    pub on_chain_asset_id: Option<i64>,
+    /// The supply the operator asked for.
+    pub supply: i64,
+    /// The `totalSupply` the chain reported at the last read, if any (C48a).
+    pub chain_total_supply: Option<i64>,
+    /// The legal entity the tokenize job named — the label's identity (C16).
+    pub legal_entity_id: uuid::Uuid,
+    /// That entity's recorded issuer account, 32 bytes.
+    pub account_public_key: Vec<u8>,
+}
+
+/// See [`IssuerOfAsset`]: the queue untenanted for the tenant and the entity,
+/// then the asset and that entity's account under the tenant's context.
+pub async fn issuer_of_asset(
+    db: &crate::db::ChainDb,
+    asset_id: uuid::Uuid,
+) -> Result<IssuerOfAsset> {
+    let (tenant, params): (uuid::Uuid, Option<serde_json::Value>) = sqlx::query_as(
+        "select tenant_id, params from chain_jobs
+          where kind = 'tokenize' and domain_ref = $1::text and state <> 'failed'",
+    )
+    .bind(asset_id.to_string())
+    .fetch_optional(db.untenanted_pool())
+    .await?
+    .with_context(|| format!("no tokenize job for asset {asset_id} — has it been tokenized?"))?;
+    let entity = crate::jobs::legal_entity_from(params.as_ref())?;
+
+    db.with_tenant(tenant, move |tx| {
+        Box::pin(async move {
+            sqlx::query_as::<_, IssuerOfAsset>(
+                "select a.tenant_id, a.code, a.on_chain_asset_id, a.supply, a.chain_total_supply,
+                        i.legal_entity_id, i.account_public_key
+                   from chain_assets a
+                   join chain_issuer_accounts i
+                     on i.tenant_id = a.tenant_id and i.legal_entity_id = $2
+                  where a.asset_id = $1",
+            )
+            .bind(asset_id)
+            .bind(entity)
+            .fetch_optional(&mut **tx)
+            .await?
+            .with_context(|| {
+                format!(
+                    "no chain asset with a recorded issuer account for entity {entity} and \
+                     domain asset {asset_id} — the burst may not have completed"
+                )
+            })
+        })
+    })
+    .await
+}
+
+/// Confirms the issuer's post-mint account state on chain — THE MINT AUDIT,
+/// the M1 witness.
 ///
-/// The name says decrypt because that is what the milestone asks for: watch the
-/// balance come out of the ledger and equal what was minted. There is no
-/// ciphertext to decrypt. In this design the chain stores an **account state
-/// commitment** in a curve tree — `AccountStateCommitment`, one leaf per state —
-/// and not an encrypted balance anyone can fetch and open. The balance lives in
-/// the commitment's opening, which the owner reconstructs from their own keys.
+/// `chain-gateway mint-audit <domain-asset-uuid>`.
 ///
-/// So the honest question is not *"what does the ciphertext say"* but *"does the
-/// chain's committed state for this account agree with a balance of N"*, and
-/// that is what this answers. It is arguably the stronger claim: it checks the
-/// leaf the chain actually holds, rather than trusting a value handed to us.
+/// # What it measures, and what it does not
+///
+/// Nothing here decrypts a ciphertext — the chain holds none to open. It
+/// stores an **account state commitment** in a curve tree
+/// (`AccountStateCommitment`, one leaf per state), and the balance lives in
+/// the commitment's opening, which only the owner reconstructs from their own
+/// keys. So the honest question is *"does the chain's committed state for
+/// this account agree with a balance of N"*, and that is what this answers:
+/// it checks the leaf the chain actually holds rather than trusting a value
+/// handed to us. It was named `decrypt-balance` for the milestone's phrase
+/// (PR 5–10's records keep that name for what they measured); the name now
+/// says what it does (PR 11, item 10). `sender-state` is the spendable
+/// balance and the counter, by replay; this is the mint's leaf, found.
 ///
 /// # How
 ///
@@ -1045,7 +1097,7 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
 /// disagreement is stated in a sentence. C8 holds — only public keys are printed,
 /// never key bytes — and no new derivation path is introduced.
 #[tokio::main]
-pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
+pub async fn mint_audit(asset_uuid: &str) -> Result<()> {
     // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
     // after the first is a load and a branch — which is what lets it sit at every
     // entry that can reach proving rather than on a list somebody maintains.
@@ -1063,47 +1115,11 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
 
     let db = crate::db::ChainDb::from_config(&config).await?;
 
-    // THROUGH THE QUEUE. `chain_jobs` is the one table this role may read without
-    // a tenant context (#103); `chain_assets` is tenant-scoped with FORCE RLS, and
-    // querying it un-contexted returns zero rows and NO error — the silent-empty
-    // hazard `db.rs` documents, and the one that made #110's healing pass heal
-    // nothing at all.
-    let tenant: uuid::Uuid = sqlx::query_scalar(
-        "select tenant_id from chain_jobs where kind = 'tokenize' and domain_ref = $1::text",
-    )
-    .bind(asset_id.to_string())
-    .fetch_optional(db.untenanted_pool())
-    .await?
-    .with_context(|| format!("no tokenize job for asset {asset_id} — has it been tokenized?"))?;
-
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        code: String,
-        on_chain_asset_id: Option<i64>,
-        supply: i64,
-        chain_total_supply: Option<i64>,
-        legal_entity_id: uuid::Uuid,
-        account_public_key: Vec<u8>,
-    }
-
-    let row: Row = db
-        .with_tenant(tenant, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query_as::<_, Row>(
-                    "select a.code, a.on_chain_asset_id, a.supply, a.chain_total_supply,
-                            i.legal_entity_id, i.account_public_key
-                       from chain_assets a
-                       join chain_issuer_accounts i on i.tenant_id = a.tenant_id
-                      where a.asset_id = $1",
-                )
-                .bind(asset_id)
-                .fetch_optional(&mut **tx)
-                .await?
-                .context("no chain asset with a recorded issuer account for that domain asset")?;
-                Ok(row)
-            })
-        })
-        .await?;
+    // THE ISSUER BY THE ENTITY THE JOB NAMES (F-11-G1-2): `issuer_of_asset`
+    // reads the queue untenanted, then the asset and THAT entity's account
+    // under the tenant's context. The derived-key check below cannot catch a
+    // wrong row on its own — label and expected key would both come from it.
+    let row = issuer_of_asset(&db, asset_id).await?;
 
     let on_chain = row
         .on_chain_asset_id
