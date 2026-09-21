@@ -2204,6 +2204,9 @@ pub async fn serve() -> Result<()> {
         match crate::interpret::interpret_pending(&db, seat_ref, 250).await {
             Ok(r) if r.applied > 0 || r.deferred > 0 => {
                 println!("interpreter: {}", r.pass_line());
+                if let Some(line) = r.holdings_line() {
+                    println!("interpreter: {}", line.trim_start());
+                }
             }
             Ok(_) => {}
             Err(e) => eprintln!("interpretation failed (will retry): {e:#}"),
@@ -2692,12 +2695,63 @@ pub async fn interpret_once() -> Result<PassOutcome> {
         return Ok(PassOutcome::CaughtUp);
     }
     println!("{}", r.pass_line());
+    if let Some(line) = r.holdings_line() {
+        println!("{line}");
+    }
     match crate::interpret::cursor(&db).await? {
         Some(c) => println!("cursor  : block {c} (after)"),
         None => println!("cursor  : still none"),
     }
     interpret_epilogue(&db).await?;
     Ok(PassOutcome::Interpreted)
+}
+
+/// `chain-gateway interpret-once --until-caught-up` — THE PASSES IN ONE
+/// PROCESS (PR 11, item 1(c); R5). The same passes of 250 `interpret-once`
+/// makes one at a time, looped until the interpreter's cursor is at the
+/// watcher's — the baby-steps table built once, every pass line printed as
+/// the hand loop would print it, the epilogue once at the end, a closing
+/// `passes : N`, exit 3. The rebuild of the projection from its harvest
+/// (1(c)) walks ~150,000 blocks this way in minutes; under the hand loop each
+/// pass is a process paying the table.
+#[tokio::main]
+pub async fn interpret_until_caught_up() -> Result<PassOutcome> {
+    let config = Config::from_env()?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        let master = crate::keys::EnvMasterSeed::new(
+            std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+        );
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    println!("── interpreter, until caught up ─────────────────");
+    let mut passes = 0u64;
+    loop {
+        match crate::interpret::cursor(&db).await? {
+            Some(c) => println!("cursor  : block {c}"),
+            None => println!("cursor  : none — starts at the harvest's beginning"),
+        }
+        let r =
+            crate::interpret::interpret_pending(&db, Some((&seat.inner().enc, &catalogue)), 250)
+                .await?;
+        if r.caught_up {
+            println!("{}", r.caught_up_line());
+            interpret_epilogue(&db).await?;
+            println!("passes  : {passes}");
+            return Ok(PassOutcome::CaughtUp);
+        }
+        passes += 1;
+        println!("{}", r.pass_line());
+        if let Some(line) = r.holdings_line() {
+            println!("{line}");
+        }
+        match crate::interpret::cursor(&db).await? {
+            Some(c) => println!("cursor  : block {c} (after)"),
+            None => println!("cursor  : still none"),
+        }
+    }
 }
 
 /// THE EPILOGUE — 3(e) (PR 10, item 3): every done job the harvest never
@@ -6411,7 +6465,7 @@ async fn run_ingest_job(
                 // transition table. A leg write the interpreter made before these
                 // rows existed was EARLY; it lands now. Stranger B's leg read
                 // `pending` where the chain said `rejected` because this did not.
-                let replayed = crate::interpret::replay_leg_events(
+                let (replayed, _holdings) = crate::interpret::replay_leg_events(
                     tx,
                     tenant,
                     settlement_id,

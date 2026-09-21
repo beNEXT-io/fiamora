@@ -50,7 +50,17 @@ fn main() -> Result<()> {
         "holdings-read" => fiamora_chain_gateway::chain::holdings_read(),
         "interpret-once" => {
             // EXIT 3 WHEN CAUGHT UP (P32, F-C2): the hand loop stops by itself.
-            let outcome = fiamora_chain_gateway::chain::interpret_once()?;
+            // `--until-caught-up` loops the passes in this one process (PR 11,
+            // item 1(c)) and exits 3 at the end the same way.
+            let outcome = match std::env::args().nth(2).as_deref() {
+                Some("--until-caught-up") => {
+                    fiamora_chain_gateway::chain::interpret_until_caught_up()?
+                }
+                Some(other) => anyhow::bail!(
+                    "interpret-once takes no argument but --until-caught-up (got {other})"
+                ),
+                None => fiamora_chain_gateway::chain::interpret_once()?,
+            };
             exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_pass(outcome))
         }
         // F-S6-1 (PR 10, 3(b)). The sweep reads every evidence row against the
