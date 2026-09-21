@@ -46,13 +46,15 @@ use crate::watcher::{Harvested, SETTLEMENT_KINDS};
 /// What one interpretation pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterpretReport {
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// The first block the pass read (the cursor + 1, or the harvest's
+    /// beginning on a cold start).
     pub from: i64,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// The last block the pass read — the window's end, or the watcher's
+    /// cursor when caught up.
     pub to: i64,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Every event the pass resolved or deferred — the sum of the buckets.
     pub events: u64,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Events that wrote at least one row.
     pub applied: u64,
     /// Events whose settlement we hold no row for — an external settlement not
     /// yet ingested. Deferred, never dropped: the row arrives with the R2 arc and

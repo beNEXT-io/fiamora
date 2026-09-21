@@ -25,7 +25,7 @@ const DEBT_ON_2026_09_09: &[(&str, usize)] = &[
     ("config.rs", 1),
     ("db.rs", 1),
     ("identity.rs", 1),
-    ("interpret.rs", 13),
+    ("interpret.rs", 9),
     ("jobs.rs", 5),
     ("keys.rs", 1),
     ("metadata.rs", 10),
