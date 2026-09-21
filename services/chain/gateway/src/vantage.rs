@@ -16,9 +16,18 @@ use std::time::Duration;
 
 /// How long one trial decryption may take before the line says so. A key of
 /// ours opens its leg in about a millisecond under release and ten under
-/// debug; a key that is not a recipient's has no bounded refusal in
-/// polymesh-dart bbfb31e — the key-distribution recovery runs to 2^48 per
-/// chunk, six chunks — so the bound is the only answer the control can get.
+/// debug; a key that is not a recipient's gets no answer within the bound —
+/// so the bound is the only answer the control can get. That is measured,
+/// not explained: G3's ten-minute non-party read is real, and Sitting
+/// Seven's three controls each read `no answer within 10 s` (record 2.4a,
+/// 2.12a, 2.16.5, `docs/gates/pr-10-sitting-7-record.md`). The mechanism
+/// this comment once gave — "the key-distribution recovery runs to 2^48 per
+/// chunk, six chunks" — is WITHDRAWN on the DART team's word of 16 September
+/// 2026 (Robert G. / Lovesh, `polymesh-privacy`): leg decryption does not
+/// use that code path, a non-party key "shouldn't be that slow", and
+/// `try_decrypt` in v0.1.0 is under their review (the discrete-log
+/// improvements are unreleased). The measurement stands; the mechanism does
+/// not. The is-party check on the public crate's API is PR 11's (record 7.2).
 pub const TRIAL_LIMIT: Duration = Duration::from_secs(10);
 
 /// What one key made of the ciphertext.

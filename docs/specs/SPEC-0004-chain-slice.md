@@ -33,6 +33,7 @@ and both are discharged by **M2**.
   protocol documents (reject → revert → released). Not yet exercised.
 - **A2** — the per-state decrypt vantage table matches the report's reading of
   the protocol.
+  *Discharged* — PR 10, Sitting Seven on `9e60ac5` (17–18 September 2026): `docs/gates/pr-10-vantage-table.md`.
 
 Until M2 files the measured table and the captured arc beside the spike report,
 **no criterion may treat A1 or A2 as established**, and none below does.
@@ -673,6 +674,7 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   settlement-time **input contract**: what the mediator can see is what the
   mediator can judge. **This criterion is where A2 is discharged**; C34 and C36
   cite A2 until it passes.
+  *Measured* — PR 10, Sitting Seven (record 2.4a, 2.12a, 2.16.5): `docs/gates/pr-10-vantage-table.md`, from `docs/gates/pr-10-sitting-7-record.md`.
 
 ### Testing posture
 
