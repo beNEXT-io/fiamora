@@ -192,6 +192,63 @@ run that forgets a variable is red, not green-with-a-skip, and a run that
 forgets both `CHAIN_*` variables cannot fall through to the sealed database
 without one of them being set to it on purpose.
 
+**The projection's backup, restore and rebuild** — the procedure a person runs,
+on a named database that is not `fiamora`, with the derived read compared line
+for line before and after — is `docs/runbooks/projection-backup-restore.md`
+(C46, C47; PR 11). The scratch recipe above is how its restore target is
+addressed.
+
+## Loops, and the catch-up between sittings
+
+**Every loop runs the built binary, never `cargo run`.** `cargo run -q` compiles
+the working tree on every pass and hides the compile line, so a Builder editing
+the crate while a loop runs puts unaudited code against whatever database the
+loop names — measured on 21 September 2026: an interpreter loop ran five passes
+of an uncommitted fix against the sealed database, with nobody choosing it. A
+loop is pinned to one build: `cargo build --bin chain-gateway` once, the
+binary's build time read (`ls -l target/debug/chain-gateway`), then the loop
+idioms of a sitting — from `services/chain`, nothing sourced, nothing piped:
+
+```sh
+# the watcher, one cycle at a time, tee'd to the log
+for i in $(seq 1 400); do ./target/debug/chain-gateway watch-once || break; done 2>&1 | tee -a watcher.log
+
+# the interpreter, rule 13's loop: 0 after a pass, 3 when caught up, else STOP
+( while true; do ./target/debug/chain-gateway interpret-once; rc=$?; case $rc in 0) continue;; 3) break;; *) echo "STOP: interpret-once exited $rc"; exit $rc;; esac; done )
+```
+
+**The rule, in force:** every loop is stopped before the Builder touches the
+crate, and the Builder says before it edits.
+
+**A catch-up between sittings is not a sitting** (R13, PR 11). The debug profile
+is for the acts of a sitting, as the runbook pins; a catch-up to the head runs
+under `--release` from the built binary — `cargo build --release --bin
+chain-gateway`, then `./target/release/chain-gateway watch-once` in the loop
+above and `./target/release/chain-gateway interpret-once --until-caught-up`
+(one process, every pass line, the epilogue once, exit 3 when caught up).
+Measured at PR 11's G0.2 on `fiamora_scratch`, 1,000 blocks each way, four
+250-block cycles:
+
+| profile | the baby-steps table, per process | the node, per block | 1,000 blocks | blocks/hour |
+|---|---|---|---|---|
+| debug | 25.8–26.2 s | 459–834 ms (one cycle lost 52 s to connect retries) | 802 s | **≈ 4,490** |
+| release | 1.2–1.7 s | 412–513 ms | 549 s | **≈ 6,560** |
+
+The per-block cost is the node's and the same under both profiles — ~460–510
+ms/block when the public RPC is well, 506 node reads a cycle; the table is the
+difference, 26 s of a ~150 s debug cycle against 1.3 s of a ~120 s release one.
+A three-day gap (~43,000 blocks at 600/h) is ~9.6 h under debug and ~6.6 h
+under release at the hand cadence. `serve` stays OFF — its trigger is the
+deploy slice.
+
+**Which cursor is which.** The log's `cursor  : block N (after)` is a
+full-cycle marker, not the cursor: the watcher commits its cursor within a cycle
+(block by block, each with its own advance), so a Ctrl-C leaves the database's
+row beyond the log's last `(after)` line. The cursor is the table —
+`chain_watcher_cursor`, rows `watcher` and `interpreter`, column
+`last_finalized_block`; where a runbook reads the cursor it reads the table, and
+where it reads the log it says "the last full cycle".
+
 ## Files
 
 | Path | Committed? | What it is |
