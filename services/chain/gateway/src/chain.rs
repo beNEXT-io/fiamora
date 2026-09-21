@@ -1015,14 +1015,33 @@ pub async fn issuer_of_asset(
     db: &crate::db::ChainDb,
     asset_id: uuid::Uuid,
 ) -> Result<IssuerOfAsset> {
-    let (tenant, params): (uuid::Uuid, Option<serde_json::Value>) = sqlx::query_as(
+    let live: Option<(uuid::Uuid, Option<serde_json::Value>)> = sqlx::query_as(
         "select tenant_id, params from chain_jobs
           where kind = 'tokenize' and domain_ref = $1::text and state <> 'failed'",
     )
     .bind(asset_id.to_string())
     .fetch_optional(db.untenanted_pool())
-    .await?
-    .with_context(|| format!("no tokenize job for asset {asset_id} — has it been tokenized?"))?;
+    .await?;
+    let (tenant, params) = match live {
+        Some(row) => row,
+        None => {
+            // THE HALT NAMES THE PRECONDITION IT CHECKED (rule 29): a failed
+            // job on record is not "never tokenized" — the requeue is the fix.
+            let failed: i64 = sqlx::query_scalar(
+                "select count(*) from chain_jobs
+                  where kind = 'tokenize' and domain_ref = $1::text and state = 'failed'",
+            )
+            .bind(asset_id.to_string())
+            .fetch_one(db.untenanted_pool())
+            .await?;
+            anyhow::ensure!(
+                failed == 0,
+                "{failed} tokenize job(s) for asset {asset_id} and every one failed — \
+                 `requeue-due`, then drain; nothing ran to the end"
+            );
+            anyhow::bail!("no tokenize job for asset {asset_id} — has it been tokenized?");
+        }
+    };
     let entity = crate::jobs::legal_entity_from(params.as_ref())?;
 
     db.with_tenant(tenant, move |tx| {

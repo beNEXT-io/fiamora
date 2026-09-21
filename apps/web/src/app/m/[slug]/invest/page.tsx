@@ -112,9 +112,13 @@ function Holdings({ lines }: { lines: readonly string[] }) {
   return (
     <section className="mt-6 flex flex-col gap-2">
       <h2 className="text-lg font-semibold tracking-tight">Your holdings</h2>
+      {/* KEYED BY POSITION, not by the sentence: two issuers of one tenant may
+          each name an asset alike (`assets_tenant_entity_name_key` is per
+          entity), and two equal sentences would be two equal keys. The list
+          is static, so the position is the identity. */}
       <ul data-holdings className="flex flex-col gap-1 text-sm">
-        {lines.map((line) => (
-          <li key={line}>{line}</li>
+        {lines.map((line, i) => (
+          <li key={i}>{line}</li>
         ))}
       </ul>
     </section>

@@ -1802,9 +1802,14 @@ try {
     `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
      select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
      on conflict (asset_id) do update set code = chain_assets.code
-     returning id, tenant_id`,
+     returning id, tenant_id, code`,
     [assetId, `ZZINV${runId.slice(0, 5)}`],
   );
+  // THE CODE THE ROW HOLDS, read back — not the one this insert proposed. The
+  // asset was tokenized earlier in this run (its row carries `ZZSMK…`), and
+  // `on conflict … do update set code = chain_assets.code` KEEPS the stored
+  // code; a sweep for `zzinv…` swept for a word the page could never carry
+  // (the G2 review's finding — a guard over a value that does not exist).
   // THE HOLDINGS LINE (PR 11, item 3): planted too, because the projection is
   // the interpreter's to write. An investor account for this run's
   // participation — a key of its own, so the coordinates cannot collide with
@@ -1846,8 +1851,10 @@ try {
       withSettlement.includes("Returned"),
       "a reverted settlement did not reach the investor in plain words",
     );
+    // TERMINATED: this run also records `${assetName} II`, so a bare prefix
+    // would match a name resolved to the wrong asset (rule 20).
     assert(
-      withSettlement.includes(`You hold ${HELD} ${assetName}`),
+      withSettlement.includes(`You hold ${HELD} ${assetName}</li>`),
       `the investor was not told "You hold ${HELD} ${assetName}" — the projection's sum, by the asset's name`,
     );
     // P39 — THE OPERATOR'S VOCABULARY NEVER REACHES THE INVESTOR, and the
@@ -1896,7 +1903,7 @@ try {
         "settlement_ref", "verdict", "subscan", "extrinsic",
         "account_public_key", "accountpublickey", "chain_asset_id", "chainassetid",
         "eventcount", "event_count", "on_chain_asset_id",
-        holdingsKey.toString("hex"), `zzinv${runId.slice(0, 5).toLowerCase()}`,
+        holdingsKey.toString("hex"), investorChainAsset.code.toLowerCase(),
       ],
       plantedState: PLANTED_STATE,
       mode: MODE,

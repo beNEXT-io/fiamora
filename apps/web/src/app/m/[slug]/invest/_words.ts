@@ -33,8 +33,10 @@ export function holdingLine(h: OwnHolding): string {
     // page that said "no tokens" of it would be telling a second untruth.
     throw new Error(`the projection sums ${h.assetName} to ${h.tokens} for an investor account`);
   }
+  // Replacer FUNCTIONS: a string replacement reads `$&`, `$$`, `` $` `` and
+  // `$'` as patterns, and the name is an operator's free text.
   if (h.tokens > 0n) {
-    return HOLDINGS_WORDS.held.replace("{n}", h.tokens.toString()).replace("{name}", h.assetName);
+    return HOLDINGS_WORDS.held.replace("{n}", () => h.tokens.toString()).replace("{name}", () => h.assetName);
   }
-  return HOLDINGS_WORDS.returned.replace("{name}", h.assetName);
+  return HOLDINGS_WORDS.returned.replace("{name}", () => h.assetName);
 }

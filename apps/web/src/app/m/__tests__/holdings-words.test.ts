@@ -56,6 +56,22 @@ describe("the investor's holdings words (item 3, C52)", () => {
     ).toBe("You hold 9007199254740993 Walkthrough Ordinaries 89FC41FF");
   });
 
+  /**
+   * THE NAME IS AN OPERATOR'S FREE TEXT, and `String.prototype.replace` reads
+   * `$&`, `$$`, `` $` `` and `$'` in a string replacement as patterns (the G2
+   * review's finding): "Growth $& Income" rendered `You hold 100 Growth {name}
+   * Income`. The name goes in verbatim, whatever it carries.
+   */
+  it("renders a name verbatim, dollar patterns included", () => {
+    expect(holdingLine({ assetName: "Growth $& Income", tokens: 100n, eventCount: 1 })).toBe(
+      "You hold 100 Growth $& Income",
+    );
+    expect(holdingLine({ assetName: "Class A$$ Shares", tokens: 0n, eventCount: 2 })).toBe(
+      "You hold no Class A$$ Shares — delivered and returned",
+    );
+    expect(holdingLine({ assetName: "Series $' One", tokens: 7n, eventCount: 1 })).toBe("You hold 7 Series $' One");
+  });
+
   it("never gives back a domain word as the frame", () => {
     for (const word of Object.values(HOLDINGS_WORDS)) {
       for (const state of ["pending", "settled", "rejected", "reverted", "delta", "projection"]) {

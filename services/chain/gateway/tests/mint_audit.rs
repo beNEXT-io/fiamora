@@ -17,15 +17,40 @@
 //! twin can sit beside the job that ran. The mutation named in the commit:
 //! the entity predicate dropped from the join.
 //!
-//! Lanes (rule 27): tenant `e53e0000-0010-…`, key bytes 0x7a (the stranger)
-//! and 0x7b (the entity's), on-chain id 8410, code `ZZMINTAUD1`.
+//! Lanes (rule 27): tenants `e53e0000-0010-…-0001` and `-0002` (one per
+//! planting test — cargo runs them in parallel, and one test's sweep met the
+//! other's rows on a shared lane), key bytes 0x7a (the stranger) and 0x7b (the
+//! entity's), on-chain ids 8410 and 8411, codes `ZZMINTAUD1` / `ZZMINTAUD2`.
 
 #[path = "common/gate.rs"]
 mod gate;
 
-const TENANT: &str = "e53e0000-0010-4000-8000-000000000001";
+/// One lane per planting test. `unique` constraints are global (rule 27): the
+/// account keys and the on-chain id differ per lane too.
+struct Lane {
+    tenant: &'static str,
+    stranger_key: u8,
+    ours_key: u8,
+    on_chain: i32,
+    code: &'static str,
+}
 
-async fn sweep(owner: &sqlx::PgPool) {
+const RESOLVES: Lane = Lane {
+    tenant: "e53e0000-0010-4000-8000-000000000001",
+    stranger_key: 0x7a,
+    ours_key: 0x7b,
+    on_chain: 8410,
+    code: "ZZMINTAUD1",
+};
+const FAILED_ONLY: Lane = Lane {
+    tenant: "e53e0000-0010-4000-8000-000000000002",
+    stranger_key: 0x7c,
+    ours_key: 0x7d,
+    on_chain: 8411,
+    code: "ZZMINTAUD2",
+};
+
+async fn sweep(owner: &sqlx::PgPool, lane: &Lane) {
     for (table, col) in [
         ("chain_jobs", "tenant_id"),
         ("chain_issuer_accounts", "tenant_id"),
@@ -35,21 +60,21 @@ async fn sweep(owner: &sqlx::PgPool) {
         ("tenants", "id"),
     ] {
         sqlx::query(&format!("delete from {table} where {col} = $1::uuid"))
-            .bind(TENANT)
+            .bind(lane.tenant)
             .execute(owner)
             .await
             .expect("sweep");
     }
 }
 
-async fn entity(owner: &sqlx::PgPool, name: &str, key: u8) -> uuid::Uuid {
+async fn entity(owner: &sqlx::PgPool, lane: &Lane, name: &str, key: u8) -> uuid::Uuid {
     let id = uuid::Uuid::new_v4();
     sqlx::query(
         "insert into legal_entities (id,tenant_id,legal_name,entity_kind,jurisdiction,registration_ref)
          values ($1,$2::uuid,$3,'company','GB',$4)",
     )
     .bind(id)
-    .bind(TENANT)
+    .bind(lane.tenant)
     .bind(name)
     .bind(format!("mint-audit-{key:02x}"))
     .execute(owner)
@@ -60,7 +85,7 @@ async fn entity(owner: &sqlx::PgPool, name: &str, key: u8) -> uuid::Uuid {
              (tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label)
          values ($1::uuid, $2, $3, $3, $4)",
     )
-    .bind(TENANT)
+    .bind(lane.tenant)
     .bind(id)
     .bind(vec![key; 32])
     .bind(format!("issuer/{id}"))
@@ -72,34 +97,35 @@ async fn entity(owner: &sqlx::PgPool, name: &str, key: u8) -> uuid::Uuid {
 
 /// One tenant, two issuing entities — the stranger first — one asset whose
 /// tokenize job names the second; a failed tokenize twin naming the first.
-async fn plant(owner: &sqlx::PgPool) -> (uuid::Uuid, uuid::Uuid) {
-    sweep(owner).await;
-    sqlx::query(
-        "insert into tenants (id,name,slug) values ($1::uuid,'Mint Audit Co','mint-audit-co')",
-    )
-    .bind(TENANT)
-    .execute(owner)
-    .await
-    .expect("tenant");
-    let stranger = entity(owner, "Stranger Holdings Ltd", 0x7a).await;
-    let ours = entity(owner, "Audited Holdings Ltd", 0x7b).await;
+async fn plant(owner: &sqlx::PgPool, lane: &Lane) -> (uuid::Uuid, uuid::Uuid) {
+    sweep(owner, lane).await;
+    sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Mint Audit Co',$2)")
+        .bind(lane.tenant)
+        .bind(format!("mint-audit-{}", lane.code.to_lowercase()))
+        .execute(owner)
+        .await
+        .expect("tenant");
+    let stranger = entity(owner, lane, "Stranger Holdings Ltd", lane.stranger_key).await;
+    let ours = entity(owner, lane, "Audited Holdings Ltd", lane.ours_key).await;
     let asset = uuid::Uuid::new_v4();
     sqlx::query(
         "insert into assets (id,tenant_id,legal_entity_id,name,instrument_type,total_supply)
          values ($1,$2::uuid,$3,'Audited Ordinaries','equity_share',1000)",
     )
     .bind(asset)
-    .bind(TENANT)
+    .bind(lane.tenant)
     .bind(ours)
     .execute(owner)
     .await
     .expect("asset");
     sqlx::query(
         "insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id,chain_total_supply)
-         values ($1::uuid,$2,'ZZMINTAUD1',1000,'complete',8410,1000)",
+         values ($1::uuid,$2,$3,1000,'complete',$4,1000)",
     )
-    .bind(TENANT)
+    .bind(lane.tenant)
     .bind(asset)
+    .bind(lane.code)
+    .bind(lane.on_chain)
     .execute(owner)
     .await
     .expect("chain asset");
@@ -109,7 +135,7 @@ async fn plant(owner: &sqlx::PgPool) -> (uuid::Uuid, uuid::Uuid) {
             "insert into chain_jobs (tenant_id, kind, domain_ref, params, state)
              values ($1::uuid, 'tokenize', $2, $3::jsonb, $4)",
         )
-        .bind(TENANT)
+        .bind(lane.tenant)
         .bind(asset.to_string())
         .bind(serde_json::json!({ "legalEntityId": who.to_string(), "supply": 1000 }))
         .bind(state)
@@ -131,7 +157,7 @@ async fn the_issuer_is_the_entity_the_tokenize_job_names_not_the_tenants_first()
         .await
         .expect("connect as fiamora_chain");
     let owner = sqlx::PgPool::connect(&urls.owner).await.expect("the owner");
-    let (asset, ours) = plant(&owner).await;
+    let (asset, ours) = plant(&owner, &RESOLVES).await;
 
     let issuer = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset)
         .await
@@ -145,7 +171,7 @@ async fn the_issuer_is_the_entity_the_tokenize_job_names_not_the_tenants_first()
         vec![0x7bu8; 32],
         "the entity's own account — the stranger's 0x7a… was planted first"
     );
-    assert_eq!(issuer.tenant_id.to_string(), TENANT);
+    assert_eq!(issuer.tenant_id.to_string(), RESOLVES.tenant);
     assert_eq!(
         (
             issuer.code.as_str(),
@@ -156,7 +182,42 @@ async fn the_issuer_is_the_entity_the_tokenize_job_names_not_the_tenants_first()
         ("ZZMINTAUD1", Some(8410), 1000, Some(1000))
     );
 
-    sweep(&owner).await;
+    sweep(&owner, &RESOLVES).await;
+}
+
+/// An asset whose ONLY tokenize job failed is not "never tokenized": the halt
+/// names the precondition it checked (rule 29; the G2 review's finding) — a
+/// failed job on record, the requeue as the fix — before any tenant context.
+#[tokio::test]
+async fn an_asset_whose_only_tokenize_job_failed_is_refused_naming_the_failure() {
+    let Some(urls) = gate::database_urls() else {
+        return;
+    };
+    let db = fiamora_chain_gateway::db::ChainDb::connect(&urls.chain)
+        .await
+        .expect("connect as fiamora_chain");
+    let owner = sqlx::PgPool::connect(&urls.owner).await.expect("the owner");
+    let (asset, _ours) = plant(&owner, &FAILED_ONLY).await;
+    // Leave the failed twin standing alone.
+    sqlx::query("delete from chain_jobs where tenant_id = $1::uuid and state = 'done'")
+        .bind(FAILED_ONLY.tenant)
+        .execute(&owner)
+        .await
+        .expect("the job that ran, removed");
+
+    let err = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset)
+        .await
+        .expect_err("a failed job is not a resolution");
+    let text = format!("{err:#}");
+    assert!(text.contains("1 tokenize job(s) for asset"), "{text}");
+    assert!(text.contains("failed"), "{text}");
+    assert!(text.contains("requeue-due"), "{text}");
+    assert!(
+        !text.contains("has it been tokenized"),
+        "a failed job on record is not 'never tokenized': {text}"
+    );
+
+    sweep(&owner, &FAILED_ONLY).await;
 }
 
 /// An asset no tokenize job names resolves to nothing — in words that say
