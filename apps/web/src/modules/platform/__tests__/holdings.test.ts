@@ -18,8 +18,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ASSET_A, cleanup, ownerPool, seedIssuance, seedTwoTenants, TENANT_A } from "@/db/__tests__/helpers";
 import { listOwnHoldings } from "../index";
 
-/** This file's own lanes (rule 27): asset, key bytes, block. */
-const ASSET_DECOY = "a3333333-3333-4333-8333-333333333333";
+/**
+ * This file's own lanes (rule 27): asset, key bytes, block. The decoy's id
+ * sorts BEFORE ASSET_A's `a1111111-…`: under RLS a `limit 1` by tenant is
+ * served from `assets_tenant_id_key` — `(tenant_id, id)` — so a guess walks
+ * the tenant's assets by id, and the decoy must lead there as well as in the
+ * heap and by name (read on scratch with `explain`, the G2 review's finding).
+ */
+const ASSET_DECOY = "a0333333-3333-4333-8333-333333333333";
 const KEY = Buffer.alloc(32, 0x3a);
 const BLOCK = 26_900_003;
 const SLUG = "rls-a-market";
@@ -51,12 +57,23 @@ describe("listOwnHoldings — the investor's holdings, the name from platform, t
     owner = ownerPool();
     await seedTwoTenants(owner);
     await seedIssuance(owner);
-    // THE DECOY FIRST: a second asset of the same tenant, with its own name.
+    // THE DECOY FIRST — IN `assets`, THE TABLE THE NAME IS READ FROM, BY EVERY
+    // ORDER A GUESS CAN TAKE: by id (the index the planner picks, see above),
+    // by name, and in the heap — ASSET_A (seeded before it) rewritten so its
+    // tuple sits AFTER the decoy's (rule 16 — "inserted first, or rewritten to
+    // the end of the heap"; the G2 review found the decoy first only in
+    // chain_assets, and a first fix that led the heap alone still lost).
     await owner.query(
       `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply)
-       select $1, tenant_id, legal_entity_id, 'A Preference', instrument_type, 500 from assets where id = $2`,
+       select $1, tenant_id, legal_entity_id, 'A Alpha Preference', instrument_type, 500 from assets where id = $2`,
       [ASSET_DECOY, ASSET_A],
     );
+    await owner.query(`update assets set name = name where id = $1`, [ASSET_A]);
+    const { rows: heap } = await owner.query(
+      `select name from assets where tenant_id = $1 order by ctid limit 1`,
+      [TENANT_A],
+    );
+    expect(heap[0].name, "the decoy must lead the heap, or it proves nothing").toBe("A Alpha Preference");
     ({ userId, participationId } = await participant("held"));
     ({ userId: emptyUserId } = await participant("empty"));
 
@@ -78,7 +95,7 @@ describe("listOwnHoldings — the investor's holdings, the name from platform, t
        values ($1, $2, $3, $4, 'investor/platform-holdings')`,
       [TENANT_A, participationId, KEY, Buffer.alloc(32, 0x3b)],
     );
-    // A Ordinaries: delivered 100. A Preference: delivered 40 and returned 40.
+    // A Ordinaries: delivered 100. A Alpha Preference: delivered 40 and returned 40.
     const rows: Array<[string, number, bigint]> = [
       [chain[ASSET_A]!, 0, 100n],
       [chain[ASSET_DECOY]!, 1, 40n],
@@ -106,11 +123,11 @@ describe("listOwnHoldings — the investor's holdings, the name from platform, t
     await owner.end();
   });
 
-  it("names each position by ITS asset — two assets in one tenant, the decoy planted first", async () => {
+  it("names each position by ITS asset — two assets in one tenant, the decoy leading by heap and by name", async () => {
     const holdings = await listOwnHoldings(userId, SLUG);
     expect(holdings).toEqual([
+      { assetName: "A Alpha Preference", tokens: 0n, eventCount: 2 },
       { assetName: "A Ordinaries", tokens: 100n, eventCount: 1 },
-      { assetName: "A Preference", tokens: 0n, eventCount: 2 },
     ]);
     expect(typeof holdings[0]?.tokens, "a token count crosses as bigint (C26)").toBe("bigint");
   });

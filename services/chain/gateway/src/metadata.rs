@@ -282,12 +282,45 @@ pub fn prior_v14(spec: u32) -> Result<frame_metadata::v14::RuntimeMetadataV14> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("metadata/prior")
         .join(format!("polymesh-{spec}.meta"));
-    let bytes = std::fs::read(&path).with_context(|| {
+    prior_v14_at(spec, &path)
+}
+
+/// `prior_v14` at an explicit path — BOUND TO ITS RECORD, NOT ITS FILENAME
+/// (PR 11, the G2 review). A V14 blob carries no spec version of its own, so
+/// the sidecar `vendor-metadata` wrote beside it (`<blob>.json`: spec, chain,
+/// transaction version, byte count) is read too, and a record that names
+/// another spec or another length refuses — a blob copied over another
+/// spec's name would otherwise let the equality test compare a spec to itself
+/// and call the list proven.
+pub fn prior_v14_at(
+    spec: u32,
+    path: &std::path::Path,
+) -> Result<frame_metadata::v14::RuntimeMetadataV14> {
+    let bytes = std::fs::read(path).with_context(|| {
         format!(
             "spec {spec} is listed in COMPATIBLE_PRIOR_SPECS and has no fixture at {}",
             path.display()
         )
     })?;
+    let record_path = path.with_extension("meta.json");
+    let record: VendoredMetadata =
+        serde_json::from_str(&std::fs::read_to_string(&record_path).with_context(|| {
+            format!("no record beside the fixture at {}", record_path.display())
+        })?)
+        .with_context(|| format!("{} is not a metadata record", record_path.display()))?;
+    anyhow::ensure!(
+        record.spec_version == spec,
+        "{} names spec {}, not {spec} — the fixture under that number is another spec's",
+        record_path.display(),
+        record.spec_version
+    );
+    anyhow::ensure!(
+        record.bytes == bytes.len(),
+        "{} claims {} bytes; the blob has {} — the pair was not written together",
+        record_path.display(),
+        record.bytes,
+        bytes.len()
+    );
     let prefixed = RuntimeMetadataPrefixed::decode(&mut &bytes[..]).with_context(|| {
         format!(
             "{} did not decode as RuntimeMetadataPrefixed",

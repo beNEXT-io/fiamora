@@ -151,6 +151,46 @@ fn the_roster_is_laid_out_identically_across_every_listed_prior_spec() {
     }
 }
 
+/// A PRIOR FIXTURE IS BOUND TO ITS SPEC BY ITS RECORD, NOT ITS FILENAME (the
+/// G2 review's finding): `prior_v14` reads the sidecar beside the blob and
+/// refuses a spec or a byte count that disagrees — so a file copied over
+/// another's name cannot make the equality test compare a spec to itself.
+/// Proven with the real 8001010 fixture read under the wrong number and a
+/// sidecar that names a different length.
+#[test]
+fn a_prior_fixture_is_bound_to_its_record() {
+    use fiamora_chain_gateway::metadata::{prior_v14, prior_v14_at};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("metadata/prior");
+    // The real pair, under its own number: reads.
+    prior_v14(8_001_010).expect("8001010's blob and record agree");
+    // The 8001010 blob under 8001000's number: the record names the other spec.
+    let err = prior_v14_at(8_001_000, &dir.join("polymesh-8001010.meta"))
+        .expect_err("a blob read under another spec's number is refused");
+    let text = format!("{err:#}");
+    assert!(text.contains("names spec 8001010, not 8001000"), "{text}");
+    // A record that claims the wrong length for its blob.
+    let tmp = std::env::temp_dir().join(format!("fiamora-prior-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::copy(
+        dir.join("polymesh-8001010.meta"),
+        tmp.join("polymesh-8001010.meta"),
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("polymesh-8001010.meta.json"),
+        "{\n  \"specVersion\": 8001010,\n  \"specName\": \"polymesh_testnet\",\n  \"transactionVersion\": 8,\n  \"bytes\": 490827\n}\n",
+    )
+    .unwrap();
+    let err = prior_v14_at(8_001_010, &tmp.join("polymesh-8001010.meta"))
+        .expect_err("a record that misdescribes its blob is refused");
+    let text = format!("{err:#}");
+    assert!(
+        text.contains("claims 490827 bytes; the blob has 498806"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(&tmp).ok();
+}
+
 /// The value-level corroboration (§2, condition 4): six blocks the sitting
 /// produced under 8001000, their `System.Events` bytes read ONCE from the
 /// node's historical state (`tests/fixtures/events/provenance.json` carries

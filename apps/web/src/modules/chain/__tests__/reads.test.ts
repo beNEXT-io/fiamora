@@ -537,10 +537,16 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
       [TENANT_A, ASSET_A],
     );
     const chainAssetId = asset[0].id as string;
-    // The stale row first (an inclusion's hash, observed at the mint — Sitting
-    // Seven's 10 September), then its correction (the finalized hash, observed
-    // on the 18th) — same step, same block; the record's own clocks.
+    // THREE ROWS OF ONE STEP, IN THE ORDER THAT EXERCISES BOTH ARMS OF THE
+    // FOLD (the G2 review: planted stale-first, the arm that lowers the
+    // minimum was never reached). A middle observation first; the stale row
+    // (the inclusion's hash, observed at the mint — Sitting Seven's 10
+    // September) SECOND, so the fold must lower its first clock; the
+    // correction (the finalized hash, observed on the 18th) LAST, so the fold
+    // must carry the first clock forward while taking the latest row. Same
+    // step, same block; the record's own clocks.
     for (const [hash, observed] of [
+      ["dd", "2026-09-12T09:00:00.000Z"],
       ["eb", "2026-09-10T14:21:00.702Z"],
       ["b1", "2026-09-18T20:14:34.262Z"],
     ] as const) {
@@ -562,9 +568,9 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
     expect(panel?.evidence.map((e) => e.step)).toEqual(["create_asset", "mint_asset"]);
     const mint = panel?.evidence.find((e) => e.step === "mint_asset");
     expect(mint?.blockHash, "the LATEST row's hash — the correction's").toBe(`0x${"b1".repeat(32)}`);
-    expect(mint?.superseded, "one earlier row superseded").toBe(1);
-    // 9(a): the act's first observation is the STALE row's clock; the
-    // correction's is `observedAt`. Two clocks, both kept.
+    expect(mint?.superseded, "two earlier rows superseded").toBe(2);
+    // 9(a): the act's first observation is the STALE row's clock — planted
+    // second, so the fold had to lower it; the correction's is `observedAt`.
     expect(mint?.firstObservedAt.toISOString(), "the earliest row's observation").toBe("2026-09-10T14:21:00.702Z");
     expect(mint?.observedAt.toISOString(), "the latest row's observation").toBe("2026-09-18T20:14:34.262Z");
     const create = panel?.evidence.find((e) => e.step === "create_asset");

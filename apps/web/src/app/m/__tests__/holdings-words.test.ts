@@ -14,10 +14,10 @@
  * `Number` — a token count is `bigint` on the seam (C26) and stays one to the
  * page's edge.
  */
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { SRC, code } from "@/test/source-scan";
+import { SRC, code, sourceFiles } from "@/test/source-scan";
 import { HOLDINGS_WORDS, holdingLine } from "../[slug]/invest/_words";
 
 const WORDS = path.join(SRC, "app", "m", "[slug]", "invest", "_words.ts");
@@ -88,18 +88,13 @@ describe("the investor's holdings words (item 3, C52)", () => {
    * render it conditionally where the sweep looks only sometimes.
    */
   it("keeps the chain's holdings shapes out of every file under /m", async () => {
-    const root = path.join(SRC, "app", "m");
-    const files: string[] = [];
-    async function walk(dir: string) {
-      for (const entry of await readdir(dir, { withFileTypes: true })) {
-        const full = `${dir}/${entry.name}`;
-        // This file names the shapes it bans; the surface is what is swept.
-        if (entry.isDirectory()) {
-          if (entry.name !== "__tests__") await walk(full);
-        } else if (/\.tsx?$/.test(entry.name)) files.push(full);
-      }
-    }
-    await walk(root);
+    // THE SHARED WALK (`sourceFiles`: ts, tsx, mts and cts — a hand-rolled
+    // `\.tsx?$` reopened the .mts/.cts hole it closed). This file names the
+    // shapes it bans, so the tests directory is left out; the surface is what
+    // is swept.
+    const files = (await sourceFiles(path.join(SRC, "app", "m"))).filter(
+      (f) => !f.split(path.sep).includes("__tests__"),
+    );
     expect(files.length, "the walk found no files under /m").toBeGreaterThan(0);
     const offenders: string[] = [];
     for (const f of files) {

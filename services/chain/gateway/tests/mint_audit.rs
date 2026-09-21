@@ -50,6 +50,18 @@ const FAILED_ONLY: Lane = Lane {
     code: "ZZMINTAUD2",
 };
 
+/// THE SWEEP RUNS WHETHER OR NOT THE CHECKS PANIC (the G2 review): a failed
+/// assertion used to leave the lane planted until the next run's `plant`.
+/// The checks are synchronous, so they run under `catch_unwind`; the sweep
+/// follows; the panic is re-raised with its message intact.
+async fn checked_then_swept(owner: &sqlx::PgPool, lane: &Lane, checks: impl FnOnce()) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(checks));
+    sweep(owner, lane).await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 async fn sweep(owner: &sqlx::PgPool, lane: &Lane) {
     for (table, col) in [
         ("chain_jobs", "tenant_id"),
@@ -159,30 +171,30 @@ async fn the_issuer_is_the_entity_the_tokenize_job_names_not_the_tenants_first()
     let owner = sqlx::PgPool::connect(&urls.owner).await.expect("the owner");
     let (asset, ours) = plant(&owner, &RESOLVES).await;
 
-    let issuer = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset)
-        .await
-        .expect("the issuer resolves");
-    assert_eq!(
-        issuer.legal_entity_id, ours,
-        "the job's entity, not the stranger's"
-    );
-    assert_eq!(
-        issuer.account_public_key,
-        vec![0x7bu8; 32],
-        "the entity's own account — the stranger's 0x7a… was planted first"
-    );
-    assert_eq!(issuer.tenant_id.to_string(), RESOLVES.tenant);
-    assert_eq!(
-        (
-            issuer.code.as_str(),
-            issuer.on_chain_asset_id,
-            issuer.supply,
-            issuer.chain_total_supply
-        ),
-        ("ZZMINTAUD1", Some(8410), 1000, Some(1000))
-    );
-
-    sweep(&owner, &RESOLVES).await;
+    let resolved = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset).await;
+    checked_then_swept(&owner, &RESOLVES, || {
+        let issuer = resolved.expect("the issuer resolves");
+        assert_eq!(
+            issuer.legal_entity_id, ours,
+            "the job's entity, not the stranger's"
+        );
+        assert_eq!(
+            issuer.account_public_key,
+            vec![0x7bu8; 32],
+            "the entity's own account — the stranger's 0x7a… was planted first"
+        );
+        assert_eq!(issuer.tenant_id.to_string(), RESOLVES.tenant);
+        assert_eq!(
+            (
+                issuer.code.as_str(),
+                issuer.on_chain_asset_id,
+                issuer.supply,
+                issuer.chain_total_supply
+            ),
+            ("ZZMINTAUD1", Some(8410), 1000, Some(1000))
+        );
+    })
+    .await;
 }
 
 /// An asset whose ONLY tokenize job failed is not "never tokenized": the halt
@@ -205,19 +217,19 @@ async fn an_asset_whose_only_tokenize_job_failed_is_refused_naming_the_failure()
         .await
         .expect("the job that ran, removed");
 
-    let err = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset)
-        .await
-        .expect_err("a failed job is not a resolution");
-    let text = format!("{err:#}");
-    assert!(text.contains("1 tokenize job(s) for asset"), "{text}");
-    assert!(text.contains("failed"), "{text}");
-    assert!(text.contains("requeue-due"), "{text}");
-    assert!(
-        !text.contains("has it been tokenized"),
-        "a failed job on record is not 'never tokenized': {text}"
-    );
-
-    sweep(&owner, &FAILED_ONLY).await;
+    let resolved = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset).await;
+    checked_then_swept(&owner, &FAILED_ONLY, || {
+        let err = resolved.expect_err("a failed job is not a resolution");
+        let text = format!("{err:#}");
+        assert!(text.contains("1 tokenize job(s) for asset"), "{text}");
+        assert!(text.contains("failed"), "{text}");
+        assert!(text.contains("requeue-due"), "{text}");
+        assert!(
+            !text.contains("has it been tokenized"),
+            "a failed job on record is not 'never tokenized': {text}"
+        );
+    })
+    .await;
 }
 
 /// An asset no tokenize job names resolves to nothing — in words that say
