@@ -36,20 +36,34 @@ endpoint named — loudly, rather than hanging.
 **The prover pins to the verifier by SHA, with that revision's own patch block
 (C59).** `polymesh-dart` is pinned to `bbfb31e3b1eda…` — branch `dart-v0.1.0` —
 and the workspace root carries that revision's `[patch.crates-io]` block
-verbatim. **The pairing, stated (PR 9b):** the deployed testnet runtime pins
-`polymesh-dart` at `c9dc01d` — unchanged from v8.1.0 (tag commit
-`6041f9f8e511a49013f3bda92090ffbba75e1b95`, runtime spec 8001000) to v8.1.1 (tag
-commit `356b7fe88ca5491b4217434fdaa48434f6f69d3e`, runtime spec 8001010) — and
-`bbfb31e3` is that commit plus one manifest-only commit (`Cargo.toml`/`Cargo.lock`
-branch names, no source); proofs built here were accepted at nonces 165–177 on
-runtime 8001000 and the pin did not move at 8001010 — a pairing measured, not a
-coincidence, and no instrument asserts it when the runtime's pin next moves:
-ADR-0009 carries the entry and its trigger. The two tag commits were read
-through `gh api repos/PolymeshAssociation/Polymesh/git/ref/tags/v8.1.0` and
-`…/v8.1.1` on 16 September 2026 (PR 10): both are lightweight tags on commits,
-each release's `target_commitish` equals its tag's commit, and the v8.1.1
-release body names `spec_version` 8001010; neither release body names a build
-commit, so the tag ref is the corroboration. **Both halves are required**:
+verbatim. **The pairing, stated (PR 9b) and re-stated (PR 11):** the deployed
+testnet runtime pinned `polymesh-dart` at `c9dc01d` — unchanged from v8.1.0 (tag
+commit `6041f9f8e511a49013f3bda92090ffbba75e1b95`, runtime spec 8001000) to
+v8.1.1 (tag commit `356b7fe88ca5491b4217434fdaa48434f6f69d3e`, runtime spec
+8001010) — and `bbfb31e3` is that commit plus one manifest-only commit
+(`Cargo.toml`/`Cargo.lock` branch names, no source); proofs built here were
+accepted at nonces 165–177 on runtime 8001000 and the pin did not move at
+8001010 — a pairing measured, not a coincidence. **The row for v8.1.2, read from
+its `Cargo.lock` (PR 11, ADR-0009's pairing entry):** tag commit
+`d44a84c1634d2fa6e0b3c690c569f43345683a1d` · runtime spec **8_001_020** ·
+`polymesh-dart` branch `dart-v0.1.0` · pin **`9df3109dad012884fcec31eccb848a8a8996ead6`**
+(`Cargo.lock:10800–10802`, three crates alike; `Cargo.toml:39–41`) — beside the
+vendored spec **8001020**, vendored on 21 September 2026 after testnet moved
+(under 9b's rule, `runtime_at(hash(b−1))`: #25959541 was executed by 8001010
+and carried the code change; #25959542 is the first block executed by 8001020;
+the watcher's crossing line is the measured statement). `9df3109` is
+`bbfb31e3` plus one lockfile commit and one source commit
+(`src/bp/leg/instant.rs`, the instant path this service does not use; nothing
+under `dart-bp/` — the circuits and the settlement proof are the verifier's,
+unchanged), so the format the vendored bindings sign against is the format
+`bbfb31e3` builds; the gateway's pin moves to `76f766f` — two wrapper-API
+commits past `9df3109`, zero `dart-bp` change — at G3's first commit (R1),
+before any act is raised on the new runtime. The two earlier tag commits were
+read through `gh api repos/PolymeshAssociation/Polymesh/git/ref/tags/v8.1.0`
+and `…/v8.1.1` on 16 September 2026 (PR 10), v8.1.2's on 21 September: all are
+lightweight tags on commits, each release's `target_commitish` equals its
+tag's commit, and the v8.1.1 release body names `spec_version` 8001010; no
+release body names a build commit, so the tag ref is the corroboration. **Both halves are required**:
 cargo applies `[patch.crates-io]` only from the top-level manifest, so without it
 `ark-dlog-gadget` does not resolve at all; and the block is versioned with the
 DART branch, so `main`'s block against the `v0.1.0` crate fails with 29 compile
@@ -66,10 +80,14 @@ zero-knowledge failure and is a **signature** error. `polymesh-api`'s
 `download_metadata` is never used: it dials a node inside a proc macro at compile
 time and bakes the result into an artefact cargo never invalidates — stale while
 reporting itself fresh. The file is refreshed by a person, in a diff:
-`cargo run --bin chain-gateway -- vendor-metadata`, then commit BOTH files. The
-vendored spec is 8001010 since PR 9b (testnet v8.1.1, 11 Sep 2026); the spec it
-replaced, 8001000, is kept under `metadata/prior/` as the fixture the
-cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
+`cargo run --bin chain-gateway -- vendor-metadata`, then commit BOTH files —
+or, when the artifact has been moved aside and the crate no longer builds,
+the last built binary: `./target/debug/chain-gateway vendor-metadata` (PR 11's
+re-vendor, 21 Sep 2026). The vendored spec is 8001020 since PR 11 (testnet
+v8.1.2, upgraded 21 Sep 2026; 498,888 bytes, transaction version 8); the specs
+it replaced, 8001000 (PR 9b's prior) and 8001010 (PR 9b's vendored, 498,806
+bytes, moved byte-identical), are kept under `metadata/prior/` as the fixtures
+the cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
 
 ## Testing
 

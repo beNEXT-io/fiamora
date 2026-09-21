@@ -154,9 +154,12 @@ fn the_roster_is_laid_out_identically_across_every_listed_prior_spec() {
 /// The value-level corroboration (§2, condition 4): six blocks the sitting
 /// produced under 8001000, their `System.Events` bytes read ONCE from the
 /// node's historical state (`tests/fixtures/events/provenance.json` carries
-/// each block's hash, the node and the date), decode with the 8001010 bindings
-/// into exactly the roster events the sitting recorded for them. If the node
-/// ever stops serving that state the fixtures stay; they were read while it did.
+/// each block's hash, the node and the date), decode with the vendored
+/// bindings — 8001010's at PR 9b, 8001020's since PR 11's re-vendor — into
+/// exactly the roster events the sitting recorded for them. If the node ever
+/// stops serving that state the fixtures stay; they were read while it did.
+/// The strangers' two blocks below were produced under 8001010 and are the
+/// same corroboration for that prior spec.
 #[test]
 fn blocks_produced_under_8001000_decode_with_the_vendored_bindings() {
     use codec::Decode;

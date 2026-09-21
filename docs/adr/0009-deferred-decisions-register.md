@@ -453,7 +453,15 @@ Deliberately deferred from the target architecture, with their triggers:
   `vendor-metadata` commit states the `polymesh-dart` pin it read from the
   release's `Cargo.lock` beside the spec version it vendored, and the pairing
   is re-stated or the gateway's pin moves with it before any act is raised
-  on the new runtime.
+  on the new runtime. **Fired — 21 September 2026 (PR 11, G2):** testnet
+  moved to 8001020 (v8.1.2, tag commit `d44a84c1…3a1d`, `polymesh-dart` at
+  `9df3109` on `dart-v0.1.0`, read from its `Cargo.lock`); 8001020 vendored,
+  8001010 kept as a prior fixture, the ten roster kinds laid out identically
+  across 8001000, 8001010 and 8001020 by test, the eight recorded real blocks
+  decoding under the new bindings; the pairing re-stated in the README with
+  v8.1.2's row; the gateway's pin moves to `76f766f` at G3's first commit
+  (R1), before any act on the new runtime. The entry stays: its trigger is
+  every upgrade, not this one.
 - 5(f), the prologue's dial — the two figures the cost line could not show
   before PR 9b (`connect <ms>, prologue <ms>`), and an optimisation deferred
   to PR 10 "on the measured number" (`docs/gates/pr-9b-body.md:85–87`).
