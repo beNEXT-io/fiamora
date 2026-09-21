@@ -659,6 +659,38 @@ pub async fn requeue_due_once() -> Result<()> {
     Ok(())
 }
 
+/// `chain-gateway holdings-read` — THE PROJECTION'S DERIVED SUM, PRINTED
+/// (PR 11, item 1(b); C19, C46).
+///
+/// One line per `(asset, account)` under each tenant's context in turn, then a
+/// summary — `holdings::derive` over the rows, the custody labels beside the
+/// keys, the mint record beside an issuer's line (ruling 28: the mint is a
+/// record, not a row of the stream). Offline: no node dialled, nothing written.
+/// C46's acceptance is this print on the live database and on its restored
+/// copy, equal line for line.
+#[tokio::main]
+pub async fn holdings_read() -> Result<()> {
+    let config = Config::from_env()?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+    println!("── holdings, derived ─────────────────────────────");
+    let mut all = Vec::new();
+    for tenant in crate::holdings::tenants_with_holdings(&db).await? {
+        for line in crate::holdings::read_tenant(&db, tenant).await? {
+            println!(
+                "{}",
+                crate::holdings::holding_line(
+                    &line.holding,
+                    line.label.as_deref(),
+                    line.mint.as_ref()
+                )
+            );
+            all.push(line.holding);
+        }
+    }
+    println!("{}", crate::holdings::summary_line(&all));
+    Ok(())
+}
+
 /// What a one-shot pass concluded — the exit code is derived from it in `main`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PassOutcome {

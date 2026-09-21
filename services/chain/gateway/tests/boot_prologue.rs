@@ -86,12 +86,14 @@ fn only_the_json_emitters_are_payload_commands() {
     assert_eq!(payload, vec!["emit-health-json", "emit-signer-json"]);
 }
 
-/// The commands that dial nothing are exactly the six whose bodies never
-/// construct an `Api` — read from the tree when this was written; a seventh
+/// The commands that dial nothing are exactly the seven whose bodies never
+/// construct an `Api` — read from the tree when this was written; an eighth
 /// offline command is added here deliberately or not at all. The sixth,
-/// `bench-decrypt`, was (PR 10: a leg encrypted and decrypted in-process).
+/// `bench-decrypt`, was (PR 10: a leg encrypted and decrypted in-process);
+/// the seventh, `holdings-read`, is PR 11's (item 1(b): a sum over the
+/// projection, no node).
 #[test]
-fn the_offline_commands_are_the_six_that_dial_nothing() {
+fn the_offline_commands_are_the_seven_that_dial_nothing() {
     let offline: Vec<&str> = COMMANDS
         .iter()
         .filter(|(_, c)| c.node == NodeGate::Offline)
@@ -104,6 +106,7 @@ fn the_offline_commands_are_the_six_that_dial_nothing() {
             "interpret-once",
             "bench-decrypt",
             "requeue-due",
+            "holdings-read",
             "stranger-keys",
             "export-observer",
         ]

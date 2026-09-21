@@ -52,6 +52,19 @@ pub fn tokens(value: i64) -> Result<u64> {
         .with_context(|| format!("token count {value} is not a non-negative amount"))
 }
 
+/// A SIGNED token total, from a sum over the projection's `bigint` deltas.
+///
+/// `tokens` is the width for a quantity that cannot be negative — a supply, a
+/// leg. The projection's stream is signed by design (a sender's row is the
+/// negative of the receiver's, C19), so its sum is accumulated wider than the
+/// column (`i128`) and checked back into the column's width here, refusing in
+/// words rather than wrapping. An issuer's sum is legitimately negative — the
+/// net delivered out — so this narrows to `i64`, not `u64` (PR 11, item 1(b)).
+pub fn signed_tokens(total: i128) -> Result<i64> {
+    i64::try_from(total)
+        .with_context(|| format!("token total {total} is outside i64 — the projection's width"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

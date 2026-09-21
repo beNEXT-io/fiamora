@@ -47,6 +47,7 @@ fn main() -> Result<()> {
         // 22g.4 — what `serve` does every tick, by hand: a failed job whose
         // backoff has elapsed goes back to the queue.
         "requeue-due" => fiamora_chain_gateway::chain::requeue_due_once(),
+        "holdings-read" => fiamora_chain_gateway::chain::holdings_read(),
         "interpret-once" => {
             // EXIT 3 WHEN CAUGHT UP (P32, F-C2): the hand loop stops by itself.
             let outcome = fiamora_chain_gateway::chain::interpret_once()?;
@@ -228,6 +229,9 @@ fn main() -> Result<()> {
             eprintln!("  emit-signer-json  the signer's address and NONCE, as json (C1 witness)");
             eprintln!("  drain-once [job]  claim and run ONE job (any kind, or the one named)");
             eprintln!("  requeue-due       return failed jobs whose backoff elapsed to the queue");
+            eprintln!(
+                "  holdings-read     the projection's derived sum per (asset, account) — offline"
+            );
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!(

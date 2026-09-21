@@ -59,7 +59,8 @@ pub enum Stdout {
 /// Whether the roster is checked before the command runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterGate {
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Asserted against the vendored metadata before the body runs (P27) —
+    /// every command but the one that fixes a drifted roster.
     Checked,
     /// Skipped, with the reason printed — see the module doc.
     Exempt(&'static str),
@@ -91,11 +92,13 @@ pub enum Decrypts {
 /// One command's classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Which stream the prologue announces on: stderr for a command whose
+    /// stdout is a payload, stdout for a human reader — see the module doc.
     pub stdout: Stdout,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Whether the roster is checked before the body runs.
     pub roster: RosterGate,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Whether the prologue dials the node for the runtime line, reads the
+    /// vendored spec instead, or is exempt with a reason.
     pub node: NodeGate,
     /// Whether the body can decrypt — the baby-steps warm-up's gate.
     pub decrypts: Decrypts,
@@ -164,6 +167,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ),
     (
         "requeue-due",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
+    ),
+    (
+        "holdings-read",
         checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
     ),
     (

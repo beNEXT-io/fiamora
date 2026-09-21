@@ -80,6 +80,7 @@ pub mod finality;
 #[cfg(test)]
 #[path = "../tests/common/gate.rs"]
 mod gate;
+pub mod holdings;
 pub mod identity;
 pub mod interpret;
 pub mod jobs;
