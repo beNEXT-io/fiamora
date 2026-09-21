@@ -50,6 +50,7 @@ describe("the panel's history of refused external settlements (9a)", () => {
           blockHash: HASH,
           extrinsicHash: `0x${"9e".repeat(32)}`,
           observedAt: new Date("2026-09-12T18:01:07Z"),
+          superseded: 0,
         },
         ...over,
       },
@@ -104,6 +105,39 @@ describe("the panel's history of refused external settlements (9a)", () => {
       const html = line([judged({ reject: null })]);
       expect(html).toContain("rejected on chain · extrinsic not recorded");
       expect(html).not.toContain("subscan.io");
+    });
+  });
+
+  /**
+   * F-S7-3 (PR 11, item 4) — THE LINE FOLLOWS A CORRECTION. `evidence-correct`
+   * writes the canonical hash as a new row; the line shows the latest row per
+   * step and says how many it supersedes, in the CHAIN section's own words
+   * (`chain-panel.tsx`): singular, plural, and nothing at all when the row
+   * superseded none.
+   */
+  describe("the reject's evidence names the rows a correction superseded (F-S7-3)", () => {
+    const withSuperseded = (superseded: number) =>
+      judged({
+        reject: {
+          blockNumber: 25833034n,
+          blockHash: HASH,
+          extrinsicHash: `0x${"9e".repeat(32)}`,
+          observedAt: new Date("2026-09-12T18:01:07Z"),
+          superseded,
+        },
+      });
+
+    it("says how many earlier rows the shown one supersedes, after the hash", () => {
+      const one = line([withSuperseded(1)]);
+      expect(one).toContain("1 earlier row superseded");
+      expect(one, "the count follows the hash it corrects").toMatch(
+        new RegExp(`${HASH_SHOWN}[\\s\\S]{0,40}1 earlier row superseded`),
+      );
+      expect(line([withSuperseded(2)])).toContain("2 earlier rows superseded");
+    });
+
+    it("says nothing when the row superseded none", () => {
+      expect(line([withSuperseded(0)])).not.toContain("superseded");
     });
   });
 

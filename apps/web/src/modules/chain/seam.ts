@@ -931,6 +931,18 @@ export class ChainSeam {
    * through `withTenant` on every tenant-scoped table here; `chain_events` is
    * the global chain-facts table, joined by reference as `raisedAtByRef` does.
    *
+   * # The latest row per step, and the count (F-S7-3, PR 11 item 4)
+   *
+   * `evidence-correct` never updates a row (iron rule 3): it appends the
+   * canonical hash as a NEW row at the same step, at the block where the
+   * extrinsic was found — the SAME block, at Sitting Seven — with a later
+   * `observed_at`. Ordered by `block_number` alone the arm had no tie-break
+   * and the Refused line kept the abandoned block's hash while the CHAIN
+   * section beside it read the correction (6.10). The order is now the
+   * block, then the observation, as the CHAIN section's fold reads it; the
+   * window count over the step's rows, less the one shown, is `superseded`
+   * — the same word the CHAIN section prints.
+   *
    * # What is not here
    *
    * The grounds: `verdicts` is `compliance`'s table (C28, module boundaries).
@@ -954,6 +966,7 @@ export class ChainSeam {
                reject.block_hash,
                reject.extrinsic_hash,
                reject.observed_at,
+               reject.superseded,
                l.leg_id,
                l.amount
           from chain_settlements s
@@ -968,12 +981,13 @@ export class ChainSeam {
                   and e.settlement_ref = s.settlement_ref
                 order by e.block_number desc limit 1) raised on true
           left join lateral (
-               select e.block_number, e.block_hash, e.extrinsic_hash, e.observed_at
+               select e.block_number, e.block_hash, e.extrinsic_hash, e.observed_at,
+                      count(*) over () - 1 as superseded
                  from chain_evidence e
                 where e.tenant_id = s.tenant_id
                   and e.settlement_id = s.id
                   and e.step = 'mediator_affirmation'
-                order by e.block_number desc limit 1) reject on true
+                order by e.block_number desc, e.observed_at desc limit 1) reject on true
          where s.origin = 'external'
            and s.verdict_id is not null
          order by coalesce(raised.block_time, s.created_at), s.id, l.leg_id
@@ -996,6 +1010,9 @@ export class ChainSeam {
         // NOT NULL on chain_evidence (0028): a row always says when it was
         // observed, so no epoch stands in for one (F-9a-F1-3, PR 10 item 10).
         observed_at: Date | string;
+        // The window count over the step's rows, less the one shown; null with
+        // the rest of the arm when no row exists.
+        superseded: string | null;
         leg_id: number | null;
         amount: string | null;
       };
@@ -1030,6 +1047,7 @@ export class ChainSeam {
                     blockHash: hex(row.block_hash),
                     extrinsicHash: row.extrinsic_hash ? hex(row.extrinsic_hash) : null,
                     observedAt: asDate(row.observed_at) ?? new Date(row.observed_at),
+                    superseded: row.superseded === null ? 0 : Number.parseInt(row.superseded, 10),
                   }
                 : null,
           };

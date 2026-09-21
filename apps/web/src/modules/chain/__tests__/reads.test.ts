@@ -1183,19 +1183,27 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
       );
     }
 
-    /** Our extrinsic's evidence — the runner's row: a step LABEL, a block, its hash. */
+    /**
+     * Our extrinsic's evidence — the runner's row: a step LABEL, a block, its
+     * hash. `observedAt` is a SQL expression (the clock is the fixture's to
+     * set: a correction is a LATER row at the same step — `evidence-correct`
+     * copies the extrinsic and writes `now()`); `extrinsicByte` lets two rows
+     * share one extrinsic, as a correction and the row it supersedes do.
+     */
     async function evidence(
       tenantId: string,
       settlementId: string,
       step: string,
       block: number,
       hashByte: number,
+      observedAt = "now()",
+      extrinsicByte = hashByte + 1,
     ): Promise<void> {
       await owner.query(
         `insert into chain_evidence
            (tenant_id, settlement_id, step, block_number, block_hash, extrinsic_hash, events, observed_at)
-         values ($1,$2,$3,$4,$5,$6,'ConfidentialAssets(SettlementStatusUpdated', now())`,
-        [tenantId, settlementId, step, block, Buffer.alloc(32, hashByte), Buffer.alloc(32, hashByte + 1)],
+         values ($1,$2,$3,$4,$5,$6,'ConfidentialAssets(SettlementStatusUpdated', ${observedAt})`,
+        [tenantId, settlementId, step, block, Buffer.alloc(32, hashByte), Buffer.alloc(32, extrinsicByte)],
       );
     }
 
@@ -1266,9 +1274,46 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
       ).toBe(BigInt(LANE + 34));
       expect(s!.reject?.blockHash).toBe(`0x${"82".repeat(32)}`);
       expect(s!.reject?.extrinsicHash).toBe(`0x${"83".repeat(32)}`);
+      expect(s!.reject?.superseded, "one row at the step: nothing superseded").toBe(0);
 
       // THE TWO READS ARE COMPLEMENTS: the twin is still awaiting, and only it.
       expect((await seam.ingestedAwaitingVerdict(TENANT_A)).map((s) => s.id)).toEqual([unjudgedId]);
+    });
+
+    /**
+     * F-S7-3 (Sitting Seven, 6.10): the Refused line's hash did not follow an
+     * evidence correction. `evidence-correct` writes the canonical hash as a
+     * NEW row — same settlement, same step, same extrinsic, the block where
+     * the extrinsic was found (the SAME block, at Sitting Seven: 25833460),
+     * a later `observed_at` — and the lateral ordered by `block_number` alone
+     * had no tie-break, so the abandoned row could win. The reject's row is
+     * the latest per step, as the CHAIN section's fold reads it, and it says
+     * how many rows it supersedes. The abandoned row is planted FIRST — rule
+     * 16's decoy, planted where a lookup with no clock reaches it: on a
+     * block-number tie the old lateral returned the row scanned first, and
+     * a first draft of this test that planted it last stayed green on the
+     * hash under the old query.
+     */
+    it("follows a correction — the latest mediator_affirmation row wins, and it counts the row it superseded (F-S7-3)", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const judgedId = await anExternalOf(TENANT_A, chainAssetId, refOf(1), [11]);
+      await judged(TENANT_A, judgedId, ["LEGS_NOT_YET_INGESTED"]);
+      await rejectedOnChain(judgedId, "2026-09-12T18:23:41Z");
+      // The row the correction supersedes: the abandoned block's hash 0xeb…,
+      // observed a day earlier — planted first.
+      await evidence(TENANT_A, judgedId, "mediator_affirmation", LANE + 34, 0xeb, "now() - interval '1 day'", 0x71);
+      // The correction: canonical hash 0xb1…, the SAME block and the SAME
+      // extrinsic, observed today.
+      await evidence(TENANT_A, judgedId, "mediator_affirmation", LANE + 34, 0xb1, "now()", 0x71);
+
+      const [s] = await seam.judgedExternal(TENANT_A);
+      expect(s?.id).toBe(judgedId);
+      expect(s?.reject?.blockNumber).toBe(BigInt(LANE + 34));
+      expect(s?.reject?.blockHash, "the canonical hash — the correction's row, not the abandoned block's").toBe(
+        `0x${"b1".repeat(32)}`,
+      );
+      expect(s?.reject?.extrinsicHash).toBe(`0x${"71".repeat(32)}`);
+      expect(s?.reject?.superseded, "the abandoned row, counted").toBe(1);
     });
 
     it("reports a judged settlement whose reject has not landed — no evidence, no chain word, no block time", async () => {

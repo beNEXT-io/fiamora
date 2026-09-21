@@ -424,6 +424,12 @@ export interface RejectEvidence {
   /** Hex, `0x`-prefixed; null when the chain reported no extrinsic hash. */
   readonly extrinsicHash: string | null;
   readonly observedAt: Date;
+  /**
+   * How many earlier rows at this step the shown one supersedes — a
+   * correction is a later row, never an update (F-S7-3). 0 when the row is
+   * the only one.
+   */
+  readonly superseded: number;
 }
 
 /**
