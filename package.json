@@ -21,7 +21,7 @@
     "db:studio": "pnpm --filter web db:studio",
     "clean": "rm -rf apps/web/.next",
     "chain:rust": "cd services/chain && export CHAIN_GATE=1 && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo test --features harness --test harness_reject",
-    "chain": "pnpm clean && pnpm db:replay && pnpm typecheck && pnpm lint && CHAIN_GATE=1 pnpm test && pnpm chain:rust && pnpm smoke && pnpm smoke:https && pnpm smoke:webkit",
+    "chain": "pnpm clean && CHAIN_GATE=1 pnpm db:replay && pnpm typecheck && pnpm lint && CHAIN_GATE=1 pnpm test && pnpm chain:rust && pnpm smoke && pnpm smoke:https && pnpm smoke:webkit",
     "gate": "node scripts/gate.mjs"
   },
   "packageManager": "pnpm@9.14.4+sha512.c8180b3fbe4e4bca02c94234717896b5529740a6cbadf19fa78254270403ea2f27d4e1d46a08a0f56c89b63dc8ebfd3ee53326da720273794e6200fcf0d184ab"

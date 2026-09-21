@@ -28,14 +28,21 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { Client } from "pg";
 
-import { sourceOf, targetLine } from "./_gate-target.mjs";
+import { sourceOf, targetLine, verdict } from "./_gate-target.mjs";
 
 // READ BEFORE `.env` IS LOADED, so the source can be told: `loadEnvFile` sets
 // only absent keys, so a value present here came from the shell (PR 9b, 5(g)).
 const fromShell = process.env.MIGRATION_DATABASE_URL;
+// AND THE SHELL'S NAME AND THE GATE FLAG, for the same reason (PR 10, item 8):
+// only the shell can name the database this script may drop.
+const named = process.env.CHAIN_GATE_DATABASE;
+const underGate = process.env.CHAIN_GATE === "1" || Boolean(process.env.CI);
 if (existsSync(".env")) process.loadEnvFile(".env");
 
 const FORCE = process.argv.includes("--force");
+// `--dry-run`: say what this run would do, and do nothing — no connection, no
+// drop, no migrate. The refusal half is exercised through it without a database.
+const DRY_RUN = process.argv.includes("--dry-run");
 const url = process.env.MIGRATION_DATABASE_URL;
 
 if (!url) {
@@ -93,7 +100,26 @@ if (!LOCAL_HOSTS.has(host) && !FORCE) {
  */
 // THE GATE SAYS WHICH DATABASE, AND FROM WHERE, before the step that cannot be
 // undone announces itself. The name and the source — never the URL (5(g)).
-console.error(`\n  ${targetLine("gate", url, sourceOf(fromShell, url))}`);
+const source = sourceOf(fromShell, url);
+console.error(`\n  ${targetLine("gate", url, source)}`);
+
+// THE REFUSAL, BEFORE THE DROP — the drop is the dangerous half (5(g), PR 10
+// item 8). Under the gate the shell must have named this database; everywhere,
+// a URL resolving to another database is declined here, before the connection.
+const named_ok = verdict(named, url, source, underGate);
+if (!named_ok.ok) {
+  console.error(`\n✗ REPLAY REFUSED: ${named_ok.reason}\n`);
+  process.exit(1);
+}
+
+if (DRY_RUN) {
+  console.log(
+    `  dry run: would drop schemas public and drizzle on ${host || "localhost"}/${database} ` +
+      `and replay from 0000 — nothing done`,
+  );
+  process.exit(0);
+}
+
 console.error(
   `\n  db:replay — DROPPING schemas public and drizzle on ${host || "localhost"}/${database}, ` +
     `then replaying from 0000 — every local row goes\n`,

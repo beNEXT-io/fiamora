@@ -102,25 +102,30 @@ impl Evidence {
     /// `block_number` is `0` when the header read after inclusion failed (see
     /// `confirm`); a line that printed `block 0` would be a fabricated fact, so
     /// that case says what was not read instead.
-    pub fn included_at(&self) -> String {
+    /// `final at block N, extrinsic 0x…` — the FINALIZED block (PR 10, 3(a)):
+    /// the line a runner prints when its act is done, and done means final.
+    pub fn final_at(&self) -> String {
         if self.block_number == 0 {
             return format!(
-                "included (block number not read), extrinsic 0x{}",
+                "final (block number not read), extrinsic 0x{}",
                 hex::encode(&self.extrinsic_hash)
             );
         }
         format!(
-            "included at block {}, extrinsic 0x{}",
+            "final at block {}, extrinsic 0x{}",
             self.block_number,
             hex::encode(&self.extrinsic_hash)
         )
     }
 
-    /// The link the founder opens. Testnet subscan, by block.
+    /// The link the founder opens. Testnet subscan, BY BLOCK NUMBER (PR 10,
+    /// 3(c)): a number resolves on the witness once finality has passed,
+    /// always; the hash is our claim, printed beside it to compare — a hash
+    /// recorded at inclusion named a block the chain abandoned (F-S6-1).
     pub fn subscan(&self) -> String {
         format!(
             "https://polymesh-testnet.subscan.io/block/{}",
-            self.block_hash
+            self.block_number
         )
     }
 }
@@ -294,6 +299,17 @@ pub trait BurstProgress {
     /// burst. The rows are append-only (rule 3), so a genuinely repeated step
     /// appends a second row, which is honest — it was a second extrinsic.
     async fn step_confirmed(&mut self, evidence: &Evidence) -> Result<()>;
+
+    /// The burst has entered a state — `chain_assets.burst_state`, written from
+    /// INSIDE `run` at the step boundary that makes it true (PR 10, item 6, 5(b)).
+    ///
+    /// The runner used to write `registering` before `run` and `complete` after
+    /// it, and nothing in between: a burst that died at any step, and a burst
+    /// whose `create_asset` had landed, both read `registering` — the second with
+    /// an asset id beside it. `Step::entering` names the state each step enters;
+    /// `run` announces it before the step runs, so the row says what the burst
+    /// is doing while it does it.
+    async fn state(&mut self, state: BurstState) -> Result<()>;
 }
 
 /// For callers with nothing to persist into — the by-hand `tokenize` driver.
@@ -308,6 +324,9 @@ impl BurstProgress for NoProgress {
         Ok(())
     }
     async fn step_confirmed(&mut self, _evidence: &Evidence) -> Result<()> {
+        Ok(())
+    }
+    async fn state(&mut self, _state: BurstState) -> Result<()> {
         Ok(())
     }
 }
@@ -389,6 +408,19 @@ pub const READ_RUNTIME_VERSION: &str = "reading the runtime version";
 pub const READ_DART_PARAMETERS: &str = "reading the chain's DART parameters";
 #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_SIGNER_DID: &str = "reading the signing account's DID";
+/// `named` for a read that comes through the seam — an `anyhow` future, which
+/// `named`'s `E: std::error::Error` bound does not admit. Same sentence: the
+/// read is named, and nothing went out.
+pub async fn named_read<T>(
+    what: impl std::fmt::Display,
+    read: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    read.await
+        .with_context(|| format!("{what} — no extrinsic was submitted"))
+}
+
+/// The asset root read, named (22g.3).
+pub const READ_ASSET_ROOT: &str = "reading the asset tree's current root";
 #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
 pub const READ_TREE_HEIGHT: &str = "reading the account tree's height";
 #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
@@ -479,7 +511,9 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
         .register_accounts(chain_proof)?;
     let mut res = submit(ctx, "register_accounts", call).await?;
 
-    Ok(Some(confirm("register_accounts", &mut res).await?))
+    Ok(Some(
+        confirm(&ctx.api, "register_accounts", &mut res).await?,
+    ))
 }
 
 /// EVERY SUBMISSION GOES THROUGH HERE — the #113 half-ii instrument.
@@ -768,12 +802,11 @@ pub struct AssetRootAtBlock {
 /// The age is checked here rather than reported: a root already past its window
 /// cannot produce a usable proof, and finding that out after a fee is the
 /// discovery C31 exists to prevent.
-pub async fn current_asset_root(ctx: &BurstContext) -> Result<AssetRootAtBlock> {
-    let published = ctx
-        .api
-        .query()
-        .confidential_assets()
-        .asset_curve_tree_current_root()
+pub async fn current_asset_root(reads: &impl crate::reads::ChainReads) -> Result<AssetRootAtBlock> {
+    // AT THE FINALIZED HEAD, through the seam (PR 10, 3(d)): the proof binds
+    // to a root the finalized chain published, never to one a fork can take
+    // away — the pallet keeps a root history and refuses a root it never had.
+    let published = named_read(READ_ASSET_ROOT, reads.asset_tree_current_root())
         .await?
         .context("the chain published no asset root")?;
 
@@ -781,14 +814,14 @@ pub async fn current_asset_root(ctx: &BurstContext) -> Result<AssetRootAtBlock> 
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock is after 1970")
         .as_millis() as u64;
-    let age = crate::chain::age_from_moment(now_ms, published.timestamp.timestamp);
+    let age = crate::chain::age_from_moment(now_ms, published.timestamp_ms);
     crate::replica::check_age(crate::replica::Tree::Asset, age)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-    let root = Decode::decode(&mut &published.root.encode()[..])
-        .context("asset root into the prover's type")?;
+    let root =
+        Decode::decode(&mut &published.root[..]).context("asset root into the prover's type")?;
     Ok(AssetRootAtBlock {
-        block_number: published.timestamp.block_number,
+        block_number: published.block_number,
         root,
         age,
     })
@@ -914,7 +947,7 @@ pub async fn submit_settlement(
         .confidential_assets()
         .create_settlement(chain_proof)?;
     let mut res = submit(ctx, "create_settlement", call).await?;
-    confirm("create_settlement", &mut res).await
+    confirm(&ctx.api, "create_settlement", &mut res).await
 }
 
 /// The stored 32 bytes as the chain's own reference type — F4.
@@ -943,72 +976,30 @@ pub fn settlement_ref_from(bytes: &[u8]) -> Result<polymesh_dart::SettlementRef>
 /// is precisely the case where the node accepted a submission and we lost the
 /// result, and re-creating on that basis would produce a second settlement for
 /// one order.
-pub async fn settlement_exists(ctx: &BurstContext, settlement_ref: &[u8]) -> Result<bool> {
-    let our_ref = settlement_ref_from(settlement_ref)?;
-    let chain_ref = Decode::decode(&mut &our_ref.encode()[..])
-        .context("settlement reference into the chain type")?;
-    Ok(ctx
-        .api
-        .query()
-        .confidential_assets()
-        .settlement_state(chain_ref)
-        .await?
-        .is_some())
+pub async fn settlement_exists(
+    reads: &impl crate::reads::ChainReads,
+    settlement_ref: &[u8],
+) -> Result<bool> {
+    // THROUGH THE SEAM, AT THE FINALIZED HEAD (PR 10, G1). A read that fails is
+    // an error, never "does not exist": "not found" and "could not ask" are the
+    // two facts C30 keeps apart, and #115's window lives in the second.
+    let reference = settlement_ref_from(settlement_ref)?.0;
+    Ok(reads.settlement_state(&reference).await?.is_some())
 }
 
-/// Waits for inclusion and captures what confirmed.
-///
-/// One place, so every step's evidence has the same shape and the same
-/// failure-reporting — a step that awaited differently would be a step whose
-/// evidence meant something different.
+/// Waits for FINALITY and captures what the chain kept — one place, so every
+/// step's evidence has the same shape and the same failure-reporting
+/// (`finality::finalized_evidence`; PR 10 item 3(a), F-S6-1). A step that
+/// awaited differently would be a step whose evidence meant something
+/// different — and an inclusion is not evidence.
 async fn confirm(
+    api: &crate::Api,
     step: &'static str,
     res: &mut polymesh_api_client::TransactionResults<crate::Api>,
 ) -> Result<Evidence> {
-    let block_hash_raw = res.wait_in_block().await.context("waiting for inclusion")?;
-    let block_hash = block_hash_raw
-        .map(|h| format!("0x{}", hex::encode(h.0)))
-        .unwrap_or_else(|| "<not included>".into());
-
-    // The extrinsic's own hash, distinct from the block's. A block carries many
-    // extrinsics, so the block hash alone identifies where a submission landed
-    // and not which submission it was.
-    let extrinsic_hash = res.hash().0.to_vec();
-
-    // The block NUMBER, read from the header rather than inferred. A subscan
-    // link works from either, but a person reading a row wants the number and an
-    // ordering wants it too.
-    let block_number = match res.get_block_header().await {
-        Ok(Some(header)) => i64::from(header.number),
-        _ => 0,
-    };
-
-    // Event names only. The full records are large and carry chain internals; a
-    // name is what says "the thing we asked for happened", which is the whole
-    // question C14 is asking.
-    let events = match res.events().await {
-        Ok(Some(records)) => format!("{records:?}")
-            .split("event: ")
-            .skip(1)
-            .map(|s| s.split(&[',', ' '][..]).next().unwrap_or("").to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        _ => Vec::new(),
-    };
-
-    let evidence = Evidence {
-        step,
-        extrinsic_hash,
-        block_hash,
-        block_number,
-        events,
-    };
-    println!("  {step}: in block {}", evidence.block_hash);
-    for e in &evidence.events {
-        println!("    event: {e}");
-    }
-    println!("    {}", evidence.subscan());
-    Ok(evidence)
+    let reads = crate::reads::LiveReads::at_finalized(api).await?;
+    crate::finality::finalized_evidence(step, res, &reads, crate::finality::FinalityPolicy::LIVE)
+        .await
 }
 
 /// Step 3 — create the asset under its neutral code (C12, C13).
@@ -1061,7 +1052,7 @@ pub async fn create_asset(ctx: &mut BurstContext, code: &str) -> Result<(u32, Op
     )?;
     let mut res = submit(ctx, "create_asset", call).await?;
 
-    let evidence = confirm("create_asset", &mut res).await?;
+    let evidence = confirm(&ctx.api, "create_asset", &mut res).await?;
 
     let after = ctx
         .api
@@ -1078,7 +1069,41 @@ pub async fn create_asset(ctx: &mut BurstContext, code: &str) -> Result<(u32, Op
     Ok((before, Some(evidence)))
 }
 
+/// What step 3 does, decided from the chain's answer — 5(a) (PR 10, item 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepThree {
+    /// The chain holds no registration for the pair: build the proof and submit.
+    Submit,
+    /// The chain already holds it — a previous attempt landed and the result
+    /// was lost (#115). Nothing to submit; resume past the step.
+    Skip,
+    /// The chain could not be asked. Nothing is built on a guess; the burst
+    /// stops here and the job retries.
+    Halt(String),
+}
+
+/// Decides step 3 from the read of `AccountAssetRegistrations((account, asset))`.
+///
+/// Pure, so the three arms are pinned without a node. `register_account_assets`
+/// is not idempotent on the pallet's side — "the chain must prevent the same
+/// account from registering the same asset multiple times" — so a resumed burst
+/// whose first attempt landed step 3 and lost the result used to resubmit it
+/// blind and fail on the refusal. Step 1 already asks (`settlement_exists`,
+/// C30); step 3 now asks the same way. `Unreadable` HALTS: "could not ask" is
+/// not "not registered", exactly as the fifth act's probe holds (ruling 45).
+pub fn step_three_action(read: Result<bool>) -> StepThree {
+    match read {
+        Ok(true) => StepThree::Skip,
+        Ok(false) => StepThree::Submit,
+        Err(e) => StepThree::Halt(format!("{e:#}")),
+    }
+}
+
 /// Step 4a — register the issuer's account against the asset.
+///
+/// Idempotent by asking the chain, not by a local flag (C30, and 5(a)): the
+/// pair's `AccountAssetRegistrations` entry is read at the finalized head
+/// through the seam, and [`step_three_action`] says whether to submit.
 pub async fn register_account_assets(
     ctx: &mut BurstContext,
     asset_id: u32,
@@ -1089,6 +1114,23 @@ pub async fn register_account_assets(
     // Structural beats audited: the gate IS the door.
     crate::warm_dart_parameters();
     use polymesh_dart::{BatchedAccountAssetRegistrationProof, PolymeshLimits};
+
+    // ASK THE CHAIN FIRST (5(a)). The account key as the chain stores it, the
+    // registry as the chain holds it, at the finalized head.
+    use crate::reads::ChainReads as _;
+    let account_key = ctx.subject_keys.inner().public_keys().acct.encode();
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    match step_three_action(reads.account_asset_registered(&account_key, asset_id).await) {
+        StepThree::Submit => {}
+        StepThree::Skip => {
+            println!("  issuer already registered for asset {asset_id} — resuming past this step");
+            return Ok((Vec::new(), None));
+        }
+        StepThree::Halt(why) => anyhow::bail!(
+            "register_account_assets: could not ask whether the issuer is registered for \
+             asset {asset_id} — {why}; nothing was submitted"
+        ),
+    }
 
     // ChaCha20 seeded from the OS, not `thread_rng()`. `thread_rng` is `Rc`-backed
     // and therefore not `Send`, so holding one across an `.await` does not
@@ -1122,7 +1164,7 @@ pub async fn register_account_assets(
         .register_account_assets(chain_proof)?;
     let mut res = submit(ctx, "register_account_assets", call).await?;
 
-    let evidence = confirm("register_account_assets", &mut res).await?;
+    let evidence = confirm(&ctx.api, "register_account_assets", &mut res).await?;
     Ok((state, Some(evidence)))
 }
 
@@ -1156,7 +1198,8 @@ pub async fn mint_asset(
     // THE REPLICA, BUILT AT SUBMISSION AND CHECKED BEFORE USE (C44, C31). A
     // membership proof is built against a curve-tree root, and a root that has
     // moved makes the proof invalid — so the tree is read now rather than cached.
-    let tree = crate::chain::build_account_replica(&ctx.api).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    let tree = crate::chain::build_account_replica(&reads).await?;
 
     let proof =
         AssetMintingProof::<PolymeshLimits, polymesh_dart::curve_tree::AccountTreeConfig>::new(
@@ -1183,7 +1226,7 @@ pub async fn mint_asset(
         .mint_asset(chain_proof)?;
     let mut res = submit(ctx, "mint_asset", call).await?;
 
-    Ok(Some(confirm("mint_asset", &mut res).await?))
+    Ok(Some(confirm(&ctx.api, "mint_asset", &mut res).await?))
 }
 
 /// One extrinsic the burst may submit.
@@ -1197,6 +1240,21 @@ pub enum Step {
     RegisterAccountAssets,
     #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     MintAsset,
+}
+
+impl Step {
+    /// The state the burst enters when this step begins — `None` when the state
+    /// does not move (the mint is still `minting`). 5(b): `run` announces it
+    /// through `BurstProgress::state` before the step runs, so the row never
+    /// says `registering` once `create_asset` has landed.
+    pub fn entering(self) -> Option<BurstState> {
+        match self {
+            Step::RegisterAccounts => Some(BurstState::Registering),
+            Step::CreateAsset => Some(BurstState::Creating),
+            Step::RegisterAccountAssets => Some(BurstState::Minting),
+            Step::MintAsset => None,
+        }
+    }
 }
 
 /// WHICH STEPS THIS ATTEMPT WILL RUN — the C10 adoption, decided in one place.
@@ -1257,6 +1315,10 @@ pub async fn run(
 
     for (i, step) in steps.iter().enumerate() {
         let n = i + 1;
+        // THE STATE, AS IT BECOMES TRUE (5(b)) — before the step, from here.
+        if let Some(state) = step.entering() {
+            progress.state(state).await?;
+        }
         let confirmed = match step {
             Step::RegisterAccounts => {
                 println!("\n[{n}/{total}] register_accounts");
@@ -1370,7 +1432,7 @@ pub async fn submit_mediator_affirmation(
         .confidential_assets()
         .mediator_affirmation(chain_proof)?;
     let mut res = submit(ctx, "mediator_affirmation", call).await?;
-    confirm("mediator_affirmation", &mut res).await
+    confirm(&ctx.api, "mediator_affirmation", &mut res).await
 }
 
 /// Reads a settlement's leg ciphertext from the chain.
@@ -1381,18 +1443,14 @@ pub async fn submit_mediator_affirmation(
 /// failure is a round trip and a rejected extrinsic in the permanent record
 /// rather than a question we could have asked first.
 pub async fn read_settlement_leg(
-    ctx: &BurstContext,
+    reads: &impl crate::reads::ChainReads,
     settlement: polymesh_dart::SettlementRef,
     leg_id: u8,
 ) -> Result<polymesh_dart::LegEncrypted> {
-    let chain_ref: crate::polymesh::types::polymesh_dart::bp::leg::SettlementRef =
-        Decode::decode(&mut &settlement.encode()[..])
-            .context("the reference as the chain's own type")?;
-    let raw = ctx
-        .api
-        .query()
-        .confidential_assets()
-        .settlement_legs(chain_ref, leg_id)
+    // THE SAME FINALIZED STATE AS THE ROOT (PR 10, 3(d)): the ciphertext the
+    // proof is built against and the tree it is proved in are one head.
+    let raw = reads
+        .settlement_leg(&settlement.0, leg_id)
         .await
         .with_context(|| format!("{READ_SETTLEMENT_LEG} {leg_id} — no extrinsic was submitted"))?
         .with_context(|| {
@@ -1401,7 +1459,7 @@ pub async fn read_settlement_leg(
                  finalized, which cleans its legs up"
             )
         })?;
-    Decode::decode(&mut &raw.encode()[..]).context("the leg as the prover's type")
+    Decode::decode(&mut &raw[..]).context("the leg as the prover's type")
 }
 
 /// The account-tree config every affirmation in this slice proves against.
@@ -1520,7 +1578,7 @@ pub async fn submit_receiver_claim(
         .confidential_assets()
         .receiver_claim(chain_proof)?;
     let mut res = submit(ctx, "receiver_claim", call).await?;
-    confirm("receiver_claim", &mut res).await
+    confirm(&ctx.api, "receiver_claim", &mut res).await
 }
 
 /// BUILDS THE SENDER'S REVERT — C40, and the other end of an affirmation.
@@ -1596,7 +1654,12 @@ pub async fn submit_unrecorded_settlement(
         .confidential_assets()
         .create_settlement(chain_proof)?;
     let mut res = submit(ctx, "create_settlement (UNRECORDED, harness)", call).await?;
-    confirm("create_settlement (UNRECORDED, harness)", &mut res).await
+    confirm(
+        &ctx.api,
+        "create_settlement (UNRECORDED, harness)",
+        &mut res,
+    )
+    .await
 }
 
 /// H1'S PROOF — a settlement built from a STRANGER's keys against OUR asset.
@@ -1684,7 +1747,7 @@ pub async fn submit_sender_affirmation(
         .confidential_assets()
         .sender_affirmation(chain_proof)?;
     let mut res = submit(ctx, "sender_affirmation", call).await?;
-    confirm("sender_affirmation", &mut res).await
+    confirm(&ctx.api, "sender_affirmation", &mut res).await
 }
 
 /// Submits the RECEIVER's affirmation — the second of the pallet's four
@@ -1706,7 +1769,7 @@ pub async fn submit_receiver_affirmation(
         .confidential_assets()
         .receiver_affirmation(chain_proof)?;
     let mut res = submit(ctx, "receiver_affirmation", call).await?;
-    confirm("receiver_affirmation", &mut res).await
+    confirm(&ctx.api, "receiver_affirmation", &mut res).await
 }
 
 /// BUILDS THE SENDER'S COUNTER UPDATE — the fourth act, and the cheap one.
@@ -1751,7 +1814,7 @@ pub async fn submit_sender_counter_update(
         // guessed from the event name (`SenderCounterUpdated`).
         .sender_update_counter(chain_proof)?;
     let mut res = submit(ctx, "sender_update_counter", call).await?;
-    confirm("sender_update_counter", &mut res).await
+    confirm(&ctx.api, "sender_update_counter", &mut res).await
 }
 
 /// Submits a sender revert and confirms it — the refusal arc's sender-side
@@ -1771,7 +1834,7 @@ pub async fn submit_sender_revert(
         .confidential_assets()
         .sender_revert_affirmation(chain_proof)?;
     let mut res = submit(ctx, "sender_revert_affirmation", call).await?;
-    confirm("sender_revert_affirmation", &mut res).await
+    confirm(&ctx.api, "sender_revert_affirmation", &mut res).await
 }
 
 /// BUILDS THE RECEIVER'S REVERT — ruling 47, the other side of C40.
@@ -1832,7 +1895,7 @@ pub async fn submit_receiver_revert(
         .confidential_assets()
         .receiver_revert_affirmation(chain_proof)?;
     let mut res = submit(ctx, "receiver_revert_affirmation", call).await?;
-    confirm("receiver_revert_affirmation", &mut res).await
+    confirm(&ctx.api, "receiver_revert_affirmation", &mut res).await
 }
 
 #[cfg(test)]
@@ -1862,6 +1925,26 @@ mod tests {
     use polymesh_dart::SettlementBuilder;
     use serde_json::json;
 
+    /// PR 10, 3(c) — THE EXPLORER LINK IS BY BLOCK NUMBER. A number resolves on
+    /// the witness once finality has passed, always; a hash we stored at
+    /// inclusion may name a block the chain abandoned (F-S6-1), and the link
+    /// built from it was dead at Sitting Six.
+    #[test]
+    fn the_subscan_link_is_by_block_number_never_by_hash() {
+        let e = Evidence {
+            step: "x",
+            extrinsic_hash: vec![0xab],
+            block_hash: format!("0x{}", "eb".repeat(32)),
+            block_number: 25_833_460,
+            events: Vec::new(),
+        };
+        assert_eq!(
+            e.subscan(),
+            "https://polymesh-testnet.subscan.io/block/25833460"
+        );
+        assert!(!e.subscan().contains("0xeb"), "never the hash in the link");
+    }
+
     /// P38 — the inclusion line, and the one case that must not fabricate a block.
     #[test]
     fn the_inclusion_line_carries_block_and_extrinsic_or_says_what_it_lacks() {
@@ -1872,14 +1955,11 @@ mod tests {
             block_number: 25_761_283,
             events: Vec::new(),
         };
-        assert_eq!(
-            e.included_at(),
-            "included at block 25761283, extrinsic 0xabcd"
-        );
+        assert_eq!(e.final_at(), "final at block 25761283, extrinsic 0xabcd");
         e.block_number = 0;
         assert_eq!(
-            e.included_at(),
-            "included (block number not read), extrinsic 0xabcd",
+            e.final_at(),
+            "final (block number not read), extrinsic 0xabcd",
             "block 0 is a header read that failed, not a block"
         );
     }
@@ -1946,6 +2026,53 @@ mod tests {
         let resumed = plan(Some(14));
         let skipped: Vec<_> = first.iter().filter(|s| !resumed.contains(s)).collect();
         assert_eq!(skipped, vec![&Step::CreateAsset]);
+    }
+
+    /// 5(a) — STEP 3 ASKS THE CHAIN, and the three answers are three actions.
+    /// `register_account_assets` is not idempotent on the pallet's side: a second
+    /// registration of a pair is a dispatch error and a fee, and a resumed burst
+    /// whose first attempt landed step 3 and lost the result (#115) used to
+    /// resubmit it blind. The chain's `AccountAssetRegistrations` decides —
+    /// and "could not ask" HALTS. It is not "not registered".
+    #[test]
+    fn step_three_is_decided_by_the_chains_answer_and_halts_when_it_cannot_ask() {
+        assert_eq!(step_three_action(Ok(true)), StepThree::Skip);
+        assert_eq!(step_three_action(Ok(false)), StepThree::Submit);
+        match step_three_action(Err(anyhow::anyhow!(
+            "read AccountAssetRegistrations: timed out"
+        ))) {
+            StepThree::Halt(why) => assert!(why.contains("timed out"), "{why}"),
+            other => panic!("an unreadable answer must halt, not {other:?}"),
+        }
+    }
+
+    /// 5(b) — THE STATE MOVES WITH THE STEPS, from inside `run`. `burst_state`
+    /// used to be written to `registering` by the runner before `run` and to
+    /// `complete` after it, so a burst that died anywhere in between — and a
+    /// burst whose `create_asset` had LANDED — read `registering` with an asset
+    /// id beside it. Each step names the state it enters; `run` announces it
+    /// before the step, and the plan is what pins the order.
+    #[test]
+    fn the_state_a_burst_reads_after_create_asset_landed_is_never_registering() {
+        let entered: Vec<BurstState> = plan(None).iter().filter_map(|s| s.entering()).collect();
+        assert_eq!(
+            entered,
+            vec![
+                BurstState::Registering,
+                BurstState::Creating,
+                BurstState::Minting
+            ]
+        );
+        // The step after `create_asset` moves the state past `registering`.
+        assert_eq!(
+            Step::RegisterAccountAssets.entering(),
+            Some(BurstState::Minting)
+        );
+        // The mint is still minting; no state to enter.
+        assert_eq!(Step::MintAsset.entering(), None);
+        // A resume adopts the id and never re-enters `creating`.
+        let resumed: Vec<BurstState> = plan(Some(14)).iter().filter_map(|s| s.entering()).collect();
+        assert_eq!(resumed, vec![BurstState::Registering, BurstState::Minting]);
     }
 
     const PARTICIPATION_A: &str = "aa111111-1111-4111-8111-111111111111";
@@ -2195,6 +2322,135 @@ mod tests {
         let contract = crate::jobs::tests_support::committed_contract();
         let label = subject_label_for(contract.get("params")).unwrap();
         assert_eq!(label.as_str(), format!("issuer/{ENTITY_A}"));
+    }
+
+    /// C30's ask-the-chain, THROUGH THE SEAM (PR 10, G1): the settle runner asks
+    /// `SettlementState` at the finalized head and adopts a settlement the chain
+    /// holds. Driven through a recorded stand-in — the first caller of the seam.
+    #[tokio::test]
+    async fn settlement_exists_asks_settlement_state_through_the_seam() {
+        use crate::reads::{keys, Recorded, RecordedReads};
+        let held = [0x11u8; 32];
+        let unknown = [0x22u8; 32];
+        let reads = RecordedReads::at(
+            25_871_126,
+            polymesh_api_client::BlockHash::from_slice(&[7u8; 32]),
+        )
+        .record(keys::settlement_state(&held), Recorded::Bytes(vec![0]))
+        .record(keys::settlement_state(&unknown), Recorded::Absent);
+        assert!(
+            settlement_exists(&reads, &held).await.unwrap(),
+            "the chain holds it"
+        );
+        assert!(
+            !settlement_exists(&reads, &unknown).await.unwrap(),
+            "the chain has never seen it"
+        );
+        // A read the stand-in cannot answer is an ERROR, never "does not exist":
+        // "not found" and "could not ask" are the two facts C30 keeps apart.
+        assert!(settlement_exists(&reads, &[0x33u8; 32]).await.is_err());
+    }
+
+    /// 3(d) — THE ASSET ROOT AT THE FINALIZED HEAD, through the seam: the
+    /// prover binds its settlement proof to the root the finalized chain
+    /// published, never to one a fork can take away. Fresh and stale.
+    #[tokio::test]
+    async fn current_asset_root_reads_the_root_at_the_finalized_head() {
+        use crate::reads::{keys, AssetRootRead, Recorded, RecordedReads};
+        crate::warm_dart_parameters();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_millis() as u64;
+        let root = empty_asset_root();
+        let fresh = RecordedReads::at(
+            25_871_126,
+            polymesh_api_client::BlockHash::from_slice(&[7u8; 32]),
+        )
+        .record(
+            keys::ASSET_TREE_CURRENT_ROOT,
+            Recorded::AssetRoot(AssetRootRead {
+                block_number: 25_871_100,
+                timestamp_ms: now_ms - 1_000,
+                root: root.encode(),
+            }),
+        );
+        let read = current_asset_root(&fresh).await.expect("a fresh root");
+        assert_eq!(read.block_number, 25_871_100);
+        assert!(
+            read.age < std::time::Duration::from_secs(60),
+            "{:?}",
+            read.age
+        );
+        assert_eq!(read.root.encode(), root.encode(), "the root, as published");
+
+        // Older than the asset window (24 h): refused BEFORE a proof is built.
+        let stale = RecordedReads::at(1, polymesh_api_client::BlockHash::from_slice(&[7u8; 32]))
+            .record(
+                keys::ASSET_TREE_CURRENT_ROOT,
+                Recorded::AssetRoot(AssetRootRead {
+                    block_number: 1,
+                    timestamp_ms: now_ms - 2 * 24 * 3600 * 1000,
+                    root: root.encode(),
+                }),
+            );
+        assert!(
+            current_asset_root(&stale).await.is_err(),
+            "a stale root is refused"
+        );
+    }
+
+    /// 3(d) — A LEG READ AT THE SAME FINALIZED STATE AS THE ROOT, through the seam.
+    #[tokio::test]
+    async fn read_settlement_leg_decodes_the_seams_bytes_and_names_a_cleared_leg() {
+        use crate::reads::{keys, Recorded, RecordedReads};
+        use polymesh_dart::{AssetState, Leg, PolymeshLimits};
+        crate::warm_dart_parameters();
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&DerivationLabel::platform_tier0())
+            .unwrap();
+        let a = source
+            .confidential(&DerivationLabel::issuer("l-1"))
+            .unwrap();
+        let b = source
+            .confidential(&DerivationLabel::investor("l-2"))
+            .unwrap();
+        let p = seat.inner().public_keys();
+        let asset = AssetState::new::<PolymeshLimits>(3, &[(p.acct, p.enc)], &[p.enc]).unwrap();
+        let (enc_keys, med_keys) = asset.get_encryption_and_mediator_keys().unwrap();
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, encrypted, _) = Leg::new(
+            a.inner().public_keys().enc,
+            b.inner().public_keys().enc,
+            3,
+            5,
+        )
+        .unwrap()
+        .encrypt(&mut rng, Default::default(), enc_keys, med_keys, Vec::new())
+        .unwrap();
+        let reference = polymesh_dart::SettlementRef([0x5au8; 32]);
+        let reads = RecordedReads::at(9, polymesh_api_client::BlockHash::from_slice(&[9u8; 32]))
+            .record(
+                keys::settlement_leg(&reference.0, 0),
+                Recorded::Bytes(encrypted.encode()),
+            )
+            .record(keys::settlement_leg(&reference.0, 1), Recorded::Absent);
+        let leg = read_settlement_leg(&reads, reference, 0)
+            .await
+            .expect("the leg");
+        assert_eq!(
+            leg.encode(),
+            encrypted.encode(),
+            "decoded from the seam's bytes, byte for byte"
+        );
+        let err = read_settlement_leg(&reads, reference, 1)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("holds no leg 1"), "{err}");
     }
 
     /// THE MEDIATOR'S AFFIRMATION, BUILT OFFLINE — the first proof this PR signs.

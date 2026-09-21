@@ -231,6 +231,33 @@ describe("SPEC-0004 C54/C57: the deterministic gate", () => {
       /CHAIN_GATE=1 pnpm test\b/.test(root.chain ?? ""),
       "`pnpm chain` must run `pnpm test` under CHAIN_GATE=1 — R51's web half",
     ).toBe(true);
+    // 5(g): the replay is the chain's first database step and the one that
+    // DROPS; under the gate it must require the shell's name too.
+    expect(
+      /CHAIN_GATE=1 pnpm db:replay\b/.test(root.chain ?? ""),
+      "`pnpm chain` must run `pnpm db:replay` under CHAIN_GATE=1 — 5(g)'s refusal half",
+    ).toBe(true);
+  });
+
+  /**
+   * 5(g) — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME (PR 10, item 8).
+   * Under the gate the name is REQUIRED, so CI — whose env is its shell — has
+   * to name its database on both jobs, or every database step refuses. Read
+   * from the workflow itself, and the name must be the one its URLs resolve to.
+   */
+  it("names the gate's database on both CI jobs, matching the URLs it sets", () => {
+    const workflow = readWorkflow();
+    for (const job of ["chain-gateway", "build-test"]) {
+      const block = jobBlock(workflow, job);
+      const named = block.match(/^ {6}CHAIN_GATE_DATABASE:\s*"?([\w-]+)"?\s*$/m);
+      expect(named, `CI's ${job} job must name CHAIN_GATE_DATABASE — 5(g)`).toBeTruthy();
+      for (const url of block.match(/postgres:\/\/\S+/g) ?? []) {
+        expect(
+          new URL(url).pathname.replace(/^\//, ""),
+          `${job}: every database URL must resolve to the named database`,
+        ).toBe(named[1]);
+      }
+    }
   });
 
   it("still reaches the steps it is made of, so the walk is not vacuously empty", () => {

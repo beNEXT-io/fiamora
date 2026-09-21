@@ -1659,6 +1659,7 @@ dependencies = [
  "polymesh-dart",
  "rand 0.8.7",
  "rand_chacha",
+ "rayon",
  "reqwest",
  "scale-info",
  "serde",

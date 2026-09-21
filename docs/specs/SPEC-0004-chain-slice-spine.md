@@ -251,7 +251,8 @@ the service gains the version preflight and the register entry closes.
 6. **`AssetUpdated` ghost** — event defined, no v8 extrinsic emits it;
    parked upstream.
 7. **Ledger-scan recovery** — docs claim, unverified; upstream question.
-8. **Q6 re-measure on the pinned rev** — before any SLA-grade claim.
+8. **Q6 re-measure on the pinned rev** — before any SLA-grade claim
+   — done at PR 10, `docs/gates/pr-10-decrypt-curve.md`.
 9. **`derive_account_keys` adoption** — only after the upstream fix is
    confirmed on the deployed rev; never adapt to the reversed order.
 10. **Version preflight** — activate when PR #1964 lands.

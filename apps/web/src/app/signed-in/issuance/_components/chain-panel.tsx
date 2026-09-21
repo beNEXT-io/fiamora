@@ -99,11 +99,25 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
                   {row.extrinsicHash ? `extrinsic ${truncate(row.extrinsicHash)}` : "extrinsic hash not recorded"}
                 </span>
                 <span className="text-xs text-neutral-500">{row.events}</span>
-                {/* THE INDEPENDENT WITNESS. Built from the block hash the
-                    watcher stored, so the link resolves to the block the
-                    evidence names — not to a search. */}
+                {/* A CORRECTION IS A SECOND ROW (PR 10, 3(b)): the latest per
+                    step is shown, and the count it supersedes is said, so the
+                    reader knows a row replaced one. */}
+                {row.superseded > 0 ? (
+                  <span className="text-xs text-neutral-500">
+                    {`${row.superseded} earlier row${row.superseded === 1 ? "" : "s"} superseded`}
+                  </span>
+                ) : null}
+                {/* THE INDEPENDENT WITNESS, BY BLOCK NUMBER (PR 10, 3(c)). A
+                    number resolves on the explorer once finality has passed,
+                    always; a hash we stored at inclusion named a block the
+                    chain abandoned (F-S6-1) and the link built from it was
+                    dead. The stored hash is our claim, shown beside the link
+                    so a reader can compare the two. */}
+                <span className="font-mono text-xs text-neutral-500">
+                  {`block hash ${truncate(row.blockHash)}`}
+                </span>
                 <a
-                  href={`https://polymesh-testnet.subscan.io/block/${row.blockHash}`}
+                  href={`https://polymesh-testnet.subscan.io/block/${row.blockNumber.toString()}`}
                   className="text-xs underline"
                   rel="noreferrer noopener"
                   target="_blank"
@@ -289,7 +303,12 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
  * normal work is an alarm people learn to ignore.
  */
 function Heartbeat({ at }: { at: Date | null }) {
-  if (!at) {
+  // THE EPOCH IS "NEVER" (PR 10, item 10). The version-pair writer inserts the
+  // status row with `to_timestamp(0)` for a heartbeat no worker has beaten,
+  // and the fact is the same as an absent row's — so the words are the same.
+  // Counting seconds since 1970 read as a worker that had stopped, which no
+  // worker had.
+  if (!at || at.getTime() === 0) {
     return (
       <NotRecorded label="Worker heartbeat" why="no worker has ever reported — is `chain-gateway serve` running?" />
     );

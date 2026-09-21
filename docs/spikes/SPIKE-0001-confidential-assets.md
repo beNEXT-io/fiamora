@@ -289,6 +289,10 @@ re-pin. It is retained because the shape of the curve is the finding and the
 shape will not have changed — but the numbers are **measured-at-main** and should
 be re-measured on the deployed rev before anything depends on their exact values.
 
+Re-measured on the pinned rev at PR 10 (16 September 2026):
+`docs/gates/pr-10-decrypt-curve.md` — the flat zone's edge is 2·10⁸ under
+release and 10⁸ under debug, by the rule set there; the ceiling stands.
+
 ### The watch item
 
 **Polymesh PR #1964** adds version-query storage (and enables in-place DART

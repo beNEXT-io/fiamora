@@ -535,46 +535,34 @@ pub async fn onboard_identity() -> Result<()> {
 /// `set_block_number` is not decoration: the proof carries the root's block, and
 /// a tree that does not know which block it represents produces a proof the
 /// pallet cannot match against its own history.
-pub async fn build_account_replica(api: &Api) -> Result<Replica> {
-    use crate::burst::{named, READ_NEXT_LEAF, READ_TREE_HEIGHT, READ_TREE_UPDATE};
+pub async fn build_account_replica(reads: &impl crate::reads::ChainReads) -> Result<Replica> {
+    use crate::burst::{named_read, READ_NEXT_LEAF, READ_TREE_HEIGHT, READ_TREE_UPDATE};
     // EVERY READ NAMED (22g.3): the replica precedes every submit, so a read
-    // that times out here says which one, and that nothing went out.
-    let height = named(
-        READ_TREE_HEIGHT,
-        api.query()
-            .confidential_assets()
-            .account_curve_tree_height(),
-    )
-    .await?;
-    let next = named(
-        READ_NEXT_LEAF,
-        api.query().confidential_assets().next_account_leaf_index(),
-    )
-    .await?;
+    // that times out here says which one, and that nothing went out. AT THE
+    // FINALIZED HEAD, through the seam (PR 10, 3(d)): with `confirm()` waiting
+    // for finality, the next act's replica read this way holds the previous
+    // act's leaf, and never a leaf a fork takes away.
+    let height = named_read(READ_TREE_HEIGHT, reads.account_tree_height()).await?;
+    let next = named_read(READ_NEXT_LEAF, reads.next_account_leaf_index()).await?;
 
     let mut tree = Replica::new(height)?;
     for i in 0..next {
-        if let Some(leaf) = named(
+        if let Some(leaf) = named_read(
             format!("reading account leaf {i} of {next}"),
-            api.query().confidential_assets().account_leaves(i),
+            reads.account_leaf(i),
         )
         .await?
         {
-            tree.insert(Decode::decode(&mut &leaf.encode()[..])?)?;
+            tree.insert(Decode::decode(&mut &leaf[..])?)?;
         }
     }
 
-    let update = named(
-        READ_TREE_UPDATE,
-        api.query()
-            .confidential_assets()
-            .account_curve_tree_last_update(),
-    )
-    .await?;
-    tree.set_block_number(update.block_number)?;
+    let update = named_read(READ_TREE_UPDATE, reads.account_tree_last_update_block()).await?;
+    tree.set_block_number(update)?;
+    let (head, hash) = reads.at();
     println!(
-        "  replica: {next} leaves, root at block {}",
-        update.block_number
+        "  replica: {next} leaves, root at block {update} · read at finalized #{head} 0x{}…",
+        &hex::encode(hash.0)[..8]
     );
     Ok(tree)
 }
@@ -1113,7 +1101,9 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
     println!("account    : 0x{}", hex::encode(&derived_acct));
     println!("entity     : {}", row.legal_entity_id);
 
-    let tree = build_account_replica(&ctx.api).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+
+    let tree = build_account_replica(&reads).await?;
     let next_leaf = ctx
         .api
         .query()
@@ -1334,6 +1324,12 @@ impl crate::burst::BurstProgress for DbProgress<'_> {
     async fn step_confirmed(&mut self, evidence: &crate::burst::Evidence) -> Result<()> {
         crate::reconcile::record_evidence(self.db, self.tenant_id, self.chain_asset_id, evidence)
             .await
+    }
+
+    async fn state(&mut self, state: crate::burst::BurstState) -> Result<()> {
+        crate::reconcile::set_state(self.db, self.tenant_id, self.chain_asset_id, state).await?;
+        println!("  burst_state → {}", state.as_str());
+        Ok(())
     }
 }
 
@@ -1567,7 +1563,7 @@ async fn run_provision_investor_account_job(
     let evidence = crate::burst::register_accounts(&mut ctx).await?;
     match &evidence {
         Some(e) => {
-            println!("  registered — {}", e.included_at());
+            println!("  registered — {}", e.final_at());
             println!("  subscan    : {}", e.subscan());
         }
         None => println!("  already registered on chain — adopting it"),
@@ -1794,7 +1790,8 @@ async fn run_settle_job(
     // answer, and #115's window is exactly the case where we cannot know locally.
     let adopted = match &settlement_ref {
         Some(r) => {
-            let known = crate::burst::settlement_exists(&ctx, r).await?;
+            let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+            let known = crate::burst::settlement_exists(&reads, r).await?;
             if known {
                 println!(
                     "  settlement 0x{} already on chain — adopting it",
@@ -1821,7 +1818,8 @@ async fn run_settle_job(
                 // read, checked against C31's 24h window, never cached — a proof
                 // binds to the root it was built against, so a stale one fails at
                 // submission for a reason nothing local can see.
-                let asset_root = crate::burst::current_asset_root(&ctx).await?;
+                let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+                let asset_root = crate::burst::current_asset_root(&reads).await?;
                 let built = crate::burst::build_settlement_proof(
                     &ctx,
                     on_chain_asset_id,
@@ -1842,7 +1840,7 @@ async fn run_settle_job(
                     crate::burst::submit_settlement(&mut ctx, &built, &persisted).await?;
                 crate::reconcile::record_settlement_evidence(db, tenant, settlement.id, &evidence)
                     .await?;
-                println!("  create_settlement — {}", evidence.included_at());
+                println!("  create_settlement — {}", evidence.final_at());
                 println!("  subscan    : {}", evidence.subscan());
             }
         }
@@ -1932,13 +1930,9 @@ async fn run_tokenize_job(
 
     let mut ctx = crate::burst::BurstContext::open(config, master, &subject_label).await?;
 
-    crate::reconcile::set_state(
-        db,
-        job.tenant_id,
-        chain_asset.id,
-        crate::burst::BurstState::Registering,
-    )
-    .await?;
+    // THE STATE IS WRITTEN FROM INSIDE `run` (5(b)), at each step's entry, through
+    // `DbProgress::state` — not here, before the first step, and then nowhere
+    // until `complete`.
     let mut progress = DbProgress {
         db,
         tenant_id: job.tenant_id,
@@ -2028,7 +2022,7 @@ async fn run_tokenize_job(
 
     println!("\n  ✓ asset {on_chain}, code {}", chain_asset.code);
     for e in &evidence {
-        println!("    {:<26} {}", e.step, e.included_at());
+        println!("    {:<26} {}", e.step, e.final_at());
         println!("    {:<26} {}", "", e.subscan());
     }
     Ok(())
@@ -2363,7 +2357,9 @@ async fn full_status(config: &Config, instance: &str) -> Result<crate::reconcile
         .await?
         .context("no published account root")?;
 
-    let tree = build_account_replica(&api).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&api).await?;
+
+    let tree = build_account_replica(&reads).await?;
     let local = tree.root()?.encode();
     let published = chain_root.root.encode();
     // The same pure comparison the gate tests drive with committed bytes.
@@ -2660,6 +2656,7 @@ pub async fn interpret_once() -> Result<PassOutcome> {
     // `from > harvested_to`, the branch that used to print `N+1..N`.
     if r.caught_up {
         println!("{}", r.caught_up_line());
+        interpret_epilogue(&db).await?;
         return Ok(PassOutcome::CaughtUp);
     }
     println!("{}", r.pass_line());
@@ -2667,7 +2664,31 @@ pub async fn interpret_once() -> Result<PassOutcome> {
         Some(c) => println!("cursor  : block {c} (after)"),
         None => println!("cursor  : still none"),
     }
+    interpret_epilogue(&db).await?;
     Ok(PassOutcome::Interpreted)
+}
+
+/// THE EPILOGUE — 3(e) (PR 10, item 3): every done job the harvest never
+/// carried, by the cursor as it stands after the pass. A print, never a state
+/// change; nothing when there is nothing to say, and nothing before the
+/// interpreter has a cursor to measure against.
+async fn interpret_epilogue(db: &crate::db::ChainDb) -> Result<()> {
+    // EARLY, NOT YET REPLAYED — F-S5C-1 (item 4): leg writes that preceded
+    // their legs and whose ingest has not run yet. Zero is the ordinary word.
+    println!(
+        "  early, not yet replayed: {}",
+        crate::interpret::early_not_yet_replayed(db).await?
+    );
+    let Some(cursor) = crate::interpret::cursor(db).await? else {
+        return Ok(());
+    };
+    for line in
+        crate::interpret::done_not_harvested(db, cursor, crate::interpret::NOT_HARVESTED_LAG)
+            .await?
+    {
+        println!("  {line}");
+    }
+    Ok(())
 }
 
 /// THE VERDICT'S ANSWER, as a VALUE — ruling 26.
@@ -2953,7 +2974,8 @@ async fn run_mediate_job(
     // it is what the mediator's own encryption slice is carved out of, and a
     // local copy could be stale in a way the proof would not survive.
     let leg_id: u8 = 0;
-    let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id).await?;
     let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id);
 
     let proof = crate::burst::build_mediator_affirmation(
@@ -2964,7 +2986,7 @@ async fn run_mediate_job(
         accept,
     )?;
     let evidence = crate::burst::submit_mediator_affirmation(&mut ctx, proof).await?;
-    println!("  mediator affirmation — {}", evidence.included_at());
+    println!("  mediator affirmation — {}", evidence.final_at());
     println!("  subscan    : {}", evidence.subscan());
 
     crate::reconcile::record_settlement_evidence(db, tenant, settlement_id, &evidence).await?;
@@ -3112,7 +3134,9 @@ pub async fn stranger_raise(tag: &str, on_chain_asset: &str, tokens: &str) -> Re
         }
     );
 
-    let root = crate::burst::current_asset_root(&ctx).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+
+    let root = crate::burst::current_asset_root(&reads).await?;
     let built = crate::burst::build_stranger_settlement(
         &ctx.subject_keys,
         &receiver,
@@ -3749,7 +3773,8 @@ pub async fn mediator_reject_inner(
     )
     .await?;
     let leg_id: u8 = 0;
-    let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id).await?;
     let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id);
     let proof = crate::burst::build_mediator_affirmation(
         &leg_ref,
@@ -3760,7 +3785,7 @@ pub async fn mediator_reject_inner(
     )?;
     match crate::burst::submit_mediator_affirmation(&mut ctx, proof).await {
         Ok(evidence) => {
-            println!("  THE PALLET ACCEPTED IT — {}", evidence.included_at());
+            println!("  THE PALLET ACCEPTED IT — {}", evidence.final_at());
             println!("  subscan    : {}", evidence.subscan());
             println!("  (founder addition 2 expected a refusal; this is the measurement)");
         }
@@ -3814,7 +3839,7 @@ pub async fn stranger_register(tag: &str, on_chain_asset: &str) -> Result<()> {
 
     let mut ctx = crate::burst::BurstContext::open(&config, &stranger, &sender_label).await?;
     match crate::burst::register_accounts(&mut ctx).await? {
-        Some(e) => println!("  account    : registered — {}", e.included_at()),
+        Some(e) => println!("  account    : registered — {}", e.final_at()),
         None => println!("  account    : already registered"),
     }
 
@@ -3835,7 +3860,7 @@ pub async fn stranger_register(tag: &str, on_chain_asset: &str) -> Result<()> {
                 Some(e) => {
                     println!(
                         "  asset      : registered for asset {asset} — {}",
-                        e.included_at()
+                        e.final_at()
                     );
                     println!("  subscan    : {}", e.subscan());
                 }
@@ -3994,7 +4019,8 @@ pub async fn sender_affirm(settlement_uuid: &str) -> Result<()> {
 
         let mut ctx = crate::burst::BurstContext::open(&config, &master, &label).await?;
         // FRESH PER PROOF (F-A) — the proof binds to the tree as it stands now.
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
             &db,
@@ -4015,7 +4041,7 @@ pub async fn sender_affirm(settlement_uuid: &str) -> Result<()> {
         .await?;
         println!("  state      : resolved from {:?}", resolved.source);
 
-        let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id_u8).await?;
+        let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id_u8);
         let proof = crate::burst::build_sender_affirmation(
             &ctx.subject_keys,
@@ -4233,7 +4259,8 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
                 .await?;
         // STALENESS IS REPORTED, NEVER SILENTLY SERVED. `is_current` is the
         // leaf-and-nullifier pair: present in the tree AND unspent.
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
 
         // ABSENT IS NOT UNKNOWABLE — ruling 39.
@@ -4342,6 +4369,300 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
     Ok(())
 }
 
+/// THE VANTAGE TABLE, READ — `vantage-read <settlement-id | job-id>` (C53,
+/// A2's discharge; PR 10, item 1). Read-only; dials the node; writes nothing.
+///
+/// A settlement of ours, read at the finalized head — one `chain_getFinalizedHead`,
+/// every storage read at that hash: `SettlementState` for the state word,
+/// `SettlementLegs` for each leg's ciphertext; where the storage is cleared
+/// (Finalized prunes the legs and their statuses), the harvested
+/// `SettlementCreated` still carries the creation's ciphertext and the harvest's
+/// last status byte carries the state. Then four attempts per leg: the sender's
+/// account keys, the receiver's, the platform seat, and a key we do not hold.
+/// The keys are resolved from the settlement's OWN rows — the leg's party keys
+/// looked up in the custody tables, the label built from the row's id by the
+/// constructors, never a stored string, never a scan (`custody_label_of`).
+/// One line per key, in words; a read that fails is `unreadable — <which read>`
+/// on its line and the other lines still print.
+#[tokio::main]
+pub async fn vantage_read(settlement_uuid: &str) -> Result<()> {
+    use crate::keys::MasterKeySource as _;
+    use crate::reads::ChainReads as _;
+    use crate::vantage::{self, Answer, Source};
+    crate::warm_dart_parameters();
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let argument: uuid::Uuid = settlement_uuid
+        .parse()
+        .with_context(|| format!("{settlement_uuid:?} is not a uuid"))?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+
+    println!("── vantage-read ─────────────────────────────────");
+    let located = locate_settlement(&db, argument).await?;
+    println!("{}", located.line(argument));
+    let settlement_id = located.settlement_id;
+    let tenant = located.tenant;
+
+    #[allow(clippy::type_complexity)]
+    let header: Option<(Option<Vec<u8>>, String, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, ca.code, ca.on_chain_asset_id, cs.domain_state
+                       from chain_settlements cs
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((reference, code, on_chain, domain_state)) = header else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+    let Some(reference) = reference else {
+        anyhow::bail!(
+            "settlement {settlement_id} has no settlement_ref yet — nothing on chain to read"
+        );
+    };
+    let reference_arr: [u8; 32] = reference
+        .as_slice()
+        .try_into()
+        .context("the settlement_ref is not 32 bytes")?;
+    println!(
+        "settlement : {settlement_id} · ref 0x{} · asset {} ({code}) · ours: {domain_state}",
+        hex::encode(&reference),
+        on_chain
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into())
+    );
+
+    let legs: Vec<(i16, Vec<u8>, Vec<u8>, i64)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select leg_id, sender_account_key, receiver_account_key, amount
+                       from chain_settlement_legs
+                      where settlement_id = $1
+                      order by leg_id",
+                )
+                .bind(settlement_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlement's legs")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+
+    // THE SEAT AND THE CATALOGUE — reads, no writes.
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    let seat = master.confidential(&crate::keys::DerivationLabel::platform_tier0())?;
+    let seat_key = format!(
+        "platform tier-0, index {}",
+        catalogue
+            .key_indices
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+
+    // THE FINALIZED HEAD, ONCE; every read at it.
+    let api = Api::new(&config.node_ws)
+        .await
+        .with_context(|| format!("connect to {}", config.node_ws))?;
+    let reads = crate::reads::LiveReads::at_finalized(&api).await?;
+    let (head_number, head_hash) = reads.at();
+    println!(
+        "head       : finalized #{head_number} 0x{}",
+        hex::encode(head_hash.0)
+    );
+
+    // THE STATE: the chain's, or the harvest's when the storage is cleared.
+    let state = match reads.settlement_state(&reference_arr).await {
+        Ok(Some(bytes)) => vantage::state_word(bytes.first().copied()),
+        Ok(None) => {
+            let reference_q = reference.clone();
+            let last: Option<(Vec<u8>, i64, i32)> = db
+                .untenanted_transaction(move |tx| {
+                    Box::pin(async move {
+                        let row = sqlx::query_as(
+                            "select payload, block_number, event_index from chain_events
+                              where kind = 'ConfidentialAssets.SettlementStatusUpdated'
+                                and settlement_ref = $1
+                              order by block_number desc, event_index desc
+                              limit 1",
+                        )
+                        .bind(&reference_q)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .context("read the harvest's last status")?;
+                        Ok(row)
+                    })
+                })
+                .await?;
+            match last {
+                Some((payload, block, index)) => format!(
+                    "{} (from the harvest at {block}:{index} — the storage is cleared)",
+                    vantage::state_word(payload.last().copied())
+                ),
+                None => vantage::state_word(None),
+            }
+        }
+        Err(e) => format!("unreadable — SettlementState ({e:#})"),
+    };
+    println!("state      : {state}");
+
+    // THE CREATION'S CIPHERTEXT, for when the storage is cleared.
+    let reference_q = reference.clone();
+    let created: Option<(Vec<u8>, i64, i32)> = db
+        .untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select payload, block_number, event_index from chain_events
+                      where kind = 'ConfidentialAssets.SettlementCreated'
+                        and settlement_ref = $1
+                      order by block_number, event_index
+                      limit 1",
+                )
+                .bind(&reference_q)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the harvested SettlementCreated")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let harvested_legs: Option<(Vec<Vec<u8>>, i64, i32)> = match &created {
+        Some((payload, block, index)) => Some((crate::watcher::legs_of(payload)?, *block, *index)),
+        None => None,
+    };
+
+    let leg_count = legs.len().max(
+        harvested_legs
+            .as_ref()
+            .map(|(l, _, _)| l.len())
+            .unwrap_or(0),
+    );
+    if leg_count == 0 {
+        println!("legs       : none recorded and none harvested — nothing to read yet");
+        return Ok(());
+    }
+
+    for leg_index in 0..leg_count {
+        let id = u8::try_from(leg_index).context("a leg index does not fit a u8")?;
+        let row = legs.iter().find(|(l, _, _, _)| *l == i16::from(id));
+        match row {
+            Some((_, _, _, amount)) => println!("leg {id}      : amount {amount} (recorded)"),
+            None => println!("leg {id}      : no row recorded — the ingest has not written it"),
+        }
+
+        // THE CIPHERTEXT: storage at the head, else the harvested creation.
+        let (source, ciphertext): (String, std::result::Result<Vec<u8>, Answer>) =
+            match reads.settlement_leg(&reference_arr, id).await {
+                Ok(Some(bytes)) => (
+                    vantage::source_words(&Source::Storage { block: head_number }),
+                    Ok(bytes),
+                ),
+                Ok(None) => match &harvested_legs {
+                    Some((hl, block, index)) if leg_index < hl.len() => (
+                        vantage::source_words(&Source::Harvest {
+                            block: *block,
+                            index: *index,
+                        }),
+                        Ok(hl[leg_index].clone()),
+                    ),
+                    _ => {
+                        let (words, answer) = vantage::unreadable(
+                            "SettlementLegs cleared and no harvested SettlementCreated",
+                        );
+                        (words, Err(answer))
+                    }
+                },
+                Err(e) => {
+                    let (words, answer) =
+                        vantage::unreadable(&format!("SettlementLegs leg {id} ({e:#})"));
+                    (words, Err(answer))
+                }
+            };
+        let leg: std::result::Result<polymesh_dart::LegEncrypted, Answer> = match ciphertext {
+            Ok(bytes) => match <polymesh_dart::LegEncrypted as Decode>::decode(&mut &bytes[..]) {
+                Ok(l) => Ok(l),
+                Err(e) => Err(Answer::Unreadable(format!("leg {id} did not decode: {e}"))),
+            },
+            Err(a) => Err(a),
+        };
+
+        // THE FOUR KEYS.
+        let mut lines = Vec::new();
+        for (who, role, key) in [
+            (
+                "sender",
+                polymesh_dart::LegRole::sender(),
+                row.map(|r| r.1.clone()),
+            ),
+            (
+                "receiver",
+                polymesh_dart::LegRole::receiver(),
+                row.map(|r| r.2.clone()),
+            ),
+        ] {
+            let label = match key {
+                Some(k) => custody_label_of(&db, tenant, k).await?,
+                None => None,
+            };
+            let (key_words, answer) = match (&leg, label) {
+                (Err(a), _) => ("no ciphertext".to_string(), a.clone()),
+                (Ok(_), None) => ("not a key we hold".to_string(), Answer::NotHeld),
+                (Ok(l), Some(label)) => {
+                    let keys = master.confidential(&label)?;
+                    (
+                        label.as_str().replacen('/', " ", 1),
+                        vantage::open_as_party(l, role, &keys, vantage::TRIAL_LIMIT),
+                    )
+                }
+            };
+            lines.push(vantage::vantage_line(
+                who, &key_words, &state, &source, &answer,
+            ));
+        }
+        let seat_answer = match &leg {
+            Ok(l) => vantage::open_as_seat(l, &seat, &catalogue, vantage::TRIAL_LIMIT),
+            Err(a) => a.clone(),
+        };
+        lines.push(vantage::vantage_line(
+            "seat",
+            &seat_key,
+            &state,
+            &source,
+            &seat_answer,
+        ));
+        let control_answer = match &leg {
+            Ok(l) => vantage::open_as_control(l, &catalogue, vantage::TRIAL_LIMIT),
+            Err(a) => a.clone(),
+        };
+        lines.push(vantage::vantage_line(
+            "control",
+            "a key we do not hold",
+            &state,
+            &source,
+            &control_answer,
+        ));
+        for line in lines {
+            println!("  {line}");
+        }
+    }
+    Ok(())
+}
+
 /// Looks one leg's sender up across every table that holds custody keys.
 async fn sender_of(
     db: &crate::db::ChainDb,
@@ -4397,6 +4718,60 @@ async fn sender_of(
     }
 
     Ok(LegSender::Foreign)
+}
+
+/// THE CHAIN'S WORD FOR A LEG WHOSE FINAL ACT HAS ALREADY LANDED — F5 (PR 10, item 5).
+///
+/// Printed by the claim and the counter update when they converge instead of
+/// submitting. A result lost after inclusion (#115 — `FinalityTimeout`,
+/// `Dropped`) failed the job; the retry rebuilt the proof and resubmitted it,
+/// and the pallet refused the second final act with `AlreadyFinalized`
+/// (`set_party_status`, `pallets/confidential-assets/src/settlement.rs`): a
+/// party whose status is `Finalized` may not finalize again. The retry was
+/// failing a job whose work was done. Now the runner asks first, at the
+/// finalized head, and this is the word it prints when the answer is yes.
+pub const LEG_FINALIZED: &str = "LEG_FINALIZED";
+
+/// What the chain said when asked whether a party's final act has landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainSays {
+    /// Not final. Build the proof and submit it.
+    Proceed,
+    /// The party's leg is final on chain — the act landed. Converge; submit nothing.
+    AlreadyFinal,
+}
+
+/// Asks the chain, at the finalized head `reads` fixes, whether `party`'s final
+/// act on leg `leg_id` of `reference` has landed.
+///
+/// Two reads, because the pallet keeps two records and prunes one. While another
+/// party's final act is still owed, the party's own `LegAffirmationStatus` is
+/// `Finalized`. When the LAST party finalizes, `finalize()` removes every leg
+/// and every affirmation status and sets `SettlementState` to `Finalized` — so
+/// a counter update retried after a lost result finds no status at all, and
+/// only the settlement's state says why. The state is read first: it is the
+/// answer that survives the pruning, and when it says final nothing else is read.
+///
+/// A read that fails is an ERROR, never `Proceed`. A blind resubmit is the thing
+/// this exists to end, and "could not ask" is not "not final".
+pub async fn party_already_final(
+    reads: &impl crate::reads::ChainReads,
+    reference: &[u8; 32],
+    leg_id: u8,
+    party: crate::reads::LegParty,
+) -> Result<ChainSays> {
+    use crate::reads::{affirmation, settlement};
+    let state = reads.settlement_state(reference).await?;
+    if state.as_deref().and_then(|b| b.first().copied()) == Some(settlement::FINALIZED) {
+        return Ok(ChainSays::AlreadyFinal);
+    }
+    let status = reads
+        .leg_affirmation_status(reference, leg_id, party)
+        .await?;
+    if status == Some(affirmation::FINALIZED) {
+        return Ok(ChainSays::AlreadyFinal);
+    }
+    Ok(ChainSays::Proceed)
 }
 
 /// What the fifth act concluded.
@@ -4472,7 +4847,7 @@ async fn ensure_registered_for_asset(
             println!(
                 "  registered: 0x{} for asset {on_chain} — {}",
                 hex::encode(account_key),
-                evidence.included_at()
+                evidence.final_at()
             );
             crate::reconcile::record_settlement_evidence(
                 db,
@@ -4749,7 +5124,8 @@ async fn run_affirm_job(
         }
 
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
             db,
@@ -4768,7 +5144,8 @@ async fn run_affirm_job(
         )
         .await?;
 
-        let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref_typed, leg_id_u8).await?;
+        let leg =
+            crate::burst::read_settlement_leg(&reads, settlement_ref_typed, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(settlement_ref_typed, leg_id_u8);
 
         let evidence = match side {
@@ -4800,7 +5177,7 @@ async fn run_affirm_job(
 
         println!(
             "  affirm: {side:?} affirmed leg {leg_id} — {}",
-            evidence.included_at()
+            evidence.final_at()
         );
 
         crate::prover_state::commit_after_inclusion(
@@ -5078,7 +5455,36 @@ async fn custody_act(
         }
 
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
-        let tree = build_account_replica(&ctx.api).await?;
+        // ONE FINALIZED HEAD PER LEG (PR 10, 3(d) and item 5). The question
+        // below, the replica and the leg are all read at it — after the fifth
+        // act, so that a registration it just landed is in the head the
+        // replica is built from.
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+
+        // THE CHAIN IS ASKED BEFORE THE BUILD — F5 (PR 10, item 5). A claim or
+        // counter update retried after a lost result finds its act already
+        // landed; it converges and submits nothing, rather than building a
+        // proof the pallet will refuse with `AlreadyFinalized`. No evidence row
+        // is written here: the harvest carries the landed act's event, and a row
+        // this runner did not observe is not this runner's to invent.
+        let party = match side {
+            AffirmSide::Sender => crate::reads::LegParty::Sender,
+            AffirmSide::Receiver => crate::reads::LegParty::Receiver,
+        };
+        match party_already_final(&reads, &facts.reference.0, leg_id_u8, party).await? {
+            ChainSays::AlreadyFinal => {
+                println!(
+                    "  {}: leg {leg_id} already final on chain ({LEG_FINALIZED}) — converging, \
+                     nothing to submit",
+                    act.word()
+                );
+                acted += 1;
+                continue;
+            }
+            ChainSays::Proceed => {}
+        }
+
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
             db,
@@ -5097,7 +5503,7 @@ async fn custody_act(
         )
         .await?;
 
-        let leg = crate::burst::read_settlement_leg(&ctx, facts.reference, leg_id_u8).await?;
+        let leg = crate::burst::read_settlement_leg(&reads, facts.reference, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(facts.reference, leg_id_u8);
 
         let evidence = match act {
@@ -5132,7 +5538,7 @@ async fn custody_act(
                 CustodyAct::Claim => "claimed",
                 CustodyAct::CounterUpdate => "finalized",
             },
-            evidence.included_at()
+            evidence.final_at()
         );
 
         crate::prover_state::commit_after_inclusion(
@@ -5373,7 +5779,8 @@ async fn run_revert_job(
         let mut ctx = crate::burst::BurstContext::open(config, master, &label).await?;
         // THE REPLICA IS FRESH PER PROOF (F-A) — and per LEG, because each leg's
         // proof binds to the tree as it stands when that proof is built.
-        let tree = build_account_replica(&ctx.api).await?;
+        let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+        let tree = build_account_replica(&reads).await?;
         let spent = crate::prover_state::ChainNullifiers(&ctx.api);
         let mut resolved = crate::prover_state::resolve_for_proof(
             db,
@@ -5400,7 +5807,7 @@ async fn run_revert_job(
             resolved.source
         );
 
-        let leg = crate::burst::read_settlement_leg(&ctx, settlement_ref, leg_id_u8).await?;
+        let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id_u8).await?;
         let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id_u8);
         let evidence = match side {
             AffirmSide::Sender => {
@@ -5434,7 +5841,7 @@ async fn run_revert_job(
         };
         println!(
             "  revert: leg {leg_id} {side:?} reverted — {}",
-            evidence.included_at()
+            evidence.final_at()
         );
 
         // THE CACHE, AND ONLY NOW. Written before, a lost acknowledgement would
@@ -5769,6 +6176,7 @@ async fn run_ingest_job(
 
     // KEPT FOR THE SECOND READ. The payload query moves it into its closure.
     let reference_bytes = reference.clone();
+    let reference_for_replay = reference.clone();
     let payload: Option<Vec<u8>> = db
         .untenanted_transaction(move |tx| {
             Box::pin(async move {
@@ -5965,13 +6373,203 @@ async fn run_ingest_job(
                     .execute(&mut **tx)
                     .await
                     .context("record what the ingest concluded")?;
-                Ok(n)
+                // THE REPLAY — F-S5C-1 (PR 10, item 4), in this transaction, after
+                // the legs and whatever the disposition: every harvested per-leg
+                // event of this reference, through the interpreter's own
+                // transition table. A leg write the interpreter made before these
+                // rows existed was EARLY; it lands now. Stranger B's leg read
+                // `pending` where the chain said `rejected` because this did not.
+                let replayed = crate::interpret::replay_leg_events(
+                    tx,
+                    tenant,
+                    settlement_id,
+                    &reference_for_replay,
+                )
+                .await?;
+                Ok((n, replayed))
             })
         })
         .await?;
+    let (written, replayed) = written;
 
-    println!("  ingest: settlement {settlement_id} {disposition} with {written} leg(s)");
+    println!(
+        "  ingest: settlement {settlement_id} {disposition} with {written} leg(s) — {replayed} \
+         harvested leg event(s) replayed"
+    );
     Ok(JobOutcome::Done)
+}
+
+#[cfg(test)]
+mod replica_tests {
+    use super::*;
+    use crate::keys::{DerivationLabel, MasterKeySource as _};
+    use crate::reads::{keys, Recorded, RecordedReads};
+    use codec::Encode;
+
+    /// 3(d) — THE REPLICA IS BUILT FROM THE SEAM'S READS, at the finalized head:
+    /// the same leaves through the recorded stand-in give the same root as a
+    /// tree built directly, and the tree knows the block the chain last
+    /// updated it at. With `confirm()` waiting for finality (3(a)), the next
+    /// act's replica read this way holds the previous act's leaf.
+    #[tokio::test]
+    async fn the_replica_is_built_from_the_seams_reads() {
+        crate::warm_dart_parameters();
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let did = [4u8; 32];
+        let leaves: Vec<Vec<u8>> = ["r-1", "r-2"]
+            .iter()
+            .map(|tag| {
+                let keys = source
+                    .confidential(&DerivationLabel::investor(tag))
+                    .unwrap();
+                let (state, _) = keys.inner().init_asset_state(3, 0, &did).unwrap();
+                state
+                    .current_commitment()
+                    .unwrap()
+                    .as_leaf_value()
+                    .unwrap()
+                    .encode()
+            })
+            .collect();
+
+        let mut direct = Replica::new(2).unwrap();
+        for l in &leaves {
+            direct
+                .insert(codec::Decode::decode(&mut &l[..]).unwrap())
+                .unwrap();
+        }
+        direct.set_block_number(77).unwrap();
+
+        let reads = RecordedReads::at(
+            25_871_126,
+            polymesh_api_client::BlockHash::from_slice(&[7u8; 32]),
+        )
+        .record(keys::ACCOUNT_TREE_HEIGHT, Recorded::U8(2))
+        .record(keys::NEXT_ACCOUNT_LEAF_INDEX, Recorded::U64(2))
+        .record(keys::account_leaf(0), Recorded::Bytes(leaves[0].clone()))
+        .record(keys::account_leaf(1), Recorded::Bytes(leaves[1].clone()))
+        .record(keys::ACCOUNT_TREE_LAST_UPDATE_BLOCK, Recorded::U32(77));
+        let replica = build_account_replica(&reads).await.expect("the replica");
+        assert_eq!(
+            replica.root().unwrap().encode(),
+            direct.root().unwrap().encode(),
+            "the same leaves, the same root"
+        );
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+    use crate::reads::{affirmation, keys, settlement, LegParty, Recorded, RecordedReads};
+
+    fn at() -> RecordedReads {
+        RecordedReads::at(
+            25_871_126,
+            polymesh_api_client::BlockHash::from_slice(&[7u8; 32]),
+        )
+    }
+
+    /// A settlement executed and awaiting its final acts — the state every
+    /// retried claim finds, and every counter update but the last.
+    fn executed(reference: &[u8; 32]) -> RecordedReads {
+        at().record(
+            keys::settlement_state(reference),
+            Recorded::Bytes(vec![settlement::EXECUTED]),
+        )
+    }
+
+    /// F5 — THE CHAIN SAYS WHEN A PARTY'S LEG IS ALREADY FINAL. A claim retried
+    /// after a lost result (#115) whose first attempt landed finds the
+    /// receiver's status Finalized on chain; the runner converges instead of
+    /// resubmitting a claim the pallet would refuse (`AlreadyFinalized`) and
+    /// failing the job over work already done.
+    #[tokio::test]
+    async fn the_chain_says_when_a_partys_leg_is_already_final() {
+        let reference = [0x5au8; 32];
+        // While another party's final act is owed, the party's own status says it.
+        for (status, expected) in [
+            (affirmation::FINALIZED, ChainSays::AlreadyFinal),
+            (affirmation::AFFIRMED, ChainSays::Proceed),
+            (affirmation::PENDING, ChainSays::Proceed),
+        ] {
+            let reads = executed(&reference).record(
+                keys::leg_affirmation_status(&reference, 0, LegParty::Receiver),
+                Recorded::U8(status),
+            );
+            assert_eq!(
+                party_already_final(&reads, &reference, 0, LegParty::Receiver)
+                    .await
+                    .unwrap(),
+                expected,
+                "status {status}"
+            );
+        }
+        // No status recorded for the party: nothing is final; proceed.
+        let reads = executed(&reference).record(
+            keys::leg_affirmation_status(&reference, 0, LegParty::Sender),
+            Recorded::Absent,
+        );
+        assert_eq!(
+            party_already_final(&reads, &reference, 0, LegParty::Sender)
+                .await
+                .unwrap(),
+            ChainSays::Proceed
+        );
+    }
+
+    /// THE LAST PARTY'S ACT PRUNED EVERY STATUS. The pallet's `finalize()`
+    /// removes the legs and every `LegAffirmationStatus` and leaves
+    /// `SettlementState = Finalized` — a counter update retried after the last
+    /// lost result finds no status at all. The state answers, and NO status is
+    /// read: none is recorded here, and a read nobody recorded is an error.
+    #[tokio::test]
+    async fn a_finalized_settlement_is_final_for_every_party_with_no_status_left() {
+        let reference = [0x5bu8; 32];
+        let reads = at().record(
+            keys::settlement_state(&reference),
+            Recorded::Bytes(vec![settlement::FINALIZED]),
+        );
+        assert_eq!(
+            party_already_final(&reads, &reference, 0, LegParty::Sender)
+                .await
+                .unwrap(),
+            ChainSays::AlreadyFinal
+        );
+    }
+
+    /// THE CHAIN COULD NOT BE ASKED — either read: an ERROR, never "proceed".
+    /// A blind resubmit is the thing this exists to end.
+    #[tokio::test]
+    async fn an_unreadable_answer_is_an_error_not_a_proceed() {
+        let reference = [0x5cu8; 32];
+        let reads = at().record(
+            keys::settlement_state(&reference),
+            Recorded::Unreadable("timed out".into()),
+        );
+        let err = party_already_final(&reads, &reference, 0, LegParty::Receiver)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("timed out"), "{err}");
+
+        let reads = executed(&reference).record(
+            keys::leg_affirmation_status(&reference, 0, LegParty::Receiver),
+            Recorded::Unreadable("timed out".into()),
+        );
+        let err = party_already_final(&reads, &reference, 0, LegParty::Receiver)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("timed out"), "{err}");
+    }
+
+    #[test]
+    fn the_word_the_runner_prints_is_the_constant() {
+        assert_eq!(LEG_FINALIZED, "LEG_FINALIZED");
+    }
 }
 
 #[cfg(test)]

@@ -116,16 +116,20 @@ function ChainAnswer({ settlement: s }: { settlement: JudgedExternal["settlement
   const link = s.reject ? (
     <>
       {" · "}
-      {/* THE INDEPENDENT WITNESS — built from the block hash the runner
-          stored, exactly as the chain panel builds every other link. */}
+      {/* THE INDEPENDENT WITNESS, BY BLOCK NUMBER (PR 10, 3(c)) — exactly as
+          the chain panel builds every other link. The stored hash is our
+          claim, shown beside it: at Sitting Six the hash-built link was dead
+          because the runner had stored an abandoned block's hash (F-S6-1). */}
       <a
-        href={`https://polymesh-testnet.subscan.io/block/${s.reject.blockHash}`}
+        href={`https://polymesh-testnet.subscan.io/block/${s.reject.blockNumber.toString()}`}
         className="underline"
         rel="noreferrer noopener"
         target="_blank"
       >
         open on subscan
       </a>
+      {" · block hash "}
+      <span className="font-mono">{truncate(s.reject.blockHash)}</span>
     </>
   ) : null;
   if (s.rejectedAt && s.reject) {

@@ -1907,7 +1907,20 @@ export const chainHoldingsEvents = pgTable(
      * the same coordinates (ruling 24).
      */
     eventIndex: integer("event_index").notNull(),
+    /**
+     * THE INGESTION CLOCK — when the interpreter wrote the row. Never
+     * repurposed: it says when we saw it, and `block_time` says when it
+     * happened.
+     */
     observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+    /**
+     * THE BLOCK'S OWN CLOCK (PR 10, item 7 — migration 0054). Written from the
+     * harvested event's `block_time` (0052) as the interpreter appends the
+     * delta; null for a row whose block was harvested before 0052 and for
+     * nothing else. 7.1's Q8 read an `observed_at` of 20:47:58Z for a block of
+     * 20:40:18Z and could not tell the reader which was which.
+     */
+    blockTime: timestamp("block_time", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [

@@ -1,6 +1,6 @@
 //! THE BOOT PROLOGUE — the command table and the refusal (Checkpoint C commit 16).
 use fiamora_chain_gateway::boot::{
-    class_of, prologue_with, NodeGate, RosterGate, Stdout, COMMANDS,
+    class_of, profile_line, prologue_with, Decrypts, NodeGate, RosterGate, Stdout, COMMANDS,
 };
 use fiamora_chain_gateway::watcher::roster_check;
 
@@ -86,11 +86,12 @@ fn only_the_json_emitters_are_payload_commands() {
     assert_eq!(payload, vec!["emit-health-json", "emit-signer-json"]);
 }
 
-/// The commands that dial nothing are exactly the five whose bodies never
-/// construct an `Api` — read from the tree when this was written; a sixth
-/// offline command is added here deliberately or not at all.
+/// The commands that dial nothing are exactly the six whose bodies never
+/// construct an `Api` — read from the tree when this was written; a seventh
+/// offline command is added here deliberately or not at all. The sixth,
+/// `bench-decrypt`, was (PR 10: a leg encrypted and decrypted in-process).
 #[test]
-fn the_offline_commands_are_the_five_that_dial_nothing() {
+fn the_offline_commands_are_the_six_that_dial_nothing() {
     let offline: Vec<&str> = COMMANDS
         .iter()
         .filter(|(_, c)| c.node == NodeGate::Offline)
@@ -101,11 +102,127 @@ fn the_offline_commands_are_the_five_that_dial_nothing() {
         vec![
             "config-check",
             "interpret-once",
+            "bench-decrypt",
             "requeue-due",
             "stranger-keys",
             "export-observer",
         ]
     );
+}
+
+/// PR 10, item 11 — THE COMMANDS THAT CAN DECRYPT are exactly the eight whose
+/// bodies reach a leg or balance decryption: the drain and the watcher (the
+/// runners' proof state opens legs through `try_open_leg`; the classifier's
+/// tier 2 trial-decrypts), the interpreter (`ingest_external` opens the
+/// created settlement's legs), the two harness commands that build a sender's
+/// proof or read a sender's state, the bench, and `vantage-read` (item 1: a
+/// leg opened from three keys we hold — the eighth, added deliberately, named
+/// in the G0 ruling). `decrypt-balance` confirms a candidate against the
+/// chain's leaf and decrypts nothing; `mediator-reject` builds its
+/// affirmation without opening the leg. Read from the tree when this was
+/// written; a ninth is added here deliberately or not at all.
+#[test]
+fn the_decrypting_commands_are_the_eight_that_reach_a_decrypt() {
+    let decrypting: Vec<&str> = COMMANDS
+        .iter()
+        .filter(|(_, c)| c.decrypts == Decrypts::Yes)
+        .map(|(n, _)| *n)
+        .collect();
+    assert_eq!(
+        decrypting,
+        vec![
+            "serve",
+            "watch-once",
+            "interpret-once",
+            "bench-decrypt",
+            "drain-once",
+            "sender-affirm",
+            "sender-state",
+            "vantage-read",
+        ]
+    );
+}
+
+/// THE BABY-STEPS TABLE IS BUILT ONCE PER PROCESS, ON ITS OWN LINE, after the
+/// roster and only for a command that can decrypt (F-10-G0-1: the first
+/// decryption of a process paid 23–43 s for `BabyStepsTable::new`, and the
+/// external cycle wore it as its own cost). A command that cannot decrypt
+/// never builds it: the warm-up closure is not called at all.
+#[test]
+fn a_decrypting_command_announces_the_baby_steps_table_after_the_roster() {
+    let mut lines: Vec<String> = Vec::new();
+    prologue_with(
+        "interpret-once",
+        roster_check,
+        matching_runtime,
+        no_record,
+        &mut |_, line: &str| lines.push(line.to_string()),
+        || Some(1234),
+    )
+    .expect("the prologue passes");
+    let roster = lines
+        .iter()
+        .position(|l| l.starts_with("roster       :"))
+        .expect("the roster line");
+    let warm = lines
+        .iter()
+        .position(|l| l == "baby-steps table: 1234 ms")
+        .expect("the warm-up line, with its own figure");
+    assert!(warm > roster, "after the roster: {lines:?}");
+
+    let mut lines: Vec<String> = Vec::new();
+    prologue_with(
+        "config-check",
+        roster_check,
+        matching_runtime,
+        no_record,
+        &mut |_, line: &str| lines.push(line.to_string()),
+        || panic!("a command that cannot decrypt must not build the table"),
+    )
+    .expect("the prologue passes");
+    assert!(
+        !lines.iter().any(|l| l.starts_with("baby-steps table")),
+        "{lines:?}"
+    );
+}
+
+/// PR 10, item 11 — THE BUILD PROFILE ON THE RUNTIME LINE. G0 measured the
+/// decrypt curve ~10× slower under debug (7 ms flat, the self-stop at 10^12)
+/// than under release (0.7 ms, 2^45), and the baby-steps table's build with
+/// it (1.2 s against 26 s); a figure pasted without its profile is half a
+/// figure. The word is the build's own (`cfg!(debug_assertions)`), and every
+/// runtime line ends with it — dialling, offline and exempt alike — so no
+/// other line moves.
+#[test]
+fn the_runtime_line_ends_with_the_build_profile() {
+    assert_eq!(profile_line(true), "profile : debug");
+    assert_eq!(profile_line(false), "profile : release");
+    let here = profile_line(cfg!(debug_assertions));
+    for command in ["chain-info", "config-check", "vendor-metadata"] {
+        let mut lines: Vec<String> = Vec::new();
+        prologue_with(
+            command,
+            roster_check,
+            matching_runtime,
+            no_record,
+            &mut |_, line: &str| lines.push(line.to_string()),
+            || None,
+        )
+        .expect("the prologue passes");
+        assert!(
+            lines[0].starts_with("runtime      :"),
+            "{command}: {lines:?}"
+        );
+        assert!(
+            lines[0].ends_with(&format!(" · {here}")),
+            "{command}: the runtime line carries the profile: {}",
+            lines[0]
+        );
+        assert!(
+            !lines.iter().skip(1).any(|l| l.contains("profile :")),
+            "{command}: nowhere else: {lines:?}"
+        );
+    }
 }
 
 /// An unknown command is the usage path: not announced, not refused here.
@@ -119,6 +236,7 @@ fn an_unknown_command_owes_no_prologue() {
         |_| anyhow::bail!("REFUSING: nor this"),
         no_record,
         &mut discard,
+        || None,
     )
     .expect("the usage path is gated by nothing");
 }
@@ -133,6 +251,7 @@ fn a_drifted_roster_refuses_a_checked_command() {
             matching_runtime,
             no_record,
             &mut discard,
+            || None,
         )
     })
     .expect_err("drift must refuse");
@@ -150,6 +269,7 @@ fn a_spec_mismatch_refuses_a_dialling_command_first() {
             |_| Ok((1, "polymesh_testnet".to_string())),
             no_record,
             &mut discard,
+            || None,
         )
     })
     .expect_err("a mismatch must refuse");
@@ -173,6 +293,7 @@ fn an_unreadable_runtime_does_not_refuse() {
             |node| anyhow::bail!("could not connect to {node}"),
             no_record,
             &mut discard,
+            || None,
         )
     })
     .expect("an unreadable node is the command's to judge");
@@ -187,6 +308,7 @@ fn an_offline_command_reports_the_vendored_spec() {
         |_| panic!("an offline command must not dial"),
         no_record,
         &mut discard,
+        || None,
     )
     .expect("offline needs no node");
 }
@@ -204,6 +326,7 @@ fn vendor_metadata_is_exempt_from_the_roster_refusal() {
         |_| Ok((1, "a chain that moved".to_string())),
         no_record,
         &mut discard,
+        || None,
     )
     .expect("the fix for a drifted roster and a stale artifact must be able to run");
     let exempt: Vec<&str> = COMMANDS
@@ -226,6 +349,7 @@ fn the_prologue_passes_on_the_committed_artifact() {
             matching_runtime,
             no_record,
             &mut discard,
+            || None,
         )
     })
     .expect("the committed roster is in the metadata and the runtime agrees");
@@ -268,7 +392,7 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
     );
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(
-        lines[0].starts_with("runtime      : vendored ") && lines[0].ends_with("(no node dialled)"),
+        lines[0].starts_with("runtime      : vendored ") && lines[0].contains("(no node dialled)"),
         "the runtime is the FIRST line, and config-check dials nothing: {stdout}"
     );
     assert!(
@@ -345,6 +469,7 @@ fn a_dialling_command_records_the_pair_before_the_mismatch_refuses() {
                 Ok(())
             },
             &mut discard,
+            || None,
         )
     })
     .expect_err("a spec mismatch still refuses");
@@ -378,6 +503,7 @@ fn an_unreadable_node_records_no_pair() {
                 Ok(())
             },
             &mut discard,
+            || None,
         )
     })
     .expect("an unreadable node is a line, not a verdict");
@@ -395,6 +521,7 @@ fn a_failed_pair_write_does_not_refuse() {
             matching_runtime,
             |_, _, _, _| Err(anyhow::anyhow!("connection refused")),
             &mut discard,
+            || None,
         )
     })
     .expect("the pair's write is best-effort");
@@ -414,6 +541,7 @@ fn a_failed_pair_write_is_announced_after_the_runtime_line() {
             matching_runtime,
             |_, _, _, _| Err(anyhow::anyhow!("connection refused")),
             &mut |_, line: &str| lines.push(line.to_string()),
+            || None,
         )
     })
     .expect("the pair's write is best-effort");
@@ -447,6 +575,7 @@ fn a_failed_pair_write_is_not_lost_when_the_command_refuses() {
             |_| Ok((vendored.spec_version + 10, vendored.spec_name.clone())),
             |_, _, _, _| Err(anyhow::anyhow!("connection refused")),
             &mut |_, line: &str| lines.push(line.to_string()),
+            || None,
         )
     })
     .expect_err("a spec mismatch still refuses");

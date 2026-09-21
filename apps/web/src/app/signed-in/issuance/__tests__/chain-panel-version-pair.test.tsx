@@ -83,10 +83,15 @@ describe("the chain panel renders the version pair with its vendored half", () =
     expect(html).not.toContain("MISMATCH");
   });
 
-  it("does not fake a worker pulse from the pair's clock", () => {
-    // The pair a hand command wrote sits on a row whose heartbeat is the epoch:
-    // the panel must read that as no live worker, not as a worker seen now.
+  it("reads the pair's epoch heartbeat as never — the absent row's own sentence", () => {
+    // The pair a hand command wrote sits on a row whose heartbeat is the epoch
+    // (`to_timestamp(0)`, the pair writer's insert value). The fact is the same
+    // as an absent row's — no worker has ever reported — so the words are the
+    // same (PR 10, item 10). `STALE — last seen 1789…s ago` counted seconds
+    // since 1970 and read as a worker that had stopped, which no worker had.
     const html = render({});
-    expect(html).toContain("STALE");
+    expect(html).toContain("no worker has ever reported — is `chain-gateway serve` running?");
+    expect(html).not.toContain("STALE");
+    expect(html).not.toContain("alive — last seen");
   });
 });

@@ -34,6 +34,15 @@ polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", 
   "serde",
 ] }
 
+# ALREADY IN THE LOCKFILE at 1.12.0 — `polymesh-dart` pulls rayon transitively for its
+# parallel discrete-log search, so naming it here moves no version. Named because
+# `vantage` runs each trial decryption inside a pool of its own (`ThreadPool::install`):
+# a trial a non-recipient's key starts has no bounded refusal in the crate and is
+# abandoned at the bound, and on the GLOBAL pool an abandoned search starved every
+# later legitimate decryption in the same process (measured: the sender's own leg,
+# 3 s and no answer, while two abandoned trials ran beside it).
+rayon = "1"
+
 # ── The chain ───────────────────────────────────────────────────────────────
 #
 # Apache-2.0. Chosen over raw subxt because the codegen ships bindings for

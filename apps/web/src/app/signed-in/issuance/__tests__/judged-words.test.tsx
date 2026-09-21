@@ -23,7 +23,10 @@ describe("the panel's history of refused external settlements (9a)", () => {
   const NOOP = async () => {};
   const REF = "0xea2601eb548f39a96ce3395bbbaefe2ab70909f159449daaf243e6bfcecce673";
   const HASH = `0x${"82".repeat(32)}`;
-  const SUBSCAN = `https://polymesh-testnet.subscan.io/block/${HASH}`;
+  // BY NUMBER (PR 10, 3(c)): a number resolves on the explorer once finality
+  // has passed, always; the hash is our claim, shown beside it to compare.
+  const SUBSCAN = "https://polymesh-testnet.subscan.io/block/25833034";
+  const HASH_SHOWN = "0x82828282…828282";
 
   function judged(
     over: Partial<JudgedExternal["settlement"]> = {},
@@ -75,11 +78,13 @@ describe("the panel's history of refused external settlements (9a)", () => {
   });
 
   describe("the chain's answer has four states — the verb from the harvest, the link from our evidence", () => {
-    it("rejected on chain, with the reject's block on subscan", () => {
+    it("rejected on chain, with the reject's block on subscan by number and the stored hash beside it", () => {
       const html = line([judged()]);
       expect(html).toContain("rejected on chain");
       expect(html).toContain("open on subscan");
       expect(html).toContain(`href="${SUBSCAN}"`);
+      expect(html, "the stored hash, abbreviated, beside the link").toContain(HASH_SHOWN);
+      expect(html, "never the hash in the href").not.toContain(`/block/${HASH}`);
     });
 
     it("reject submitted but not yet harvested — the link stays, the verb waits", () => {

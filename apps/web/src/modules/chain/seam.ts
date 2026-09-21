@@ -501,16 +501,35 @@ export class ChainSeam {
           // possible.
           .orderBy(asc(chainEvidence.blockNumber));
 
-        return rows.map(
-          (r): EvidenceRow => ({
-            step: r.step,
-            extrinsicHash: r.extrinsicHash ? `0x${r.extrinsicHash.toString("hex")}` : null,
-            blockNumber: r.blockNumber,
-            blockHash: `0x${r.blockHash.toString("hex")}`,
-            events: r.events,
-            observedAt: r.observedAt,
-          }),
-        );
+        // THE LATEST ROW PER STEP (PR 10, 3(b)). A correction is a second row
+        // for the same step — the service holds INSERT and no UPDATE on
+        // `chain_evidence` — so the panel shows the row observed last and
+        // counts the earlier ones it supersedes; two `mint_asset` lines for
+        // one mint would read as two mints.
+        const latest = new Map<string, { row: (typeof rows)[number]; superseded: number }>();
+        for (const r of rows) {
+          const held = latest.get(r.step);
+          if (!held) {
+            latest.set(r.step, { row: r, superseded: 0 });
+          } else if (r.observedAt.getTime() >= held.row.observedAt.getTime()) {
+            latest.set(r.step, { row: r, superseded: held.superseded + 1 });
+          } else {
+            held.superseded += 1;
+          }
+        }
+        return [...latest.values()]
+          .sort((a, b) => (a.row.blockNumber < b.row.blockNumber ? -1 : a.row.blockNumber > b.row.blockNumber ? 1 : 0))
+          .map(
+            ({ row: r, superseded }): EvidenceRow => ({
+              step: r.step,
+              extrinsicHash: r.extrinsicHash ? `0x${r.extrinsicHash.toString("hex")}` : null,
+              blockNumber: r.blockNumber,
+              blockHash: `0x${r.blockHash.toString("hex")}`,
+              events: r.events,
+              observedAt: r.observedAt,
+              superseded,
+            }),
+          );
       }),
       withTenant(ref.tenantId, async (tx) => {
         const [row] = await tx
@@ -974,7 +993,9 @@ export class ChainSeam {
         block_number: string | null;
         block_hash: Buffer | null;
         extrinsic_hash: Buffer | null;
-        observed_at: Date | string | null;
+        // NOT NULL on chain_evidence (0028): a row always says when it was
+        // observed, so no epoch stands in for one (F-9a-F1-3, PR 10 item 10).
+        observed_at: Date | string;
         leg_id: number | null;
         amount: string | null;
       };
@@ -1008,7 +1029,7 @@ export class ChainSeam {
                     blockNumber: BigInt(row.block_number),
                     blockHash: hex(row.block_hash),
                     extrinsicHash: row.extrinsic_hash ? hex(row.extrinsic_hash) : null,
-                    observedAt: asDate(row.observed_at) ?? new Date(0),
+                    observedAt: asDate(row.observed_at) ?? new Date(row.observed_at),
                   }
                 : null,
           };

@@ -30,9 +30,11 @@ measurement. They are cited **by name** at every criterion that relies on them,
 and both are discharged by **M2**.
 
 - **A1** — the refusal arc releases the sender's encumbrance exactly as the
-  protocol documents (reject → revert → released). Not yet exercised.
+  protocol documents (reject → revert → released).
+  *Discharged* — PR 10, Sitting Seven on `9e60ac5` (17–18 September 2026): the refusal arc on S4, record 3.1–3.8 — R1′ (763, 1) before the reject, R2′ (763, 1) after it, R3′ (900, 0) after the revert, every act final; `docs/gates/pr-10-vantage-table.md`, "The refusal arc's readings".
 - **A2** — the per-state decrypt vantage table matches the report's reading of
   the protocol.
+  *Discharged* — PR 10, Sitting Seven on `9e60ac5` (17–18 September 2026): `docs/gates/pr-10-vantage-table.md`.
 
 Until M2 files the measured table and the captured arc beside the spike report,
 **no criterion may treat A1 or A2 as established**, and none below does.
@@ -105,6 +107,12 @@ before the re-pin to `dart-v0.1.0`. The shape of the curve is the finding and
 will not have changed, but the numbers are **measured-at-main**. M2 re-measures
 on the pinned rev (ADR-0009 item 8). If the flat zone's edge moves materially,
 the ceiling is revisited as a founder ruling — it is not silently adjusted.
+
+*Re-measured* — PR 10, 16 September 2026: `docs/gates/pr-10-decrypt-curve.md`.
+The flat zone's edge is 2·10⁸ under release and 10⁸ under debug, by the rule
+the r1 ruling set (the largest measured amount whose median is within 2× of
+the median at 10²), both at or above the `main` measurement's 10⁸. The
+ceiling stands — ruled at G0, 15 September 2026.
 
 ### `decimals = 0` — chain amounts are token counts
 
@@ -586,6 +594,7 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   report. **This criterion is where A1 is discharged**; until it passes, every
   claim that rejection releases the encumbrance cites A1 by name and is not
   treated as established.
+  *Measured* — PR 10, Sitting Seven (record 3.8 — C41's three points): `docs/gates/pr-10-vantage-table.md`, from `docs/gates/pr-10-sitting-7-record.md`.
 - **C42 — The refusal cycle is an owned state machine.** `rejected → revert
   driven → reverted`, each transition written by the watcher, with `reverted`
   terminal only once the chain reports the settlement finalized.
@@ -667,6 +676,7 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   settlement-time **input contract**: what the mediator can see is what the
   mediator can judge. **This criterion is where A2 is discharged**; C34 and C36
   cite A2 until it passes.
+  *Measured* — PR 10, Sitting Seven (record 2.4a, 2.12a, 2.16.5): `docs/gates/pr-10-vantage-table.md`, from `docs/gates/pr-10-sitting-7-record.md`.
 
 ### Testing posture
 

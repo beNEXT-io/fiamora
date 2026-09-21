@@ -379,6 +379,13 @@
       "when": 1789163653650,
       "tag": "0053_the_pair_carries_its_own_clock",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1789541916849,
+      "tag": "0054_the_holdings_row_carries_its_own_clock",
+      "breakpoints": true
     }
   ]
 }

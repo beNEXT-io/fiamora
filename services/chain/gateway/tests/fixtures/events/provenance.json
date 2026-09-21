@@ -1,15 +1,16 @@
 {
- "what": "raw SCALE bytes of System.Events (Vec<EventRecord<RuntimeEvent>>) at each block's state, read once by state_getStorage(0x26aa\u2026c9d7, <hash>)",
+ "what": "raw SCALE bytes of System.Events (Vec<EventRecord<RuntimeEvent>>) at each block's state, read once by state_getStorage(0x26aa…c9d7, <hash>)",
  "node": "https://testnet-rpc.polymesh.live",
  "fetched_utc": "2026-09-11T21:40:33Z",
  "runtime_that_executed_them": 8001000,
  "purpose": "value-level corroboration that blocks produced under 8001000 decode with the 8001010 bindings (PR 9b, E1 commit 2)",
+ "hashes_verified_finalized": "all six block hashes equal chain_getBlockHash(number) on the finalized chain at head #25871126 (0xa414fcc3ef1a91366ee8971d4c40c2721f954fc06739814c362ceca78125fab8), read 2026-09-15T11:45:00Z — PR 10 G0 (F-10-r1-2): every fixture recorded from here is read at a finalized hash and says so",
  "blocks": {
   "25803994": {
    "hash": "0x28888f3aec053be763a3fe1ec96725d886ef48d995c9810153d651585c7e9b45",
    "bytes": 735,
    "sha256": "66a97edefd34e5c8dd7786e99539a2426d24c91465f58155a346d9fff91f74f2",
-   "carries": "SettlementCreated (S1 created; extrinsic 0x55c30e94\u2026)"
+   "carries": "SettlementCreated (S1 created; extrinsic 0x55c30e94…)"
   },
   "25805716": {
    "hash": "0xe39b4766d718ea42496b9310c2c8aaf7cf3ec5d916e6a4887a4c0583676581d0",
@@ -40,6 +41,19 @@
    "bytes": 462,
    "sha256": "87725cc9861fd256528392050931449de47a12a2a560a0690c54db99878cf466",
    "carries": "SenderCounterUpdated + SettlementStatusUpdated 03 (nonce 177)"
+  },
+  "25833256": {
+   "hash": "0xb4938a1b215c98dd8cc530574f4492cd36dbd9771c174d14f43b7ff5c77a4d1a",
+   "bytes": 735,
+   "sha256": "ba22df1de77bdf72989600ed9fce12d324d21268437d573506dca904ba38b932",
+   "carries": "SettlementCreated (stranger B's settlement, against our asset; its leg is encrypted for the platform seat, which no test seed holds)"
+  },
+  "25833460": {
+   "hash": "0xb1cebe4906ecbc7b1848bdb6247dfd8e265703de695befcca83b773f7be9ece7",
+   "bytes": 300,
+   "sha256": "f538167efb39a99c6cbad50ca055bea9facd603d8456da6f8550d4639974c995",
+   "carries": "SettlementStatusUpdated 03 + MediatorRejected (stranger B refused; the leg write the interpreter made before the leg row existed)"
   }
- }
+ },
+ "strangers": "blocks 25833256 and 25833460 are the two strangers' of Sitting Five (PR 10, G2, item 4 — F-S5C-1): read once at their CANONICAL hashes, chain_getBlockHash(number) on the finalized chain at head #25882136 (0x52b303059f8fb59c9f777d0df6c8145eec93f8c58f3bd994367c30df2cbad049), read 2026-09-16T06:43:52Z; the second's stored-at-inclusion hash was 0xeb2290…531a, a block the chain abandoned (F-S6-1)"
 }

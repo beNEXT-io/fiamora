@@ -27,6 +27,9 @@ fn main() -> Result<()> {
 
     match command.as_str() {
         "chain-info" => chain_info(),
+        // THE Q6 RE-MEASURE (PR 10, item 2). Offline: a leg encrypted and
+        // decrypted in-process, three vantages, the curve printed whole.
+        "bench-decrypt" => fiamora_chain_gateway::bench::run(),
         "config-check" => config_check(),
         "emit-health-json" => fiamora_chain_gateway::chain::emit_health_json(),
         "vendor-metadata" => fiamora_chain_gateway::chain::vendor_metadata(),
@@ -48,6 +51,18 @@ fn main() -> Result<()> {
             // EXIT 3 WHEN CAUGHT UP (P32, F-C2): the hand loop stops by itself.
             let outcome = fiamora_chain_gateway::chain::interpret_once()?;
             exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_pass(outcome))
+        }
+        // F-S6-1 (PR 10, 3(b)). The sweep reads every evidence row against the
+        // finalized chain and writes nothing; the correction writes ONE new row
+        // by id, on the architect's ruling — never a rewrite.
+        "evidence-sweep" => fiamora_chain_gateway::evidence::evidence_sweep(),
+        "evidence-correct" => {
+            let id = std::env::args().nth(2).unwrap_or_default();
+            if id.is_empty() {
+                eprintln!("usage: chain-gateway evidence-correct <chain_evidence row uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::evidence::evidence_correct(&id)
         }
         "drain-once" => {
             // An OPTIONAL job id (#121). Absent, the drain takes the next job as a
@@ -161,6 +176,17 @@ fn main() -> Result<()> {
             }
             fiamora_chain_gateway::chain::sender_state(&settlement)
         }
+        // C53'S READER — read-only, the vantage table's instrument (PR 10, item 1).
+        // Dials a node for the finalized head and the storage, so it keeps the
+        // walkthrough's company and stays out of the gate (C54).
+        "vantage-read" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway vantage-read <settlement-uuid | job-uuid>");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::vantage_read(&settlement)
+        }
         "export-observer" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
             if asset.is_empty() {
@@ -206,6 +232,9 @@ fn main() -> Result<()> {
             eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
             eprintln!(
                 "  sender-state <settlement|job>  a settlement's sender: balance, counter, leg amount"
+            );
+            eprintln!(
+                "  vantage-read <settlement|job>  a leg from three keys we hold, and a control, at the finalized head"
             );
             eprintln!(
                 "  sender-affirm <settlement>  HARNESS: build and submit our leg's affirmation"

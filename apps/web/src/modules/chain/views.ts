@@ -233,6 +233,12 @@ export interface EvidenceRow {
   readonly blockHash: string;
   readonly events: string;
   readonly observedAt: Date;
+  /**
+   * HOW MANY EARLIER ROWS OF THE SAME STEP THIS ONE SUPERSEDES (PR 10, 3(b)).
+   * `evidence-correct` writes a new row rather than rewriting the old one;
+   * the panel shows the latest per step and says the count in words.
+   */
+  readonly superseded: number;
 }
 
 /** One auditor/mediator slot, as the chain holds it. */
