@@ -30,7 +30,8 @@ measurement. They are cited **by name** at every criterion that relies on them,
 and both are discharged by **M2**.
 
 - **A1** — the refusal arc releases the sender's encumbrance exactly as the
-  protocol documents (reject → revert → released). Not yet exercised.
+  protocol documents (reject → revert → released).
+  *Discharged* — PR 10, Sitting Seven on `9e60ac5` (17–18 September 2026): the refusal arc on S4, record 3.1–3.8 — R1′ (763, 1) before the reject, R2′ (763, 1) after it, R3′ (900, 0) after the revert, every act final; `docs/gates/pr-10-vantage-table.md`, "The refusal arc's readings".
 - **A2** — the per-state decrypt vantage table matches the report's reading of
   the protocol.
   *Discharged* — PR 10, Sitting Seven on `9e60ac5` (17–18 September 2026): `docs/gates/pr-10-vantage-table.md`.
@@ -593,6 +594,7 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   report. **This criterion is where A1 is discharged**; until it passes, every
   claim that rejection releases the encumbrance cites A1 by name and is not
   treated as established.
+  *Measured* — PR 10, Sitting Seven (record 3.8 — C41's three points): `docs/gates/pr-10-vantage-table.md`, from `docs/gates/pr-10-sitting-7-record.md`.
 - **C42 — The refusal cycle is an owned state machine.** `rejected → revert
   driven → reverted`, each transition written by the watcher, with `reverted`
   terminal only once the chain reports the settlement finalized.
