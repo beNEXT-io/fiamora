@@ -534,17 +534,18 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
       [TENANT_A, ASSET_A],
     );
     const chainAssetId = asset[0].id as string;
-    // The stale row first (an inclusion's hash, observed a day ago), then its
-    // correction (the finalized hash, observed now) — same step, same block.
+    // The stale row first (an inclusion's hash, observed at the mint — Sitting
+    // Seven's 10 September), then its correction (the finalized hash, observed
+    // on the 18th) — same step, same block; the record's own clocks.
     for (const [hash, observed] of [
-      ["eb", "now() - interval '1 day'"],
-      ["b1", "now()"],
+      ["eb", "2026-09-10T14:21:00.702Z"],
+      ["b1", "2026-09-18T20:14:34.262Z"],
     ] as const) {
       await owner.query(
         `insert into chain_evidence
            (tenant_id, chain_asset_id, step, block_number, block_hash, events, observed_at)
-         values ($1, $2, 'mint_asset', 25833460, decode($3,'hex'), 'ConfidentialAssets(AssetMinted', ${observed})`,
-        [TENANT_A, chainAssetId, hash.repeat(32)],
+         values ($1, $2, 'mint_asset', 25833460, decode($3,'hex'), 'ConfidentialAssets(AssetMinted', $4)`,
+        [TENANT_A, chainAssetId, hash.repeat(32), observed],
       );
     }
     await owner.query(
@@ -559,7 +560,13 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
     const mint = panel?.evidence.find((e) => e.step === "mint_asset");
     expect(mint?.blockHash, "the LATEST row's hash — the correction's").toBe(`0x${"b1".repeat(32)}`);
     expect(mint?.superseded, "one earlier row superseded").toBe(1);
-    expect(panel?.evidence.find((e) => e.step === "create_asset")?.superseded).toBe(0);
+    // 9(a): the act's first observation is the STALE row's clock; the
+    // correction's is `observedAt`. Two clocks, both kept.
+    expect(mint?.firstObservedAt.toISOString(), "the earliest row's observation").toBe("2026-09-10T14:21:00.702Z");
+    expect(mint?.observedAt.toISOString(), "the latest row's observation").toBe("2026-09-18T20:14:34.262Z");
+    const create = panel?.evidence.find((e) => e.step === "create_asset");
+    expect(create?.superseded).toBe(0);
+    expect(create?.firstObservedAt.getTime(), "one row: the two clocks are one").toBe(create?.observedAt.getTime());
   });
 
   it("reports the chain-read supply as NULL rather than echoing the request (C48a)", async () => {

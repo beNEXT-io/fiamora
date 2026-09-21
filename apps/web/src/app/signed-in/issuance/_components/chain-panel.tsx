@@ -92,8 +92,16 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
             {evidence.map((row) => (
               <li key={`${row.step}-${row.blockNumber}`} className="flex flex-col gap-0.5">
                 <span className="text-xs font-medium">{row.step}</span>
+                {/* THE ACT FIRST, THE CORRECTION SECOND (PR 11, 9(a)). The
+                    leading clock is the step's earliest observation — seconds
+                    after the block; the table holds no block time, so the
+                    line says "first observed" and no more. A correction's
+                    clock follows, labelled, only when a row was superseded:
+                    led by it, asset 38 read as created on the 18th (6.10). */}
                 <span className="font-mono text-xs text-neutral-600">
-                  {`block ${row.blockNumber.toString()} · ${row.observedAt.toISOString()}`}
+                  {`block ${row.blockNumber.toString()} · first observed ${clock(row.firstObservedAt)}${
+                    row.superseded > 0 ? ` · corrected ${clock(row.observedAt)}` : ""
+                  }`}
                 </span>
                 <span className="font-mono text-xs text-neutral-500">
                   {row.extrinsicHash ? `extrinsic ${truncate(row.extrinsicHash)}` : "extrinsic hash not recorded"}
@@ -400,11 +408,13 @@ export function versionPairLine(o: ServiceObservation): string {
   const vendored = o.vendoredSpecVersion;
   const mismatch = vendored != null && spec != null && vendored !== spec;
   const head = `spec ${spec} · vendored ${vendored ?? "(not recorded)"} · dart ${(o.dartRev ?? "").slice(0, 8)}`;
-  const tail =
-    o.versionPairBy && o.versionPairAt
-      ? ` — by ${o.versionPairBy} at ${o.versionPairAt.toISOString().replace(/\.\d{3}Z$/, "Z")}`
-      : "";
+  const tail = o.versionPairBy && o.versionPairAt ? ` — by ${o.versionPairBy} at ${clock(o.versionPairAt)}` : "";
   return `${mismatch ? "MISMATCH: " : ""}${head}${tail}`;
+}
+
+/** UTC to the second, `2026-09-10T14:05:06Z` — the panel's one clock format. */
+function clock(d: Date): string {
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 function Field({ label, value, mono }: { label: string; value: string; mono?: boolean }) {

@@ -232,6 +232,15 @@ export interface EvidenceRow {
   readonly blockNumber: bigint;
   readonly blockHash: string;
   readonly events: string;
+  /**
+   * THE ACT'S FIRST OBSERVATION (PR 11, 9(a)): the earliest `observed_at`
+   * among the step's rows — a row recorded at inclusion is seconds after the
+   * block, so this is the nearest thing the table holds to the act's clock
+   * (`chain_evidence` has no block time; shape A, R3). Equal to `observedAt`
+   * when nothing was superseded.
+   */
+  readonly firstObservedAt: Date;
+  /** The LATEST row's observation — a correction's clock, when there was one. */
   readonly observedAt: Date;
   /**
    * HOW MANY EARLIER ROWS OF THE SAME STEP THIS ONE SUPERSEDES (PR 10, 3(b)).
