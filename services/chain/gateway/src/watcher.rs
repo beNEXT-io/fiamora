@@ -1352,11 +1352,23 @@ pub async fn harvest_range(
     from: i64,
     to: i64,
 ) -> Result<ScanReport> {
+    admit_range(from, to, cursor(db).await?)?;
+    let (_, head) = source.finalized_head().await?;
+    admit_head(to, head)?;
+    scan_window(db, source, seat, from, to, head).await
+}
+
+/// `harvest-range`'s refusals that need no node — PURE, so every arm has a
+/// table row that can go red (rule 15; the G3 review found the no-cursor arm
+/// reached by nothing while it guarded the hazard the command's doc names).
+/// The cursor is passed in, not read, for the same reason: the one database
+/// the tests share always has one.
+pub(crate) fn admit_range(from: i64, to: i64, cursor: Option<i64>) -> Result<i64> {
     anyhow::ensure!(
         0 < from && from <= to,
         "harvest-range {from} {to}: the range must run forward from a positive block"
     );
-    let Some(cursor) = cursor(db).await? else {
+    let Some(cursor) = cursor else {
         anyhow::bail!(
             "harvest-range refused: no watcher cursor — a cold database would take {to} as its \
              cursor and the watcher would start there. Run watch-once first; harvest-range \
@@ -1369,12 +1381,19 @@ pub async fn harvest_range(
          that is watch-once's window. harvest-range backfills below the cursor and leaves it \
          where it is."
     );
-    let (_, head) = source.finalized_head().await?;
+    Ok(cursor)
+}
+
+/// The one refusal that needs the node: a range past the finalized head.
+/// Redundant while the cursor sits at or below the head, which is every
+/// honest state — kept because a cursor above the head is exactly the
+/// dishonest one, and the head is read anyway for the halt line.
+pub(crate) fn admit_head(to: i64, head: i64) -> Result<()> {
     anyhow::ensure!(
         to <= head,
         "harvest-range refused: the range reaches {to}, past the finalized head {head}"
     );
-    scan_window(db, source, seat, from, to, head).await
+    Ok(())
 }
 
 /// THE WINDOW ITSELF — `from..=to`, each block fetched, harvested, classified
@@ -2520,18 +2539,29 @@ mod tests {
     /// (it is a singleton other tests push upward, so "not lowered into the
     /// range" is the assertable fact); the same range again writes nothing new
     /// (idempotent by the coordinates' unique key); a range reaching above the
-    /// cursor refused in words before a block is read. Lane 8 of the tier
-    /// fixture, block lane 10 (rule 27).
+    /// cursor refused in words before a block is read; a range past the head
+    /// refused after the one head read. Lane 8 of the tier fixture.
+    ///
+    /// THE COLD LANE (rule 27). The blocks are 900 and 901 and the cursor is
+    /// planted at 1,000 under `greatest()`: every `fresh_base` lane starts at
+    /// the live maximum plus 1,000, so nothing here can win the singleton
+    /// cursor from the lane-9 test that asserts its exact value — a first
+    /// draft at lane 10 + 500 did exactly that, and the G3 review caught it.
+    /// The rows this lane wrote last time are swept first, so a second run
+    /// against an un-replayed database harvests them afresh.
     #[tokio::test]
     async fn a_harvest_range_below_the_cursor_writes_the_rows_and_leaves_the_cursor() {
         let (Some(db), Some(owner)) = (db().await, owner().await) else {
             return;
         };
         let (_tenant, ours, _) = seed_tier_fixture(&owner, 8).await;
-        // THE CURSOR, ABOVE THE RANGE: pushed to a lane of this test's own so
-        // the range below it is below it whatever else is running.
-        let base = fresh_base(&db, 10).await;
-        let cursor_at = base + 500;
+        const COLD_CURSOR: i64 = 1_000;
+        let (from, to) = (900_i64, 901_i64);
+        sqlx::query("delete from chain_events where settlement_ref = $1")
+            .bind(ours.to_vec())
+            .execute(&owner)
+            .await
+            .expect("sweep this lane's rows");
         db.untenanted_transaction(move |tx| {
             Box::pin(async move {
                 sqlx::query(
@@ -2540,15 +2570,14 @@ mod tests {
                      on conflict (id) do update
                         set last_finalized_block = greatest(chain_watcher_cursor.last_finalized_block, $1)",
                 )
-                .bind(cursor_at)
+                .bind(COLD_CURSOR)
                 .execute(&mut **tx)
                 .await?;
                 Ok(())
             })
         })
         .await
-        .expect("the cursor above the range");
-        let (from, to) = (base + 1, base + 2);
+        .expect("a cursor, at least the cold one");
 
         let mut created = ours.to_vec();
         created.push(0); // memo: empty
@@ -2561,7 +2590,7 @@ mod tests {
         events.insert(to, vec![record_bytes(8, &affirmed)]);
         let chain = FakeChain {
             first: from - 1,
-            head: cursor_at + 100,
+            head: COLD_CURSOR + 100,
             events,
             calls: std::sync::atomic::AtomicU64::new(0),
             time_calls: std::sync::atomic::AtomicU64::new(0),
@@ -2571,6 +2600,10 @@ mod tests {
             .confidential(&crate::keys::DerivationLabel::platform_tier0())
             .expect("the platform seat");
         let before = cursor(&db).await.expect("read").expect("a cursor");
+        assert!(
+            before >= COLD_CURSOR,
+            "greatest() kept the cursor at or above the cold one"
+        );
 
         let report = harvest_range(&db, &chain, &seat.inner().enc, from, to)
             .await
@@ -2608,9 +2641,10 @@ mod tests {
         .expect("count");
         assert_eq!(rows_again, 2, "no third row");
 
-        // ABOVE THE CURSOR: refused in words, no block read.
+        // ABOVE THE CURSOR: refused in words, no block read — and no race: a
+        // range ending at i64::MAX is above whatever the singleton reads.
         let reads_before = chain.calls.load(std::sync::atomic::Ordering::SeqCst);
-        let err = harvest_range(&db, &chain, &seat.inner().enc, cursor_at + 1, cursor_at + 2)
+        let err = harvest_range(&db, &chain, &seat.inner().enc, i64::MAX - 1, i64::MAX)
             .await
             .expect_err("a range above the cursor is watch-once's");
         assert!(
@@ -2622,10 +2656,53 @@ mod tests {
             reads_before,
             "refused before a block was read"
         );
+        // PAST THE HEAD: the head read (two calls, as the fake counts it) and
+        // then the refusal — no block read.
+        let short = FakeChain {
+            first: from - 1,
+            head: from - 1,
+            events: std::collections::BTreeMap::new(),
+            calls: std::sync::atomic::AtomicU64::new(0),
+            time_calls: std::sync::atomic::AtomicU64::new(0),
+            runtime: None,
+        };
+        let err = harvest_range(&db, &short, &seat.inner().enc, from, to)
+            .await
+            .expect_err("a range past the finalized head");
+        assert!(
+            format!("{err:#}").contains("past the finalized head"),
+            "{err:#}"
+        );
+        assert_eq!(
+            short.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the head read and nothing else"
+        );
         // AND A RANGE THAT RUNS BACKWARD.
         assert!(harvest_range(&db, &chain, &seat.inner().enc, to, from)
             .await
             .is_err());
+    }
+
+    /// THE REFUSALS' TABLE — every arm of `admit_range` and `admit_head`,
+    /// without a database, so the no-cursor arm (which the shared database
+    /// can never show: it always has one) is proven to exist.
+    #[test]
+    fn harvest_range_refuses_each_shape_in_its_own_words() {
+        let words = |r: Result<i64>| format!("{:#}", r.expect_err("refused"));
+        assert!(words(admit_range(0, 5, Some(100))).contains("positive block"));
+        assert!(words(admit_range(6, 5, Some(100))).contains("run forward"));
+        assert!(words(admit_range(1, 5, None)).contains("no watcher cursor"));
+        assert!(words(admit_range(1, 101, Some(100))).contains("above the watcher's cursor 100"));
+        assert_eq!(
+            admit_range(1, 100, Some(100)).expect("at the cursor is below it"),
+            100
+        );
+        assert!(
+            format!("{:#}", admit_head(101, 100).expect_err("past the head"))
+                .contains("past the finalized head 100")
+        );
+        admit_head(100, 100).expect("at the head");
     }
 
     /// P31 — THE REPORT'S READ COUNT IS WHAT THE SOURCE WAS ASKED.
@@ -2893,6 +2970,92 @@ mod tests {
         assert!(
             i64::from(max) >= on_chain,
             "the bound must not exclude an asset we issued ({max} < {on_chain})"
+        );
+    }
+
+    /// THE SUPPLIES ARE READ FROM THE CHAIN'S COLUMN, PER ASSET, AND REACH THE
+    /// PRE-FILTER (PR 11, 5(b); R25 (i)). The G3 review found this map asserted
+    /// only as literals: had `seat_catalogue` left it empty, every database
+    /// test stayed green — they encrypt hidden ids — while production dropped
+    /// every revealed-id leg of ours as `ForeignAsset`. So: two assets planted
+    /// (rule 16), one with `chain_total_supply` set to a figure that DIFFERS
+    /// from platform's `supply` (rule 20 — the pair that diverges), the map
+    /// read from the database, and a revealed leg of ours carried through
+    /// `prefilter` to `Try` under that chain-read bound. Tier lanes 9 and 10.
+    #[tokio::test]
+    async fn the_catalogue_reads_each_supply_from_the_chain_column_and_the_prefilter_uses_it() {
+        use polymesh_dart::{AssetState, Leg, LegConfig, PolymeshLimits};
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            return;
+        };
+        crate::warm_dart_parameters();
+        let (_, _, ours) = seed_tier_fixture(&owner, 9).await;
+        let (_, _, other) = seed_tier_fixture(&owner, 10).await;
+        // The chain's figure, divergent from platform's 500: the coalesce must
+        // pick it. The other asset keeps a null chain column, so it falls to 500.
+        sqlx::query(
+            "update chain_assets set chain_total_supply = 499 where on_chain_asset_id = $1",
+        )
+        .bind(ours)
+        .execute(&owner)
+        .await
+        .expect("the chain-read supply");
+        let ours = u32::try_from(ours).expect("an on-chain id");
+        let other = u32::try_from(other).expect("an on-chain id");
+
+        let catalogue = seat_catalogue(&db).await.expect("catalogue");
+        assert_eq!(
+            catalogue.supplies.get(&ours),
+            Some(&499),
+            "the chain's column, not platform's supply: {:?}",
+            catalogue.supplies
+        );
+        assert_eq!(
+            catalogue.supplies.get(&other),
+            Some(&500),
+            "no chain figure yet — platform's supply stands in: {:?}",
+            catalogue.supplies
+        );
+        assert!(catalogue.max_supply().expect("some supply") >= 500);
+
+        // THE PATH PRODUCTION TAKES: a revealed leg of ours, under the map the
+        // database gave us, is tried under its own supply — not skipped.
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("our platform seat");
+        let sender = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::issuer("sender"))
+            .expect("a sender");
+        let receiver = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::investor("receiver"))
+            .expect("a receiver");
+        let p = seat.inner().public_keys();
+        let state = AssetState::new::<PolymeshLimits>(ours, &[(p.acct, p.enc)], &[p.enc])
+            .expect("an asset state");
+        let (enc_keys, med_keys) = state
+            .get_encryption_and_mediator_keys()
+            .expect("the seat's keys");
+        let leg = Leg::new(
+            sender.inner().public_keys().enc,
+            receiver.inner().public_keys().enc,
+            ours,
+            250,
+        )
+        .expect("a leg");
+        let config = LegConfig {
+            reveal_asset_id: true,
+            ..Default::default()
+        };
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let (_, revealed, _) = leg
+            .encrypt(&mut rng, config.into(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt the leg");
+        assert_eq!(
+            prefilter(&catalogue, &revealed).expect("the id decodes"),
+            Prefilter::Try {
+                max_amount: Some(499)
+            },
+            "a revealed id of ours is tried under the chain-read supply"
         );
     }
 
@@ -3215,9 +3378,11 @@ mod tests {
     }
 
     /// THE OUTER CAP (rule 20 → a print; R8, R25(iii)): a trial that spends
-    /// the bound is `Undecided`, naming the bound, and the event waits for the
-    /// next cycle — never a verdict. The trial is injected so the test costs
-    /// milliseconds, not the ten seconds the watcher allows.
+    /// the bound is `Undecided`, naming the bound — never a verdict, and never
+    /// a retry: the block is harvested, the cursor moves on, the interpreter's
+    /// ingest is the second look (`bound_spent_why`). A trial that DIES is not
+    /// a spent bound. The trials are injected so the test costs milliseconds,
+    /// not the ten seconds the watcher allows.
     #[test]
     fn a_trial_that_spends_the_bound_is_undecided_naming_it() {
         let bound = Duration::from_millis(200);

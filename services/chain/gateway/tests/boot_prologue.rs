@@ -512,9 +512,12 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
 
 /// PR 11, item 6 — `key-of` PRINTS TWO PUBLIC HALVES AND NEVER THE SEED (C8):
 /// the account and encryption keys derived for the label from the seed the
-/// spawn sets, rendered as the tables hold them; the seed's hex appears
-/// nowhere on either channel. A label outside the three namespaces is
-/// refused in words.
+/// spawn sets, rendered as the tables hold them; neither the master's hex nor
+/// THE LABEL'S DERIVED SEED appears on either channel — the G3 review found
+/// the first draft swept for the master alone, and the most plausible leak
+/// from a command whose whole job is deriving a label's key is the derived
+/// seed (`export_seed_hex`'s bytes, which `export-observer` refuses to put on
+/// stdout). A label outside the three namespaces is refused in words.
 #[test]
 fn key_of_prints_the_two_public_keys_and_never_the_seed() {
     use fiamora_chain_gateway::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
@@ -526,13 +529,19 @@ fn key_of_prints_the_two_public_keys_and_never_the_seed() {
         "{stdout}\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let expected = EnvMasterSeed::new("11".repeat(32))
-        .confidential(&DerivationLabel::issuer(
-            "c1f4c190-1db3-43db-9204-b534f9bb2f9a",
-        ))
+    let master = EnvMasterSeed::new("11".repeat(32));
+    let parsed = DerivationLabel::issuer("c1f4c190-1db3-43db-9204-b534f9bb2f9a");
+    let expected = master
+        .confidential(&parsed)
         .expect("derives")
         .public_key_bytes()
         .expect("the public halves");
+    let derived_seed = master.export_seed_hex(&parsed).expect("the label's seed");
+    assert_ne!(
+        derived_seed.as_str(),
+        "11".repeat(32),
+        "the derived seed is its own bytes, so the sweep below is a second sweep"
+    );
     assert!(
         stdout.contains(&format!("label      : {label}")),
         "{stdout}"
@@ -545,11 +554,21 @@ fn key_of_prints_the_two_public_keys_and_never_the_seed() {
         stdout.contains(&format!("encryption : 0x{}", hex::encode(&expected.1))),
         "{stdout}"
     );
-    let seed = "11".repeat(32);
-    assert!(
-        !stdout.contains(&seed) && !String::from_utf8_lossy(&out.stderr).contains(&seed),
-        "the seed leaked"
-    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for (what, secret) in [
+        ("the master seed", "11".repeat(32)),
+        ("the label's derived seed", derived_seed.to_string()),
+    ] {
+        let lower = secret.to_ascii_lowercase();
+        let upper = secret.to_ascii_uppercase();
+        assert!(
+            !stdout.contains(&lower)
+                && !stdout.contains(&upper)
+                && !stderr.contains(&lower)
+                && !stderr.contains(&upper),
+            "{what} leaked"
+        );
+    }
     assert!(
         stdout
             .lines()

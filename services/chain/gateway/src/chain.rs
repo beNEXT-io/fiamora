@@ -2749,6 +2749,7 @@ pub async fn harvest_range(from: &str, to: &str) -> Result<()> {
     }
 
     let node_ws = config.node_ws.clone();
+    let connecting = std::time::Instant::now();
     let api = crate::watcher::retry_connect(
         crate::watcher::Backoff::WATCH,
         "harvest-range",
@@ -2765,8 +2766,15 @@ pub async fn harvest_range(from: &str, to: &str) -> Result<()> {
         |line| eprintln!("{line}"),
     )
     .await?;
+    // THE COST LINE'S CONNECT AND PROLOGUE ARE MEASURED, as watch-once's are
+    // (P31): the rehearsal's line read `connect 0 ms, prologue 0 ms` after a
+    // first dial that had timed out at 20 s — figures never taken, printed as
+    // if they had been. The connect here spans the retries.
+    let connect_ms = u64::try_from(connecting.elapsed().as_millis()).unwrap_or(u64::MAX);
     let seat = master.confidential(&DerivationLabel::platform_tier0())?;
-    let report = crate::watcher::harvest_range(&db, &api, &seat.inner().enc, from, to).await?;
+    let mut report = crate::watcher::harvest_range(&db, &api, &seat.inner().enc, from, to).await?;
+    report.connect_ms = connect_ms;
+    report.prologue_ms = crate::boot::prologue_elapsed_ms().unwrap_or(0);
     report_cycle(&report);
     match crate::watcher::cursor(&db).await? {
         Some(c) => println!("cursor  : block {c} (after — untouched by construction)"),
@@ -4898,9 +4906,11 @@ async fn sender_of(
         })
         .await?;
     if let Some(entity) = issuer {
-        // THE ENTITY, NOT A STORED LABEL STRING. `DerivationLabel` has no
-        // `from_string` and should not: its constructors are the invariant, so a
-        // label always has the shape its kind promises.
+        // THE ENTITY, NOT A STORED LABEL STRING. `DerivationLabel::parse` is
+        // `key-of`'s argument door and canonicalises through these same
+        // constructors; a stored string never becomes a key here. The
+        // constructors are the invariant, so a label always has the shape its
+        // kind promises.
         return Ok(LegSender::Ours(crate::keys::DerivationLabel::issuer(
             &entity.to_string(),
         )));
@@ -5075,7 +5085,7 @@ pub async fn sender_withdraw(settlement: &str) -> Result<()> {
     let tenant = located.tenant;
 
     #[allow(clippy::type_complexity)]
-    let header: Option<(Vec<u8>, uuid::Uuid, Option<i64>, String)> = db
+    let header: Option<(Option<Vec<u8>>, uuid::Uuid, Option<i64>, String)> = db
         .with_tenant(tenant, move |tx| {
             Box::pin(async move {
                 let row = sqlx::query_as(
@@ -5095,6 +5105,15 @@ pub async fn sender_withdraw(settlement: &str) -> Result<()> {
         .await?;
     let Some((reference, chain_asset_id, on_chain, domain_state)) = header else {
         anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+    // NULL UNTIL `SettlementCreated` — the column is nullable, and a settlement
+    // whose create_settlement never confirmed is refused in the command's
+    // words, as `sender_affirm` refuses it, not in sqlx's.
+    let Some(reference) = reference else {
+        anyhow::bail!(
+            "settlement {settlement_id} has no on-chain reference yet — its create_settlement \
+             has not confirmed, so there is no affirmation to withdraw"
+        );
     };
     let on_chain = on_chain
         .context("the settlement's asset has no on-chain id — its burst never completed")
@@ -5130,8 +5149,13 @@ pub async fn sender_withdraw(settlement: &str) -> Result<()> {
     let (leg_id, party_key, amount) = legs.into_iter().next().expect("one leg");
     let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
     let amount = crate::widths::tokens(amount)?;
-    let label = match sender_of(&db, tenant, party_key.clone()).await? {
-        LegSender::Ours(label) => label,
+    // `is_issuer` IS BOUND HERE, IN THE ARM THAT FOUND THE KEY (rule 26): the
+    // runner's revert does the same, and a bare `true` sixty lines from the
+    // match is the drift its tombstone warns of — build the `Unbuilt` arm one
+    // day and the literal would open an investor sender with a mint it never
+    // received.
+    let (label, is_issuer) = match sender_of(&db, tenant, party_key.clone()).await? {
+        LegSender::Ours(label) => (label, true),
         LegSender::Unbuilt(table) => anyhow::bail!(
             "REFUSING: leg {leg_id}'s sender is a key we custody in {table}, and no revert \
              path exists for that account kind"
@@ -5162,10 +5186,16 @@ pub async fn sender_withdraw(settlement: &str) -> Result<()> {
         Withdrawable::Proceed => {
             println!("chain     : Pending at finalized #{head_number} · sender's leg Affirmed")
         }
-        Withdrawable::NotPending(state) => anyhow::bail!(
+        Withdrawable::NotPending(None) => anyhow::bail!(
+            "REFUSING: the chain holds no settlement under this reference at finalized \
+             #{head_number} — check the reference before the state: a planted row's bytes, \
+             or a settlement already finalized and pruned"
+        ),
+        Withdrawable::NotPending(Some(state)) => anyhow::bail!(
             "REFUSING: the chain does not read Pending for this settlement at finalized \
-             #{head_number} (state byte {state:?}) — a withdrawal reverts a Pending affirmation \
-             and nothing else"
+             #{head_number} (state byte {state:#04x}) — a withdrawal reverts a Pending \
+             affirmation and nothing else; if this is your own withdrawal already landed, the \
+             harvest says so"
         ),
         Withdrawable::SenderNotAffirmed(status) => anyhow::bail!(
             "REFUSING: the sender's leg is not Affirmed on chain at finalized #{head_number} \
@@ -5192,7 +5222,7 @@ pub async fn sender_withdraw(settlement: &str) -> Result<()> {
         &tree,
         &spent,
         &registry,
-        true,
+        is_issuer,
     )
     .await?;
     println!(
@@ -6450,6 +6480,17 @@ pub fn overridden_lookup(lookup: &str) -> String {
     )
 }
 
+/// WHAT THE INDEX ANSWERS ONCE THE NODE IS REACHED, BEFORE IT IS ASKED: the
+/// override's `Unreadable`, or `None` — ask the chain. Pure, and the arm a
+/// dead socket cannot produce: the gate has no node, so `account_for`'s
+/// override arm was reached by no test (the G3 review, tests-guards lens) —
+/// the decision is lifted here so it has one, as `withdrawable` takes its
+/// override as a parameter. What stays untested under the gate is only that
+/// `account_for` consults this after its dial, which the hand drive proves.
+pub fn override_after_connect(fail: bool) -> Option<PartyLookup> {
+    fail.then(|| PartyLookup::Unreadable(overridden_lookup("EncryptionKeyAccount")))
+}
+
 impl PartyIndex for ChainPartyIndex<'_> {
     async fn account_for(
         &mut self,
@@ -6474,10 +6515,8 @@ impl PartyIndex for ChainPartyIndex<'_> {
         };
         // THE OVERRIDE, AFTER THE CONNECT (item 11): "could not ask" with the
         // node reachable — the arm a dead socket cannot produce.
-        if self.fail {
-            return Ok(PartyLookup::Unreadable(overridden_lookup(
-                "EncryptionKeyAccount",
-            )));
+        if let Some(overridden) = override_after_connect(self.fail) {
+            return Ok(overridden);
         }
         match api
             .query()

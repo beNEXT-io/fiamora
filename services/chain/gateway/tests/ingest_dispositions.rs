@@ -514,7 +514,7 @@ async fn an_absent_party_reaches_unindexed_on_the_third_drain() {
 #[tokio::test]
 async fn the_fail_lookup_override_speaks_only_after_the_connect() {
     use fiamora_chain_gateway::chain::{
-        overridden_lookup, ChainPartyIndex, PartyIndex, PartyLookup,
+        overridden_lookup, override_after_connect, ChainPartyIndex, PartyIndex, PartyLookup,
     };
     let key = {
         use fiamora_chain_gateway::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
@@ -539,6 +539,19 @@ async fn the_fail_lookup_override_speaks_only_after_the_connect() {
     assert!(
         words.contains("the connect succeeded and the lookup was made to fail"),
         "{words}"
+    );
+    // THE ARM ITSELF (the G3 review: the dead socket returns before the
+    // override is consulted, so the arm was reached by nothing). Pure now:
+    // set, the override's Unreadable in its own words; unset, ask the chain.
+    match override_after_connect(true) {
+        Some(PartyLookup::Unreadable(why)) => assert_eq!(why, words),
+        Some(PartyLookup::Found(_)) | Some(PartyLookup::Absent) | None => {
+            panic!("the override answers Unreadable before the chain is asked")
+        }
+    }
+    assert!(
+        override_after_connect(false).is_none(),
+        "no override: the chain is asked"
     );
 }
 

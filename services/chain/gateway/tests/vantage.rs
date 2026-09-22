@@ -1,14 +1,17 @@
 //! PR 10, item 1 — THE VANTAGE TABLE'S DECRYPTIONS, measured offline.
 //!
-//! A binary of its own, deliberately: a trial that a key which is not a
-//! recipient's starts has no bounded refusal in polymesh-dart's `decrypt`
-//! path (at `76f766f` as at `bbfb31e`: the amount search runs to the
-//! `max_amount` bound, `None` here at the pin move — PR 10's "2^48 per chunk"
-//! mechanism was withdrawn by the founder; the cost is the search, not a
-//! chunking), so `vantage` abandons it at the bound and the thread runs on
-//! until its process exits. In the lib
-//! suite's process it would run beside two hundred other tests; here it dies
-//! with this binary. No database, no node: the leg is built with the test
+//! A binary of its own, deliberately: a key that is not a party's is turned
+//! away at the door in milliseconds (`is_party` at `76f766f`, PR 11 5(c) —
+//! the investor door by the encryption key, the auditor door with the
+//! catalogue's closure), and the seat's own trial runs under the pre-filter's
+//! supply bound, as the watcher's tier 2 opens a leg (5(b)). What remains
+//! unbounded is polymesh-dart's `decrypt` path itself: a trial that reaches
+//! it with no bound (PR 10's "2^48 per chunk" mechanism was withdrawn by the
+//! founder; the cost is the search, not a chunking) runs to the amount bound
+//! or to `vantage`'s 10 s cap, and a thread abandoned at the cap runs on
+//! until its process exits. In the lib suite's process it would run beside
+//! two hundred other tests; here it dies with this binary. No database, no
+//! node: the leg is built with the test
 //! seed's keys through the bench's own construction (the r1 ruling's
 //! correction — no test seed opens a real leg), and the real leg from the
 //! fixture is the control.
@@ -89,13 +92,18 @@ fn a_key_that_is_not_a_recipients_is_not_a_party_in_milliseconds() {
     let started = Instant::now();
     let answer = open_as_control(&leg.encrypted, &catalogue(BENCH_ASSET_ID), BOUND);
     let took = started.elapsed();
+    // THE VARIANT IS THE PROOF — the door answered, not the bound. The wall
+    // clock is pinned an order of magnitude under the 10 s cap rather than at
+    // twice the measured debug figure (46 ms): this binary's four tests run
+    // concurrently, each on its own two-thread pool, in a gate that is also
+    // building — a 2x margin there is #82's shape, a red about the machine.
     assert!(
-        matches!(answer, Answer::NotAParty { ms } if ms < 100),
+        matches!(answer, Answer::NotAParty { ms } if ms < 1_000),
         "the door answers, not the bound: {answer:?}"
     );
     assert!(
-        took < Duration::from_millis(100),
-        "in milliseconds: {took:?}"
+        took < Duration::from_millis(1_000),
+        "in milliseconds, an order under the bound: {took:?}"
     );
     println!("control: {answer:?} in {took:?}");
 }
@@ -165,17 +173,19 @@ fn the_real_leg_from_the_fixture_decodes_and_does_not_open_under_the_test_seat()
     let seat_answer = open_as_seat(&leg, &seat, &catalogue(39), BOUND);
     let control_answer = open_as_control(&leg, &catalogue(39), BOUND);
     let took = started.elapsed();
+    // Measured 3 ms each (debug); pinned an order under the bound, not at a
+    // multiple of the measurement — see the control test's note.
     assert!(
-        matches!(seat_answer, Answer::NotAParty { ms } if ms < 100),
+        matches!(seat_answer, Answer::NotAParty { ms } if ms < 1_000),
         "{seat_answer:?}"
     );
     assert!(
-        matches!(control_answer, Answer::NotAParty { ms } if ms < 100),
+        matches!(control_answer, Answer::NotAParty { ms } if ms < 1_000),
         "{control_answer:?}"
     );
     assert!(
-        took < Duration::from_millis(200),
-        "both in milliseconds: {took:?}"
+        took < Duration::from_millis(2_000),
+        "both in milliseconds, an order under the bound: {took:?}"
     );
     println!("real leg 25803994 under the test seat: {seat_answer:?}; control: {control_answer:?}; {took:?}");
 }
