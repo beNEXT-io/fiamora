@@ -299,12 +299,17 @@ auditor door is the filter already built around the decrypt, and it returns
 a role, not the leg. Every trial runs on vantage's own two-thread pool under
 the **10 s bound** (vantage's precedent); with the pre-filter the bound should
 never be spent, so a spent bound is the finding the line names — the event
-is `undecided: … no answer within 10 s — the bound, not a verdict` and waits
-for the next cycle, while the abandoned trial costs two busy threads until
-the process ends (a loop of `watch-once` processes ends them every cycle;
-a long-lived `serve` would not — the deploy slice's page). Rule 20 stays the
-runbook's STOP. The bound presumes the baby-steps table: the prologue's
-warm-up pays it before any cycle.
+reads `undecided: … no answer within 10 s — the bound, not a verdict`; the
+block is harvested and the cursor moves on (the harvest is the chain's word,
+whatever the classification), this cycle records no verdict for it, and the
+interpreter's ingest is the second look, opening the leg under the same
+amount bounds — its refusal halts the pass by name. The watcher does NOT
+retry it. A trial whose thread ends without an answer (a refused spawn, a
+panic) is told apart from the bound in its own words. The abandoned trial
+costs two busy threads until the process ends (a loop of `watch-once`
+processes ends them every cycle; a long-lived `serve` would not — the deploy
+slice's page). Rule 20 stays the runbook's STOP. The bound presumes the
+baby-steps table: the prologue's warm-up pays it before any cycle.
 
 ## Files
 

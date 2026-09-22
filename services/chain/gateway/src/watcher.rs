@@ -904,8 +904,13 @@ pub fn prefilter(
 /// pre-filter a trial should never spend it: a foreign revealed id never
 /// starts one, a hidden id fails at the asset-id search in milliseconds, and
 /// a leg of ours opens under its supply. A spent bound is therefore the
-/// finding the cycle line names — `Undecided`, and the event waits for the
-/// next cycle. Vantage's ten seconds is the precedent.
+/// finding the cycle line names — `Undecided`. WHAT HAPPENS THEN, said
+/// plainly (the G3 day-two review corrected a first draft that promised a
+/// retry the watcher does not make): the block is harvested and the cursor
+/// moves on — the harvest is the chain's word, whatever the classification —
+/// and this cycle records no verdict for the event; the interpreter's ingest
+/// is the second look, opening the leg under the same amount bounds, and its
+/// refusal halts the pass by name. Vantage's ten seconds is the precedent.
 ///
 /// IT PRESUMES THE BABY-STEPS TABLE IS BUILT. The first decryption of a
 /// process builds it (F-10-G0-1: 23–43 s under debug, ~1.2 s under
@@ -925,6 +930,9 @@ pub enum Trial<T> {
     /// The bound was spent; the trial is abandoned on its own pool (two busy
     /// threads until the process ends — `vantage::bounded` says so).
     BoundSpent,
+    /// The trial's thread ended without an answer — a refused spawn or a
+    /// panic; not the bound, and told apart from it (the day-two review).
+    Died,
 }
 
 /// Runs `trial` under `bound` on vantage's own pool — the same door the
@@ -935,16 +943,26 @@ pub fn bounded_trial<T: Send + 'static>(
     trial: impl FnOnce() -> T + Send + 'static,
 ) -> Trial<T> {
     match crate::vantage::bounded(bound, trial) {
-        Some(answer) => Trial::Answered(answer),
-        None => Trial::BoundSpent,
+        crate::vantage::Bounded::Answered(answer) => Trial::Answered(answer),
+        crate::vantage::Bounded::Spent => Trial::BoundSpent,
+        crate::vantage::Bounded::Died => Trial::Died,
     }
+}
+
+/// The `Undecided` reason for a trial whose thread died — `vantage`'s words.
+pub fn trial_died_why(kind: &str, block: i64, leg_id: u8) -> String {
+    format!(
+        "{kind} at block {block}: leg {leg_id} — {}",
+        crate::vantage::trial_died()
+    )
 }
 
 /// The `Undecided` reason for a spent bound — one text, tested by its words.
 pub fn bound_spent_why(kind: &str, block: i64, leg_id: u8, bound: Duration) -> String {
     format!(
         "{kind} at block {block}: leg {leg_id} got no answer within {} s — the bound, not a \
-         verdict; the trial is abandoned and the event waits for the next cycle",
+         verdict; the trial is abandoned, the block is harvested and the cursor moves on, and \
+         the interpreter's ingest is the second look",
         bound.as_secs_f64()
     )
 }
@@ -1790,6 +1808,11 @@ pub async fn classify_by_key(
             Trial::BoundSpent => {
                 return Ok(Classification::Undecided {
                     why: bound_spent_why(&event.kind, event.block_number, id, TIER2_BOUND),
+                })
+            }
+            Trial::Died => {
+                return Ok(Classification::Undecided {
+                    why: trial_died_why(&event.kind, event.block_number, id),
                 })
             }
         };
@@ -3207,6 +3230,29 @@ mod tests {
         let why = bound_spent_why("ConfidentialAssets.SettlementCreated", 25_959_542, 0, bound);
         assert!(why.contains("no answer within 0.2 s"), "{why}");
         assert!(why.contains("the bound, not a verdict"), "{why}");
+        assert!(
+            why.contains("the interpreter's ingest is the second look")
+                && !why.contains("waits for the next cycle"),
+            "the words say what happens, and promise no watcher retry: {why}"
+        );
+
+        // A TRIAL WHOSE THREAD DIES IS NOT THE BOUND (the day-two review): a
+        // panicking trial drops the sender in microseconds, and the answer
+        // says so rather than naming a search that never ran.
+        let started = Instant::now();
+        let died = bounded_trial(Duration::from_secs(5), || -> Option<()> {
+            panic!("the trial fell over")
+        });
+        assert_eq!(died, Trial::Died);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "told apart at once, not at the bound"
+        );
+        let why = trial_died_why("ConfidentialAssets.SettlementCreated", 25_959_542, 0);
+        assert!(
+            why.contains("ended without an answer") && why.contains("not the bound"),
+            "{why}"
+        );
     }
 
     /// A BACKFILL STARTS AT OUR OWN FIRST ACTIVITY, NOT AT BLOCK ZERO.

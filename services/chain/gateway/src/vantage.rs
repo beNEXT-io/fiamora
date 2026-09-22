@@ -146,7 +146,7 @@ fn opened(role: polymesh_dart::LegRole, leg: polymesh_dart::Leg) -> Answer {
 pub(crate) fn bounded<T: Send + 'static>(
     limit: Duration,
     trial: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+) -> Bounded<T> {
     // THE GATE, AT THIS DOOR: every trial decrypts, and the parameters are
     // initialised once, outside rayon, before any thread of ours reaches them.
     crate::warm_dart_parameters();
@@ -161,7 +161,34 @@ pub(crate) fn bounded<T: Send + 'static>(
             };
             let _ = tx.send(answer);
         });
-    rx.recv_timeout(limit).ok()
+    // TWO SILENCES, TOLD APART (the G3 day-two review): the bound elapsing is
+    // one answer; the trial's thread ending without a result — its spawn
+    // refused by the OS, or the trial panicking so `tx` is dropped — is
+    // another, and it arrives in microseconds. Folding both into "no answer
+    // within the bound" named a ten-second search that never happened.
+    match rx.recv_timeout(limit) {
+        Ok(answer) => Bounded::Answered(answer),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Bounded::Spent,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Bounded::Died,
+    }
+}
+
+/// What a bounded trial came back with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Bounded<T> {
+    /// An answer, inside the bound.
+    Answered(T),
+    /// The bound elapsed; the trial runs on, abandoned on its own pool.
+    Spent,
+    /// The trial's thread ended without an answer — a refused spawn or a
+    /// panic. Not the bound: no search was waited for.
+    Died,
+}
+
+/// The words for a trial whose thread died — one text for both doors.
+pub(crate) fn trial_died() -> String {
+    "the trial's thread ended without an answer — a refused spawn or a panic, not the bound"
+        .to_string()
 }
 
 /// THE INVESTOR'S DOOR (PR 11, item 5(c); R26): `is_party` with the key's
@@ -242,9 +269,10 @@ pub fn open_as_party(
     }
     let (leg, keys) = (leg.clone(), keys.inner().clone());
     match bounded(limit, move || leg.decrypt(role, &keys).ok()) {
-        Some(Some(opened_leg)) => opened(role, opened_leg),
-        Some(None) => Answer::DoesNotDecrypt,
-        None => Answer::NoAnswerWithin(limit),
+        Bounded::Answered(Some(opened_leg)) => opened(role, opened_leg),
+        Bounded::Answered(None) => Answer::DoesNotDecrypt,
+        Bounded::Spent => Answer::NoAnswerWithin(limit),
+        Bounded::Died => Answer::Unreadable(trial_died()),
     }
 }
 
@@ -287,9 +315,10 @@ pub fn open_as_seat(
         }
         None
     }) {
-        Some(Some((opened_leg, role))) => opened(role, opened_leg),
-        Some(None) => Answer::DoesNotDecrypt,
-        None => Answer::NoAnswerWithin(limit),
+        Bounded::Answered(Some((opened_leg, role))) => opened(role, opened_leg),
+        Bounded::Answered(None) => Answer::DoesNotDecrypt,
+        Bounded::Spent => Answer::NoAnswerWithin(limit),
+        Bounded::Died => Answer::Unreadable(trial_died()),
     }
 }
 
