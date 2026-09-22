@@ -89,6 +89,122 @@ Two words on what the walk prints: a pass with a claim in it prints `holdings : 
 
 **A rebuild copies the harvest's clock and no more.** Each rebuilt row's `block_time` is the harvest row's at the same coordinates; where the harvest carries none, the rebuilt row carries none, and the `N with block_time` count says so (G1's walk on scratch: `6 rows summed · 4 with block_time` — the two unclocked rows were re-derived from a test fixture's unclocked harvest rows, which only a scratch database holds). A rebuild is faithful to the harvest it is given, residue included.
 
-## 5 · What this page does not do
+## 5 · Recovering a settlement the record lost — asset 36 (PR 11, item 6; R2)
 
-It does not restore over `fiamora` (never — rule 24; a dump is the insurance, restored on a ruling into a named database). It does not backfill: a holdings row without a clock takes it from the harvest by migration 0055, once, at migrator privilege, and refuses rather than guesses. It does not recover a settlement the record lost — that is item 6's section, written with the recovery it performs.
+Sitting Five's database was replayed under a checkpoint (`docs/gates/pr-9-sitting-5-record.md`, the 16a entry): asset 36's rows, the investor account, settlement `616752de-1288-41fe-8343-9dbef4171216` and the halted job went with it, while on chain the settlement stands **Pending with the sender's 400 encumbered** — created at nonce 145 (block 25777867/8), the sender (our issuer) affirmed at nonce 146 (block 25777977), the receiver never affirmed. The chain keeps state across upgrades (Polymesh, 21 Sep 2026), so the encumbrance is still there to release. The pallet allows the sender's revert of a Pending settlement, and that one act rejects and finalizes it in the same call — the 400 back, one nonce, no mediator, no receiver. This section is that recovery, in the order the tree needs: **the keys proven, the rows planted, the history harvested, the state read, then the act.**
+
+**What the record proves and what it cannot.** From the record (`:49–58`, the FC-2/FC-3 pastes) and the chain: the entity `Walkthrough Holdings 5AFF1677 Ltd` `c1f4c190-1db3-43db-9204-b534f9bb2f9a`; `chain_assets` `016933ea-8f91-4398-af23-46adb272b0db`, code `MGE5UWAYV2`, on-chain **36**, supply 1000, minted at nonce 143 in block **25777565**; the settlement `616752de-…`, reference `0x88ddc76c5b75e921823440242b670b29cb1eb3eb2aa3c792b7531d8b24743cff`, one leg of **400**, sender `0x412bc4c0b4e25350281ffc0f3035e58a643d5b47a1fc5ba570a8845c1c59088f`, the receiver the investor provisioned at nonce 144 for participation `45b4535d-518a-4bbe-9be6-34c7d42efdb1`; the `settle` job `a1793764-22c3-4dfc-a50b-43be46082802` (domain_ref the order `b295f985-88fb-4c48-9298-2b1e072b5251`) and the `affirm` job `7a01ab08-bdae-4220-97ff-e1d020244cb8` (`616752de-…:receiver`) that halted. It cannot prove the tenant, the order or the participation as rows — those uuids are in the record and nowhere on chain — so a **recovery tenancy** stands in for the tenant, the settlement is planted with **`origin = 'external'` and no order** as *the representable stand-in — "no order of ours survives", not "raised by a stranger"* (the CHECK `chain_settlements_origin_order_biconditional` leaves no other shape without a migration; a `recovered` origin is a register line for the closeout), and the receiver's key comes from the derivation, not a row.
+
+**(0) The keys, proven offline before any act** (R2 (i)) — the label the record names derives the sender account the record holds, byte for byte, and the participation's label derives the receiver:
+
+```sh
+./target/debug/chain-gateway key-of issuer/c1f4c190-1db3-43db-9204-b534f9bb2f9a
+#   account    : 0x412bc4c0b4e25350281ffc0f3035e58a643d5b47a1fc5ba570a8845c1c59088f   ← the record's sender
+#   encryption : 0x5526830a94c4255f8c9d96ba5f639d763e2ef99ae834ee887b4dc9a47bc1e230   ← the record's issuer encryption key
+./target/debug/chain-gateway key-of investor/45b4535d-518a-4bbe-9be6-34c7d42efdb1
+#   account    : 0x1cdcda34b701f1557b96cb77a649d85691e4bc91bf2ab65fbf9fdd83ba03aa03   ← the receiver, derived (nonce 144's AccountRegistered)
+```
+
+**(1) The rows, planted by the owner** — every row with its source; the statements are this page's, never typed fresh at the sitting (R2 (ii)). Block hashes are read from the finalized chain by number (`chain_getBlockHash`); the mint's evidence row is what `mint-audit`, `evidence-sweep` and `sender-state`'s opening read (the supply is gated by it — `prover_state::opening_for`).
+
+```sql
+-- the recovery tenancy (a stand-in: the tenant's own uuid is not in the record)
+insert into tenants (id, name, slug)
+values ('a5537036-0000-4000-8000-000000000036', 'Recovery — asset 36', 'recovery-asset-36');
+-- the legal entity WITH ITS RECORDED UUID, so the label derives the key (record :49; key-of above)
+insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+values ('c1f4c190-1db3-43db-9204-b534f9bb2f9a', 'a5537036-0000-4000-8000-000000000036',
+        'Walkthrough Holdings 5AFF1677 Ltd', 'company', 'GB', 'recovery-asset-36');
+-- the domain asset (its uuid is not in the record — a fresh one; the name is the record's)
+insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply)
+values ('a5537036-0000-4000-8000-000000000001', 'a5537036-0000-4000-8000-000000000036',
+        'c1f4c190-1db3-43db-9204-b534f9bb2f9a', 'Walkthrough Ordinaries 5AFF1677', 'equity_share', 1000);
+-- chain_assets WITH ITS RECORDED UUID (record :49: 016933ea…, MGE5UWAYV2, asset 36, supply 1000)
+insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, supply, burst_state, completed_at)
+values ('016933ea-8f91-4398-af23-46adb272b0db', 'a5537036-0000-4000-8000-000000000036',
+        'a5537036-0000-4000-8000-000000000001', 36, 'MGE5UWAYV2', 1000, 'complete', '2026-09-08T18:17:25Z');
+-- the tokenize job WITH ITS RECORDED UUID (record :49: ace7cd74…), naming the entity (C21)
+insert into chain_jobs (id, tenant_id, kind, domain_ref, state, params, attempts)
+values ('ace7cd74-9d5b-4163-abd6-307b73808d5b', 'a5537036-0000-4000-8000-000000000036', 'tokenize',
+        'a5537036-0000-4000-8000-000000000001', 'done',
+        '{"legalEntityId": "c1f4c190-1db3-43db-9204-b534f9bb2f9a", "supply": 1000}'::jsonb, 1);
+-- the mint's evidence at block 25777565 (record :50; the hash by number from the chain)
+insert into chain_evidence (tenant_id, chain_asset_id, step, block_number, block_hash, events, observed_at)
+values ('a5537036-0000-4000-8000-000000000036', '016933ea-8f91-4398-af23-46adb272b0db', 'mint_asset', 25777565,
+        decode('7c8ffec970565ee11153ce7a305e69016b233deb42699df29325a2fd9d1d9608', 'hex'),
+        'ConfidentialAssets(AssetMinted', '2026-09-08T18:17:25Z');
+-- the issuer's custody row: the label, both public keys (key-of above)
+insert into chain_issuer_accounts (tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label, registered_at)
+values ('a5537036-0000-4000-8000-000000000036', 'c1f4c190-1db3-43db-9204-b534f9bb2f9a',
+        decode('412bc4c0b4e25350281ffc0f3035e58a643d5b47a1fc5ba570a8845c1c59088f', 'hex'),
+        decode('5526830a94c4255f8c9d96ba5f639d763e2ef99ae834ee887b4dc9a47bc1e230', 'hex'),
+        'issuer/c1f4c190-1db3-43db-9204-b534f9bb2f9a', '2026-09-08T18:16:42Z');
+-- our seat on the asset: index 0, mediator and auditor (create_asset's shape); the encryption key is the platform tier-0 seat's (key-of platform/tier0-mediator-auditor)
+insert into chain_asset_seats (tenant_id, chain_asset_id, seat_index, encryption_key, is_mediator, is_auditor, observed_at)
+values ('a5537036-0000-4000-8000-000000000036', '016933ea-8f91-4398-af23-46adb272b0db', 0,
+        decode('1415a9512066121dd4e112314708d2be2a5abdedab8c299cd9efc741fddab003', 'hex'), true, true, '2026-09-08T18:16:48Z');
+-- THE SETTLEMENT, WITH ITS RECORDED UUID (R2 (i)): external and orderless — the representable stand-in
+insert into chain_settlements (id, tenant_id, origin, order_id, settlement_ref, domain_state, chain_asset_id)
+values ('616752de-1288-41fe-8343-9dbef4171216', 'a5537036-0000-4000-8000-000000000036', 'external', null,
+        decode('88ddc76c5b75e921823440242b670b29cb1eb3eb2aa3c792b7531d8b24743cff', 'hex'), 'pending',
+        '016933ea-8f91-4398-af23-46adb272b0db');
+-- leg 0: the sender (record :53, FC-2.4), the receiver derived, 400, the sender affirmed at 25777977 (record :55)
+insert into chain_settlement_legs (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount, sender_status)
+values ('a5537036-0000-4000-8000-000000000036', '616752de-1288-41fe-8343-9dbef4171216', 0,
+        decode('412bc4c0b4e25350281ffc0f3035e58a643d5b47a1fc5ba570a8845c1c59088f', 'hex'),
+        decode('1cdcda34b701f1557b96cb77a649d85691e4bc91bf2ab65fbf9fdd83ba03aa03', 'hex'), 400, 'affirmed');
+-- the two jobs the record holds, so the settlement has a tenant door (locate_settlement reads chain_jobs)
+insert into chain_jobs (id, tenant_id, kind, domain_ref, state, settlement_id, attempts)
+values ('a1793764-22c3-4dfc-a50b-43be46082802', 'a5537036-0000-4000-8000-000000000036', 'settle',
+        'b295f985-88fb-4c48-9298-2b1e072b5251', 'done', '616752de-1288-41fe-8343-9dbef4171216', 1),
+       ('7a01ab08-bdae-4220-97ff-e1d020244cb8', 'a5537036-0000-4000-8000-000000000036', 'affirm',
+        '616752de-1288-41fe-8343-9dbef4171216:receiver', 'failed', '616752de-1288-41fe-8343-9dbef4171216', 1);
+```
+
+**(2) The history, harvested below the cursor** — tier 1 matches the planted reference, tier 2's catalogue holds asset 36 (that is why the rows come first: F-11-G3-2), the cursor's `last_finalized_block` untouched by construction:
+
+```sh
+./target/debug/chain-gateway harvest-range 25777867 25777977    # 111 blocks; ~1 min at the hand cadence
+#   watcher: blocks 25777867..25777977 (111 consumed) — harvested 2 (ours 2, …)   ← SettlementCreated, SenderAffirmed
+```
+
+**(3) The state, read** — the prover state by replay: the mint's opening (the planted record), the harvested affirmation; verified against the chain's leaves and nullifiers:
+
+```sh
+./target/debug/chain-gateway sender-state 616752de-1288-41fe-8343-9dbef4171216
+#   balance 600 · counter 1 · CURRENT                                            ← READING 1 of Sitting Five, rebuilt
+```
+
+**On scratch, this is the rehearsal (R2 (iii)) — run 22 September 2026, 12:46–12:57 UTC**, Sitting Seven's dump (169,994 bytes, `2d3c805d…acde`) restored into `fiamora_scratch` and migrated to ledger 56 (cursors interpreter 25952339, watcher 25952376), the twelve statements above applied verbatim as the owner (`BEGIN`, eleven `INSERT 0 1`, one `INSERT 0 2`, `COMMIT`), then the two commands under the debug binary, the chain read at the finalized head, the writes to scratch alone. The first dial timed out (`runtime : unreadable — no response … within 20s; the command decides what an unreachable node means`, then `harvest-range: connect failed (attempt 1 of 5), retrying in 2s`) and the second connected — a slow node is a retry, not a halt, and the window's executing spec is read once the dial lands (the boundary plan: a proven prior spec decodes under the vendored 8001020, an unproven one halts before the first block):
+
+```
+watcher: blocks 25777867..25777977 (111 consumed) — harvested 2 (ours 2, external 0, undecided 0), foreign 0 dropped — 103658 ms, 933 ms/block, 228 node reads, 2 time reads, tier2 0 ms (0 legs tried, 0 skipped foreign asset, 0 live reads, bound 10 s)
+cursor       : block 25952376 (after — untouched by construction)
+```
+
+`chain_events` then holds the two rows for the reference: `25777867:2 ConfidentialAssets.SettlementCreated`, `25777977:3 ConfidentialAssets.SenderAffirmed`. And the read:
+
+```
+replica: 138 leaves, root at block 25969129 · read at finalized #25969180 0x09ffd4d8…
+provenance : derived by replay — not cached (2 recorded operation(s))
+balance    : 600
+counter    : 1  (outstanding sends not yet claimed or reverted)
+pending    : none — the committed state is the whole story
+freshness  : CURRENT — this state is the chain's, checked just now
+```
+
+(600, 1): Reading 1 of Sitting Five, rebuilt from the planted rows and the harvest with no cache to lean on — the page's statements are proven against the chain, not read off the record. **At the sitting** the same statements run on `fiamora`, then:
+
+**(4) The act, by hand, one nonce** — refused unless the chain reads Pending at the finalized head and the sender's leg Affirmed:
+
+```sh
+./target/debug/chain-gateway sender-withdraw 616752de-1288-41fe-8343-9dbef4171216    # nonce 212
+```
+
+**(5) The ending, folded** — the live watcher harvests `SenderAffirmationReverted` and the `03`; the interpreter's `Reverted` arm writes `sender_reverted_at`, its `03` arm promotes `pending → reverted` (the residual case). **(6) Read back:** `sender-state` → **balance 1000 · counter 0** — the 400 released. Whether the chain emits the `03` after a sender's revert of a Pending settlement is the sitting's measurement (the pallet's text says it does; the tree holds no such block yet).
+
+**Cut line (ruled):** if the rebuild slips, `sender-withdraw` with the operations on its command line and no planted rows beyond the custody label — the read found the tenant door and the leg's amount still need rows, so the cut would take reference, asset and amount from the command line too; the rebuild's design goes to the closeout with the deploy slice's operations page as vehicle.
+
+## 6 · What this page does not do
+
+It does not restore over `fiamora` (never — rule 24; a dump is the insurance, restored on a ruling into a named database). It does not backfill: a holdings row without a clock takes it from the harvest by migration 0055, once, at migrator privilege, and refuses rather than guesses. It does not recover a settlement whose keys the record does not name — §5's first step is the proof that they derive.
