@@ -4986,6 +4986,251 @@ pub async fn party_already_final(
     Ok(ChainSays::Proceed)
 }
 
+/// What the pre-act probe of `sender-withdraw` concluded (PR 11, item 6; R2).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Withdrawable {
+    /// Pending on chain, the sender's leg affirmed: the revert may be built.
+    Proceed,
+    /// The settlement is not Pending on chain — its first status byte, or
+    /// `None` when the chain holds no settlement under the reference.
+    NotPending(Option<u8>),
+    /// The sender's leg is not `Affirmed` — its status byte, or `None`.
+    SenderNotAffirmed(Option<u8>),
+}
+
+/// THE PRE-ACT PROBE OF THE WITHDRAWAL — `party_already_final`'s shape (R2):
+/// a pure read over `ChainReads`, the settlement's state first, then the
+/// sender's leg status; a typed answer, and "could not ask" an ERROR, never
+/// `Proceed`. `CHAIN_FAIL_LOOKUP=settlement_state` (item 11) is honoured
+/// here, AFTER the connect that produced `reads`: the lookup answers in the
+/// override's own words, so a sitting can produce "could not ask" by hand.
+pub async fn withdrawable(
+    reads: &impl crate::reads::ChainReads,
+    fail_settlement_state: bool,
+    reference: &[u8; 32],
+    leg_id: u8,
+) -> Result<Withdrawable> {
+    use crate::reads::{affirmation, settlement, LegParty};
+    if fail_settlement_state {
+        anyhow::bail!(overridden_lookup("SettlementState"));
+    }
+    let state = reads.settlement_state(reference).await?;
+    let first = state.as_deref().and_then(|b| b.first().copied());
+    if first != Some(settlement::PENDING) {
+        return Ok(Withdrawable::NotPending(first));
+    }
+    let status = reads
+        .leg_affirmation_status(reference, leg_id, LegParty::Sender)
+        .await?;
+    if status != Some(affirmation::AFFIRMED) {
+        return Ok(Withdrawable::SenderNotAffirmed(status));
+    }
+    Ok(Withdrawable::Proceed)
+}
+
+/// `chain-gateway sender-withdraw <settlement>` — THE SENDER'S REVERT OF A
+/// PENDING SETTLEMENT, BY HAND, ONE PROOF BUILDER (PR 11, item 6; R2).
+///
+/// Asset 36's settlement was in flight when Sitting Five's database was
+/// lost: created, the sender (our issuer) affirmed 400 of 1000, the receiver
+/// never affirmed. The pallet allows the sender's revert while Pending, and
+/// that one act rejects and — with no other final act owed — finalizes in
+/// the same call: the 400 released, `SenderAffirmationReverted` and the
+/// status `03` emitted, one nonce, no mediator, no receiver. The revert
+/// runner cannot do it (it defers a settlement that is not `rejected`,
+/// rightly, for the refusal arc), so this is the hand command, in the
+/// runner's own shape with the runner's own builder: `burst::build_sender_revert`
+/// and `burst::submit_sender_revert` are the ONE builder and the ONE
+/// submitter; nothing is duplicated but the door.
+///
+/// THE DOOR: `withdrawable` — the chain must read Pending at the finalized
+/// head and the sender's leg Affirmed, or this refuses in words; the leg's
+/// sender must be a key we custody as an issuer (`sender_of`, rule 26), or
+/// this refuses. The prover state is resolved by replay (`resolve_for_proof`,
+/// `is_issuer`: the mint's opening from the planted record — `chain_assets`
+/// gated by its `mint_asset` evidence — then the harvested affirmation →
+/// (600, 1) for asset 36) and verified against the chain's leaves and
+/// nullifiers before the proof is built. The evidence row lands at finality;
+/// the cache commits after it. Then the live watcher harvests the two
+/// events and the interpreter's `03` arm folds the ending as `reverted`
+/// (its residual case) — measured at the sitting, since no revert of a
+/// Pending settlement is in the tree's record yet.
+#[tokio::main]
+pub async fn sender_withdraw(settlement: &str) -> Result<()> {
+    crate::warm_dart_parameters();
+    use crate::keys::{DerivationLabel, MasterKeySource as _};
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let argument: uuid::Uuid = settlement
+        .parse()
+        .with_context(|| format!("{settlement:?} is not a uuid"))?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+
+    println!("\n── sender-withdraw ───────────────────────────────");
+    let located = locate_settlement(&db, argument).await?;
+    println!("{}", located.line(argument));
+    let settlement_id = located.settlement_id;
+    let tenant = located.tenant;
+
+    #[allow(clippy::type_complexity)]
+    let header: Option<(Vec<u8>, uuid::Uuid, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, ca.id, ca.on_chain_asset_id, cs.domain_state
+                       from chain_settlements cs
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement to withdraw from")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((reference, chain_asset_id, on_chain, domain_state)) = header else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+    let on_chain = on_chain
+        .context("the settlement's asset has no on-chain id — its burst never completed")
+        .and_then(crate::widths::asset_id)?;
+    let settlement_ref = crate::burst::settlement_ref_from(&reference)?;
+    println!("reference : 0x{}", hex::encode(reference));
+    println!("asset     : on-chain {on_chain} · domain_state {domain_state}");
+
+    // THE SENDER'S LEG — the one leg a platform-raised settlement carries;
+    // more than one is refused, as the settle path refuses it (Q5).
+    let legs: Vec<(i16, Vec<u8>, i64)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select leg_id, sender_account_key, amount from chain_settlement_legs
+                      where settlement_id = $1 and sender_key_kind = 'account'
+                      order by leg_id",
+                )
+                .bind(settlement_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlement's legs")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+    anyhow::ensure!(
+        legs.len() == 1,
+        "settlement {settlement_id} carries {} leg(s) with an account sender; the withdrawal \
+         is one leg's (Q5)",
+        legs.len()
+    );
+    let (leg_id, party_key, amount) = legs.into_iter().next().expect("one leg");
+    let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
+    let amount = crate::widths::tokens(amount)?;
+    let label = match sender_of(&db, tenant, party_key.clone()).await? {
+        LegSender::Ours(label) => label,
+        LegSender::Unbuilt(table) => anyhow::bail!(
+            "REFUSING: leg {leg_id}'s sender is a key we custody in {table}, and no revert \
+             path exists for that account kind"
+        ),
+        LegSender::Foreign => anyhow::bail!(
+            "REFUSING: leg {leg_id}'s sender 0x{} is not an account of ours — its revert is \
+             its own",
+            hex::encode(&party_key)
+        ),
+    };
+    println!(
+        "leg       : {leg_id} · sender {} · amount {amount}",
+        label.as_str()
+    );
+
+    // THE DOOR, at the finalized head, after the connect.
+    let mut ctx = crate::burst::BurstContext::open(&config, &master, &label).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    let (head_number, _) = crate::reads::ChainReads::at(&reads);
+    match withdrawable(
+        &reads,
+        config.lookup_fails("settlement_state"),
+        &settlement_ref.0,
+        leg_id_u8,
+    )
+    .await?
+    {
+        Withdrawable::Proceed => {
+            println!("chain     : Pending at finalized #{head_number} · sender's leg Affirmed")
+        }
+        Withdrawable::NotPending(state) => anyhow::bail!(
+            "REFUSING: the chain does not read Pending for this settlement at finalized \
+             #{head_number} (state byte {state:?}) — a withdrawal reverts a Pending affirmation \
+             and nothing else"
+        ),
+        Withdrawable::SenderNotAffirmed(status) => anyhow::bail!(
+            "REFUSING: the sender's leg is not Affirmed on chain at finalized #{head_number} \
+             (status byte {status:?}) — there is no affirmation to revert"
+        ),
+    }
+
+    // THE PROVER STATE, by replay, verified against the chain before a proof.
+    let seat = master.confidential(&DerivationLabel::platform_tier0())?;
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    let registry = crate::prover_state::ChainRegistry::new(&config.node_ws);
+    let tree = build_account_replica(&reads).await?;
+    let spent = crate::prover_state::ChainNullifiers(&ctx.api);
+    let mut resolved = crate::prover_state::resolve_for_proof(
+        &db,
+        &master,
+        &ctx.subject_keys,
+        &seat.inner().enc,
+        &catalogue,
+        &ctx.did,
+        tenant,
+        chain_asset_id,
+        on_chain,
+        &tree,
+        &spent,
+        &registry,
+        true,
+    )
+    .await?;
+    println!(
+        "state     : resolved from {:?} — balance {} · counter {}",
+        resolved.source, resolved.state.current_state.balance, resolved.state.current_state.counter
+    );
+
+    let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id_u8).await?;
+    let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id_u8);
+    let proof = crate::burst::build_sender_revert(
+        &ctx.subject_keys,
+        &leg_ref,
+        amount,
+        &leg,
+        &mut resolved.state,
+        &tree,
+    )?;
+    let evidence = crate::burst::submit_sender_revert(&mut ctx, proof).await?;
+    println!("reverted  : {}", evidence.final_at());
+    crate::prover_state::commit_after_inclusion(
+        &db,
+        &master,
+        &ctx.subject_keys,
+        tenant,
+        chain_asset_id,
+        &mut resolved.state,
+        evidence.block_number,
+    )
+    .await?;
+    crate::reconcile::record_settlement_evidence(&db, tenant, settlement_id, &evidence).await?;
+    println!(
+        "evidence  : sender_revert_affirmation at block {} · cache committed",
+        evidence.block_number
+    );
+    println!("  next: watch-once harvests SenderAffirmationReverted and the 03; interpret-once folds the ending; sender-state reads the balance back");
+    Ok(())
+}
+
 /// What the fifth act concluded.
 enum FifthAct {
     /// The account is registered for the asset — either it already was, or it
@@ -6711,6 +6956,71 @@ mod claim_tests {
             keys::settlement_state(reference),
             Recorded::Bytes(vec![settlement::EXECUTED]),
         )
+    }
+
+    /// PR 11, item 6 — THE WITHDRAWAL'S DOOR, through recorded reads: Pending
+    /// and the sender Affirmed proceeds; Executed (the receiver's affirmation
+    /// changed the state) and an absent settlement are NotPending; a Pending
+    /// settlement whose sender never affirmed is SenderNotAffirmed; an
+    /// unreadable state is an ERROR ("could not ask"), never Proceed; and the
+    /// override `CHAIN_FAIL_LOOKUP=settlement_state` fails the lookup in its
+    /// own words after the connect. The mutation named in the commit: the
+    /// affirmed check dropped — a never-affirmed leg would be "withdrawn".
+    #[tokio::test]
+    async fn the_withdrawal_proceeds_only_from_pending_with_the_sender_affirmed() {
+        let reference = [0x36u8; 32];
+        let pending = |status: u8| {
+            at().record(
+                keys::settlement_state(&reference),
+                Recorded::Bytes(vec![settlement::PENDING]),
+            )
+            .record(
+                keys::leg_affirmation_status(&reference, 0, LegParty::Sender),
+                Recorded::U8(status),
+            )
+        };
+        assert_eq!(
+            withdrawable(&pending(affirmation::AFFIRMED), false, &reference, 0)
+                .await
+                .expect("answers"),
+            Withdrawable::Proceed
+        );
+        assert_eq!(
+            withdrawable(&pending(affirmation::PENDING), false, &reference, 0)
+                .await
+                .expect("answers"),
+            Withdrawable::SenderNotAffirmed(Some(affirmation::PENDING))
+        );
+        assert_eq!(
+            withdrawable(&executed(&reference), false, &reference, 0)
+                .await
+                .expect("answers"),
+            Withdrawable::NotPending(Some(settlement::EXECUTED))
+        );
+        let absent = at().record(keys::settlement_state(&reference), Recorded::Absent);
+        assert_eq!(
+            withdrawable(&absent, false, &reference, 0)
+                .await
+                .expect("answers"),
+            Withdrawable::NotPending(None)
+        );
+        let unreadable = at().record(
+            keys::settlement_state(&reference),
+            Recorded::Unreadable("timed out".into()),
+        );
+        let err = withdrawable(&unreadable, false, &reference, 0)
+            .await
+            .expect_err("could not ask is never Proceed");
+        assert!(format!("{err:#}").contains("timed out"));
+        // THE OVERRIDE: after the connect (the reads exist), in its own words.
+        let err = withdrawable(&pending(affirmation::AFFIRMED), true, &reference, 0)
+            .await
+            .expect_err("the override fails the lookup");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("SettlementState: CHAIN_FAIL_LOOKUP names this lookup"),
+            "{text}"
+        );
     }
 
     /// F5 — THE CHAIN SAYS WHEN A PARTY'S LEG IS ALREADY FINAL. A claim retried

@@ -226,6 +226,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
         checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
     ),
     (
+        "sender-withdraw",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
         "sender-state",
         checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
     ),

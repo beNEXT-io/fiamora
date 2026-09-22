@@ -127,7 +127,7 @@ fn the_offline_commands_are_the_eight_that_dial_nothing() {
 /// affirmation without opening the leg. Read from the tree when this was
 /// written; a ninth is added here deliberately or not at all.
 #[test]
-fn the_decrypting_commands_are_the_nine_that_reach_a_decrypt() {
+fn the_decrypting_commands_are_the_ten_that_reach_a_decrypt() {
     let decrypting: Vec<&str> = COMMANDS
         .iter()
         .filter(|(_, c)| c.decrypts == Decrypts::Yes)
@@ -143,6 +143,7 @@ fn the_decrypting_commands_are_the_nine_that_reach_a_decrypt() {
             "bench-decrypt",
             "drain-once",
             "sender-affirm",
+            "sender-withdraw",
             "sender-state",
             "vantage-read",
         ]

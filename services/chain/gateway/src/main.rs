@@ -172,6 +172,14 @@ fn main() -> Result<()> {
             }
             fiamora_chain_gateway::chain::harvest_range(&from, &to)
         }
+        "sender-withdraw" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway sender-withdraw <settlement-uuid>   (a Pending settlement whose sender is ours and affirmed)");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::sender_withdraw(&settlement)
+        }
         "key-of" => {
             let label = std::env::args().nth(2).unwrap_or_default();
             if label.is_empty() {
@@ -263,7 +271,8 @@ fn main() -> Result<()> {
             eprintln!(
                 "  mint-audit <asset>       the issuer's post-mint leaf, found in the chain's tree
   key-of <label>           a label's two public keys, no secret — offline
-  harvest-range <from> <to> a bounded harvest of finalized blocks below the cursor, the cursor untouched"
+  harvest-range <from> <to> a bounded harvest of finalized blocks below the cursor, the cursor untouched
+  sender-withdraw <settlement> the sender's revert of a Pending settlement, by hand — one nonce"
             );
             eprintln!(
                 "  sender-state <settlement|job>  a settlement's sender: balance, counter, leg amount"
