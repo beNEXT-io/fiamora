@@ -791,7 +791,10 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
 /// until one works" — a loop over somebody else's key set, on every foreign leg
 /// on the chain. We know which seats are ours, so we say. `max_asset_id` is
 /// passed for the same reason: it bounds the decryption's search, and the bound
-/// comes from our own catalogue rather than from a guess.
+/// comes from our own catalogue rather than from a guess. `max_amount` — the
+/// fourth argument since the pin moved to `76f766f` (PR 11, R1) — is `None`
+/// here at the pin move so the search is the one the 16 September curve
+/// measured; 5(b) passes the asset's supply from the catalogue.
 pub fn try_open_leg(
     seat: &polymesh_dart::EncryptionKeyPair,
     catalogue: &SeatCatalogue,
@@ -802,7 +805,7 @@ pub fn try_open_leg(
         // chain is not ours — so a failure here is not logged and not an error.
         // It is the answer "not ours", which is what tier 2 exists to give.
         if let Ok((opened, _role)) =
-            leg.try_decrypt_with_key(seat, Some(*index), catalogue.max_asset_id)
+            leg.try_decrypt_with_key(seat, Some(*index), catalogue.max_asset_id, None)
         {
             return Some(opened);
         }

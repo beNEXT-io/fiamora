@@ -1,9 +1,12 @@
 //! PR 10, item 1 — THE VANTAGE TABLE'S DECRYPTIONS, measured offline.
 //!
 //! A binary of its own, deliberately: a trial that a key which is not a
-//! recipient's starts has no bounded refusal in polymesh-dart bbfb31e (the
-//! key-distribution recovery runs to 2^48 per chunk), so `vantage` abandons
-//! it at the bound and the thread runs on until its process exits. In the lib
+//! recipient's starts has no bounded refusal in polymesh-dart's `decrypt`
+//! path (at `76f766f` as at `bbfb31e`: the amount search runs to the
+//! `max_amount` bound, `None` here at the pin move — PR 10's "2^48 per chunk"
+//! mechanism was withdrawn by the founder; the cost is the search, not a
+//! chunking), so `vantage` abandons it at the bound and the thread runs on
+//! until its process exits. In the lib
 //! suite's process it would run beside two hundred other tests; here it dies
 //! with this binary. No database, no node: the leg is built with the test
 //! seed's keys through the bench's own construction (the r1 ruling's

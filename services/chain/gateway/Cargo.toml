@@ -24,11 +24,16 @@ path = "src/main.rs"
 # `InvalidProof` against the deployed verifier, and four hypotheses were
 # eliminated before version skew turned out to be the answer.
 #
-# dart-v0.1.0 head = bbfb31e3b1edacb860ba87d5862437b67aac391a ("Dart v0.1.0")
+# dart-v0.1.0: bbfb31e3b1edacb860ba87d5862437b67aac391a ("Dart v0.1.0") was the
+# pin from SPIKE-0001 to PR 10; 76f766f732fbf290525fce663487d3c7fcc910c8 ("Add
+# is_party method", 16 Sep 2026) since PR 11 (R1) — the testnet runtime v8.1.2
+# pins 9df3109 on the same branch, and 76f766f is that commit plus two
+# wrapper-API commits (is_party, asset_id, max_amount) with nothing under
+# dart-bp/ changed, so the leg and proof formats are the verifier's.
 #
 # The workspace root's `[patch.crates-io]` block is the other half of this pin
 # and is not optional — see the comment there.
-polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "bbfb31e3b1edacb860ba87d5862437b67aac391a", features = [
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "76f766f732fbf290525fce663487d3c7fcc910c8", features = [
   "std",
   "backend_bp",
   "serde",

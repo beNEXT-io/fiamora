@@ -34,9 +34,11 @@ endpoint named — loudly, rather than hanging.
 ## The build recipe is the doctrine
 
 **The prover pins to the verifier by SHA, with that revision's own patch block
-(C59).** `polymesh-dart` is pinned to `bbfb31e3b1eda…` — branch `dart-v0.1.0` —
-and the workspace root carries that revision's `[patch.crates-io]` block
-verbatim. **The pairing, stated (PR 9b) and re-stated (PR 11):** the deployed
+(C59).** `polymesh-dart` is pinned to `76f766f732fbf…` — branch `dart-v0.1.0`
+(PR 11, R1; `bbfb31e3b1eda…` from SPIKE-0001 to PR 10) — and the workspace
+root carries that revision's `[patch.crates-io]` block verbatim (unchanged
+across the move: the range touched `Cargo.lock`, `src/bp/leg.rs` and
+`src/bp/leg/instant.rs` only). **The pairing, stated (PR 9b) and re-stated (PR 11):** the deployed
 testnet runtime pinned `polymesh-dart` at `c9dc01d` — unchanged from v8.1.0 (tag
 commit `6041f9f8e511a49013f3bda92090ffbba75e1b95`, runtime spec 8001000) to
 v8.1.1 (tag commit `356b7fe88ca5491b4217434fdaa48434f6f69d3e`, runtime spec

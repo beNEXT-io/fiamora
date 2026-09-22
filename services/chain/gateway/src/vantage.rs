@@ -182,7 +182,7 @@ pub fn open_as_seat(
     );
     match bounded(limit, move || {
         for index in indices {
-            if let Ok(found) = leg.try_decrypt_with_key(&enc, Some(index), max) {
+            if let Ok(found) = leg.try_decrypt_with_key(&enc, Some(index), max, None) {
                 return Some(found);
             }
         }
@@ -226,7 +226,7 @@ pub fn vantage_line(who: &str, key: &str, state: &str, source: &str, answer: &An
         Answer::DoesNotDecrypt => "does not decrypt".into(),
         Answer::NoAnswerWithin(limit) => format!(
             "does not decrypt (no answer within {} s — a key that is not a recipient's has no \
-             bounded refusal in polymesh-dart bbfb31e; the seat's own key answers in ms)",
+             bounded refusal in polymesh-dart 76f766f's decrypt; the seat's own key answers in ms)",
             limit.as_secs()
         ),
         Answer::NotHeld => "not attempted — no key of ours".into(),
@@ -289,7 +289,7 @@ mod tests {
         );
         assert_eq!(
             vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NoAnswerWithin(Duration::from_secs(10))),
-            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — a key that is not a recipient's has no bounded refusal in polymesh-dart bbfb31e; the seat's own key answers in ms)"
+            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — a key that is not a recipient's has no bounded refusal in polymesh-dart 76f766f's decrypt; the seat's own key answers in ms)"
         );
         assert_eq!(
             vantage_line("sender", "not a key we hold", "Pending", "storage SettlementLegs at block 1", &Answer::NotHeld),

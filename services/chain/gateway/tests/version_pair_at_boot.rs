@@ -19,7 +19,7 @@ use sqlx::Row;
 #[path = "common/gate.rs"]
 mod gate;
 
-const DART: &str = "bbfb31e3b1edacb860ba87d5862437b67aac391a";
+const DART: &str = "76f766f732fbf290525fce663487d3c7fcc910c8";
 
 /// The writer leaves the row a hand command should leave: the pair and its
 /// clock on the continuous instance, the pulse at the epoch — after the insert

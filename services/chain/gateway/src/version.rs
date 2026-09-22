@@ -54,10 +54,12 @@ mod tests {
     #[test]
     fn is_pinned_to_the_verifier_the_testnet_runs() {
         assert_eq!(
-            DART_REV, "bbfb31e3b1edacb860ba87d5862437b67aac391a",
-            "the deployed testnet verifier matches polymesh-dart branch dart-v0.1.0 \
-             (confirmed with the Confidential Assets team, 23 Aug 2026). Building against \
-             any other revision produces InvalidProof against that verifier — SPEC-0004 C59."
+            DART_REV, "76f766f732fbf290525fce663487d3c7fcc910c8",
+            "the pin is on the deployed verifier's line — polymesh-dart branch dart-v0.1.0: the \
+             testnet runtime pins 9df3109 (v8.1.2), and 76f766f is that commit plus two \
+             wrapper-API commits (is_party, asset_id, max_amount) with nothing under dart-bp/ \
+             (PR 11, R1, 22 Sep 2026; the verifier confirmed 23 Aug 2026). Building against \
+             any other line produces InvalidProof against that verifier — SPEC-0004 C59."
         );
     }
 }
