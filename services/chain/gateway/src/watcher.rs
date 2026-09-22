@@ -3177,6 +3177,10 @@ mod tests {
     /// MEASURED here — the report's `tier2 <ms>` figure is this elapsed — and
     /// printed for G3's report. `is_party` is not called: its auditor door is
     /// this filter, and it returns a role, not the leg (R25).
+    /// An order under `TIER2_BOUND`: what "milliseconds, not a search" is
+    /// pinned at in a binary of two hundred tests running in parallel.
+    const UNDER_THE_BOUND: Duration = Duration::from_secs(1);
+
     #[test]
     fn tier_two_skips_a_revealed_foreign_asset_and_bounds_the_rest() {
         use polymesh_dart::{AssetState, Leg, LegConfig, PolymeshLimits};
@@ -3246,8 +3250,14 @@ mod tests {
             "tier2 {} ms — (i) a revealed foreign id, skipped at the decode",
             skipped.as_millis()
         );
+        // THE VERDICT IS THE PROOF (the mutation red is on the record: the
+        // skip removed → `Try`, not `ForeignAsset`); the clock is pinned an
+        // order under the 10 s bound, not at ten times a solo measurement —
+        // this figure read 5 ms alone and 57 ms inside the full lib binary
+        // under the gate (#82's shape: a red about the machine). The
+        // measurement is printed; the report carries it.
         assert!(
-            skipped < Duration::from_millis(50),
+            skipped < UNDER_THE_BOUND,
             "the skip is a decode, not a search: {skipped:?}"
         );
 
@@ -3268,7 +3278,7 @@ mod tests {
             "tier2 {} ms — (ii) a hidden foreign id, not ours under the catalogue's bound",
             hidden.as_millis()
         );
-        assert!(hidden < Duration::from_millis(100), "{hidden:?}");
+        assert!(hidden < UNDER_THE_BOUND, "{hidden:?}");
 
         // (iii) A REVEALED ID OF OURS: opens, bounded by ITS supply.
         let ours_revealed = build(&ours, OUR_ASSET, true, 250);
@@ -3351,7 +3361,7 @@ mod tests {
              catalogue, skipped",
             skipped_real.as_millis()
         );
-        assert!(skipped_real < Duration::from_millis(50), "{skipped_real:?}");
+        assert!(skipped_real < UNDER_THE_BOUND, "{skipped_real:?}");
         let with_38 = SeatCatalogue {
             supplies: [(OUR_ASSET, 1_000), (38, 1_000)].into(),
             ..catalogue.clone()
@@ -3374,7 +3384,7 @@ mod tests {
              tried under its supply, not ours to this seat",
             tried_real.as_millis()
         );
-        assert!(tried_real < Duration::from_millis(100), "{tried_real:?}");
+        assert!(tried_real < UNDER_THE_BOUND, "{tried_real:?}");
     }
 
     /// THE OUTER CAP (rule 20 → a print; R8, R25(iii)): a trial that spends
