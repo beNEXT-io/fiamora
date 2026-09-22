@@ -154,12 +154,21 @@ pub(crate) fn bounded<T: Send + 'static>(
     let _ = std::thread::Builder::new()
         .name("vantage-trial".into())
         .spawn(move || {
-            let answer = match rayon::ThreadPoolBuilder::new().num_threads(2).build() {
-                Ok(pool) => pool.install(trial),
-                // No pool: the trial still runs, on the global one.
-                Err(_) => trial(),
-            };
-            let _ = tx.send(answer);
+            // A PANIC IN THE TRIAL IS CAUGHT HERE, on this thread, and the
+            // sender is dropped without an answer — `Died` below. Left to
+            // unwind, a job's panic crossed rayon's machinery into the
+            // process's other searches (measured: the lib suite wedged at
+            // 587% CPU for twelve minutes on one panicking trial).
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                match rayon::ThreadPoolBuilder::new().num_threads(2).build() {
+                    Ok(pool) => pool.install(trial),
+                    // No pool: the trial still runs, on the global one.
+                    Err(_) => trial(),
+                }
+            }));
+            if let Ok(answer) = answer {
+                let _ = tx.send(answer);
+            }
         });
     // TWO SILENCES, TOLD APART (the G3 day-two review): the bound elapsing is
     // one answer; the trial's thread ending without a result — its spawn
