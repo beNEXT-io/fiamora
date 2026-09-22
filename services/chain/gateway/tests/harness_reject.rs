@@ -28,6 +28,7 @@ fn dead_config() -> Config {
         network: Network::PolymeshLocal,
         node_ws: "ws://127.0.0.1:1".into(),
         allow_single_master_seed: true,
+        fail_lookup: None,
         database_url: "postgres://unused-by-these-tests".into(),
     }
 }

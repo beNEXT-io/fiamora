@@ -4799,6 +4799,7 @@ mod tests {
             network: crate::config::Network::PolymeshLocal,
             node_ws: "ws://127.0.0.1:1".into(),
             allow_single_master_seed: true,
+            fail_lookup: None,
             database_url: "postgres://unused-by-this-test".into(),
         };
         crate::chain::claim_and_run_with(

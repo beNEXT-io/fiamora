@@ -64,6 +64,7 @@ fn dead_config() -> Config {
         network: Network::PolymeshLocal,
         node_ws: "ws://127.0.0.1:1".into(),
         allow_single_master_seed: true,
+        fail_lookup: None,
         // These tests connect through `urls()`, not through the config — this
         // field exists so a `Config` is never half-built (ruling 35) and is
         // deliberately not a URL anything here dials.

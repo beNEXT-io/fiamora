@@ -1537,7 +1537,10 @@ pub async fn claim_and_run(
     salt: &[u8],
     only: Option<uuid::Uuid>,
 ) -> Result<Option<crate::jobs::Job>> {
-    let mut index = ChainPartyIndex::new(&config.node_ws);
+    let mut index = ChainPartyIndex::new(
+        &config.node_ws,
+        config.lookup_fails("encryption_key_account"),
+    );
     let registry = crate::prover_state::ChainRegistry::new(&config.node_ws);
     claim_and_run_with(db, config, master, salt, only, &mut index, &registry).await
 }
@@ -6090,15 +6093,28 @@ pub trait PartyIndex {
 /// The real index: the chain, dialled on first need.
 pub struct ChainPartyIndex<'a> {
     dial: ChainDial<'a>,
+    /// `CHAIN_FAIL_LOOKUP=encryption_key_account` (PR 11, item 11; P1a): the
+    /// lookup answers `Unreadable` AFTER the dial succeeds, so the arm
+    /// "could not ask; the bound is not spent" is producible by hand.
+    fail: bool,
 }
 
 impl<'a> ChainPartyIndex<'a> {
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
-    pub fn new(node_ws: &'a str) -> Self {
+    /// The index over `node_ws`; `fail` is `config.lookup_fails("encryption_key_account")`.
+    pub fn new(node_ws: &'a str, fail: bool) -> Self {
         Self {
             dial: ChainDial::new(node_ws),
+            fail,
         }
     }
+}
+
+/// The override's own words, one text: the hand-drive aid, not the chain.
+pub fn overridden_lookup(lookup: &str) -> String {
+    format!(
+        "{lookup}: CHAIN_FAIL_LOOKUP names this lookup — the hand-drive override (P1a), not \
+         the chain; the connect succeeded and the lookup was made to fail"
+    )
 }
 
 impl PartyIndex for ChainPartyIndex<'_> {
@@ -6123,6 +6139,13 @@ impl PartyIndex for ChainPartyIndex<'_> {
                 "the node could not be reached".into(),
             ));
         };
+        // THE OVERRIDE, AFTER THE CONNECT (item 11): "could not ask" with the
+        // node reachable — the arm a dead socket cannot produce.
+        if self.fail {
+            return Ok(PartyLookup::Unreadable(overridden_lookup(
+                "EncryptionKeyAccount",
+            )));
+        }
         match api
             .query()
             .confidential_assets()

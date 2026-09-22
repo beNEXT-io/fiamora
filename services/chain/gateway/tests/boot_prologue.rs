@@ -392,10 +392,17 @@ fn the_prologue_passes_on_the_committed_artifact() {
 // binary would otherwise find).
 
 fn gateway(args: &[&str]) -> std::process::Output {
+    gateway_with(args, &[])
+}
+
+/// The binary with extra environment — the override's line needs one variable
+/// the ordinary spawn does not set.
+fn gateway_with(args: &[&str], extra: &[(&str, &str)]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_chain-gateway"))
         .args(args)
         .current_dir(std::env::temp_dir())
         .env_clear()
+        .envs(extra.iter().copied())
         .env("CHAIN_NETWORK", "polymesh-local")
         .env("CHAIN_NODE_WS", "ws://127.0.0.1:1")
         .env("CHAIN_ALLOW_SINGLE_MASTER_SEED", "true")
@@ -432,6 +439,34 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
     assert!(
         !String::from_utf8_lossy(&out.stderr).contains("roster"),
         "a human command's prologue is not on stderr"
+    );
+}
+
+/// PR 11, item 11 — THE OVERRIDE IS NAMED IN THE PROLOGUE when set: a dialling
+/// command with `CHAIN_FAIL_LOOKUP=encryption_key_account` announces it right
+/// after the runtime line, before the roster (the dead node makes the runtime
+/// line "unreadable", which is not a refusal, so the prologue runs on); unset,
+/// no such line. The body then fails at the dead node.
+#[test]
+fn a_set_fail_lookup_override_is_named_after_the_runtime_line() {
+    let out = gateway_with(
+        &["chain-info"],
+        &[("CHAIN_FAIL_LOOKUP", "encryption_key_account")],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines[0].starts_with("runtime      : "), "{stdout}");
+    assert_eq!(
+        lines[1],
+        "override     : lookup encryption_key_account fails — CHAIN_FAIL_LOOKUP, a hand-drive aid (P1a)",
+        "{stdout}"
+    );
+    assert!(lines[2].starts_with("roster       : "), "{stdout}");
+
+    let plain = gateway(&["chain-info"]);
+    assert!(
+        !String::from_utf8_lossy(&plain.stdout).contains("override"),
+        "unset, no line"
     );
 }
 

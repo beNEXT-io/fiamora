@@ -425,6 +425,20 @@ pub fn prologue_with(
                     if let Some(w) = &warning {
                         announce(out, w);
                     }
+                    // THE OVERRIDE, NAMED WHEN SET (PR 11, item 11): a
+                    // hand-drive aid that makes a chain lookup fail on purpose
+                    // must announce itself on every dialling command's
+                    // prologue, or a sitting's "could not ask" reads as an
+                    // outage. Refused off testnet by `Config::validate`.
+                    if let Some(name) = &config.fail_lookup {
+                        announce(
+                            out,
+                            &format!(
+                                "override     : lookup {name} fails — CHAIN_FAIL_LOOKUP, a \
+                                 hand-drive aid (P1a)"
+                            ),
+                        );
+                    }
                 }
                 Err(refusal) => {
                     if let Some(w) = &warning {
