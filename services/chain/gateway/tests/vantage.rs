@@ -76,30 +76,66 @@ fn the_three_vantages_open_a_leg_built_with_our_keys() {
     );
 }
 
-/// THE CONTROL: a key nobody holds gets no answer within the bound — and it
-/// is the bound that answers, at about the bound, because the crate is still
-/// searching. That is the fourth line's own measurement.
+/// THE CONTROL (PR 11, item 5(c); R26): a key nobody holds is NOT A PARTY,
+/// and says so in milliseconds — `is_party`'s auditor door with the
+/// catalogue's closure (a revealed id of ours: the amount search bounded by
+/// its supply; a hidden id: the asset-id search bounded by the catalogue),
+/// never a search to the crate's limit. Sitting Seven's three controls read
+/// `no answer within 10 s`; Sitting Eight's re-measure is this line.
 #[test]
-fn a_key_that_is_not_a_recipients_gets_no_answer_within_the_bound() {
+fn a_key_that_is_not_a_recipients_is_not_a_party_in_milliseconds() {
     fiamora_chain_gateway::warm_baby_steps();
     let leg = bench_leg(100, true).expect("a leg of ours");
     let started = Instant::now();
-    assert_eq!(
-        open_as_control(&leg.encrypted, &catalogue(BENCH_ASSET_ID), BOUND),
-        Answer::NoAnswerWithin(BOUND)
-    );
+    let answer = open_as_control(&leg.encrypted, &catalogue(BENCH_ASSET_ID), BOUND);
     let took = started.elapsed();
     assert!(
-        took >= BOUND && took < BOUND + Duration::from_secs(2),
-        "the bound is what answered: {took:?}"
+        matches!(answer, Answer::NotAParty { ms } if ms < 100),
+        "the door answers, not the bound: {answer:?}"
+    );
+    assert!(
+        took < Duration::from_millis(100),
+        "in milliseconds: {took:?}"
+    );
+    println!("control: {answer:?} in {took:?}");
+}
+
+/// THE DOOR IS REAL: the seat's own key through the same door answers
+/// `Some` — the mutation R26 names, kept as a test so "not a party" can never
+/// be the vacuous answer of a door that checks nothing.
+#[test]
+fn the_seats_own_key_passes_the_door_the_control_fails() {
+    fiamora_chain_gateway::warm_baby_steps();
+    let leg = bench_leg(100, true).expect("a leg of ours");
+    let role = fiamora_chain_gateway::vantage::seat_door(
+        &leg.encrypted,
+        &leg.seat,
+        &catalogue(BENCH_ASSET_ID),
+    )
+    .expect("the door answers");
+    assert!(
+        role.is_some(),
+        "the seat that encrypted it is a party: {role:?}"
+    );
+    let sender_role = fiamora_chain_gateway::vantage::party_door(&leg.encrypted, &leg.sender)
+        .expect("the door answers");
+    assert_eq!(
+        sender_role.map(|r| format!("{r:?}")),
+        Some(format!("{:?}", polymesh_dart::LegRole::sender())),
+        "the sender's own key is the sender"
+    );
+    assert!(
+        fiamora_chain_gateway::vantage::party_door(&leg.encrypted, &leg.seat)
+            .expect("answers")
+            .is_none(),
+        "the seat is not a SENDER or RECEIVER of the leg — the investor door says so"
     );
 }
 
 /// THE DECODE HALF, on real bytes: S1's `SettlementCreated` from the fixture
 /// at 25803994 decodes to a leg, and that leg — encrypted on 10 September for
-/// the REAL platform seat — gets no answer under the test seat within the
-/// bound, nor under the control: the real leg under the test seat is the
-/// control, as ruled.
+/// the REAL platform seat — is not a party's under the test seat, nor under
+/// the control: the real leg under the test seat is the control, as ruled.
 #[test]
 fn the_real_leg_from_the_fixture_decodes_and_does_not_open_under_the_test_seat() {
     fiamora_chain_gateway::warm_baby_steps();
@@ -122,12 +158,24 @@ fn the_real_leg_from_the_fixture_decodes_and_does_not_open_under_the_test_seat()
     let seat = source
         .confidential(&DerivationLabel::platform_tier0())
         .expect("the test seat");
-    assert_eq!(
-        open_as_seat(&leg, &seat, &catalogue(39), BOUND),
-        Answer::NoAnswerWithin(BOUND)
+    // 5(c): S1's leg reveals asset 38, which the test catalogue (asset 39)
+    // does not serve — the seat door and the control both say "not a party"
+    // at the decode, in milliseconds; PR 10 read `no answer within 3 s` here.
+    let started = Instant::now();
+    let seat_answer = open_as_seat(&leg, &seat, &catalogue(39), BOUND);
+    let control_answer = open_as_control(&leg, &catalogue(39), BOUND);
+    let took = started.elapsed();
+    assert!(
+        matches!(seat_answer, Answer::NotAParty { ms } if ms < 100),
+        "{seat_answer:?}"
     );
-    assert_eq!(
-        open_as_control(&leg, &catalogue(39), BOUND),
-        Answer::NoAnswerWithin(BOUND)
+    assert!(
+        matches!(control_answer, Answer::NotAParty { ms } if ms < 100),
+        "{control_answer:?}"
     );
+    assert!(
+        took < Duration::from_millis(200),
+        "both in milliseconds: {took:?}"
+    );
+    println!("real leg 25803994 under the test seat: {seat_answer:?}; control: {control_answer:?}; {took:?}");
 }
