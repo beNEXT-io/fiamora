@@ -1312,6 +1312,53 @@ fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// A BOUNDED HARVEST OF FINALIZED BLOCKS BY NUMBER, THE CURSOR UNTOUCHED
+/// (PR 11, item 6, `harvest-range`; R2). The watcher's own path — `scan_window`
+/// over an explicit `from..=to`, each block at the canonical hash for its
+/// height (`hash_at`; a range this deep is finalized by depth), every event
+/// classified as a cycle classifies it, every row written by `commit_block`
+/// with its `on conflict (block_number, event_index) do nothing` — so a
+/// re-harvest is idempotent by construction and a block the cursor has
+/// already passed is written where the record lost it. THE CURSOR IS
+/// UNTOUCHED BY CONSTRUCTION: `commit_block`'s advance is `greatest()`, so a
+/// range below the cursor cannot lower it (the row's `updated_at` moves; its
+/// `last_finalized_block` does not). Three refusals, in words, before a
+/// block is read: no cursor at all (a cold database would take the range's
+/// end as its cursor — that is `watch-once`'s cold start, not this); a range
+/// reaching above the cursor (that is `watch-once`'s window; this backfills
+/// below it); a range past the finalized head.
+pub async fn harvest_range(
+    db: &crate::db::ChainDb,
+    source: &impl BlockSource,
+    seat: &polymesh_dart::EncryptionKeyPair,
+    from: i64,
+    to: i64,
+) -> Result<ScanReport> {
+    anyhow::ensure!(
+        0 < from && from <= to,
+        "harvest-range {from} {to}: the range must run forward from a positive block"
+    );
+    let Some(cursor) = cursor(db).await? else {
+        anyhow::bail!(
+            "harvest-range refused: no watcher cursor — a cold database would take {to} as its \
+             cursor and the watcher would start there. Run watch-once first; harvest-range \
+             backfills below an existing cursor."
+        );
+    };
+    anyhow::ensure!(
+        to <= cursor,
+        "harvest-range refused: the range reaches {to}, above the watcher's cursor {cursor} — \
+         that is watch-once's window. harvest-range backfills below the cursor and leaves it \
+         where it is."
+    );
+    let (_, head) = source.finalized_head().await?;
+    anyhow::ensure!(
+        to <= head,
+        "harvest-range refused: the range reaches {to}, past the finalized head {head}"
+    );
+    scan_window(db, source, seat, from, to, head).await
+}
+
 /// THE WINDOW ITSELF — `from..=to`, each block fetched, harvested, classified
 /// and committed. Separated from `scan_once` so a test can drive exactly the
 /// blocks it planted without the global cursor deciding where the window is.
@@ -2440,6 +2487,122 @@ mod tests {
         fn live(&self) -> Option<&crate::Api> {
             None
         }
+    }
+
+    /// PR 11, item 6 — `harvest-range` BACKFILLS BELOW THE CURSOR AND LEAVES
+    /// IT WHERE IT IS. A range of two blocks under the cursor, one carrying a
+    /// `SettlementCreated` for OUR reference and the next its `SenderAffirmed`
+    /// — asset 36's own shape — through the fake chain: two rows written by
+    /// the watcher's path, the cursor's `last_finalized_block` not lowered
+    /// (it is a singleton other tests push upward, so "not lowered into the
+    /// range" is the assertable fact); the same range again writes nothing new
+    /// (idempotent by the coordinates' unique key); a range reaching above the
+    /// cursor refused in words before a block is read. Lane 8 of the tier
+    /// fixture, block lane 10 (rule 27).
+    #[tokio::test]
+    async fn a_harvest_range_below_the_cursor_writes_the_rows_and_leaves_the_cursor() {
+        let (Some(db), Some(owner)) = (db().await, owner().await) else {
+            return;
+        };
+        let (_tenant, ours, _) = seed_tier_fixture(&owner, 8).await;
+        // THE CURSOR, ABOVE THE RANGE: pushed to a lane of this test's own so
+        // the range below it is below it whatever else is running.
+        let base = fresh_base(&db, 10).await;
+        let cursor_at = base + 500;
+        db.untenanted_transaction(move |tx| {
+            Box::pin(async move {
+                sqlx::query(
+                    "insert into chain_watcher_cursor (id, last_finalized_block, updated_at)
+                     values ('watcher', $1, now())
+                     on conflict (id) do update
+                        set last_finalized_block = greatest(chain_watcher_cursor.last_finalized_block, $1)",
+                )
+                .bind(cursor_at)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+        .expect("the cursor above the range");
+        let (from, to) = (base + 1, base + 2);
+
+        let mut created = ours.to_vec();
+        created.push(0); // memo: empty
+        created.extend_from_slice(&7_777u32.encode()); // asset_root_block
+        created.push(0); // legs: empty
+        let mut affirmed = ours.to_vec();
+        affirmed.push(0); // leg_id 0
+        let mut events = std::collections::BTreeMap::new();
+        events.insert(from, vec![record_bytes(7, &created)]);
+        events.insert(to, vec![record_bytes(8, &affirmed)]);
+        let chain = FakeChain {
+            first: from - 1,
+            head: cursor_at + 100,
+            events,
+            calls: std::sync::atomic::AtomicU64::new(0),
+            time_calls: std::sync::atomic::AtomicU64::new(0),
+            runtime: None,
+        };
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let before = cursor(&db).await.expect("read").expect("a cursor");
+
+        let report = harvest_range(&db, &chain, &seat.inner().enc, from, to)
+            .await
+            .expect("the range harvests");
+        assert_eq!((report.blocks, report.harvested, report.ours), (2, 2, 2));
+        let rows: i64 = sqlx::query_scalar(
+            "select count(*) from chain_events where settlement_ref = $1 and block_number between $2 and $3",
+        )
+        .bind(ours.to_vec())
+        .bind(from)
+        .bind(to)
+        .fetch_one(&owner)
+        .await
+        .expect("count");
+        assert_eq!(rows, 2, "two rows, written by the watcher's own path");
+        let after = cursor(&db).await.expect("read").expect("a cursor");
+        assert!(
+            after >= before && !(from..=to).contains(&after),
+            "the cursor is not lowered into the range: before {before}, after {after}"
+        );
+
+        // AGAIN: nothing new — the coordinates' unique key, do nothing.
+        let again = harvest_range(&db, &chain, &seat.inner().enc, from, to)
+            .await
+            .expect("the same range again");
+        assert_eq!(again.blocks, 2, "the window walked again");
+        let rows_again: i64 = sqlx::query_scalar(
+            "select count(*) from chain_events where settlement_ref = $1 and block_number between $2 and $3",
+        )
+        .bind(ours.to_vec())
+        .bind(from)
+        .bind(to)
+        .fetch_one(&owner)
+        .await
+        .expect("count");
+        assert_eq!(rows_again, 2, "no third row");
+
+        // ABOVE THE CURSOR: refused in words, no block read.
+        let reads_before = chain.calls.load(std::sync::atomic::Ordering::SeqCst);
+        let err = harvest_range(&db, &chain, &seat.inner().enc, cursor_at + 1, cursor_at + 2)
+            .await
+            .expect_err("a range above the cursor is watch-once's");
+        assert!(
+            format!("{err:#}").contains("above the watcher's cursor"),
+            "{err:#}"
+        );
+        assert_eq!(
+            chain.calls.load(std::sync::atomic::Ordering::SeqCst),
+            reads_before,
+            "refused before a block was read"
+        );
+        // AND A RANGE THAT RUNS BACKWARD.
+        assert!(harvest_range(&db, &chain, &seat.inner().enc, to, from)
+            .await
+            .is_err());
     }
 
     /// P31 — THE REPORT'S READ COUNT IS WHAT THE SOURCE WAS ASKED.

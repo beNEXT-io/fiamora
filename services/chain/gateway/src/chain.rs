@@ -2714,6 +2714,67 @@ pub async fn watch_once() -> Result<()> {
     Ok(())
 }
 
+/// `chain-gateway harvest-range <from> <to>` — A BOUNDED HARVEST BELOW THE
+/// CURSOR, BY HAND (PR 11, item 6; R2). The watcher's own path
+/// (`watcher::harvest_range` → `scan_window`) over an explicit finalized
+/// range, each block at its height's canonical hash, every row written as a
+/// cycle writes it, the cursor's `last_finalized_block` untouched by
+/// construction; refused in words for a range above the cursor, past the
+/// head, or on a database with no cursor. The tenant-one classification
+/// needs the settlement's row to exist first (`chain_settlements` by
+/// reference) and the asset's `chain_assets` row for tier 2's catalogue —
+/// the planting precedes the harvest, as the procedure page orders it.
+#[tokio::main]
+pub async fn harvest_range(from: &str, to: &str) -> Result<()> {
+    use crate::keys::{DerivationLabel, MasterKeySource as _};
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let from: i64 = from
+        .parse()
+        .with_context(|| format!("{from:?} is not a block number"))?;
+    let to: i64 = to
+        .parse()
+        .with_context(|| format!("{to:?} is not a block number"))?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+
+    println!("── harvest-range, one window ────────────────────");
+    println!("network : {}", config.network);
+    println!("node    : {}", config.node_ws);
+    println!("range   : blocks {from}..={to} ({} blocks)", to - from + 1);
+    match crate::watcher::cursor(&db).await? {
+        Some(c) => println!("cursor  : block {c}"),
+        None => println!("cursor  : none"),
+    }
+
+    let node_ws = config.node_ws.clone();
+    let api = crate::watcher::retry_connect(
+        crate::watcher::Backoff::WATCH,
+        "harvest-range",
+        || {
+            let node_ws = node_ws.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(20), Api::new(&node_ws))
+                    .await
+                    .context("connecting to the node timed out")?
+                    .with_context(|| format!("could not connect to {node_ws}"))
+            }
+        },
+        tokio::time::sleep,
+        |line| eprintln!("{line}"),
+    )
+    .await?;
+    let seat = master.confidential(&DerivationLabel::platform_tier0())?;
+    let report = crate::watcher::harvest_range(&db, &api, &seat.inner().enc, from, to).await?;
+    report_cycle(&report);
+    match crate::watcher::cursor(&db).await? {
+        Some(c) => println!("cursor  : block {c} (after — untouched by construction)"),
+        None => println!("cursor  : none"),
+    }
+    Ok(())
+}
+
 /// `chain-gateway interpret-once` — ONE INTERPRETATION PASS, BY HAND.
 ///
 /// The operator's door onto the transitions: it says which blocks it read, how

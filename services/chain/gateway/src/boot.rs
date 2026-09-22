@@ -158,6 +158,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
         checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
     ),
     (
+        "harvest-range",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
         "interpret-once",
         checked(Stdout::Human, NodeGate::Offline, Decrypts::Yes),
     ),
