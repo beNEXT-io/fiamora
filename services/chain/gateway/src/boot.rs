@@ -289,6 +289,18 @@ pub fn runtime_line(
     }
 }
 
+/// THE WALL-CLOCK STAMP (PR 11, item 7; R7): `at           : 2026-09-22T09:31:07Z`
+/// — RFC 3339, UTC, to the second, the label padded to the prologue's
+/// 13-column key like `runtime      :` and `roster       :` — the SECOND
+/// line of every prologue, on the runtime line's heels and before the pair
+/// warning, the override and the roster. One instrument, one shape, one
+/// census test; the cycle and pass lines do not change — the stamp is a
+/// prologue line, as the founder's timing rule says, and a runbook reads
+/// every prologue's second line as the clock of the act.
+pub fn stamp_line(now: chrono::DateTime<chrono::Utc>) -> String {
+    format!("at           : {}", now.format("%Y-%m-%dT%H:%M:%SZ"))
+}
+
 /// The line for a command that dials nothing.
 pub fn offline_runtime_line(vendored: &crate::metadata::VendoredMetadata) -> String {
     format!(
@@ -422,6 +434,7 @@ pub fn prologue_with(
             match runtime_line(&vendored, live) {
                 Ok(line) => {
                     announce(out, &with_profile(&line));
+                    announce(out, &stamp_line(chrono::Utc::now()));
                     if let Some(w) = &warning {
                         announce(out, w);
                     }
@@ -441,6 +454,9 @@ pub fn prologue_with(
                     }
                 }
                 Err(refusal) => {
+                    // No stamp on a refusal: the runtime line never prints, so
+                    // a stamp would be the first line, not the second — the
+                    // refusal's own text is the record of the act.
                     if let Some(w) = &warning {
                         announce(out, w);
                     }
@@ -451,11 +467,15 @@ pub fn prologue_with(
         NodeGate::Offline => {
             let vendored = crate::metadata::VendoredMetadata::load()?;
             announce(out, &with_profile(&offline_runtime_line(&vendored)));
+            announce(out, &stamp_line(chrono::Utc::now()));
         }
-        NodeGate::Exempt(why) => announce(
-            out,
-            &with_profile(&format!("runtime      : not checked — {why}")),
-        ),
+        NodeGate::Exempt(why) => {
+            announce(
+                out,
+                &with_profile(&format!("runtime      : not checked — {why}")),
+            );
+            announce(out, &stamp_line(chrono::Utc::now()));
+        }
     }
 
     match class.roster {

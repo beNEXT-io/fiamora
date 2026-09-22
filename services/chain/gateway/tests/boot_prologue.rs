@@ -339,6 +339,66 @@ fn an_offline_command_reports_the_vendored_spec() {
     .expect("offline needs no node");
 }
 
+/// PR 11, item 7 — THE WALL-CLOCK STAMP: `at           : <RFC 3339, UTC,
+/// seconds>` is the SECOND line of every prologue — a dialling command's, an
+/// offline one's, an exempt one's — one instrument, one shape (R7), on the
+/// runtime line's heels and before anything else the prologue says. Its
+/// value is UTC (`Z`) and within a second of now. Runbook v6 reads every
+/// prologue's second line as the clock of the act.
+#[test]
+fn every_prologue_stamps_the_wall_clock_second() {
+    // The shape, by hand (no regex crate in the gate): the 13-column label,
+    // then exactly `YYYY-MM-DDTHH:MM:SSZ` — 20 characters, seconds, UTC.
+    let shaped = |line: &str| -> bool {
+        let Some(value) = line.strip_prefix("at           : ") else {
+            return false;
+        };
+        value.len() == 20
+            && value.ends_with('Z')
+            && value.as_bytes()[10] == b'T'
+            && value.chars().filter(|c| c.is_ascii_digit()).count() == 14
+    };
+    type Runtime = fn(&str) -> anyhow::Result<(u32, String)>;
+    let cases: [(&str, Runtime); 3] = [
+        ("chain-info", matching_runtime),
+        ("interpret-once", |_| panic!("offline must not dial")),
+        ("vendor-metadata", |_| panic!("exempt must not dial")),
+    ];
+    for (command, runtime) in cases {
+        let mut lines = Vec::new();
+        let before = chrono::Utc::now();
+        with_config_env(|| {
+            prologue_with(
+                command,
+                roster_check,
+                runtime,
+                no_record,
+                &mut |_, line: &str| lines.push(line.to_string()),
+                || None,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{command}: {e:#}"));
+        let after = chrono::Utc::now();
+        assert!(
+            lines[0].starts_with("runtime      : "),
+            "{command}: the runtime line first: {lines:?}"
+        );
+        assert!(
+            shaped(&lines[1]),
+            "{command}: the stamp is the second line, in the one shape: {lines:?}"
+        );
+        let stamped =
+            chrono::DateTime::parse_from_rfc3339(lines[1].trim_start_matches("at           : "))
+                .expect("the stamp parses as RFC 3339")
+                .with_timezone(&chrono::Utc);
+        assert!(
+            stamped >= before - chrono::Duration::seconds(1)
+                && stamped <= after + chrono::Duration::seconds(1),
+            "{command}: the stamp is now, to the second: {stamped} not in {before}..{after}"
+        );
+    }
+}
+
 /// … and NOT the one command that repairs the drift.
 #[test]
 fn vendor_metadata_is_exempt_from_the_roster_refusal() {
@@ -429,8 +489,12 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
         "the runtime is the FIRST line, and config-check dials nothing: {stdout}"
     );
     assert!(
-        lines[1].starts_with("roster       : "),
-        "the roster is the second, before the command's own: {stdout}"
+        lines[1].starts_with("at           : ") && lines[1].ends_with('Z'),
+        "the stamp is the second (item 7): {stdout}"
+    );
+    assert!(
+        lines[2].starts_with("roster       : "),
+        "the roster is the third, before the command's own: {stdout}"
     );
     assert!(
         stdout.contains("configuration accepted"),
@@ -456,12 +520,16 @@ fn a_set_fail_lookup_override_is_named_after_the_runtime_line() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(lines[0].starts_with("runtime      : "), "{stdout}");
+    assert!(
+        lines[1].starts_with("at           : "),
+        "the stamp second: {stdout}"
+    );
     assert_eq!(
-        lines[1],
+        lines[2],
         "override     : lookup encryption_key_account fails — CHAIN_FAIL_LOOKUP, a hand-drive aid (P1a)",
         "{stdout}"
     );
-    assert!(lines[2].starts_with("roster       : "), "{stdout}");
+    assert!(lines[3].starts_with("roster       : "), "{stdout}");
 
     let plain = gateway(&["chain-info"]);
     assert!(
@@ -489,7 +557,11 @@ fn the_binary_announces_on_stderr_for_a_payload_command() {
         "the runtime line is stderr's first, and a dead node is UNREADABLE, not a refusal: {err}"
     );
     assert!(
-        lines[1].starts_with("roster       : "),
+        lines[1].starts_with("at           : "),
+        "the stamp second, on stderr too (item 7): {err}"
+    );
+    assert!(
+        lines[2].starts_with("roster       : "),
         "then the roster: {err}"
     );
     assert!(
@@ -611,13 +683,17 @@ fn a_failed_pair_write_is_announced_after_the_runtime_line() {
         "first line: {:?}",
         lines
     );
+    assert!(
+        lines[1].starts_with("at           : "),
+        "the stamp second: {lines:?}"
+    );
     assert_eq!(
-        lines[1], "version pair : not recorded — connection refused",
-        "the warning is second: {:?}",
+        lines[2], "version pair : not recorded — connection refused",
+        "the warning is third, after the stamp (item 7): {:?}",
         lines
     );
     assert!(
-        lines[2].starts_with("roster       : "),
+        lines[3].starts_with("roster       : "),
         "then the roster: {:?}",
         lines
     );
