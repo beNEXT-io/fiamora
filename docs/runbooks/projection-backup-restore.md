@@ -91,7 +91,7 @@ Two words on what the walk prints: a pass with a claim in it prints `holdings : 
 
 ## 5 · Recovering a settlement the record lost — asset 36 (PR 11, item 6; R2)
 
-Sitting Five's database was replayed under a checkpoint (`docs/gates/pr-9-sitting-5-record.md`, the 16a entry): asset 36's rows, the investor account, settlement `616752de-1288-41fe-8343-9dbef4171216` and the halted job went with it, while on chain the settlement stands **Pending with the sender's 400 encumbered** — created at nonce 145 (block 25777867/8), the sender (our issuer) affirmed at nonce 146 (block 25777977), the receiver never affirmed. The chain keeps state across upgrades (Polymesh, 21 Sep 2026), so the encumbrance is still there to release. The pallet allows the sender's revert of a Pending settlement, and that one act rejects and finalizes it in the same call — the 400 back, one nonce, no mediator, no receiver. This section is that recovery, in the order the tree needs: **the keys proven, the rows planted, the history harvested, the state read, then the act.**
+Sitting Five's database was replayed under a checkpoint (`docs/gates/pr-9-sitting-5-record.md`, the 16a entry): asset 36's rows, the investor account, settlement `616752de-1288-41fe-8343-9dbef4171216` and the halted job went with it, while on chain the settlement stands **Pending with the sender's 400 encumbered** — created at nonce 145 (block 25777867/8), the sender (our issuer) affirmed at nonce 146 (block 25777977), the receiver never affirmed. The chain keeps state across upgrades (Polymesh, 21 Sep 2026), so the encumbrance is still there to release. The pallet allows the sender's revert of a Pending settlement, and that one act rejects and finalizes it in the same call — the 400 back, one nonce, no mediator, no receiver. The source is the pallet itself, read at the running runtime's tag (`PolymeshAssociation/Polymesh` `v8.1.2` = `d44a84c`, `pallets/confidential-assets/src/settlement.rs`, 21,441 bytes, byte-identical to `v8.1.1`'s — the architect's reading in Sitting Seven's record :235): `sender_revert_affirmation` (:390) admits `Rejected || Pending`; `party_finalizes(Sender)` (:403 → :230) takes the leg Affirmed → Finalized and the settlement's pending finalizations 1 → 0 (:183–193, the receiver never affirmed so never counted); `reject(0)` (:418 → :515) finds no pending finalization and calls `finalize()` (:532 → :554), which prunes the legs and sets `Finalized` (:593) — **one `SettlementStatusUpdated { Finalized }`, the `03`, and no `Rejected` event on this path** (the `02` is set only while a finalization is still pending, :525–527). The pinned dart crate's *test model* (`tests/common/mod.rs:1531`) refuses a sender revert unless Rejected — a mock, not the pallet. The tree holds no block of this shape: the sitting measures it. This section is that recovery, in the order the tree needs: **the keys proven, the rows planted, the history harvested, the state read, then the act.**
 
 **What the record proves and what it cannot.** From the record (`:49–58`, the FC-2/FC-3 pastes) and the chain: the entity `Walkthrough Holdings 5AFF1677 Ltd` `c1f4c190-1db3-43db-9204-b534f9bb2f9a`; `chain_assets` `016933ea-8f91-4398-af23-46adb272b0db`, code `MGE5UWAYV2`, on-chain **36**, supply 1000, minted at nonce 143 in block **25777565**; the settlement `616752de-…`, reference `0x88ddc76c5b75e921823440242b670b29cb1eb3eb2aa3c792b7531d8b24743cff`, one leg of **400**, sender `0x412bc4c0b4e25350281ffc0f3035e58a643d5b47a1fc5ba570a8845c1c59088f`, the receiver the investor provisioned at nonce 144 for participation `45b4535d-518a-4bbe-9be6-34c7d42efdb1`; the `settle` job `a1793764-22c3-4dfc-a50b-43be46082802` (domain_ref the order `b295f985-88fb-4c48-9298-2b1e072b5251`) and the `affirm` job `7a01ab08-bdae-4220-97ff-e1d020244cb8` (`616752de-…:receiver`) that halted. It cannot prove the tenant, the order or the participation as rows — those uuids are in the record and nowhere on chain — so a **recovery tenancy** stands in for the tenant, the settlement is planted with **`origin = 'external'` and no order** as *the representable stand-in — "no order of ours survives", not "raised by a stranger"* (the CHECK `chain_settlements_origin_order_biconditional` leaves no other shape without a migration; a `recovered` origin is a register line for the closeout), and the receiver's key comes from the derivation, not a row.
 
@@ -148,12 +148,14 @@ insert into chain_settlements (id, tenant_id, origin, order_id, settlement_ref, 
 values ('616752de-1288-41fe-8343-9dbef4171216', 'a5537036-0000-4000-8000-000000000036', 'external', null,
         decode('88ddc76c5b75e921823440242b670b29cb1eb3eb2aa3c792b7531d8b24743cff', 'hex'), 'pending',
         '016933ea-8f91-4398-af23-46adb272b0db');
--- leg 0: the sender (record :53, FC-2.4), the receiver derived, 400, the sender affirmed at 25777977 (record :55)
+-- leg 0: the sender (record :52, FC-2.4), the receiver derived, 400, the sender affirmed at 25777977 (record :54, FC-3.1 DRAIN DONE)
 insert into chain_settlement_legs (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount, sender_status)
 values ('a5537036-0000-4000-8000-000000000036', '616752de-1288-41fe-8343-9dbef4171216', 0,
         decode('412bc4c0b4e25350281ffc0f3035e58a643d5b47a1fc5ba570a8845c1c59088f', 'hex'),
         decode('1cdcda34b701f1557b96cb77a649d85691e4bc91bf2ab65fbf9fdd83ba03aa03', 'hex'), 400, 'affirmed');
--- the two jobs the record holds, so the settlement has a tenant door (locate_settlement reads chain_jobs)
+-- the two jobs the record holds, so the settlement has a tenant door (locate_settlement reads chain_jobs).
+-- The record names two uuids for asset 36's one order (:50 the panel's fb562d9d…, :51 the drain paste's b295f985…);
+-- the job's own paste is planted, and nothing reads domain_ref back (no FK; the idempotency key is (kind, domain_ref)).
 insert into chain_jobs (id, tenant_id, kind, domain_ref, state, settlement_id, attempts)
 values ('a1793764-22c3-4dfc-a50b-43be46082802', 'a5537036-0000-4000-8000-000000000036', 'settle',
         'b295f985-88fb-4c48-9298-2b1e072b5251', 'done', '616752de-1288-41fe-8343-9dbef4171216', 1),
@@ -175,17 +177,17 @@ values ('a1793764-22c3-4dfc-a50b-43be46082802', 'a5537036-0000-4000-8000-0000000
 #   balance 600 · counter 1 · CURRENT                                            ← READING 1 of Sitting Five, rebuilt
 ```
 
-**On scratch, this is the rehearsal (R2 (iii)) — run 22 September 2026, 12:46–12:57 UTC**, Sitting Seven's dump (169,994 bytes, `2d3c805d…acde`) restored into `fiamora_scratch` and migrated to ledger 56 (cursors interpreter 25952339, watcher 25952376), the twelve statements above applied verbatim as the owner (`BEGIN`, eleven `INSERT 0 1`, one `INSERT 0 2`, `COMMIT`), then the two commands under the debug binary, the chain read at the finalized head, the writes to scratch alone. The first dial timed out (`runtime : unreadable — no response … within 20s; the command decides what an unreachable node means`, then `harvest-range: connect failed (attempt 1 of 5), retrying in 2s`) and the second connected — a slow node is a retry, not a halt, and the window's executing spec is read once the dial lands (the boundary plan: a proven prior spec decodes under the vendored 8001020, an unproven one halts before the first block):
+**On scratch, this is the rehearsal (R2 (iii)) — run twice on 22 September 2026**, each time from Sitting Seven's dump (169,994 bytes, `2d3c805d…acde`) restored into `fiamora_scratch` and migrated to ledger 56 (cursors interpreter 25952339, watcher 25952376), the eleven statements above — twelve rows — applied verbatim as the owner (`BEGIN`, ten `INSERT 0 1`, one `INSERT 0 2`, `COMMIT`; the first draft of this sentence said twelve statements, and the G3 review counted), then the two commands under the debug binary, the chain read at the finalized head, the writes to scratch alone. The first run (12:46–12:57 UTC) read the same figures as the second; its cost line printed `connect 0 ms, prologue 0 ms` for a connect that had timed out once at 20 s and retried — figures never taken — and the G3 review caught it, so the second run (14:29–14:33 UTC, the gate's replay having emptied scratch in between) is the one pasted. On both, the prologue's runtime read timed out (`runtime : unreadable — no response … within 20s; the command decides what an unreachable node means`) and the command's own dial retried and connected — a slow node is a retry, not a halt; the window's executing spec is read once the dial lands (the boundary plan: a proven prior spec decodes under the vendored 8001020, an unproven one halts before the first block), and `sender-state`'s `preflight ok — vendored 8001020 matches the chain` is the pair checked on the connect the prologue could not make:
 
 ```
-watcher: blocks 25777867..25777977 (111 consumed) — harvested 2 (ours 2, external 0, undecided 0), foreign 0 dropped — 103658 ms, 933 ms/block, 228 node reads, 2 time reads, tier2 0 ms (0 legs tried, 0 skipped foreign asset, 0 live reads, bound 10 s)
-cursor       : block 25952376 (after — untouched by construction)
+watcher: blocks 25777867..25777977 (111 consumed) — harvested 2 (ours 2, external 0, undecided 0), foreign 0 dropped — 58269 ms, 524 ms/block, 228 node reads, 2 time reads, tier2 0 ms (0 legs tried, 0 skipped foreign asset, 0 live reads, bound 10 s), connect 7623 ms, prologue 47763 ms
+cursor  : block 25952376 (after — untouched by construction)
 ```
 
-`chain_events` then holds the two rows for the reference: `25777867:2 ConfidentialAssets.SettlementCreated`, `25777977:3 ConfidentialAssets.SenderAffirmed`. And the read:
+`prologue 47763 ms` is the 20 s runtime read that got no answer plus the 27.7 s baby-steps table, both paid before the window; `connect 7623 ms` spans the retries. `chain_events` then holds the two rows for the reference: `25777867:2 ConfidentialAssets.SettlementCreated`, `25777977:3 ConfidentialAssets.SenderAffirmed`. And the read:
 
 ```
-replica: 138 leaves, root at block 25969129 · read at finalized #25969180 0x09ffd4d8…
+replica: 138 leaves, root at block 25970096 · read at finalized #25970110 0x2e44b584…
 provenance : derived by replay — not cached (2 recorded operation(s))
 balance    : 600
 counter    : 1  (outstanding sends not yet claimed or reverted)
@@ -198,7 +200,7 @@ freshness  : CURRENT — this state is the chain's, checked just now
 **(4) The act, by hand, one nonce** — refused unless the chain reads Pending at the finalized head and the sender's leg Affirmed:
 
 ```sh
-./target/debug/chain-gateway sender-withdraw 616752de-1288-41fe-8343-9dbef4171216    # nonce 212
+./target/debug/chain-gateway sender-withdraw 616752de-1288-41fe-8343-9dbef4171216    # the plan's nonce 212 (Sitting Eight's runbook, 205–213); the sitting's emit-signer-json decides
 ```
 
 **(5) The ending, folded** — the live watcher harvests `SenderAffirmationReverted` and the `03`; the interpreter's `Reverted` arm writes `sender_reverted_at`, its `03` arm promotes `pending → reverted` (the residual case). **(6) Read back:** `sender-state` → **balance 1000 · counter 0** — the 400 released. Whether the chain emits the `03` after a sender's revert of a Pending settlement is the sitting's measurement (the pallet's text says it does; the tree holds no such block yet).

@@ -171,6 +171,26 @@ while set — `override     : lookup encryption_key_account fails —
 CHAIN_FAIL_LOOKUP, a hand-drive aid (P1a)` — so a sitting's "could not ask"
 is read as the aid and never as an outage.
 
+**Recovering a settlement the record lost — three commands (PR 11, item 6;
+R2).** The procedure is `docs/runbooks/projection-backup-restore.md` §5, in
+its order: `key-of <label>` prints a label's two public keys (offline, no
+dial, never a secret — the proof that the record's key derives before a row
+is planted); the rows are planted by the owner from the page's statements;
+`harvest-range <from> <to>` harvests a finalized range BELOW the watcher's
+cursor through the watcher's own path and leaves the cursor where it is
+(refused in words for no cursor, a range above the cursor, or past the head —
+a cold database would take the range's end as its cursor, which is
+`watch-once`'s cold start, not this). What the harvest fills is `chain_events`
+— the record's evidence and the prover's replay input. **The interpreter never
+walks below its own cursor**, so a row harvested this way is never a
+transition: the leg's `affirmed` in the recovery is planted, not interpreted,
+and a stranger's rows in the range are kept as the harvest keeps them and
+read by nothing. Then `sender-withdraw <settlement>` — the sender's revert of
+a Pending settlement, one nonce, refused unless the chain reads Pending at the
+finalized head and the sender's leg Affirmed (`settlement_state` is the
+override's other name, for producing "could not ask" by hand). The live
+watcher harvests the ending and the interpreter folds it, as any ending.
+
 ## Gating against a scratch database
 
 A hand drive seals the database and the tree for everyone (canon, D·25): while
