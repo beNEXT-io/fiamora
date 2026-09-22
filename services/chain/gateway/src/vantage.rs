@@ -126,7 +126,7 @@ fn opened(role: polymesh_dart::LegRole, leg: polymesh_dart::Leg) -> Answer {
 /// answer in 3 s while two abandoned trials ran beside it. Installed in a
 /// pool of its own, an abandoned trial costs two busy threads and nothing
 /// else's answer.
-fn bounded<T: Send + 'static>(
+pub(crate) fn bounded<T: Send + 'static>(
     limit: Duration,
     trial: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {

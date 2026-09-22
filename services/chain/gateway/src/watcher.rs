@@ -737,6 +737,27 @@ pub struct SeatCatalogue {
     /// is `max(on_chain_asset_id)` over our assets — the smallest bound that
     /// cannot exclude one of ours.
     pub max_asset_id: Option<u32>,
+    /// EACH ASSET WE ISSUED AND ITS SUPPLY (PR 11, item 5(b); R25) — the
+    /// on-chain id to the total the chain reported for it at the mint
+    /// (`chain_assets.chain_total_supply`, C48a), or the supply the operator
+    /// asked for where the chain's has not been read; both are columns of the
+    /// chain tables this role already reads under 0037's discovery policy,
+    /// never `platform`'s `assets`. Two uses: a REVEALED asset id not in this
+    /// map is foreign and is skipped before any key is touched; an id in it
+    /// bounds the amount search by its supply (no leg can carry more than the
+    /// asset holds), and a hidden id by the largest of them. Too low a bound
+    /// excludes our own legs — the test proves it — so the figure is read,
+    /// never typed.
+    pub supplies: std::collections::BTreeMap<u32, u64>,
+}
+
+impl SeatCatalogue {
+    /// The largest supply we issued — the amount bound for a leg whose asset
+    /// id is hidden; `None` when we issued nothing, and the search is then the
+    /// crate's own limit (the case the fixtures without assets are in).
+    pub fn max_supply(&self) -> Option<u64> {
+        self.supplies.values().copied().max()
+    }
 }
 
 /// Reads the catalogue tier 2 works from.
@@ -764,6 +785,22 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
             .await
             .context("read the highest on-chain asset id we have issued")?;
 
+            // THE SUPPLIES, FROM THE CHAIN TABLES (R25(i)): the chain's
+            // reported total where it was read, the operator's figure where
+            // not — never a platform column.
+            let issued: Vec<(i64, i64)> = sqlx::query_as(
+                "select on_chain_asset_id, coalesce(chain_total_supply, supply)
+                   from chain_assets
+                  where on_chain_asset_id is not null",
+            )
+            .fetch_all(&mut **tx)
+            .await
+            .context("read each issued asset's supply")?;
+            let mut supplies = std::collections::BTreeMap::new();
+            for (id, supply) in issued {
+                supplies.insert(crate::widths::asset_id(id)?, crate::widths::tokens(supply)?);
+            }
+
             Ok(SeatCatalogue {
                 key_indices: indices
                     .into_iter()
@@ -771,6 +808,7 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
                     .map(|i| i as usize)
                     .collect(),
                 max_asset_id: max_asset_id.map(crate::widths::asset_id).transpose()?,
+                supplies,
             })
         })
     })
@@ -791,26 +829,124 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
 /// until one works" — a loop over somebody else's key set, on every foreign leg
 /// on the chain. We know which seats are ours, so we say. `max_asset_id` is
 /// passed for the same reason: it bounds the decryption's search, and the bound
-/// comes from our own catalogue rather than from a guess. `max_amount` — the
-/// fourth argument since the pin moved to `76f766f` (PR 11, R1) — is `None`
-/// here at the pin move so the search is the one the 16 September curve
-/// measured; 5(b) passes the asset's supply from the catalogue.
+/// comes from our own catalogue rather than from a guess.
+///
+/// # The pre-filter, before any key is touched (PR 11, item 5(b); R8, R25)
+///
+/// `prefilter` reads the leg's asset id where it is revealed — a decode, not
+/// a decryption: a revealed id that is not one of ours is FOREIGN, and no key
+/// is touched (this was the slow case: the crate's amount search for a
+/// revealed id ran to its own limit before answering "not yours"); a revealed
+/// id of ours bounds the amount search by that asset's supply; a hidden id
+/// keeps the catalogue's asset-id bound and the largest supply we issued.
+/// `max_amount` is the fourth argument since the pin moved to `76f766f`.
+/// `is_party` is deliberately NOT called here: its auditor door is exactly
+/// this filter, and it returns a role, not the leg — the DART team's answer
+/// used once instead of twice (R25).
 pub fn try_open_leg(
     seat: &polymesh_dart::EncryptionKeyPair,
     catalogue: &SeatCatalogue,
     leg: &polymesh_dart::LegEncrypted,
 ) -> Option<polymesh_dart::Leg> {
+    let max_amount = match prefilter(catalogue, leg) {
+        Ok(Prefilter::Try { max_amount }) => max_amount,
+        // A foreign asset, or bytes that do not decode: nothing to open. The
+        // watcher names the decode failure before it reaches here; the other
+        // callers open legs the harvest already decoded.
+        Ok(Prefilter::ForeignAsset(_)) | Err(_) => return None,
+    };
     for index in &catalogue.key_indices {
         // A leg we cannot open is the ORDINARY case — most traffic on a public
         // chain is not ours — so a failure here is not logged and not an error.
         // It is the answer "not ours", which is what tier 2 exists to give.
         if let Ok((opened, _role)) =
-            leg.try_decrypt_with_key(seat, Some(*index), catalogue.max_asset_id, None)
+            leg.try_decrypt_with_key(seat, Some(*index), catalogue.max_asset_id, max_amount)
         {
             return Some(opened);
         }
     }
     None
+}
+
+/// What the pre-filter decided about a leg, from its revealed asset id alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prefilter {
+    /// The asset id is revealed and is not one we issued: skipped, no key touched.
+    ForeignAsset(u32),
+    /// Worth a trial, with the amount bound the catalogue gives it.
+    Try {
+        /// The asset's supply for a revealed id of ours; the largest supply we
+        /// issued for a hidden id; `None` when we issued nothing.
+        max_amount: Option<u64>,
+    },
+}
+
+/// The pre-filter (see `try_open_leg`): the revealed asset id against the
+/// catalogue. `Err` is the leg's own decode failing — the watcher names it.
+pub fn prefilter(
+    catalogue: &SeatCatalogue,
+    leg: &polymesh_dart::LegEncrypted,
+) -> std::result::Result<Prefilter, polymesh_dart::Error> {
+    Ok(match leg.asset_id()? {
+        Some(id) => match catalogue.supplies.get(&id) {
+            Some(supply) => Prefilter::Try {
+                max_amount: Some(*supply),
+            },
+            None => Prefilter::ForeignAsset(id),
+        },
+        None => Prefilter::Try {
+            max_amount: catalogue.max_supply(),
+        },
+    })
+}
+
+/// THE OUTER CAP ON A TRIAL (rule 20 → a print; R8, R25(iii)). With the
+/// pre-filter a trial should never spend it: a foreign revealed id never
+/// starts one, a hidden id fails at the asset-id search in milliseconds, and
+/// a leg of ours opens under its supply. A spent bound is therefore the
+/// finding the cycle line names — `Undecided`, and the event waits for the
+/// next cycle. Vantage's ten seconds is the precedent.
+///
+/// IT PRESUMES THE BABY-STEPS TABLE IS BUILT. The first decryption of a
+/// process builds it (F-10-G0-1: 23–43 s under debug, ~1.2 s under
+/// release), and a trial that paid for it would spend this bound on the
+/// table and call a leg of ours `Undecided`. The prologue's warm-up pays it
+/// before any cycle for every decrypting command (`bench::warm_up`, the
+/// `baby-steps table:` line); a test that reaches this bound warms it the
+/// same way (`warm_baby_steps`) — the first draft of the recorded-reads
+/// test did not, and its leg of ours read "no answer within 10 s".
+pub const TIER2_BOUND: Duration = Duration::from_secs(10);
+
+/// A bounded trial's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trial<T> {
+    /// The trial answered inside the bound.
+    Answered(T),
+    /// The bound was spent; the trial is abandoned on its own pool (two busy
+    /// threads until the process ends — `vantage::bounded` says so).
+    BoundSpent,
+}
+
+/// Runs `trial` under `bound` on vantage's own pool — the same door the
+/// vantage command's trials go through — so an abandoned trial starves no
+/// later decryption on rayon's global pool.
+pub fn bounded_trial<T: Send + 'static>(
+    bound: Duration,
+    trial: impl FnOnce() -> T + Send + 'static,
+) -> Trial<T> {
+    match crate::vantage::bounded(bound, trial) {
+        Some(answer) => Trial::Answered(answer),
+        None => Trial::BoundSpent,
+    }
+}
+
+/// The `Undecided` reason for a spent bound — one text, tested by its words.
+pub fn bound_spent_why(kind: &str, block: i64, leg_id: u8, bound: Duration) -> String {
+    format!(
+        "{kind} at block {block}: leg {leg_id} got no answer within {} s — the bound, not a \
+         verdict; the trial is abandoned and the event waits for the next cycle",
+        bound.as_secs_f64()
+    )
 }
 
 /// Maps an opened leg's cleartext asset id back to whose asset it is.
@@ -868,6 +1004,8 @@ pub struct ScanReport {
     pub tier2_ms: u64,
     /// Legs trial-decrypted under our seat this cycle.
     pub legs_tried: u64,
+    /// Legs skipped at the decode — a revealed asset id not ours (5(b)).
+    pub skipped_foreign: u64,
     /// Live storage reads tier 2 made this cycle for events carrying no legs.
     pub live_reads: u64,
     /// Wall-clock milliseconds the cycle took, head read to last commit.
@@ -1069,8 +1207,15 @@ impl ScanReport {
         // AND TIER 2's (PR 10, item 11): the time, the legs tried and the live
         // reads, on both branches — the external-cycle figure, measured.
         let tail = format!(
-            "tier2 {} ms ({} legs tried, {} live reads), connect {} ms, prologue {} ms",
-            self.tier2_ms, self.legs_tried, self.live_reads, self.connect_ms, self.prologue_ms
+            "tier2 {} ms ({} legs tried, {} skipped foreign asset, {} live reads, bound {} s), \
+             connect {} ms, prologue {} ms",
+            self.tier2_ms,
+            self.legs_tried,
+            self.skipped_foreign,
+            self.live_reads,
+            TIER2_BOUND.as_secs(),
+            self.connect_ms,
+            self.prologue_ms
         );
         if self.blocks == 0 {
             return format!(
@@ -1274,6 +1419,7 @@ pub async fn scan_window(
                             .await?;
                     report.tier2_ms += elapsed_ms(started);
                     report.legs_tried += cost.legs_tried;
+                    report.skipped_foreign += cost.skipped_foreign;
                     report.live_reads += cost.live_reads;
                     verdict
                 }
@@ -1343,6 +1489,8 @@ pub async fn scan_window(
 pub struct Tier2Cost {
     /// Legs trial-decrypted under our seat.
     pub legs_tried: u64,
+    /// Legs skipped at the decode: a revealed asset id that is not ours (5(b)).
+    pub skipped_foreign: u64,
     /// Live storage reads made for an event that carried no legs.
     pub live_reads: u64,
 }
@@ -1563,9 +1711,40 @@ pub async fn classify_by_key(
             }
         };
 
+        // THE PRE-FILTER (5(b)): a revealed foreign id is skipped here, no key
+        // touched and counted as such; a decode failure of the id is named.
+        match prefilter(catalogue, &ours) {
+            Ok(Prefilter::ForeignAsset(_)) => {
+                cost.skipped_foreign += 1;
+                continue;
+            }
+            Ok(Prefilter::Try { .. }) => {}
+            Err(e) => {
+                return Ok(Classification::Undecided {
+                    why: format!(
+                        "{} at block {}: leg {id}'s asset id did not decode: {e:?}",
+                        event.kind, event.block_number
+                    ),
+                })
+            }
+        }
         cost.legs_tried += 1;
-        let Some(opened) = try_open_leg(seat, catalogue, &ours) else {
-            continue;
+        // THE TRIAL, UNDER THE BOUND: cloned onto vantage's pool, so a trial
+        // that spends the bound is abandoned there and this cycle goes on.
+        let trial = {
+            let seat = seat.clone();
+            let catalogue = catalogue.clone();
+            let ours = ours.clone();
+            move || try_open_leg(&seat, &catalogue, &ours)
+        };
+        let opened = match bounded_trial(TIER2_BOUND, trial) {
+            Trial::Answered(Some(opened)) => opened,
+            Trial::Answered(None) => continue,
+            Trial::BoundSpent => {
+                return Ok(Classification::Undecided {
+                    why: bound_spent_why(&event.kind, event.block_number, id, TIER2_BOUND),
+                })
+            }
         };
         let Some((tenant_id, chain_asset_id)) = owner_of_asset(db, opened.asset_id).await? else {
             // Our seat opened it but the asset is not in our catalogue. That
@@ -2322,8 +2501,8 @@ mod tests {
         );
         assert!(
             report.cost().ends_with(
-                "ms/block, 27 node reads, 1 time reads, tier2 0 ms (0 legs tried, 0 live \
-                 reads), connect 0 ms, prologue 0 ms"
+                "ms/block, 27 node reads, 1 time reads, tier2 0 ms (0 legs tried, 0 skipped \
+                 foreign asset, 0 live reads, bound 10 s), connect 0 ms, prologue 0 ms"
             ),
             "the cycle line carries the figure (the window fills neither connect nor prologue; \
              the driver does; the event was ours by reference, so tier 2 cost nothing): {}",
@@ -2513,6 +2692,9 @@ mod tests {
         };
         let (_, _, on_chain) = seed_tier_fixture(&owner, 2).await;
 
+        // THE TABLE FIRST, as the prologue does: a bounded trial must not pay
+        // for it (see `TIER2_BOUND`).
+        crate::warm_baby_steps();
         let catalogue = seat_catalogue(&db).await.expect("catalogue");
         assert!(
             catalogue.key_indices.contains(&0),
@@ -2615,6 +2797,7 @@ mod tests {
         let catalogue = SeatCatalogue {
             key_indices: vec![0],
             max_asset_id: Some(10_000),
+            supplies: [(OUR_ASSET, 1_000)].into(),
         };
         let our_seat = &ours.inner().enc;
 
@@ -2635,6 +2818,232 @@ mod tests {
             "a leg encrypted to another house's seat must not open under ours — if it \
              does, 'it decrypted' has stopped meaning 'this is in one of our assets'"
         );
+    }
+
+    /// TIER 2'S PRE-FILTER AND BOUND (PR 11, item 5(b); R8, R25). A leg's
+    /// asset id, when revealed, is read before any key is touched: a foreign id
+    /// is skipped at the decode; an id of ours bounds the amount search by the
+    /// asset's supply from the catalogue; a hidden id keeps the catalogue's
+    /// asset-id bound and the largest supply we issued. The three cases are
+    /// MEASURED here — the report's `tier2 <ms>` figure is this elapsed — and
+    /// printed for G3's report. `is_party` is not called: its auditor door is
+    /// this filter, and it returns a role, not the leg (R25).
+    #[test]
+    fn tier_two_skips_a_revealed_foreign_asset_and_bounds_the_rest() {
+        use polymesh_dart::{AssetState, Leg, LegConfig, PolymeshLimits};
+        crate::warm_dart_parameters();
+        let master = EnvMasterSeed::new(MASTER.into());
+        let ours = master
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("our platform seat");
+        let stranger = master
+            .confidential(&crate::keys::DerivationLabel::issuer("some-other-house"))
+            .expect("somebody else's seat");
+        let sender = master
+            .confidential(&crate::keys::DerivationLabel::issuer("sender"))
+            .expect("a sender");
+        let receiver = master
+            .confidential(&crate::keys::DerivationLabel::investor("receiver"))
+            .expect("a receiver");
+        const OUR_ASSET: u32 = 4_243;
+        const THEIR_ASSET: u32 = 9_998;
+        let build =
+            |seat: &crate::keys::ConfidentialKeys, asset_id: u32, reveal: bool, amount: u64| {
+                let p = seat.inner().public_keys();
+                let state =
+                    AssetState::new::<PolymeshLimits>(asset_id, &[(p.acct, p.enc)], &[p.enc])
+                        .expect("an asset state");
+                let (enc_keys, med_keys) = state
+                    .get_encryption_and_mediator_keys()
+                    .expect("the seat's keys");
+                let leg = Leg::new(
+                    sender.inner().public_keys().enc,
+                    receiver.inner().public_keys().enc,
+                    asset_id,
+                    amount,
+                )
+                .expect("a leg");
+                let config = LegConfig {
+                    reveal_asset_id: reveal,
+                    ..Default::default()
+                };
+                let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+                let (_, encrypted, _) = leg
+                    .encrypt(&mut rng, config.into(), enc_keys, med_keys, Vec::new())
+                    .expect("encrypt the leg");
+                encrypted
+            };
+        let catalogue = SeatCatalogue {
+            key_indices: vec![0],
+            max_asset_id: Some(10_000),
+            supplies: [(OUR_ASSET, 1_000)].into(),
+        };
+        let our_seat = &ours.inner().enc;
+        // THE FIRST DECRYPTION OF A PROCESS BUILDS THE TABLE — paid here, once,
+        // so the three measurements below are the trials' and not the table's.
+        assert!(try_open_leg(our_seat, &catalogue, &build(&ours, OUR_ASSET, true, 250)).is_some());
+
+        // (i) A REVEALED FOREIGN ID: skipped at the decode, no key touched.
+        let foreign_revealed = build(&stranger, THEIR_ASSET, true, 250);
+        let started = Instant::now();
+        let verdict = prefilter(&catalogue, &foreign_revealed).expect("the id decodes");
+        assert_eq!(verdict, Prefilter::ForeignAsset(THEIR_ASSET));
+        assert!(
+            try_open_leg(our_seat, &catalogue, &foreign_revealed).is_none(),
+            "a foreign revealed id never opens"
+        );
+        let skipped = started.elapsed();
+        println!(
+            "tier2 {} ms — (i) a revealed foreign id, skipped at the decode",
+            skipped.as_millis()
+        );
+        assert!(
+            skipped < Duration::from_millis(50),
+            "the skip is a decode, not a search: {skipped:?}"
+        );
+
+        // (ii) A HIDDEN FOREIGN ID: the asset-id search under the catalogue's
+        // bound fails fast (a regression guard — this case was already fast).
+        let foreign_hidden = build(&stranger, THEIR_ASSET, false, 250);
+        let started = Instant::now();
+        assert_eq!(
+            prefilter(&catalogue, &foreign_hidden).expect("decodes"),
+            Prefilter::Try {
+                max_amount: Some(1_000)
+            },
+            "hidden: the largest supply we issued bounds the amount"
+        );
+        assert!(try_open_leg(our_seat, &catalogue, &foreign_hidden).is_none());
+        let hidden = started.elapsed();
+        println!(
+            "tier2 {} ms — (ii) a hidden foreign id, not ours under the catalogue's bound",
+            hidden.as_millis()
+        );
+        assert!(hidden < Duration::from_millis(100), "{hidden:?}");
+
+        // (iii) A REVEALED ID OF OURS: opens, bounded by ITS supply.
+        let ours_revealed = build(&ours, OUR_ASSET, true, 250);
+        let started = Instant::now();
+        assert_eq!(
+            prefilter(&catalogue, &ours_revealed).expect("decodes"),
+            Prefilter::Try {
+                max_amount: Some(1_000)
+            }
+        );
+        let opened = try_open_leg(our_seat, &catalogue, &ours_revealed).expect("ours opens");
+        let opened_in = started.elapsed();
+        println!(
+            "tier2 {} ms — (iii) a revealed id of ours, opened under its supply",
+            opened_in.as_millis()
+        );
+        assert_eq!((opened.asset_id, opened.amount), (OUR_ASSET, 250));
+
+        // THE BOUND IS THE ASSET'S SUPPLY, AND IT IS REAL WHERE IT BITES: with
+        // `large_baby_steps` on, an amount inside the baby-step table resolves
+        // whatever the bound (250 under a bound of 100 still opens — a first
+        // draft asserted otherwise and was wrong); above the table the bound
+        // decides. A leg of 10^9 opens under a supply of 10^9 and not under a
+        // supply of 1,000 — so too low a supply in the catalogue excludes our
+        // own large legs, which is why the figure is read, never typed.
+        let large = build(&ours, OUR_ASSET, true, 1_000_000_000);
+        let wide = SeatCatalogue {
+            supplies: [(OUR_ASSET, 1_000_000_000)].into(),
+            ..catalogue.clone()
+        };
+        let starved = SeatCatalogue {
+            supplies: [(OUR_ASSET, 1_000)].into(),
+            ..catalogue.clone()
+        };
+        assert_eq!(
+            try_open_leg(our_seat, &wide, &large).map(|l| l.amount),
+            Some(1_000_000_000),
+            "a large leg of ours opens under its supply"
+        );
+        assert!(
+            try_open_leg(our_seat, &starved, &large).is_none(),
+            "an amount above the supply bound, past the baby-step table, does not decrypt — the \
+             bound is real"
+        );
+
+        // THE STRANGERS' REAL BLOCK (R25(ii)): stranger B's `SettlementCreated`
+        // at 25833256, its leg encrypted to asset 38's real seats, read from the
+        // recorded fixture. THE ID IS REVEALED (F-11-G3-1: the ruling expected
+        // the strangers' legs to hide it; they were built the settle runner's
+        // way, ruling 22's shape), so the block measures the revealed cases,
+        // not the hidden one: under a catalogue without 38 the leg is foreign
+        // at the decode; under one that holds 38 — production's, where 38 is
+        // ours — the trial runs bounded by 38's supply, and under this test's
+        // seat (a foreign key to that leg) answers "not ours" in milliseconds.
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/events/events-25833256.scale"),
+        )
+        .expect("the strangers' recorded block");
+        let records: Vec<polymesh_api_client::EventRecord<RuntimeEvent>> =
+            Decode::decode(&mut &bytes[..]).expect("the block decodes under the vendored bindings");
+        let rows = harvest_block(25_833_256, &records).expect("harvests");
+        let created = rows
+            .iter()
+            .find(|r| r.kind == "ConfidentialAssets.SettlementCreated")
+            .expect("the strangers' SettlementCreated");
+        let legs = legs_of(&created.payload).expect("its legs");
+        let stranger_leg: polymesh_dart::LegEncrypted =
+            Decode::decode(&mut &legs[0][..]).expect("the leg decodes");
+        let started = Instant::now();
+        assert_eq!(
+            prefilter(&catalogue, &stranger_leg).expect("the id field decodes"),
+            Prefilter::ForeignAsset(38),
+            "stranger B revealed asset 38 — not in this catalogue, so skipped at the decode"
+        );
+        assert!(try_open_leg(our_seat, &catalogue, &stranger_leg).is_none());
+        let skipped_real = started.elapsed();
+        println!(
+            "tier2 {} ms — (i) the strangers' real block 25833256: asset 38 revealed, not in the \
+             catalogue, skipped",
+            skipped_real.as_millis()
+        );
+        assert!(skipped_real < Duration::from_millis(50), "{skipped_real:?}");
+        let with_38 = SeatCatalogue {
+            supplies: [(OUR_ASSET, 1_000), (38, 1_000)].into(),
+            ..catalogue.clone()
+        };
+        let started = Instant::now();
+        assert_eq!(
+            prefilter(&with_38, &stranger_leg).expect("decodes"),
+            Prefilter::Try {
+                max_amount: Some(1_000)
+            },
+            "with 38 in the catalogue the trial runs under 38's supply"
+        );
+        assert!(
+            try_open_leg(our_seat, &with_38, &stranger_leg).is_none(),
+            "this test's seat is not asset 38's: a foreign key on a revealed id of ours"
+        );
+        let tried_real = started.elapsed();
+        println!(
+            "tier2 {} ms — (iii') the strangers' real block 25833256 under a catalogue holding 38: \
+             tried under its supply, not ours to this seat",
+            tried_real.as_millis()
+        );
+        assert!(tried_real < Duration::from_millis(100), "{tried_real:?}");
+    }
+
+    /// THE OUTER CAP (rule 20 → a print; R8, R25(iii)): a trial that spends
+    /// the bound is `Undecided`, naming the bound, and the event waits for the
+    /// next cycle — never a verdict. The trial is injected so the test costs
+    /// milliseconds, not the ten seconds the watcher allows.
+    #[test]
+    fn a_trial_that_spends_the_bound_is_undecided_naming_it() {
+        let bound = Duration::from_millis(200);
+        let spent = bounded_trial(bound, move || {
+            std::thread::sleep(bound * 4);
+            Some(())
+        });
+        assert_eq!(spent, Trial::BoundSpent);
+        assert_eq!(bounded_trial(bound, || Some(())), Trial::Answered(Some(())));
+        let why = bound_spent_why("ConfidentialAssets.SettlementCreated", 25_959_542, 0, bound);
+        assert!(why.contains("no answer within 0.2 s"), "{why}");
+        assert!(why.contains("the bound, not a verdict"), "{why}");
     }
 
     /// A BACKFILL STARTS AT OUR OWN FIRST ACTIVITY, NOT AT BLOCK ZERO.
@@ -2916,6 +3325,9 @@ mod tests {
         // have read it. An earlier draft used a dead handle and SKIPPED, because
         // `Api::new` refuses a dead port — a test that opts out when its fixture
         // is missing reports on the fixture, not on the code.
+        // THE TABLE FIRST, as the prologue does: a bounded trial must not pay
+        // for it (see `TIER2_BOUND`).
+        crate::warm_baby_steps();
         let catalogue = seat_catalogue(&db).await.expect("catalogue");
         let mut cost = Tier2Cost::default();
         let verdict = classify_by_key(
@@ -2934,6 +3346,7 @@ mod tests {
             cost,
             Tier2Cost {
                 legs_tried: 1,
+                skipped_foreign: 0,
                 live_reads: 0
             }
         );
@@ -3151,8 +3564,8 @@ mod tests {
         };
         assert_eq!(
             report.cost(),
-            "12040 ms, 48 ms/block, 501 node reads, 3 time reads, tier2 0 ms (0 legs tried, 0 live \
-             reads), connect 210 ms, prologue 19840 ms"
+            "12040 ms, 48 ms/block, 501 node reads, 3 time reads, tier2 0 ms (0 legs tried, 0 skipped \
+             foreign asset, 0 live reads, bound 10 s), connect 210 ms, prologue 19840 ms"
         );
         report.blocks = 0;
         report.elapsed_ms = 400;
@@ -3160,8 +3573,8 @@ mod tests {
         report.time_reads = 0;
         assert_eq!(
             report.cost(),
-            "400 ms, 2 node reads, 0 time reads, tier2 0 ms (0 legs tried, 0 live reads), connect \
-             210 ms, prologue 19840 ms",
+            "400 ms, 2 node reads, 0 time reads, tier2 0 ms (0 legs tried, 0 skipped foreign asset, \
+             0 live reads, bound 10 s), connect 210 ms, prologue 19840 ms",
             "the zero-block branch formats separately and must carry the same terms"
         );
     }
@@ -3315,6 +3728,9 @@ mod tests {
         .execute(&owner)
         .await
         .expect("seat row");
+        // THE TABLE FIRST, as the prologue does: a bounded trial must not pay
+        // for it (see `TIER2_BOUND`).
+        crate::warm_baby_steps();
         let catalogue = seat_catalogue(&db).await.expect("catalogue");
 
         // STRANGER B's REFERENCE, from the fixture at its canonical hash.
@@ -3360,6 +3776,7 @@ mod tests {
             cost,
             Tier2Cost {
                 legs_tried: 0,
+                skipped_foreign: 0,
                 live_reads: 1
             }
         );
@@ -3416,8 +3833,66 @@ mod tests {
             cost,
             Tier2Cost {
                 legs_tried: 1,
+                skipped_foreign: 0,
                 live_reads: 2
             }
+        );
+
+        // (e) A REVEALED FOREIGN ASSET ID (5(b)): a leg in an asset we never
+        // issued, its id revealed — skipped at the decode, no key touched,
+        // counted as skipped and not as tried; the verdict is Foreign. It is
+        // encrypted to OUR OWN seat on purpose: a trial would open it and the
+        // catalogue would then disagree and halt, so "Foreign" here proves no
+        // key was touched (a first draft hid the id by `LegConfig::default()`
+        // and met exactly that halt).
+        let foreign_state =
+            AssetState::new::<PolymeshLimits>(ASSET + 1, &[(p.acct, p.enc)], &[p.enc])
+                .expect("a foreign asset's state");
+        let (enc_keys, med_keys) = foreign_state
+            .get_encryption_and_mediator_keys()
+            .expect("keys");
+        let revealed = polymesh_dart::LegConfig {
+            reveal_asset_id: true,
+            ..Default::default()
+        };
+        let (_, foreign, _) = Leg::new(
+            from.inner().public_keys().enc,
+            to.inner().public_keys().enc,
+            ASSET + 1,
+            250,
+        )
+        .expect("leg")
+        .encrypt(&mut rng, revealed.into(), enc_keys, med_keys, Vec::new())
+        .expect("encrypt");
+        let reads = at()
+            .record(keys::settlement_leg_count(&reference), Recorded::U32(1))
+            .record(
+                keys::settlement_leg(&reference, 0),
+                Recorded::Bytes(foreign.encode()),
+            );
+        let mut cost = Tier2Cost::default();
+        let verdict = classify_by_key(
+            &db,
+            Some(&reads),
+            &seat.inner().enc,
+            &catalogue,
+            &event,
+            &mut cost,
+        )
+        .await
+        .expect("classifies");
+        assert!(
+            matches!(verdict, Classification::Foreign),
+            "a revealed foreign id is Foreign at the decode, not {verdict:?}"
+        );
+        assert_eq!(
+            cost,
+            Tier2Cost {
+                legs_tried: 0,
+                skipped_foreign: 1,
+                live_reads: 2
+            },
+            "skipped, never tried"
         );
 
         // (c) THE COUNT UNREADABLE — undecided, naming the read.
@@ -3469,6 +3944,7 @@ mod tests {
             cost,
             Tier2Cost {
                 legs_tried: 0,
+                skipped_foreign: 0,
                 live_reads: 2
             }
         );
@@ -3485,6 +3961,7 @@ mod tests {
             time_reads: 1,
             tier2_ms: 7,
             legs_tried: 3,
+            skipped_foreign: 1,
             live_reads: 2,
             connect_ms: 11,
             prologue_ms: 13,
@@ -3492,14 +3969,14 @@ mod tests {
         };
         assert_eq!(
             base.cost(),
-            "900 ms, 5 node reads, 1 time reads, tier2 7 ms (3 legs tried, 2 live reads), \
-             connect 11 ms, prologue 13 ms"
+            "900 ms, 5 node reads, 1 time reads, tier2 7 ms (3 legs tried, 1 skipped foreign \
+             asset, 2 live reads, bound 10 s), connect 11 ms, prologue 13 ms"
         );
         let blocks = ScanReport { blocks: 3, ..base };
         assert_eq!(
             blocks.cost(),
             "900 ms, 300 ms/block, 5 node reads, 1 time reads, tier2 7 ms (3 legs tried, \
-             2 live reads), connect 11 ms, prologue 13 ms"
+             1 skipped foreign asset, 2 live reads, bound 10 s), connect 11 ms, prologue 13 ms"
         );
     }
 }

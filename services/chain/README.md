@@ -269,6 +269,28 @@ row beyond the log's last `(after)` line. The cursor is the table —
 `last_finalized_block`; where a runbook reads the cursor it reads the table, and
 where it reads the log it says "the last full cycle".
 
+**Tier 2's figure on the cycle line, and its bound (PR 11, item 5(b); R8,
+R25).** `tier2 <ms> (<n> legs tried, <s> skipped foreign asset, <k> live
+reads, bound 10 s)`. Before any key is touched the watcher reads a leg's
+asset id where it is revealed: a revealed id we never issued is *skipped
+foreign asset* at the decode — this was the slow case, the crate's amount
+search for a revealed id running to its own limit before saying "not yours";
+a revealed id of ours bounds the amount search by that asset's supply (the
+catalogue reads `coalesce(chain_total_supply, supply)` from `chain_assets`,
+a chain table, never `platform`'s); a hidden id keeps the catalogue's
+asset-id bound and the largest supply we issued, and fails in milliseconds
+for a foreign key. `is_party` was not called by the watcher because its
+auditor door is the filter already built around the decrypt, and it returns
+a role, not the leg. Every trial runs on vantage's own two-thread pool under
+the **10 s bound** (vantage's precedent); with the pre-filter the bound should
+never be spent, so a spent bound is the finding the line names — the event
+is `undecided: … no answer within 10 s — the bound, not a verdict` and waits
+for the next cycle, while the abandoned trial costs two busy threads until
+the process ends (a loop of `watch-once` processes ends them every cycle;
+a long-lived `serve` would not — the deploy slice's page). Rule 20 stays the
+runbook's STOP. The bound presumes the baby-steps table: the prologue's
+warm-up pays it before any cycle.
+
 ## Files
 
 | Path | Committed? | What it is |

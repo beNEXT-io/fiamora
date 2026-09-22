@@ -2674,6 +2674,7 @@ mod tests {
         let catalogue = crate::watcher::SeatCatalogue {
             key_indices: vec![0],
             max_asset_id: Some(100),
+            supplies: [(ASSET, 1_000_000)].into(),
         };
         let enc_of = |k: &crate::keys::ConfidentialKeys| k.inner().public_keys().enc.encode();
 

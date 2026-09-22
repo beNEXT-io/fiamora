@@ -30,6 +30,7 @@ fn catalogue(max: u32) -> SeatCatalogue {
     SeatCatalogue {
         key_indices: vec![0],
         max_asset_id: Some(max),
+        supplies: [(BENCH_ASSET_ID, 1_000_000_000)].into(),
     }
 }
 

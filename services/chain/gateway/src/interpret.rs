@@ -5302,6 +5302,7 @@ mod tests {
         let catalogue = crate::watcher::SeatCatalogue {
             key_indices: vec![0],
             max_asset_id: Some(10_000),
+            supplies: [(ASSET, 1_000_000)].into(),
         };
         let report = interpret_block(&db, Some((&seat.inner().enc, &catalogue)), block)
             .await
