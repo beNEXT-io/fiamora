@@ -156,6 +156,21 @@ what `requeue-due` is for. The sequence:
    has not.
 4. **Drain by id again**: `chain-gateway drain-once <job>`.
 
+**A lookup made to fail on purpose — `CHAIN_FAIL_LOOKUP` (PR 11, item 11; P1a).**
+A ONE-COMMAND environment, never a line in `.env`: `.env.example` and `.env`
+declare the same keys both ways (the custody guard), and a hand-drive aid is
+not a configuration key. `CHAIN_FAIL_LOOKUP=encryption_key_account
+./target/debug/chain-gateway drain-once …` makes the ingest's party lookup
+answer "unreadable" AFTER the connect succeeds — the arm
+`a_node_outage_never_spends_the_bound` proves and a dead socket cannot
+produce (it fails the connect, not the lookup): the job defers with `could
+not ask; the bound is not spent`. The other name is `settlement_state`, a
+hand command's pre-act probe. Refused off testnet by `Config::validate`;
+refused for any other name; and named on every dialling command's prologue
+while set — `override     : lookup encryption_key_account fails —
+CHAIN_FAIL_LOOKUP, a hand-drive aid (P1a)` — so a sitting's "could not ask"
+is read as the aid and never as an outage.
+
 ## Gating against a scratch database
 
 A hand drive seals the database and the tree for everyone (canon, D·25): while
