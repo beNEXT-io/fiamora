@@ -206,6 +206,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
         checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
     ),
     (
+        "key-of",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
+    ),
+    (
         "stranger-register",
         checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
     ),

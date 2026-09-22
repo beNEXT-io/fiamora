@@ -322,6 +322,33 @@ async fn health_snapshot() -> Result<String> {
     ))
 }
 
+/// `chain-gateway key-of <label>` — A LABEL'S TWO PUBLIC KEYS, AND NO SECRET
+/// (PR 11, item 6, R2's first condition). Before any act on asset 36 the
+/// record's claim — that the label `issuer/c1f4c190-1db3-43db-9204-b534f9bb2f9a`
+/// derived from the frozen master yields the sender account
+/// `0x412bc4c0…59088f` — is checked offline: the same derivation the burst
+/// makes (`MasterKeySource::confidential`), the same rendering the tables
+/// hold (`0x` + the 32-byte SCALE encoding, as `mint-audit` prints the
+/// account), nothing dialled, nothing written. C8 holds: the seed is read
+/// from the environment and never printed; the two lines are public halves.
+#[tokio::main]
+pub async fn key_of(label: &str) -> Result<()> {
+    use crate::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
+    // C4 lives in `Config::from_env`, and this command derives keys. First.
+    let _config = Config::from_env()?;
+    let label = DerivationLabel::parse(label)?;
+    let master = EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let (account, encryption) = master.confidential(&label)?.public_key_bytes()?;
+    println!("\n── key-of ────────────────────────────────────────");
+    println!("label      : {}", label.as_str());
+    println!("account    : 0x{}", hex::encode(&account));
+    println!("encryption : 0x{}", hex::encode(&encryption));
+    println!("  the seed is not printed; compare the account against the row's account_public_key");
+    Ok(())
+}
+
 /// Downloads the live node's runtime metadata and writes it to disk — issue #95.
 ///
 /// THE ARTIFACT THIS PRODUCES IS COMMITTED, and that is the whole point.

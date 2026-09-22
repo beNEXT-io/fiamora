@@ -91,9 +91,10 @@ fn only_the_json_emitters_are_payload_commands() {
 /// offline command is added here deliberately or not at all. The sixth,
 /// `bench-decrypt`, was (PR 10: a leg encrypted and decrypted in-process);
 /// the seventh, `holdings-read`, is PR 11's (item 1(b): a sum over the
-/// projection, no node).
+/// projection, no node); the eighth, `key-of`, PR 11's too (item 6: a
+/// label's two public keys, no node, no secret).
 #[test]
-fn the_offline_commands_are_the_seven_that_dial_nothing() {
+fn the_offline_commands_are_the_eight_that_dial_nothing() {
     let offline: Vec<&str> = COMMANDS
         .iter()
         .filter(|(_, c)| c.node == NodeGate::Offline)
@@ -108,6 +109,7 @@ fn the_offline_commands_are_the_seven_that_dial_nothing() {
             "requeue-due",
             "holdings-read",
             "stranger-keys",
+            "key-of",
             "export-observer",
         ]
     );
@@ -504,6 +506,60 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
         !String::from_utf8_lossy(&out.stderr).contains("roster"),
         "a human command's prologue is not on stderr"
     );
+}
+
+/// PR 11, item 6 — `key-of` PRINTS TWO PUBLIC HALVES AND NEVER THE SEED (C8):
+/// the account and encryption keys derived for the label from the seed the
+/// spawn sets, rendered as the tables hold them; the seed's hex appears
+/// nowhere on either channel. A label outside the three namespaces is
+/// refused in words.
+#[test]
+fn key_of_prints_the_two_public_keys_and_never_the_seed() {
+    use fiamora_chain_gateway::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
+    let label = "issuer/c1f4c190-1db3-43db-9204-b534f9bb2f9a";
+    let out = gateway(&["key-of", label]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let expected = EnvMasterSeed::new("11".repeat(32))
+        .confidential(&DerivationLabel::issuer(
+            "c1f4c190-1db3-43db-9204-b534f9bb2f9a",
+        ))
+        .expect("derives")
+        .public_key_bytes()
+        .expect("the public halves");
+    assert!(
+        stdout.contains(&format!("label      : {label}")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("account    : 0x{}", hex::encode(&expected.0))),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("encryption : 0x{}", hex::encode(&expected.1))),
+        "{stdout}"
+    );
+    let seed = "11".repeat(32);
+    assert!(
+        !stdout.contains(&seed) && !String::from_utf8_lossy(&out.stderr).contains(&seed),
+        "the seed leaked"
+    );
+    assert!(
+        stdout
+            .lines()
+            .nth(1)
+            .unwrap_or("")
+            .starts_with("at           : "),
+        "the stamp: {stdout}"
+    );
+
+    let refused = gateway(&["key-of", "state/prover-cache-v1"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("is not an account label"));
 }
 
 /// PR 11, item 11 — THE OVERRIDE IS NAMED IN THE PROLOGUE when set: a dialling

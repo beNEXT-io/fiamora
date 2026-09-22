@@ -163,6 +163,14 @@ fn main() -> Result<()> {
             }
             fiamora_chain_gateway::chain::stranger_keys(&tag)
         }
+        "key-of" => {
+            let label = std::env::args().nth(2).unwrap_or_default();
+            if label.is_empty() {
+                eprintln!("usage: chain-gateway key-of <label>   (issuer/<uuid> · investor/<uuid> · platform/tier0-mediator-auditor)");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::key_of(&label)
+        }
         // H2 — A TEST-HARNESS ACT (ruling 32). Builds and SUBMITS our leg's
         // sender affirmation BY HAND, for the runbook step that runs with
         // `serve` OFF. The drain affirms senders too since PR 9
@@ -244,7 +252,8 @@ fn main() -> Result<()> {
             );
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
             eprintln!(
-                "  mint-audit <asset>       the issuer's post-mint leaf, found in the chain's tree"
+                "  mint-audit <asset>       the issuer's post-mint leaf, found in the chain's tree
+  key-of <label>           a label's two public keys, no secret — offline"
             );
             eprintln!(
                 "  sender-state <settlement|job>  a settlement's sender: balance, counter, leg amount"
