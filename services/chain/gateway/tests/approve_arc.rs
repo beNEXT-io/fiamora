@@ -45,6 +45,7 @@ fn dead_config() -> Config {
         network: Network::PolymeshLocal,
         node_ws: "ws://127.0.0.1:1".into(),
         allow_single_master_seed: true,
+        fail_lookup: None,
         database_url: "postgres://unused-by-these-tests".into(),
     }
 }
@@ -290,7 +291,7 @@ impl AccountAssetRegistry for Recording {
 
 async fn drain_with(chain_url: &str, only: uuid::Uuid, registry: &dyn AccountAssetRegistry) {
     let db = ChainDb::connect(chain_url).await.expect("chain pool");
-    let mut index = fiamora_chain_gateway::chain::ChainPartyIndex::new("ws://127.0.0.1:1");
+    let mut index = fiamora_chain_gateway::chain::ChainPartyIndex::new("ws://127.0.0.1:1", false);
     fiamora_chain_gateway::chain::claim_and_run_with(
         &db,
         &dead_config(),

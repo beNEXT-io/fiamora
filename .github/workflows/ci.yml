@@ -78,6 +78,24 @@ jobs:
       # cache does not — that one grows until it blows the 10 GB limit and
       # evicts everything else. It matters here more than usual: the fork set is
       # ~200 crates cold.
+      # ROOM ON THE RUNNER, MEASURED (PR 11, the post-sitting commits). The
+      # harness link — the last step of this job — died four times at one
+      # place with one signature: `collect2: fatal error: ld terminated with
+      # signal 7 [Bus error], core dumped` linking the `chain-gateway` binary
+      # under `--features harness`, every earlier step green — run 35731711099
+      # on 9bfa795 (22 Sep, cleared by a rerun), 36270890756 on d749335, and
+      # 36272579913 attempts 1 and 2 on f4d2ab2 (26 Sep). The hypothesis, a
+      # hypothesis: a SIGBUS from the linker is the signature of a memory-mapped
+      # output file on a filesystem that ran out of space — the harness step is
+      # a second full set of artifacts on top of the restored cache and every
+      # test binary `cargo test` just built. So: the image's unused toolchains
+      # removed before the cache is restored, and `df -h /` printed at the
+      # points that matter, so the next fault is measured rather than read.
+      - name: Make room on the runner, and say how much there is
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: services/chain
@@ -105,10 +123,15 @@ jobs:
       # Includes the `compile_fail` doctests that carry C3 — the two key classes
       # cannot be passed to each other's constructors, which is a claim only the
       # compiler can make and only a doctest can watch fail.
+      - run: df -h /
       - run: cargo test
       # THE HARNESS IS TESTED TOO, under its feature — `mediator-reject --force`
       # is offline-provable and would otherwise be code the gate never compiles.
+      - run: df -h /
       - run: cargo test --features harness --test harness_reject
+      - name: Disk after
+        if: always()
+        run: df -h /
 
   build-test:
     runs-on: ubuntu-latest

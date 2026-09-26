@@ -30,7 +30,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
@@ -1723,7 +1723,7 @@ try {
   // the surface under test. An unscoped fixture read is a test that passes or
   // fails on what else happens to be in the database.
   const [orderRow] = await sql(
-    `select o.id, o.offering_id
+    `select o.id, o.offering_id, o.participation_id
        from orders o
        join participations p on p.id = o.participation_id
        join users u on u.id = p.user_id
@@ -1777,6 +1777,12 @@ try {
     withPending.includes("Processing"),
     "a submitted order was invisible to the person who placed it",
   );
+  // THE HOLDINGS LINE'S THIRD FRAME (PR 11, item 3): nothing has been
+  // delivered to this investor yet, and the page says so rather than nothing.
+  assert(
+    withPending.includes("No tokens delivered yet"),
+    "an investor with no holdings was not told so",
+  );
   log("an investor sees their own orders, and no grounds for any of them");
 
   // ─── C52 — SETTLEMENT IN PLAIN WORDS, and ONLY plain words ────────────────
@@ -1796,9 +1802,23 @@ try {
     `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
      select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
      on conflict (asset_id) do update set code = chain_assets.code
-     returning id, tenant_id`,
+     returning id, tenant_id, code`,
     [assetId, `ZZINV${runId.slice(0, 5)}`],
   );
+  // THE CODE THE ROW HOLDS, read back — not the one this insert proposed. The
+  // asset was tokenized earlier in this run (its row carries `ZZSMK…`), and
+  // `on conflict … do update set code = chain_assets.code` KEEPS the stored
+  // code; a sweep for `zzinv…` swept for a word the page could never carry
+  // (the G2 review's finding — a guard over a value that does not exist).
+  // THE HOLDINGS LINE (PR 11, item 3): planted too, because the projection is
+  // the interpreter's to write. An investor account for this run's
+  // participation — a key of its own, so the coordinates cannot collide with
+  // a harvested row's — and three deltas that sum to 137: the count the page
+  // must show, through the seam's bigint and never a float, beside the
+  // asset's NAME and nothing of the chain's. The key's hex, the chain code and
+  // the column names join the sweep below as the evidence that must not cross.
+  const holdingsKey = randomBytes(32);
+  const HELD = 137n;
   if (investorChainAsset) {
     await sql(
       `insert into chain_settlements
@@ -1807,6 +1827,22 @@ try {
        on conflict (order_id) where order_id is not null do nothing`,
       [investorChainAsset.tenant_id, orderRow.id, investorChainAsset.id, PLANTED_STATE],
     );
+    await sql(
+      `insert into chain_investor_accounts
+         (tenant_id, participation_id, account_public_key, encryption_public_key, derivation_label)
+       values ($1, $2, $3, $4, $5)
+       on conflict (participation_id) do nothing`,
+      [investorChainAsset.tenant_id, orderRow.participation_id, holdingsKey, randomBytes(32), `smoke/${runId}`],
+    );
+    for (const [index, delta] of [100n, 50n, -13n].entries()) {
+      await sql(
+        `insert into chain_holdings_events
+           (tenant_id, chain_asset_id, account_public_key, delta, block_number, event_index, observed_at, block_time)
+         values ($1, $2, $3, $4, 26500000, $5, now(), now())
+         on conflict (block_number, event_index, account_public_key) do nothing`,
+        [investorChainAsset.tenant_id, investorChainAsset.id, holdingsKey, delta.toString(), index],
+      );
+    }
     const withSettlementResponse = await fetch(`${ORIGIN}/m/${venueSlug}/invest`, {
       headers: { cookie: inviteSession },
     });
@@ -1814,6 +1850,12 @@ try {
     assert(
       withSettlement.includes("Returned"),
       "a reverted settlement did not reach the investor in plain words",
+    );
+    // TERMINATED: this run also records `${assetName} II`, so a bare prefix
+    // would match a name resolved to the wrong asset (rule 20).
+    assert(
+      withSettlement.includes(`You hold ${HELD} ${assetName}</li>`),
+      `the investor was not told "You hold ${HELD} ${assetName}" — the projection's sum, by the asset's name`,
     );
     // P39 — THE OPERATOR'S VOCABULARY NEVER REACHES THE INVESTOR, and the
     // vocabulary is READ FROM ITS ONE HOME rather than retyped here (rule 15):
@@ -1848,10 +1890,21 @@ try {
     // inside out is what this prevents); the operator's chain words; and the
     // planted state as a substring too, because `reverted_at` is what a raw
     // row or a view would carry and `\b` cannot see it.
+    // LOWERCASE, EVERY ONE: the sweep lowercases the page and not the word, so
+    // an evidence word with a capital in it can never match. The planted
+    // account key's hex, the planted chain code and the projection's column
+    // names are the holdings line's evidence — a page that serialised the
+    // seam's position into the payload would carry `eventcount` or
+    // `chainassetid` where only a name and a count may cross.
     const leaks = investorVocabularyLeaks(withSettlement, {
       chainWords,
       stateWords,
-      evidenceWords: ["settlement_ref", "verdict", "subscan", "extrinsic"],
+      evidenceWords: [
+        "settlement_ref", "verdict", "subscan", "extrinsic",
+        "account_public_key", "accountpublickey", "chain_asset_id", "chainassetid",
+        "eventcount", "event_count", "on_chain_asset_id",
+        holdingsKey.toString("hex"), investorChainAsset.code.toLowerCase(),
+      ],
       plantedState: PLANTED_STATE,
       mode: MODE,
     });

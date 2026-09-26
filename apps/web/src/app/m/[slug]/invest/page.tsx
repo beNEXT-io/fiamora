@@ -10,6 +10,7 @@ import { getSession } from "@/auth";
 import { INVESTOR_CATEGORIES, verificationEnv } from "@/modules/compliance";
 import { ChainSeam } from "@/modules/chain";
 import type { SettlementState } from "@/modules/chain";
+import { HOLDINGS_WORDS, holdingLine } from "./_words";
 import { InvalidAmountError, assertCurrency, formatMoney } from "@/modules/ledger";
 import {
   type VisibleOffering,
@@ -18,6 +19,7 @@ import {
   type OrderPage,
   type OwnOrder,
   listEligibleOfferings,
+  listOwnHoldings,
   listOwnOrders,
   NoStandingError,
   OfferingNotOpenError,
@@ -96,6 +98,32 @@ const SETTLEMENT_WORDS: Record<SettlementState, string> = {
   rejected: "Not completed",
   reverted: "Returned",
 };
+
+/**
+ * THE INVESTOR'S HOLDINGS (PR 11, item 3; C52) — one sentence per asset held,
+ * or the one sentence for none. FINISHED SENTENCES ONLY: the projection's
+ * sum, the asset's name and the row count are translated in the page, on the
+ * server, and this component is handed strings — the RSC payload carries
+ * exactly what renders and nothing of the chain's (rule 19; the smoke sweeps
+ * the reassembled payload for the column names, the account key and the
+ * chain code with holdings planted).
+ */
+function Holdings({ lines }: { lines: readonly string[] }) {
+  return (
+    <section className="mt-6 flex flex-col gap-2">
+      <h2 className="text-lg font-semibold tracking-tight">Your holdings</h2>
+      {/* KEYED BY POSITION, not by the sentence: two issuers of one tenant may
+          each name an asset alike (`assets_tenant_entity_name_key` is per
+          entity), and two equal sentences would be two equal keys. The list
+          is static, so the position is the identity. */}
+      <ul data-holdings className="flex flex-col gap-1 text-sm">
+        {lines.map((line, i) => (
+          <li key={i}>{line}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 function OwnOrders({
   page,
@@ -516,6 +544,14 @@ export default async function InvestPage({
     [...settlementStates].map(([orderId, state]) => [orderId, SETTLEMENT_WORDS[state]] as const),
   );
 
+  // THE HOLDINGS, TRANSLATED HERE TOO (item 3): `platform` composes the
+  // projection's sum with the asset's name; this page turns each into its
+  // sentence, and only sentences reach the tree. The empty case has its own
+  // sentence — nothing delivered yet is a fact, not a blank.
+  const holdings =
+    standing.verifiedAt && standing.investorCategory ? await listOwnHoldings(session.userId, slug) : [];
+  const holdingLines = holdings.length > 0 ? holdings.map(holdingLine) : [HOLDINGS_WORDS.none];
+
   const isStub = verificationEnv().KYC_PROVIDER === "stub";
   const simulationRef = isStub ? await readVerificationRef() : null;
 
@@ -532,6 +568,7 @@ export default async function InvestPage({
       {standing.verifiedAt && standing.investorCategory ? (
         <>
           <OfferingList offerings={offerings} slug={slug} action={placeOrder} />
+          <Holdings lines={holdingLines} />
           <OwnOrders page={ownOrders} settlementWords={settlementWords} />
         </>
       ) : standing.verifiedAt ? (

@@ -217,7 +217,10 @@ regression.
     what they seeded. **And plant the decoy so it WINS**: inserted first, or
     rewritten to the end of the heap — a decoy an unordered pick would not
     return proves nothing, so assert that the guessing query would in fact
-    reach it. Ruling 30.
+    reach it. Ruling 30. **A decoy is planted to win under the query's own
+    plan — `explain` as the app role — not under the heap's order** (R16, G2
+    of PR 11: `explain` showed the `assets` pick served from the index
+    `(tenant_id, id)`, so the decoy's id had to lead, whatever the heap held).
 17. **Assert only facts this process owns.** A test that asserts an outcome
     another process produces is asserting a wish. The refusal queue does not
     empty when an operator clicks it: the row leaves only when the sidecar
@@ -256,10 +259,11 @@ regression.
     because the house chain ran no Rust step at all; every local report was
     true and silent about the half that broke. `chain:rust` and the parity
     guard that reads both sides are the mechanism. Ruling 46.
-22. **NEVER `git checkout -- <path>` ON A FILE WITH UNCOMMITTED WORK.** It
-    reverts to HEAD and takes everything uncommitted with it; ~250 lines of a
-    commit's work went that way in PR 9. Stash, or copy to a scratch file,
-    first.
+22. **A mutation is applied and undone by `scripts/mutate.mjs` and by nothing
+    else; a `git checkout --`, `reset --hard` or `clean` never restores a file
+    the Builder edited.** Measured on 22 September 2026, the second time under
+    the prose rule: a checkout at the end of a mutation command took seven
+    uncommitted fixes with it.
 23. **A GUARD THAT COMPARES TWO LIVE SOURCES EARNS ITS KEEP ON DAY ONE.** The
     kind-parity guard (the DB CHECK against `drainable_kinds()`) caught a
     replay's duplicate on its first run; the boot table against `main.rs`'s

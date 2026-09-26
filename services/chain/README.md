@@ -34,22 +34,38 @@ endpoint named — loudly, rather than hanging.
 ## The build recipe is the doctrine
 
 **The prover pins to the verifier by SHA, with that revision's own patch block
-(C59).** `polymesh-dart` is pinned to `bbfb31e3b1eda…` — branch `dart-v0.1.0` —
-and the workspace root carries that revision's `[patch.crates-io]` block
-verbatim. **The pairing, stated (PR 9b):** the deployed testnet runtime pins
-`polymesh-dart` at `c9dc01d` — unchanged from v8.1.0 (tag commit
-`6041f9f8e511a49013f3bda92090ffbba75e1b95`, runtime spec 8001000) to v8.1.1 (tag
-commit `356b7fe88ca5491b4217434fdaa48434f6f69d3e`, runtime spec 8001010) — and
-`bbfb31e3` is that commit plus one manifest-only commit (`Cargo.toml`/`Cargo.lock`
-branch names, no source); proofs built here were accepted at nonces 165–177 on
-runtime 8001000 and the pin did not move at 8001010 — a pairing measured, not a
-coincidence, and no instrument asserts it when the runtime's pin next moves:
-ADR-0009 carries the entry and its trigger. The two tag commits were read
-through `gh api repos/PolymeshAssociation/Polymesh/git/ref/tags/v8.1.0` and
-`…/v8.1.1` on 16 September 2026 (PR 10): both are lightweight tags on commits,
-each release's `target_commitish` equals its tag's commit, and the v8.1.1
-release body names `spec_version` 8001010; neither release body names a build
-commit, so the tag ref is the corroboration. **Both halves are required**:
+(C59).** `polymesh-dart` is pinned to `76f766f732fbf…` — branch `dart-v0.1.0`
+(PR 11, R1; `bbfb31e3b1eda…` from SPIKE-0001 to PR 10) — and the workspace
+root carries that revision's `[patch.crates-io]` block verbatim (unchanged
+across the move: the range touched `Cargo.lock`, `src/bp/leg.rs` and
+`src/bp/leg/instant.rs` only). **The pairing, stated (PR 9b) and re-stated (PR 11):** the deployed
+testnet runtime pinned `polymesh-dart` at `c9dc01d` — unchanged from v8.1.0 (tag
+commit `6041f9f8e511a49013f3bda92090ffbba75e1b95`, runtime spec 8001000) to
+v8.1.1 (tag commit `356b7fe88ca5491b4217434fdaa48434f6f69d3e`, runtime spec
+8001010) — and `bbfb31e3` is that commit plus one manifest-only commit
+(`Cargo.toml`/`Cargo.lock` branch names, no source); proofs built here were
+accepted at nonces 165–177 on runtime 8001000 and the pin did not move at
+8001010 — a pairing measured, not a coincidence. **The row for v8.1.2, read from
+its `Cargo.lock` (PR 11, ADR-0009's pairing entry):** tag commit
+`d44a84c1634d2fa6e0b3c690c569f43345683a1d` · runtime spec **8_001_020** ·
+`polymesh-dart` branch `dart-v0.1.0` · pin **`9df3109dad012884fcec31eccb848a8a8996ead6`**
+(`Cargo.lock:10800–10802`, three crates alike; `Cargo.toml:39–41`) — beside the
+vendored spec **8001020**, vendored on 21 September 2026 after testnet moved
+(under 9b's rule, `runtime_at(hash(b−1))`: #25959541 was executed by 8001010
+and carried the code change; #25959542 is the first block executed by 8001020;
+the watcher's crossing line is the measured statement). `9df3109` is
+`bbfb31e3` plus one lockfile commit and one source commit
+(`src/bp/leg/instant.rs`, the instant path this service does not use; nothing
+under `dart-bp/` — the circuits and the settlement proof are the verifier's,
+unchanged), so the format the vendored bindings sign against is the format
+`bbfb31e3` builds; the gateway's pin moves to `76f766f` — two wrapper-API
+commits past `9df3109`, zero `dart-bp` change — at G3's first commit (R1),
+before any act is raised on the new runtime. The two earlier tag commits were
+read through `gh api repos/PolymeshAssociation/Polymesh/git/ref/tags/v8.1.0`
+and `…/v8.1.1` on 16 September 2026 (PR 10), v8.1.2's on 21 September: all are
+lightweight tags on commits, each release's `target_commitish` equals its
+tag's commit, and the v8.1.1 release body names `spec_version` 8001010; no
+release body names a build commit, so the tag ref is the corroboration. **Both halves are required**:
 cargo applies `[patch.crates-io]` only from the top-level manifest, so without it
 `ark-dlog-gadget` does not resolve at all; and the block is versioned with the
 DART branch, so `main`'s block against the `v0.1.0` crate fails with 29 compile
@@ -66,10 +82,14 @@ zero-knowledge failure and is a **signature** error. `polymesh-api`'s
 `download_metadata` is never used: it dials a node inside a proc macro at compile
 time and bakes the result into an artefact cargo never invalidates — stale while
 reporting itself fresh. The file is refreshed by a person, in a diff:
-`cargo run --bin chain-gateway -- vendor-metadata`, then commit BOTH files. The
-vendored spec is 8001010 since PR 9b (testnet v8.1.1, 11 Sep 2026); the spec it
-replaced, 8001000, is kept under `metadata/prior/` as the fixture the
-cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
+`cargo run --bin chain-gateway -- vendor-metadata`, then commit BOTH files —
+or, when the artifact has been moved aside and the crate no longer builds,
+the last built binary: `./target/debug/chain-gateway vendor-metadata` (PR 11's
+re-vendor, 21 Sep 2026). The vendored spec is 8001020 since PR 11 (testnet
+v8.1.2, upgraded 21 Sep 2026; 498,888 bytes, transaction version 8); the specs
+it replaced, 8001000 (PR 9b's prior) and 8001010 (PR 9b's vendored, 498,806
+bytes, moved byte-identical), are kept under `metadata/prior/` as the fixtures
+the cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
 
 ## Testing
 
@@ -136,6 +156,41 @@ what `requeue-due` is for. The sequence:
    has not.
 4. **Drain by id again**: `chain-gateway drain-once <job>`.
 
+**A lookup made to fail on purpose — `CHAIN_FAIL_LOOKUP` (PR 11, item 11; P1a).**
+A ONE-COMMAND environment, never a line in `.env`: `.env.example` and `.env`
+declare the same keys both ways (the custody guard), and a hand-drive aid is
+not a configuration key. `CHAIN_FAIL_LOOKUP=encryption_key_account
+./target/debug/chain-gateway drain-once …` makes the ingest's party lookup
+answer "unreadable" AFTER the connect succeeds — the arm
+`a_node_outage_never_spends_the_bound` proves and a dead socket cannot
+produce (it fails the connect, not the lookup): the job defers with `could
+not ask; the bound is not spent`. The other name is `settlement_state`, a
+hand command's pre-act probe. Refused off testnet by `Config::validate`;
+refused for any other name; and named on every dialling command's prologue
+while set — `override     : lookup encryption_key_account fails —
+CHAIN_FAIL_LOOKUP, a hand-drive aid (P1a)` — so a sitting's "could not ask"
+is read as the aid and never as an outage.
+
+**Recovering a settlement the record lost — three commands (PR 11, item 6;
+R2).** The procedure is `docs/runbooks/projection-backup-restore.md` §5, in
+its order: `key-of <label>` prints a label's two public keys (offline, no
+dial, never a secret — the proof that the record's key derives before a row
+is planted); the rows are planted by the owner from the page's statements;
+`harvest-range <from> <to>` harvests a finalized range BELOW the watcher's
+cursor through the watcher's own path and leaves the cursor where it is
+(refused in words for no cursor, a range above the cursor, or past the head —
+a cold database would take the range's end as its cursor, which is
+`watch-once`'s cold start, not this). What the harvest fills is `chain_events`
+— the record's evidence and the prover's replay input. **The interpreter never
+walks below its own cursor**, so a row harvested this way is never a
+transition: the leg's `affirmed` in the recovery is planted, not interpreted,
+and a stranger's rows in the range are kept as the harvest keeps them and
+read by nothing. Then `sender-withdraw <settlement>` — the sender's revert of
+a Pending settlement, one nonce, refused unless the chain reads Pending at the
+finalized head and the sender's leg Affirmed (`settlement_state` is the
+override's other name, for producing "could not ask" by hand). The live
+watcher harvests the ending and the interpreter folds it, as any ending.
+
 ## Gating against a scratch database
 
 A hand drive seals the database and the tree for everyone (canon, D·25): while
@@ -191,6 +246,90 @@ tests fail rather than skip when `services/chain/.env` is absent. So a scratch
 run that forgets a variable is red, not green-with-a-skip, and a run that
 forgets both `CHAIN_*` variables cannot fall through to the sealed database
 without one of them being set to it on purpose.
+
+**The projection's backup, restore and rebuild** — the procedure a person runs,
+on a named database that is not `fiamora`, with the derived read compared line
+for line before and after — is `docs/runbooks/projection-backup-restore.md`
+(C46, C47; PR 11). The scratch recipe above is how its restore target is
+addressed.
+
+## Loops, and the catch-up between sittings
+
+**Every loop runs the built binary, never `cargo run`.** `cargo run -q` compiles
+the working tree on every pass and hides the compile line, so a Builder editing
+the crate while a loop runs puts unaudited code against whatever database the
+loop names — measured on 21 September 2026: an interpreter loop ran five passes
+of an uncommitted fix against the sealed database, with nobody choosing it. A
+loop is pinned to one build: `cargo build --bin chain-gateway` once, the
+binary's build time read (`ls -l target/debug/chain-gateway`), then the loop
+idioms of a sitting — from `services/chain`, nothing sourced, nothing piped:
+
+```sh
+# the watcher, one cycle at a time, tee'd to the log
+for i in $(seq 1 400); do ./target/debug/chain-gateway watch-once || break; done 2>&1 | tee -a watcher.log
+
+# the interpreter, rule 13's loop: 0 after a pass, 3 when caught up, else STOP
+( while true; do ./target/debug/chain-gateway interpret-once; rc=$?; case $rc in 0) continue;; 3) break;; *) echo "STOP: interpret-once exited $rc"; exit $rc;; esac; done )
+```
+
+**The rule, in force:** every loop is stopped before the Builder touches the
+crate, and the Builder says before it edits.
+
+**A catch-up between sittings is not a sitting** (R13, PR 11). The debug profile
+is for the acts of a sitting, as the runbook pins; a catch-up to the head runs
+under `--release` from the built binary — `cargo build --release --bin
+chain-gateway`, then `./target/release/chain-gateway watch-once` in the loop
+above and `./target/release/chain-gateway interpret-once --until-caught-up`
+(one process, every pass line, the epilogue once, exit 3 when caught up).
+Measured at PR 11's G0.2 on `fiamora_scratch`, 1,000 blocks each way, four
+250-block cycles:
+
+| profile | the baby-steps table, per process | the node, per block | 1,000 blocks | blocks/hour |
+|---|---|---|---|---|
+| debug | 25.8–26.2 s | 459–834 ms (one cycle lost 52 s to connect retries) | 802 s | **≈ 4,490** |
+| release | 1.2–1.7 s | 412–513 ms | 549 s | **≈ 6,560** |
+
+The per-block cost is the node's and the same under both profiles — ~460–510
+ms/block when the public RPC is well, 506 node reads a cycle; the table is the
+difference, 26 s of a ~150 s debug cycle against 1.3 s of a ~120 s release one.
+A three-day gap (~43,000 blocks at 600/h) is ~9.6 h under debug and ~6.6 h
+under release at the hand cadence. `serve` stays OFF — its trigger is the
+deploy slice.
+
+**Which cursor is which.** The log's `cursor  : block N (after)` is a
+full-cycle marker, not the cursor: the watcher commits its cursor within a cycle
+(block by block, each with its own advance), so a Ctrl-C leaves the database's
+row beyond the log's last `(after)` line. The cursor is the table —
+`chain_watcher_cursor`, rows `watcher` and `interpreter`, column
+`last_finalized_block`; where a runbook reads the cursor it reads the table, and
+where it reads the log it says "the last full cycle".
+
+**Tier 2's figure on the cycle line, and its bound (PR 11, item 5(b); R8,
+R25).** `tier2 <ms> (<n> legs tried, <s> skipped foreign asset, <k> live
+reads, bound 10 s)`. Before any key is touched the watcher reads a leg's
+asset id where it is revealed: a revealed id we never issued is *skipped
+foreign asset* at the decode — this was the slow case, the crate's amount
+search for a revealed id running to its own limit before saying "not yours";
+a revealed id of ours bounds the amount search by that asset's supply (the
+catalogue reads `coalesce(chain_total_supply, supply)` from `chain_assets`,
+a chain table, never `platform`'s); a hidden id keeps the catalogue's
+asset-id bound and the largest supply we issued, and fails in milliseconds
+for a foreign key. `is_party` was not called by the watcher because its
+auditor door is the filter already built around the decrypt, and it returns
+a role, not the leg. Every trial runs on vantage's own two-thread pool under
+the **10 s bound** (vantage's precedent); with the pre-filter the bound should
+never be spent, so a spent bound is the finding the line names — the event
+reads `undecided: … no answer within 10 s — the bound, not a verdict`; the
+block is harvested and the cursor moves on (the harvest is the chain's word,
+whatever the classification), this cycle records no verdict for it, and the
+interpreter's ingest is the second look, opening the leg under the same
+amount bounds — its refusal halts the pass by name. The watcher does NOT
+retry it. A trial whose thread ends without an answer (a refused spawn, a
+panic) is told apart from the bound in its own words. The abandoned trial
+costs two busy threads until the process ends (a loop of `watch-once`
+processes ends them every cycle; a long-lived `serve` would not — the deploy
+slice's page). Rule 20 stays the runbook's STOP. The bound presumes the
+baby-steps table: the prologue's warm-up pays it before any cycle.
 
 ## Files
 

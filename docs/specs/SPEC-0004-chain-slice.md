@@ -312,6 +312,7 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   INSERT-only by grant, exactly as `events` and `verdicts` are (iron rule 3).
   Current holdings are a **derived read** over the event stream, never an
   updated row. Corrections are new compensating events.
+  *Exercised* — PR 11, Sitting Eight (record 5.5, 5.6): on the restored copy the projection was emptied and re-derived from the harvest alone in 993 passes (`holdings : 2 row(s) written, 0 refused (already present)` under each of the three claim passes), then the same walk with the projection kept refused every row (`holdings : 0 row(s) written, 2 refused (already present)` ×3 — the unique index of 0038, `on conflict … do nothing`); `docs/gates/pr-11-sitting-8-record.md`; the closeout `docs/specs/SPEC-0004-closeout.md`.
 - **C20 — `chain_jobs` is born complete**, carrying attempt history rather than
   a single mutable status.
 - **C21 — The chain service has its own database role, and the grant matrix is
@@ -626,9 +627,11 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   while the value sits safe but illegible on chain. The slice's definition of
   done includes a backup **and a restore actually performed**, with the restored
   projection's derived holdings compared to the pre-backup values.
+  *Measured* — PR 11, Sitting Eight (record 5.3): the sitting's closed dump restored into `fiamora_restore_20260926`, never `fiamora`, and `holdings-read` there equal to the live print line for line; `docs/gates/pr-11-sitting-8-record.md`; the closeout `docs/specs/SPEC-0004-closeout.md`.
 - **C47 — Reconciliation is idempotent under replay.** Redelivered and reordered
   events converge on the same state. Tested by injecting each event twice and in
   reverse order.
+  *Measured* — PR 11, Sitting Eight (record 5.5 and 5.6): the projection re-derived from the harvest alone on the restored copy (993 passes, the print equal to the live one line for line) and the same walk once more refusing every row; `docs/gates/pr-11-sitting-8-record.md`; the closeout `docs/specs/SPEC-0004-closeout.md`.
 
 ### The chain panel (rule-12 scoped)
 
@@ -660,6 +663,7 @@ or an ADR. Prefix **C** to avoid collision with SPEC-0003's B-series.
   most, since `Executed` means every affirmation is in and NOT that the asset
   moved. "Returned" over "Reverted": the investor's word is the money's story,
   not the mechanism's name. Copy is founder-tunable; the semantics are fixed.
+  *Measured* — PR 11, Sitting Eight (record 2.15 and 6.9): `You hold 100 Walkthrough Ordinaries 89FC41FF` before the claim's interpreter pass and `You hold 140 Walkthrough Ordinaries 89FC41FF` after it, equal to `holdings-read`'s `Σdelta +140` for the account; the chain's words absent from the page (browser Find `0x` 0 · `eventCount` 0 · `chain` 0); `docs/gates/pr-11-sitting-8-record.md`; the closeout `docs/specs/SPEC-0004-closeout.md`.
 
   **The payload is part of the page.** The first version passed the raw
   `SettlementState` as a server-component prop and mapped it in the component —

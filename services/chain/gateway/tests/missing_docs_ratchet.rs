@@ -19,13 +19,13 @@ const MARKER: &str = "// P49 debt, allow-listed 2026-09-09";
 /// THE DATED ALLOW-LIST, as counted on 2026-09-09. Lower a number when you
 /// document an item; never raise one.
 const DEBT_ON_2026_09_09: &[(&str, usize)] = &[
-    ("boot.rs", 4),
+    ("boot.rs", 0),
     ("burst.rs", 30),
     ("chain.rs", 22),
     ("config.rs", 1),
     ("db.rs", 1),
     ("identity.rs", 1),
-    ("interpret.rs", 13),
+    ("interpret.rs", 9),
     ("jobs.rs", 5),
     ("keys.rs", 1),
     ("metadata.rs", 10),

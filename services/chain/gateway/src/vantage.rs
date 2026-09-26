@@ -27,7 +27,13 @@ use std::time::Duration;
 /// use that code path, a non-party key "shouldn't be that slow", and
 /// `try_decrypt` in v0.1.0 is under their review (the discrete-log
 /// improvements are unreleased). The measurement stands; the mechanism does
-/// not. The is-party check on the public crate's API is PR 11's (record 7.2).
+/// not. The is-party check on the public crate's API is PR 11's (record 7.2)
+/// — and since 5(c) it is the door every line goes through first
+/// (`party_door`, `seat_door`): a key that is not a party's is told so in
+/// milliseconds, and this bound is THE BACKSTOP behind it, kept for a trial
+/// that passed the door and still ran long (a leg of ours past the amount
+/// bound's table, a pool that did not start). Spent, it still reads
+/// `no answer within 10 s`.
 pub const TRIAL_LIMIT: Duration = Duration::from_secs(10);
 
 /// What one key made of the ciphertext.
@@ -45,8 +51,19 @@ pub enum Answer {
     /// The key did not open it and the crate said so.
     DoesNotDecrypt,
     /// The key did not open it within the bound — the crate was still
-    /// searching. This is the answer a key that is not a recipient's gets.
+    /// searching. Since 5(c) a key that is not a party's does not get here
+    /// (`NotAParty` answers first); this is the backstop's own answer.
     NoAnswerWithin(Duration),
+    /// The key is not a party to this leg — `is_party` decrypted the sender's
+    /// and receiver's elements with the key's inverse and compared (a party's
+    /// door), or ran the auditor's bounded search (the seat's) — and it took
+    /// this many milliseconds. Milliseconds by construction (PR 11, 5(c);
+    /// R26): Sitting Seven's ten-second control against this line is the
+    /// sitting's re-measure.
+    NotAParty {
+        /// How long the door took to answer.
+        ms: u64,
+    },
     /// No key of ours for this party: nothing was attempted.
     NotHeld,
     /// The ciphertext could not be read — which read, in words (C48a).
@@ -126,10 +143,10 @@ fn opened(role: polymesh_dart::LegRole, leg: polymesh_dart::Leg) -> Answer {
 /// answer in 3 s while two abandoned trials ran beside it. Installed in a
 /// pool of its own, an abandoned trial costs two busy threads and nothing
 /// else's answer.
-fn bounded<T: Send + 'static>(
+pub(crate) fn bounded<T: Send + 'static>(
     limit: Duration,
     trial: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+) -> Bounded<T> {
     // THE GATE, AT THIS DOOR: every trial decrypts, and the parameters are
     // initialised once, outside rayon, before any thread of ours reaches them.
     crate::warm_dart_parameters();
@@ -137,43 +154,162 @@ fn bounded<T: Send + 'static>(
     let _ = std::thread::Builder::new()
         .name("vantage-trial".into())
         .spawn(move || {
-            let answer = match rayon::ThreadPoolBuilder::new().num_threads(2).build() {
-                Ok(pool) => pool.install(trial),
-                // No pool: the trial still runs, on the global one.
-                Err(_) => trial(),
-            };
-            let _ = tx.send(answer);
+            // A PANIC IN THE TRIAL IS CAUGHT HERE, on this thread, and the
+            // sender is dropped without an answer — `Died` below. Left to
+            // unwind, a job's panic crossed rayon's machinery into the
+            // process's other searches (measured: the lib suite wedged at
+            // 587% CPU for twelve minutes on one panicking trial).
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                match rayon::ThreadPoolBuilder::new().num_threads(2).build() {
+                    Ok(pool) => pool.install(trial),
+                    // No pool: the trial still runs, on the global one.
+                    Err(_) => trial(),
+                }
+            }));
+            if let Ok(answer) = answer {
+                let _ = tx.send(answer);
+            }
         });
-    rx.recv_timeout(limit).ok()
+    // TWO SILENCES, TOLD APART (the G3 day-two review): the bound elapsing is
+    // one answer; the trial's thread ending without a result — its spawn
+    // refused by the OS, or the trial panicking so `tx` is dropped — is
+    // another, and it arrives in microseconds. Folding both into "no answer
+    // within the bound" named a ten-second search that never happened.
+    match rx.recv_timeout(limit) {
+        Ok(answer) => Bounded::Answered(answer),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Bounded::Spent,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Bounded::Died,
+    }
 }
 
-/// A party's vantage: the leg decrypted in the named role with that party's
-/// account keys — `LegEncrypted::decrypt`, the sender's and receiver's own
-/// door. Only ever called with a key resolved from the settlement's own row,
-/// so the role is the key's by construction.
+/// What a bounded trial came back with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Bounded<T> {
+    /// An answer, inside the bound.
+    Answered(T),
+    /// The bound elapsed; the trial runs on, abandoned on its own pool.
+    Spent,
+    /// The trial's thread ended without an answer — a refused spawn or a
+    /// panic. Not the bound: no search was waited for.
+    Died,
+}
+
+/// The words for a trial whose thread died — one text for both doors.
+pub(crate) fn trial_died() -> String {
+    "the trial's thread ended without an answer — a refused spawn or a panic, not the bound"
+        .to_string()
+}
+
+/// THE INVESTOR'S DOOR (PR 11, item 5(c); R26): `is_party` with the key's
+/// ENCRYPTION public key as the account — the leg's `ct_s`/`ct_r` encrypt
+/// the parties' encryption keys, so that is the point the decrypted element
+/// is compared to (`AccountPublicKey::from_affine(enc.get_affine())`; the
+/// signing key would never match). Two decryptions of one element each and
+/// a comparison, no search: `Some(role)` for a party, `None` for anyone
+/// else, in milliseconds. `max_asset_id` and `auditor_check` are `None`, as
+/// the crate says an investor's call is; the closure type is named because
+/// a bare `None` cannot infer it.
+pub fn party_door(
+    leg: &polymesh_dart::LegEncrypted,
+    keys: &crate::keys::ConfidentialKeys,
+) -> anyhow::Result<Option<polymesh_dart::LegRole>> {
+    let enc = &keys.inner().enc;
+    let affine = keys
+        .inner()
+        .public_keys()
+        .enc
+        .get_affine()
+        .map_err(|e| anyhow::anyhow!("the encryption public key's point: {e:?}"))?;
+    let account = polymesh_dart::AccountPublicKey::from_affine(affine)
+        .map_err(|e| anyhow::anyhow!("the account point: {e:?}"))?;
+    leg.is_party(enc, Some(account), None, None::<fn(&u32) -> Option<u64>>)
+        .map_err(|e| anyhow::anyhow!("is_party: {e:?}"))
+}
+
+/// THE SEAT'S DOOR (5(c)): the same pre-filter the watcher's tier 2 applies
+/// (`watcher::prefilter` — a revealed asset id we do not serve is not ours at
+/// the decode), then `is_party`'s auditor door with the catalogue's closure:
+/// a revealed id of ours runs the amount search bounded by that asset's
+/// supply, a hidden id the asset-id search bounded by the catalogue — each
+/// milliseconds for a key that is not a seat's. `Some(auditor N)` names the
+/// key index that answered; the seat's LINE still opens the leg with
+/// `try_decrypt_with_key` for the role and the amount, because `is_party`
+/// never names the mediator (R26).
+pub fn seat_door(
+    leg: &polymesh_dart::LegEncrypted,
+    seat: &crate::keys::ConfidentialKeys,
+    catalogue: &crate::watcher::SeatCatalogue,
+) -> anyhow::Result<Option<polymesh_dart::LegRole>> {
+    match crate::watcher::prefilter(catalogue, leg) {
+        Ok(crate::watcher::Prefilter::ForeignAsset(_)) => return Ok(None),
+        Ok(crate::watcher::Prefilter::Try { .. }) => {}
+        Err(e) => anyhow::bail!("the leg's asset id did not decode: {e:?}"),
+    }
+    let supplies = catalogue.supplies.clone();
+    leg.is_party(
+        &seat.inner().enc,
+        None,
+        catalogue.max_asset_id,
+        Some(move |id: &u32| supplies.get(id).copied()),
+    )
+    .map_err(|e| anyhow::anyhow!("is_party (the auditor's door): {e:?}"))
+}
+
+/// A party's vantage: the door first (`party_door`, milliseconds), then the
+/// leg decrypted in the named role with that party's account keys —
+/// `LegEncrypted::decrypt`, the sender's and receiver's own reading, under
+/// the backstop bound. Only ever called with a key resolved from the
+/// settlement's own row, so the role is the key's by construction.
 pub fn open_as_party(
     leg: &polymesh_dart::LegEncrypted,
     role: polymesh_dart::LegRole,
     keys: &crate::keys::ConfidentialKeys,
     limit: Duration,
 ) -> Answer {
+    let started = std::time::Instant::now();
+    match party_door(leg, keys) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Answer::NotAParty {
+                ms: started.elapsed().as_millis() as u64,
+            }
+        }
+        Err(e) => return Answer::Unreadable(format!("{e:#}")),
+    }
     let (leg, keys) = (leg.clone(), keys.inner().clone());
     match bounded(limit, move || leg.decrypt(role, &keys).ok()) {
-        Some(Some(opened_leg)) => opened(role, opened_leg),
-        Some(None) => Answer::DoesNotDecrypt,
-        None => Answer::NoAnswerWithin(limit),
+        Bounded::Answered(Some(opened_leg)) => opened(role, opened_leg),
+        Bounded::Answered(None) => Answer::DoesNotDecrypt,
+        Bounded::Spent => Answer::NoAnswerWithin(limit),
+        Bounded::Died => Answer::Unreadable(trial_died()),
     }
 }
 
-/// The seat's vantage: `try_decrypt_with_key` at each seat index we occupy,
-/// bounded by the catalogue's highest asset — exactly as the watcher's tier 2
-/// opens a leg (`try_open_leg`), with the role it opened as kept.
+/// The seat's vantage: the door first (`seat_door`, milliseconds), then
+/// `try_decrypt_with_key` at each seat index we occupy, bounded by the
+/// catalogue's highest asset and the asset's supply — exactly as the
+/// watcher's tier 2 opens a leg (`try_open_leg`), with the role it opened as
+/// kept, under the backstop bound.
 pub fn open_as_seat(
     leg: &polymesh_dart::LegEncrypted,
     seat: &crate::keys::ConfidentialKeys,
     catalogue: &crate::watcher::SeatCatalogue,
     limit: Duration,
 ) -> Answer {
+    let started = std::time::Instant::now();
+    match seat_door(leg, seat, catalogue) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Answer::NotAParty {
+                ms: started.elapsed().as_millis() as u64,
+            }
+        }
+        Err(e) => return Answer::Unreadable(format!("{e:#}")),
+    }
+    let max_amount = match crate::watcher::prefilter(catalogue, leg) {
+        Ok(crate::watcher::Prefilter::Try { max_amount }) => max_amount,
+        _ => None,
+    };
     let (leg, enc, indices, max) = (
         leg.clone(),
         seat.inner().enc.clone(),
@@ -182,22 +318,25 @@ pub fn open_as_seat(
     );
     match bounded(limit, move || {
         for index in indices {
-            if let Ok(found) = leg.try_decrypt_with_key(&enc, Some(index), max) {
+            if let Ok(found) = leg.try_decrypt_with_key(&enc, Some(index), max, max_amount) {
                 return Some(found);
             }
         }
         None
     }) {
-        Some(Some((opened_leg, role))) => opened(role, opened_leg),
-        Some(None) => Answer::DoesNotDecrypt,
-        None => Answer::NoAnswerWithin(limit),
+        Bounded::Answered(Some((opened_leg, role))) => opened(role, opened_leg),
+        Bounded::Answered(None) => Answer::DoesNotDecrypt,
+        Bounded::Spent => Answer::NoAnswerWithin(limit),
+        Bounded::Died => Answer::Unreadable(trial_died()),
     }
 }
 
 /// The control: a key nobody holds — fresh, from this process's entropy —
-/// tried through the seat's door at the seat's index and bound. It gets no
-/// answer within the bound, at every state, or the table would be saying
-/// something about the protocol that is not true.
+/// tried through the seat's door at the seat's index and bound. Since 5(c)
+/// it reads `not a party to this leg (<ms> ms)` at every state, the door's
+/// own answer (R26); the backstop bound behind it is what PR 10's control
+/// spent. The door is real: the seat's own key through the same call answers
+/// `Some` (tests/vantage.rs).
 pub fn open_as_control(
     leg: &polymesh_dart::LegEncrypted,
     catalogue: &crate::watcher::SeatCatalogue,
@@ -226,9 +365,10 @@ pub fn vantage_line(who: &str, key: &str, state: &str, source: &str, answer: &An
         Answer::DoesNotDecrypt => "does not decrypt".into(),
         Answer::NoAnswerWithin(limit) => format!(
             "does not decrypt (no answer within {} s — a key that is not a recipient's has no \
-             bounded refusal in polymesh-dart bbfb31e; the seat's own key answers in ms)",
+             bounded refusal in polymesh-dart 76f766f's decrypt; the seat's own key answers in ms)",
             limit.as_secs()
         ),
+        Answer::NotAParty { ms } => format!("not a party to this leg ({ms} ms)"),
         Answer::NotHeld => "not attempted — no key of ours".into(),
         Answer::Unreadable(which) => format!("unreadable — {which}"),
     };
@@ -287,9 +427,15 @@ mod tests {
             vantage_line("seat", "platform tier-0, index 0", "Executed", "storage SettlementLegs at block 25901234", &decrypts),
             "seat       (platform tier-0, index 0)     · state Executed · storage SettlementLegs at block 25901234 · decrypts as mediator 0 · amount 100 · asset 39"
         );
+        // THE CONTROL'S LINE SINCE 5(c): the door's answer, in milliseconds.
+        assert_eq!(
+            vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NotAParty { ms: 7 }),
+            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · not a party to this leg (7 ms)"
+        );
+        // THE BACKSTOP'S LINE, kept: what PR 10's control spent.
         assert_eq!(
             vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NoAnswerWithin(Duration::from_secs(10))),
-            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — a key that is not a recipient's has no bounded refusal in polymesh-dart bbfb31e; the seat's own key answers in ms)"
+            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — a key that is not a recipient's has no bounded refusal in polymesh-dart 76f766f's decrypt; the seat's own key answers in ms)"
         );
         assert_eq!(
             vantage_line("sender", "not a key we hold", "Pending", "storage SettlementLegs at block 1", &Answer::NotHeld),

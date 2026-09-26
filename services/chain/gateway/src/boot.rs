@@ -59,7 +59,8 @@ pub enum Stdout {
 /// Whether the roster is checked before the command runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterGate {
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Asserted against the vendored metadata before the body runs (P27) —
+    /// every command but the one that fixes a drifted roster.
     Checked,
     /// Skipped, with the reason printed — see the module doc.
     Exempt(&'static str),
@@ -91,11 +92,13 @@ pub enum Decrypts {
 /// One command's classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Which stream the prologue announces on: stderr for a command whose
+    /// stdout is a payload, stdout for a human reader — see the module doc.
     pub stdout: Stdout,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Whether the roster is checked before the body runs.
     pub roster: RosterGate,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Whether the prologue dials the node for the runtime line, reads the
+    /// vendored spec instead, or is exempt with a reason.
     pub node: NodeGate,
     /// Whether the body can decrypt — the baby-steps warm-up's gate.
     pub decrypts: Decrypts,
@@ -155,6 +158,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
         checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
     ),
     (
+        "harvest-range",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
         "interpret-once",
         checked(Stdout::Human, NodeGate::Offline, Decrypts::Yes),
     ),
@@ -164,6 +171,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ),
     (
         "requeue-due",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
+    ),
+    (
+        "holdings-read",
         checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
     ),
     (
@@ -179,7 +190,7 @@ pub const COMMANDS: &[(&str, Class)] = &[
         checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
     ),
     (
-        "decrypt-balance",
+        "mint-audit",
         checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
     ),
     (
@@ -199,6 +210,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
         checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
     ),
     (
+        "key-of",
+        checked(Stdout::Human, NodeGate::Offline, Decrypts::No),
+    ),
+    (
         "stranger-register",
         checked(Stdout::Human, NodeGate::Dials, Decrypts::No),
     ),
@@ -208,6 +223,10 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ),
     (
         "sender-affirm",
+        checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
+    ),
+    (
+        "sender-withdraw",
         checked(Stdout::Human, NodeGate::Dials, Decrypts::Yes),
     ),
     (
@@ -280,6 +299,18 @@ pub fn runtime_line(
              means"
         )),
     }
+}
+
+/// THE WALL-CLOCK STAMP (PR 11, item 7; R7): `at           : 2026-09-22T09:31:07Z`
+/// — RFC 3339, UTC, to the second, the label padded to the prologue's
+/// 13-column key like `runtime      :` and `roster       :` — the SECOND
+/// line of every prologue, on the runtime line's heels and before the pair
+/// warning, the override and the roster. One instrument, one shape, one
+/// census test; the cycle and pass lines do not change — the stamp is a
+/// prologue line, as the founder's timing rule says, and a runbook reads
+/// every prologue's second line as the clock of the act.
+pub fn stamp_line(now: chrono::DateTime<chrono::Utc>) -> String {
+    format!("at           : {}", now.format("%Y-%m-%dT%H:%M:%SZ"))
 }
 
 /// The line for a command that dials nothing.
@@ -415,11 +446,29 @@ pub fn prologue_with(
             match runtime_line(&vendored, live) {
                 Ok(line) => {
                     announce(out, &with_profile(&line));
+                    announce(out, &stamp_line(chrono::Utc::now()));
                     if let Some(w) = &warning {
                         announce(out, w);
                     }
+                    // THE OVERRIDE, NAMED WHEN SET (PR 11, item 11): a
+                    // hand-drive aid that makes a chain lookup fail on purpose
+                    // must announce itself on every dialling command's
+                    // prologue, or a sitting's "could not ask" reads as an
+                    // outage. Refused off testnet by `Config::validate`.
+                    if let Some(name) = &config.fail_lookup {
+                        announce(
+                            out,
+                            &format!(
+                                "override     : lookup {name} fails — CHAIN_FAIL_LOOKUP, a \
+                                 hand-drive aid (P1a)"
+                            ),
+                        );
+                    }
                 }
                 Err(refusal) => {
+                    // No stamp on a refusal: the runtime line never prints, so
+                    // a stamp would be the first line, not the second — the
+                    // refusal's own text is the record of the act.
                     if let Some(w) = &warning {
                         announce(out, w);
                     }
@@ -430,11 +479,15 @@ pub fn prologue_with(
         NodeGate::Offline => {
             let vendored = crate::metadata::VendoredMetadata::load()?;
             announce(out, &with_profile(&offline_runtime_line(&vendored)));
+            announce(out, &stamp_line(chrono::Utc::now()));
         }
-        NodeGate::Exempt(why) => announce(
-            out,
-            &with_profile(&format!("runtime      : not checked — {why}")),
-        ),
+        NodeGate::Exempt(why) => {
+            announce(
+                out,
+                &with_profile(&format!("runtime      : not checked — {why}")),
+            );
+            announce(out, &stamp_line(chrono::Utc::now()));
+        }
     }
 
     match class.roster {

@@ -124,8 +124,8 @@ describe("SPEC-0004: the seam's reads", () => {
       await owner.query(
         `insert into chain_holdings_events
            (tenant_id, chain_asset_id, account_public_key, delta, block_number,
-            event_index, observed_at)
-         values ($1, $2, $3, $4, 1, $5, now())`,
+            event_index, observed_at, block_time)
+         values ($1, $2, $3, $4, 1, $5, now(), now())`,
         [TENANT_A, chainAssetId, key, delta, index],
       );
     }
@@ -134,6 +134,9 @@ describe("SPEC-0004: the seam's reads", () => {
     expect(holdings.positions).toHaveLength(1);
     expect(holdings.positions[0]).toMatchObject({
       chainAssetId,
+      // THE DOMAIN ASSET'S ID (PR 11, item 3): the opaque key `platform`
+      // resolves a name by — the seam never reads `assets` (module rule 2).
+      assetId: ASSET_A,
       code: "ZZZZREAD02",
       tokens: 70n,
       eventCount: 3,
@@ -164,8 +167,8 @@ describe("SPEC-0004: the seam's reads", () => {
       await owner.query(
         `insert into chain_holdings_events
            (tenant_id, chain_asset_id, account_public_key, delta, block_number,
-            event_index, observed_at)
-         values ($1, $2, $3, $4, 1, $5, now())`,
+            event_index, observed_at, block_time)
+         values ($1, $2, $3, $4, 1, $5, now(), now())`,
         [TENANT_A, asset[0].id, key, delta, index],
       );
     }
@@ -534,17 +537,24 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
       [TENANT_A, ASSET_A],
     );
     const chainAssetId = asset[0].id as string;
-    // The stale row first (an inclusion's hash, observed a day ago), then its
-    // correction (the finalized hash, observed now) — same step, same block.
+    // THREE ROWS OF ONE STEP, IN THE ORDER THAT EXERCISES BOTH ARMS OF THE
+    // FOLD (the G2 review: planted stale-first, the arm that lowers the
+    // minimum was never reached). A middle observation first; the stale row
+    // (the inclusion's hash, observed at the mint — Sitting Seven's 10
+    // September) SECOND, so the fold must lower its first clock; the
+    // correction (the finalized hash, observed on the 18th) LAST, so the fold
+    // must carry the first clock forward while taking the latest row. Same
+    // step, same block; the record's own clocks.
     for (const [hash, observed] of [
-      ["eb", "now() - interval '1 day'"],
-      ["b1", "now()"],
+      ["dd", "2026-09-12T09:00:00.000Z"],
+      ["eb", "2026-09-10T14:21:00.702Z"],
+      ["b1", "2026-09-18T20:14:34.262Z"],
     ] as const) {
       await owner.query(
         `insert into chain_evidence
            (tenant_id, chain_asset_id, step, block_number, block_hash, events, observed_at)
-         values ($1, $2, 'mint_asset', 25833460, decode($3,'hex'), 'ConfidentialAssets(AssetMinted', ${observed})`,
-        [TENANT_A, chainAssetId, hash.repeat(32)],
+         values ($1, $2, 'mint_asset', 25833460, decode($3,'hex'), 'ConfidentialAssets(AssetMinted', $4)`,
+        [TENANT_A, chainAssetId, hash.repeat(32), observed],
       );
     }
     await owner.query(
@@ -558,8 +568,14 @@ describe("SPEC-0004 C48: the chain panel's read", () => {
     expect(panel?.evidence.map((e) => e.step)).toEqual(["create_asset", "mint_asset"]);
     const mint = panel?.evidence.find((e) => e.step === "mint_asset");
     expect(mint?.blockHash, "the LATEST row's hash — the correction's").toBe(`0x${"b1".repeat(32)}`);
-    expect(mint?.superseded, "one earlier row superseded").toBe(1);
-    expect(panel?.evidence.find((e) => e.step === "create_asset")?.superseded).toBe(0);
+    expect(mint?.superseded, "two earlier rows superseded").toBe(2);
+    // 9(a): the act's first observation is the STALE row's clock — planted
+    // second, so the fold had to lower it; the correction's is `observedAt`.
+    expect(mint?.firstObservedAt.toISOString(), "the earliest row's observation").toBe("2026-09-10T14:21:00.702Z");
+    expect(mint?.observedAt.toISOString(), "the latest row's observation").toBe("2026-09-18T20:14:34.262Z");
+    const create = panel?.evidence.find((e) => e.step === "create_asset");
+    expect(create?.superseded).toBe(0);
+    expect(create?.firstObservedAt.getTime(), "one row: the two clocks are one").toBe(create?.observedAt.getTime());
   });
 
   it("reports the chain-read supply as NULL rather than echoing the request (C48a)", async () => {
@@ -1183,19 +1199,27 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
       );
     }
 
-    /** Our extrinsic's evidence — the runner's row: a step LABEL, a block, its hash. */
+    /**
+     * Our extrinsic's evidence — the runner's row: a step LABEL, a block, its
+     * hash. `observedAt` is a SQL expression (the clock is the fixture's to
+     * set: a correction is a LATER row at the same step — `evidence-correct`
+     * copies the extrinsic and writes `now()`); `extrinsicByte` lets two rows
+     * share one extrinsic, as a correction and the row it supersedes do.
+     */
     async function evidence(
       tenantId: string,
       settlementId: string,
       step: string,
       block: number,
       hashByte: number,
+      observedAt = "now()",
+      extrinsicByte = hashByte + 1,
     ): Promise<void> {
       await owner.query(
         `insert into chain_evidence
            (tenant_id, settlement_id, step, block_number, block_hash, extrinsic_hash, events, observed_at)
-         values ($1,$2,$3,$4,$5,$6,'ConfidentialAssets(SettlementStatusUpdated', now())`,
-        [tenantId, settlementId, step, block, Buffer.alloc(32, hashByte), Buffer.alloc(32, hashByte + 1)],
+         values ($1,$2,$3,$4,$5,$6,'ConfidentialAssets(SettlementStatusUpdated', ${observedAt})`,
+        [tenantId, settlementId, step, block, Buffer.alloc(32, hashByte), Buffer.alloc(32, extrinsicByte)],
       );
     }
 
@@ -1266,9 +1290,46 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
       ).toBe(BigInt(LANE + 34));
       expect(s!.reject?.blockHash).toBe(`0x${"82".repeat(32)}`);
       expect(s!.reject?.extrinsicHash).toBe(`0x${"83".repeat(32)}`);
+      expect(s!.reject?.superseded, "one row at the step: nothing superseded").toBe(0);
 
       // THE TWO READS ARE COMPLEMENTS: the twin is still awaiting, and only it.
       expect((await seam.ingestedAwaitingVerdict(TENANT_A)).map((s) => s.id)).toEqual([unjudgedId]);
+    });
+
+    /**
+     * F-S7-3 (Sitting Seven, 6.10): the Refused line's hash did not follow an
+     * evidence correction. `evidence-correct` writes the canonical hash as a
+     * NEW row — same settlement, same step, same extrinsic, the block where
+     * the extrinsic was found (the SAME block, at Sitting Seven: 25833460),
+     * a later `observed_at` — and the lateral ordered by `block_number` alone
+     * had no tie-break, so the abandoned row could win. The reject's row is
+     * the latest per step, as the CHAIN section's fold reads it, and it says
+     * how many rows it supersedes. The abandoned row is planted FIRST — rule
+     * 16's decoy, planted where a lookup with no clock reaches it: on a
+     * block-number tie the old lateral returned the row scanned first, and
+     * a first draft of this test that planted it last stayed green on the
+     * hash under the old query.
+     */
+    it("follows a correction — the latest mediator_affirmation row wins, and it counts the row it superseded (F-S7-3)", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const judgedId = await anExternalOf(TENANT_A, chainAssetId, refOf(1), [11]);
+      await judged(TENANT_A, judgedId, ["LEGS_NOT_YET_INGESTED"]);
+      await rejectedOnChain(judgedId, "2026-09-12T18:23:41Z");
+      // The row the correction supersedes: the abandoned block's hash 0xeb…,
+      // observed a day earlier — planted first.
+      await evidence(TENANT_A, judgedId, "mediator_affirmation", LANE + 34, 0xeb, "now() - interval '1 day'", 0x71);
+      // The correction: canonical hash 0xb1…, the SAME block and the SAME
+      // extrinsic, observed today.
+      await evidence(TENANT_A, judgedId, "mediator_affirmation", LANE + 34, 0xb1, "now()", 0x71);
+
+      const [s] = await seam.judgedExternal(TENANT_A);
+      expect(s?.id).toBe(judgedId);
+      expect(s?.reject?.blockNumber).toBe(BigInt(LANE + 34));
+      expect(s?.reject?.blockHash, "the canonical hash — the correction's row, not the abandoned block's").toBe(
+        `0x${"b1".repeat(32)}`,
+      );
+      expect(s?.reject?.extrinsicHash).toBe(`0x${"71".repeat(32)}`);
+      expect(s?.reject?.superseded, "the abandoned row, counted").toBe(1);
     });
 
     it("reports a judged settlement whose reject has not landed — no evidence, no chain word, no block time", async () => {

@@ -322,6 +322,33 @@ async fn health_snapshot() -> Result<String> {
     ))
 }
 
+/// `chain-gateway key-of <label>` — A LABEL'S TWO PUBLIC KEYS, AND NO SECRET
+/// (PR 11, item 6, R2's first condition). Before any act on asset 36 the
+/// record's claim — that the label `issuer/c1f4c190-1db3-43db-9204-b534f9bb2f9a`
+/// derived from the frozen master yields the sender account
+/// `0x412bc4c0…59088f` — is checked offline: the same derivation the burst
+/// makes (`MasterKeySource::confidential`), the same rendering the tables
+/// hold (`0x` + the 32-byte SCALE encoding, as `mint-audit` prints the
+/// account), nothing dialled, nothing written. C8 holds: the seed is read
+/// from the environment and never printed; the two lines are public halves.
+#[tokio::main]
+pub async fn key_of(label: &str) -> Result<()> {
+    use crate::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
+    // C4 lives in `Config::from_env`, and this command derives keys. First.
+    let _config = Config::from_env()?;
+    let label = DerivationLabel::parse(label)?;
+    let master = EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let (account, encryption) = master.confidential(&label)?.public_key_bytes()?;
+    println!("\n── key-of ────────────────────────────────────────");
+    println!("label      : {}", label.as_str());
+    println!("account    : 0x{}", hex::encode(&account));
+    println!("encryption : 0x{}", hex::encode(&encryption));
+    println!("  the seed is not printed; compare the account against the row's account_public_key");
+    Ok(())
+}
+
 /// Downloads the live node's runtime metadata and writes it to disk — issue #95.
 ///
 /// THE ARTIFACT THIS PRODUCES IS COMMITTED, and that is the whole point.
@@ -659,6 +686,38 @@ pub async fn requeue_due_once() -> Result<()> {
     Ok(())
 }
 
+/// `chain-gateway holdings-read` — THE PROJECTION'S DERIVED SUM, PRINTED
+/// (PR 11, item 1(b); C19, C46).
+///
+/// One line per `(asset, account)` under each tenant's context in turn, then a
+/// summary — `holdings::derive` over the rows, the custody labels beside the
+/// keys, the mint record beside an issuer's line (ruling 28: the mint is a
+/// record, not a row of the stream). Offline: no node dialled, nothing written.
+/// C46's acceptance is this print on the live database and on its restored
+/// copy, equal line for line.
+#[tokio::main]
+pub async fn holdings_read() -> Result<()> {
+    let config = Config::from_env()?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+    println!("── holdings, derived ─────────────────────────────");
+    let mut all = Vec::new();
+    for tenant in crate::holdings::tenants_with_holdings(&db).await? {
+        for line in crate::holdings::read_tenant(&db, tenant).await? {
+            println!(
+                "{}",
+                crate::holdings::holding_line(
+                    &line.holding,
+                    line.label.as_deref(),
+                    line.mint.as_ref()
+                )
+            );
+            all.push(line.holding);
+        }
+    }
+    println!("{}", crate::holdings::summary_line(&all));
+    Ok(())
+}
+
 /// What a one-shot pass concluded — the exit code is derived from it in `main`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PassOutcome {
@@ -851,40 +910,14 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
 
     let db = crate::db::ChainDb::from_config(&config).await?;
 
-    // THROUGH THE QUEUE, not `chain_assets` directly. That table is tenant-scoped
-    // with FORCE RLS, so an untenanted read of it returns zero rows and no error —
-    // the silent-empty hazard `db.rs` documents, and the one that made the #110
-    // healing pass silently heal nothing. `chain_jobs` is the one table this role
-    // may read un-contexted (#103), so the tenant is discovered there first.
-    let tenant: uuid::Uuid = sqlx::query_scalar(
-        "select tenant_id from chain_jobs where kind = 'tokenize' and domain_ref = $1::text",
-    )
-    .bind(asset_id.to_string())
-    .fetch_optional(db.untenanted_pool())
-    .await?
-    .with_context(|| format!("no tokenize job for asset {asset_id} — has it been tokenized?"))?;
-
-    let (code, on_chain, supply, entity): (String, Option<i64>, i64, uuid::Uuid) = db
-        .with_tenant(tenant, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query_as(
-                    "select a.code, a.on_chain_asset_id, a.supply, i.legal_entity_id
-                       from chain_assets a
-                       join chain_issuer_accounts i on i.tenant_id = a.tenant_id
-                      where a.asset_id = $1",
-                )
-                .bind(asset_id)
-                .fetch_optional(&mut **tx)
-                .await?
-                .context(
-                    "no chain asset with a recorded issuer account for that domain asset —                      the burst may not have completed",
-                )?;
-                Ok(row)
-            })
-        })
-        .await?;
-
-    let on_chain = on_chain.context("the chain asset has no on-chain id yet")?;
+    // THE ISSUER BY THE ENTITY THE JOB NAMES (F-11-G1-2) — through the queue,
+    // then under the tenant's context, in `issuer_of_asset`; this used to join
+    // on tenant alone and export whichever issuer's keys the scan met first.
+    let issuer = issuer_of_asset(&db, asset_id).await?;
+    let (code, supply, entity) = (issuer.code, issuer.supply, issuer.legal_entity_id);
+    let on_chain = issuer
+        .on_chain_asset_id
+        .context("the chain asset has no on-chain id yet")?;
 
     let master = crate::keys::EnvMasterSeed::new(
         std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
@@ -967,23 +1000,120 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
     Ok(())
 }
 
-/// Confirms the issuer's on-chain balance for a tokenized asset — the M1 witness.
+/// A DOMAIN ASSET'S ISSUER, resolved once for every command that takes the
+/// asset's uuid and needs the issuer's account (F-11-G1-2; rule 9).
 ///
-/// `chain-gateway decrypt-balance <domain-asset-uuid>`.
+/// `decrypt-balance` and `export-observer` both joined `chain_issuer_accounts`
+/// to `chain_assets` on TENANT alone and took the first row — right only while
+/// a tenant holds one issuing entity, and the settle precondition had already
+/// been fixed once for exactly that shape (F2). Found a third time, it is
+/// written once here.
 ///
-/// # It CONFIRMS rather than decrypts, and the difference is the design's, not ours
+/// THROUGH THE QUEUE FIRST. `chain_jobs` is the one table this role may read
+/// without a tenant context (#103; `chain_assets` is FORCE RLS and an
+/// untenanted read of it returns zero rows and no error — the silent-empty
+/// hazard `db.rs` documents). The `tokenize` job's params name the legal
+/// entity the burst derived the issuer's label from (`burst::subject_label_for`
+/// → `jobs::legal_entity_from`, C21): the identity the account row was created
+/// under. `state <> 'failed'` is the idempotency index's own predicate, so at
+/// most one row answers — a failed twin can sit beside the job that ran. Then,
+/// under the tenant's context, the asset joined to THAT entity's account.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct IssuerOfAsset {
+    /// The tenant the tokenize job belongs to — the context the rest was read under.
+    pub tenant_id: uuid::Uuid,
+    /// The neutral on-chain code (C12).
+    pub code: String,
+    /// The chain's asset id, once `create_asset` has landed; the width is checked by the caller.
+    pub on_chain_asset_id: Option<i64>,
+    /// The supply the operator asked for.
+    pub supply: i64,
+    /// The `totalSupply` the chain reported at the last read, if any (C48a).
+    pub chain_total_supply: Option<i64>,
+    /// The legal entity the tokenize job named — the label's identity (C16).
+    pub legal_entity_id: uuid::Uuid,
+    /// That entity's recorded issuer account, 32 bytes.
+    pub account_public_key: Vec<u8>,
+}
+
+/// See [`IssuerOfAsset`]: the queue untenanted for the tenant and the entity,
+/// then the asset and that entity's account under the tenant's context.
+pub async fn issuer_of_asset(
+    db: &crate::db::ChainDb,
+    asset_id: uuid::Uuid,
+) -> Result<IssuerOfAsset> {
+    let live: Option<(uuid::Uuid, Option<serde_json::Value>)> = sqlx::query_as(
+        "select tenant_id, params from chain_jobs
+          where kind = 'tokenize' and domain_ref = $1::text and state <> 'failed'",
+    )
+    .bind(asset_id.to_string())
+    .fetch_optional(db.untenanted_pool())
+    .await?;
+    let (tenant, params) = match live {
+        Some(row) => row,
+        None => {
+            // THE HALT NAMES THE PRECONDITION IT CHECKED (rule 29): a failed
+            // job on record is not "never tokenized" — the requeue is the fix.
+            let failed: i64 = sqlx::query_scalar(
+                "select count(*) from chain_jobs
+                  where kind = 'tokenize' and domain_ref = $1::text and state = 'failed'",
+            )
+            .bind(asset_id.to_string())
+            .fetch_one(db.untenanted_pool())
+            .await?;
+            anyhow::ensure!(
+                failed == 0,
+                "{failed} tokenize job(s) for asset {asset_id} and every one failed — \
+                 `requeue-due`, then drain; nothing ran to the end"
+            );
+            anyhow::bail!("no tokenize job for asset {asset_id} — has it been tokenized?");
+        }
+    };
+    let entity = crate::jobs::legal_entity_from(params.as_ref())?;
+
+    db.with_tenant(tenant, move |tx| {
+        Box::pin(async move {
+            sqlx::query_as::<_, IssuerOfAsset>(
+                "select a.tenant_id, a.code, a.on_chain_asset_id, a.supply, a.chain_total_supply,
+                        i.legal_entity_id, i.account_public_key
+                   from chain_assets a
+                   join chain_issuer_accounts i
+                     on i.tenant_id = a.tenant_id and i.legal_entity_id = $2
+                  where a.asset_id = $1",
+            )
+            .bind(asset_id)
+            .bind(entity)
+            .fetch_optional(&mut **tx)
+            .await?
+            .with_context(|| {
+                format!(
+                    "no chain asset with a recorded issuer account for entity {entity} and \
+                     domain asset {asset_id} — the burst may not have completed"
+                )
+            })
+        })
+    })
+    .await
+}
+
+/// Confirms the issuer's post-mint account state on chain — THE MINT AUDIT,
+/// the M1 witness.
 ///
-/// The name says decrypt because that is what the milestone asks for: watch the
-/// balance come out of the ledger and equal what was minted. There is no
-/// ciphertext to decrypt. In this design the chain stores an **account state
-/// commitment** in a curve tree — `AccountStateCommitment`, one leaf per state —
-/// and not an encrypted balance anyone can fetch and open. The balance lives in
-/// the commitment's opening, which the owner reconstructs from their own keys.
+/// `chain-gateway mint-audit <domain-asset-uuid>`.
 ///
-/// So the honest question is not *"what does the ciphertext say"* but *"does the
-/// chain's committed state for this account agree with a balance of N"*, and
-/// that is what this answers. It is arguably the stronger claim: it checks the
-/// leaf the chain actually holds, rather than trusting a value handed to us.
+/// # What it measures, and what it does not
+///
+/// Nothing here decrypts a ciphertext — the chain holds none to open. It
+/// stores an **account state commitment** in a curve tree
+/// (`AccountStateCommitment`, one leaf per state), and the balance lives in
+/// the commitment's opening, which only the owner reconstructs from their own
+/// keys. So the honest question is *"does the chain's committed state for
+/// this account agree with a balance of N"*, and that is what this answers:
+/// it checks the leaf the chain actually holds rather than trusting a value
+/// handed to us. It was named `decrypt-balance` for the milestone's phrase
+/// (PR 5–10's records keep that name for what they measured); the name now
+/// says what it does (PR 11, item 10). `sender-state` is the spendable
+/// balance and the counter, by replay; this is the mint's leaf, found.
 ///
 /// # How
 ///
@@ -1013,7 +1143,7 @@ pub async fn export_observer(asset_uuid: &str) -> Result<()> {
 /// disagreement is stated in a sentence. C8 holds — only public keys are printed,
 /// never key bytes — and no new derivation path is introduced.
 #[tokio::main]
-pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
+pub async fn mint_audit(asset_uuid: &str) -> Result<()> {
     // THE GATE, AT THIS DOOR. `warm_dart_parameters` is a `Once`, so every call
     // after the first is a load and a branch — which is what lets it sit at every
     // entry that can reach proving rather than on a list somebody maintains.
@@ -1031,47 +1161,11 @@ pub async fn decrypt_balance(asset_uuid: &str) -> Result<()> {
 
     let db = crate::db::ChainDb::from_config(&config).await?;
 
-    // THROUGH THE QUEUE. `chain_jobs` is the one table this role may read without
-    // a tenant context (#103); `chain_assets` is tenant-scoped with FORCE RLS, and
-    // querying it un-contexted returns zero rows and NO error — the silent-empty
-    // hazard `db.rs` documents, and the one that made #110's healing pass heal
-    // nothing at all.
-    let tenant: uuid::Uuid = sqlx::query_scalar(
-        "select tenant_id from chain_jobs where kind = 'tokenize' and domain_ref = $1::text",
-    )
-    .bind(asset_id.to_string())
-    .fetch_optional(db.untenanted_pool())
-    .await?
-    .with_context(|| format!("no tokenize job for asset {asset_id} — has it been tokenized?"))?;
-
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        code: String,
-        on_chain_asset_id: Option<i64>,
-        supply: i64,
-        chain_total_supply: Option<i64>,
-        legal_entity_id: uuid::Uuid,
-        account_public_key: Vec<u8>,
-    }
-
-    let row: Row = db
-        .with_tenant(tenant, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query_as::<_, Row>(
-                    "select a.code, a.on_chain_asset_id, a.supply, a.chain_total_supply,
-                            i.legal_entity_id, i.account_public_key
-                       from chain_assets a
-                       join chain_issuer_accounts i on i.tenant_id = a.tenant_id
-                      where a.asset_id = $1",
-                )
-                .bind(asset_id)
-                .fetch_optional(&mut **tx)
-                .await?
-                .context("no chain asset with a recorded issuer account for that domain asset")?;
-                Ok(row)
-            })
-        })
-        .await?;
+    // THE ISSUER BY THE ENTITY THE JOB NAMES (F-11-G1-2): `issuer_of_asset`
+    // reads the queue untenanted, then the asset and THAT entity's account
+    // under the tenant's context. The derived-key check below cannot catch a
+    // wrong row on its own — label and expected key would both come from it.
+    let row = issuer_of_asset(&db, asset_id).await?;
 
     let on_chain = row
         .on_chain_asset_id
@@ -1470,7 +1564,10 @@ pub async fn claim_and_run(
     salt: &[u8],
     only: Option<uuid::Uuid>,
 ) -> Result<Option<crate::jobs::Job>> {
-    let mut index = ChainPartyIndex::new(&config.node_ws);
+    let mut index = ChainPartyIndex::new(
+        &config.node_ws,
+        config.lookup_fails("encryption_key_account"),
+    );
     let registry = crate::prover_state::ChainRegistry::new(&config.node_ws);
     claim_and_run_with(db, config, master, salt, only, &mut index, &registry).await
 }
@@ -2172,6 +2269,9 @@ pub async fn serve() -> Result<()> {
         match crate::interpret::interpret_pending(&db, seat_ref, 250).await {
             Ok(r) if r.applied > 0 || r.deferred > 0 => {
                 println!("interpreter: {}", r.pass_line());
+                if let Some(line) = r.holdings_line() {
+                    println!("interpreter: {}", line.trim_start());
+                }
             }
             Ok(_) => {}
             Err(e) => eprintln!("interpretation failed (will retry): {e:#}"),
@@ -2614,6 +2714,75 @@ pub async fn watch_once() -> Result<()> {
     Ok(())
 }
 
+/// `chain-gateway harvest-range <from> <to>` — A BOUNDED HARVEST BELOW THE
+/// CURSOR, BY HAND (PR 11, item 6; R2). The watcher's own path
+/// (`watcher::harvest_range` → `scan_window`) over an explicit finalized
+/// range, each block at its height's canonical hash, every row written as a
+/// cycle writes it, the cursor's `last_finalized_block` untouched by
+/// construction; refused in words for a range above the cursor, past the
+/// head, or on a database with no cursor. The tenant-one classification
+/// needs the settlement's row to exist first (`chain_settlements` by
+/// reference) and the asset's `chain_assets` row for tier 2's catalogue —
+/// the planting precedes the harvest, as the procedure page orders it.
+#[tokio::main]
+pub async fn harvest_range(from: &str, to: &str) -> Result<()> {
+    use crate::keys::{DerivationLabel, MasterKeySource as _};
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let from: i64 = from
+        .parse()
+        .with_context(|| format!("{from:?} is not a block number"))?;
+    let to: i64 = to
+        .parse()
+        .with_context(|| format!("{to:?} is not a block number"))?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+
+    println!("── harvest-range, one window ────────────────────");
+    println!("network : {}", config.network);
+    println!("node    : {}", config.node_ws);
+    println!("range   : blocks {from}..={to} ({} blocks)", to - from + 1);
+    match crate::watcher::cursor(&db).await? {
+        Some(c) => println!("cursor  : block {c}"),
+        None => println!("cursor  : none"),
+    }
+
+    let node_ws = config.node_ws.clone();
+    let connecting = std::time::Instant::now();
+    let api = crate::watcher::retry_connect(
+        crate::watcher::Backoff::WATCH,
+        "harvest-range",
+        || {
+            let node_ws = node_ws.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(20), Api::new(&node_ws))
+                    .await
+                    .context("connecting to the node timed out")?
+                    .with_context(|| format!("could not connect to {node_ws}"))
+            }
+        },
+        tokio::time::sleep,
+        |line| eprintln!("{line}"),
+    )
+    .await?;
+    // THE COST LINE'S CONNECT AND PROLOGUE ARE MEASURED, as watch-once's are
+    // (P31): the rehearsal's line read `connect 0 ms, prologue 0 ms` after a
+    // first dial that had timed out at 20 s — figures never taken, printed as
+    // if they had been. The connect here spans the retries.
+    let connect_ms = u64::try_from(connecting.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let seat = master.confidential(&DerivationLabel::platform_tier0())?;
+    let mut report = crate::watcher::harvest_range(&db, &api, &seat.inner().enc, from, to).await?;
+    report.connect_ms = connect_ms;
+    report.prologue_ms = crate::boot::prologue_elapsed_ms().unwrap_or(0);
+    report_cycle(&report);
+    match crate::watcher::cursor(&db).await? {
+        Some(c) => println!("cursor  : block {c} (after — untouched by construction)"),
+        None => println!("cursor  : none"),
+    }
+    Ok(())
+}
+
 /// `chain-gateway interpret-once` — ONE INTERPRETATION PASS, BY HAND.
 ///
 /// The operator's door onto the transitions: it says which blocks it read, how
@@ -2660,12 +2829,63 @@ pub async fn interpret_once() -> Result<PassOutcome> {
         return Ok(PassOutcome::CaughtUp);
     }
     println!("{}", r.pass_line());
+    if let Some(line) = r.holdings_line() {
+        println!("{line}");
+    }
     match crate::interpret::cursor(&db).await? {
         Some(c) => println!("cursor  : block {c} (after)"),
         None => println!("cursor  : still none"),
     }
     interpret_epilogue(&db).await?;
     Ok(PassOutcome::Interpreted)
+}
+
+/// `chain-gateway interpret-once --until-caught-up` — THE PASSES IN ONE
+/// PROCESS (PR 11, item 1(c); R5). The same passes of 250 `interpret-once`
+/// makes one at a time, looped until the interpreter's cursor is at the
+/// watcher's — the baby-steps table built once, every pass line printed as
+/// the hand loop would print it, the epilogue once at the end, a closing
+/// `passes : N`, exit 3. The rebuild of the projection from its harvest
+/// (1(c)) walks ~150,000 blocks this way in minutes; under the hand loop each
+/// pass is a process paying the table.
+#[tokio::main]
+pub async fn interpret_until_caught_up() -> Result<PassOutcome> {
+    let config = Config::from_env()?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+    let seat = {
+        use crate::keys::MasterKeySource as _;
+        let master = crate::keys::EnvMasterSeed::new(
+            std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+        );
+        master.confidential(&crate::keys::DerivationLabel::platform_tier0())?
+    };
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    println!("── interpreter, until caught up ─────────────────");
+    let mut passes = 0u64;
+    loop {
+        match crate::interpret::cursor(&db).await? {
+            Some(c) => println!("cursor  : block {c}"),
+            None => println!("cursor  : none — starts at the harvest's beginning"),
+        }
+        let r =
+            crate::interpret::interpret_pending(&db, Some((&seat.inner().enc, &catalogue)), 250)
+                .await?;
+        if r.caught_up {
+            println!("{}", r.caught_up_line());
+            interpret_epilogue(&db).await?;
+            println!("passes  : {passes}");
+            return Ok(PassOutcome::CaughtUp);
+        }
+        passes += 1;
+        println!("{}", r.pass_line());
+        if let Some(line) = r.holdings_line() {
+            println!("{line}");
+        }
+        match crate::interpret::cursor(&db).await? {
+            Some(c) => println!("cursor  : block {c} (after)"),
+            None => println!("cursor  : still none"),
+        }
+    }
 }
 
 /// THE EPILOGUE — 3(e) (PR 10, item 3): every done job the harvest never
@@ -4686,9 +4906,11 @@ async fn sender_of(
         })
         .await?;
     if let Some(entity) = issuer {
-        // THE ENTITY, NOT A STORED LABEL STRING. `DerivationLabel` has no
-        // `from_string` and should not: its constructors are the invariant, so a
-        // label always has the shape its kind promises.
+        // THE ENTITY, NOT A STORED LABEL STRING. `DerivationLabel::parse` is
+        // `key-of`'s argument door and canonicalises through these same
+        // constructors; a stored string never becomes a key here. The
+        // constructors are the invariant, so a label always has the shape its
+        // kind promises.
         return Ok(LegSender::Ours(crate::keys::DerivationLabel::issuer(
             &entity.to_string(),
         )));
@@ -4772,6 +4994,271 @@ pub async fn party_already_final(
         return Ok(ChainSays::AlreadyFinal);
     }
     Ok(ChainSays::Proceed)
+}
+
+/// What the pre-act probe of `sender-withdraw` concluded (PR 11, item 6; R2).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Withdrawable {
+    /// Pending on chain, the sender's leg affirmed: the revert may be built.
+    Proceed,
+    /// The settlement is not Pending on chain — its first status byte, or
+    /// `None` when the chain holds no settlement under the reference.
+    NotPending(Option<u8>),
+    /// The sender's leg is not `Affirmed` — its status byte, or `None`.
+    SenderNotAffirmed(Option<u8>),
+}
+
+/// THE PRE-ACT PROBE OF THE WITHDRAWAL — `party_already_final`'s shape (R2):
+/// a pure read over `ChainReads`, the settlement's state first, then the
+/// sender's leg status; a typed answer, and "could not ask" an ERROR, never
+/// `Proceed`. `CHAIN_FAIL_LOOKUP=settlement_state` (item 11) is honoured
+/// here, AFTER the connect that produced `reads`: the lookup answers in the
+/// override's own words, so a sitting can produce "could not ask" by hand.
+pub async fn withdrawable(
+    reads: &impl crate::reads::ChainReads,
+    fail_settlement_state: bool,
+    reference: &[u8; 32],
+    leg_id: u8,
+) -> Result<Withdrawable> {
+    use crate::reads::{affirmation, settlement, LegParty};
+    if fail_settlement_state {
+        anyhow::bail!(overridden_lookup("SettlementState"));
+    }
+    let state = reads.settlement_state(reference).await?;
+    let first = state.as_deref().and_then(|b| b.first().copied());
+    if first != Some(settlement::PENDING) {
+        return Ok(Withdrawable::NotPending(first));
+    }
+    let status = reads
+        .leg_affirmation_status(reference, leg_id, LegParty::Sender)
+        .await?;
+    if status != Some(affirmation::AFFIRMED) {
+        return Ok(Withdrawable::SenderNotAffirmed(status));
+    }
+    Ok(Withdrawable::Proceed)
+}
+
+/// `chain-gateway sender-withdraw <settlement>` — THE SENDER'S REVERT OF A
+/// PENDING SETTLEMENT, BY HAND, ONE PROOF BUILDER (PR 11, item 6; R2).
+///
+/// Asset 36's settlement was in flight when Sitting Five's database was
+/// lost: created, the sender (our issuer) affirmed 400 of 1000, the receiver
+/// never affirmed. The pallet allows the sender's revert while Pending, and
+/// that one act rejects and — with no other final act owed — finalizes in
+/// the same call: the 400 released, `SenderAffirmationReverted` and the
+/// status `03` emitted, one nonce, no mediator, no receiver. The revert
+/// runner cannot do it (it defers a settlement that is not `rejected`,
+/// rightly, for the refusal arc), so this is the hand command, in the
+/// runner's own shape with the runner's own builder: `burst::build_sender_revert`
+/// and `burst::submit_sender_revert` are the ONE builder and the ONE
+/// submitter; nothing is duplicated but the door.
+///
+/// THE DOOR: `withdrawable` — the chain must read Pending at the finalized
+/// head and the sender's leg Affirmed, or this refuses in words; the leg's
+/// sender must be a key we custody as an issuer (`sender_of`, rule 26), or
+/// this refuses. The prover state is resolved by replay (`resolve_for_proof`,
+/// `is_issuer`: the mint's opening from the planted record — `chain_assets`
+/// gated by its `mint_asset` evidence — then the harvested affirmation →
+/// (600, 1) for asset 36) and verified against the chain's leaves and
+/// nullifiers before the proof is built. The evidence row lands at finality;
+/// the cache commits after it. Then the live watcher harvests the two
+/// events and the interpreter's `03` arm folds the ending as `reverted`
+/// (its residual case) — measured at the sitting, since no revert of a
+/// Pending settlement is in the tree's record yet.
+#[tokio::main]
+pub async fn sender_withdraw(settlement: &str) -> Result<()> {
+    crate::warm_dart_parameters();
+    use crate::keys::{DerivationLabel, MasterKeySource as _};
+    let config = Config::from_env()?;
+    let master = crate::keys::EnvMasterSeed::new(
+        std::env::var("CHAIN_MASTER_SEED").context("CHAIN_MASTER_SEED is not set")?,
+    );
+    let argument: uuid::Uuid = settlement
+        .parse()
+        .with_context(|| format!("{settlement:?} is not a uuid"))?;
+    let db = crate::db::ChainDb::from_config(&config).await?;
+
+    println!("\n── sender-withdraw ───────────────────────────────");
+    let located = locate_settlement(&db, argument).await?;
+    println!("{}", located.line(argument));
+    let settlement_id = located.settlement_id;
+    let tenant = located.tenant;
+
+    #[allow(clippy::type_complexity)]
+    let header: Option<(Option<Vec<u8>>, uuid::Uuid, Option<i64>, String)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let row = sqlx::query_as(
+                    "select cs.settlement_ref, ca.id, ca.on_chain_asset_id, cs.domain_state
+                       from chain_settlements cs
+                       join chain_assets ca
+                         on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
+                      where cs.id = $1",
+                )
+                .bind(settlement_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .context("read the settlement to withdraw from")?;
+                Ok(row)
+            })
+        })
+        .await?;
+    let Some((reference, chain_asset_id, on_chain, domain_state)) = header else {
+        anyhow::bail!("settlement {settlement_id} is not in tenant {tenant}");
+    };
+    // NULL UNTIL `SettlementCreated` — the column is nullable, and a settlement
+    // whose create_settlement never confirmed is refused in the command's
+    // words, as `sender_affirm` refuses it, not in sqlx's.
+    let Some(reference) = reference else {
+        anyhow::bail!(
+            "settlement {settlement_id} has no on-chain reference yet — its create_settlement \
+             has not confirmed, so there is no affirmation to withdraw"
+        );
+    };
+    let on_chain = on_chain
+        .context("the settlement's asset has no on-chain id — its burst never completed")
+        .and_then(crate::widths::asset_id)?;
+    let settlement_ref = crate::burst::settlement_ref_from(&reference)?;
+    println!("reference : 0x{}", hex::encode(reference));
+    println!("asset     : on-chain {on_chain} · domain_state {domain_state}");
+
+    // THE SENDER'S LEG — the one leg a platform-raised settlement carries;
+    // more than one is refused, as the settle path refuses it (Q5).
+    let legs: Vec<(i16, Vec<u8>, i64)> = db
+        .with_tenant(tenant, move |tx| {
+            Box::pin(async move {
+                let rows = sqlx::query_as(
+                    "select leg_id, sender_account_key, amount from chain_settlement_legs
+                      where settlement_id = $1 and sender_key_kind = 'account'
+                      order by leg_id",
+                )
+                .bind(settlement_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read the settlement's legs")?;
+                Ok(rows)
+            })
+        })
+        .await?;
+    anyhow::ensure!(
+        legs.len() == 1,
+        "settlement {settlement_id} carries {} leg(s) with an account sender; the withdrawal \
+         is one leg's (Q5)",
+        legs.len()
+    );
+    let (leg_id, party_key, amount) = legs.into_iter().next().expect("one leg");
+    let leg_id_u8 = u8::try_from(leg_id).context("a leg id does not fit a u8")?;
+    let amount = crate::widths::tokens(amount)?;
+    // `is_issuer` IS BOUND HERE, IN THE ARM THAT FOUND THE KEY (rule 26): the
+    // runner's revert does the same, and a bare `true` sixty lines from the
+    // match is the drift its tombstone warns of — build the `Unbuilt` arm one
+    // day and the literal would open an investor sender with a mint it never
+    // received.
+    let (label, is_issuer) = match sender_of(&db, tenant, party_key.clone()).await? {
+        LegSender::Ours(label) => (label, true),
+        LegSender::Unbuilt(table) => anyhow::bail!(
+            "REFUSING: leg {leg_id}'s sender is a key we custody in {table}, and no revert \
+             path exists for that account kind"
+        ),
+        LegSender::Foreign => anyhow::bail!(
+            "REFUSING: leg {leg_id}'s sender 0x{} is not an account of ours — its revert is \
+             its own",
+            hex::encode(&party_key)
+        ),
+    };
+    println!(
+        "leg       : {leg_id} · sender {} · amount {amount}",
+        label.as_str()
+    );
+
+    // THE DOOR, at the finalized head, after the connect.
+    let mut ctx = crate::burst::BurstContext::open(&config, &master, &label).await?;
+    let reads = crate::reads::LiveReads::at_finalized(&ctx.api).await?;
+    let (head_number, _) = crate::reads::ChainReads::at(&reads);
+    match withdrawable(
+        &reads,
+        config.lookup_fails("settlement_state"),
+        &settlement_ref.0,
+        leg_id_u8,
+    )
+    .await?
+    {
+        Withdrawable::Proceed => {
+            println!("chain     : Pending at finalized #{head_number} · sender's leg Affirmed")
+        }
+        Withdrawable::NotPending(None) => anyhow::bail!(
+            "REFUSING: the chain holds no settlement under this reference at finalized \
+             #{head_number} — check the reference before the state: a planted row's bytes, \
+             or a settlement already finalized and pruned"
+        ),
+        Withdrawable::NotPending(Some(state)) => anyhow::bail!(
+            "REFUSING: the chain does not read Pending for this settlement at finalized \
+             #{head_number} (state byte {state:#04x}) — a withdrawal reverts a Pending \
+             affirmation and nothing else; if this is your own withdrawal already landed, the \
+             harvest says so"
+        ),
+        Withdrawable::SenderNotAffirmed(status) => anyhow::bail!(
+            "REFUSING: the sender's leg is not Affirmed on chain at finalized #{head_number} \
+             (status byte {status:?}) — there is no affirmation to revert"
+        ),
+    }
+
+    // THE PROVER STATE, by replay, verified against the chain before a proof.
+    let seat = master.confidential(&DerivationLabel::platform_tier0())?;
+    let catalogue = crate::watcher::seat_catalogue(&db).await?;
+    let registry = crate::prover_state::ChainRegistry::new(&config.node_ws);
+    let tree = build_account_replica(&reads).await?;
+    let spent = crate::prover_state::ChainNullifiers(&ctx.api);
+    let mut resolved = crate::prover_state::resolve_for_proof(
+        &db,
+        &master,
+        &ctx.subject_keys,
+        &seat.inner().enc,
+        &catalogue,
+        &ctx.did,
+        tenant,
+        chain_asset_id,
+        on_chain,
+        &tree,
+        &spent,
+        &registry,
+        is_issuer,
+    )
+    .await?;
+    println!(
+        "state     : resolved from {:?} — balance {} · counter {}",
+        resolved.source, resolved.state.current_state.balance, resolved.state.current_state.counter
+    );
+
+    let leg = crate::burst::read_settlement_leg(&reads, settlement_ref, leg_id_u8).await?;
+    let leg_ref = polymesh_dart::LegRef::new(settlement_ref, leg_id_u8);
+    let proof = crate::burst::build_sender_revert(
+        &ctx.subject_keys,
+        &leg_ref,
+        amount,
+        &leg,
+        &mut resolved.state,
+        &tree,
+    )?;
+    let evidence = crate::burst::submit_sender_revert(&mut ctx, proof).await?;
+    println!("reverted  : {}", evidence.final_at());
+    crate::prover_state::commit_after_inclusion(
+        &db,
+        &master,
+        &ctx.subject_keys,
+        tenant,
+        chain_asset_id,
+        &mut resolved.state,
+        evidence.block_number,
+    )
+    .await?;
+    crate::reconcile::record_settlement_evidence(&db, tenant, settlement_id, &evidence).await?;
+    println!(
+        "evidence  : sender_revert_affirmation at block {} · cache committed",
+        evidence.block_number
+    );
+    println!("  next: watch-once harvests SenderAffirmationReverted and the 03; interpret-once folds the ending; sender-state reads the balance back");
+    Ok(())
 }
 
 /// What the fifth act concluded.
@@ -5969,15 +6456,39 @@ pub trait PartyIndex {
 /// The real index: the chain, dialled on first need.
 pub struct ChainPartyIndex<'a> {
     dial: ChainDial<'a>,
+    /// `CHAIN_FAIL_LOOKUP=encryption_key_account` (PR 11, item 11; P1a): the
+    /// lookup answers `Unreadable` AFTER the dial succeeds, so the arm
+    /// "could not ask; the bound is not spent" is producible by hand.
+    fail: bool,
 }
 
 impl<'a> ChainPartyIndex<'a> {
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
-    pub fn new(node_ws: &'a str) -> Self {
+    /// The index over `node_ws`; `fail` is `config.lookup_fails("encryption_key_account")`.
+    pub fn new(node_ws: &'a str, fail: bool) -> Self {
         Self {
             dial: ChainDial::new(node_ws),
+            fail,
         }
     }
+}
+
+/// The override's own words, one text: the hand-drive aid, not the chain.
+pub fn overridden_lookup(lookup: &str) -> String {
+    format!(
+        "{lookup}: CHAIN_FAIL_LOOKUP names this lookup — the hand-drive override (P1a), not \
+         the chain; the connect succeeded and the lookup was made to fail"
+    )
+}
+
+/// WHAT THE INDEX ANSWERS ONCE THE NODE IS REACHED, BEFORE IT IS ASKED: the
+/// override's `Unreadable`, or `None` — ask the chain. Pure, and the arm a
+/// dead socket cannot produce: the gate has no node, so `account_for`'s
+/// override arm was reached by no test (the G3 review, tests-guards lens) —
+/// the decision is lifted here so it has one, as `withdrawable` takes its
+/// override as a parameter. What stays untested under the gate is only that
+/// `account_for` consults this after its dial, which the hand drive proves.
+pub fn override_after_connect(fail: bool) -> Option<PartyLookup> {
+    fail.then(|| PartyLookup::Unreadable(overridden_lookup("EncryptionKeyAccount")))
 }
 
 impl PartyIndex for ChainPartyIndex<'_> {
@@ -6002,6 +6513,11 @@ impl PartyIndex for ChainPartyIndex<'_> {
                 "the node could not be reached".into(),
             ));
         };
+        // THE OVERRIDE, AFTER THE CONNECT (item 11): "could not ask" with the
+        // node reachable — the arm a dead socket cannot produce.
+        if let Some(overridden) = override_after_connect(self.fail) {
+            return Ok(overridden);
+        }
         match api
             .query()
             .confidential_assets()
@@ -6379,7 +6895,7 @@ async fn run_ingest_job(
                 // transition table. A leg write the interpreter made before these
                 // rows existed was EARLY; it lands now. Stranger B's leg read
                 // `pending` where the chain said `rejected` because this did not.
-                let replayed = crate::interpret::replay_leg_events(
+                let (replayed, _holdings) = crate::interpret::replay_leg_events(
                     tx,
                     tenant,
                     settlement_id,
@@ -6479,6 +6995,71 @@ mod claim_tests {
             keys::settlement_state(reference),
             Recorded::Bytes(vec![settlement::EXECUTED]),
         )
+    }
+
+    /// PR 11, item 6 — THE WITHDRAWAL'S DOOR, through recorded reads: Pending
+    /// and the sender Affirmed proceeds; Executed (the receiver's affirmation
+    /// changed the state) and an absent settlement are NotPending; a Pending
+    /// settlement whose sender never affirmed is SenderNotAffirmed; an
+    /// unreadable state is an ERROR ("could not ask"), never Proceed; and the
+    /// override `CHAIN_FAIL_LOOKUP=settlement_state` fails the lookup in its
+    /// own words after the connect. The mutation named in the commit: the
+    /// affirmed check dropped — a never-affirmed leg would be "withdrawn".
+    #[tokio::test]
+    async fn the_withdrawal_proceeds_only_from_pending_with_the_sender_affirmed() {
+        let reference = [0x36u8; 32];
+        let pending = |status: u8| {
+            at().record(
+                keys::settlement_state(&reference),
+                Recorded::Bytes(vec![settlement::PENDING]),
+            )
+            .record(
+                keys::leg_affirmation_status(&reference, 0, LegParty::Sender),
+                Recorded::U8(status),
+            )
+        };
+        assert_eq!(
+            withdrawable(&pending(affirmation::AFFIRMED), false, &reference, 0)
+                .await
+                .expect("answers"),
+            Withdrawable::Proceed
+        );
+        assert_eq!(
+            withdrawable(&pending(affirmation::PENDING), false, &reference, 0)
+                .await
+                .expect("answers"),
+            Withdrawable::SenderNotAffirmed(Some(affirmation::PENDING))
+        );
+        assert_eq!(
+            withdrawable(&executed(&reference), false, &reference, 0)
+                .await
+                .expect("answers"),
+            Withdrawable::NotPending(Some(settlement::EXECUTED))
+        );
+        let absent = at().record(keys::settlement_state(&reference), Recorded::Absent);
+        assert_eq!(
+            withdrawable(&absent, false, &reference, 0)
+                .await
+                .expect("answers"),
+            Withdrawable::NotPending(None)
+        );
+        let unreadable = at().record(
+            keys::settlement_state(&reference),
+            Recorded::Unreadable("timed out".into()),
+        );
+        let err = withdrawable(&unreadable, false, &reference, 0)
+            .await
+            .expect_err("could not ask is never Proceed");
+        assert!(format!("{err:#}").contains("timed out"));
+        // THE OVERRIDE: after the connect (the reads exist), in its own words.
+        let err = withdrawable(&pending(affirmation::AFFIRMED), true, &reference, 0)
+            .await
+            .expect_err("the override fails the lookup");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("SettlementState: CHAIN_FAIL_LOOKUP names this lookup"),
+            "{text}"
+        );
     }
 
     /// F5 — THE CHAIN SAYS WHEN A PARTY'S LEG IS ALREADY FINAL. A claim retried

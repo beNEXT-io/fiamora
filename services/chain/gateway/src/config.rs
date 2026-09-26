@@ -118,6 +118,14 @@ pub struct Config {
     pub node_ws: String,
     /// Whether one master seed may serve every purpose. Testnet only.
     pub allow_single_master_seed: bool,
+    /// A HAND-DRIVE AID (PR 11, item 11; P1a): `CHAIN_FAIL_LOOKUP=<lookup>`
+    /// makes the named chain lookup answer `Unreadable` AFTER the connect
+    /// succeeds — the arm `a_node_outage_never_spends_the_bound` proves and no
+    /// hand could produce (a dead socket fails the connect, not the lookup;
+    /// runbook v5.0.1, 5.5). Named in the prologue when set; refused off
+    /// testnet; only a lookup in `FAILABLE_LOOKUPS`. Never set in a deployed
+    /// environment — the refusal off testnet is what makes that structural.
+    pub fail_lookup: Option<String>,
     /// THE SERVICE'S DATABASE, read here so it is read at all — ruling 35.
     ///
     /// `interpret-once` used to take this straight from the process environment
@@ -168,7 +176,19 @@ impl Config {
         let database_url = std::env::var("CHAIN_DATABASE_URL")
             .context("CHAIN_DATABASE_URL is not set — see services/chain/.env.example")?;
 
-        Self::validate(network, node_ws, allow_single_master_seed, database_url)
+        // Absent or empty is "no override" — the ordinary state of every run.
+        let fail_lookup = std::env::var("CHAIN_FAIL_LOOKUP")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        Self::validate(
+            network,
+            node_ws,
+            allow_single_master_seed,
+            database_url,
+            fail_lookup,
+        )
     }
 
     /// The C4 refusal, in one place, reachable from a test without an environment.
@@ -185,6 +205,7 @@ impl Config {
         node_ws: String,
         allow_single_master_seed: bool,
         database_url: String,
+        fail_lookup: Option<String>,
     ) -> Result<Self> {
         if allow_single_master_seed && !network.is_testnet() {
             bail!(
@@ -206,12 +227,43 @@ impl Config {
             bail!("CHAIN_NODE_WS is empty — the service has no node to talk to");
         }
 
+        if let Some(name) = &fail_lookup {
+            if !network.is_testnet() {
+                bail!(
+                    "REFUSING TO START: CHAIN_FAIL_LOOKUP={name} on {network}, which is not a \
+                     testnet. The override is a hand-drive aid that makes a chain lookup fail on \
+                     purpose (P1a); unset it."
+                );
+            }
+            if !FAILABLE_LOOKUPS.contains(&name.as_str()) {
+                bail!(
+                    "CHAIN_FAIL_LOOKUP={name:?} names no lookup this service makes; the lookups \
+                     that can be made to fail are {FAILABLE_LOOKUPS:?}"
+                );
+            }
+        }
+
         Ok(Config {
             network,
             node_ws,
             allow_single_master_seed,
             database_url,
+            fail_lookup,
         })
+    }
+}
+
+/// The lookups `CHAIN_FAIL_LOOKUP` may name — each a read a command makes
+/// AFTER its connect, so the override produces "could not ask" and never
+/// "could not connect": `encryption_key_account` is the ingest's party lookup
+/// (P1a's arm, `ChainPartyIndex::account_for`); `settlement_state` is the
+/// pre-act probe a hand command makes (`sender-withdraw`, item 6).
+pub const FAILABLE_LOOKUPS: &[&str] = &["encryption_key_account", "settlement_state"];
+
+impl Config {
+    /// Whether the override names `lookup` — the one question a lookup site asks.
+    pub fn lookup_fails(&self, lookup: &str) -> bool {
+        self.fail_lookup.as_deref() == Some(lookup)
     }
 }
 
@@ -222,6 +274,60 @@ mod tests {
     /// These tests are about C4, not about databases. The placeholder says so
     /// rather than looking like a URL somebody might believe.
     const NO_DB: &str = "postgres://unused-by-this-test";
+
+    /// PR 11, item 11 — THE OVERRIDE: honoured on a testnet for a named
+    /// lookup, refused off testnet, refused for a lookup nobody makes, inert
+    /// when unset. Pure, through `validate`, so no test mutates the process
+    /// environment.
+    #[test]
+    fn the_fail_lookup_override_is_a_testnet_aid_for_a_named_lookup() {
+        let on = Config::validate(
+            Network::PolymeshTestnet,
+            "wss://x".into(),
+            true,
+            NO_DB.into(),
+            Some("encryption_key_account".into()),
+        )
+        .expect("a named lookup on testnet");
+        assert!(on.lookup_fails("encryption_key_account"));
+        assert!(!on.lookup_fails("settlement_state"), "only the named one");
+
+        let off = Config::validate(
+            Network::PolymeshTestnet,
+            "wss://x".into(),
+            true,
+            NO_DB.into(),
+            None,
+        )
+        .expect("unset is the ordinary state");
+        assert!(
+            !off.lookup_fails("encryption_key_account"),
+            "inert when unset"
+        );
+
+        let unknown = Config::validate(
+            Network::PolymeshTestnet,
+            "wss://x".into(),
+            true,
+            NO_DB.into(),
+            Some("block_hash".into()),
+        )
+        .expect_err("a lookup nobody makes");
+        assert!(format!("{unknown:#}").contains("names no lookup this service makes"));
+
+        let mainnet = Config::validate(
+            Network::PolymeshMainnet,
+            "wss://x".into(),
+            false,
+            NO_DB.into(),
+            Some("encryption_key_account".into()),
+        )
+        .expect_err("refused off testnet");
+        assert!(
+            format!("{mainnet:#}").contains("not a testnet"),
+            "{mainnet:#}"
+        );
+    }
 
     /// RULING 35 — the database url is part of a validated config, not a thing
     /// a subcommand fetches for itself.
@@ -246,6 +352,7 @@ mod tests {
             "wss://x".into(),
             true,
             "postgres://carried-through".into(),
+            None,
         )
         .expect("a testnet config with a single master seed is permitted");
         assert_eq!(
@@ -262,6 +369,7 @@ mod tests {
             "wss://x".into(),
             true,
             NO_DB.into(),
+            None,
         )
         .expect_err("a single master seed on mainnet must refuse");
         let message = format!("{err}");
@@ -274,7 +382,7 @@ mod tests {
         // The other half. A refusal that refused everything would pass the test
         // above and make the service unusable.
         for network in [Network::PolymeshTestnet, Network::PolymeshLocal] {
-            Config::validate(network, "wss://x".into(), true, NO_DB.into())
+            Config::validate(network, "wss://x".into(), true, NO_DB.into(), None)
                 .unwrap_or_else(|e| panic!("{network} must permit a single master: {e}"));
         }
     }
@@ -288,6 +396,7 @@ mod tests {
             "wss://x".into(),
             false,
             NO_DB.into(),
+            None,
         )
         .expect("mainnet with separate roots is the production shape");
     }
@@ -318,8 +427,13 @@ mod tests {
 
     #[test]
     fn refuses_an_empty_node_endpoint() {
-        assert!(
-            Config::validate(Network::PolymeshTestnet, "  ".into(), true, NO_DB.into()).is_err()
-        );
+        assert!(Config::validate(
+            Network::PolymeshTestnet,
+            "  ".into(),
+            true,
+            NO_DB.into(),
+            None
+        )
+        .is_err());
     }
 }

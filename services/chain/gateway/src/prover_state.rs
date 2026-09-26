@@ -9,7 +9,7 @@
 //!
 //! # A cache of a derivation, and the leaf is the arbiter
 //!
-//! The state is derivable — `decrypt-balance` proved that — so this is an
+//! The state is derivable — `mint-audit` proved that — so this is an
 //! optimisation over replay and never an authority. Every use verifies:
 //!
 //!   1. read the row and open the seal;
@@ -804,7 +804,7 @@ pub const CRATE_STATE_ADVANCING_APIS: [&str; 9] = [
 ///
 /// Uses the crate's OWN transitions — each operation replays by building the
 /// proof that produced it and taking its `&mut` advance, exactly as
-/// `decrypt-balance` does. The proofs are built and discarded; nothing is
+/// `mint-audit` does. The proofs are built and discarded; nothing is
 /// submitted and nothing reaches the chain. Reimplementing the transitions from the
 /// crate's internals would be a hand-copy that agrees with itself while upstream
 /// moves — rule 15's mirror, in Rust.
@@ -2674,6 +2674,7 @@ mod tests {
         let catalogue = crate::watcher::SeatCatalogue {
             key_indices: vec![0],
             max_asset_id: Some(100),
+            supplies: [(ASSET, 1_000_000)].into(),
         };
         let enc_of = |k: &crate::keys::ConfidentialKeys| k.inner().public_keys().enc.encode();
 

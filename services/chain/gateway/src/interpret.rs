@@ -46,13 +46,15 @@ use crate::watcher::{Harvested, SETTLEMENT_KINDS};
 /// What one interpretation pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterpretReport {
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// The first block the pass read (the cursor + 1, or the harvest's
+    /// beginning on a cold start).
     pub from: i64,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// The last block the pass read — the window's end, or the watcher's
+    /// cursor when caught up.
     pub to: i64,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Every event the pass resolved or deferred — the sum of the buckets.
     pub events: u64,
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// Events that wrote at least one row.
     pub applied: u64,
     /// Events whose settlement we hold no row for — an external settlement not
     /// yet ingested. Deferred, never dropped: the row arrives with the R2 arc and
@@ -87,6 +89,15 @@ pub struct InterpretReport {
     /// late. Counted here, named in words, and replayed by the ingest once it
     /// writes the legs (`replay_leg_events`).
     pub early: u64,
+    /// Holdings rows the pass APPENDED (PR 11, item 1(c)) — the Claimed arm's
+    /// two deltas per claim, counted from the INSERT's `rows_affected`.
+    pub holdings_written: u64,
+    /// Holdings rows the pass REFUSED — already present under the unique index
+    /// of 0038 (`on conflict … do nothing` returns zero rows). A replayed claim
+    /// still reads `applied` on the pass line (the leg assignment matches a row),
+    /// so this count is the only witness that the projection was not touched:
+    /// the rebuild's second run reads `0 written, N refused`.
+    pub holdings_refused: u64,
 }
 
 impl InterpretReport {
@@ -133,6 +144,19 @@ impl InterpretReport {
             self.nothing_to_write,
             self.zero_row_notes.len()
         )
+    }
+
+    /// THE `holdings :` LINE (PR 11, item 1(c)) — printed under the pass line
+    /// only when the pass reached a Claimed arm; `None` otherwise, so the
+    /// seven-bucket pass line and every runbook that pins it are untouched.
+    pub fn holdings_line(&self) -> Option<String> {
+        if self.holdings_written + self.holdings_refused == 0 {
+            return None;
+        }
+        Some(format!(
+            "  holdings : {} row(s) written, {} refused (already present)",
+            self.holdings_written, self.holdings_refused
+        ))
     }
 
     /// `caught up : cursor at block N, nothing further harvested` — F-C2.
@@ -580,6 +604,20 @@ struct BlockApplied {
     /// Each early write named — the event, its coordinates, and that the
     /// ingest replays it.
     early_notes: Vec<String>,
+    /// The holdings rows written and refused across the block's applies.
+    holdings: HoldingsTally,
+}
+
+/// WHAT THE CLAIMED ARM DID TO THE PROJECTION — counted from each INSERT's
+/// `rows_affected`: one row written, or zero when the unique index of 0038
+/// refused it (`on conflict … do nothing`). Threaded through `apply_one` so
+/// the pass and the ingest's replay both know (PR 11, item 1(c)).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HoldingsTally {
+    /// Rows appended.
+    pub written: u64,
+    /// Rows refused — already present.
+    pub refused: u64,
 }
 
 /// Applies one block's resolved events, grouped by tenant: the buckets, the
@@ -598,7 +636,7 @@ async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result
                 Box::pin(async move {
                     let mut part = BlockApplied::default();
                     for r in &events {
-                        match apply_one(tx, r).await? {
+                        match apply_one(tx, r, &mut part.holdings).await? {
                             Applied::Rows(0) => part.zero_row_notes.push(format!(
                                 "applied 0 rows for {} at {}:{} — nothing matched",
                                 r.event.kind, r.event.block_number, r.event.event_index
@@ -641,6 +679,8 @@ async fn apply_block(db: &crate::db::ChainDb, resolved: Vec<Resolved>) -> Result
         total.recorded_only += part.recorded_only;
         total.nothing_to_write += part.nothing_to_write;
         total.early += part.early;
+        total.holdings.written += part.holdings.written;
+        total.holdings.refused += part.holdings.refused;
         total.touched.extend(part.touched);
         total.zero_row_notes.extend(part.zero_row_notes);
         total.early_notes.extend(part.early_notes);
@@ -684,13 +724,14 @@ async fn leg_write(
 /// lands in the same place, and a write that was early lands for the first
 /// time. The ingest never composes a status itself.
 ///
-/// Returns how many events were replayed.
+/// Returns how many events were replayed, and what the replay did to the
+/// projection (a replayed claim writes its two rows once, then refuses them).
 pub async fn replay_leg_events(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     tenant_id: Uuid,
     settlement_id: Uuid,
     reference: &[u8],
-) -> Result<u64> {
+) -> Result<(u64, HoldingsTally)> {
     let Ok(settlement_ref) = <[u8; 32]>::try_from(reference) else {
         anyhow::bail!("a settlement reference is not 32 bytes");
     };
@@ -714,6 +755,7 @@ pub async fn replay_leg_events(
     .await
     .context("read the leg events' blocks")?;
     let mut replayed = 0u64;
+    let mut holdings = HoldingsTally::default();
     for ((event_index, kind, _, leg_id, payload, block_time), block_number) in
         rows.into_iter().zip(blocks)
     {
@@ -730,10 +772,10 @@ pub async fn replay_leg_events(
             },
             block_time,
         };
-        apply_one(tx, &resolved).await?;
+        apply_one(tx, &resolved, &mut holdings).await?;
         replayed += 1;
     }
-    Ok(replayed)
+    Ok((replayed, holdings))
 }
 
 /// HOW MANY LEG WRITES ARE STILL EARLY — the epilogue's count (item 4):
@@ -1060,10 +1102,12 @@ async fn is_ours_to_act_on(
     Ok(origin == "platform")
 }
 
-/// ONE EVENT, ONE TRANSITION. Inside the tenant's own scope.
+/// ONE EVENT, ONE TRANSITION. Inside the tenant's own scope. `holdings`
+/// counts what the Claimed arm did to the projection (PR 11, item 1(c)).
 async fn apply_one(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     r: &Resolved,
+    holdings: &mut HoldingsTally,
 ) -> Result<Applied> {
     let Some(transition) = transition_for(&r.event.kind) else {
         // Unreachable while the watcher and this table agree, and
@@ -1385,7 +1429,7 @@ async fn apply_one(
                     // (migration 0039), so this is a skip rather than a failure.
                     if amount != 0 {
                         for (key, delta) in [(sender, -amount), (receiver, amount)] {
-                            sqlx::query(
+                            let appended = sqlx::query(
                                 // TWO CLOCKS (5(e), migration 0054): `observed_at`
                                 // is when we wrote it and stays now(); `block_time`
                                 // is when it happened, the block's own, null only
@@ -1408,7 +1452,15 @@ async fn apply_one(
                             .bind(r.block_time)
                             .execute(&mut **tx)
                             .await
-                            .context("append a holdings delta")?;
+                            .context("append a holdings delta")?
+                            .rows_affected();
+                            // ONE OR ZERO: appended, or refused by the unique
+                            // index of 0038 — the `holdings :` line's two counts.
+                            if appended == 1 {
+                                holdings.written += 1;
+                            } else {
+                                holdings.refused += 1;
+                            }
                         }
                     }
                 }
@@ -1912,6 +1964,8 @@ pub async fn interpret_pending(
         report.raised += one.raised;
         report.nothing_to_write += one.nothing_to_write;
         report.early += one.early;
+        report.holdings_written += one.holdings_written;
+        report.holdings_refused += one.holdings_refused;
         report.touched.extend(one.touched);
         report.zero_row_notes.extend(one.zero_row_notes);
         advance(db, block).await?;
@@ -2050,6 +2104,8 @@ pub async fn interpret_block(
         raised: applied.raised,
         nothing_to_write: applied.nothing_to_write,
         early: applied.early,
+        holdings_written: applied.holdings.written,
+        holdings_refused: applied.holdings.refused,
     };
     // EVERY EVENT IN EXACTLY ONE BUCKET (F-D2) — enforced, not hoped. A pass
     // whose arithmetic does not close is a pass that lost an event somewhere,
@@ -3653,18 +3709,26 @@ mod tests {
         )
         .await;
 
-        f.interpret().await;
+        let first = f.interpret().await;
         assert_eq!(f.holdings().await, vec![-250, 250], "equal and opposite");
         let (_, _, _, claimed) = f.leg_statuses().await;
         assert!(claimed.is_some(), "and the leg records when");
+        // THE `holdings :` LINE'S TWO COUNTS (PR 11, item 1(c)): the first pass
+        // writes both rows and refuses none.
+        assert_eq!((first.holdings_written, first.holdings_refused), (2, 0));
 
         // THE REPLAY. Same block, same events, same coordinates.
-        f.interpret().await;
+        let replay = f.interpret().await;
         assert_eq!(
             f.holdings().await,
             vec![-250, 250],
             "re-interpreting must not double-count — this table has no DELETE to repair it"
         );
+        // And the replay SAYS SO: nothing written, both rows refused by the
+        // unique index of 0038 — the pass line's buckets read the same as the
+        // first pass (the leg assignment still matches a row), so this line is
+        // the only witness that the projection was not touched.
+        assert_eq!((replay.holdings_written, replay.holdings_refused), (0, 2));
     }
 
     /// A MEDIATOR REJECTION REJECTS THE SETTLEMENT, not just the leg.
@@ -3907,6 +3971,8 @@ mod tests {
             raised: 0,
             nothing_to_write: 0,
             early: 0,
+            holdings_written: 0,
+            holdings_refused: 0,
         };
         assert_eq!(
             r.pass_line(),
@@ -4733,6 +4799,7 @@ mod tests {
             network: crate::config::Network::PolymeshLocal,
             node_ws: "ws://127.0.0.1:1".into(),
             allow_single_master_seed: true,
+            fail_lookup: None,
             database_url: "postgres://unused-by-this-test".into(),
         };
         crate::chain::claim_and_run_with(
@@ -5236,6 +5303,7 @@ mod tests {
         let catalogue = crate::watcher::SeatCatalogue {
             key_indices: vec![0],
             max_asset_id: Some(10_000),
+            supplies: [(ASSET, 1_000_000)].into(),
         };
         let report = interpret_block(&db, Some((&seat.inner().enc, &catalogue)), block)
             .await

@@ -92,6 +92,15 @@ export interface HoldingsView {
 
 export interface HoldingPosition {
   readonly chainAssetId: string;
+  /**
+   * THE DOMAIN ASSET'S ID (PR 11, item 3) — `chain_assets.asset_id`, the
+   * opaque key `platform` resolves a NAME by. The seam never reads `assets`
+   * (module rule 2: it is `platform`'s table); it hands back the reference and
+   * `platform` composes the name where both halves are legal, as it composes
+   * the queue's grounds. The investor's line shows the name and never `code`.
+   */
+  readonly assetId: string;
+  /** The neutral on-chain code (C12). Public — the operator's panel renders it. */
   readonly code: string;
   /** Sum of the projection's deltas. `bigint`: a token count (C26). */
   readonly tokens: bigint;
@@ -232,6 +241,15 @@ export interface EvidenceRow {
   readonly blockNumber: bigint;
   readonly blockHash: string;
   readonly events: string;
+  /**
+   * THE ACT'S FIRST OBSERVATION (PR 11, 9(a)): the earliest `observed_at`
+   * among the step's rows — a row recorded at inclusion is seconds after the
+   * block, so this is the nearest thing the table holds to the act's clock
+   * (`chain_evidence` has no block time; shape A, R3). Equal to `observedAt`
+   * when nothing was superseded.
+   */
+  readonly firstObservedAt: Date;
+  /** The LATEST row's observation — a correction's clock, when there was one. */
   readonly observedAt: Date;
   /**
    * HOW MANY EARLIER ROWS OF THE SAME STEP THIS ONE SUPERSEDES (PR 10, 3(b)).
@@ -424,6 +442,12 @@ export interface RejectEvidence {
   /** Hex, `0x`-prefixed; null when the chain reported no extrinsic hash. */
   readonly extrinsicHash: string | null;
   readonly observedAt: Date;
+  /**
+   * How many earlier rows at this step the shown one supersedes — a
+   * correction is a later row, never an update (F-S7-3). 0 when the row is
+   * the only one.
+   */
+  readonly superseded: number;
 }
 
 /**

@@ -130,6 +130,12 @@ function ChainAnswer({ settlement: s }: { settlement: JudgedExternal["settlement
       </a>
       {" · block hash "}
       <span className="font-mono">{truncate(s.reject.blockHash)}</span>
+      {/* THE ROWS A CORRECTION SUPERSEDED (F-S7-3, PR 11 item 4) — the CHAIN
+          section's words: the shown row is the latest per step, and a
+          correction is a later row, never an update. Nothing when none. */}
+      {s.reject.superseded > 0
+        ? ` · ${s.reject.superseded} earlier row${s.reject.superseded === 1 ? "" : "s"} superseded`
+        : null}
     </>
   ) : null;
   if (s.rejectedAt && s.reject) {

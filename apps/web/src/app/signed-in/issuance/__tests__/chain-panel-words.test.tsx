@@ -194,7 +194,13 @@ describe("the panel's root-age clock says when it is true (§6a)", () => {
  * wondering where the burst's other line went.
  */
 describe("the burst's evidence names the rows a correction superseded", () => {
-  function withEvidence(superseded: number): ChainPanelView {
+  // THE PAIR THAT DIVERGES MOST (rule 20): the act's first observation is
+  // Sitting Seven's 10 September; the correction's, the 18th (record 0.9 and
+  // 6.10). A line that led with the wrong clock reads as created on the 18th.
+  const FIRST_OBSERVED = new Date("2026-09-10T14:05:06.686Z");
+  const CORRECTED = new Date("2026-09-18T20:14:21.351Z");
+
+  function withEvidence(superseded: number, firstObservedAt: Date = FIRST_OBSERVED): ChainPanelView {
     return {
       identity: {
         id: "c1a10000-0001-4000-8000-000000000001",
@@ -215,7 +221,8 @@ describe("the burst's evidence names the rows a correction superseded", () => {
           blockNumber: 25833460n,
           blockHash: `0x${"b1".repeat(32)}`,
           events: "ConfidentialAssets(AssetMinted",
-          observedAt: new Date("2026-09-15T20:00:00Z"),
+          firstObservedAt,
+          observedAt: CORRECTED,
           superseded,
         },
       ],
@@ -249,5 +256,35 @@ describe("the burst's evidence names the rows a correction superseded", () => {
     expect(html).toContain('href="https://polymesh-testnet.subscan.io/block/25833460"');
     expect(html).toContain("0xb1b1b1b1…b1b1b1");
     expect(html).not.toContain(`/block/0x${"b1".repeat(32)}`);
+  });
+
+  /**
+   * PR 11, item 9(a) — THE LINE LEADS WITH THE ACT'S FIRST OBSERVATION.
+   * Sitting Seven's 6.10: after a correction the line led with the
+   * correction's `observed_at` (18 Sep), so asset 38 read as created on the
+   * 18th rather than the 10th. `chain_evidence` holds no block time (shape A,
+   * R3), so the line says what the table holds — `first observed`, the
+   * earliest row of the step, then `corrected <the latest's observation>`
+   * only when a row was superseded — and never claims a block time.
+   */
+  describe("the line leads with the act's first observation, the correction second (9(a))", () => {
+    it("says first observed, then corrected, when a row was superseded", () => {
+      const html = render(1);
+      expect(html).toContain(
+        "block 25833460 · first observed 2026-09-10T14:05:06Z · corrected 2026-09-18T20:14:21Z",
+      );
+    });
+
+    it("says first observed alone when nothing was superseded — the two clocks are one", () => {
+      const html = renderToStaticMarkup(<ChainPanel panel={withEvidence(0, CORRECTED)} />);
+      expect(html).toContain("block 25833460 · first observed 2026-09-18T20:14:21Z");
+      expect(html).not.toContain("corrected");
+    });
+
+    it("never leads with the correction's clock, and never says block time", () => {
+      const html = render(1);
+      expect(html, "the 18th must not follow the block number").not.toMatch(/block 25833460 · 2026-09-18/);
+      expect(html).not.toContain("block time");
+    });
   });
 });

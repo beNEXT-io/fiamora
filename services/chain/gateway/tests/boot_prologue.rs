@@ -1,6 +1,6 @@
 //! THE BOOT PROLOGUE — the command table and the refusal (Checkpoint C commit 16).
 use fiamora_chain_gateway::boot::{
-    class_of, profile_line, prologue_with, Decrypts, NodeGate, RosterGate, Stdout, COMMANDS,
+    class_of, profile_line, prologue_with, Class, Decrypts, NodeGate, RosterGate, Stdout, COMMANDS,
 };
 use fiamora_chain_gateway::watcher::roster_check;
 
@@ -86,12 +86,15 @@ fn only_the_json_emitters_are_payload_commands() {
     assert_eq!(payload, vec!["emit-health-json", "emit-signer-json"]);
 }
 
-/// The commands that dial nothing are exactly the six whose bodies never
-/// construct an `Api` — read from the tree when this was written; a seventh
+/// The commands that dial nothing are exactly the seven whose bodies never
+/// construct an `Api` — read from the tree when this was written; an eighth
 /// offline command is added here deliberately or not at all. The sixth,
-/// `bench-decrypt`, was (PR 10: a leg encrypted and decrypted in-process).
+/// `bench-decrypt`, was (PR 10: a leg encrypted and decrypted in-process);
+/// the seventh, `holdings-read`, is PR 11's (item 1(b): a sum over the
+/// projection, no node); the eighth, `key-of`, PR 11's too (item 6: a
+/// label's two public keys, no node, no secret).
 #[test]
-fn the_offline_commands_are_the_six_that_dial_nothing() {
+fn the_offline_commands_are_the_eight_that_dial_nothing() {
     let offline: Vec<&str> = COMMANDS
         .iter()
         .filter(|(_, c)| c.node == NodeGate::Offline)
@@ -104,7 +107,9 @@ fn the_offline_commands_are_the_six_that_dial_nothing() {
             "interpret-once",
             "bench-decrypt",
             "requeue-due",
+            "holdings-read",
             "stranger-keys",
+            "key-of",
             "export-observer",
         ]
     );
@@ -117,12 +122,12 @@ fn the_offline_commands_are_the_six_that_dial_nothing() {
 /// created settlement's legs), the two harness commands that build a sender's
 /// proof or read a sender's state, the bench, and `vantage-read` (item 1: a
 /// leg opened from three keys we hold — the eighth, added deliberately, named
-/// in the G0 ruling). `decrypt-balance` confirms a candidate against the
+/// in the G0 ruling). `mint-audit` confirms a candidate against the
 /// chain's leaf and decrypts nothing; `mediator-reject` builds its
 /// affirmation without opening the leg. Read from the tree when this was
 /// written; a ninth is added here deliberately or not at all.
 #[test]
-fn the_decrypting_commands_are_the_eight_that_reach_a_decrypt() {
+fn the_decrypting_commands_are_the_ten_that_reach_a_decrypt() {
     let decrypting: Vec<&str> = COMMANDS
         .iter()
         .filter(|(_, c)| c.decrypts == Decrypts::Yes)
@@ -133,10 +138,12 @@ fn the_decrypting_commands_are_the_eight_that_reach_a_decrypt() {
         vec![
             "serve",
             "watch-once",
+            "harvest-range",
             "interpret-once",
             "bench-decrypt",
             "drain-once",
             "sender-affirm",
+            "sender-withdraw",
             "sender-state",
             "vantage-read",
         ]
@@ -223,6 +230,29 @@ fn the_runtime_line_ends_with_the_build_profile() {
             "{command}: nowhere else: {lines:?}"
         );
     }
+}
+
+/// PR 11, item 10 — THE NAME SAYS WHAT IT MEASURES. `decrypt-balance` never
+/// decrypted anything: it rebuilds the post-mint account state from the keys
+/// and finds that leaf in the chain's tree — a mint audit. Renamed; the old
+/// arm is gone, not aliased. Its class is unchanged: it dials, and decrypts
+/// nothing, so it sits in neither by-name census above — this is its line.
+#[test]
+fn mint_audit_is_a_command_and_decrypt_balance_is_not() {
+    assert_eq!(
+        class_of("mint-audit"),
+        Some(Class {
+            stdout: Stdout::Human,
+            roster: RosterGate::Checked,
+            node: NodeGate::Dials,
+            decrypts: Decrypts::No,
+        })
+    );
+    assert_eq!(
+        class_of("decrypt-balance"),
+        None,
+        "the old name is gone, not aliased"
+    );
 }
 
 /// An unknown command is the usage path: not announced, not refused here.
@@ -313,6 +343,66 @@ fn an_offline_command_reports_the_vendored_spec() {
     .expect("offline needs no node");
 }
 
+/// PR 11, item 7 — THE WALL-CLOCK STAMP: `at           : <RFC 3339, UTC,
+/// seconds>` is the SECOND line of every prologue — a dialling command's, an
+/// offline one's, an exempt one's — one instrument, one shape (R7), on the
+/// runtime line's heels and before anything else the prologue says. Its
+/// value is UTC (`Z`) and within a second of now. Runbook v6 reads every
+/// prologue's second line as the clock of the act.
+#[test]
+fn every_prologue_stamps_the_wall_clock_second() {
+    // The shape, by hand (no regex crate in the gate): the 13-column label,
+    // then exactly `YYYY-MM-DDTHH:MM:SSZ` — 20 characters, seconds, UTC.
+    let shaped = |line: &str| -> bool {
+        let Some(value) = line.strip_prefix("at           : ") else {
+            return false;
+        };
+        value.len() == 20
+            && value.ends_with('Z')
+            && value.as_bytes()[10] == b'T'
+            && value.chars().filter(|c| c.is_ascii_digit()).count() == 14
+    };
+    type Runtime = fn(&str) -> anyhow::Result<(u32, String)>;
+    let cases: [(&str, Runtime); 3] = [
+        ("chain-info", matching_runtime),
+        ("interpret-once", |_| panic!("offline must not dial")),
+        ("vendor-metadata", |_| panic!("exempt must not dial")),
+    ];
+    for (command, runtime) in cases {
+        let mut lines = Vec::new();
+        let before = chrono::Utc::now();
+        with_config_env(|| {
+            prologue_with(
+                command,
+                roster_check,
+                runtime,
+                no_record,
+                &mut |_, line: &str| lines.push(line.to_string()),
+                || None,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{command}: {e:#}"));
+        let after = chrono::Utc::now();
+        assert!(
+            lines[0].starts_with("runtime      : "),
+            "{command}: the runtime line first: {lines:?}"
+        );
+        assert!(
+            shaped(&lines[1]),
+            "{command}: the stamp is the second line, in the one shape: {lines:?}"
+        );
+        let stamped =
+            chrono::DateTime::parse_from_rfc3339(lines[1].trim_start_matches("at           : "))
+                .expect("the stamp parses as RFC 3339")
+                .with_timezone(&chrono::Utc);
+        assert!(
+            stamped >= before - chrono::Duration::seconds(1)
+                && stamped <= after + chrono::Duration::seconds(1),
+            "{command}: the stamp is now, to the second: {stamped} not in {before}..{after}"
+        );
+    }
+}
+
 /// … and NOT the one command that repairs the drift.
 #[test]
 fn vendor_metadata_is_exempt_from_the_roster_refusal() {
@@ -366,10 +456,17 @@ fn the_prologue_passes_on_the_committed_artifact() {
 // binary would otherwise find).
 
 fn gateway(args: &[&str]) -> std::process::Output {
+    gateway_with(args, &[])
+}
+
+/// The binary with extra environment — the override's line needs one variable
+/// the ordinary spawn does not set.
+fn gateway_with(args: &[&str], extra: &[(&str, &str)]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_chain-gateway"))
         .args(args)
         .current_dir(std::env::temp_dir())
         .env_clear()
+        .envs(extra.iter().copied())
         .env("CHAIN_NETWORK", "polymesh-local")
         .env("CHAIN_NODE_WS", "ws://127.0.0.1:1")
         .env("CHAIN_ALLOW_SINGLE_MASTER_SEED", "true")
@@ -396,8 +493,12 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
         "the runtime is the FIRST line, and config-check dials nothing: {stdout}"
     );
     assert!(
-        lines[1].starts_with("roster       : "),
-        "the roster is the second, before the command's own: {stdout}"
+        lines[1].starts_with("at           : ") && lines[1].ends_with('Z'),
+        "the stamp is the second (item 7): {stdout}"
+    );
+    assert!(
+        lines[2].starts_with("roster       : "),
+        "the roster is the third, before the command's own: {stdout}"
     );
     assert!(
         stdout.contains("configuration accepted"),
@@ -406,6 +507,111 @@ fn the_binary_announces_the_roster_first_on_stdout_for_a_human_command() {
     assert!(
         !String::from_utf8_lossy(&out.stderr).contains("roster"),
         "a human command's prologue is not on stderr"
+    );
+}
+
+/// PR 11, item 6 — `key-of` PRINTS TWO PUBLIC HALVES AND NEVER THE SEED (C8):
+/// the account and encryption keys derived for the label from the seed the
+/// spawn sets, rendered as the tables hold them; neither the master's hex nor
+/// THE LABEL'S DERIVED SEED appears on either channel — the G3 review found
+/// the first draft swept for the master alone, and the most plausible leak
+/// from a command whose whole job is deriving a label's key is the derived
+/// seed (`export_seed_hex`'s bytes, which `export-observer` refuses to put on
+/// stdout). A label outside the three namespaces is refused in words.
+#[test]
+fn key_of_prints_the_two_public_keys_and_never_the_seed() {
+    use fiamora_chain_gateway::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
+    let label = "issuer/c1f4c190-1db3-43db-9204-b534f9bb2f9a";
+    let out = gateway(&["key-of", label]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let master = EnvMasterSeed::new("11".repeat(32));
+    let parsed = DerivationLabel::issuer("c1f4c190-1db3-43db-9204-b534f9bb2f9a");
+    let expected = master
+        .confidential(&parsed)
+        .expect("derives")
+        .public_key_bytes()
+        .expect("the public halves");
+    let derived_seed = master.export_seed_hex(&parsed).expect("the label's seed");
+    assert_ne!(
+        derived_seed.as_str(),
+        "11".repeat(32),
+        "the derived seed is its own bytes, so the sweep below is a second sweep"
+    );
+    assert!(
+        stdout.contains(&format!("label      : {label}")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("account    : 0x{}", hex::encode(&expected.0))),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("encryption : 0x{}", hex::encode(&expected.1))),
+        "{stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for (what, secret) in [
+        ("the master seed", "11".repeat(32)),
+        ("the label's derived seed", derived_seed.to_string()),
+    ] {
+        let lower = secret.to_ascii_lowercase();
+        let upper = secret.to_ascii_uppercase();
+        assert!(
+            !stdout.contains(&lower)
+                && !stdout.contains(&upper)
+                && !stderr.contains(&lower)
+                && !stderr.contains(&upper),
+            "{what} leaked"
+        );
+    }
+    assert!(
+        stdout
+            .lines()
+            .nth(1)
+            .unwrap_or("")
+            .starts_with("at           : "),
+        "the stamp: {stdout}"
+    );
+
+    let refused = gateway(&["key-of", "state/prover-cache-v1"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("is not an account label"));
+}
+
+/// PR 11, item 11 — THE OVERRIDE IS NAMED IN THE PROLOGUE when set: a dialling
+/// command with `CHAIN_FAIL_LOOKUP=encryption_key_account` announces it right
+/// after the runtime line, before the roster (the dead node makes the runtime
+/// line "unreadable", which is not a refusal, so the prologue runs on); unset,
+/// no such line. The body then fails at the dead node.
+#[test]
+fn a_set_fail_lookup_override_is_named_after_the_runtime_line() {
+    let out = gateway_with(
+        &["chain-info"],
+        &[("CHAIN_FAIL_LOOKUP", "encryption_key_account")],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines[0].starts_with("runtime      : "), "{stdout}");
+    assert!(
+        lines[1].starts_with("at           : "),
+        "the stamp second: {stdout}"
+    );
+    assert_eq!(
+        lines[2],
+        "override     : lookup encryption_key_account fails — CHAIN_FAIL_LOOKUP, a hand-drive aid (P1a)",
+        "{stdout}"
+    );
+    assert!(lines[3].starts_with("roster       : "), "{stdout}");
+
+    let plain = gateway(&["chain-info"]);
+    assert!(
+        !String::from_utf8_lossy(&plain.stdout).contains("override"),
+        "unset, no line"
     );
 }
 
@@ -428,7 +634,11 @@ fn the_binary_announces_on_stderr_for_a_payload_command() {
         "the runtime line is stderr's first, and a dead node is UNREADABLE, not a refusal: {err}"
     );
     assert!(
-        lines[1].starts_with("roster       : "),
+        lines[1].starts_with("at           : "),
+        "the stamp second, on stderr too (item 7): {err}"
+    );
+    assert!(
+        lines[2].starts_with("roster       : "),
         "then the roster: {err}"
     );
     assert!(
@@ -550,13 +760,17 @@ fn a_failed_pair_write_is_announced_after_the_runtime_line() {
         "first line: {:?}",
         lines
     );
+    assert!(
+        lines[1].starts_with("at           : "),
+        "the stamp second: {lines:?}"
+    );
     assert_eq!(
-        lines[1], "version pair : not recorded — connection refused",
-        "the warning is second: {:?}",
+        lines[2], "version pair : not recorded — connection refused",
+        "the warning is third, after the stamp (item 7): {:?}",
         lines
     );
     assert!(
-        lines[2].starts_with("roster       : "),
+        lines[3].starts_with("roster       : "),
         "then the roster: {:?}",
         lines
     );

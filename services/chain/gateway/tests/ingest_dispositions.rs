@@ -113,6 +113,7 @@ fn dead_config() -> Config {
         network: Network::PolymeshLocal,
         node_ws: "ws://127.0.0.1:1".into(),
         allow_single_master_seed: true,
+        fail_lookup: None,
         database_url: "postgres://unused-by-these-tests".into(),
     }
 }
@@ -502,6 +503,56 @@ async fn an_absent_party_reaches_unindexed_on_the_third_drain() {
     assert_eq!(unresolved, 1);
 
     sweep(&owner, &f.tenant, &f.settlement_ref).await;
+}
+
+/// PR 11, item 11 — THE OVERRIDE IS AFTER THE CONNECT: with
+/// `CHAIN_FAIL_LOOKUP=encryption_key_account` set and the node DEAD, the
+/// index still says the node could not be reached — the override never
+/// masks an outage, and a hand drive with a live node is the only way to
+/// produce "could not ask" by it (runbook 5.5, DRIVEN in v6). The override's
+/// words are pinned so a sitting's line is read as the aid, not the chain.
+#[tokio::test]
+async fn the_fail_lookup_override_speaks_only_after_the_connect() {
+    use fiamora_chain_gateway::chain::{
+        overridden_lookup, override_after_connect, ChainPartyIndex, PartyIndex, PartyLookup,
+    };
+    let key = {
+        use fiamora_chain_gateway::keys::{DerivationLabel, EnvMasterSeed, MasterKeySource as _};
+        let keys = EnvMasterSeed::new("22".repeat(32))
+            .confidential(&DerivationLabel::investor("override-probe"))
+            .expect("a key");
+        typed(&keys).1
+    };
+    let mut dead = ChainPartyIndex::new("ws://127.0.0.1:1", true);
+    match dead.account_for(&key).await.expect("answers") {
+        PartyLookup::Unreadable(why) => assert!(
+            why.contains("could not be reached") && !why.contains("CHAIN_FAIL_LOOKUP"),
+            "a dead node is an outage first, whatever the override says: {why}"
+        ),
+        PartyLookup::Found(_) | PartyLookup::Absent => panic!("a dead node is Unreadable"),
+    }
+    let words = overridden_lookup("EncryptionKeyAccount");
+    assert!(
+        words.contains("CHAIN_FAIL_LOOKUP names this lookup"),
+        "{words}"
+    );
+    assert!(
+        words.contains("the connect succeeded and the lookup was made to fail"),
+        "{words}"
+    );
+    // THE ARM ITSELF (the G3 review: the dead socket returns before the
+    // override is consulted, so the arm was reached by nothing). Pure now:
+    // set, the override's Unreadable in its own words; unset, ask the chain.
+    match override_after_connect(true) {
+        Some(PartyLookup::Unreadable(why)) => assert_eq!(why, words),
+        Some(PartyLookup::Found(_)) | Some(PartyLookup::Absent) | None => {
+            panic!("the override answers Unreadable before the chain is asked")
+        }
+    }
+    assert!(
+        override_after_connect(false).is_none(),
+        "no override: the chain is asked"
+    );
 }
 
 /// R45(a) — THE DEFECT'S OWN TEST. A node outage must never age into a claim.

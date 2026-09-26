@@ -47,9 +47,20 @@ fn main() -> Result<()> {
         // 22g.4 — what `serve` does every tick, by hand: a failed job whose
         // backoff has elapsed goes back to the queue.
         "requeue-due" => fiamora_chain_gateway::chain::requeue_due_once(),
+        "holdings-read" => fiamora_chain_gateway::chain::holdings_read(),
         "interpret-once" => {
             // EXIT 3 WHEN CAUGHT UP (P32, F-C2): the hand loop stops by itself.
-            let outcome = fiamora_chain_gateway::chain::interpret_once()?;
+            // `--until-caught-up` loops the passes in this one process (PR 11,
+            // item 1(c)) and exits 3 at the end the same way.
+            let outcome = match std::env::args().nth(2).as_deref() {
+                Some("--until-caught-up") => {
+                    fiamora_chain_gateway::chain::interpret_until_caught_up()?
+                }
+                Some(other) => anyhow::bail!(
+                    "interpret-once takes no argument but --until-caught-up (got {other})"
+                ),
+                None => fiamora_chain_gateway::chain::interpret_once()?,
+            };
             exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_pass(outcome))
         }
         // F-S6-1 (PR 10, 3(b)). The sweep reads every evidence row against the
@@ -81,13 +92,13 @@ fn main() -> Result<()> {
             let outcome = fiamora_chain_gateway::chain::drain_once(only)?;
             exit_unless_zero(fiamora_chain_gateway::chain::exit_code_for_drain(outcome))
         }
-        "decrypt-balance" => {
+        "mint-audit" => {
             let asset = std::env::args().nth(2).unwrap_or_default();
             if asset.is_empty() {
-                eprintln!("usage: chain-gateway decrypt-balance <domain-asset-uuid>");
+                eprintln!("usage: chain-gateway mint-audit <domain-asset-uuid>");
                 std::process::exit(2);
             }
-            fiamora_chain_gateway::chain::decrypt_balance(&asset)
+            fiamora_chain_gateway::chain::mint_audit(&asset)
         }
         // H1 STEP 1 — BEHIND THE `harness` FEATURE (ruling 32a decision 2).
         // Built without it, this arm does not exist and neither does the
@@ -151,6 +162,31 @@ fn main() -> Result<()> {
                 std::process::exit(2);
             }
             fiamora_chain_gateway::chain::stranger_keys(&tag)
+        }
+        "harvest-range" => {
+            let from = std::env::args().nth(2).unwrap_or_default();
+            let to = std::env::args().nth(3).unwrap_or_default();
+            if from.is_empty() || to.is_empty() {
+                eprintln!("usage: chain-gateway harvest-range <from> <to>   (finalized blocks, below the cursor)");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::harvest_range(&from, &to)
+        }
+        "sender-withdraw" => {
+            let settlement = std::env::args().nth(2).unwrap_or_default();
+            if settlement.is_empty() {
+                eprintln!("usage: chain-gateway sender-withdraw <settlement-uuid>   (a Pending settlement whose sender is ours and affirmed)");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::sender_withdraw(&settlement)
+        }
+        "key-of" => {
+            let label = std::env::args().nth(2).unwrap_or_default();
+            if label.is_empty() {
+                eprintln!("usage: chain-gateway key-of <label>   (issuer/<uuid> · investor/<uuid> · platform/tier0-mediator-auditor)");
+                std::process::exit(2);
+            }
+            fiamora_chain_gateway::chain::key_of(&label)
         }
         // H2 — A TEST-HARNESS ACT (ruling 32). Builds and SUBMITS our leg's
         // sender affirmation BY HAND, for the runbook step that runs with
@@ -228,8 +264,16 @@ fn main() -> Result<()> {
             eprintln!("  emit-signer-json  the signer's address and NONCE, as json (C1 witness)");
             eprintln!("  drain-once [job]  claim and run ONE job (any kind, or the one named)");
             eprintln!("  requeue-due       return failed jobs whose backoff elapsed to the queue");
+            eprintln!(
+                "  holdings-read     the projection's derived sum per (asset, account) — offline"
+            );
             eprintln!("  export-observer <asset>  import-ready keys -> .local (never stdout)");
-            eprintln!("  decrypt-balance <asset>  the issuer's balance, confirmed against chain");
+            eprintln!(
+                "  mint-audit <asset>       the issuer's post-mint leaf, found in the chain's tree
+  key-of <label>           a label's two public keys, no secret — offline
+  harvest-range <from> <to> a bounded harvest of finalized blocks below the cursor, the cursor untouched
+  sender-withdraw <settlement> the sender's revert of a Pending settlement, by hand — one nonce"
+            );
             eprintln!(
                 "  sender-state <settlement|job>  a settlement's sender: balance, counter, leg amount"
             );

@@ -2335,7 +2335,7 @@ export const chainAssetSeats = pgTable(
  *
  * # A cache of a derivation, never an authority
  *
- * The state is derivable — `decrypt-balance` proved it — so this table is an
+ * The state is derivable — `mint-audit` proved it — so this table is an
  * optimisation over replay, and the CHAIN is the arbiter. On every use the
  * cached state's commitment is checked against the account's current
  * `AccountStateCommitment` leaf; a mismatch or an absence rebuilds by replaying

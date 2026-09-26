@@ -106,9 +106,38 @@ impl DerivationLabel {
         Self("platform/tier0-mediator-auditor".into())
     }
 
-    #[allow(missing_docs)] // P49 debt, allow-listed 2026-09-09 — document, then delete this line
+    /// The label as written — `issuer/<uuid>`, `investor/<uuid>`, `platform/tier0-mediator-auditor`.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// A label READ BACK from its text (PR 11, item 6, `key-of`): only the
+    /// three account namespaces this service derives, spelled as the tables
+    /// hold them (`chain_issuer_accounts.derivation_label` is `issuer/<uuid>`),
+    /// so a hand command can derive what a row claims and compare. The
+    /// sealing key's namespace is refused: it is no account, and printing its
+    /// public half would name a key nothing on chain should ever see.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let text = text.trim();
+        if let Some(id) = text.strip_prefix("issuer/") {
+            let id: uuid::Uuid = id.parse().map_err(|e| {
+                anyhow::anyhow!("issuer/<legal entity uuid>: {id:?} is not a uuid ({e})")
+            })?;
+            return Ok(Self::issuer(&id.to_string()));
+        }
+        if let Some(id) = text.strip_prefix("investor/") {
+            let id: uuid::Uuid = id.parse().map_err(|e| {
+                anyhow::anyhow!("investor/<participation uuid>: {id:?} is not a uuid ({e})")
+            })?;
+            return Ok(Self::investor(&id.to_string()));
+        }
+        if text == Self::platform_tier0().as_str() {
+            return Ok(Self::platform_tier0());
+        }
+        anyhow::bail!(
+            "{text:?} is not an account label — one of issuer/<uuid>, investor/<uuid>, \
+             platform/tier0-mediator-auditor"
+        )
     }
 }
 

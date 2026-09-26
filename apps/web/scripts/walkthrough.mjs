@@ -571,7 +571,7 @@ try {
 
   // SAYS WHAT THE PERSON DOES (§6a). This used to read "confirm the issuer
   // balance decrypts to exactly N", which described a ciphertext being opened.
-  // Nothing here decrypts a ciphertext: the gateway's `decrypt-balance` CONFIRMS
+  // Nothing here decrypts a ciphertext: the gateway's `mint-audit` CONFIRMS
   // a known amount against the chain's commitment, and at the hosted UI the
   // person compares the balance it shows against the supply this run minted.
   // The check is an EQUALITY — shown balance equals expected supply — and the
