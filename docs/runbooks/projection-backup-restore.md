@@ -120,9 +120,9 @@ insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total
 values ('a5537036-0000-4000-8000-000000000001', 'a5537036-0000-4000-8000-000000000036',
         'c1f4c190-1db3-43db-9204-b534f9bb2f9a', 'Walkthrough Ordinaries 5AFF1677', 'equity_share', 1000);
 -- chain_assets WITH ITS RECORDED UUID (record :49: 016933ea…, MGE5UWAYV2, asset 36, supply 1000)
-insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, supply, burst_state, completed_at)
+insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, supply, burst_state, completed_at, chain_total_supply)
 values ('016933ea-8f91-4398-af23-46adb272b0db', 'a5537036-0000-4000-8000-000000000036',
-        'a5537036-0000-4000-8000-000000000001', 36, 'MGE5UWAYV2', 1000, 'complete', '2026-09-08T18:17:25Z');
+        'a5537036-0000-4000-8000-000000000001', 36, 'MGE5UWAYV2', 1000, 'complete', '2026-09-08T18:17:25Z', 1000);
 -- the tokenize job WITH ITS RECORDED UUID (record :49: ace7cd74…), naming the entity (C21)
 insert into chain_jobs (id, tenant_id, kind, domain_ref, state, params, attempts)
 values ('ace7cd74-9d5b-4163-abd6-307b73808d5b', 'a5537036-0000-4000-8000-000000000036', 'tokenize',
@@ -162,6 +162,8 @@ values ('a1793764-22c3-4dfc-a50b-43be46082802', 'a5537036-0000-4000-8000-0000000
        ('7a01ab08-bdae-4220-97ff-e1d020244cb8', 'a5537036-0000-4000-8000-000000000036', 'affirm',
         '616752de-1288-41fe-8343-9dbef4171216:receiver', 'failed', '616752de-1288-41fe-8343-9dbef4171216', 1);
 ```
+
+`chain_total_supply` is planted too — `1000`, the chain's reported total supply, the value the burst's read-back holds on a live record: without it `mint-audit` reads "the chain's reported total supply: not recorded" and refuses to agree on two figures — as designed (F-S8-1, Sitting Eight 4.7).
 
 **(2) The history, harvested below the cursor** — tier 1 matches the planted reference, tier 2's catalogue holds asset 36 (that is why the rows come first: F-11-G3-2), the cursor's `last_finalized_block` untouched by construction:
 
