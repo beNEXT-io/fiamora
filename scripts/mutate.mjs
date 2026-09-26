@@ -217,7 +217,7 @@ async function main() {
   const lockPath = path.join(scratchDir, `${sha(target).slice(0, 16)}.lock`);
   if (existsSync(lockPath)) {
     const [heldPid, heldAt] = readFileSync(lockPath, "utf8").trim().split(" ");
-    if (alive(Number(heldPid))) {
+    if (alive(parseInt(heldPid, 10))) {
       console.error(`── mutate: REFUSED — ${file} is held by another mutate run (pid ${heldPid}, since ${heldAt}); one run per file at a time ──`);
       return 3;
     }

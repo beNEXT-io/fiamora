@@ -171,7 +171,7 @@ describe("scripts/mutate.mjs", () => {
     const deadline = Date.now() + 10_000;
     while (!existsSync(pidfile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     expect(existsSync(pidfile), out).toBe(true);
-    const testPid = Number(readFileSync(pidfile, "utf8"));
+    const testPid = parseInt(readFileSync(pidfile, "utf8"), 10);
     child.kill("SIGTERM");
     const status = await new Promise((resolve) => child.on("exit", (code) => resolve(code)));
     expect(status, out).toBe(0);
