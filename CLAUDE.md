@@ -310,6 +310,15 @@ regression.
     trailing `\n` from both sides, and prove both halves: one added byte must
     not fail it, a changed column must. The DBML parity guard is the first
     bound by it. Founder addition 3.
+32. **A DRAFT IS `git add`ED BEFORE ITS GATE — THE TRACKED-FILE SCANS CANNOT
+    SEE IT OTHERWISE.** The scans ask git what is in the repository
+    (`trackedSourceFiles()`, `git ls-files`), so an untracked file is in no
+    scan at all: `scripts/mutate.mjs` and its test sat as drafts through every
+    local gate, and the money-boundary guard met their two `Number(` for the
+    first time in CI (run 36270890756 on `d749335`, fixed by `f4d2ab2`). Rule
+    21 from the other side — the same steps, over different files. Stage by
+    name (rule 11), then gate: the scans take their list from the index, so
+    no commit is needed first. PR 11, the post-sitting commits.
 
 ## Framework traps (Next.js App Router)
 
