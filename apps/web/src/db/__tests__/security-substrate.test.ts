@@ -690,6 +690,28 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 C1a — the desk's seats, in 0006's shape. A person finds
+        // their OWN seats across tenants under `app.user_id`, before any tenant
+        // is bound; that read is its own FOR SELECT policy, so the GUC that
+        // reveals a seat can neither grant one nor revoke one.
+        tbl: "seats",
+        polname: "seats_self_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+        checkExpr: "",
+      },
+      {
+        tbl: "seats",
+        polname: "seats_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         tbl: "tenants",
         polname: "tenants_self_isolation",
         cmd: "*",
@@ -761,6 +783,10 @@ describe("security substrate", () => {
       "offerings_participant_read",
       "orders_participant_read",
       "participations_self_read",
+      // SPEC-0005 C1a. A person's seats, found under `app.user_id` before a
+      // tenant is bound — the read `resolveDesk` stands on. SELECT-only, which
+      // the second assertion below re-derives from the catalogue.
+      "seats_self_read",
     ] as const;
 
     it("permits exactly the widenings on the allowlist, and keeps them SELECT-only", async () => {
@@ -1148,6 +1174,10 @@ describe("security substrate", () => {
         "orders: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
         "participations: FOREIGN KEY (tenant_id, invitation_id) REFERENCES invitations(tenant_id, id)",
         "participations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
+        // SPEC-0005 C1a — a seat is on an asset of its OWN tenant. This edge is
+        // what refuses the forged route: a seat naming another tenant's asset
+        // passes the policy (its tenant is the context's) and stops here.
+        "seats: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
       ]);
     });
 
