@@ -61,6 +61,7 @@ pnpm repo:sync        # onto a current main; prune merged branches (rule 14)
 pnpm db:up            # local Postgres 16 via docker compose
 pnpm db:migrate       # apply migrations
 pnpm db:replay        # drop and replay from 0000 (refuses a non-local target)
+pnpm fixture:desk     # the desk's demo people and seats — dev only; FIXTURE_DATABASE=<name> on the shell
 pnpm dev              # http://localhost:3000
 pnpm test             # vitest
 pnpm typecheck        # tsc --noEmit
