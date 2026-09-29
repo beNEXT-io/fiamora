@@ -5,7 +5,7 @@
  * to `ledger`, and chain operations to `chain`. See src/modules/README.md.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
 import {
@@ -17,6 +17,7 @@ import {
   memberships,
   offerings,
   orders,
+  seats,
   tenants,
   users,
 } from "@/db/schema";
@@ -322,6 +323,138 @@ export async function recordTenantCreated(input: {
     actorUserId: input.userId,
     reference: `tenant.created:${input.tenantId}`,
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* The desk — a person's seats, and the tenant a request is bound to   */
+/* ------------------------------------------------------------------ */
+
+/** The roles a seat can carry, in the order a desk reads them. */
+const SEAT_ROLES = ["issuer", "mediator", "auditor"] as const;
+export type SeatRole = (typeof SEAT_ROLES)[number];
+
+/** `memberships.role`, strongest first. */
+const MEMBERSHIP_ROLES = ["owner", "admin", "member"] as const;
+export type MembershipRole = (typeof MEMBERSHIP_ROLES)[number];
+
+export interface DeskSeat {
+  assetId: string;
+  role: SeatRole;
+}
+
+/**
+ * A person's standing at ONE operator's desk: the tenant the request is bound
+ * to, the live seats the person holds in it, and their membership of it if they
+ * have one. The page renders by THESE seats — never by a second read of them —
+ * so there is one source of truth per request.
+ */
+export interface Desk {
+  tenantId: string;
+  /** Ordered by asset id, then by role in the order of `SEAT_ROLES`. */
+  seats: DeskSeat[];
+  membership: MembershipRole | null;
+}
+
+/** The refusal, in the reader's words. One sentence for every reason. */
+export const NO_SEAT_HERE = "You hold no seat here.";
+
+/**
+ * Thrown when a person has no seat and no membership at the operator a route
+ * names — or when the route names no operator at all.
+ *
+ * ONE TYPE, ONE SENTENCE, NO FIELDS. A slug that belongs to another operator,
+ * a slug that belongs to nobody and a slug that is not a slug are the same
+ * answer, so that the desk cannot be used to learn which addresses exist
+ * (`/m/[slug]`'s rule, for the same reason). It carries neither the slug nor a
+ * tenant nor a cause: a refusal that carries a field can carry the answer.
+ */
+export class DeskRefusal extends Error {
+  readonly name = "DeskRefusal";
+  constructor() {
+    super(NO_SEAT_HERE);
+  }
+}
+
+const strongest = (roles: MembershipRole[]): MembershipRole | null =>
+  MEMBERSHIP_ROLES.find((role) => roles.includes(role)) ?? null;
+
+/**
+ * Which operator's desk this request is about, and what the person holds there
+ * (SPEC-0005 C1a; `docs/specs/SPEC-0005-seat-model.md` §3).
+ *
+ * THE ROUTE NAMES THE TENANT; THE SESSION PROVES THE PERSON; THIS PROVES THE
+ * SEAT OR THE MEMBERSHIP — and only then may `withTenant` run. It replaces
+ * "the person's tenant is the first one a membership names" (the legacy
+ * resolver above, which stays for the legacy pages and is called by nothing
+ * new): a person may hold seats in several tenants, and the request says
+ * which.
+ *
+ *   1. Under `withUser` ALONE, the person's live seats and their memberships.
+ *      The self-read policies (0056, 0006) are what make that lawful before
+ *      any tenant is bound — and they are SELECT-only, so nothing here could
+ *      write even if it tried.
+ *   2. The tenant is found AMONG THOSE ROWS. The slug is never looked up: each
+ *      tenant the person's own rows name is read under its own context, and
+ *      its slug compared with the route's. So the slug of an operator the
+ *      person has nothing in is never sent to the database at all, and an
+ *      operator's existence cannot be learned here — the reads are the same
+ *      whatever the route says.
+ *   3. No match is a `DeskRefusal`, whatever the reason.
+ *   4. Otherwise the tenant, the person's live seats IN IT, and the strongest
+ *      of their memberships OF IT. Nothing makes a person's membership of an
+ *      operator unique, so that last one is a pick, and it is decided here
+ *      rather than by the order of the heap.
+ *
+ * A revoked seat is not a seat: it is not read in step 1, so it neither lists
+ * an asset nor keeps a desk open. A participation is not a seat either — the
+ * investor's seat is derived, and it opens the marketplace, not the desk.
+ */
+export async function resolveDesk(userId: string, slug: string): Promise<Desk> {
+  const person = parse(z.string().uuid(), userId);
+  // THE SLUG IS NOT PARSED, BECAUSE IT IS NEVER SENT ANYWHERE. It is compared,
+  // below, with slugs this function read for itself; an ill-formed one simply
+  // equals none of them. A second refusal path here would be a second place
+  // for the two answers to come apart.
+
+  const own = await withUser(person, async (tx) => ({
+    seats: await tx
+      .select({ tenantId: seats.tenantId, assetId: seats.assetId, role: seats.role })
+      .from(seats)
+      .where(and(eq(seats.userId, person), isNull(seats.revokedAt))),
+    memberships: await tx
+      .select({ tenantId: memberships.tenantId, role: memberships.role })
+      .from(memberships)
+      .where(eq(memberships.userId, person)),
+  }));
+
+  const candidates = [
+    ...new Set([...own.seats, ...own.memberships].map((row) => row.tenantId)),
+  ].sort();
+
+  // EVERY candidate is read, whether or not an earlier one matched: what this
+  // asks of the database is a function of the person, never of the slug.
+  let tenantId: string | null = null;
+  for (const candidate of candidates) {
+    const [named] = await withTenant(candidate, (tx) =>
+      tx.select({ slug: tenants.slug }).from(tenants).where(eq(tenants.id, candidate)),
+    );
+    if (named?.slug === slug) tenantId = candidate;
+  }
+  if (tenantId === null) throw new DeskRefusal();
+
+  const rank = (role: SeatRole) => SEAT_ROLES.indexOf(role);
+  return {
+    tenantId,
+    seats: own.seats
+      .filter((held) => held.tenantId === tenantId)
+      .map(({ assetId, role }) => ({ assetId, role }))
+      .sort((a, b) =>
+        a.assetId === b.assetId ? rank(a.role) - rank(b.role) : a.assetId < b.assetId ? -1 : 1,
+      ),
+    membership: strongest(
+      own.memberships.filter((held) => held.tenantId === tenantId).map((held) => held.role),
+    ),
+  };
 }
 
 /* ------------------------------------------------------------------ */
