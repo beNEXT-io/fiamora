@@ -5,7 +5,7 @@ boundaries are enforced now so extraction later is mechanical.
 
 | Module        | Future service            | Owns (tables)                                  |
 | ------------- | ------------------------- | ---------------------------------------------- |
-| `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings, invitations, participations, orders |
+| `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings, invitations, participations, orders, seats |
 | `ledger/`     | Financial Core (Rust)     | events, ledger_accounts, ledger_entries        |
 | `compliance/` | Compliance Engine (Rust)  | rulesets, verdicts, kyc_cases                  |
 | `chain/`      | Custody & Chain Gateway   | chain_assets, chain_issuer_accounts, chain_investor_accounts, chain_settlements, chain_settlement_legs, chain_holdings_events, chain_jobs, chain_evidence, chain_asset_seats, chain_service_status |
@@ -38,6 +38,12 @@ the outbox and the app holds INSERT on it (SPEC-0004 C21 as amended by PR 2) —
 intent is the app's to record. Everything chain-derived is written by the
 watcher alone (C23), and the grant matrix is what enforces that rather than
 this paragraph.
+
+**`seats` is `platform`'s; `chain_asset_seats` is `chain`'s, and they are
+different things.** A seat is a person's power on one asset — issuer, mediator
+or auditor — granted and revocable (SPEC-0005 C1a, migration 0056). A chain
+seat is key material on an asset, observed from the chain. The platform holds
+the key; the person holds the seat.
 
 `orders` sits in `platform` and its money sits in `ledger`, joined by nothing
 but an opaque string — `ledger_accounts.external_ref`, which `ledger` records

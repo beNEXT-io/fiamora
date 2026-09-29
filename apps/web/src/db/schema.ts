@@ -834,6 +834,79 @@ export const orders = pgTable(
   ],
 );
 
+/**
+ * A SEAT — (person, asset, role), granted and revocable, inside one tenant
+ * (SPEC-0005 C1a; `docs/specs/SPEC-0005-seat-model.md` §2).
+ *
+ * A person's POWER on the desk. Not to be confused with `chain_asset_seats`
+ * below, which is key material per asset, observed from the chain: the
+ * platform holds the key; the person holds the seat. A mediator's seat means
+ * "this person may author decisions the platform's key will sign for this
+ * asset" — it puts no key in anybody's hands.
+ *
+ * BESIDE `memberships`, NOT INSTEAD OF IT. A membership says a person belongs
+ * to an operator; it confers nothing on any asset. A seat says what a person
+ * may do on ONE asset, and a person may hold seats in several tenants — which
+ * is what retires "the person's tenant is the first one a membership names".
+ *
+ * THREE ROLES AND NO FOURTH. The investor's seat is derived, never stored: a
+ * participation with standing IS it (ADR-0016). The platform's seat is not
+ * tenant-scoped and will be a table of its own. So neither word is in the
+ * CHECK, and the CHECK is what keeps them out.
+ *
+ * REVOCATION IS A ROW'S HISTORY, NOT ITS REMOVAL. `revoked_at` and
+ * `revoked_by` are written by UPDATE and the row stays; the app holds no
+ * DELETE on this table (0056). The uniqueness below is therefore PARTIAL —
+ * one LIVE seat per role per asset per person — so the same seat can be
+ * granted again later as a new row beside the old one.
+ *
+ * Posture is in the migration, as it is for every table here: row security
+ * enabled and forced, the tenant's policy and the person's own SELECT-only
+ * read, nothing at all for the chain service's role.
+ */
+export const seats = pgTable(
+  "seats",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** Composite FK below: a seat is on an asset of its OWN tenant. */
+    assetId: uuid("asset_id").notNull(),
+    /** The person — a global identity, so the same id across tenants. */
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    role: text("role", { enum: ["issuer", "mediator", "auditor"] }).notNull(),
+    grantedBy: uuid("granted_by")
+      .notNull()
+      .references(() => users.id),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedBy: uuid("revoked_by").references(() => users.id),
+    note: text("note"),
+  },
+  (t) => [
+    index("seats_tenant_idx").on(t.tenantId),
+    /** The self-read's road: a person's seats, before any tenant is bound. */
+    index("seats_user_idx").on(t.userId),
+    /**
+     * SAME-TENANT (ADR-0015). Under another tenant's context the policy admits
+     * a row naming that tenant, whatever asset it names; this is what refuses
+     * a seat on somebody else's asset — the forged route, stopped by the key
+     * rather than by an `if`.
+     */
+    foreignKey({
+      columns: [t.tenantId, t.assetId],
+      foreignColumns: [assets.tenantId, assets.id],
+      name: "seats_tenant_asset_fk",
+    }),
+    check("seats_role_check", sql`${t.role} in ('issuer', 'mediator', 'auditor')`),
+    /** One LIVE seat per role per asset per person; history is not counted. */
+    uniqueIndex("seats_live_key")
+      .on(t.tenantId, t.assetId, t.userId, t.role)
+      .where(sql`${t.revokedAt} is null`),
+  ],
+);
+
 /* ------------------------------------------------------------------ */
 /* ledger module (future Financial Core)                               */
 /* ------------------------------------------------------------------ */

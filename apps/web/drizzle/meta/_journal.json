@@ -393,6 +393,13 @@
       "when": 1790015313895,
       "tag": "0055_the_old_holdings_rows_take_their_clock_from_the_harvest",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1790721499664,
+      "tag": "0056_seats",
+      "breakpoints": true
     }
   ]
 }

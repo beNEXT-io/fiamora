@@ -1,14 +1,14 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0055 (56 files), branch feat/spec-0004-pr11-holdings-durability at G1 (PR 11), snapshot 0055_snapshot.json sha256 8af8f656a387c40922fe2017ec6e2bd880c8d450dd4f00327179c8ac94710441
-// Snapshot id c613fc7f-899f-4b5a-bcd3-3ef6641bf372 (prev 5f454879-6c68-49b6-87f6-cbb4472e31a6); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0056 (57 files), branch spec-0005/c1a at commit 2 (SPEC-0005 C1a), snapshot 0056_snapshot.json sha256 958f77fe8c4fe7ae7563e8e9ff7f02b1a9dbe9afcccb60e01e6b2ee9248a211d
+// Snapshot id 728eba5d-5aea-487e-b6eb-4d269388b9b8 (prev c613fc7f-899f-4b5a-bcd3-3ef6641bf372); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0055 (56 files), branch feat/spec-0004-pr11-holdings-durability at G1 (PR 11), snapshot 0055_snapshot.json sha256 8af8f656a387c40922fe2017ec6e2bd880c8d450dd4f00327179c8ac94710441.
-  29 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0056 (57 files), branch spec-0005/c1a at commit 2 (SPEC-0005 C1a), snapshot 0056_snapshot.json sha256 958f77fe8c4fe7ae7563e8e9ff7f02b1a9dbe9afcccb60e01e6b2ee9248a211d.
+  30 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
@@ -366,6 +366,34 @@ Table rulesets {
   RLS: E+F (0001).
   Policies: rulesets_tenant_isolation.
   Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
+  '''
+}
+
+Table seats {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  asset_id uuid [not null]
+  user_id uuid [not null]
+  role text [not null]
+  granted_by uuid [not null]
+  granted_at "timestamp with time zone" [not null, default: `now()`]
+  revoked_at "timestamp with time zone"
+  revoked_by uuid
+  note text
+
+  Indexes {
+    tenant_id [name: 'seats_tenant_idx']
+    user_id [name: 'seats_user_idx']
+    (tenant_id, asset_id, user_id, role) [unique, name: 'seats_live_key', note: 'WHERE "seats"."revoked_at" is null']
+  }
+
+  Note: '''
+  Created: migration 0056.
+  CHECK constraints:
+    - seats_role_check: "seats"."role" in ('issuer', 'mediator', 'auditor')
+  RLS: E+F (0056).
+  Policies: seats_tenant_isolation: FOR ALL TO fiamora_app; seats_self_read (0056): FOR SELECT TO fiamora_app USING (user_id = app.user_id) — a person's own seats, before a tenant is bound.
+  Grants — fiamora_app: S I U (0056) — no DELETE: revocation is an UPDATE, the row stays; fiamora_chain: — (C21: the sidecar holds zero access).
   '''
 }
 
@@ -845,6 +873,11 @@ Ref participations_user_id_users_id_fk: participations.user_id > users.id
 Ref participations_tenant_marketplace_fk: participations.(tenant_id, marketplace_id) > marketplaces.(tenant_id, id)
 Ref participations_tenant_invitation_fk: participations.(tenant_id, invitation_id) > invitations.(tenant_id, id)
 Ref rulesets_tenant_id_tenants_id_fk: rulesets.tenant_id > tenants.id
+Ref seats_tenant_id_tenants_id_fk: seats.tenant_id > tenants.id
+Ref seats_user_id_users_id_fk: seats.user_id > users.id
+Ref seats_granted_by_users_id_fk: seats.granted_by > users.id
+Ref seats_revoked_by_users_id_fk: seats.revoked_by > users.id
+Ref seats_tenant_asset_fk: seats.(tenant_id, asset_id) > assets.(tenant_id, id)
 Ref verdicts_tenant_id_tenants_id_fk: verdicts.tenant_id > tenants.id
 Ref verdicts_subject_id_users_id_fk: verdicts.subject_id > users.id
 Ref chain_account_states_tenant_id_tenants_id_fk: chain_account_states.tenant_id > tenants.id
