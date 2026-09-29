@@ -457,6 +457,73 @@ export async function resolveDesk(userId: string, slug: string): Promise<Desk> {
   };
 }
 
+/** One line of a desk: an asset, and what the person holds on it. */
+export interface DeskLine {
+  assetId: string;
+  assetName: string;
+  /** In the order of `SEAT_ROLES`, whatever order they were granted in. */
+  roles: SeatRole[];
+}
+
+const deskSchema = z.object({
+  tenantId: z.string().uuid(),
+  seats: z.array(z.object({ assetId: z.string().uuid(), role: z.enum(SEAT_ROLES) })),
+  membership: z.enum(MEMBERSHIP_ROLES).nullable(),
+});
+
+/**
+ * What a desk renders: one line per asset the person holds a seat on in this
+ * operator, oldest asset first, the roles beside it.
+ *
+ * THE SEATS ARE THE RESOLVER'S. This reads the assets' names and nothing else
+ * — it does not read `seats` again — so what a request lists and what it was
+ * admitted by are the same rows, read once.
+ *
+ * THE READ RUNS UNDER THE DESK'S TENANT, AND THAT IS THE WHOLE CHECK. There is
+ * no comparison of tenant ids here to forget: an asset of another tenant is
+ * not a row under this context (the policy), and a seat on one could not have
+ * been granted (the composite key, `seats_tenant_asset_fk`). So a desk that
+ * names an asset this tenant cannot see is not a desk `resolveDesk` made, and
+ * it is refused in the same sentence as every other refusal.
+ */
+export async function listDeskLines(desk: Desk): Promise<DeskLine[]> {
+  const input = parse(deskSchema, desk);
+  const assetIds = [...new Set(input.seats.map((held) => held.assetId))];
+  if (assetIds.length === 0) return [];
+
+  const named = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({ id: assets.id, name: assets.name })
+      .from(assets)
+      .where(inArray(assets.id, assetIds))
+      .orderBy(assets.createdAt, assets.id),
+  );
+  if (named.length !== assetIds.length) throw new DeskRefusal();
+
+  return named.map((asset) => ({
+    assetId: asset.id,
+    assetName: asset.name,
+    roles: SEAT_ROLES.filter((role) =>
+      input.seats.some((held) => held.assetId === asset.id && held.role === role),
+    ),
+  }));
+}
+
+/** What a member who holds no seat is told — a membership is not a seat. */
+export const MEMBER_WITHOUT_SEAT =
+  "You belong to this operator but hold no seat on any of its assets.";
+
+/**
+ * The sentence an EMPTY desk carries, or nothing.
+ *
+ * About the desk, not about the membership: an owner who also holds seats is
+ * told nothing, and a desk can only be empty for a member — a person with
+ * neither a seat nor a membership has no desk here at all (`DeskRefusal`).
+ */
+export function deskSentence(desk: Desk): string | null {
+  return desk.seats.length === 0 ? MEMBER_WITHOUT_SEAT : null;
+}
+
 /* ------------------------------------------------------------------ */
 /* Marketplaces                                                        */
 /* ------------------------------------------------------------------ */
