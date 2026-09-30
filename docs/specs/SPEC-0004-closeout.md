@@ -143,7 +143,7 @@ One row per flagged item, ordered by PR; a merged PR description is not a home, 
 | #128 | F-11-G1-2 — `decrypt-balance` picked the issuer by tenant alone | fixed `aa60239` (`mint-audit`, `issuer_of_asset`) | landed |
 | #128 | F-S8-1 — the page plants no `chain_total_supply` | fixed in this commit (the page's §5 statement and its sentence; runbook v6.0.2's 4.7 named by the record) | landed |
 | #128 | the `recovered` origin (from `9bfa795`); the two busy threads per abandoned trial (from `cc70f0b`, README :328–329) | the register below; the README's stated limitation | the register |
-| #128 | "the post-sitting docs commit · the tag" | commits (a)–(d) of runbook v6 §7.2 (1); the tag at 7.2 (2a) | in progress |
+| #128 | "the post-sitting docs commit · the tag" | commits (a)–(f) on `8965451` — `62c9e5c`, `51d9310`, `d749335`, (d) the PR body set with no commit, `f4d2ab2`, `df8a79a` — each audited on the founder's clone (record :112); the tag `spec-0004-pr11-measured` on `8965451`, annotated `71440de`, the founder, 26 Sep 2026 23:50:42 BST (record :112) | landed — "cleared for merge" naming `df8a79a` and run 36275989147; squashed as `1a61b70` at 23:54:53 BST on 26 Sep 2026, one parent `72ec9cf`; CI on `main` green, run 36277796295 (record :113) |
 
 ## The register — ADR-0009's chain entries, the spine's 1–12, the spec's 13–20, and the rows the sitting adds
 
@@ -214,4 +214,4 @@ One row per flagged item, ordered by PR; a merged PR description is not a home, 
 
 ## M2's acceptance
 
-*M2 is accepted by this document and the records it cites — `docs/gates/pr-11-sitting-8-record.md` and the three before it (`pr-9-sitting-5-record.md`, `pr-9a-sitting-6-record.md`, `pr-10-sitting-7-record.md`) — not by a sentence in a PR body.* The measured tip is `8965451`, to be tagged `spec-0004-pr11-measured` at runbook v6 §7.2 (2a) after the post-sitting commits are audited.
+*M2 is accepted by this document and the records it cites — `docs/gates/pr-11-sitting-8-record.md` and the three before it (`pr-9-sitting-5-record.md`, `pr-9a-sitting-6-record.md`, `pr-10-sitting-7-record.md`) — not by a sentence in a PR body.* The measured tip is `8965451`, tagged `spec-0004-pr11-measured` (annotated `71440de`, the founder, 26 Sep 2026 23:50:42 BST) once the post-sitting commits were audited, as runbook v6 §7.2 (2a) ordered; PR 11 was then squashed as `1a61b70` at 23:54:53 BST the same day, and CI on `main` was green (run 36277796295) — `docs/gates/pr-11-sitting-8-record.md:112–113`.
