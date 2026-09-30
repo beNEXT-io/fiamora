@@ -19,6 +19,8 @@
     "db:migrate": "pnpm --filter web db:migrate",
     "db:replay": "pnpm --filter web db:replay",
     "db:studio": "pnpm --filter web db:studio",
+    "fixture:desk": "pnpm --filter web fixture:desk",
+    "shots": "pnpm --filter web shots",
     "clean": "rm -rf apps/web/.next",
     "chain:rust": "cd services/chain && export CHAIN_GATE=1 && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo test --features harness --test harness_reject",
     "chain": "pnpm clean && CHAIN_GATE=1 pnpm db:replay && pnpm typecheck && pnpm lint && CHAIN_GATE=1 pnpm test && pnpm chain:rust && pnpm smoke && pnpm smoke:https && pnpm smoke:webkit",

@@ -13,6 +13,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:replay": "node scripts/db-replay.mjs",
     "db:studio": "drizzle-kit studio",
+    "fixture:desk": "node scripts/fixture-desk.mjs",
+    "shots": "node scripts/shots.mjs",
     "smoke": "node scripts/smoke.mjs",
     "smoke:https": "node scripts/smoke.mjs --https",
     "smoke:webkit": "node scripts/smoke-webkit.mjs",

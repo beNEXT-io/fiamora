@@ -1,7 +1,7 @@
 # SPEC-0004 — The chain slice: tokenization, settlement, and the register of holdings
 
-**Status**: expanded from the approved spine · 2026-08-23 · awaiting architect
-review and founder approval · **no code until approved**
+**Status**: expanded from the approved spine, 2026-08-23 · **accepted; M2
+complete 26 September 2026** · the record is `SPEC-0004-closeout.md`
 **Spine**: `SPEC-0004-chain-slice-spine.md` (founder-approved direction; left
 unedited — it is history, and the ADRs are the decision record)
 **Evidence basis**: `docs/spikes/SPIKE-0001-confidential-assets.md`. Every chain
@@ -1411,6 +1411,14 @@ The spine's twelve entries stand. This expansion adds:
     rule (and C57's gate boundary) keep a node out of `pnpm chain`. The
     deterministic side stops where the job waits on `no recorded mediator seat`.
     Trigger: the M1 walkthrough run.
+    **Done — exercised live.** The affirmation with `accept = false` was
+    signed and final at Sitting Seven, Part 4 (nonce 204,
+    `docs/gates/pr-10-sitting-7-record.md:141`) and at Sitting Eight, 3.2
+    (nonce 211, `docs/gates/pr-11-sitting-8-record.md:71`), `MediatorRejected`
+    among each extrinsic's events; the revert landed for a sender and a
+    receiver we custody at Sitting Seven, 3.6–3.7 (nonces 202 and 203,
+    `docs/gates/pr-10-sitting-7-record.md:130–133`). Marked at SPEC-0005 C1a,
+    commit 0.
 19. **The misattribution hygiene query** — ruling 30 §5. After 0042's backfill,
     every holdings row can be checked against its settlement's now-recorded
     asset:

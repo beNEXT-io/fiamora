@@ -371,6 +371,21 @@ Deliberately deferred from the target architecture, with their triggers:
   **Trigger: the first runtime upgrade after this service has history on
   chain** — pin the metadata per block range, or halt the backfill at the
   boundary and say so.
+  **Closed — PR 9b (#125, `883845c`, 14 September 2026), extended at PR 11,
+  G2 (`20b3b8c`, 21 September 2026).** The trigger fired: testnet moved from
+  8001000 to 8001010 with this service's history on chain. PR 9b built both
+  halves the entry offered — a window is planned against its boundaries
+  before any block is read (`watcher::plan_window`), a prior spec is decoded
+  only if it is on the proven list, each entry backed by its vendored fixture
+  (`metadata::COMPATIBLE_PRIOR_SPECS`), and the scan halts before a block
+  executed under a spec that is neither — and the boundary was first crossed
+  live at Sitting Five's continuation (`runtime boundary: 25816588 executed
+  under 8001010; 25816587 and before under 8001000`,
+  `docs/gates/pr-9-sitting-5-record.md:563`). PR 11's G2 vendored 8001020 and
+  kept 8001010 as a prior fixture; at Sitting Eight the watcher harvested
+  blocks 25777867..25777977, executed under 8001000, with 8001020 vendored
+  (`docs/gates/pr-11-sitting-8-record.md:82`, step 4.3). The pairing entry
+  below stays open: its trigger is every upgrade.
 
 - A database loss with a settlement in flight — Checkpoint C's gate replayed
   the founder's checkpoint database while asset 36's settlement
@@ -380,6 +395,19 @@ Deliberately deferred from the target architecture, with their triggers:
   is PR 11's. **Trigger: PR 11** (the hand-drive rule now seals the database
   and the tree while a drive is in flight, so the loss does not recur by the
   same road).
+  **Closed — PR 11 (#128), discharged at Sitting Eight, item 6 (26 September
+  2026).** The procedure is `docs/runbooks/projection-backup-restore.md` §5.
+  Live, the settlement's rows were planted from the page's statements,
+  `harvest-range` read the one old window of the chain below the cursor
+  (25777867..25777977, two events of ours, the cursor untouched), the
+  sender's state derived by replay read (600, 1), `sender-withdraw` signed at
+  nonce 212 against a settlement the chain held Pending, and the balance read
+  (1000, 0) — the 400 tokens released
+  (`docs/gates/pr-11-sitting-8-record.md:82–88`, steps 4.3–4.6; the summary
+  at `:138`). One finding, F-S8-1: the page planted no `chain_total_supply`,
+  fixed in the closeout's commit (`51d9310`). What the recovery left open is
+  the `recovered` origin, on the register in
+  `docs/specs/SPEC-0004-closeout.md`.
 
 - The Checkpoint C drive found no defect in the acts (147 → 165 on 9 Sep 2026,
   every extrinsic landed). What it found was the INTERPRETER'S ACCOUNTING — a

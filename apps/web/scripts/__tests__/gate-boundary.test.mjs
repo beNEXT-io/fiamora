@@ -109,6 +109,30 @@ describe("SPEC-0004 C54/C57: the deterministic gate", () => {
   });
 
   /**
+   * SPEC-0005 C1a — THE GATE PLANTS NO FIXTURE AND TAKES NO PICTURES.
+   *
+   * `fixture:desk` writes four people and a demo operator into whatever
+   * database the shell names; `shots` signs them in and writes PNGs into the
+   * tree. Both are a developer's acts on a developer's database. In the gate
+   * the first would plant a demo in the database every proof is about, and the
+   * second would make a verification run change the tree it verifies. Same
+   * walk, same reason the walkthrough is kept out: read from package.json.
+   */
+  it("does not reach the desk's fixture or its screenshots", () => {
+    const reached = chainReaches();
+    for (const byHand of ["fixture:desk", "shots"]) {
+      expect(
+        scriptsOf("package.json")[byHand] && scriptsOf(path.join("apps", "web", "package.json"))[byHand],
+        `${byHand} must exist in both package.json files — a guard naming a script nobody defines guards nothing`,
+      ).toBeTruthy();
+      expect(
+        reached.has(byHand),
+        `\`pnpm chain\` reaches ${byHand}, which is run by hand on a developer's own database`,
+      ).toBe(false);
+    }
+  });
+
+  /**
    * R46 — LOCAL GREEN IS NOT CI GREEN UNTIL THE TWO RUN THE SAME STEPS.
    *
    * `pnpm chain` exited 0 for a whole checkpoint while CI's chain-gateway job

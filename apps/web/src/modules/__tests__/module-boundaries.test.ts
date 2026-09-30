@@ -85,6 +85,11 @@ const OWNED: Record<ModuleName, string[]> = {
     // opaque string in `ledger_accounts.external_ref`, which `ledger` never
     // resolves.
     "orders",
+    // SPEC-0005 C1a. A person's seats on the desk — `platform`'s, and not to be
+    // read as `chainAssetSeats`, which is key material and `chain`'s. Claimed
+    // with the table rather than with its first reader: the README lists what
+    // EXISTS, and the agreement test below holds the two to each other.
+    "seats",
   ],
   /**
    * SPEC-0003 step 5. `ledger_entries` joins `events` in the append-only
