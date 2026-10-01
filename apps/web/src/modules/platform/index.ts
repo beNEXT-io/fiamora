@@ -784,6 +784,39 @@ export async function landingFor(userId: string): Promise<Landing> {
   return "/signed-in";
 }
 
+/** The operator a desk belongs to — its name for the header, its slug for the address. */
+export interface DeskOperator {
+  name: string;
+  slug: string;
+}
+
+/**
+ * The operator a desk belongs to, read under the desk's own tenant: the
+ * `tenants` row is policied on its own id, so nothing but that context can
+ * read it, and a desk `resolveDesk` made always can. A desk that cannot is
+ * not one it made, and is refused in the one sentence.
+ */
+export async function readDeskOperator(desk: Desk): Promise<DeskOperator> {
+  const input = parse(deskSchema, desk);
+  const [row] = await withTenant(input.tenantId, (tx) =>
+    tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants).where(eq(tenants.id, input.tenantId)),
+  );
+  if (!row) throw new DeskRefusal();
+  return row;
+}
+
+/**
+ * How a person is named on a page: their display name, or null when they have
+ * none — the caller falls back to the session's email. `users` is the global
+ * identity table and carries no RLS (the 0001 migration), so this is a plain
+ * read, as `getOrCreateUserFromOidc`'s is.
+ */
+export async function displayNameOf(userId: string): Promise<string | null> {
+  const person = parse(z.string().uuid(), userId);
+  const [row] = await db.select({ displayName: users.displayName }).from(users).where(eq(users.id, person));
+  return row?.displayName ?? null;
+}
+
 /* ------------------------------------------------------------------ */
 /* Marketplaces                                                        */
 /* ------------------------------------------------------------------ */
