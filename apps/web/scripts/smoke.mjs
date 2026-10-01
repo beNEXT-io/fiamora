@@ -2033,6 +2033,21 @@ try {
 
   assertNoServerErrors(inviteCursor, "driving the invitation, verification and read path");
 
+  // THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3): a
+  // GRANT_VERIFICATION verdict a stranger could have left — another person
+  // verified at this operator before this run — planted under THIS run's
+  // tenant with the operator as its subject, and swept with the run's tenant
+  // by `sweepFixtures`. The redelivery check below used to count every
+  // GRANT_VERIFICATION in the database and presupposed an empty one: on the
+  // founder's it met two walkthroughs' verdicts and failed. It must count the
+  // verdict about THIS investor and no other.
+  await sql(
+    `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, context)
+     select a.tenant_id, u.id, 'GRANT_VERIFICATION', true, '[]'::jsonb, '{}'::jsonb
+       from assets a, users u where a.name = $1 and u.email = $2`,
+    [assetName, email],
+  );
+
   // Redelivery converges rather than duplicating: the case is already decided,
   // so nothing transitions and no second verdict or event is written.
   const replayed = await fetch(`${ORIGIN}/api/verification`, {
