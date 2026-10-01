@@ -249,7 +249,12 @@ describe("invitations and participations", () => {
         redeemInvitation({ token, userId: impostor, email: "inv-impostor@example.invalid" }),
       ).rejects.toThrow(InvitationEmailMismatchError);
 
-      const { rows } = await owner.query(`select count(*)::int as n from participations`);
+      // THIS TEST'S TENANTS, not the table: the stranger's participation stands
+      // beside them and is not this test's to count (C1c, R-3).
+      const { rows } = await owner.query(
+        `select count(*)::int as n from participations where tenant_id = any($1::uuid[])`,
+        [[TENANT_ONE, TENANT_TWO]],
+      );
       expect(rows[0].n, "a refused redemption must create no participation").toBe(0);
     });
 
@@ -484,7 +489,12 @@ describe("invitations and participations", () => {
       // usable either.
       const { token } = await anInvitation();
 
-      const stored = await owner.query(`select token_hash from invitations`);
+      // THE INVITATION THIS TEST CREATED, by its tenant — never rows[0] of the
+      // whole table, which is whatever the heap puts first (C1c, R-3).
+      const stored = await owner.query(`select token_hash from invitations where tenant_id = $1`, [
+        TENANT_ONE,
+      ]);
+      expect(stored.rows, "exactly the one invitation this test created").toHaveLength(1);
       expect(stored.rows[0].token_hash).not.toBe(token);
       expect(stored.rows[0].token_hash).toMatch(/^[0-9a-f]{64}$/);
 

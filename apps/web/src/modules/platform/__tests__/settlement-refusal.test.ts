@@ -274,7 +274,12 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
       refuseIngestedSettlement({ tenantId: TENANT_B, settlementId }),
     ).rejects.toBeInstanceOf(SettlementNotRefusableError);
 
-    const { rows } = await owner.query(`select count(*)::int as n from verdicts`);
+    // THIS FILE'S TENANTS, not the table: the stranger's verdict stands beside
+    // them and is not this test's to count (C1c, R-3).
+    const { rows } = await owner.query(
+      `select count(*)::int as n from verdicts where tenant_id = any($1::uuid[])`,
+      [[TENANT_A, TENANT_B]],
+    );
     expect(rows[0].n, "and it wrote nothing on the way to refusing").toBe(0);
   });
 });

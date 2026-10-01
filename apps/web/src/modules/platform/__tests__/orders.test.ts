@@ -774,7 +774,11 @@ describe("submitOrder", () => {
       const { orderId } = await seedOrder();
       const error = await attempt(`update orders set verdict_id = null where id = $1`, [orderId]);
       expect(error).toMatch(/orders_verdict_iff_decided/);
-      expect(await rowsOf(`select 1 from orders where verdict_id is null`)).toHaveLength(0);
+      // THIS TENANT'S ORDERS, not the table's: the stranger's submitted order
+      // stands beside them with no verdict, lawfully (C1c, R-3).
+      expect(
+        await rowsOf(`select 1 from orders where tenant_id = $1 and verdict_id is null`, [TENANT]),
+      ).toHaveLength(0);
     });
 
     it("REFUSES a submitted order that carries a verdict — the direction an implication would allow", async () => {
