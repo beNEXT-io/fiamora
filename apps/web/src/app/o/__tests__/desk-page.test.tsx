@@ -1,10 +1,12 @@
 /**
- * SPEC-0005 C1a — THE DESK'S ROUTE, RENDERED (`/o/[slug]/desk`).
+ * SPEC-0005 C1a — THE DESK'S ROUTE, RENDERED (`/o/[slug]/desk`); C1b — AS CARDS.
  *
- * `seats.test.ts` proves the resolver and the route's read. This proves the
- * page that joins them: session → `resolveDesk` → `listDeskLines` → the list,
- * and the two sentences. The page is called as the function it is and its
- * markup read (RENDERED, NOT MAPPED — rule 15), against rows planted for it.
+ * `seats.test.ts` proves the resolver and `desk.test.ts` the cards. This
+ * proves the page that joins them: session → `resolveDesk` → `listDeskCards`
+ * → the header, the charter's sentence and the cards, or the empty desk's
+ * sentence. The page is called as the function it is and its markup read
+ * (RENDERED, NOT MAPPED — rule 15), against rows planted for it; the words are
+ * read from `_components/words.ts`, their one home.
  *
  * TWO THINGS ARE STOOD IN FOR, and only these two: the session (`@/auth`
  * reads a cookie, and there is no request here) and `next/navigation`, whose
@@ -17,15 +19,21 @@
  * to send. Both are read over HTTP by `scripts/shots.mjs`, against the
  * fixture.
  *
+ * THE PAIRS THAT DIVERGE (rule 20): the holder has no display name and the
+ * member has one, so the header's fallback to the address is proven both
+ * ways; the asset here is tokenised and the one elsewhere is not, so both of
+ * a card's chain lines are proven.
+ *
  * This file's own namespace (rule 27): ids `de5cde5c-…`, slugs `desk-page-…`,
- * addresses `…@desk-page.invalid`.
+ * addresses `…@desk-page.invalid`, the chain code `DESKPAGE`.
  */
 import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
+import { CARD_WORDS, DESK_SENTENCE } from "../_components/words";
 
-const who = vi.hoisted(() => ({ userId: null as string | null }));
+const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
 vi.mock("@/auth", () => ({
   getSession: async () =>
@@ -34,9 +42,10 @@ vi.mock("@/auth", () => ({
       : {
           userId: who.userId,
           subject: "desk-page",
-          email: "desk-page@desk-page.invalid",
+          email: who.email,
           issuer: "urn:fiamora:test",
           absoluteExpiry: 0,
+          issuedAt: 0,
         },
 }));
 
@@ -56,9 +65,12 @@ const id = (group: string, n: string) => `de5cde5c-${group}-4000-8000-0000000000
 
 const TENANT = { here: id("0001", "01"), elsewhere: id("0001", "02") };
 const SLUG = { here: "desk-page-here", elsewhere: "desk-page-elsewhere", nowhere: "desk-page-nowhere" };
+const NAME = { here: "Desk Page Here Ltd", elsewhere: "Desk Page Elsewhere Ltd" };
 const PERSON = { holder: id("0002", "01"), member: id("0002", "02"), stranger: id("0002", "03") };
+const EMAIL = { holder: "holder@desk-page.invalid", member: "member@desk-page.invalid", stranger: "stranger@desk-page.invalid" };
 const ENTITY = { here: id("0003", "01"), elsewhere: id("0003", "02") };
 const ASSET = { here: id("0004", "01"), elsewhere: id("0004", "02") };
+const CHAIN = { here: id("0005", "01"), code: "DESKPAGE", onChainAssetId: 7 };
 const TENANTS = Object.values(TENANT);
 const PEOPLE = Object.values(PERSON);
 
@@ -68,16 +80,17 @@ const EMPTY_DESK = "You belong to this operator but hold no seat on any of its a
 let owner: Pool;
 
 async function sweep(): Promise<void> {
-  for (const table of ["seats", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["chain_assets", "seats", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
   await owner.query(`delete from users where id = any($1::uuid[])`, [PEOPLE]);
 }
 
-/** Opens the desk as `userId` — null is nobody — and returns its markup. */
-async function open(userId: string | null, slug: string): Promise<string> {
-  who.userId = userId;
+/** Opens the desk as `person` — null is nobody — and returns its markup. */
+async function open(person: keyof typeof PERSON | null, slug: string): Promise<string> {
+  who.userId = person === null ? null : PERSON[person];
+  who.email = person === null ? "" : EMAIL[person];
   return renderToStaticMarkup(await DeskPage({ params: Promise.resolve({ slug }) }));
 }
 
@@ -89,20 +102,20 @@ const words = (html: string) =>
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-describe("/o/[slug]/desk — a plain list by seats, and the two sentences (SPEC-0005 C1a)", () => {
+describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a, C1b)", () => {
   beforeAll(async () => {
     owner = ownerPool();
     await sweep();
 
     await owner.query(
-      `insert into tenants (id, name, slug) values
-         ($1, 'Desk Page Here Ltd', $2), ($3, 'Desk Page Elsewhere Ltd', $4)`,
-      [TENANT.here, SLUG.here, TENANT.elsewhere, SLUG.elsewhere],
+      `insert into tenants (id, name, slug) values ($1, $2, $3), ($4, $5, $6)`,
+      [TENANT.here, NAME.here, SLUG.here, TENANT.elsewhere, NAME.elsewhere, SLUG.elsewhere],
     );
     for (const [name, userId] of Object.entries(PERSON)) {
-      await owner.query(`insert into users (id, email) values ($1, $2)`, [
+      await owner.query(`insert into users (id, email, display_name) values ($1, $2, $3)`, [
         userId,
-        `${name}@desk-page.invalid`,
+        EMAIL[name as keyof typeof PERSON],
+        name === "member" ? "Member M." : null,
       ]);
     }
     await owner.query(
@@ -121,9 +134,15 @@ describe("/o/[slug]/desk — a plain list by seats, and the two sentences (SPEC-
               ($4, $5, $6, 'Desk Page Elsewhere Notes', 'bond_note', 1000)`,
       [ASSET.here, TENANT.here, ENTITY.here, ASSET.elsewhere, TENANT.elsewhere, ENTITY.elsewhere],
     );
+    // The asset here is on the chain; the one elsewhere is not.
+    await owner.query(
+      `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, burst_state)
+       values ($1, $2, $3, $4, $5, 0, 1000, 'complete')`,
+      [CHAIN.here, TENANT.here, ASSET.here, CHAIN.onChainAssetId, CHAIN.code],
+    );
     // THE HOLDER'S SEAT ELSEWHERE GOES FIRST — the same person, the other
-    // tenant — and the auditor's seat before the mediator's, so a line that
-    // reads its roles in grant order says "auditor, mediator".
+    // tenant — and the auditor's seat before the mediator's, so a card that
+    // reads its roles in grant order says "auditor · mediator".
     for (const [tenantId, assetId, role] of [
       [TENANT.elsewhere, ASSET.elsewhere, "mediator"],
       [TENANT.here, ASSET.here, "auditor"],
@@ -141,9 +160,11 @@ describe("/o/[slug]/desk — a plain list by seats, and the two sentences (SPEC-
       await sweep();
       const { rows } = await owner.query(
         `select (select count(*) from tenants where slug like 'desk-page-%')::int as tenants,
-                (select count(*) from users where email like '%@desk-page.invalid')::int as users`,
+                (select count(*) from users where email like '%@desk-page.invalid')::int as users,
+                (select count(*) from chain_assets where code = $1)::int as chain`,
+        [CHAIN.code],
       );
-      expect(rows, "this file leaves nothing behind").toEqual([{ tenants: 0, users: 0 }]);
+      expect(rows, "this file leaves nothing behind").toEqual([{ tenants: 0, users: 0, chain: 0 }]);
     } finally {
       await owner.end();
     }
@@ -154,31 +175,58 @@ describe("/o/[slug]/desk — a plain list by seats, and the two sentences (SPEC-
     await expect(open(null, SLUG.nowhere)).rejects.toThrow("NEXT_REDIRECT /sign-in");
   });
 
-  it("lists the asset the person holds a seat on here, its roles beside it, and nothing else", async () => {
-    const html = await open(PERSON.holder, SLUG.here);
-    expect(words(html)).toEqual(["Desk Page Ordinaries · mediator, auditor"]);
+  it("renders the header, the sentence and one card per asset held here — issuer of record, instrument, supply, the chain, the pills — and nothing else", async () => {
+    const html = await open("holder", SLUG.here);
+    expect(words(html)).toEqual([
+      NAME.here,
+      // No display name: the address.
+      EMAIL.holder,
+      "Sign out",
+      DESK_SENTENCE,
+      "Desk Page Ordinaries",
+      `Desk Page Issuer Ltd · ordinary shares · ${CARD_WORDS.supply} 1,000 · ${CARD_WORDS.chainAsset} #${CHAIN.onChainAssetId} · ${CHAIN.code}`,
+      "mediator",
+      "·",
+      "auditor",
+    ]);
+    expect(html).toContain('action="/api/auth/sign-out"');
+    expect(html).toContain('method="post"');
+    // Cards are not links until C1c gives them a page to open.
+    expect(html).not.toContain("<a ");
 
     // THE NEGATIVE SWEEP. Her seat elsewhere is hers too: it is not on this
     // page, and neither is any id this file planted.
     expect(html).not.toContain("Elsewhere");
     expect(html).not.toContain("de5cde5c-");
 
-    expect(words(await open(PERSON.holder, SLUG.elsewhere))).toEqual([
-      "Desk Page Elsewhere Notes · mediator",
+    // Elsewhere: the other issuer of record, loan notes, not yet tokenised —
+    // and nothing of the chain row that belongs to the asset here.
+    const elsewhere = await open("holder", SLUG.elsewhere);
+    expect(words(elsewhere)).toEqual([
+      NAME.elsewhere,
+      EMAIL.holder,
+      "Sign out",
+      DESK_SENTENCE,
+      "Desk Page Elsewhere Notes",
+      `Desk Page Other Issuer Ltd · loan notes · ${CARD_WORDS.supply} 1,000 · ${CARD_WORDS.notYetTokenised}`,
+      "mediator",
     ]);
+    expect(elsewhere).not.toContain(CHAIN.code);
+    expect(elsewhere).not.toContain(CARD_WORDS.chainAsset);
   });
 
-  it("opens for a member who holds no seat, lists nothing, and says why", async () => {
-    const html = await open(PERSON.member, SLUG.here);
-    expect(words(html)).toEqual([EMPTY_DESK]);
+  it("opens for a member who holds no seat — her display name in the header, no cards, and why", async () => {
+    const html = await open("member", SLUG.here);
+    expect(words(html)).toEqual([NAME.here, "Member M.", "Sign out", DESK_SENTENCE, EMPTY_DESK]);
     expect(html).not.toContain("<li");
+    expect(html).not.toContain(EMAIL.member);
   });
 
   it("refuses an operator the person holds nothing in exactly as one that does not exist", async () => {
-    await expect(open(PERSON.stranger, SLUG.here)).rejects.toThrow("NEXT_NOT_FOUND");
-    await expect(open(PERSON.stranger, SLUG.nowhere)).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(open("stranger", SLUG.here)).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(open("stranger", SLUG.nowhere)).rejects.toThrow("NEXT_NOT_FOUND");
     // A member of one operator is a stranger at the other.
-    await expect(open(PERSON.member, SLUG.elsewhere)).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(open("member", SLUG.elsewhere)).rejects.toThrow("NEXT_NOT_FOUND");
 
     // And what Next renders for it is the one sentence, with nothing beside it.
     expect(words(renderToStaticMarkup(<DeskNotFound />))).toEqual([REFUSAL]);

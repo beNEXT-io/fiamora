@@ -1,15 +1,17 @@
 /**
- * THE DESKS, PER PERSONA, AS PICTURES — and as a check (SPEC-0005 C1a).
+ * THE DESKS, PER PERSONA, AS PICTURES — and as a check (SPEC-0005 C1a, C1b).
  *
- *   pnpm shots        # after: FIXTURE_DATABASE=<name> pnpm fixture:desk
+ *   FIXTURE_DATABASE=<name> pnpm fixture:desk   # first — plants, and unseats
+ *   pnpm shots
  *
  * # What it does
  *
- * Boots the dev server, signs in as each of the fixture's four people THROUGH
- * THE SIGN-IN PAGE, in a browser — the address typed, the code read from the
- * server's own terminal, which is the stub provider's delivery channel, and
- * typed back — opens both operators' desks as each of them, and saves one PNG
- * per line of the brief's checklist that has a screen, under `docs/gates/c1a/`.
+ * Boots the dev server, signs in as each of the fixture's four people and
+ * one stranger THROUGH THE SIGN-IN PAGE, in a browser — the address typed,
+ * the code read from the server's own terminal, which is the stub provider's
+ * delivery channel, and typed back — photographs THE PAGE SIGN-IN LANDS ON,
+ * then opens the desks and the chooser as each of them, and saves one PNG per
+ * line of the brief's checklist that has a screen, under `docs/gates/c1b/`.
  *
  * THE STUB IS NOT WEAKENED to make this possible: no fixed code, no bypass, no
  * cookie forged by the script. The session each picture is taken under is one
@@ -20,37 +22,44 @@
  * A picture of the wrong thing is worse than no picture, so every shot states
  * what the page must say and the run FAILS where it does not:
  *
+ *   - where sign-in landed — the path, per persona (C1b's rule);
  *   - the HTTP status Next sent — which the vitest suite cannot see;
  *   - the words in `<main>`, line for line, as the brief's checklist has them;
- *   - what must NOT be in the page's source: the other operator's assets. The
- *     source is the markup PLUS the Flight payload, decoded and re-joined
+ *   - what must NOT be in the page's source: the other operator's assets, and
+ *     on a chooser the desk of a venue the person only invests at. The source
+ *     is the markup PLUS the Flight payload, decoded and re-joined
  *     (`pageSource`, rule 30) — a server component's props are published even
  *     where nothing renders them (rule 19);
  *   - that the refusal at an operator the person holds nothing in, and at an
- *     operator that does not exist, are the same status and the same words.
+ *     operator that does not exist, are the same status, the same words and
+ *     THE SAME BYTES: the four refusal pictures are hashed and must agree.
+ *
+ * # The stranger
+ *
+ * A per-run address nobody has used, so sign-in finds no standing and
+ * provisions a tenant as it always has (click 7). Swept at the end through
+ * the smoke's own sweep, with its check broader than its delete.
  *
  * # What it is not
  *
  * NOT PART OF THE GATE, and it never will be: it needs the fixture in the
- * developer's own database, it writes files into the tree, and it signs four
- * people in — which, as sign-in stands today, provisions a tenant for each of
- * them that has no membership (Priya and Tom). That is the app's behaviour,
- * not this script's; C1b's landing rules are where it changes.
- *
- * STOP ANY RUNNING DEV SERVER FIRST. This boots its own, because the codes
- * arrive on the server's stdout and only a parent can read a child's; two dev
- * servers over one `.next` corrupt each other.
+ * developer's own database, it writes files into the tree, and it signs five
+ * people in. STOP ANY RUNNING DEV SERVER FIRST. This boots its own, because
+ * the codes arrive on the server's stdout and only a parent can read a
+ * child's; two dev servers over one `.next` corrupt each other.
  *
  * WebKit, because it is the engine `pnpm smoke:webkit` already requires
  * (`pnpm exec playwright install webkit`) — nothing further to install.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { webkit } from "@playwright/test";
 
 import { assert, createHarness } from "./_harness.mjs";
 import { pageSource } from "./_page-source.mjs";
+import { sweepFixtures } from "./sweep-fixtures.mjs";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 
@@ -61,39 +70,83 @@ const ORIGIN = `http://localhost:${PORT}`;
 // that was meant to fail.
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c1a");
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c1b");
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
 
 const REFUSAL = ["You hold no seat here."];
-const EMPTY_DESK = ["You belong to this operator but hold no seat on any of its assets."];
+const EMPTY_DESK = "You belong to this operator but hold no seat on any of its assets.";
+const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
+const SEATS = "Where you hold seats";
+const INVEST = "Where you invest";
+const NONE = "None.";
+const SIGN_OUT = "Sign out";
+
+const A = "Walkthrough Ordinaries";
+const A_LINE = "Walkthrough Holdings Ltd · ordinary shares · supply 5,000 · not yet tokenised";
+const B = "Riverside Loan Notes";
+const B_LINE = "Riverside Developments Ltd · loan notes · supply 1,000 · not yet tokenised";
+const C = "Cinecity Fund units";
+const C_LINE = "Cinecity Fund LP · fund units · supply 100,000 · not yet tokenised";
+
 const HALFORD_ONLY = ["Walkthrough Ordinaries", "Riverside Loan Notes", "Halford Demo"];
 const ABC_ONLY = ["Cinecity", "ABC Fintech"];
 const EVERY_NAME = [...HALFORD_ONLY, ...ABC_ONLY];
+// A chooser lists operators and venues, never assets.
+const ASSET_NAMES = ["Walkthrough", "Riverside", "Cinecity"];
+
+// One address nobody has used: the stranger of click 7.
+const STRANGER = `stranger-${randomUUID().slice(0, 6)}@halford.demo`;
 
 /**
- * The shots, in the order of the brief's checklist. `says` is `<main>`'s text,
- * line for line; `never` is what the page's SOURCE must not contain.
+ * The people, in the order of the brief's checklist. `landing` is where sign-in
+ * must put them; `says` is `<main>`'s text, line for line; `never` is what the
+ * page's SOURCE must not contain.
  */
 const PEOPLE = [
   {
     who: "priya",
     email: "priya@halford.demo",
+    landing: {
+      click: "02",
+      path: "/o",
+      says: ["Priya S.", "priya@halford.demo", SIGN_OUT, SEATS, "Halford Demo Ltd · mediator on 2 · auditor on 1", "ABC Fintech Ltd · mediator on 1", INVEST, NONE],
+      never: ASSET_NAMES,
+    },
     shots: [
       {
-        click: "02",
+        click: "03",
         path: "/o/halford-demo/desk",
         status: 200,
-        says: ["Walkthrough Ordinaries · mediator", "Riverside Loan Notes · mediator, auditor"],
+        says: ["Halford Demo Ltd", "Priya S.", SIGN_OUT, SENTENCE, A, A_LINE, "mediator", B, B_LINE, "mediator · auditor"],
         never: ABC_ONLY,
       },
-      { click: "03", path: "/o/abc-fintech/desk", status: 200, says: ["Cinecity Fund units · mediator"], never: HALFORD_ONLY },
+      {
+        click: "03b",
+        path: "/o/abc-fintech/desk",
+        status: 200,
+        says: ["ABC Fintech Ltd", "Priya S.", SIGN_OUT, SENTENCE, C, C_LINE, "mediator"],
+        never: HALFORD_ONLY,
+      },
     ],
   },
   {
     who: "tom",
     email: "tom@halford.demo",
+    landing: {
+      click: "04",
+      path: "/o/halford-demo/desk",
+      says: ["Halford Demo Ltd", "Tom R.", SIGN_OUT, SENTENCE, A, A_LINE, "auditor"],
+      never: ["Riverside", ...ABC_ONLY],
+    },
     shots: [
-      { click: "04", path: "/o/halford-demo/desk", status: 200, says: ["Walkthrough Ordinaries · auditor"], never: ["Riverside", ...ABC_ONLY] },
+      {
+        click: "04b",
+        path: "/o",
+        status: 200,
+        says: ["Tom R.", "tom@halford.demo", SIGN_OUT, SEATS, "Halford Demo Ltd · auditor on 1", INVEST, "ABC Fintech"],
+        // The venue is where he invests, never a desk he could open.
+        never: [...ASSET_NAMES, "/o/abc-fintech/desk"],
+      },
       { click: "05", path: "/o/abc-fintech/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
       { click: "06", path: "/o/nobody-here/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
     ],
@@ -101,26 +154,44 @@ const PEOPLE = [
   {
     who: "ade",
     email: "ade@abc.demo",
+    landing: {
+      click: "05",
+      path: "/o/abc-fintech/desk",
+      says: ["ABC Fintech Ltd", "Ade O.", SIGN_OUT, SENTENCE, EMPTY_DESK],
+      never: ["Cinecity", ...HALFORD_ONLY],
+    },
     shots: [
-      { click: "07", path: "/o/abc-fintech/desk", status: 200, says: EMPTY_DESK, never: ["Cinecity", ...HALFORD_ONLY] },
+      {
+        click: "05b",
+        path: "/o",
+        status: 200,
+        says: ["Ade O.", "ade@abc.demo", SIGN_OUT, SEATS, "ABC Fintech Ltd · owner · no seat", INVEST, NONE],
+        never: ASSET_NAMES,
+      },
       { click: "07b", path: "/o/halford-demo/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
     ],
   },
   {
     who: "martin",
     email: "martin@halford.demo",
+    landing: {
+      click: "06",
+      path: "/o/halford-demo/desk",
+      says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, SENTENCE, A, A_LINE, "issuer · mediator", B, B_LINE, "mediator"],
+      never: ABC_ONLY,
+    },
     shots: [
-      {
-        click: "08",
-        path: "/o/halford-demo/desk",
-        status: 200,
-        says: ["Walkthrough Ordinaries · issuer, mediator", "Riverside Loan Notes · mediator"],
-        never: ABC_ONLY,
-      },
       { click: "08b", path: "/o/abc-fintech/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
       // The legacy path, as it always has: only that it opens, and for whom.
       { click: "08c", path: "/signed-in/issuance", status: 200, contains: ["Halford Demo Ltd"], never: ABC_ONLY },
     ],
+  },
+  {
+    who: "stranger",
+    email: STRANGER,
+    // Nothing at all: the legacy page, and a tenant of their own, as today.
+    landing: { click: "07", path: "/signed-in", contains: [STRANGER], never: EVERY_NAME },
+    shots: [],
   },
 ];
 
@@ -148,13 +219,13 @@ process.on("exit", shutdown);
 process.on("SIGINT", () => process.exit(130));
 
 /**
- * Signs in through the page, as a person does, and closes that page.
+ * Signs in through the page, as a person does, and returns the page AS IT
+ * LANDED — wherever sign-in sent it.
  *
- * A server action's redirect is a CLIENT navigation: the address changes to
- * `/signed-in` before the page behind it has arrived. A `goto` issued then is
- * interrupted by the navigation still in flight — so this waits for the
- * landing to settle, and every shot is taken in a page of its own, in the same
- * context, where the session cookie already is.
+ * A server action's redirect is a CLIENT navigation: the address changes
+ * before the page behind it has arrived, so this waits for the address to
+ * leave `/sign-in` and for the landing to settle. Every later shot is taken in
+ * a page of its own, in the same context, where the session cookie already is.
  */
 async function signIn(context, email) {
   const page = await context.newPage();
@@ -166,9 +237,9 @@ async function signIn(context, email) {
   const code = await waitForCode(from);
   await page.fill('input[name="code"]', code);
   await page.click('button:has-text("Sign in")');
-  await page.waitForURL("**/signed-in**");
+  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"), { timeout: 15_000 });
   await page.waitForLoadState("networkidle");
-  await page.close();
+  return page;
 }
 
 const words = (text) =>
@@ -176,6 +247,36 @@ const words = (text) =>
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+
+/** The checks every picture passes before it is taken, and the picture. */
+async function check(page, shot, where, status) {
+  const said = words(await page.locator("main").innerText());
+  const source = pageSource(await page.content(), "dev");
+  if (status !== undefined) {
+    assert(
+      status === shot.status,
+      `${where}: status ${status}, expected ${shot.status}` +
+        (status === 404 && shot.status === 200
+          ? " — is the fixture planted in the database the dev server reads? (FIXTURE_DATABASE=<name> pnpm fixture:desk)"
+          : ""),
+    );
+  }
+  if (shot.says) {
+    assert(
+      JSON.stringify(said) === JSON.stringify(shot.says),
+      `${where}: the page says ${JSON.stringify(said)}, expected ${JSON.stringify(shot.says)}`,
+    );
+  }
+  for (const phrase of shot.contains ?? []) {
+    assert(said.some((line) => line.includes(phrase)), `${where}: "${phrase}" is not on the page`);
+  }
+  for (const phrase of shot.never) {
+    assert(!source.includes(phrase), `${where}: "${phrase}" is in the page's source, and must not be`);
+  }
+  return said;
+}
+
+const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 try {
   mkdirSync(OUT, { recursive: true });
@@ -188,57 +289,55 @@ try {
 
   for (const person of PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-    await signIn(context, person.email);
-    log(`signed in as ${person.email}, through the page`);
+
+    // THE LANDING — the page sign-in put them on, photographed as it landed.
+    const landed = await signIn(context, person.email);
+    const landedPath = new URL(landed.url()).pathname;
+    assert(
+      landedPath === person.landing.path,
+      `${person.who}: sign-in landed on ${landedPath}, expected ${person.landing.path}`,
+    );
+    const where = `${person.who} landing on ${landedPath}`;
+    const said = await check(landed, person.landing, where);
+    const landingFile = `${person.landing.click}-${person.who}-landing-${landedPath.replace(/^\//, "").replace(/\//g, "-") || "root"}.png`;
+    await landed.screenshot({ path: path.join(OUT, landingFile), fullPage: true });
+    await landed.close();
+    taken += 1;
+    log(`✓ ${person.landing.click} ${where} — ${said.slice(0, 3).join(" | ")} → ${SHOWN}/${landingFile}`);
 
     for (const shot of person.shots) {
       const page = await context.newPage();
       const response = await page.goto(`${ORIGIN}${shot.path}`, { waitUntil: "networkidle" });
       const status = response?.status();
-      const said = words(await page.locator("main").innerText());
-      const source = pageSource(await page.content(), "dev");
-      const where = `${person.who} at ${shot.path}`;
-
-      assert(
-        status === shot.status,
-        `${where}: status ${status}, expected ${shot.status}` +
-          (status === 404 && shot.status === 200
-            ? " — is the fixture planted in the database the dev server reads? (FIXTURE_DATABASE=<name> pnpm fixture:desk)"
-            : ""),
-      );
-      if (shot.says) {
-        assert(
-          JSON.stringify(said) === JSON.stringify(shot.says),
-          `${where}: the page says ${JSON.stringify(said)}, expected ${JSON.stringify(shot.says)}`,
-        );
-      }
-      for (const phrase of shot.contains ?? []) {
-        assert(said.some((line) => line.includes(phrase)), `${where}: "${phrase}" is not on the page`);
-      }
-      for (const phrase of shot.never) {
-        assert(!source.includes(phrase), `${where}: "${phrase}" is in the page's source, and must not be`);
-      }
-      if (shot.refusal) refusals.push({ where, status, said: JSON.stringify(said) });
-
+      const at = `${person.who} at ${shot.path}`;
+      const lines = await check(page, shot, at, status);
       const file = `${shot.click}-${person.who}-${shot.path.replace(/^\//, "").replace(/\//g, "-")}.png`;
       await page.screenshot({ path: path.join(OUT, file), fullPage: true });
       await page.close();
       taken += 1;
-      log(`✓ ${shot.click} ${where} — ${status} — ${said.slice(0, 3).join(" | ")} → ${SHOWN}/${file}`);
+      if (shot.refusal) refusals.push({ where: at, status, said: JSON.stringify(lines), file: path.join(OUT, file) });
+      log(`✓ ${shot.click} ${at} — ${status} — ${lines.slice(0, 3).join(" | ")} → ${SHOWN}/${file}`);
     }
     await context.close();
   }
 
   // ONE REFUSAL. Every one taken above — another operator's desk, nobody's
-  // desk, as four different people — is the same status and the same words.
+  // desk, as four different people — is the same status, the same words and
+  // the same bytes.
   const [first, ...rest] = refusals;
+  const sum = sha256(first.file);
   for (const other of rest) {
     assert(
       other.status === first.status && other.said === first.said,
       `the refusal at ${other.where} (${other.status} ${other.said}) is not the refusal at ${first.where} (${first.status} ${first.said})`,
     );
+    const otherSum = sha256(other.file);
+    assert(
+      otherSum === sum,
+      `the refusal picture at ${other.where} (${otherSum.slice(0, 16)}…) is not the picture at ${first.where} (${sum.slice(0, 16)}…)`,
+    );
   }
-  log(`✓ ${refusals.length} refusals, one answer: ${first.status} ${first.said}`);
+  log(`✓ ${refusals.length} refusals, one answer: ${first.status} ${first.said} — one picture, sha256 ${sum}`);
   console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/\n`);
 } catch (cause) {
   console.error(`\n✗ SHOTS FAILED: ${cause instanceof Error ? cause.message : cause}\n`);
@@ -247,4 +346,12 @@ try {
 } finally {
   await browser?.close();
   shutdown();
+  // The stranger — and the tenant sign-in gave them — leave with the run.
+  await sweepFixtures({
+    url: process.env.MIGRATION_DATABASE_URL,
+    deleteEmailLike: "stranger-%@halford.demo",
+    checkEmailLike: "stranger-%",
+    checkLabelLike: "stranger-%",
+    log,
+  });
 }

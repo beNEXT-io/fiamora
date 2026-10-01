@@ -525,6 +525,299 @@ export function deskSentence(desk: Desk): string | null {
 }
 
 /* ------------------------------------------------------------------ */
+/* The desk's cards, a person's standing, the landing (SPEC-0005 C1b) */
+/* ------------------------------------------------------------------ */
+
+import { formatTokenAmount } from "./token-amount";
+
+export { formatTokenAmount };
+
+/** One card of a desk: an asset, its facts, and what the person holds on it. */
+export interface DeskCard {
+  assetId: string;
+  name: string;
+  /** The legal entity's name — ADR-0012: the operator runs the desk, the entity issues. */
+  issuerOfRecord: string;
+  /** The instrument in the reader's words: ordinary shares · loan notes · fund units · revenue share · other. */
+  instrument: string;
+  /** The supply through the one formatter, exactly `decimals` places. */
+  supply: string;
+  /** The chain row's facts when one exists, else null — "not yet tokenised". */
+  chain: { onChainAssetId: number; code: string } | null;
+  /** In the order of `SEAT_ROLES`, whatever order they were granted in. */
+  roles: SeatRole[];
+}
+
+/** The instrument in the reader's words, from `assets.instrument_type`. */
+const INSTRUMENT_WORDS: Record<(typeof assets.$inferSelect)["instrumentType"], string> = {
+  equity_share: "ordinary shares",
+  bond_note: "loan notes",
+  fund_unit: "fund units",
+  revenue_share: "revenue share",
+  other: "other",
+};
+
+/**
+ * What a desk renders by: one card per asset the person holds a seat on in
+ * this operator, oldest asset first — the asset's name, its issuer of record
+ * (the legal entity, ADR-0012: the operator runs the desk, the entity
+ * issues), its instrument in words, its supply through the one formatter,
+ * the chain row's facts when it has one, and the person's roles on it.
+ *
+ * THE SEATS ARE THE RESOLVER'S, as `listDeskLines`'s are: `seats` is not read
+ * again, so what a request lists and what it was admitted by are the same
+ * rows. And THE READ RUNS UNDER THE DESK'S TENANT, which is the whole check:
+ * an asset of another tenant is not a row under this context, nor is its
+ * issuer of record — the join finds nothing to join — so a desk that names an
+ * asset this tenant cannot see is refused in the same sentence as every other
+ * refusal, whether the asset is another operator's or nobody's.
+ *
+ * THE CHAIN FACTS COME THROUGH `chain`'S SEAM, never from its table: the
+ * order's sentence reads "the chain_assets row if one exists", and the row
+ * is `chain`'s (iron rule 5, the ownership guard). `chainAssetsByAsset` reads
+ * the tenant's chain rows under the same tenant context, keyed by asset, so
+ * the belt is the same belt: another tenant's chain row is not a row either.
+ *
+ * THE SUPPLY'S EXPONENT IS READ, NEVER ASSUMED (I-13): the chain row's
+ * `decimals` when the asset is tokenised, and zero when it is not — an
+ * untokenised supply is a count of whole units, which the formatter prints
+ * with no places. The chain row's `supply` is not what is shown: the card is
+ * about the asset the operator issued, and `assets.total_supply` is the
+ * issuer's figure; whether the chain agrees is the auditor's question (C3).
+ * A chain row whose `on_chain_asset_id` is still null — the burst not yet
+ * through — reads as not yet tokenised: there is no number to print.
+ */
+export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
+  const input = parse(deskSchema, desk);
+  const assetIds = [...new Set(input.seats.map((held) => held.assetId))];
+  if (assetIds.length === 0) return [];
+
+  const rows = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({
+        id: assets.id,
+        name: assets.name,
+        instrumentType: assets.instrumentType,
+        totalSupply: assets.totalSupply,
+        issuerOfRecord: legalEntities.legalName,
+      })
+      .from(assets)
+      .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
+      .where(inArray(assets.id, assetIds))
+      .orderBy(assets.createdAt, assets.id),
+  );
+  if (rows.length !== assetIds.length) throw new DeskRefusal();
+
+  const onChain = await new ChainSeam().chainAssetsByAsset(input.tenantId);
+
+  return rows.map((row) => {
+    const chain = onChain.get(row.id);
+    const tokenised = chain !== undefined && chain.onChainAssetId !== null;
+    return {
+      assetId: row.id,
+      name: row.name,
+      issuerOfRecord: row.issuerOfRecord,
+      instrument: INSTRUMENT_WORDS[row.instrumentType],
+      supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
+      chain: tokenised ? { onChainAssetId: chain.onChainAssetId as number, code: chain.code } : null,
+      roles: SEAT_ROLES.filter((role) =>
+        input.seats.some((held) => held.assetId === row.id && held.role === role),
+      ),
+    };
+  });
+}
+
+/** An operator the person holds a live seat or a membership at, and what they hold there. */
+export interface OperatorStanding {
+  tenantId: string;
+  name: string;
+  slug: string;
+  /** Live seats by role — the count of assets the person holds that role on. */
+  seats: Record<SeatRole, number>;
+  membership: MembershipRole | null;
+}
+
+/** A venue the person holds a participation on. */
+export interface VenueStanding {
+  marketplaceId: string;
+  name: string;
+  slug: string;
+}
+
+/** Everything a person stands in, read under their own context. */
+export interface Standing {
+  /** Oldest operator first. */
+  operators: OperatorStanding[];
+  /** Oldest venue first. */
+  venues: VenueStanding[];
+}
+
+/**
+ * Everything a person stands in (SPEC-0005 C1b): the operators they hold a
+ * LIVE seat or a membership at, and the venues they hold a participation on.
+ *
+ * READ AS `resolveDesk` READS, and for the same reason: first the person's
+ * own rows under `withUser` ALONE — the self-read policies on `seats`,
+ * `memberships` and `participations` are what make that lawful before any
+ * tenant is bound — then every tenant those rows name under ITS OWN context,
+ * for its name and slug, all of them whatever the caller wants with the
+ * answer. Nothing here looks a tenant up by anything but the person's rows.
+ *
+ * A revoked seat is not standing: it is not read. A participation is standing
+ * at a VENUE, never at an operator — the investor's seat is derived (charter
+ * §2), and Tom's participation on ABC's marketplace must not open ABC's desk
+ * (C1a's decoy 2), so the venue card lives on the chooser, not on a desk.
+ *
+ * Seats are counted by role as ASSETS held — the live unique is per (asset,
+ * person, role), so a count of rows is a count of assets. Membership is the
+ * strongest of a person's rows at that operator, as the desk's is.
+ *
+ * ORDERED OLDEST FIRST, operators and venues alike — the desk's own
+ * convention for its assets — and never by name or by id: the brief's click
+ * 2 lists Halford Demo, the older operator, before ABC Fintech.
+ */
+export async function listStanding(userId: string): Promise<Standing> {
+  const person = parse(z.string().uuid(), userId);
+
+  const own = await withUser(person, async (tx) => ({
+    seats: await tx
+      .select({ tenantId: seats.tenantId, assetId: seats.assetId, role: seats.role })
+      .from(seats)
+      .where(and(eq(seats.userId, person), isNull(seats.revokedAt))),
+    memberships: await tx
+      .select({ tenantId: memberships.tenantId, role: memberships.role })
+      .from(memberships)
+      .where(eq(memberships.userId, person)),
+    participations: await tx
+      .select({ tenantId: participations.tenantId, marketplaceId: participations.marketplaceId })
+      .from(participations)
+      .where(eq(participations.userId, person)),
+  }));
+
+  const operatorIds = [...new Set([...own.seats, ...own.memberships].map((row) => row.tenantId))].sort();
+  const operators: (OperatorStanding & { createdAt: Date })[] = [];
+  for (const tenantId of operatorIds) {
+    const [named] = await withTenant(tenantId, (tx) =>
+      tx
+        .select({ name: tenants.name, slug: tenants.slug, createdAt: tenants.createdAt })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId)),
+    );
+    // Unreachable while every tenant_id has its foreign key: a row of the
+    // person's names a tenant that exists. Loud rather than skipped, because
+    // a desk the chooser silently dropped is a desk nobody can reach.
+    if (!named) throw new Error(`a tenant the person's own rows name is not readable under its own context`);
+    const held = own.seats.filter((seat) => seat.tenantId === tenantId);
+    const assetsHeldAs = (role: SeatRole) =>
+      new Set(held.filter((seat) => seat.role === role).map((seat) => seat.assetId)).size;
+    operators.push({
+      tenantId,
+      name: named.name,
+      slug: named.slug,
+      seats: { issuer: assetsHeldAs("issuer"), mediator: assetsHeldAs("mediator"), auditor: assetsHeldAs("auditor") },
+      membership: strongest(
+        own.memberships.filter((row) => row.tenantId === tenantId).map((row) => row.role),
+      ),
+      createdAt: named.createdAt,
+    });
+  }
+
+  const venueIdsByTenant = new Map<string, Set<string>>();
+  for (const row of own.participations) {
+    venueIdsByTenant.set(row.tenantId, (venueIdsByTenant.get(row.tenantId) ?? new Set()).add(row.marketplaceId));
+  }
+  const venues: (VenueStanding & { createdAt: Date })[] = [];
+  for (const [tenantId, venueIds] of [...venueIdsByTenant.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const rows = await withTenant(tenantId, (tx) =>
+      tx
+        .select({ marketplaceId: marketplaces.id, name: marketplaces.name, slug: marketplaces.slug, createdAt: marketplaces.createdAt })
+        .from(marketplaces)
+        .where(inArray(marketplaces.id, [...venueIds])),
+    );
+    if (rows.length !== venueIds.size) throw new Error(`a venue the person's own rows name is not readable under its tenant`);
+    venues.push(...rows);
+  }
+
+  const oldestFirst = <T extends { createdAt: Date }>(key: (row: T) => string) => (a: T, b: T) =>
+    a.createdAt.getTime() - b.createdAt.getTime() || (key(a) < key(b) ? -1 : 1);
+  return {
+    operators: operators
+      .sort(oldestFirst((row) => row.tenantId))
+      .map((row) => ({
+        tenantId: row.tenantId,
+        name: row.name,
+        slug: row.slug,
+        seats: row.seats,
+        membership: row.membership,
+      })),
+    venues: venues
+      .sort(oldestFirst((row) => row.marketplaceId))
+      .map((row) => ({ marketplaceId: row.marketplaceId, name: row.name, slug: row.slug })),
+  };
+}
+
+/** Where sign-in lands a person: a desk, the chooser, a venue, or the legacy page. */
+export type Landing = "/o" | "/signed-in" | `/o/${string}/desk` | `/m/${string}`;
+
+/**
+ * Where sign-in lands a person (SPEC-0005 C1b, the brief's rule): any seat or
+ * membership at exactly one operator → that desk; at several → the chooser;
+ * none, but a participation on exactly one venue → that venue; on several →
+ * the chooser; nothing at all → the legacy page, where sign-in provisions a
+ * tenant as it always has. One function, used by sign-in's completion and by
+ * `/sign-in`'s "already signed in" redirect, so the two cannot disagree.
+ *
+ * The invite flow is not here: an invitee's landing is the venue the hop
+ * cookie names, decided before this is asked (`sign-in/page.tsx`, THE FORK).
+ *
+ * The slug is encoded as the join route encodes the one it writes — a belt;
+ * slugs are validated on write and compared, never parsed, on the way back.
+ */
+export async function landingFor(userId: string): Promise<Landing> {
+  const { operators, venues } = await listStanding(userId);
+  const [operator] = operators;
+  if (operator && operators.length === 1) return `/o/${encodeURIComponent(operator.slug)}/desk`;
+  if (operators.length > 1) return "/o";
+  const [venue] = venues;
+  if (venue && venues.length === 1) return `/m/${encodeURIComponent(venue.slug)}`;
+  if (venues.length > 1) return "/o";
+  return "/signed-in";
+}
+
+/** The operator a desk belongs to — its name for the header, its slug for the address. */
+export interface DeskOperator {
+  name: string;
+  slug: string;
+}
+
+/**
+ * The operator a desk belongs to, read under the desk's own tenant: the
+ * `tenants` row is policied on its own id, so nothing but that context can
+ * read it, and a desk `resolveDesk` made always can. A desk that cannot is
+ * not one it made, and is refused in the one sentence.
+ */
+export async function readDeskOperator(desk: Desk): Promise<DeskOperator> {
+  const input = parse(deskSchema, desk);
+  const [row] = await withTenant(input.tenantId, (tx) =>
+    tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants).where(eq(tenants.id, input.tenantId)),
+  );
+  if (!row) throw new DeskRefusal();
+  return row;
+}
+
+/**
+ * How a person is named on a page: their display name, or null when they have
+ * none — the caller falls back to the session's email. `users` is the global
+ * identity table and carries no RLS (the 0001 migration), so this is a plain
+ * read, as `getOrCreateUserFromOidc`'s is.
+ */
+export async function displayNameOf(userId: string): Promise<string | null> {
+  const person = parse(z.string().uuid(), userId);
+  const [row] = await db.select({ displayName: users.displayName }).from(users).where(eq(users.id, person));
+  return row?.displayName ?? null;
+}
+
+/* ------------------------------------------------------------------ */
 /* Marketplaces                                                        */
 /* ------------------------------------------------------------------ */
 

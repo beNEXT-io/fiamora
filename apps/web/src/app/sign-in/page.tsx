@@ -15,7 +15,9 @@ import {
   startSignIn,
 } from "@/auth";
 import {
+  type Landing,
   getOrCreateUserFromOidc,
+  landingFor,
   provisionTenantForUser,
   recordTenantCreated,
 } from "@/modules/platform";
@@ -108,7 +110,10 @@ export default async function SignInPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  if (await getSession()) redirect("/signed-in");
+  // Already signed in: where their standing says, as the completion sends
+  // them — one function for both, so the two cannot disagree (SPEC-0005 C1b).
+  const signedIn = await getSession();
+  if (signedIn) redirect(await landingFor(signedIn.userId));
 
   const parsed = searchParamsSchema.safeParse(await searchParams);
   const { error, sent, flow } = parsed.success ? parsed.data : {};
@@ -216,7 +221,7 @@ export default async function SignInPage({
      * wrong for an invitee: an investor's relationship with a venue is a
      * participation, and they must never be handed a tenant.
      *
-     * Three cases, and the third is why the marker exists:
+     * Four cases, and the third is why the marker exists:
      *
      *   marker + cookie   → the invite path. No tenant, and this returns them to
      *                       the venue the cookie names, where the invest route
@@ -234,7 +239,19 @@ export default async function SignInPage({
      *                       Falling through to the issuer path would silently
      *                       make them an operator — invariant 1 failing quietly,
      *                       which is far worse than an error they can act on.
-     *   no marker         → the issuer path, exactly as before.
+     *   no marker, and    → THE LANDING (SPEC-0005 C1b). A person who already
+     *   standing            holds a seat, a membership or a participation is
+     *                       sent where that standing says — their one desk,
+     *                       the chooser, or their venue — and is NEVER handed
+     *                       a tenant. Sign-in used to provision one for anyone
+     *                       without a membership, which is right for a
+     *                       stranger and was wrong for Priya and Tom, each
+     *                       given an empty operator of their own by the C1a
+     *                       walkthrough (M3 log row 31). `landingFor` is asked
+     *                       first; provisioning runs only when it answers
+     *                       `/signed-in`.
+     *   no marker, nothing → the issuer path, exactly as before: a tenant of
+     *                       their own, and the legacy page.
      *
      * The marker is not a secret and does not need to be: it carries no
      * authority. It says which situation this is, so the ambiguous one can fail
@@ -258,21 +275,29 @@ export default async function SignInPage({
     const hop = wantsInvite ? await readInviteHop() : null;
     if (wantsInvite && !hop) redirect("/sign-in?error=invite_lost");
 
+    // Decided inside the `try` because it reads the database, and carried out
+    // of it because `redirect()` throws: the one redirect is below the catch.
+    let landing: Landing = "/signed-in";
     try {
       // Identical to what the old callback route did, and still unconditional:
-      // each of these is idempotent, and calling recordTenantCreated on every
-      // sign-in is what repairs an event lost between two transactions.
+      // the user row is idempotent whatever their standing.
       const { userId } = await getOrCreateUserFromOidc(identity);
 
       if (!wantsInvite) {
-        // Idempotent, and calling recordTenantCreated on every sign-in is what
-        // repairs an event lost between two transactions.
-        const { tenantId } = await provisionTenantForUser({ userId, email: identity.email });
-        await recordTenantCreated({
-          tenantId,
-          userId,
-          name: identity.email.split("@")[0] ?? "tenant",
-        });
+        landing = await landingFor(userId);
+        if (landing === "/signed-in") {
+          // Nothing at all: a tenant of their own, as before. Idempotent, and
+          // calling recordTenantCreated here is what repairs an event lost
+          // between the two transactions — for as long as this person's only
+          // standing is the tenant it just made, which is exactly the case
+          // in which a crash could have lost it.
+          const { tenantId } = await provisionTenantForUser({ userId, email: identity.email });
+          await recordTenantCreated({
+            tenantId,
+            userId,
+            name: identity.email.split("@")[0] ?? "tenant",
+          });
+        }
       }
 
       const session = await createSession({ ...identity, userId });
@@ -286,17 +311,20 @@ export default async function SignInPage({
       redirect("/sign-in?error=failed");
     }
 
-    // An invitee goes back to their venue; everyone else to the issuer surface.
+    // An invitee goes back to their venue; everyone else where their standing
+    // says — their desk, the chooser, their venue, or the issuer surface with
+    // a tenant of their own.
     //
-    // `/signed-in` for BOTH is what stranded them: it is the operator's page,
-    // it shows an invitee nothing they can use, and there is no link from it to
-    // the venue they were joining. The invest route redeems the token on
-    // arrival, so this hands the journey straight back to where it was.
+    // `/signed-in` for BOTH is what stranded the invitee: it is the operator's
+    // page, it shows an invitee nothing they can use, and there is no link
+    // from it to the venue they were joining. The invest route redeems the
+    // token on arrival, so this hands the journey straight back to where it
+    // was.
     //
     // The slug came through `readInviteHop`'s pattern, so it cannot carry a path
     // or a scheme; the encode below is belt to those braces, and matches the join
     // route that wrote it.
-    redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : "/signed-in");
+    redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : landing);
   }
 
   return (

@@ -18,6 +18,13 @@
  *   IT LEAVES WHAT IT FINDS. A person who signed in before the fixture ran is
  *   found by their address and keeps the id they were given.
  *
+ *   IT UNSEATS, NARROWLY (C1b). A membership of one of its people in a tenant
+ *   that is not one of its operators and holds nothing else is deleted and
+ *   named; a stray tenant holding anything else is left and named with what
+ *   it holds; the fixture's own operators are never touched; a second run
+ *   finds nothing to unseat. The decoy is the tenant with one asset: a
+ *   tidy-up that counted memberships alone would sweep it.
+ *
  * This file's own namespace (rule 27): ids `de5c7e57-…`, slugs
  * `fixture-test-…`, addresses `…fixture-test.invalid`.
  */
@@ -30,7 +37,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DeskRefusal, listDeskLines, resolveDesk } from "@/modules/platform";
-import { deskFixture, describeFixture, plant, readBack, refusal } from "../fixture-desk.mjs";
+import { deskFixture, describeFixture, plant, readBack, refusal, unseat } from "../fixture-desk.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(here, "..", "fixture-desk.mjs");
@@ -190,7 +197,7 @@ describe("what it plants — the brief's list, under this file's names", () => {
     const tenants = (
       await owner.query(`select id from tenants where slug like 'fixture-test-%'`)
     ).rows.map((row) => row.id);
-    for (const table of ["seats", "participations", "invitations", "marketplaces", "assets", "legal_entities", "memberships"]) {
+    for (const table of ["events", "seats", "participations", "invitations", "marketplaces", "assets", "legal_entities", "memberships"]) {
       await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
     }
     await owner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
@@ -314,6 +321,128 @@ describe("what it plants — the brief's list, under this file's names", () => {
     expect(rows).toEqual([{ rows: 2, live: 1 }]);
     // And the desks read as they did.
     expect(third.held).toEqual(first.held);
+  });
+
+  describe("the tidy-up — unseat", () => {
+    const STRAY = {
+      // Priya's: one membership and nothing else — unseated.
+      empty: { id: "de5c7e57-aaaa-4000-8000-000000000001", slug: "fixture-test-stray-empty" },
+      // Tom's: one membership AND an asset with its issuer — left, and named.
+      holding: { id: "de5c7e57-aaaa-4000-8000-000000000002", slug: "fixture-test-stray-holding" },
+    };
+    const ENTITY = "de5c7e57-aaaa-4000-8000-000000000003";
+    const ASSET = "de5c7e57-aaaa-4000-8000-000000000004";
+
+    let priya;
+    let tom;
+    let before;
+
+
+    /** Memberships inside the fixture's own operators — never touched. */
+    async function ownOperators() {
+      const operators = Object.values(fixture.operators).map((operator) => operator.id);
+      return (await owner.query(`select count(*)::int as n from memberships where tenant_id = any($1::uuid[])`, [operators]))
+        .rows[0].n;
+    }
+
+    beforeAll(async () => {
+      priya = first.held.people.find((person) => person.email.startsWith("priya@"));
+      tom = first.held.people.find((person) => person.email.startsWith("tom@"));
+      // `unseat` takes the fixture AS PLANTED — `plant` writes the found ids
+      // back into it — so the people are looked up by the ids the database
+      // holds. A fresh `deskFixture(NAMESPACE)` would carry Priya's fixture
+      // id, not the one she was found under; `run` re-plants to settle that.
+      await owner.query(
+        `insert into tenants (id, name, slug) values ($1, 'priya', $2), ($3, 'tom', $4)`,
+        [STRAY.empty.id, STRAY.empty.slug, STRAY.holding.id, STRAY.holding.slug],
+      );
+      await owner.query(
+        `insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner'), ($3, $4, 'owner')`,
+        [STRAY.empty.id, priya.id, STRAY.holding.id, tom.id],
+      );
+      // THE EVENT STAYS. Sign-in recorded TenantCreated for every tenant it
+      // gave away, so the empty stray carries one — and a tidy-up that counted
+      // `events` would leave Priya seated in it. Planted so that it would.
+      await owner.query(
+        `insert into events (tenant_id, stream, type, payload, actor_user_id, reference)
+         values ($1, $2, 'TenantCreated', '{"name":"priya"}', $3, $4)`,
+        [STRAY.empty.id, `tenant:${STRAY.empty.id}`, priya.id, `tenant.created:${STRAY.empty.id}`],
+      );
+      await owner.query(
+        `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+         values ($1, $2, 'Fixture Test Stray Issuer Ltd', 'company', 'GB', 'STRAY001')`,
+        [ENTITY, STRAY.holding.id],
+      );
+      await owner.query(
+        `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply)
+         values ($1, $2, $3, 'Stray Ordinaries', 'equity_share', 10)`,
+        [ASSET, STRAY.holding.id, ENTITY],
+      );
+      before = await ownOperators();
+    });
+
+    it("unseats the empty stray, leaves and names the one that holds an asset, and never touches the operators", async () => {
+      const client = await owner.connect();
+      let lines;
+      try {
+        await client.query("begin");
+        // Planted again from a fresh list, as `main` plants before it tidies:
+        // the found ids settle into the fixture `unseat` then reads.
+        const run = deskFixture(NAMESPACE);
+        await plant(client, run);
+        lines = await unseat(client, run);
+        await client.query("commit");
+      } catch (cause) {
+        await client.query("rollback").catch(() => {});
+        throw cause;
+      } finally {
+        client.release();
+      }
+      expect(lines).toEqual([
+        `unseated priya@halford.fixture-test.invalid from ${STRAY.empty.slug} (one membership, nothing else; the tenant row and its event stay)`,
+        `left tom@halford.fixture-test.invalid in ${STRAY.holding.slug}: it holds 1 assets, 1 legal_entities`,
+      ]);
+
+      const { rows } = await owner.query(
+        `select (select count(*) from memberships where tenant_id = $1)::int as empty_memberships,
+                (select count(*) from tenants where id = $1)::int as empty_tenant,
+                (select count(*) from events where tenant_id = $1 and type = 'TenantCreated')::int as empty_event,
+                (select count(*) from memberships where tenant_id = $2)::int as holding_memberships`,
+        [STRAY.empty.id, STRAY.holding.id],
+      );
+      // The membership is gone; the tenant row and its event stay.
+      expect(rows).toEqual([{ empty_memberships: 0, empty_tenant: 1, empty_event: 1, holding_memberships: 1 }]);
+      expect(await ownOperators()).toBe(before);
+    });
+
+    it("finds nothing to unseat once the stray holds nothing — and says so on the run after", async () => {
+      // Tom's stray is emptied by hand, as a person would: the asset and its
+      // issuer go, the membership stays. The next run unseats him; the one
+      // after finds nothing.
+      await owner.query(`delete from assets where id = $1`, [ASSET]);
+      await owner.query(`delete from legal_entities where id = $1`, [ENTITY]);
+      const client = await owner.connect();
+      let next;
+      let after;
+      try {
+        await client.query("begin");
+        const run = deskFixture(NAMESPACE);
+        await plant(client, run);
+        next = await unseat(client, run);
+        after = await unseat(client, run);
+        await client.query("commit");
+      } catch (cause) {
+        await client.query("rollback").catch(() => {});
+        throw cause;
+      } finally {
+        client.release();
+      }
+      expect(next).toEqual([
+        `unseated tom@halford.fixture-test.invalid from ${STRAY.holding.slug} (one membership, nothing else; the tenant row and its event stay)`,
+      ]);
+      expect(after).toEqual(["nothing to unseat"]);
+      expect(await ownOperators()).toBe(before);
+    });
   });
 
   it("prints what the database holds — the operators, the assets, the people and their seats", () => {

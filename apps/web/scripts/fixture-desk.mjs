@@ -40,9 +40,12 @@
  * fixed clock. So a second run plants nothing and says so, and a person who
  * signed in before the fixture ran keeps the id they were given.
  *
- * IT ONLY ADDS. It revokes nothing, deletes nothing and updates nothing; the
- * app's role could not delete a seat if it tried, and the owner does not here.
- * Putting the demo BACK is the console's "Reset the demo" (R1), not this.
+ * IT ADDS, AND MAKES ONE DELETION. It revokes nothing and updates nothing;
+ * the app's role could not delete a seat if it tried, and the owner does not
+ * here. The one deletion is the tidy-up below (`unseat`, C1b): a membership
+ * sign-in gave one of the fixture's people in an operator of their own,
+ * before sign-in learned to land by standing. Putting the demo BACK is the
+ * console's "Reset the demo" (R1), not this.
  *
  * # What it does not plant, and says so
  *
@@ -357,6 +360,72 @@ export async function plant(client, fixture) {
   return report;
 }
 
+/**
+ * THE TIDY-UP — the one deletion the fixture makes, narrow and printed
+ * (SPEC-0005 C1b, the brief's decisions). Until C1b, signing one of the
+ * fixture's people in through `/sign-in` handed them an operator tenant of
+ * their own (M3 log row 31: `priya-…` and `tom-…` on the founder's database),
+ * and that tenant would now sit on their chooser as a desk they hold nothing
+ * at. For each of the fixture's people, every membership in a tenant that is
+ * NOT one of the fixture's operators AND holds nothing but that one
+ * membership is deleted, and the line printed says so.
+ *
+ * "NOTHING" IS ASKED OF THE LIVE SCHEMA, NOT OF A LIST (rule 15): every table
+ * carrying a `tenant_id` column is counted for that tenant — `memberships`
+ * must hold exactly this one row; `events` is left out, because the
+ * TenantCreated event stays (append-only, iron rule 3); everything else must
+ * hold zero. A tenant holding anything else is LEFT, and the line names what
+ * it holds. The tenant row itself stays either way: an empty, memberless
+ * tenant is harmless, and R1's Reset the demo will drop it.
+ *
+ * Runs inside the fixture's transaction, after the fixture settles, under
+ * the same four refusals. A second run finds nothing and says so.
+ */
+export async function unseat(client, fixture) {
+  const operatorIds = Object.values(fixture.operators).map((operator) => operator.id);
+  const lines = [];
+
+  const { rows: scoped } = await client.query(
+    `select table_name from information_schema.columns
+      where table_schema = 'public' and column_name = 'tenant_id' order by table_name`,
+  );
+  const tables = scoped.map((row) => row.table_name).filter((table) => table !== "memberships" && table !== "events");
+  if (tables.length === 0) throw new Error("the schema names no tenant-scoped table — the tidy-up cannot know what a tenant holds");
+
+  for (const person of Object.values(fixture.people)) {
+    const { rows: strays } = await client.query(
+      `select m.id, m.tenant_id, t.slug from memberships m join tenants t on t.id = m.tenant_id
+        where m.user_id = $1 and not (m.tenant_id = any($2::uuid[]))
+        order by t.created_at, t.id`,
+      [person.id, operatorIds],
+    );
+    for (const stray of strays) {
+      const holds = [];
+      const others = (
+        await client.query(`select count(*)::int as n from memberships where tenant_id = $1 and id <> $2`, [
+          stray.tenant_id,
+          stray.id,
+        ])
+      ).rows[0].n;
+      if (others > 0) holds.push(`${others} other membership${others === 1 ? "" : "s"}`);
+      for (const table of tables) {
+        const n = (await client.query(`select count(*)::int as n from "${table}" where tenant_id = $1`, [stray.tenant_id]))
+          .rows[0].n;
+        if (n > 0) holds.push(`${n} ${table}`);
+      }
+      if (holds.length > 0) {
+        lines.push(`left ${person.email} in ${stray.slug}: it holds ${holds.join(", ")}`);
+        continue;
+      }
+      await client.query(`delete from memberships where id = $1`, [stray.id]);
+      lines.push(`unseated ${person.email} from ${stray.slug} (one membership, nothing else; the tenant row and its event stay)`);
+    }
+  }
+
+  if (lines.length === 0) lines.push("nothing to unseat");
+  return lines;
+}
+
 const ROLE_ORDER = ["issuer", "mediator", "auditor"];
 
 /** The fixture as the DATABASE holds it — what the last lines print. */
@@ -467,6 +536,7 @@ async function main() {
     }
     const report = await plant(client, fixture);
     const held = await readBack(client, fixture);
+    const unseated = await unseat(client, fixture);
     await client.query("commit");
 
     console.log("");
@@ -478,6 +548,7 @@ async function main() {
       console.log(`  planted ${report.planted.length} rows, found ${report.found.length} already there:`);
       for (const label of report.planted) console.log(`    + ${label}`);
     }
+    for (const line of unseated) console.log(`  ${line}`);
     console.log("");
   } catch (cause) {
     await client.query("rollback").catch(() => {});
