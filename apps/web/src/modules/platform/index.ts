@@ -823,17 +823,6 @@ export async function displayNameOf(userId: string): Promise<string | null> {
 /* ------------------------------------------------------------------ */
 
 /**
- * THROWING STUBS — C1c's commit 3. Every name the asset page's tests import
- * exists with its real signature and throws, so `typecheck`, `lint` and the
- * chain stay green while the only red is the tests' own (the order's ground
- * rule, from C1a's lesson). Commit 4 replaces the bodies and edits nothing in
- * the tests.
- */
-function notBuilt(name: string, ...args: unknown[]): never {
-  throw new Error(`C1c: not built — ${name}/${args.length}`);
-}
-
-/**
  * One asset's page, as `resolveAsset` admits it: the card's facts (the same
  * shape the desk renders, so one line-maker serves both), the person's live
  * roles on THIS asset, their membership of the operator, and the two facts
@@ -848,8 +837,75 @@ export interface AssetDesk extends DeskCard {
   totalSupply: bigint;
 }
 
+/**
+ * Which asset's page this request is about, and whether this person may open
+ * it (SPEC-0005 C1c; the brief's "Who may open an asset's page").
+ *
+ * ON TOP OF `resolveDesk`: the desk has already bound the tenant and proved a
+ * seat or a membership THERE. This decides the asset: a person with a LIVE
+ * seat on this asset, or a membership of the operator, may open it. A seat
+ * elsewhere in the same operator is not admission — Tom, auditor on A, is
+ * refused on B — and the roles are read from the resolver's seats, never
+ * from a second read of them (one source of truth per request).
+ *
+ * THE READ RUNS UNDER THE DESK'S TENANT, AND THAT IS THE WHOLE CHECK (the
+ * design page's decoy 3): another operator's asset is not a row under this
+ * context — the policy — and a seat on one could never have been granted —
+ * the composite key. So a membership opens only the operator's OWN assets,
+ * and the admitted desk's roles can only name assets this tenant can see.
+ *
+ * ONE REFUSAL, in one sentence, for every reason: no seat and no membership;
+ * another operator's asset; an id that is nobody's; an id that is not an id
+ * at all — that last refused BEFORE it is sent anywhere, as `resolveDesk`
+ * compares a slug rather than parsing it. The page cannot be used to learn
+ * which assets exist.
+ *
+ * THE CHAIN FACTS COME THROUGH `chain`'S SEAM (iron rule 5), as the cards'
+ * do, and the supply's exponent is read, never assumed (I-13): the chain
+ * row's `decimals` when tokenised, zero when not.
+ */
 export async function resolveAsset(desk: Desk, assetId: string): Promise<AssetDesk> {
-  return notBuilt("resolveAsset", desk, assetId);
+  const input = parse(deskSchema, desk);
+  const wanted = z.string().uuid().safeParse(assetId);
+  if (!wanted.success) throw new DeskRefusal();
+  const id = wanted.data;
+
+  const roles = SEAT_ROLES.filter((role) =>
+    input.seats.some((held) => held.assetId === id && held.role === role),
+  );
+  if (roles.length === 0 && input.membership === null) throw new DeskRefusal();
+
+  const [row] = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({
+        id: assets.id,
+        name: assets.name,
+        instrumentType: assets.instrumentType,
+        totalSupply: assets.totalSupply,
+        legalEntityId: assets.legalEntityId,
+        issuerOfRecord: legalEntities.legalName,
+      })
+      .from(assets)
+      .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
+      .where(eq(assets.id, id)),
+  );
+  if (!row) throw new DeskRefusal();
+
+  const chain = await new ChainSeam().chainAssetFor({ tenantId: input.tenantId, assetId: id });
+  const tokenised = chain !== null && chain.onChainAssetId !== null;
+  return {
+    tenantId: input.tenantId,
+    assetId: row.id,
+    name: row.name,
+    issuerOfRecord: row.issuerOfRecord,
+    instrument: INSTRUMENT_WORDS[row.instrumentType],
+    supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
+    chain: tokenised ? { onChainAssetId: chain.onChainAssetId as number, code: chain.code } : null,
+    roles,
+    membership: input.membership,
+    legalEntityId: row.legalEntityId,
+    totalSupply: row.totalSupply,
+  };
 }
 
 /** One person's live seats on one asset, for the strip. */
@@ -861,8 +917,56 @@ export interface AssetSeat {
   roles: SeatRole[];
 }
 
+/**
+ * Who holds which seat on an asset (SPEC-0005 C1c, the seat strip): every
+ * LIVE seat on it, one entry per person, OLDEST GRANT FIRST — a person's
+ * place is their earliest live grant on this asset — with the roles in the
+ * order of the roles, and the display name, else the address.
+ *
+ * READ UNDER THE DESK'S TENANT: the `seats` rows are the tenant's, so an
+ * asset of another operator has none here (the policy); the names come from
+ * `users` by id — the global identity table, which no tenant owns and which
+ * carries no RLS (the 0001 migration), as `displayNameOf` reads it. A
+ * revoked seat is not read. Visible to anyone who can open the page: a
+ * mediator should know who the auditor is. Granting and revoking are W3's.
+ *
+ * ORDERED BY THE GRANT'S CLOCK, then by the row's id — never by the heap,
+ * never by name, never by user id: the test plants the oldest grant as the
+ * last row inserted, the largest id and the last name, so only this order
+ * reads right.
+ */
 export async function listAssetSeats(desk: Desk, assetId: string): Promise<AssetSeat[]> {
-  return notBuilt("listAssetSeats", desk, assetId);
+  const input = parse(deskSchema, desk);
+  const id = parse(z.string().uuid(), assetId);
+
+  const held = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({ userId: seats.userId, role: seats.role, grantedAt: seats.grantedAt, id: seats.id })
+      .from(seats)
+      .where(and(eq(seats.assetId, id), isNull(seats.revokedAt)))
+      .orderBy(seats.grantedAt, seats.id),
+  );
+  if (held.length === 0) return [];
+
+  const holders = [...new Set(held.map((seat) => seat.userId))];
+  const named = await db
+    .select({ id: users.id, email: users.email, displayName: users.displayName })
+    .from(users)
+    .where(inArray(users.id, holders));
+  const nameOf = new Map(named.map((person) => [person.id, person.displayName ?? person.email]));
+
+  return holders.map((userId) => {
+    const name = nameOf.get(userId);
+    // Unreachable while `seats.user_id` keeps its foreign key: a seat names a
+    // person who exists. Loud rather than blank, because a strip that showed
+    // an empty name would be a strip that hid a seat-holder.
+    if (name === undefined) throw new Error("a seat names a person the identity table does not hold");
+    return {
+      userId,
+      name,
+      roles: SEAT_ROLES.filter((role) => held.some((seat) => seat.userId === userId && seat.role === role)),
+    };
+  });
 }
 
 /** One offering of the asset, as the Issue tab lists it: read-only. */
@@ -874,8 +978,28 @@ export interface AssetOffering {
   status: (typeof offerings.$inferSelect)["status"];
 }
 
+/**
+ * This asset's offerings — name, marketplace, status — for the Issue tab
+ * (SPEC-0005 C1c), oldest first. READ UNDER THE DESK'S TENANT and BY THE
+ * ASSET: the sibling asset's offerings in the same tenant are rows under this
+ * context and must not appear, so the asset is the WHERE, not a filter
+ * applied after; another operator's asset has none here (the policy). The
+ * marketplace is joined by id under the same context — its same-tenant edge
+ * (ADR-0015) is what makes the join find it. Read-only: Tokenize and the
+ * offering forms stay on `/signed-in/issuance` until their own bite.
+ */
 export async function listAssetOfferings(desk: Desk, assetId: string): Promise<AssetOffering[]> {
-  return notBuilt("listAssetOfferings", desk, assetId);
+  const input = parse(deskSchema, desk);
+  const id = parse(z.string().uuid(), assetId);
+
+  return withTenant(input.tenantId, (tx) =>
+    tx
+      .select({ id: offerings.id, name: offerings.name, marketplace: marketplaces.name, status: offerings.status })
+      .from(offerings)
+      .innerJoin(marketplaces, eq(marketplaces.id, offerings.marketplaceId))
+      .where(eq(offerings.assetId, id))
+      .orderBy(offerings.createdAt, offerings.id),
+  );
 }
 
 /** The tabs, in the order the page shows them. */
@@ -895,8 +1019,23 @@ export interface AssetTabs {
   open: AssetTabId | null;
 }
 
+/** Which seat makes which tab live — in the tabs' order, which is the roles' order. */
+const TAB_ROLE: Record<AssetTabId, SeatRole> = { issue: "issuer", mediate: "mediator", audit: "auditor" };
+
+/**
+ * The tab rule (SPEC-0005 C1c): Issue · Mediate · Audit, in that order, each
+ * live when the person holds that role on this asset and a ghost otherwise;
+ * the page opens on the first live tab. A tab asked for by name opens when it
+ * is live; a ghost asked for by name — a ghost is not a link, so only a typed
+ * address can ask — opens the default instead, and so does anything that is
+ * not a tab's name. A person with no live tab has nothing open: the page says
+ * why. Framework-free, so the rule is one function the tests pin.
+ */
 export function tabsFor(roles: readonly SeatRole[], requested?: string | null): AssetTabs {
-  return notBuilt("tabsFor", roles, requested);
+  const tabs = ASSET_TABS.map((id) => ({ id, role: TAB_ROLE[id], live: roles.includes(TAB_ROLE[id]) }));
+  const asked = tabs.find((tab) => tab.id === requested && tab.live);
+  const first = tabs.find((tab) => tab.live);
+  return { tabs, open: (asked ?? first)?.id ?? null };
 }
 
 /* ------------------------------------------------------------------ */
