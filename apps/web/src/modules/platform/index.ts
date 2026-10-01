@@ -525,6 +525,80 @@ export function deskSentence(desk: Desk): string | null {
 }
 
 /* ------------------------------------------------------------------ */
+/* The desk's cards, a person's standing, the landing (SPEC-0005 C1b) */
+/* ------------------------------------------------------------------ */
+
+export { formatTokenAmount } from "./token-amount";
+
+/**
+ * THE NAMES C1b'S RED TESTS IMPORT, each throwing until its commit lands: the
+ * cards and the formatter in commit 2, standing and the landing in commit 3.
+ * Throwing stubs rather than absent names, so `typecheck`, `lint` and the
+ * chain stay green and the only red is the tests' own (the order's ground
+ * rule, from C1a's lesson: its commit 1 was red by construction until commit
+ * 3). The signatures are the real ones; the bodies are not.
+ */
+function notBuilt(name: string, ...args: unknown[]): never {
+  throw new Error(`C1b: not built — ${name}/${args.length}`);
+}
+
+/** One card of a desk: an asset, its facts, and what the person holds on it. */
+export interface DeskCard {
+  assetId: string;
+  name: string;
+  /** The legal entity's name — ADR-0012: the operator runs the desk, the entity issues. */
+  issuerOfRecord: string;
+  /** The instrument in the reader's words: ordinary shares · loan notes · fund units · revenue share · other. */
+  instrument: string;
+  /** The supply through the one formatter, exactly `decimals` places. */
+  supply: string;
+  /** The chain row's facts when one exists, else null — "not yet tokenised". */
+  chain: { onChainAssetId: number; code: string } | null;
+  /** In the order of `SEAT_ROLES`, whatever order they were granted in. */
+  roles: SeatRole[];
+}
+
+export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
+  return notBuilt("listDeskCards", desk);
+}
+
+/** An operator the person holds a live seat or a membership at, and what they hold there. */
+export interface OperatorStanding {
+  tenantId: string;
+  name: string;
+  slug: string;
+  /** Live seats by role — the count of assets the person holds that role on. */
+  seats: Record<SeatRole, number>;
+  membership: MembershipRole | null;
+}
+
+/** A venue the person holds a participation on. */
+export interface VenueStanding {
+  marketplaceId: string;
+  name: string;
+  slug: string;
+}
+
+/** Everything a person stands in, read under their own context. */
+export interface Standing {
+  /** Oldest operator first. */
+  operators: OperatorStanding[];
+  /** Oldest venue first. */
+  venues: VenueStanding[];
+}
+
+export async function listStanding(userId: string): Promise<Standing> {
+  return notBuilt("listStanding", userId);
+}
+
+/** Where sign-in lands a person: a desk, the chooser, a venue, or the legacy page. */
+export type Landing = "/o" | "/signed-in" | `/o/${string}/desk` | `/m/${string}`;
+
+export async function landingFor(userId: string): Promise<Landing> {
+  return notBuilt("landingFor", userId);
+}
+
+/* ------------------------------------------------------------------ */
 /* Marketplaces                                                        */
 /* ------------------------------------------------------------------ */
 
