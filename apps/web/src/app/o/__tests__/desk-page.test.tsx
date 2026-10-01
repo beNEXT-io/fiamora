@@ -108,7 +108,10 @@ const words = (html: string) =>
 
 /** Every anchor on the page: its href and its text. */
 const anchors = (html: string) =>
-  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [m[1] ?? "", m[2] ?? ""]);
+  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [
+    (m[1] ?? "").replaceAll("&amp;", "&"),
+    m[2] ?? "",
+  ]);
 
 describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a, C1b)", () => {
   beforeAll(async () => {

@@ -1,11 +1,20 @@
 /**
- * THE DESK'S AND THE CHOOSER'S WORDS (SPEC-0005 C1b), in one home so the
- * tests read them from here rather than retyping them (rule 15), and so the
- * translation from the module's facts to the reader's line happens on the
- * server before any component (rule 19): a server component's props are
- * published in the RSC payload whether or not they render.
+ * THE DESK'S, THE CHOOSER'S AND THE ASSET PAGE'S WORDS (SPEC-0005 C1b, C1c),
+ * in one home so the tests read them from here rather than retyping them
+ * (rule 15), and so the translation from the module's facts to the reader's
+ * line happens on the server before any component (rule 19): a server
+ * component's props are published in the RSC payload whether or not they
+ * render. The asset page's sentences are the brief's, verbatim, and its page
+ * test asserts them as the brief has them.
  */
-import type { DeskCard, OperatorStanding, SeatRole } from "@/modules/platform";
+import type {
+  AssetOffering,
+  AssetSeat,
+  AssetTabId,
+  DeskCard,
+  OperatorStanding,
+  SeatRole,
+} from "@/modules/platform";
 
 /** The charter's sentence (SPEC-0005 §1, the brief's click 3): what decides a desk. */
 export const DESK_SENTENCE =
@@ -24,6 +33,25 @@ export const CHOOSER_WORDS = {
   noSeat: "no seat",
 } as const;
 
+/** The asset page's words (SPEC-0005 C1c): the crumbs, the strip, the tabs, their bodies. */
+export const ASSET_WORDS = {
+  desk: "Desk",
+  crumb: "›",
+  yourSeats: "Your seats",
+  seatsOnAsset: "Seats on this asset",
+  none: "none",
+  noSeat: "no seat",
+  hideGhosts: "hide ghosts",
+  showGhosts: "show ghosts",
+  noSeatOnAsset: "You belong to this operator but hold no seat on this asset.",
+  tabs: { issue: "Issue", mediate: "Mediate", audit: "Audit" } satisfies Record<AssetTabId, string>,
+  mediate: "Mediation arrives in C2 — the queue and the case file.",
+  audit: "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.",
+  offerings: "Offerings",
+  noOfferings: "none yet",
+  issuance: "Tokenize and manage offerings on the issuance page →",
+} as const;
+
 /** The roles in the order the pills and the lines read: issuer · mediator · auditor. */
 const ROLE_ORDER: readonly SeatRole[] = ["issuer", "mediator", "auditor"];
 
@@ -33,6 +61,28 @@ export function cardLine(card: DeskCard): string {
     ? `${CARD_WORDS.chainAsset} #${card.chain.onChainAssetId} · ${card.chain.code}`
     : CARD_WORDS.notYetTokenised;
   return `${card.issuerOfRecord} · ${card.instrument} · ${CARD_WORDS.supply} ${card.supply} · ${chain}`;
+}
+
+/** The strip's first line: the person's own roles on this asset, in the roles' order — or none. */
+export function yourSeatsLine(roles: readonly SeatRole[]): string {
+  const held = ROLE_ORDER.filter((role) => roles.includes(role));
+  return `${ASSET_WORDS.yourSeats}: ${held.length > 0 ? held.join(" · ") : ASSET_WORDS.none}`;
+}
+
+/** The strip's second line: every live seat on the asset, oldest grant first — name · roles — or none. */
+export function seatsOnAssetLine(seats: readonly AssetSeat[]): string {
+  const listed = seats.map((seat) => `${seat.name} · ${seat.roles.join(", ")}`);
+  return `${ASSET_WORDS.seatsOnAsset}: ${listed.length > 0 ? listed.join(" · ") : ASSET_WORDS.none}`;
+}
+
+/** A ghost tab's label: the tab, then why it is not live. */
+export function ghostLabel(tab: AssetTabId): string {
+  return `${ASSET_WORDS.tabs[tab]} · ${ASSET_WORDS.noSeat}`;
+}
+
+/** An offering's line on the Issue tab: name · marketplace · status. */
+export function offeringLine(offering: AssetOffering): string {
+  return `${offering.name} · ${offering.marketplace} · ${offering.status}`;
 }
 
 /** A chooser row's line: the membership, then the seats by role — or "no seat". */

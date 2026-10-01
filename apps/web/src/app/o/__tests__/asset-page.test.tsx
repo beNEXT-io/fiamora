@@ -148,9 +148,17 @@ const words = (html: string) =>
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-/** Every anchor on the page: its href and its text. */
+/**
+ * Every anchor on the page: its href and its text. The href is read as a
+ * browser reads it — React escapes `&` as `&amp;` inside an attribute, which
+ * is the HTML the page must emit, and a comparison against the raw attribute
+ * would be a comparison against the escaping rather than the address.
+ */
 const anchors = (html: string) =>
-  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [m[1] ?? "", m[2] ?? ""]);
+  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [
+    (m[1] ?? "").replaceAll("&amp;", "&"),
+    m[2] ?? "",
+  ]);
 
 const here = (slug: string, assetId: string) => `/o/${slug}/assets/${assetId}`;
 
@@ -271,9 +279,13 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     expect(said).toContain("Mediate · no seat");
     expect(said).toContain(AUDIT);
     expect(said).not.toContain(MEDIATE);
-    // Audit is the one live tab, so it is the one tab that is a link.
-    expect(anchors(html).filter(([href]) => href.includes("?tab="))).toEqual([
+    // Audit is the one live tab, so it is the one tab that is a link; the
+    // other two anchors are the crumb and the ghost toggle, which carries the
+    // open tab so the view does not jump.
+    expect(anchors(html)).toEqual([
+      [`/o/${SLUG.halford}/desk`, "Desk"],
       [`${here(SLUG.halford, ASSET.a)}?tab=audit`, "Audit"],
+      [`${here(SLUG.halford, ASSET.a)}?tab=audit&ghosts=hidden`, "hide ghosts"],
     ]);
   });
 
