@@ -528,15 +528,17 @@ export function deskSentence(desk: Desk): string | null {
 /* The desk's cards, a person's standing, the landing (SPEC-0005 C1b) */
 /* ------------------------------------------------------------------ */
 
-export { formatTokenAmount } from "./token-amount";
+import { formatTokenAmount } from "./token-amount";
+
+export { formatTokenAmount };
 
 /**
- * THE NAMES C1b'S RED TESTS IMPORT, each throwing until its commit lands: the
- * cards and the formatter in commit 2, standing and the landing in commit 3.
- * Throwing stubs rather than absent names, so `typecheck`, `lint` and the
- * chain stay green and the only red is the tests' own (the order's ground
- * rule, from C1a's lesson: its commit 1 was red by construction until commit
- * 3). The signatures are the real ones; the bodies are not.
+ * THE NAMES C1b'S RED TESTS IMPORT, each throwing until its commit lands:
+ * standing and the landing in commit 3 (the cards and the formatter landed in
+ * commit 2). Throwing stubs rather than absent names, so `typecheck`, `lint`
+ * and the chain stay green and the only red is the tests' own (the order's
+ * ground rule, from C1a's lesson: its commit 1 was red by construction until
+ * commit 3). The signatures are the real ones; the bodies are not.
  */
 function notBuilt(name: string, ...args: unknown[]): never {
   throw new Error(`C1b: not built — ${name}/${args.length}`);
@@ -558,8 +560,83 @@ export interface DeskCard {
   roles: SeatRole[];
 }
 
+/** The instrument in the reader's words, from `assets.instrument_type`. */
+const INSTRUMENT_WORDS: Record<(typeof assets.$inferSelect)["instrumentType"], string> = {
+  equity_share: "ordinary shares",
+  bond_note: "loan notes",
+  fund_unit: "fund units",
+  revenue_share: "revenue share",
+  other: "other",
+};
+
+/**
+ * What a desk renders by: one card per asset the person holds a seat on in
+ * this operator, oldest asset first — the asset's name, its issuer of record
+ * (the legal entity, ADR-0012: the operator runs the desk, the entity
+ * issues), its instrument in words, its supply through the one formatter,
+ * the chain row's facts when it has one, and the person's roles on it.
+ *
+ * THE SEATS ARE THE RESOLVER'S, as `listDeskLines`'s are: `seats` is not read
+ * again, so what a request lists and what it was admitted by are the same
+ * rows. And THE READ RUNS UNDER THE DESK'S TENANT, which is the whole check:
+ * an asset of another tenant is not a row under this context, nor is its
+ * issuer of record — the join finds nothing to join — so a desk that names an
+ * asset this tenant cannot see is refused in the same sentence as every other
+ * refusal, whether the asset is another operator's or nobody's.
+ *
+ * THE CHAIN FACTS COME THROUGH `chain`'S SEAM, never from its table: the
+ * order's sentence reads "the chain_assets row if one exists", and the row
+ * is `chain`'s (iron rule 5, the ownership guard). `chainAssetsByAsset` reads
+ * the tenant's chain rows under the same tenant context, keyed by asset, so
+ * the belt is the same belt: another tenant's chain row is not a row either.
+ *
+ * THE SUPPLY'S EXPONENT IS READ, NEVER ASSUMED (I-13): the chain row's
+ * `decimals` when the asset is tokenised, and zero when it is not — an
+ * untokenised supply is a count of whole units, which the formatter prints
+ * with no places. The chain row's `supply` is not what is shown: the card is
+ * about the asset the operator issued, and `assets.total_supply` is the
+ * issuer's figure; whether the chain agrees is the auditor's question (C3).
+ * A chain row whose `on_chain_asset_id` is still null — the burst not yet
+ * through — reads as not yet tokenised: there is no number to print.
+ */
 export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
-  return notBuilt("listDeskCards", desk);
+  const input = parse(deskSchema, desk);
+  const assetIds = [...new Set(input.seats.map((held) => held.assetId))];
+  if (assetIds.length === 0) return [];
+
+  const rows = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({
+        id: assets.id,
+        name: assets.name,
+        instrumentType: assets.instrumentType,
+        totalSupply: assets.totalSupply,
+        issuerOfRecord: legalEntities.legalName,
+      })
+      .from(assets)
+      .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
+      .where(inArray(assets.id, assetIds))
+      .orderBy(assets.createdAt, assets.id),
+  );
+  if (rows.length !== assetIds.length) throw new DeskRefusal();
+
+  const onChain = await new ChainSeam().chainAssetsByAsset(input.tenantId);
+
+  return rows.map((row) => {
+    const chain = onChain.get(row.id);
+    const tokenised = chain !== undefined && chain.onChainAssetId !== null;
+    return {
+      assetId: row.id,
+      name: row.name,
+      issuerOfRecord: row.issuerOfRecord,
+      instrument: INSTRUMENT_WORDS[row.instrumentType],
+      supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
+      chain: tokenised ? { onChainAssetId: chain.onChainAssetId as number, code: chain.code } : null,
+      roles: SEAT_ROLES.filter((role) =>
+        input.seats.some((held) => held.assetId === row.id && held.role === role),
+      ),
+    };
+  });
 }
 
 /** An operator the person holds a live seat or a membership at, and what they hold there. */
