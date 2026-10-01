@@ -24,6 +24,10 @@
  * ways; the asset here is tokenised and the one elsewhere is not, so both of
  * a card's chain lines are proven.
  *
+ * C1c (test 8 of its brief): a card's title is a link to the asset's page,
+ * `/o/<slug>/assets/<id>`, and nothing else on a card is a link — asserted
+ * as the page's anchors, all of them, so a second link anywhere fails it.
+ *
  * This file's own namespace (rule 27): ids `de5cde5c-…`, slugs `desk-page-…`,
  * addresses `…@desk-page.invalid`, the chain code `DESKPAGE`.
  */
@@ -101,6 +105,10 @@ const words = (html: string) =>
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+
+/** Every anchor on the page: its href and its text. */
+const anchors = (html: string) =>
+  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [m[1] ?? "", m[2] ?? ""]);
 
 describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a, C1b)", () => {
   beforeAll(async () => {
@@ -191,13 +199,16 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     ]);
     expect(html).toContain('action="/api/auth/sign-out"');
     expect(html).toContain('method="post"');
-    // Cards are not links until C1c gives them a page to open.
-    expect(html).not.toContain("<a ");
+    // THE CARD'S TITLE IS A LINK TO THE ASSET'S PAGE, AND NOTHING ELSE ON A
+    // CARD IS (SPEC-0005 C1c, test 8): one anchor on the whole page, around
+    // the name, to this operator's route for this asset.
+    expect(anchors(html)).toEqual([[`/o/${SLUG.here}/assets/${ASSET.here}`, "Desk Page Ordinaries"]]);
 
     // THE NEGATIVE SWEEP. Her seat elsewhere is hers too: it is not on this
-    // page, and neither is any id this file planted.
+    // page, and neither is any id this file planted — save the asset's own,
+    // in its link.
     expect(html).not.toContain("Elsewhere");
-    expect(html).not.toContain("de5cde5c-");
+    expect(html.replaceAll(ASSET.here, "")).not.toContain("de5cde5c-");
 
     // Elsewhere: the other issuer of record, loan notes, not yet tokenised —
     // and nothing of the chain row that belongs to the asset here.
@@ -213,12 +224,17 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     ]);
     expect(elsewhere).not.toContain(CHAIN.code);
     expect(elsewhere).not.toContain(CARD_WORDS.chainAsset);
+    expect(anchors(elsewhere)).toEqual([
+      [`/o/${SLUG.elsewhere}/assets/${ASSET.elsewhere}`, "Desk Page Elsewhere Notes"],
+    ]);
   });
 
   it("opens for a member who holds no seat — her display name in the header, no cards, and why", async () => {
     const html = await open("member", SLUG.here);
     expect(words(html)).toEqual([NAME.here, "Member M.", "Sign out", DESK_SENTENCE, EMPTY_DESK]);
     expect(html).not.toContain("<li");
+    // No cards, so no links: Sign out is a form, not an anchor.
+    expect(html).not.toContain("<a ");
     expect(html).not.toContain(EMAIL.member);
   });
 

@@ -818,6 +818,88 @@ export async function displayNameOf(userId: string): Promise<string | null> {
 }
 
 /* ------------------------------------------------------------------ */
+/* The asset page: the resolver, the strip, the offerings, the tabs   */
+/* (SPEC-0005 C1c)                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * THROWING STUBS — C1c's commit 3. Every name the asset page's tests import
+ * exists with its real signature and throws, so `typecheck`, `lint` and the
+ * chain stay green while the only red is the tests' own (the order's ground
+ * rule, from C1a's lesson). Commit 4 replaces the bodies and edits nothing in
+ * the tests.
+ */
+function notBuilt(name: string, ...args: unknown[]): never {
+  throw new Error(`C1c: not built — ${name}/${args.length}`);
+}
+
+/**
+ * One asset's page, as `resolveAsset` admits it: the card's facts (the same
+ * shape the desk renders, so one line-maker serves both), the person's live
+ * roles on THIS asset, their membership of the operator, and the two facts
+ * the chain panel's feed needs exactly as the issuance page supplies them.
+ */
+export interface AssetDesk extends DeskCard {
+  tenantId: string;
+  /** The operator's membership, if the person holds one — what opens the page with no seat. */
+  membership: MembershipRole | null;
+  /** For `chainPanelFor`, as `signed-in/issuance/page.tsx` feeds it. */
+  legalEntityId: string;
+  totalSupply: bigint;
+}
+
+export async function resolveAsset(desk: Desk, assetId: string): Promise<AssetDesk> {
+  return notBuilt("resolveAsset", desk, assetId);
+}
+
+/** One person's live seats on one asset, for the strip. */
+export interface AssetSeat {
+  userId: string;
+  /** The display name, else the address. */
+  name: string;
+  /** In the order of `SEAT_ROLES`, whatever order they were granted in. */
+  roles: SeatRole[];
+}
+
+export async function listAssetSeats(desk: Desk, assetId: string): Promise<AssetSeat[]> {
+  return notBuilt("listAssetSeats", desk, assetId);
+}
+
+/** One offering of the asset, as the Issue tab lists it: read-only. */
+export interface AssetOffering {
+  id: string;
+  name: string;
+  /** The marketplace's name. */
+  marketplace: string;
+  status: (typeof offerings.$inferSelect)["status"];
+}
+
+export async function listAssetOfferings(desk: Desk, assetId: string): Promise<AssetOffering[]> {
+  return notBuilt("listAssetOfferings", desk, assetId);
+}
+
+/** The tabs, in the order the page shows them. */
+export const ASSET_TABS = ["issue", "mediate", "audit"] as const;
+export type AssetTabId = (typeof ASSET_TABS)[number];
+
+export interface AssetTab {
+  id: AssetTabId;
+  /** The seat that makes it live. */
+  role: SeatRole;
+  live: boolean;
+}
+
+export interface AssetTabs {
+  tabs: AssetTab[];
+  /** The tab the page opens on: the requested one if it is live, else the first live one, else none. */
+  open: AssetTabId | null;
+}
+
+export function tabsFor(roles: readonly SeatRole[], requested?: string | null): AssetTabs {
+  return notBuilt("tabsFor", roles, requested);
+}
+
+/* ------------------------------------------------------------------ */
 /* Marketplaces                                                        */
 /* ------------------------------------------------------------------ */
 
