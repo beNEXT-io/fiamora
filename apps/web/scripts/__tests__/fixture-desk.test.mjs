@@ -1186,9 +1186,13 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(Object.values(swept.left).every((n) => n === 0), `left: ${JSON.stringify(swept.left)}`).toBe(true);
 
     const after = await c1dCounts();
-    for (const table of ["chain_asset_seats", "chain_issuer_accounts", "chain_investor_accounts", "chain_settlements", "chain_settlement_legs", "chain_jobs", "chain_evidence"]) {
+    for (const table of ["chain_asset_seats", "chain_issuer_accounts", "chain_investor_accounts", "chain_settlements", "chain_settlement_legs", "chain_evidence"]) {
       expect(after[table], table).toBe(0);
     }
+    // NOT ZERO, BY DIFFERENCE: test 3's real order — click 8's — raised a
+    // `provision_investor_account` job for Tom, as every accepted order does.
+    // It is not the layer's, and the sweep leaves it.
+    expect(after.chain_jobs).toBe(before.chain_jobs - 9);
     // The decoys on A and C are not the layer's, and stay.
     expect(after.chain_assets).toBe(before.chain_assets - 1);
     // The platform layer and the people: exactly as they were.
