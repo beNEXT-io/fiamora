@@ -837,6 +837,40 @@ describe("C1d — the platform layer, and the pure halves of the chain layer's g
     expect(at(540, "sweep")).toMatch(/^FIXTURE_CHAIN=sweep is refused on fiamora/);
   });
 
+  it("5 · the fifth refusal asks whether a gateway USES this database — on-chain assets the fixture did not plant refuse the plant, never the sweep, and a live heartbeat still answers first", () => {
+    // THE FOUNDER'S CLICK 2 (2 Oct, 19:24): no gateway was running, so the
+    // heartbeat let the layer onto a database a gateway writes to whenever it
+    // runs. The table answers the question the heartbeat could not: an
+    // on-chain asset the fixture did not plant was written by a gateway.
+    const asked = (foreignOnChainIds, mode = "plant", heartbeatAgeSeconds = null) =>
+      chainRefusal({ mode, heartbeatAgeSeconds, instance: "chain-gateway", database: "fiamora", foreignOnChainIds });
+    const used = asked([39n, 36n, 38n]);
+    expect(used).toMatch(/^FIXTURE_CHAIN=1 is refused on fiamora: /);
+    // The ids named, in order — the founder's own three.
+    expect(used).toContain("#36, #38, #39");
+    expect(used).toContain("a gateway has written here and will read here again");
+    expect(used).toContain("the fixture's chain rows are not rows this database may hold");
+    expect(used).toContain("nothing was written");
+    // One sentence.
+    expect(used.slice(0, -1)).not.toMatch(/\.\s/);
+    // As pg hands int8 back — strings — the same answer.
+    expect(asked(["36", "38", "39"])).toBe(used);
+    // No foreign asset, or none read: no refusal of this kind.
+    expect(asked([])).toBeNull();
+    expect(asked(null)).toBeNull();
+    // THE SWEEP IS NEVER REFUSED BY THEM: a database that received the layer
+    // before this guard existed can always be cleaned.
+    expect(asked([36n, 38n, 39n], "sweep")).toBeNull();
+    expect(asked([36n], "off")).toBeNull();
+    // BOTH APPLY: the heartbeat's sentence answers first, for the plant and the sweep alike.
+    expect(asked([36n, 38n, 39n], "plant", 120)).toMatch(
+      /^FIXTURE_CHAIN=1 is refused on fiamora: chain_service_status shows a heartbeat 2 min 0 s old from chain-gateway/,
+    );
+    expect(asked([36n, 38n, 39n], "sweep", 120)).toMatch(
+      /^FIXTURE_CHAIN=sweep is refused on fiamora: chain_service_status shows a heartbeat 2 min 0 s old from chain-gateway/,
+    );
+  });
+
   it("6 · the fixture's on-chain id — below the largest already in the table and unused, read not typed; 1 on an empty table", () => {
     expect(chooseOnChainId([])).toBe(1n);
     // The founder's three, as his database holds them.
@@ -897,8 +931,6 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
   }
   const noHeartbeat = () => c1dOwner.query(`delete from chain_service_status where instance = $1`, [C1D_HEARTBEAT]);
 
-  const DECOY = { large: null, small: null };
-
   /**
    * THE SET-UP, ONCE, AND AWAITED BY EACH TEST rather than run in a hook — C1a's
    * lesson (`seats.test.ts`): a set-up that fails in `beforeAll` reports every
@@ -919,35 +951,9 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     );
     if (!named.ok) throw new Error(named.reason);
 
-    // The desk and the platform layer, found or planted, with no chain layer.
+    // The desk and the platform layer, found or planted, with no chain layer —
+    // and no decoy: tests 7–9 run on a table that holds nothing foreign.
     await c1dRun("off");
-
-    // THE DECOYS FOR TEST 6, planted BEFORE the layer and planted to win: the
-    // smallest free id (what a typed constant, or a naive "smallest", would
-    // take) on C, and a large id on A (what "the largest plus one" would
-    // exceed). Both read from the table, as the fixture must read it.
-    const taken = new Set(
-      (await c1dOwner.query(`select on_chain_asset_id::text as id from chain_assets where on_chain_asset_id is not null`))
-        .rows.map((row) => row.id),
-    );
-    let small = 1n;
-    while (taken.has(small.toString())) small += 1n;
-    let large = 4_000_000_000n;
-    while (taken.has(large.toString())) large += 1n;
-    DECOY.small = small;
-    DECOY.large = large;
-    const tenantOf = async (assetId) =>
-      (await c1dOwner.query(`select tenant_id from assets where id = $1`, [assetId])).rows[0].tenant_id;
-    for (const [assetId, code, onChainId] of [
-      [C1D_ASSET.A, "FXC1DDECA", large],
-      [C1D_ASSET.C, "FXC1DDECC", small],
-    ]) {
-      await c1dOwner.query(
-        `insert into chain_assets (tenant_id, asset_id, on_chain_asset_id, code, supply, burst_state)
-         values ($1, $2, $3, $4, 10, 'minting')`,
-        [await tenantOf(assetId), assetId, onChainId.toString(), code],
-      );
-    }
   }
 
   afterAll(async () => {
@@ -975,27 +981,65 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     }
   });
 
-  it("6 · B's on-chain id is below the largest in the table and unique — beside a planted larger decoy and the smallest free id taken", async () => {
+  it("6 · on a database that already holds on-chain assets the fixture did not plant, the plant is refused naming them — nothing written, no BEGIN — and the sweep is not refused by them", async () => {
     await setUp();
+    // The layer's own row first, so the refusal can be shown NOT to count it.
     await c1dRun("plant");
-    const { rows } = await c1dOwner.query(`select on_chain_asset_id::text as id from chain_assets where asset_id = $1`, [
-      C1D_ASSET.B,
-    ]);
-    const chosen = BigInt(rows[0].id);
-    expect(chosen).toBeLessThan(DECOY.large);
-    expect(chosen).not.toBe(DECOY.small);
-    const sharing = await c1dOwner.query(`select count(*)::int as n from chain_assets where on_chain_asset_id = $1`, [
-      chosen.toString(),
-    ]);
-    expect(sharing.rows[0].n, "unique in the table").toBe(1);
-    // And it is the rule's own answer for the table as the fixture found it.
-    const others = (
-      await c1dOwner.query(
-        `select on_chain_asset_id::text as id from chain_assets where on_chain_asset_id is not null and asset_id <> $1`,
-        [C1D_ASSET.B],
-      )
-    ).rows.map((row) => row.id);
-    expect(chosen).toBe(chooseOnChainId(others));
+    const own = (await c1dOwner.query(`select on_chain_asset_id::text as id from chain_assets where asset_id = $1`, [C1D_ASSET.B]))
+      .rows[0].id;
+
+    // THE DECOYS — a gateway's rows in all but name, planted here and removed
+    // at the end: the smallest free id on C, a large one on A, both read from
+    // the table as the fixture reads it.
+    const taken = new Set(
+      (await c1dOwner.query(`select on_chain_asset_id::text as id from chain_assets where on_chain_asset_id is not null`))
+        .rows.map((row) => row.id),
+    );
+    let small = 1n;
+    while (taken.has(small.toString())) small += 1n;
+    let large = 4_000_000_000n;
+    while (taken.has(large.toString())) large += 1n;
+    const tenantOf = async (assetId) =>
+      (await c1dOwner.query(`select tenant_id from assets where id = $1`, [assetId])).rows[0].tenant_id;
+
+    const client = await c1dOwner.connect();
+    const sent = [];
+    const recording = {
+      query: (text, values) => {
+        sent.push(typeof text === "string" ? text : text.text);
+        return client.query(text, values);
+      },
+    };
+    try {
+      for (const [assetId, code, onChainId] of [
+        [C1D_ASSET.A, "FXC1DDECA", large],
+        [C1D_ASSET.C, "FXC1DDECC", small],
+      ]) {
+        await c1dOwner.query(
+          `insert into chain_assets (tenant_id, asset_id, on_chain_asset_id, code, supply, burst_state)
+           values ($1, $2, $3, $4, 10, 'minting')`,
+          [await tenantOf(assetId), assetId, onChainId.toString(), code],
+        );
+      }
+      const before = await c1dCounts();
+
+      const result = await runFixture(recording, deskFixture(C1D), { chain: "plant", database: c1dDatabase() });
+      expect(result.refused).toMatch(new RegExp(`^FIXTURE_CHAIN=1 is refused on ${c1dDatabase()}: `));
+      expect(result.refused).toContain(`#${small}, #${large}`);
+      expect(result.refused).toContain("a gateway has written here and will read here again");
+      // The layer's own row is not a foreign row.
+      expect(result.refused).not.toMatch(new RegExp(`#${own}\\b`));
+      expect(sent.filter((text) => /^\s*begin\b/i.test(text)), "no BEGIN before the refusal").toEqual([]);
+      expect(sent.filter((text) => /^\s*(insert|update|delete)\b/i.test(text))).toEqual([]);
+      expect(await c1dCounts(), "nothing was written — not the chain layer, not the platform layer").toEqual(before);
+
+      // THE SWEEP, with the decoys still there: not refused by them.
+      const swept = await c1dRun("sweep");
+      expect(swept.refused).toBeNull();
+    } finally {
+      client.release();
+      await c1dOwner.query(`delete from chain_assets where code = any($1::text[])`, [["FXC1DDECA", "FXC1DDECC"]]);
+    }
   });
 
   it("7 · the four settlements — pending·platform, settled·platform, rejected·external, reverted·external — with their orders, verdicts, legs, jobs and evidence, from the fixture's clock, the events table untouched", async () => {
@@ -1193,7 +1237,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // `provision_investor_account` job for Tom, as every accepted order does.
     // It is not the layer's, and the sweep leaves it.
     expect(after.chain_jobs).toBe(before.chain_jobs - 9);
-    // The decoys on A and C are not the layer's, and stay.
+    // Only B's row goes: the table holds nothing else of this namespace.
     expect(after.chain_assets).toBe(before.chain_assets - 1);
     // The platform layer and the people: exactly as they were.
     for (const table of ["kyc_cases", "participations", "invitations", "rulesets", "marketplaces", "users", "events"]) {
