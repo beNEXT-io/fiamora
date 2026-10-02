@@ -499,6 +499,67 @@ export function describeFixture({ operators, assets, people, memberships, partic
   return lines;
 }
 
+/* ------------------------------------------------------------------ */
+/* C1d — the platform layer and the chain layer                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * THROWING STUBS — C1d's commit 1. Every name the fixture's C1d tests import
+ * exists with its real signature and throws, so `typecheck`, `lint` and the
+ * chain stay green while the only red is the tests' own (the order's ground
+ * rule). Commits 2 and 3 replace the bodies and edit nothing in the tests.
+ */
+function notBuilt(name, ...args) {
+  throw new Error(`C1d: not built — ${name}/${args.length}`);
+}
+
+/** What `FIXTURE_CHAIN` asks for: "off" (unset), "plant" (1), "sweep" — or null, which is not a mode. */
+export function chainMode(value) {
+  return notBuilt("chainMode", value);
+}
+
+/**
+ * THE FIFTH REFUSAL, pure: why the chain layer may not be planted or swept on
+ * this database, or null. A function of the mode, the freshest heartbeat's age
+ * in whole seconds (null when no gateway has ever reported), the instance that
+ * wrote it, and the database's name.
+ */
+export function chainRefusal({ mode, heartbeatAgeSeconds, instance, database }) {
+  return notBuilt("chainRefusal", mode, heartbeatAgeSeconds, instance, database);
+}
+
+/**
+ * THE FIXTURE'S ON-CHAIN ID, pure: below the largest id already in the table
+ * and not in use, from the ids `chain_assets` holds; 1 when it holds none.
+ */
+export function chooseOnChainId(ids) {
+  return notBuilt("chooseOnChainId", ids);
+}
+
+/** The platform layer, inside the caller's transaction: what it planted and what it found. */
+export async function plantPlatformLayer(client, fixture) {
+  return notBuilt("plantPlatformLayer", client, fixture);
+}
+
+/** The chain layer for B, inside the caller's transaction: what it planted and found, and B's on-chain id. */
+export async function plantChainLayer(client, fixture) {
+  return notBuilt("plantChainLayer", client, fixture);
+}
+
+/** The chain layer's own sweep, inside the caller's transaction: what it removed, and what its broader check found left. */
+export async function sweepChainLayer(client, fixture) {
+  return notBuilt("sweepChainLayer", client, fixture);
+}
+
+/**
+ * The whole run on one client: the fifth refusal BEFORE any write, then one
+ * transaction — the desk's rows, the platform layer, the chain layer when
+ * asked, the read-back and the tidy-up. Returns the lines `main` prints.
+ */
+export async function runFixture(client, fixture, { chain, database }) {
+  return notBuilt("runFixture", client, fixture, chain, database);
+}
+
 async function main() {
   // READ BEFORE `.env` IS LOADED: only the shell can name the database, and
   // only a value present now came from the shell (`loadEnvFile` sets absent

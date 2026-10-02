@@ -27,6 +27,31 @@
  *
  * This file's own namespace (rule 27): ids `de5c7e57-…`, slugs
  * `fixture-test-…`, addresses `…fixture-test.invalid`.
+ *
+ * C1D — THE FULLER FIXTURE (`docs/specs/SPEC-0005-briefs/c1d.md`, "What the
+ * Builder writes first"), under a second namespace of its own so the two
+ * partitions never meet: ids `de5cc1d0-…`, slugs `fixture-c1d-…`, addresses
+ * `…fixture-c1d.invalid`, chain codes `FXC1D…`, settlement references whose
+ * first four bytes are the id prefix's, the heartbeat instance
+ * `fixture-c1d-gateway`.
+ *
+ *   THE PLATFORM LAYER (tests 1–4) runs everywhere, the founder's database
+ *   included: a Halford Demo venue, Tom verified on it, a live tranche on A —
+ *   proven through the reads the invest page itself makes, and through an
+ *   order the size of click 8.
+ *
+ *   THE CHAIN LAYER (tests 5–9) is a hazard to a running watcher, so its
+ *   database half runs UNDER THE GATE ONLY (`CHAIN_GATE=1` or CI, on the
+ *   database the shell named — R51), and off the gate it is skipped, never
+ *   planted: the brief's "the chain layer's tests run on the scratch, never
+ *   here". Its pure halves — the fifth refusal and the id's choice — run
+ *   everywhere, like the four refusals.
+ *
+ * COMMITTED RED behind throwing stubs (C1d commit 1): `chainMode`,
+ * `chainRefusal`, `chooseOnChainId`, `plantPlatformLayer`, `plantChainLayer`,
+ * `sweepChainLayer` and `runFixture` exist with their real signatures and
+ * throw "C1d: not built"; commits 2 and 3 turn them green without an edit to
+ * these tests.
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -36,8 +61,31 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { DeskRefusal, listDeskLines, resolveDesk } from "@/modules/platform";
-import { deskFixture, describeFixture, plant, readBack, refusal, unseat } from "../fixture-desk.mjs";
+import {
+  DeskRefusal,
+  listDeskLines,
+  listEligibleOfferings,
+  listStanding,
+  readParticipantStanding,
+  resolveDesk,
+  submitOrder,
+} from "@/modules/platform";
+import { databaseName, verdict } from "../_gate-target.mjs";
+import {
+  chainMode,
+  chainRefusal,
+  chooseOnChainId,
+  deskFixture,
+  describeFixture,
+  plant,
+  plantChainLayer,
+  plantPlatformLayer,
+  readBack,
+  refusal,
+  runFixture,
+  sweepChainLayer,
+  unseat,
+} from "../fixture-desk.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(here, "..", "fixture-desk.mjs");
@@ -467,5 +515,707 @@ describe("what it plants — the brief's list, under this file's names", () => {
       "    Tom R.     tom@halford.fixture-test.invalid a participation on /m/fixture-test-abc-fintech — not a seat",
       "                 Walkthrough Ordinaries (fixture-test-halford-demo) · auditor",
     ]);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * C1D — THE FULLER FIXTURE: the platform layer, the chain layer and its guard
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+const C1D = {
+  idPrefix: "de5cc1d0",
+  slugPrefix: "fixture-c1d-",
+  emailSuffix: "fixture-c1d.invalid",
+  tokenLabel: "fixture-c1d",
+  chainCode: "FXC1DRIVB",
+};
+const c1dId = (group, n) => `${C1D.idPrefix}-${group}-4000-8000-0000000000${n}`;
+const C1D_OPERATOR = "fixture-c1d-halford-demo";
+const C1D_VENUE = "fixture-c1d-halford-demo";
+const C1D_ABC_VENUE = "fixture-c1d-abc-fintech";
+const C1D_TOM = "tom@halford.fixture-c1d.invalid";
+const C1D_PRIYA = "priya@halford.fixture-c1d.invalid";
+const C1D_STRANGER = "stranger@halford.fixture-c1d.invalid";
+const C1D_ASSET = { A: c1dId("0005", "0a"), B: c1dId("0005", "0b"), C: c1dId("0005", "0c") };
+const C1D_HEARTBEAT = "fixture-c1d-gateway";
+const TRANCHE = "Walkthrough Ordinaries — Tranche 1";
+const VERSION = "2026-09-29.1";
+/** The fixture's clock (`fixture-desk.mjs`): every row it writes is dated from here. */
+const C1D_T0 = Date.parse("2026-09-29T09:00:00.000Z");
+const UNDER_GATE = process.env.CHAIN_GATE === "1" || Boolean(process.env.CI);
+
+/** The platform layer's rows, in the order they are planted and reported. */
+const PLATFORM_LABELS = [
+  `marketplace /m/${C1D_VENUE} — Halford Demo, of ${C1D_OPERATOR}`,
+  `invitation to ${C1D_TOM} on /m/${C1D_VENUE}, redeemed`,
+  `verification case of ${C1D_TOM} at ${C1D_OPERATOR} — approved, GB`,
+  `verdict GRANT_VERIFICATION for ${C1D_TOM} at ${C1D_OPERATOR} — allowed`,
+  `participation of ${C1D_TOM} on /m/${C1D_VENUE} — verified, GB, professional`,
+  `ruleset ${VERSION} at ${C1D_OPERATOR} — GB; professional; 150 to 150000 GBP minor units`,
+  `offering ${TRANCHE} on /m/${C1D_VENUE} — 1000 of 5000 units at 150 GBP minor units each, live, ruleset ${VERSION}`,
+];
+
+let c1dOwner;
+const c1dDatabase = () => databaseName(process.env.MIGRATION_DATABASE_URL);
+
+/** Runs the whole fixture — `main`'s path — on one pooled client, under this file's C1d names. */
+async function c1dRun(chain, client) {
+  const borrowed = client ?? (await c1dOwner.connect());
+  try {
+    return await runFixture(borrowed, deskFixture(C1D), { chain, database: c1dDatabase() });
+  } finally {
+    if (!client) borrowed.release();
+  }
+}
+
+/** Runs `act(client)` inside a transaction that ALWAYS rolls back (rule 10). */
+async function c1dRolledBack(act) {
+  const client = await c1dOwner.connect();
+  try {
+    await client.query("begin");
+    return await act(client);
+  } finally {
+    await client.query("rollback").catch(() => {});
+    client.release();
+  }
+}
+
+const c1dPersonId = async (email) =>
+  (await c1dOwner.query(`select id from users where email = $1`, [email])).rows[0]?.id;
+
+/**
+ * Deletes everything this namespace holds, children first, by the live schema's
+ * tenant columns and then the people — the test's own sweep, broader than the
+ * fixture's (it takes what `submitOrder` wrote too).
+ */
+async function c1dSweep() {
+  const tenants = (
+    await c1dOwner.query(`select id from tenants where slug like 'fixture-c1d-%' or id::text like 'de5cc1d0-%'`)
+  ).rows.map((row) => row.id);
+  for (const table of [
+    "chain_evidence",
+    "chain_asset_seats",
+    "chain_holdings_events",
+    "chain_settlement_legs",
+    "chain_jobs",
+    "chain_settlements",
+    "chain_investor_accounts",
+    "chain_issuer_accounts",
+    "chain_assets",
+    "ledger_entries",
+    "ledger_accounts",
+    "orders",
+    "events",
+    "verdicts",
+    "kyc_cases",
+    "participations",
+    "invitations",
+    "offerings",
+    "seats",
+    "assets",
+    "legal_entities",
+    "rulesets",
+    "marketplaces",
+    "memberships",
+  ]) {
+    await c1dOwner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
+  }
+  await c1dOwner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
+  await c1dOwner.query(`delete from users where email like '%fixture-c1d.invalid' or id::text like 'de5cc1d0-%'`);
+  await c1dOwner.query(`delete from chain_service_status where instance like 'fixture-c1d%'`);
+}
+
+beforeAll(async () => {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  if (!url) throw new Error("MIGRATION_DATABASE_URL is not set — the fixture is planted as the owner");
+  c1dOwner = new pg.Pool({ connectionString: url });
+  await c1dSweep();
+});
+
+afterAll(async () => {
+  try {
+    await c1dSweep();
+    // BROADER THAN THE DELETE (rule 10): every mark this namespace leaves.
+    const { rows } = await c1dOwner.query(
+      `select (select count(*) from tenants where slug like 'fixture-c1d-%' or id::text like 'de5cc1d0-%')::int as tenants,
+              (select count(*) from users where email like '%fixture-c1d.invalid' or id::text like 'de5cc1d0-%')::int as users,
+              (select count(*) from marketplaces where slug like 'fixture-c1d-%')::int as marketplaces,
+              (select count(*) from chain_assets where code like 'FXC1D%' or id::text like 'de5cc1d0-%')::int as chain_assets,
+              (select count(*) from chain_settlements
+                where substring(settlement_ref from 1 for 4) = decode('de5cc1d0', 'hex'))::int as settlements,
+              (select count(*) from chain_service_status where instance like 'fixture-c1d%')::int as heartbeats`,
+    );
+    expect(rows, "the C1d tests leave nothing behind").toEqual([
+      { tenants: 0, users: 0, marketplaces: 0, chain_assets: 0, settlements: 0, heartbeats: 0 },
+    ]);
+  } finally {
+    await c1dOwner.end();
+  }
+});
+
+describe("C1d — the platform layer, and the pure halves of the chain layer's guard (everywhere)", () => {
+  it("1 · the platform layer plants the venue, Tom's verified standing and the live tranche — and a second run says already there for each", async () => {
+    const first = await c1dRun("off");
+    expect(first.refused).toBeNull();
+    expect(first.report.platform.planted).toEqual(PLATFORM_LABELS);
+    expect(first.report.platform.found).toEqual([]);
+    expect(first.lines).toContain(`  the platform layer — planted ${PLATFORM_LABELS.length}, already there 0:`);
+    for (const label of PLATFORM_LABELS) expect(first.lines).toContain(`    + ${label}`);
+
+    const second = await c1dRun("off");
+    expect(second.report.platform.planted).toEqual([]);
+    expect(second.report.platform.found).toEqual(PLATFORM_LABELS);
+    expect(second.lines).toContain(`  the platform layer — planted 0, already there ${PLATFORM_LABELS.length}:`);
+    for (const label of PLATFORM_LABELS) expect(second.lines).toContain(`    already there: ${label}`);
+    expect(second.lines).toContain("  nothing changed: all 25 rows were already there.");
+
+    // A THIRD TIME, the layer's own function inside a transaction that rolls
+    // back: still nothing to plant.
+    const third = await c1dRolledBack((client) => plantPlatformLayer(client, deskFixture(C1D)));
+    expect(third.planted).toEqual([]);
+
+    // THE SUMMARY NAMES THE VENUE, THE STANDING AND THE OFFERING — read back
+    // from the database, not recited.
+    const held = await c1dRolledBack((client) => readBack(client, deskFixture(C1D)));
+    const lines = describeFixture(held).map((line) => line.trimEnd());
+    expect(lines.find((line) => line.includes(C1D_TOM))).toContain(
+      `a participation on /m/${C1D_ABC_VENUE} — not a seat; a participation on /m/${C1D_VENUE}, verified (GB, professional) — not a seat`,
+    );
+    expect(lines).toContain("  offerings");
+    expect(lines).toContain(
+      `    ${TRANCHE} on /m/${C1D_VENUE} (Halford Demo) — Walkthrough Ordinaries, 1000 of 5000 at 150 GBP minor units each, live, ruleset ${VERSION}`,
+    );
+  });
+
+  it("2 · Tom's ABC participation survives, and his two venues read oldest first — the newer venue planted with the lower id", async () => {
+    // THE DECOY IS PLANTED TO WIN (rule 16): by id, Halford Demo's venue comes
+    // first; only an oldest-first read gives ABC Fintech · Halford Demo.
+    const byId = await c1dOwner.query(`select slug from marketplaces where slug = any($1) order by id`, [
+      [C1D_ABC_VENUE, C1D_VENUE],
+    ]);
+    expect(byId.rows.map((row) => row.slug)).toEqual([C1D_VENUE, C1D_ABC_VENUE]);
+
+    const tom = await c1dPersonId(C1D_TOM);
+    const abc = await c1dOwner.query(
+      `select p.id, p.verified_at from participations p join marketplaces m on m.id = p.marketplace_id
+        where p.user_id = $1 and m.slug = $2`,
+      [tom, C1D_ABC_VENUE],
+    );
+    // C1a's row, as C1a planted it: joined at ABC, never verified there (KYC is per operator).
+    expect(abc.rows).toEqual([{ id: c1dId("0008", "01"), verified_at: null }]);
+
+    const standing = await listStanding(tom);
+    expect(standing.venues.map((venue) => [venue.name, venue.slug])).toEqual([
+      ["ABC Fintech", C1D_ABC_VENUE],
+      ["Halford Demo", C1D_VENUE],
+    ]);
+    // A venue is not a seat: his one operator is still the one he audits at.
+    expect(standing.operators.map((operator) => operator.slug)).toEqual([C1D_OPERATOR]);
+  });
+
+  it("3 · the live tranche is A's, on Halford Demo's venue, seen by Tom through the invest page's own reads — by no stranger — and click 8's order is accepted", async () => {
+    const tom = await c1dPersonId(C1D_TOM);
+    // WHAT THE INVEST PAGE ASKS FIRST: the standing, read as the page reads it.
+    const standing = await readParticipantStanding(tom, C1D_VENUE);
+    expect(standing).toMatchObject({ caseStatus: "approved", investorCategory: "professional", jurisdiction: "GB" });
+    expect(standing.verifiedAt).toEqual(new Date(C1D_T0 + 44 * 60_000));
+
+    // AND THEN WHAT IT SHOWS: the eligible offerings, through the policy and `evaluate`.
+    const offers = await listEligibleOfferings(tom, C1D_VENUE);
+    expect(offers).toEqual([
+      {
+        id: c1dId("000d", "01"),
+        name: TRANCHE,
+        assetName: "Walkthrough Ordinaries",
+        pricePerTokenMinor: 150n,
+        currency: "GBP",
+        tokensOffered: 1000n,
+        rulesetVersion: VERSION,
+      },
+    ]);
+
+    // THE STRANGER joined the venue and was never verified: the policy shows
+    // nothing. Planted here — the fixture plants no stranger.
+    await c1dOwner.query(`insert into users (id, email) values ($1, $2)`, [c1dId("00ff", "01"), C1D_STRANGER]);
+    const venueId = (await c1dOwner.query(`select id, tenant_id from marketplaces where slug = $1`, [C1D_VENUE])).rows[0];
+    await c1dOwner.query(
+      `insert into invitations (id, tenant_id, marketplace_id, email, token_hash, expires_at, status, invited_by, redeemed_at, redeemed_by)
+       values ($1, $2, $3, $4, 'fixture-c1d-stranger', now() + interval '7 days', 'redeemed', $5, now(), $5)`,
+      [c1dId("00ff", "02"), venueId.tenant_id, venueId.id, C1D_STRANGER, c1dId("00ff", "01")],
+    );
+    await c1dOwner.query(
+      `insert into participations (id, tenant_id, marketplace_id, user_id, invitation_id) values ($1, $2, $3, $4, $5)`,
+      [c1dId("00ff", "03"), venueId.tenant_id, venueId.id, c1dId("00ff", "01"), c1dId("00ff", "02")],
+    );
+    expect(await listEligibleOfferings(c1dId("00ff", "01"), C1D_VENUE)).toEqual([]);
+    // Priya holds seats at Halford and no participation anywhere: nothing either.
+    expect(await listEligibleOfferings(await c1dPersonId(C1D_PRIYA), C1D_VENUE)).toEqual([]);
+    // And Tom at ABC, where he is not verified: nothing.
+    expect(await listEligibleOfferings(tom, C1D_ABC_VENUE)).toEqual([]);
+
+    // CLICK 8, short of the chain: 100 units at £1.50 is inside the ruleset's
+    // band, so the order the founder will place is accepted, not refused.
+    const placed = await submitOrder({
+      userId: tom,
+      marketplaceSlug: C1D_VENUE,
+      offeringId: offers[0].id,
+      tokens: "100",
+      clientRef: "c1d-test-click-8",
+    });
+    expect(placed.status).toBe("accepted");
+  });
+
+  it("4 · without FIXTURE_CHAIN the chain layer is not planted, and the line says so — a value in a file cannot ask for it", async () => {
+    expect(chainMode(undefined)).toBe("off");
+    expect(chainMode("")).toBe("off");
+    expect(chainMode("1")).toBe("plant");
+    expect(chainMode("sweep")).toBe("sweep");
+    expect(chainMode("yes")).toBeNull();
+    expect(chainMode("true")).toBeNull();
+
+    const run = await c1dRun("off");
+    expect(run.lines).toContain("  chain layer not planted: FIXTURE_CHAIN is not set");
+    const { rows } = await c1dOwner.query(`select count(*)::int as n from chain_assets where asset_id = $1`, [
+      C1D_ASSET.B,
+    ]);
+    expect(rows[0].n).toBe(0);
+
+    // THE SCRIPT, dry: the line is printed there too; a value that is not a
+    // mode is refused; and a `.env` naming FIXTURE_CHAIN=1 asks for nothing.
+    const dir = mkdtempSync(path.join(tmpdir(), "fixture-desk-c1d-"));
+    try {
+      writeFileSync(path.join(dir, ".env"), `MIGRATION_DATABASE_URL=${LOCAL}\nFIXTURE_CHAIN=1\n`);
+      const dry = spawnSync(process.execPath, [SCRIPT, "--dry-run"], {
+        cwd: dir,
+        env: { PATH: process.env.PATH ?? "", FIXTURE_DATABASE: "fiamora_dev" },
+        encoding: "utf8",
+      });
+      expect(dry.status).toBe(0);
+      expect(dry.stdout).toContain("chain layer not planted: FIXTURE_CHAIN is not set");
+
+      const bad = spawnSync(process.execPath, [SCRIPT, "--dry-run"], {
+        cwd: dir,
+        env: { PATH: process.env.PATH ?? "", FIXTURE_DATABASE: "fiamora_dev", FIXTURE_CHAIN: "yes" },
+        encoding: "utf8",
+      });
+      expect(bad.status).toBe(1);
+      expect(bad.stderr).toContain("✗ FIXTURE REFUSED: FIXTURE_CHAIN=yes is not a mode");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("5 · the fifth refusal — a heartbeat nine minutes old refuses, eleven does not, and the sentence names the heartbeat and why", () => {
+    const at = (seconds, mode = "plant") =>
+      chainRefusal({ mode, heartbeatAgeSeconds: seconds, instance: "chain-gateway", database: "fiamora" });
+    const refused = at(540);
+    expect(refused).toMatch(/^FIXTURE_CHAIN=1 is refused on fiamora: chain_service_status shows a heartbeat 9 min 0 s old from chain-gateway/);
+    expect(refused).toContain("seat catalogue reads every chain_assets.on_chain_asset_id");
+    expect(refused).toContain("bounds its search by the largest");
+    expect(refused).toContain("nothing was written");
+    // ONE SENTENCE: no full stop before its end.
+    expect(refused.slice(0, -1)).not.toMatch(/\.\s/);
+
+    expect(at(660)).toBeNull();
+    expect(at(599)).not.toBeNull();
+    expect(at(600)).toBeNull();
+    // A heartbeat dated ahead of the database's clock is fresh, not absent.
+    expect(at(-5)).not.toBeNull();
+    // No gateway has ever reported, or only the epoch's "never beaten": no watcher.
+    expect(at(null)).toBeNull();
+    expect(at(1_790_000_000)).toBeNull();
+    // Off is never refused; a sweep is, in its own words.
+    expect(at(540, "off")).toBeNull();
+    expect(at(540, "sweep")).toMatch(/^FIXTURE_CHAIN=sweep is refused on fiamora/);
+  });
+
+  it("6 · the fixture's on-chain id — below the largest already in the table and unused, read not typed; 1 on an empty table", () => {
+    expect(chooseOnChainId([])).toBe(1n);
+    // The founder's three, as his database holds them.
+    expect(chooseOnChainId([36n, 38n, 39n])).toBe(1n);
+    // pg hands an int8 back as a string; the choice takes what it is given.
+    expect(chooseOnChainId(["1", "2", "9"])).toBe(3n);
+    expect(chooseOnChainId([2])).toBe(1n);
+    expect(chooseOnChainId([1n, 4_000_000_000n])).toBe(2n);
+    // Nothing free below the largest: refused, never raised past it.
+    expect(() => chooseOnChainId([1n])).toThrow(/no on-chain id below the largest \(1\) is free/);
+    expect(() => chooseOnChainId([1n, 2n, 3n])).toThrow(/no on-chain id below the largest \(3\) is free/);
+  });
+});
+
+describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only (never on a watched or lived-in one)", () => {
+  /** The C1d namespace's state across every table the layers touch — what "nothing written" compares. */
+  async function c1dCounts() {
+    const tenants = (
+      await c1dOwner.query(`select id from tenants where slug like 'fixture-c1d-%' or id::text like 'de5cc1d0-%'`)
+    ).rows.map((row) => row.id);
+    const counts = {};
+    for (const table of [
+      "chain_assets",
+      "chain_asset_seats",
+      "chain_issuer_accounts",
+      "chain_investor_accounts",
+      "chain_settlements",
+      "chain_settlement_legs",
+      "chain_jobs",
+      "chain_evidence",
+      "offerings",
+      "orders",
+      "verdicts",
+      "events",
+      "kyc_cases",
+      "participations",
+      "invitations",
+      "rulesets",
+      "marketplaces",
+    ]) {
+      counts[table] = (
+        await c1dOwner.query(`select count(*)::int as n from ${table} where tenant_id = any($1::uuid[])`, [tenants])
+      ).rows[0].n;
+    }
+    counts.users = (
+      await c1dOwner.query(`select count(*)::int as n from users where email like '%fixture-c1d.invalid'`)
+    ).rows[0].n;
+    return counts;
+  }
+
+  /** A heartbeat `minutes` old from this file's own instance — what a running gateway writes. */
+  async function heartbeat(minutes) {
+    await c1dOwner.query(
+      `insert into chain_service_status (instance, heartbeat_at) values ($1, now() - make_interval(mins => $2))
+       on conflict (instance) do update set heartbeat_at = excluded.heartbeat_at, updated_at = now()`,
+      [C1D_HEARTBEAT, minutes],
+    );
+  }
+  const noHeartbeat = () => c1dOwner.query(`delete from chain_service_status where instance = $1`, [C1D_HEARTBEAT]);
+
+  const DECOY = { large: null, small: null };
+
+  /**
+   * THE SET-UP, ONCE, AND AWAITED BY EACH TEST rather than run in a hook — C1a's
+   * lesson (`seats.test.ts`): a set-up that fails in `beforeAll` reports every
+   * test beneath it as SKIPPED, and under the gate a skipped test is a failed
+   * test (rule 28). Awaited here, a failure is each test's own, by name.
+   */
+  let ready;
+  const setUp = () => (ready ??= prepare());
+
+  async function prepare() {
+    // R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME: the chain layer
+    // is planted only on the database the gate was told it may touch.
+    const named = verdict(
+      process.env.CHAIN_GATE_DATABASE,
+      process.env.MIGRATION_DATABASE_URL,
+      "the test's environment",
+      true,
+    );
+    if (!named.ok) throw new Error(named.reason);
+
+    // The desk and the platform layer, found or planted, with no chain layer.
+    await c1dRun("off");
+
+    // THE DECOYS FOR TEST 6, planted BEFORE the layer and planted to win: the
+    // smallest free id (what a typed constant, or a naive "smallest", would
+    // take) on C, and a large id on A (what "the largest plus one" would
+    // exceed). Both read from the table, as the fixture must read it.
+    const taken = new Set(
+      (await c1dOwner.query(`select on_chain_asset_id::text as id from chain_assets where on_chain_asset_id is not null`))
+        .rows.map((row) => row.id),
+    );
+    let small = 1n;
+    while (taken.has(small.toString())) small += 1n;
+    let large = 4_000_000_000n;
+    while (taken.has(large.toString())) large += 1n;
+    DECOY.small = small;
+    DECOY.large = large;
+    const tenantOf = async (assetId) =>
+      (await c1dOwner.query(`select tenant_id from assets where id = $1`, [assetId])).rows[0].tenant_id;
+    for (const [assetId, code, onChainId] of [
+      [C1D_ASSET.A, "FXC1DDECA", large],
+      [C1D_ASSET.C, "FXC1DDECC", small],
+    ]) {
+      await c1dOwner.query(
+        `insert into chain_assets (tenant_id, asset_id, on_chain_asset_id, code, supply, burst_state)
+         values ($1, $2, $3, $4, 10, 'minting')`,
+        [await tenantOf(assetId), assetId, onChainId.toString(), code],
+      );
+    }
+  }
+
+  afterAll(async () => {
+    await noHeartbeat();
+  });
+
+  it("5 · on a database whose heartbeat is nine minutes old the layer is refused and nothing is written; at eleven it is planted", async () => {
+    await setUp();
+    try {
+      await heartbeat(9);
+      const before = await c1dCounts();
+      const refused = await c1dRun("plant");
+      expect(refused.refused).toMatch(
+        new RegExp(`^FIXTURE_CHAIN=1 is refused on ${c1dDatabase()}: chain_service_status shows a heartbeat 9 min \\d+ s old from ${C1D_HEARTBEAT}`),
+      );
+      expect(await c1dCounts(), "nothing was written — not the chain layer, not the platform layer").toEqual(before);
+
+      await heartbeat(11);
+      const planted = await c1dRun("plant");
+      expect(planted.refused).toBeNull();
+      const { rows } = await c1dOwner.query(`select code, burst_state from chain_assets where asset_id = $1`, [C1D_ASSET.B]);
+      expect(rows).toEqual([{ code: C1D.chainCode, burst_state: "complete" }]);
+    } finally {
+      await noHeartbeat();
+    }
+  });
+
+  it("6 · B's on-chain id is below the largest in the table and unique — beside a planted larger decoy and the smallest free id taken", async () => {
+    await setUp();
+    await c1dRun("plant");
+    const { rows } = await c1dOwner.query(`select on_chain_asset_id::text as id from chain_assets where asset_id = $1`, [
+      C1D_ASSET.B,
+    ]);
+    const chosen = BigInt(rows[0].id);
+    expect(chosen).toBeLessThan(DECOY.large);
+    expect(chosen).not.toBe(DECOY.small);
+    const sharing = await c1dOwner.query(`select count(*)::int as n from chain_assets where on_chain_asset_id = $1`, [
+      chosen.toString(),
+    ]);
+    expect(sharing.rows[0].n, "unique in the table").toBe(1);
+    // And it is the rule's own answer for the table as the fixture found it.
+    const others = (
+      await c1dOwner.query(
+        `select on_chain_asset_id::text as id from chain_assets where on_chain_asset_id is not null and asset_id <> $1`,
+        [C1D_ASSET.B],
+      )
+    ).rows.map((row) => row.id);
+    expect(chosen).toBe(chooseOnChainId(others));
+  });
+
+  it("7 · the four settlements — pending·platform, settled·platform, rejected·external, reverted·external — with their orders, verdicts, legs, jobs and evidence, from the fixture's clock, the events table untouched", async () => {
+    await setUp();
+    const eventsBefore = (await c1dCounts()).events;
+    await c1dRun("plant");
+    const halford = (await c1dOwner.query(`select id from tenants where slug = $1`, [C1D_OPERATOR])).rows[0].id;
+    const tom = await c1dPersonId(C1D_TOM);
+
+    const [asset] = (
+      await c1dOwner.query(
+        `select id, code, decimals, supply::text, chain_total_supply::text as chain_total, max_seats, burst_state
+           from chain_assets where asset_id = $1`,
+        [C1D_ASSET.B],
+      )
+    ).rows;
+    expect(asset).toMatchObject({ code: C1D.chainCode, decimals: 0, supply: "1000", chain_total: "1000", max_seats: 2, burst_state: "complete" });
+
+    // THE SEAT THE TOKENISE JOB WOULD HAVE WRITTEN: one platform key, at
+    // index 0, holding the mediator AND the auditor role.
+    const seats = (
+      await c1dOwner.query(
+        `select seat_index, is_mediator, is_auditor, octet_length(encryption_key) as width from chain_asset_seats where chain_asset_id = $1`,
+        [asset.id],
+      )
+    ).rows;
+    expect(seats).toEqual([{ seat_index: 0, is_mediator: true, is_auditor: true, width: 32 }]);
+
+    const accounts = await c1dOwner.query(
+      `select (select count(*) from chain_issuer_accounts i join legal_entities e on e.id = i.legal_entity_id
+                where e.registration_ref = 'DESK0002' and i.tenant_id = $1)::int as issuer,
+              (select count(*) from chain_investor_accounts a join participations p on p.id = a.participation_id
+                join marketplaces m on m.id = p.marketplace_id where p.user_id = $2 and m.slug = $3)::int as investor`,
+      [halford, tom, C1D_VENUE],
+    );
+    expect(accounts.rows).toEqual([{ issuer: 1, investor: 1 }]);
+
+    // THE DRAFT TRANCHE ON B, which exists only in this layer.
+    const tranche = (
+      await c1dOwner.query(`select id, status, ruleset_version from offerings where asset_id = $1`, [C1D_ASSET.B])
+    ).rows;
+    expect(tranche).toEqual([{ id: c1dId("0013", "01"), status: "draft", ruleset_version: VERSION }]);
+
+    const settlements = (
+      await c1dOwner.query(
+        `select s.id, s.origin, s.domain_state, s.ingest_disposition, s.verdict_allowed,
+                octet_length(s.settlement_ref) as ref_width, encode(substring(s.settlement_ref from 1 for 4), 'hex') as ref_head,
+                o.status as order_status, o.participation_id = p.id as toms_order, v.action as verdict_action
+           from chain_settlements s
+           left join orders o on o.id = s.order_id
+           left join participations p on p.user_id = $2 and p.id = o.participation_id
+           left join verdicts v on v.id = s.verdict_id
+          where s.chain_asset_id = $1
+          order by s.created_at`,
+        [asset.id, tom],
+      )
+    ).rows;
+    expect(settlements.map((s) => [s.origin, s.domain_state, s.ingest_disposition, s.verdict_action, s.verdict_allowed])).toEqual([
+      ["platform", "pending", null, null, null],
+      ["platform", "settled", null, "SETTLE", true],
+      ["external", "rejected", "recorded", "REFUSE_SETTLEMENT", false],
+      ["external", "reverted", "cleared", "REFUSE_SETTLEMENT", false],
+    ]);
+    for (const s of settlements) {
+      expect(s.ref_width).toBe(32);
+      // THE FIXTURE'S NAMESPACE, which no chain will ever emit.
+      expect(s.ref_head).toBe(C1D.idPrefix);
+    }
+    expect(settlements.slice(0, 2).map((s) => [s.order_status, s.toms_order])).toEqual([
+      ["accepted", true],
+      ["accepted", true],
+    ]);
+    const ids = settlements.map((s) => s.id);
+
+    const legs = (
+      await c1dOwner.query(
+        `select settlement_id, sender_status, receiver_status, mediator_status, sender_reverted_at is not null as reverted
+           from chain_settlement_legs where settlement_id = any($1::uuid[])`,
+        [ids],
+      )
+    ).rows;
+    const legOf = (id) =>
+      legs
+        .filter((leg) => leg.settlement_id === id)
+        .map((leg) => ({
+          sender_status: leg.sender_status,
+          receiver_status: leg.receiver_status,
+          mediator_status: leg.mediator_status,
+          reverted: leg.reverted,
+        }));
+    expect(legOf(ids[0])).toEqual([{ sender_status: "affirmed", receiver_status: "pending", mediator_status: "pending", reverted: false }]);
+    expect(legOf(ids[1])).toEqual([{ sender_status: "affirmed", receiver_status: "affirmed", mediator_status: "affirmed", reverted: false }]);
+    expect(legOf(ids[2])).toEqual([{ sender_status: "affirmed", receiver_status: "pending", mediator_status: "rejected", reverted: false }]);
+    expect(legOf(ids[3])).toEqual([{ sender_status: "pending", receiver_status: "pending", mediator_status: "rejected", reverted: true }]);
+
+    const jobs = (
+      await c1dOwner.query(
+        `select settlement_id, kind, state, attempts, last_error from chain_jobs where settlement_id = any($1::uuid[]) order by created_at, kind`,
+        [ids],
+      )
+    ).rows;
+    const jobsOf = (id) => jobs.filter((job) => job.settlement_id === id).map((job) => `${job.kind} ${job.state}`);
+    expect(jobsOf(ids[0])).toEqual(["settle done"]);
+    expect(jobsOf(ids[1])).toEqual(["settle done", "mediate done"]);
+    expect(jobsOf(ids[2])).toEqual(["ingest done", "mediate done", "revert failed"]);
+    expect(jobsOf(ids[3])).toEqual(["ingest done", "mediate done", "revert done"]);
+    // THE OPEN EXCEPTION OF §11's AUDITOR JOURNEY.
+    expect(jobs.find((job) => job.settlement_id === ids[2] && job.kind === "revert")).toMatchObject({
+      attempts: 3,
+      last_error: "no recorded mediator seat",
+    });
+
+    const evidence = (
+      await c1dOwner.query(
+        `select settlement_id, step, events from chain_evidence where settlement_id = any($1::uuid[]) order by block_number`,
+        [ids],
+      )
+    ).rows;
+    const stepsOf = (id) => evidence.filter((row) => row.settlement_id === id).map((row) => row.step);
+    expect(stepsOf(ids[0])).toEqual(["create_settlement"]);
+    expect(stepsOf(ids[1])).toEqual(["create_settlement", "mediator_affirmation"]);
+    expect(stepsOf(ids[2])).toEqual(["mediator_affirmation"]);
+    expect(stepsOf(ids[3])).toEqual(["mediator_affirmation", "sender_revert_affirmation"]);
+    // SettlementCreated, then the execution the chain reports as a status update.
+    expect(evidence.find((row) => row.settlement_id === ids[1] && row.step === "create_settlement").events).toContain(
+      "ConfidentialAssets(SettlementCreated",
+    );
+    expect(evidence.find((row) => row.settlement_id === ids[1] && row.step === "mediator_affirmation").events).toContain(
+      "ConfidentialAssets(SettlementStatusUpdated, ConfidentialAssets(MediatorAffirmed",
+    );
+
+    // EVERY CLOCK FROM T0 — nothing in the layer took `now()`.
+    const late = await c1dOwner.query(
+      `select count(*)::int as n from (
+         select created_at from chain_assets where id = $1
+         union all select created_at from chain_asset_seats where chain_asset_id = $1
+         union all select observed_at from chain_asset_seats where chain_asset_id = $1
+         union all select created_at from chain_settlements where chain_asset_id = $1
+         union all select created_at from chain_settlement_legs where settlement_id = any($2::uuid[])
+         union all select created_at from chain_jobs where settlement_id = any($2::uuid[])
+         union all select created_at from chain_evidence where settlement_id = any($2::uuid[])
+         union all select observed_at from chain_evidence where settlement_id = any($2::uuid[])
+         union all select created_at from offerings where asset_id = $3
+         union all select o.created_at from orders o join offerings f on f.id = o.offering_id where f.asset_id = $3
+       ) as clocks where created_at >= $4::timestamptz`,
+      [asset.id, ids, C1D_ASSET.B, new Date(C1D_T0 + 24 * 3_600_000).toISOString()],
+    );
+    expect(late.rows[0].n, "every row of the layer is dated from the fixture's clock").toBe(0);
+
+    // THE EVENTS TABLE UNTOUCHED: the fixture is not history.
+    expect((await c1dCounts()).events).toBe(eventsBefore);
+
+    // AND A SECOND RUN, the layer's own function in a transaction that rolls back: already there.
+    const again = await c1dRolledBack((client) => plantChainLayer(client, deskFixture(C1D)));
+    expect(again.planted).toEqual([]);
+    expect(again.found.length).toBeGreaterThan(0);
+  });
+
+  it("8 · the layer's sweep removes the layer and names what it removed — the platform layer and the people untouched, and a check broader than the delete", async () => {
+    await setUp();
+    await c1dRun("plant");
+    const before = await c1dCounts();
+    const client = await c1dOwner.connect();
+    let swept;
+    try {
+      await client.query("begin");
+      swept = await sweepChainLayer(client, deskFixture(C1D));
+      await client.query("commit");
+    } catch (cause) {
+      await client.query("rollback").catch(() => {});
+      throw cause;
+    } finally {
+      client.release();
+    }
+    expect(swept.removed).toEqual({
+      chain_evidence: 6,
+      chain_jobs: 9,
+      chain_settlement_legs: 4,
+      chain_settlements: 4,
+      orders: 2,
+      verdicts: 5,
+      offerings: 1,
+      chain_investor_accounts: 1,
+      chain_issuer_accounts: 1,
+      chain_asset_seats: 1,
+      chain_assets: 1,
+    });
+    expect(Object.values(swept.left).every((n) => n === 0), `left: ${JSON.stringify(swept.left)}`).toBe(true);
+
+    const after = await c1dCounts();
+    for (const table of ["chain_asset_seats", "chain_issuer_accounts", "chain_investor_accounts", "chain_settlements", "chain_settlement_legs", "chain_jobs", "chain_evidence"]) {
+      expect(after[table], table).toBe(0);
+    }
+    // The decoys on A and C are not the layer's, and stay.
+    expect(after.chain_assets).toBe(before.chain_assets - 1);
+    // The platform layer and the people: exactly as they were.
+    for (const table of ["kyc_cases", "participations", "invitations", "rulesets", "marketplaces", "users", "events"]) {
+      expect(after[table], table).toBe(before[table]);
+    }
+    expect(after.offerings).toBe(before.offerings - 1);
+    expect(after.verdicts).toBe(before.verdicts - 5);
+    expect(after.orders).toBe(before.orders - 2);
+
+    // And it plants again.
+    const again = await c1dRun("plant");
+    expect(again.report.chain.planted.length).toBeGreaterThan(0);
+  });
+
+  it("9 · the fifth refusal precedes any write — on a watched database no BEGIN is ever sent", async () => {
+    await setUp();
+    const client = await c1dOwner.connect();
+    const sent = [];
+    const recording = {
+      query: (text, values) => {
+        sent.push(typeof text === "string" ? text : text.text);
+        return client.query(text, values);
+      },
+    };
+    try {
+      await heartbeat(2);
+      const result = await runFixture(recording, deskFixture(C1D), { chain: "plant", database: c1dDatabase() });
+      expect(result.refused).toMatch(/heartbeat 2 min \d+ s old/);
+      expect(sent.length, "the guard asked the database").toBeGreaterThan(0);
+      expect(sent.filter((text) => /^\s*begin\b/i.test(text)), "no BEGIN before the refusal").toEqual([]);
+      expect(sent.filter((text) => /^\s*(insert|update|delete)\b/i.test(text))).toEqual([]);
+    } finally {
+      await noHeartbeat();
+      client.release();
+    }
   });
 });
