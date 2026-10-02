@@ -688,6 +688,10 @@ describe("C1d — the platform layer, and the pure halves of the chain layer's g
   });
 
   it("2 · Tom's ABC participation survives, and his two venues read oldest first — the newer venue planted with the lower id", async () => {
+    // THE LAYER, FOUND OR PLANTED BY THIS TEST ITSELF — not left to test 1: run
+    // alone (`-t`, as every mutation runs it), a test that leaned on another's
+    // planting failed for the empty namespace, not for the property.
+    await c1dRun("off");
     // THE DECOY IS PLANTED TO WIN (rule 16): by id, Halford Demo's venue comes
     // first; only an oldest-first read gives ABC Fintech · Halford Demo.
     const byId = await c1dOwner.query(`select slug from marketplaces where slug = any($1) order by id`, [
@@ -714,6 +718,10 @@ describe("C1d — the platform layer, and the pure halves of the chain layer's g
   });
 
   it("3 · the live tranche is A's, on Halford Demo's venue, seen by Tom through the invest page's own reads — by no stranger — and click 8's order is accepted", async () => {
+    // THE LAYER, FOUND OR PLANTED BY THIS TEST ITSELF — not left to test 1: run
+    // alone (`-t`, as every mutation runs it), a test that leaned on another's
+    // planting failed for the empty namespace, not for the property.
+    await c1dRun("off");
     const tom = await c1dPersonId(C1D_TOM);
     // WHAT THE INVEST PAGE ASKS FIRST: the standing, read as the page reads it.
     const standing = await readParticipantStanding(tom, C1D_VENUE);

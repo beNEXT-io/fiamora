@@ -47,13 +47,45 @@
  * before sign-in learned to land by standing. Putting the demo BACK is the
  * console's "Reset the demo" (R1), not this.
  *
+ * # The platform layer (C1d) — planted on every run
+ *
+ * Halford Demo's own venue (`/m/halford-demo`, *Halford Demo*), Tom's place on
+ * it, his VERIFIED STANDING there, and one live tranche on Walkthrough
+ * Ordinaries — so a real invest on the existing pages produces a real
+ * settlement the desk can show. Standing is exactly the rows the invest page
+ * reads before it shows an offering and takes an order (`readParticipantStanding`,
+ * `listEligibleOfferings`, `submitOrder`), planted as the smoke's own investor
+ * acquires them: the invitation he redeemed, the operator's KYC case decided
+ * `approved` in GB, the GRANT_VERIFICATION verdict that judged it — written
+ * BEFORE the grant it accounts for, as `applyCaseOutcome` orders them — and the
+ * participation stamped verified, in GB, declared `professional`. His ABC
+ * participation stays as C1a planted it: joined, never verified (KYC is once
+ * per operator, B8).
+ *
+ * The tranche is pinned to a ruleset the fixture finds BY ITS DEFINITION —
+ * `compileRuleset`'s own get-or-create key — or plants: GB, professional, from
+ * one unit's price to the whole tranche's. The tree has no "current" ruleset
+ * (ADR-0016: an offering selects one at publish, and `publishOffering` refuses
+ * a "latest"), so the fixture selects its own, and its band admits the 100
+ * units of the brief's click 8. Its version takes the fixture's date.
+ *
+ * AS ROWS, NOT THROUGH THE MODULES. `createOffering`, `publishOffering`,
+ * `compileRuleset` and `applyCaseOutcome` run as the app's role in
+ * transactions of their own, so a fixture that called them could not keep its
+ * one-transaction promise — a failure after them would leave half a demo
+ * behind. The rows have the modules' shapes, and the invariants
+ * `publishOffering` enforces are checked here before the tranche is written:
+ * the asset's denomination is the tranche's currency, and the published
+ * allocations of A plus this one stay within A's supply.
+ *
  * # What it does not plant, and says so
  *
- * No event, no verdict, no ledger row, no chain row: these are the rows the
- * desk's list reads, not a history. Tom's participation is planted as a
- * redemption leaves it — joined, not yet verified — because standing has a KYC
- * case and a verdict behind it, and a fixture that wrote `verified_at` alone
- * would be standing with no evidence. The fuller fixture is C1d's.
+ * No event: the fixture is not history (the brief's rule), so the
+ * `VerificationStarted`, `VerificationApproved`, `CategorisationDeclared`,
+ * `RulesetCreated`, `OfferingCreated` and `OfferingPublished` events the
+ * modules would have appended are absent, and nothing that reads them reads
+ * the demo. No ledger row. No held case and no prior attestation: the tree has
+ * neither — a hold arrives with W1's decision and an attestation with W2.
  *
  * What prints at the end is READ BACK from the database, not recited from the
  * list below.
@@ -144,7 +176,81 @@ export function deskFixture({
     role,
     grantedAt: at(30 + index),
   }));
-  return { operators, people, memberships, entities, assets, marketplace, invitation, participation, seats };
+
+  // THE PLATFORM LAYER (C1d). Halford Demo's own venue, NEWER than ABC's and
+  // given the LOWER id — so a chooser listing venues by id would read it
+  // first, and only oldest-first reads "ABC Fintech · Halford Demo" (rule 16).
+  const venue = { id: id("0006", "00"), operator: "halford", name: "Halford Demo", slug: `${slugPrefix}halford-demo`, createdAt: at(40) };
+  const venueInvitation = {
+    id: id("0007", "02"),
+    person: "tom",
+    invitedBy: "martin",
+    tokenHash: createHash("sha256").update(`${tokenLabel}:tom:halford-demo`).digest("hex"),
+    createdAt: at(41),
+    expiresAt: at(41 + 7 * 24 * 60),
+    redeemedAt: at(42),
+  };
+  // The operator's case, decided: KYC is once per operator (B8). The reference
+  // is the hash of a label, not of anything a provider issued — no webhook
+  // can drive it.
+  const verification = {
+    id: id("000a", "01"),
+    person: "tom",
+    operator: "halford",
+    providerRefHash: createHash("sha256").update(`${tokenLabel}:tom:halford-demo:verification`).digest("hex"),
+    jurisdiction: "GB",
+    createdAt: at(43),
+    decidedAt: at(44),
+  };
+  const verificationVerdict = { id: id("000b", "01"), createdAt: at(44) };
+  const venueParticipation = { id: id("0008", "02"), person: "tom", investorCategory: "professional", createdAt: at(42) };
+  const offering = {
+    id: id("000d", "01"),
+    operator: "halford",
+    asset: "A",
+    name: "Walkthrough Ordinaries — Tranche 1",
+    tokensOffered: "1000",
+    pricePerTokenMinor: "150",
+    currency: "GBP",
+    createdAt: at(46),
+  };
+  // THE RULESET THE TRANCHE IS PINNED TO: GB, professional, from one unit's
+  // price to the whole tranche's — so the 100 units of the brief's click 8
+  // are inside the band. Canonical as `compileRuleset` writes a definition.
+  const ruleset = {
+    id: id("000c", "01"),
+    operator: "halford",
+    date: new Date(T0).toISOString().slice(0, 10),
+    label: "Halford Demo — professional investors in GB",
+    definition: {
+      allowedJurisdictions: ["GB"],
+      investorCategories: ["professional"],
+      minInvestment: { minor: offering.pricePerTokenMinor, currency: offering.currency },
+      maxInvestment: {
+        minor: (BigInt(offering.pricePerTokenMinor) * BigInt(offering.tokensOffered)).toString(),
+        currency: offering.currency,
+      },
+    },
+    createdAt: at(45),
+  };
+  return {
+    operators,
+    people,
+    memberships,
+    entities,
+    assets,
+    marketplace,
+    invitation,
+    participation,
+    seats,
+    venue,
+    venueInvitation,
+    verification,
+    verificationVerdict,
+    venueParticipation,
+    ruleset,
+    offering,
+  };
 }
 
 /**
@@ -455,9 +561,22 @@ export async function readBack(client, fixture) {
   ).rows;
   const participations = (
     await client.query(
-      `select p.user_id, m.slug from participations p join marketplaces m on m.id = p.marketplace_id
-        where p.user_id = any($1::uuid[]) and p.tenant_id = any($2::uuid[])`,
+      `select p.user_id, m.slug, p.verified_at, p.jurisdiction, p.investor_category
+         from participations p join marketplaces m on m.id = p.marketplace_id
+        where p.user_id = any($1::uuid[]) and p.tenant_id = any($2::uuid[])
+        order by p.created_at, p.id`,
       [userIds, tenantIds],
+    )
+  ).rows;
+  const offerings = (
+    await client.query(
+      `select o.name, m.slug, m.name as venue, a.name as asset, a.total_supply::text as supply,
+              o.tokens_offered::text as tokens, o.price_per_token_minor::text as price, o.currency,
+              o.status, o.ruleset_version
+         from offerings o join marketplaces m on m.id = o.marketplace_id join assets a on a.id = o.asset_id
+        where o.tenant_id = any($1::uuid[])
+        order by o.created_at, o.id`,
+      [tenantIds],
     )
   ).rows;
   const seats = (
@@ -469,11 +588,11 @@ export async function readBack(client, fixture) {
       [userIds, tenantIds],
     )
   ).rows;
-  return { operators, assets, people, memberships, participations, seats };
+  return { operators, assets, people, memberships, participations, seats, offerings };
 }
 
 /** The lines the founder reads, from `readBack`'s rows. */
-export function describeFixture({ operators, assets, people, memberships, participations, seats }) {
+export function describeFixture({ operators, assets, people, memberships, participations, seats, offerings = [] }) {
   const lines = [];
   const pad = (text, width) => String(text).padEnd(width);
   lines.push("  operators");
@@ -488,12 +607,30 @@ export function describeFixture({ operators, assets, people, memberships, partic
       held.set(key, [...(held.get(key) ?? []), s.role]);
     }
     const belongs = memberships.filter((m) => m.user_id === p.id).map((m) => `${m.role} of ${m.operator}`);
-    const invests = participations.filter((x) => x.user_id === p.id).map((x) => `a participation on /m/${x.slug} — not a seat`);
+    const invests = participations
+      .filter((x) => x.user_id === p.id)
+      .map((x) =>
+        x.verified_at
+          ? `a participation on /m/${x.slug}, verified (${x.jurisdiction}, ${x.investor_category}) — not a seat`
+          : `a participation on /m/${x.slug} — not a seat`,
+      );
     lines.push(`    ${pad(p.display_name ?? "", 10)} ${pad(p.email, 22)} ${[...belongs, ...invests].join("; ")}`);
     if (held.size === 0) lines.push(`      ${pad("", 10)} holds no seat`);
     for (const [asset, roles] of held) {
       const ordered = ROLE_ORDER.filter((role) => roles.includes(role));
       lines.push(`      ${pad("", 10)} ${asset} · ${ordered.join(", ")}`);
+    }
+  }
+  // MINOR UNITS, AS THE COLUMNS HOLD THEM: the currency registry that formats
+  // money is TypeScript, and a second formatter here would be the second money
+  // grammar iron rule 1 forbids.
+  if (offerings.length > 0) {
+    lines.push("  offerings");
+    for (const o of offerings) {
+      lines.push(
+        `    ${o.name} on /m/${o.slug} (${o.venue}) — ${o.asset}, ${o.tokens} of ${o.supply} at ${o.price} ${o.currency} minor units each, ${o.status}` +
+          (o.ruleset_version ? `, ruleset ${o.ruleset_version}` : ""),
+      );
     }
   }
   return lines;
@@ -515,7 +652,11 @@ function notBuilt(name, ...args) {
 
 /** What `FIXTURE_CHAIN` asks for: "off" (unset), "plant" (1), "sweep" — or null, which is not a mode. */
 export function chainMode(value) {
-  return notBuilt("chainMode", value);
+  const asked = (value ?? "").trim();
+  if (asked === "") return "off";
+  if (asked === "1") return "plant";
+  if (asked === "sweep") return "sweep";
+  return null;
 }
 
 /**
@@ -536,9 +677,214 @@ export function chooseOnChainId(ids) {
   return notBuilt("chooseOnChainId", ids);
 }
 
-/** The platform layer, inside the caller's transaction: what it planted and what it found. */
+/**
+ * The platform layer, inside the caller's transaction and after `plant` — so
+ * the operators, the people and the assets carry the ids the database holds.
+ * BY NATURAL KEY, as the rest of the fixture: a row that is there is FOUND and
+ * left as it is; a row that is not is PLANTED with the fixture's id and clock.
+ * Returns the labels in the order the rows are written: `planted`, `found`,
+ * and `rows` — every label with which it was.
+ */
 export async function plantPlatformLayer(client, fixture) {
-  return notBuilt("plantPlatformLayer", client, fixture);
+  const report = { planted: [], found: [], rows: [] };
+  const one = async (text, values) => (await client.query(text, values)).rows[0];
+  const settle = (row, existing, label) => {
+    if (existing) row.id = existing.id;
+    (existing ? report.found : report.planted).push(label);
+    report.rows.push({ label, planted: !existing });
+    return !existing;
+  };
+  const { operators, people, assets, venue, venueInvitation, verification, verificationVerdict, venueParticipation, ruleset, offering } = fixture;
+  const halford = operators[venue.operator];
+  const tom = people[venueParticipation.person];
+  const inviter = people[venueInvitation.invitedBy];
+
+  // 1 · THE VENUE — by its address, which no other operator may hold.
+  const heldVenue = await one(`select id, tenant_id from marketplaces where slug = $1`, [venue.slug]);
+  if (heldVenue && heldVenue.tenant_id !== halford.id) {
+    throw new Error(`the marketplace address ${venue.slug} is already held by another operator — the fixture will not share it`);
+  }
+  if (settle(venue, heldVenue, `marketplace /m/${venue.slug} — ${venue.name}, of ${halford.slug}`)) {
+    await client.query(`insert into marketplaces (id, tenant_id, name, slug, created_at) values ($1, $2, $3, $4, $5)`, [
+      venue.id,
+      halford.id,
+      venue.name,
+      venue.slug,
+      venue.createdAt,
+    ]);
+  }
+
+  // 2 · THE INVITATION HE REDEEMED — a participation names one.
+  const invited = await one(`select id from invitations where token_hash = $1`, [venueInvitation.tokenHash]);
+  if (settle(venueInvitation, invited, `invitation to ${tom.email} on /m/${venue.slug}, redeemed`)) {
+    await client.query(
+      `insert into invitations
+         (id, tenant_id, marketplace_id, email, token_hash, expires_at, status, invited_by, redeemed_at, redeemed_by, created_at)
+       values ($1, $2, $3, $4, $5, $6, 'redeemed', $7, $8, $9, $10)`,
+      [
+        venueInvitation.id,
+        halford.id,
+        venue.id,
+        tom.email,
+        venueInvitation.tokenHash,
+        venueInvitation.expiresAt,
+        inviter.id,
+        venueInvitation.redeemedAt,
+        tom.id,
+        venueInvitation.createdAt,
+      ],
+    );
+  }
+
+  // 3 · THE OPERATOR'S CASE, DECIDED — his approved case here, if he has one.
+  const decided = await one(
+    `select id, decided_at, jurisdiction from kyc_cases
+      where tenant_id = $1 and user_id = $2 and status = 'approved'
+      order by decided_at desc, id desc limit 1`,
+    [halford.id, tom.id],
+  );
+  if (settle(verification, decided, `verification case of ${tom.email} at ${halford.slug} — approved, ${decided?.jurisdiction ?? verification.jurisdiction}`)) {
+    await client.query(
+      `insert into kyc_cases (id, tenant_id, user_id, status, provider_ref_hash, jurisdiction, decided_at, created_at)
+       values ($1, $2, $3, 'approved', $4, $5, $6, $7)`,
+      [verification.id, halford.id, tom.id, verification.providerRefHash, verification.jurisdiction, verification.decidedAt, verification.createdAt],
+    );
+  }
+  const caseDecidedAt = decided?.decided_at ?? verification.decidedAt;
+  const caseJurisdiction = decided?.jurisdiction ?? verification.jurisdiction;
+
+  // 4 · THE VERDICT THAT JUDGED IT, before the grant it accounts for — under
+  // the reference `applyCaseOutcome` records, so one case has one verdict.
+  const reference = `grant.verification:${verification.id}`;
+  const judged = await one(`select id from verdicts where tenant_id = $1 and reference = $2`, [halford.id, reference]);
+  if (settle(verificationVerdict, judged, `verdict GRANT_VERIFICATION for ${tom.email} at ${halford.slug} — allowed`)) {
+    await client.query(
+      `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference, created_at)
+       values ($1, $2, $3, 'GRANT_VERIFICATION', true, '[]'::jsonb, null, $4::jsonb, $5, $6)`,
+      [
+        verificationVerdict.id,
+        halford.id,
+        tom.id,
+        JSON.stringify({ caseId: verification.id, outcome: "approved", jurisdiction: caseJurisdiction }),
+        reference,
+        verificationVerdict.createdAt,
+      ],
+    );
+  }
+
+  // 5 · THE PARTICIPATION, stamped verified as the case's approval stamps it,
+  // and declared. Found unverified, it is LEFT so: the fixture updates nothing.
+  const joined = await one(
+    `select id, verified_at from participations where tenant_id = $1 and marketplace_id = $2 and user_id = $3`,
+    [halford.id, venue.id, tom.id],
+  );
+  const standingLabel = `participation of ${tom.email} on /m/${venue.slug} — verified, ${caseJurisdiction}, ${venueParticipation.investorCategory}`;
+  if (
+    settle(
+      venueParticipation,
+      joined,
+      joined && !joined.verified_at ? `${standingLabel} — FOUND NOT VERIFIED, and left so: the fixture updates nothing` : standingLabel,
+    )
+  ) {
+    await client.query(
+      `insert into participations
+         (id, tenant_id, marketplace_id, user_id, invitation_id, investor_category, jurisdiction, verified_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        venueParticipation.id,
+        halford.id,
+        venue.id,
+        tom.id,
+        venueInvitation.id,
+        venueParticipation.investorCategory,
+        caseJurisdiction,
+        caseDecidedAt,
+        venueParticipation.createdAt,
+      ],
+    );
+  }
+
+  // 6 · THE RULESET, found by its definition as `compileRuleset` finds one,
+  // else planted under the fixture's date and the next free number.
+  const definition = JSON.stringify(ruleset.definition);
+  const compiled = await one(`select id, version from rulesets where tenant_id = $1 and definition = $2::jsonb`, [halford.id, definition]);
+  if (compiled) {
+    ruleset.version = compiled.version;
+  } else {
+    const next = await one(
+      `select coalesce(max(split_part(version, '.', 2)::int), 0) + 1 as n
+         from rulesets where tenant_id = $1 and version ~ ('^' || $2 || '\\.[0-9]+$')`,
+      [halford.id, ruleset.date],
+    );
+    ruleset.version = `${ruleset.date}.${next.n}`;
+  }
+  const band = ruleset.definition;
+  if (
+    settle(
+      ruleset,
+      compiled,
+      `ruleset ${ruleset.version} at ${halford.slug} — ${band.allowedJurisdictions.join(", ")}; ${band.investorCategories.join(", ")}; ` +
+        `${band.minInvestment.minor} to ${band.maxInvestment.minor} ${band.minInvestment.currency} minor units`,
+    )
+  ) {
+    await client.query(
+      `insert into rulesets (id, tenant_id, version, definition, status, label, created_at)
+       values ($1, $2, $3, $4::jsonb, 'available', $5, $6)`,
+      [ruleset.id, halford.id, ruleset.version, definition, ruleset.label, ruleset.createdAt],
+    );
+  }
+
+  // 7 · THE LIVE TRANCHE ON A — by its name on the asset, as `publishOffering`
+  // keeps one live name per asset.
+  const asset = assets[offering.asset];
+  const tranche = await one(
+    `select id, ruleset_version from offerings where tenant_id = $1 and asset_id = $2 and lower(name) = lower($3)`,
+    [halford.id, asset.id, offering.name],
+  );
+  const pinned = tranche?.ruleset_version ?? ruleset.version;
+  const trancheLabel =
+    `offering ${offering.name} on /m/${venue.slug} — ${offering.tokensOffered} of ${asset.supply} units at ` +
+    `${offering.pricePerTokenMinor} ${offering.currency} minor units each, live, ruleset ${pinned}`;
+  if (!tranche) {
+    // `publishOffering`'s invariants, before the row is written: the asset is
+    // denominated in the tranche's currency, and what is published of it plus
+    // this tranche stays within its supply (ADR-0012 invariants 1 and 4).
+    const held = await one(`select total_supply::text as supply, denomination_currency as currency from assets where id = $1`, [asset.id]);
+    if (held.currency !== offering.currency) {
+      throw new Error(`${asset.name} is denominated in ${held.currency}, not ${offering.currency} — the tranche would be refused at publish`);
+    }
+    const published = await one(
+      `select coalesce(sum(tokens_offered), 0)::text as allocated from offerings
+        where asset_id = $1 and status in ('live', 'paused', 'completed')`,
+      [asset.id],
+    );
+    if (BigInt(published.allocated) + BigInt(offering.tokensOffered) > BigInt(held.supply)) {
+      throw new Error(
+        `${asset.name} has ${published.allocated} of ${held.supply} units published already — ${offering.tokensOffered} more would oversell it`,
+      );
+    }
+  }
+  if (settle(offering, tranche, trancheLabel)) {
+    await client.query(
+      `insert into offerings
+         (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version, created_at)
+       values ($1, $2, $3, $4, $5, 'live', $6, $7, $8, $9, $10)`,
+      [
+        offering.id,
+        halford.id,
+        asset.id,
+        venue.id,
+        offering.name,
+        offering.pricePerTokenMinor,
+        offering.currency,
+        offering.tokensOffered,
+        ruleset.version,
+        offering.createdAt,
+      ],
+    );
+  }
+
+  return report;
 }
 
 /** The chain layer for B, inside the caller's transaction: what it planted and found, and B's on-chain id. */
@@ -552,20 +898,92 @@ export async function sweepChainLayer(client, fixture) {
 }
 
 /**
- * The whole run on one client: the fifth refusal BEFORE any write, then one
- * transaction — the desk's rows, the platform layer, the chain layer when
- * asked, the read-back and the tidy-up. Returns the lines `main` prints.
+ * THE WHOLE RUN ON ONE CLIENT — what `main` calls, and what the tests drive.
+ *
+ * With `chain` other than "off", THE FIFTH REFUSAL COMES FIRST, BEFORE ANY
+ * WRITE AND BEFORE ANY `BEGIN`: the freshest heartbeat in
+ * `chain_service_status` is read and judged by `chainRefusal`, and a refusal
+ * returns its sentence with nothing sent but that read — the platform layer
+ * is not run either. Then ONE transaction: the desk's rows (`plant`), the
+ * platform layer, the chain layer when asked, the read-back and the tidy-up;
+ * or, for "sweep", the chain layer's sweep and nothing else. A failure rolls
+ * the whole of it back and is rethrown.
+ *
+ * Returns `{ refused, lines, report }`: the sentence when refused, else the
+ * lines `main` prints and what each part did.
  */
-export async function runFixture(client, fixture, { chain, database }) {
-  return notBuilt("runFixture", client, fixture, chain, database);
+export async function runFixture(client, fixture, { chain = "off", database }) {
+  if (chain !== "off") {
+    const { rows } = await client.query(
+      `select instance, extract(epoch from (now() - heartbeat_at))::int as age
+         from chain_service_status order by heartbeat_at desc limit 1`,
+    );
+    const refused = chainRefusal({
+      mode: chain,
+      heartbeatAgeSeconds: rows[0]?.age ?? null,
+      instance: rows[0]?.instance ?? null,
+      database,
+    });
+    if (refused) return { refused, lines: [], report: null };
+  }
+
+  await client.query("begin");
+  try {
+    const { rows } = await client.query(`select to_regclass('public.seats') is not null as present`);
+    if (!rows[0].present) {
+      throw new Error(
+        `there is no \`seats\` table on ${database} — migration 0056 is not applied. Run pnpm db:migrate, then this again.`,
+      );
+    }
+    if (chain === "sweep") {
+      const swept = await sweepChainLayer(client, fixture);
+      await client.query("commit");
+      return { refused: null, lines: sweptLines(swept), report: { chain: swept } };
+    }
+    const desk = await plant(client, fixture);
+    const platform = await plantPlatformLayer(client, fixture);
+    const chained = chain === "plant" ? await plantChainLayer(client, fixture) : null;
+    const held = await readBack(client, fixture);
+    const unseated = await unseat(client, fixture);
+    await client.query("commit");
+
+    const lines = ["", ...describeFixture(held), ""];
+    if (desk.planted.length === 0) {
+      lines.push(`  nothing changed: all ${desk.found.length} rows were already there.`);
+    } else {
+      lines.push(`  planted ${desk.planted.length} rows, found ${desk.found.length} already there:`);
+      for (const label of desk.planted) lines.push(`    + ${label}`);
+    }
+    lines.push(`  the platform layer — planted ${platform.planted.length}, already there ${platform.found.length}:`);
+    for (const row of platform.rows) lines.push(row.planted ? `    + ${row.label}` : `    already there: ${row.label}`);
+    if (chained) lines.push(...chainLines(chained));
+    else lines.push("  chain layer not planted: FIXTURE_CHAIN is not set");
+    for (const line of unseated) lines.push(`  ${line}`);
+    lines.push("");
+    return { refused: null, lines, report: { desk, platform, chain: chained } };
+  } catch (cause) {
+    await client.query("rollback").catch(() => {});
+    throw cause;
+  }
+}
+
+/** The chain layer's lines, from what `plantChainLayer` returned. */
+function chainLines(chained) {
+  return notBuilt("chainLines", chained);
+}
+
+/** The sweep's lines, from what `sweepChainLayer` returned. */
+function sweptLines(swept) {
+  return notBuilt("sweptLines", swept);
 }
 
 async function main() {
   // READ BEFORE `.env` IS LOADED: only the shell can name the database, and
-  // only a value present now came from the shell (`loadEnvFile` sets absent
-  // keys alone).
+  // only the shell can ask for the chain layer — `loadEnvFile` sets absent
+  // keys alone, so a value present now came from the person typing.
   const fromShell = process.env.MIGRATION_DATABASE_URL;
   const named = process.env.FIXTURE_DATABASE;
+  const asked = process.env.FIXTURE_CHAIN;
   if (process.env.NODE_ENV !== "production" && existsSync(".env")) process.loadEnvFile(".env");
 
   const dryRun = process.argv.includes("--dry-run");
@@ -577,42 +995,35 @@ async function main() {
     console.error(`\n✗ FIXTURE REFUSED: ${refused}\n`);
     process.exit(1);
   }
+  const chain = chainMode(asked);
+  if (chain === null) {
+    console.error(
+      `\n✗ FIXTURE REFUSED: FIXTURE_CHAIN=${asked} is not a mode — 1 plants the chain layer, sweep removes it, and unset plants neither.\n`,
+    );
+    process.exit(1);
+  }
 
+  const database = databaseName(url);
   console.error(`\n  ${targetLine("fixture", url, source)} — named by the shell`);
   if (dryRun) {
-    console.log(`  dry run: would plant the desk's fixture on ${databaseName(url)} — nothing done`);
+    console.log(`  dry run: would plant the desk's fixture on ${database} — nothing done`);
+    if (chain === "off") console.log("  chain layer not planted: FIXTURE_CHAIN is not set");
+    if (chain === "plant") console.log(`  dry run: FIXTURE_CHAIN=1 would plant the chain layer on ${database}, unless a gateway's heartbeat there is under ten minutes old`);
+    if (chain === "sweep") console.log(`  dry run: FIXTURE_CHAIN=sweep would sweep the chain layer from ${database}, unless a gateway's heartbeat there is under ten minutes old`);
     return;
   }
 
-  const fixture = deskFixture();
   const client = new Client({ connectionString: url });
   await client.connect();
   try {
-    await client.query("begin");
-    const { rows } = await client.query(`select to_regclass('public.seats') is not null as present`);
-    if (!rows[0].present) {
-      throw new Error(
-        `there is no \`seats\` table on ${databaseName(url)} — migration 0056 is not applied. Run pnpm db:migrate, then this again.`,
-      );
+    const result = await runFixture(client, deskFixture(), { chain, database });
+    if (result.refused) {
+      console.error(`\n✗ FIXTURE REFUSED: ${result.refused}\n`);
+      process.exitCode = 1;
+      return;
     }
-    const report = await plant(client, fixture);
-    const held = await readBack(client, fixture);
-    const unseated = await unseat(client, fixture);
-    await client.query("commit");
-
-    console.log("");
-    for (const line of describeFixture(held)) console.log(line);
-    console.log("");
-    if (report.planted.length === 0) {
-      console.log(`  nothing changed: all ${report.found.length} rows were already there.`);
-    } else {
-      console.log(`  planted ${report.planted.length} rows, found ${report.found.length} already there:`);
-      for (const label of report.planted) console.log(`    + ${label}`);
-    }
-    for (const line of unseated) console.log(`  ${line}`);
-    console.log("");
+    for (const line of result.lines) console.log(line);
   } catch (cause) {
-    await client.query("rollback").catch(() => {});
     console.error(`\n✗ FIXTURE FAILED, and nothing was kept: ${cause instanceof Error ? cause.message : cause}\n`);
     process.exitCode = 1;
   } finally {
