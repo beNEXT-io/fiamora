@@ -1,6 +1,6 @@
 /**
  * THE DESKS AND THE ASSET PAGES, PER PERSONA, AS PICTURES — and as a check
- * (SPEC-0005 C1a, C1b, C1c).
+ * (SPEC-0005 C1a, C1b, C1c, C1d).
  *
  *   FIXTURE_DATABASE=<name> pnpm fixture:desk   # first — plants, and unseats
  *   pnpm shots
@@ -12,7 +12,21 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/c1c/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/c1d/`.
+ *
+ * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1c's
+ * pictures re-taken (Martin's Issue tab on A now carries Tranche 1) and C1d's
+ * added: Tom's chooser with the two venues he invests at, Halford Demo's own
+ * page and, behind its door, Tranche 1 with the invest form open to him. The
+ * folders stay per increment: this run writes `docs/gates/c1d/`, and the
+ * earlier increments' folders keep the pictures their PRs were merged with.
+ *
+ * THE CHAIN RUN (`SHOTS_CHAIN=1`), on a database where the fixture's chain
+ * layer is planted — never the founder's: Martin's Halford desk, B's card
+ * reading "chain asset #<id> · RIVERB", and Priya on B, where the Issue tab is
+ * a ghost and no chain panel is hers. Written under `docs/gates/c1d/chain/`,
+ * each file named first by the database it was taken on, so nobody mistakes
+ * them for the demo.
  *
  * THE STUB IS NOT WEAKENED to make this possible: no fixed code, no bypass, no
  * cookie forged by the script. The session each picture is taken under is one
@@ -67,6 +81,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { webkit } from "@playwright/test";
 
+import { databaseName } from "./_gate-target.mjs";
 import { assert, createHarness } from "./_harness.mjs";
 import { pageSource } from "./_page-source.mjs";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
@@ -78,9 +93,12 @@ const ORIGIN = `http://localhost:${PORT}`;
 // `SHOTS_OUT` takes the pictures somewhere else — which is how this script's own
 // checks are mutation-tested without the tree's PNGs being retaken by a run
 // that was meant to fail.
+const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c1c");
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c1d", ...(CHAIN_RUN ? ["chain"] : []));
+/** The chain run's pictures carry the database they were taken on, first. */
+const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
 
 /** C1a's refusal picture, which C1b re-took byte for byte. A drift is printed, not hidden. */
@@ -93,6 +111,8 @@ const SENTENCE = "What you can do here is decided by the seats you hold, asset b
 const MEDIATE = "Mediation arrives in C2 — the queue and the case file.";
 const AUDIT = "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
+const TRANCHE = "Walkthrough Ordinaries — Tranche 1";
+const TRANCHE_LINE = `${TRANCHE} · Halford Demo · live`;
 const SIGN_OUT = "Sign out";
 
 const A = "Walkthrough Ordinaries";
@@ -277,7 +297,8 @@ const PEOPLE = [
     email: "martin@halford.demo",
     landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
     shots: [
-      // Click 4 — A opens on Issue: the facts, no offerings yet, the one link.
+      // C1c's click 4, as C1d's click 5 sees it: the facts, Tranche 1 live on
+      // Halford Demo's venue, and the one link.
       {
         name: "04-martin-asset-a-issue",
         path: at("halford-demo", "A"),
@@ -294,7 +315,8 @@ const PEOPLE = [
           "Audit · no seat",
           "hide ghosts",
           A_LINE,
-          "Offerings: none yet",
+          "Offerings",
+          TRANCHE_LINE,
           ISSUANCE_LINK,
         ],
         never: [...ABC_ONLY, "Riverside"],
@@ -332,6 +354,32 @@ const PEOPLE = [
         ],
         never: [...ABC_ONLY, "Riverside"],
       },
+      // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
+      {
+        name: "09-tom-o-where-you-invest",
+        path: () => "/o",
+        status: 200,
+        says: ["Tom R.", "tom@halford.demo", SIGN_OUT, "Where you hold seats", "Halford Demo Ltd · auditor on 1", "Where you invest", "ABC Fintech", "Halford Demo"],
+        // A venue is where he invests, never a desk he could open.
+        never: [...ASSET_NAMES, "/o/abc-fintech/desk"],
+      },
+      // …the venue's own page: the brand and the door, and no offering (ADR-0013).
+      {
+        name: "10-tom-m-halford-demo",
+        path: () => "/m/halford-demo",
+        status: 200,
+        contains: ["Halford Demo", "sign in to your investor account"],
+        never: [TRANCHE, "£1.50"],
+      },
+      // …and behind the door: Tranche 1, and the invest form open to him.
+      {
+        name: "10b-tom-m-halford-demo-invest",
+        path: () => "/m/halford-demo/invest",
+        status: 200,
+        contains: ["Halford Demo", TRANCHE, "Walkthrough Ordinaries", "£1.50 per token · 1000 offered", "Tokens", "Invest", "Your holdings"],
+        htmlIncludes: ['name="offeringId"', 'name="tokens"'],
+        never: ["Riverside", "Cinecity", "Start verification", "Verification is in progress"],
+      },
     ],
   },
   {
@@ -367,6 +415,61 @@ const PEOPLE = [
     // Nothing at all: the legacy page, and a tenant of their own, as today.
     landing: { path: "/signed-in", contains: [STRANGER], never: EVERY_NAME },
     shots: [],
+  },
+];
+
+/**
+ * THE CHAIN RUN'S PEOPLE: Martin first, whose desk is photographed and READ
+ * for the ids, then Priya on B. B's card line is matched, not typed: the id is
+ * whatever the fixture chose below the largest on that database.
+ */
+const B_CHAIN_LINE = /^Riverside Developments Ltd · loan notes · supply 1,000 · chain asset #\d+ · RIVERB$/;
+const CHAIN_PEOPLE = [
+  {
+    who: "martin",
+    email: "martin@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
+    shots: [
+      {
+        name: "01-martin-halford-desk-b-tokenised",
+        path: () => "/o/halford-demo/desk",
+        status: 200,
+        says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, SENTENCE, A, A_LINE, "issuer · mediator", B, B_CHAIN_LINE, "mediator"],
+        never: ABC_ONLY,
+        learn: (html, where) => {
+          const ids = learnCards(html, "halford-demo", [A, B], where);
+          ID.A = ids[A];
+          ID.B = ids[B];
+        },
+      },
+    ],
+  },
+  {
+    who: "priya",
+    email: "priya@halford.demo",
+    landing: { path: "/o", never: ASSET_NAMES },
+    shots: [
+      {
+        name: "02-priya-asset-b-no-panel",
+        path: at("halford-demo", "B"),
+        status: 200,
+        says: [
+          "Halford Demo Ltd",
+          "Priya S.",
+          SIGN_OUT,
+          `Desk › ${B}`,
+          "Your seats: mediator · auditor",
+          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+          "Issue · no seat",
+          "Mediate",
+          "Audit",
+          "hide ghosts",
+          MEDIATE,
+        ],
+        // No Issue tab of hers, so no chain panel.
+        never: [...ABC_ONLY, "Chain asset id"],
+      },
+    ],
   },
 ];
 
@@ -438,10 +541,15 @@ async function check(page, shot, where, status) {
     );
   }
   if (shot.says) {
-    assert(
-      JSON.stringify(said) === JSON.stringify(shot.says),
-      `${where}: the page says ${JSON.stringify(said)}, expected ${JSON.stringify(shot.says)}`,
-    );
+    // A line is a string to equal, or a RegExp to match — the latter only where
+    // the page prints something read, not typed (B's on-chain id).
+    const agrees =
+      said.length === shot.says.length &&
+      shot.says.every((expected, i) => (expected instanceof RegExp ? expected.test(said[i]) : expected === said[i]));
+    assert(agrees, `${where}: the page says ${JSON.stringify(said)}, expected ${JSON.stringify(shot.says.map(String))}`);
+  }
+  for (const fragment of shot.htmlIncludes ?? []) {
+    assert(html.includes(fragment), `${where}: the markup carries no ${fragment}`);
   }
   for (const phrase of shot.contains ?? []) {
     assert(said.some((line) => line.includes(phrase)), `${where}: "${phrase}" is not on the page`);
@@ -470,7 +578,7 @@ try {
   const refusals = [];
   let taken = 0;
 
-  for (const person of PEOPLE) {
+  for (const person of CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -492,7 +600,7 @@ try {
       const status = response?.status();
       const at = `${person.who} at ${route}`;
       const lines = await check(page, shot, at, status);
-      const file = `${shot.name}.png`;
+      const file = `${PREFIX}${shot.name}.png`;
       await page.screenshot({ path: path.join(OUT, file), fullPage: true });
       await page.close();
       taken += 1;
@@ -502,31 +610,36 @@ try {
     await context.close();
   }
 
-  // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
-  // an id that is nobody's, Halford's asset under ABC's address, an asset the
-  // person holds no seat on — is the same status, the same words and the
-  // same bytes, and the bytes are C1a's.
-  const [first, ...rest] = refusals;
-  const sum = sha256(first.file);
-  for (const other of rest) {
-    assert(
-      other.status === first.status && other.said === first.said,
-      `the refusal at ${other.where} (${other.status} ${other.said}) is not the refusal at ${first.where} (${first.status} ${first.said})`,
+  if (CHAIN_RUN) {
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — the chain run photographs no refusal\n`);
+  } else {
+    // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
+    // an id that is nobody's, Halford's asset under ABC's address, an asset the
+    // person holds no seat on — is the same status, the same words and the
+    // same bytes, and the bytes are C1a's.
+    const [first, ...rest] = refusals;
+    assert(first, "no refusal was photographed — the demo run must take them");
+    const sum = sha256(first.file);
+    for (const other of rest) {
+      assert(
+        other.status === first.status && other.said === first.said,
+        `the refusal at ${other.where} (${other.status} ${other.said}) is not the refusal at ${first.where} (${first.status} ${first.said})`,
+      );
+      const otherSum = sha256(other.file);
+      assert(
+        otherSum === sum,
+        `the refusal picture at ${other.where} (${otherSum.slice(0, 16)}…) is not the picture at ${first.where} (${sum.slice(0, 16)}…)`,
+      );
+    }
+    log(`✓ ${refusals.length} refusals, one answer: ${first.status} ${first.said} — one picture, sha256 ${sum}`);
+    log(
+      sum === REFUSAL_SUM_C1A
+        ? `✓ the refusal picture is C1a's, byte for byte (${REFUSAL_SUM_C1A.slice(0, 8)}…)`
+        : `✗ the refusal picture is NOT C1a's (${REFUSAL_SUM_C1A.slice(0, 8)}…) — the one sentence has drifted, or its page has`,
     );
-    const otherSum = sha256(other.file);
-    assert(
-      otherSum === sum,
-      `the refusal picture at ${other.where} (${otherSum.slice(0, 16)}…) is not the picture at ${first.where} (${sum.slice(0, 16)}…)`,
-    );
+    assert(sum === REFUSAL_SUM_C1A, "the refusal picture differs from C1a's");
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/\n`);
   }
-  log(`✓ ${refusals.length} refusals, one answer: ${first.status} ${first.said} — one picture, sha256 ${sum}`);
-  log(
-    sum === REFUSAL_SUM_C1A
-      ? `✓ the refusal picture is C1a's, byte for byte (${REFUSAL_SUM_C1A.slice(0, 8)}…)`
-      : `✗ the refusal picture is NOT C1a's (${REFUSAL_SUM_C1A.slice(0, 8)}…) — the one sentence has drifted, or its page has`,
-  );
-  assert(sum === REFUSAL_SUM_C1A, "the refusal picture differs from C1a's");
-  console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/\n`);
 } catch (cause) {
   console.error(`\n✗ SHOTS FAILED: ${cause instanceof Error ? cause.message : cause}\n`);
   console.error(output.trimEnd().split("\n").slice(-15).join("\n"));

@@ -1,0 +1,23 @@
+SPEC-0005 C1d — click 2: the chain layer's refusal, the fifth refusal of pnpm fixture:desk
+
+THE FOUNDER'S GATEWAY WAS NOT RUNNING. When this increment was built (2 Oct 2026, 18:1x BST)
+chain_service_status on the founder's fiamora held no row at all and no gateway process ran, so
+the refusal was NOT run on his database, as the order directs. What follows is labelled.
+
+1 · TEST 5'S SENTENCE (apps/web/scripts/__tests__/fixture-desk.test.mjs, test 5), produced by
+    chainRefusal({ mode: "plant", heartbeatAgeSeconds: 540, instance: "chain-gateway",
+    database: "fiamora" }) — the function the script calls — and printed by the script after
+    "✗ FIXTURE REFUSED: ":
+
+FIXTURE_CHAIN=1 is refused on fiamora: chain_service_status shows a heartbeat 9 min 0 s old from chain-gateway, so a gateway is watching this database, and its watcher's seat catalogue reads every chain_assets.on_chain_asset_id and bounds its search by the largest — a fixture's chain rows are not rows this database may hold or lose while it watches, so nothing was written and the platform layer was not run.
+
+2 · THE SCRIPT'S OWN TERMINAL OUTPUT, on fiamora_scratch with a heartbeat row planted BY HAND
+    (instance "hand-planted-for-02-refusal", two minutes old, removed straight after) —
+    NOT a watched database; it shows the path main() prints, exit 1, nothing written:
+
+  $ FIXTURE_DATABASE=fiamora_scratch FIXTURE_CHAIN=1 pnpm fixture:desk
+  fixture database : fiamora_scratch (from the shell) — named by the shell
+✗ FIXTURE REFUSED: FIXTURE_CHAIN=1 is refused on fiamora_scratch: chain_service_status shows a heartbeat 2 min 1 s old from hand-planted-for-02-refusal, so a gateway is watching this database, and its watcher's seat catalogue reads every chain_assets.on_chain_asset_id and bounds its search by the largest — a fixture's chain rows are not rows this database may hold or lose while it watches, so nothing was written and the platform layer was not run.
+
+With your gateway running against fiamora, click 2's command prints sentence 1 with your
+heartbeat's age and instance in place of these.
