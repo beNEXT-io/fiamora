@@ -95,15 +95,27 @@
  * WHY IT IS GUARDED: the gateway's watcher reads every
  * `chain_assets.on_chain_asset_id` into its seat catalogue — the largest
  * bounds the decryption search, each supply the amount search (`watcher.rs`,
- * `seat_catalogue`) — so an invented asset is a hazard to a running watcher.
- * THE FIFTH REFUSAL, read before any write and before any BEGIN: a heartbeat
- * in `chain_service_status` younger than ten minutes refuses the layer —
- * planting it and sweeping it alike — with one sentence that says why, and
- * the platform layer is not run either. Where the layer is planted, B's
- * on-chain id is chosen BELOW the largest already in the table and not in
- * use, read not typed, so even a watcher started later finds its bound
- * unchanged. The founder's database keeps its gateway and never gets this
- * layer: its settlements come from the real path.
+ * `seat_catalogue`) — so an invented asset is a hazard to any database a
+ * gateway USES, whether or not one is running at the moment.
+ *
+ * THE FIFTH REFUSAL, read before any write and before any BEGIN, asks two
+ * things of the database itself. FIRST, does a gateway use it? An on-chain
+ * asset the fixture did not plant could only have been written by one, so
+ * any `chain_assets` row with an on-chain id that is not the layer's own
+ * refuses the PLANT, naming the ids found (the founder's ruling of 2 Oct,
+ * after click 2 planted the layer on his database while his gateway was
+ * stopped — a heartbeat answers "is one running NOW?", and his is used
+ * whenever he starts it). The SWEEP is not refused by them, so a database
+ * that received the layer before this guard can always be cleaned. SECOND,
+ * as a belt, is one running? A heartbeat in `chain_service_status` younger
+ * than ten minutes refuses the layer — planted or swept — and when both
+ * apply, the heartbeat's sentence is the one given. Either way, one sentence
+ * that says why, and the platform layer is not run. Where the layer is
+ * planted, B's on-chain id is still chosen BELOW the largest already in the
+ * table and not in use, read not typed — on a database the guard lets
+ * through that is 1, and the choice stays as the brief's belt. The founder's
+ * database keeps its gateway and never gets this layer: its settlements come
+ * from the real path.
  *
  * `FIXTURE_CHAIN=sweep` removes the layer's rows and nothing else — the
  * platform layer and the people stay — children first, with a check broader
@@ -818,13 +830,33 @@ export function chainMode(value) {
  * THE FIFTH REFUSAL, pure: why the chain layer may not be planted or swept on
  * this database, or null. A function of the mode, the freshest heartbeat's age
  * in whole seconds (null when no gateway has ever reported), the instance that
- * wrote it, and the database's name.
+ * wrote it, the database's name, and the on-chain ids `chain_assets` holds
+ * that are not the layer's own (`foreignOnChainIds` — bigints or pg's strings,
+ * or null when not read). A live heartbeat answers first; foreign ids refuse
+ * the plant only.
  */
-export function chainRefusal({ mode, heartbeatAgeSeconds, instance, database }) {
+export function chainRefusal({ mode, heartbeatAgeSeconds, instance, database, foreignOnChainIds = null }) {
   if (mode === "off") return null;
-  // NO HEARTBEAT, OR ONE OLDER THAN TEN MINUTES: no gateway is watching. The
+  // NO HEARTBEAT, OR ONE OLDER THAN TEN MINUTES: no gateway is running. The
   // epoch — the "never beaten" a version-pair writer leaves — is very old.
-  if (heartbeatAgeSeconds === null || heartbeatAgeSeconds === undefined || heartbeatAgeSeconds >= 600) return null;
+  const running = heartbeatAgeSeconds !== null && heartbeatAgeSeconds !== undefined && heartbeatAgeSeconds < 600;
+  if (!running) {
+    // BUT IS ONE USED HERE? An on-chain asset the fixture did not plant was
+    // written by a gateway, which will read this table again when it next
+    // runs. It refuses the plant only — never the sweep that cleans.
+    if (mode !== "plant" || !foreignOnChainIds || foreignOnChainIds.length === 0) return null;
+    const named = foreignOnChainIds
+      .map((held) => BigInt(held))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .map((held) => `#${held}`)
+      .join(", ");
+    return (
+      `FIXTURE_CHAIN=1 is refused on ${database}: chain_assets already holds ` +
+      `${foreignOnChainIds.length === 1 ? "an on-chain asset" : "on-chain assets"} the fixture did not plant — ${named} — ` +
+      `so a gateway has written here and will read here again; the fixture's chain rows are not rows this database ` +
+      `may hold, so nothing was written and the platform layer was not run.`
+    );
+  }
   const age = heartbeatAgeSeconds < 0 ? -heartbeatAgeSeconds : heartbeatAgeSeconds;
   const told = `${(age - (age % 60)) / 60} min ${age % 60} s ${heartbeatAgeSeconds < 0 ? "ahead of the database's clock" : "old"}`;
   return (
@@ -1460,6 +1492,20 @@ export async function sweepChainLayer(client, fixture) {
  */
 export async function runFixture(client, fixture, { chain = "off", database }) {
   if (chain !== "off") {
+    // FIRST THE TABLE, for the plant: every on-chain asset that is not the
+    // layer's own row — a gateway's, by the only thing that could have
+    // written it. Then the heartbeat. Both before any BEGIN.
+    const foreign =
+      chain === "plant"
+        ? (
+            await client.query(
+              `select on_chain_asset_id::text as id from chain_assets
+                where on_chain_asset_id is not null and id <> $1
+                order by on_chain_asset_id`,
+              [fixture.chain.asset.id],
+            )
+          ).rows.map((row) => row.id)
+        : null;
     const { rows } = await client.query(
       `select instance, extract(epoch from (now() - heartbeat_at))::int as age
          from chain_service_status order by heartbeat_at desc limit 1`,
@@ -1469,6 +1515,7 @@ export async function runFixture(client, fixture, { chain = "off", database }) {
       heartbeatAgeSeconds: rows[0]?.age ?? null,
       instance: rows[0]?.instance ?? null,
       database,
+      foreignOnChainIds: foreign,
     });
     if (refused) return { refused, lines: [], report: null };
   }

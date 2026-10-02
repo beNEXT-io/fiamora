@@ -1196,6 +1196,11 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     const again = await c1dRolledBack((client) => plantChainLayer(client, deskFixture(C1D)));
     expect(again.planted).toEqual([]);
     expect(again.found.length).toBeGreaterThan(0);
+    // AND A SECOND RUN THROUGH THE GUARD (the addendum, commit 6): the layer's
+    // own row is not a foreign one, so the run is not refused and finds it all.
+    const second = await c1dRun("plant");
+    expect(second.refused, "a second run of the layer is refused by its own row").toBeNull();
+    expect(second.report.chain.planted).toEqual([]);
   });
 
   it("8 · the layer's sweep removes the layer and names what it removed — the platform layer and the people untouched, and a check broader than the delete", async () => {

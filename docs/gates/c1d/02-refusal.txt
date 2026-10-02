@@ -1,23 +1,27 @@
 SPEC-0005 C1d — click 2: the chain layer's refusal, the fifth refusal of pnpm fixture:desk
 
-THE FOUNDER'S GATEWAY WAS NOT RUNNING. When this increment was built (2 Oct 2026, 18:1x BST)
-chain_service_status on the founder's fiamora held no row at all and no gateway process ran, so
-the refusal was NOT run on his database, as the order directs. What follows is labelled.
+1 · THE REAL PRINT, FROM THE FOUNDER'S fiamora — 2 Oct 2026, 20:07 BST, with commit 6's guard.
+    His gateway was not running (chain_service_status held no row; no gateway process). The guard
+    asks whether a gateway USES this database, and his chain_assets hold three on-chain assets the
+    fixture did not plant. Nothing was written: chain_assets 3 rows (#36, #38, #39) before and
+    after, chain_settlements 10 before and after.
 
-1 · TEST 5'S SENTENCE (apps/web/scripts/__tests__/fixture-desk.test.mjs, test 5), produced by
-    chainRefusal({ mode: "plant", heartbeatAgeSeconds: 540, instance: "chain-gateway",
-    database: "fiamora" }) — the function the script calls — and printed by the script after
-    "✗ FIXTURE REFUSED: ":
+  $ FIXTURE_CHAIN=1 FIXTURE_DATABASE=fiamora pnpm fixture:desk
+  fixture database : fiamora (from .env) — named by the shell
+✗ FIXTURE REFUSED: FIXTURE_CHAIN=1 is refused on fiamora: chain_assets already holds on-chain assets the fixture did not plant — #36, #38, #39 — so a gateway has written here and will read here again; the fixture's chain rows are not rows this database may hold, so nothing was written and the platform layer was not run.
+  (exit 1)
 
-FIXTURE_CHAIN=1 is refused on fiamora: chain_service_status shows a heartbeat 9 min 0 s old from chain-gateway, so a gateway is watching this database, and its watcher's seat catalogue reads every chain_assets.on_chain_asset_id and bounds its search by the largest — a fixture's chain rows are not rows this database may hold or lose while it watches, so nothing was written and the platform layer was not run.
-
-2 · THE SCRIPT'S OWN TERMINAL OUTPUT, on fiamora_scratch with a heartbeat row planted BY HAND
-    (instance "hand-planted-for-02-refusal", two minutes old, removed straight after) —
-    NOT a watched database; it shows the path main() prints, exit 1, nothing written:
+2 · THE SCRATCH PRINT, kept from this file's first version: fiamora_scratch with a heartbeat row
+    planted BY HAND (instance "hand-planted-for-02-refusal", two minutes old, removed straight
+    after) — not a watched database. It shows the heartbeat's sentence, which answers first
+    whenever a gateway is running, the foreign ids or not:
 
   $ FIXTURE_DATABASE=fiamora_scratch FIXTURE_CHAIN=1 pnpm fixture:desk
   fixture database : fiamora_scratch (from the shell) — named by the shell
 ✗ FIXTURE REFUSED: FIXTURE_CHAIN=1 is refused on fiamora_scratch: chain_service_status shows a heartbeat 2 min 1 s old from hand-planted-for-02-refusal, so a gateway is watching this database, and its watcher's seat catalogue reads every chain_assets.on_chain_asset_id and bounds its search by the largest — a fixture's chain rows are not rows this database may hold or lose while it watches, so nothing was written and the platform layer was not run.
+  (exit 1)
 
-With your gateway running against fiamora, click 2's command prints sentence 1 with your
-heartbeat's age and instance in place of these.
+Before commit 6, the same click 2 — 19:24, the gateway stopped — PLANTED the chain layer on fiamora
+(31 rows, Riverside as chain asset #1): a heartbeat answers "is a gateway running now?", not "does
+one use this database?". The founder swept it at 19:3x (FIXTURE_CHAIN=sweep); the guard above is the
+founder's ruling of 19:4x.
