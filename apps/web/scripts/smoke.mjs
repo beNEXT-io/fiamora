@@ -2033,6 +2033,21 @@ try {
 
   assertNoServerErrors(inviteCursor, "driving the invitation, verification and read path");
 
+  // THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3): a
+  // GRANT_VERIFICATION verdict a stranger could have left — another person
+  // verified at this operator before this run — planted under THIS run's
+  // tenant with the operator as its subject, and swept with the run's tenant
+  // by `sweepFixtures`. The redelivery check below used to count every
+  // GRANT_VERIFICATION in the database and presupposed an empty one: on the
+  // founder's it met two walkthroughs' verdicts and failed. It must count the
+  // verdict about THIS investor and no other.
+  await sql(
+    `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, context)
+     select a.tenant_id, u.id, 'GRANT_VERIFICATION', true, '[]'::jsonb, '{}'::jsonb
+       from assets a, users u where a.name = $1 and u.email = $2`,
+    [assetName, email],
+  );
+
   // Redelivery converges rather than duplicating: the case is already decided,
   // so nothing transitions and no second verdict or event is written.
   const replayed = await fetch(`${ORIGIN}/api/verification`, {
@@ -2041,8 +2056,17 @@ try {
     body: JSON.stringify({ providerRef, outcome: "approved", jurisdiction: "gb" }),
   });
   assert(replayed.status === 200, `a redelivered webhook returned ${replayed.status}`);
+  // THE VERDICT ABOUT THIS INVESTOR, and no other (C1c, R-3): the count is
+  // scoped to the subject this run verified, so a database that has seen a
+  // walkthrough — or the stranger's verdict planted above — does not fail it.
+  // Lower-cased, because that is how `getOrCreateUserFromOidc` stores an
+  // address.
   assert(
-    (await countRows("verdicts", "action = 'GRANT_VERIFICATION'")) === 1,
+    (await countRows(
+      "verdicts",
+      "action = 'GRANT_VERIFICATION' and subject_id = (select id from users where email = $1)",
+      [inviteEmail.toLowerCase()],
+    )) === 1,
     "a redelivered webhook wrote a second verdict",
   );
   log("a redelivered webhook changes nothing (idempotent)");
@@ -2371,14 +2395,14 @@ if (!process.exitCode) console.log("\n✓ smoke passed\n");
  * build.
  */
 /** How many tenants exist. The invariant-1 assertion is a before/after on this. */
-async function countRows(table, where) {
+async function countRows(table, where, params = []) {
   const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) return -1;
   const { Client } = await import("pg");
   const client = new Client({ connectionString: url });
   try {
     await client.connect();
-    const { rows } = await client.query(`select count(*)::int as n from ${table} where ${where}`);
+    const { rows } = await client.query(`select count(*)::int as n from ${table} where ${where}`, params);
     return rows[0].n;
   } finally {
     await client.end().catch(() => {});

@@ -18,8 +18,9 @@ import { DESK_SENTENCE, cardLine } from "../../_components/words";
  * asset the person holds a seat on in THIS operator — its name, its issuer of
  * record, its instrument and supply, whether it is on the chain yet, and the
  * person's seats on it as pills — under the header and the charter's
- * sentence. Cards are not links until C1c gives them a page to open; crumbs,
- * tabs and the seat strip are C1c's; queues, cases and counts are C2's.
+ * sentence. A card's title is a link to the asset's page
+ * (`/o/[slug]/assets/[assetId]`, C1c), and nothing else on a card is a link;
+ * queues, cases and counts are C2's.
  *
  * THE ROUTE NAMES THE TENANT. `/o/[slug]/…` sits beside the marketplace's
  * `/m/[slug]/…` — `o` for operator, ADR-0012's word — and a person with desks
@@ -78,7 +79,14 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
         <ul className="flex flex-col gap-3">
           {cards.map((card) => (
             <li key={card.assetId} className="rounded border border-neutral-300 p-4">
-              <h2 className="text-lg font-semibold tracking-tight">{card.name}</h2>
+              <h2 className="text-lg font-semibold tracking-tight">
+                <a
+                  href={`/o/${encodeURIComponent(operator.slug)}/assets/${card.assetId}`}
+                  className="underline underline-offset-4"
+                >
+                  {card.name}
+                </a>
+              </h2>
               <p className="text-sm text-neutral-600">{cardLine(card)}</p>
               <p className="mt-2 text-xs">
                 {card.roles.map((role, index) => (

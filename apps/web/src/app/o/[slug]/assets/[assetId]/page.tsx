@@ -1,0 +1,232 @@
+import type { Metadata } from "next";
+import { notFound, redirect } from "next/navigation";
+import { z } from "zod";
+import { ChainPanel } from "@/app/signed-in/issuance/_components/chain-panel";
+import { getSession } from "@/auth";
+import { ChainSeam, type ChainPanelView } from "@/modules/chain";
+import {
+  ASSET_TABS,
+  type AssetTabId,
+  DeskRefusal,
+  displayNameOf,
+  listAssetOfferings,
+  listAssetSeats,
+  listOrdersForOffering,
+  readDeskOperator,
+  resolveAsset,
+  resolveDesk,
+  tabsFor,
+} from "@/modules/platform";
+import { DeskHeader } from "../../../_components/desk-header";
+import {
+  ASSET_WORDS,
+  cardLine,
+  ghostLabel,
+  offeringLine,
+  seatsOnAssetLine,
+  yourSeatsLine,
+} from "../../../_components/words";
+
+/**
+ * An asset's page (SPEC-0005 C1c; charter I-1): crumbs Desk › asset, a strip
+ * of who holds which seat on it, and three tabs — Issue · Mediate · Audit —
+ * each live only where the person holds that seat and a ghost that says *no
+ * seat* where they do not; a link hides and shows the ghosts. The Issue tab
+ * READS: the card's facts, the chain panel when the asset is tokenised, the
+ * asset's offerings, and one link to the issuance page where Tokenize and
+ * the offering forms still live. Mediate and Audit are one sentence each —
+ * what C2 and C3 bring. Nothing on this page writes.
+ *
+ * THE ROUTE NAMES THE TENANT AND THE ASSET; THE SESSION PROVES THE PERSON;
+ * `resolveDesk` proves a seat or a membership at the operator, `resolveAsset`
+ * a live seat on THIS asset or the membership — a seat elsewhere in the
+ * operator opens nothing — and only then does anything read under
+ * `withTenant`, by the resolver's seats. The asset is read under the desk's
+ * tenant, so another operator's asset is not a row (the key and the policy,
+ * the design page's decoy 3).
+ *
+ * ONE ANSWER FOR EVERY REFUSAL: another operator's asset, an id that is
+ * nobody's, an id that is not one, a slug that is nobody's and an asset the
+ * person holds no seat on are the same 404 with the desk's sentence
+ * (`not-found.tsx` beside this file re-exports the desk's), so this route
+ * cannot be used to learn which assets exist.
+ *
+ * NO CLIENT JAVASCRIPT (the house rule its tests enforce): the tabs and the
+ * ghost toggle are plain links carrying `?tab=` and `?ghosts=hidden`; the
+ * page opens on the first live tab; a ghost asked for by address falls back
+ * to it. The words are finished on the server (`_components/words.ts`, rule
+ * 19), so only the reader's line crosses to the markup.
+ *
+ * THE CHAIN PANEL IS FED EXACTLY AS THE ISSUANCE PAGE FEEDS IT —
+ * `chainPanelFor({tenantId, assetId}, totalSupply, legalEntityId, orders)`,
+ * the orders from `listOrdersForOffering` over this asset's offerings — and
+ * only when the Issue tab is open and the asset is tokenised: a read nothing
+ * renders is a read that should not run.
+ *
+ * Rendered on demand, never prerendered: it is one person's view of one
+ * tenant's data.
+ */
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { robots: { index: false, follow: false } };
+
+/**
+ * Parsed, not indexed (the sibling pages' rule: `?msg=__proto__` reached
+ * Object.prototype once): a tab by name, and whether the ghosts are hidden.
+ * Anything else in the query is ignored, not refused — it is a view's state,
+ * not an instruction.
+ */
+const assetSearchParams = z.object({
+  tab: z.enum(ASSET_TABS).optional(),
+  ghosts: z.enum(["hidden"]).optional(),
+});
+
+/** A refusal is an answer, not a fault: it becomes the 404. Anything else is rethrown. */
+const refusalToNull = (cause: unknown): null => {
+  if (cause instanceof DeskRefusal) return null;
+  throw cause;
+};
+
+export default async function AssetPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string; assetId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  // BEFORE ANY LOOKUP, and the same for every route: with no session there is
+  // nobody to refuse, so nothing about the slug or the id is decided or disclosed.
+  const session = await getSession();
+  if (!session) redirect("/sign-in");
+
+  const { slug, assetId } = await params;
+  const query = assetSearchParams.safeParse(await searchParams);
+  const requested = query.success ? query.data.tab : undefined;
+  const ghostsHidden = query.success && query.data.ghosts === "hidden";
+
+  // DECIDED OUTSIDE ANY `try`. `notFound()` works by throwing, as `redirect()`
+  // does: raised inside a block that catches, it would be rewritten into
+  // whatever that block reports (CLAUDE.md, Framework traps).
+  const desk = await resolveDesk(session.userId, slug).catch(refusalToNull);
+  if (!desk) notFound();
+  const asset = await resolveAsset(desk, assetId).catch(refusalToNull);
+  if (!asset) notFound();
+
+  // Everything on the page is read under the desk's tenant, by the resolver's
+  // seats; the person's own name comes from the identity table, which no
+  // tenant owns.
+  const [operator, displayName, seats, offerings] = await Promise.all([
+    readDeskOperator(desk),
+    displayNameOf(session.userId),
+    listAssetSeats(desk, asset.assetId),
+    listAssetOfferings(desk, asset.assetId),
+  ]);
+  const { tabs, open } = tabsFor(asset.roles, requested);
+
+  let panel: ChainPanelView | null = null;
+  if (open === "issue" && asset.chain) {
+    // THE ORDERS THIS ASSET'S OFFERINGS HAVE PRODUCED, resolved here because
+    // `orders` and `offerings` are `platform`'s and the chain seam may not read
+    // them — the issuance page's reason, and its shape (PR 7b).
+    const pages = await Promise.all(offerings.map((offering) => listOrdersForOffering(desk.tenantId, offering.id)));
+    const orderIds = pages.flatMap((page) => page.rows.map((row) => row.id));
+    panel = await new ChainSeam().chainPanelFor(
+      { tenantId: desk.tenantId, assetId: asset.assetId },
+      asset.totalSupply,
+      asset.legalEntityId,
+      orderIds,
+    );
+  }
+
+  // The page's own address, and the links that change its view: a tab by
+  // name, the ghosts hidden or shown, each carrying the other's state.
+  const here = `/o/${encodeURIComponent(operator.slug)}/assets/${asset.assetId}`;
+  const href = (tab: AssetTabId | null, hidden: boolean): string => {
+    const parts = [tab ? `tab=${tab}` : null, hidden ? "ghosts=hidden" : null].filter((part) => part !== null);
+    return parts.length > 0 ? `${here}?${parts.join("&")}` : here;
+  };
+  const shown = tabs.filter((tab) => tab.live || !ghostsHidden);
+  const anyGhost = tabs.some((tab) => !tab.live);
+
+  return (
+    <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-4 p-8">
+      <DeskHeader title={operator.name} person={displayName ?? session.email} />
+
+      <nav aria-label="Breadcrumb" className="text-sm text-neutral-600">
+        <a href={`/o/${encodeURIComponent(operator.slug)}/desk`} className="underline underline-offset-4">
+          {ASSET_WORDS.desk}
+        </a>
+        {` ${ASSET_WORDS.crumb} `}
+        <span className="font-semibold text-neutral-900">{asset.name}</span>
+      </nav>
+
+      <section aria-label="Seats" className="rounded border border-neutral-300 p-3 text-sm">
+        <p>{yourSeatsLine(asset.roles)}</p>
+        <p className="text-neutral-600">{seatsOnAssetLine(seats)}</p>
+      </section>
+
+      <nav aria-label="Tabs" className="text-sm">
+        <ul className="flex flex-wrap gap-4">
+          {shown.map((tab) => (
+            <li key={tab.id}>
+              {tab.live ? (
+                <a
+                  href={href(tab.id, ghostsHidden)}
+                  aria-current={tab.id === open ? "page" : undefined}
+                  className={
+                    tab.id === open
+                      ? "border-b-2 border-neutral-900 font-semibold"
+                      : "underline underline-offset-4"
+                  }
+                >
+                  {ASSET_WORDS.tabs[tab.id]}
+                </a>
+              ) : (
+                // A GHOST IS NOT A LINK: it says the seat is not held, and that is all.
+                <span className="text-neutral-400">{ghostLabel(tab.id)}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+        {anyGhost ? (
+          <p className="mt-1 text-xs">
+            <a href={href(open, !ghostsHidden)} className="underline underline-offset-4">
+              {ghostsHidden ? ASSET_WORDS.showGhosts : ASSET_WORDS.hideGhosts}
+            </a>
+          </p>
+        ) : null}
+      </nav>
+
+      {open === null ? (
+        <p className="text-sm">{ASSET_WORDS.noSeatOnAsset}</p>
+      ) : open === "issue" ? (
+        <section aria-label="Issue" className="flex flex-col gap-3 text-sm">
+          <p className="text-neutral-600">{cardLine(asset)}</p>
+          {panel ? <ChainPanel panel={panel} /> : null}
+          {offerings.length > 0 ? (
+            <>
+              <h2 className="text-lg font-semibold tracking-tight">{ASSET_WORDS.offerings}</h2>
+              <ul className="flex flex-col gap-1">
+                {offerings.map((offering) => (
+                  <li key={offering.id}>{offeringLine(offering)}</li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p>{`${ASSET_WORDS.offerings}: ${ASSET_WORDS.noOfferings}`}</p>
+          )}
+          {/* THE ONE LINK TO WHERE THE WRITES STILL LIVE. Moving them is its own bite. */}
+          <p>
+            <a href="/signed-in/issuance" className="underline underline-offset-4">
+              {ASSET_WORDS.issuance}
+            </a>
+          </p>
+        </section>
+      ) : open === "mediate" ? (
+        <p className="text-sm">{ASSET_WORDS.mediate}</p>
+      ) : (
+        <p className="text-sm">{ASSET_WORDS.audit}</p>
+      )}
+    </main>
+  );
+}

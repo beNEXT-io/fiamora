@@ -30,14 +30,96 @@ const INVITATION = "7777eeee-7777-4777-8777-777777777777";
 const PARTICIPATION = "7777ffff-7777-4777-8777-777777777777";
 const SLUG = "orders-venue";
 
+/**
+ * THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3): a stranger's
+ * operator with one SUBMITTED order of its own — a verdict not yet reached, so
+ * `verdict_id` is null — planted once and swept at the end. The biconditional
+ * proof below used to read the WHOLE `orders` table for a null verdict, and was
+ * right only while this file was alone in the database: a Rust run leaves
+ * exactly such orders behind (`interpret.rs`, origin `platform`), and the
+ * assertion failed on them. It must look only at this tenant's rows, with the
+ * stranger's standing beside them.
+ */
+const STRANGER = {
+  tenant: "7777ee00-7777-4777-8777-777777777777",
+  user: "7777ee01-7777-4777-8777-777777777777",
+  market: "7777ee02-7777-4777-8777-777777777777",
+  invitation: "7777ee03-7777-4777-8777-777777777777",
+  participation: "7777ee04-7777-4777-8777-777777777777",
+  entity: "7777ee05-7777-4777-8777-777777777777",
+  asset: "7777ee06-7777-4777-8777-777777777777",
+  offering: "7777ee07-7777-4777-8777-777777777777",
+  order: "7777ee08-7777-4777-8777-777777777777",
+};
+
 describe("submitOrder", () => {
   let owner: Pool;
-  beforeAll(() => {
+  beforeAll(async () => {
     owner = ownerPool();
+    await sweepStranger();
+    await plantStranger();
   });
   afterAll(async () => {
+    await sweepStranger();
     await owner.end();
   });
+
+  async function sweepStranger() {
+    for (const table of [
+      "orders",
+      "offerings",
+      "assets",
+      "legal_entities",
+      "participations",
+      "invitations",
+      "marketplaces",
+    ]) {
+      await owner.query(`delete from ${table} where tenant_id = $1`, [STRANGER.tenant]);
+    }
+    await owner.query(`delete from tenants where id = $1`, [STRANGER.tenant]);
+    await owner.query(`delete from users where id = $1`, [STRANGER.user]);
+  }
+
+  /** The stranger's rows, by hand and as the owner: the module writes no submitted order it then leaves. */
+  async function plantStranger() {
+    await owner.query(`insert into tenants (id, name, slug) values ($1,'A Stranger Co','orders-stranger')`, [
+      STRANGER.tenant,
+    ]);
+    await owner.query(`insert into users (id, email) values ($1,'orders-stranger@example.com')`, [STRANGER.user]);
+    await owner.query(
+      `insert into marketplaces (id, tenant_id, name, slug) values ($1,$2,'Stranger Venue','orders-stranger-venue')`,
+      [STRANGER.market, STRANGER.tenant],
+    );
+    await owner.query(
+      `insert into invitations (id, tenant_id, marketplace_id, email, token_hash, invited_by, expires_at)
+       values ($1,$2,$3,'orders-stranger@example.com','hash-orders-stranger',$4, now() + interval '7 days')`,
+      [STRANGER.invitation, STRANGER.tenant, STRANGER.market, STRANGER.user],
+    );
+    await owner.query(
+      `insert into participations (id, tenant_id, marketplace_id, user_id, invitation_id) values ($1,$2,$3,$4,$5)`,
+      [STRANGER.participation, STRANGER.tenant, STRANGER.market, STRANGER.user, STRANGER.invitation],
+    );
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+       values ($1,$2,'Stranger Holdings Ltd','company','GB','STRANGER1')`,
+      [STRANGER.entity, STRANGER.tenant],
+    );
+    await owner.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply)
+       values ($1,$2,$3,'Stranger Shares','equity_share',1000)`,
+      [STRANGER.asset, STRANGER.tenant, STRANGER.entity],
+    );
+    await owner.query(
+      `insert into offerings (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version)
+       values ($1,$2,$3,$4,'Stranger Tranche','live',150,'GBP',100,'stranger.1')`,
+      [STRANGER.offering, STRANGER.tenant, STRANGER.asset, STRANGER.market],
+    );
+    await owner.query(
+      `insert into orders (id, tenant_id, participation_id, offering_id, status, tokens, price_per_token_minor, currency, client_ref)
+       values ($1,$2,$3,$4,'submitted',10,150,'GBP','stranger-ref')`,
+      [STRANGER.order, STRANGER.tenant, STRANGER.participation, STRANGER.offering],
+    );
+  }
 
   async function reset() {
     const t = [[TENANT]];
@@ -692,7 +774,11 @@ describe("submitOrder", () => {
       const { orderId } = await seedOrder();
       const error = await attempt(`update orders set verdict_id = null where id = $1`, [orderId]);
       expect(error).toMatch(/orders_verdict_iff_decided/);
-      expect(await rowsOf(`select 1 from orders where verdict_id is null`)).toHaveLength(0);
+      // THIS TENANT'S ORDERS, not the table's: the stranger's submitted order
+      // stands beside them with no verdict, lawfully (C1c, R-3).
+      expect(
+        await rowsOf(`select 1 from orders where tenant_id = $1 and verdict_id is null`, [TENANT]),
+      ).toHaveLength(0);
     });
 
     it("REFUSES a submitted order that carries a verdict — the direction an implication would allow", async () => {

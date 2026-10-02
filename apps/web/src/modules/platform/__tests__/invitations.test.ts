@@ -32,6 +32,24 @@ const OPERATOR = "33330000-3333-4333-8333-333333333333";
 const MARKET_ONE = "aaaa1000-0000-4000-8000-000000000001";
 const MARKET_TWO = "aaaa2000-0000-4000-8000-000000000002";
 
+/**
+ * THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3). A stranger's
+ * operator, with one invitation and one participation of its own, planted
+ * beside this file's rows and swept with them. Two assertions here used to
+ * count or read a WHOLE table — `participations` after a refused redemption,
+ * `invitations` for its token hash — and were right only while this test was
+ * alone in the database: `pnpm test` on the founder's database failed on the
+ * first (a walkthrough's participations), and a Rust run's leftovers tripped
+ * the second (`hash-interp-…` is not sixty-four hex characters). The stranger
+ * is planted FIRST, so a whole-table read reaches it first under the heap's
+ * order — the decoy wins (rule 16) — and the scoped assertions must look past
+ * it.
+ */
+const STRANGER = "44440000-4444-4444-8444-444444444444";
+const STRANGER_USER = "44440000-4444-4444-8444-000000000001";
+const STRANGER_MARKET = "aaaa4000-0000-4000-8000-000000000004";
+const STRANGER_EMAIL = "inv-stranger@example.invalid";
+
 describe("invitations and participations", () => {
   let owner: Pool;
   let app: Pool;
@@ -42,7 +60,7 @@ describe("invitations and participations", () => {
   });
 
   async function reset() {
-    const tenants = [[TENANT_ONE, TENANT_TWO]];
+    const tenants = [[TENANT_ONE, TENANT_TWO, STRANGER]];
     await owner.query(`delete from events where tenant_id = any($1::uuid[])`, tenants);
     // Step 3's two tables, ahead of everything they reference. `verdicts` names
     // a tenant and a user, `kyc_cases` the same, so both outlive a naive
@@ -92,6 +110,27 @@ describe("invitations and participations", () => {
       `insert into marketplaces (id, tenant_id, name, slug)
        values ($1,$3,'M One','inv-m-one'), ($2,$4,'M Two','inv-m-two')`,
       [MARKET_ONE, MARKET_TWO, TENANT_ONE, TENANT_TWO],
+    );
+
+    // The stranger: an operator of their own, one invitation whose hash is not
+    // one this app would write, and one participation — before anything of
+    // this test's, so a whole-table read meets the stranger first.
+    await owner.query(`insert into tenants (id, name, slug) values ($1,'A Stranger','inv-t-stranger')`, [
+      STRANGER,
+    ]);
+    await owner.query(`insert into users (id, email) values ($1, $2)`, [STRANGER_USER, STRANGER_EMAIL]);
+    await owner.query(
+      `insert into marketplaces (id, tenant_id, name, slug) values ($1,$2,'M Stranger','inv-m-stranger')`,
+      [STRANGER_MARKET, STRANGER],
+    );
+    const stranger = await owner.query(
+      `insert into invitations (tenant_id, marketplace_id, email, token_hash, invited_by, expires_at)
+       values ($1,$2,$3,'a-strangers-hash',$4, now() + interval '7 days') returning id`,
+      [STRANGER, STRANGER_MARKET, STRANGER_EMAIL, STRANGER_USER],
+    );
+    await owner.query(
+      `insert into participations (tenant_id, marketplace_id, user_id, invitation_id) values ($1,$2,$3,$4)`,
+      [STRANGER, STRANGER_MARKET, STRANGER_USER, stranger.rows[0].id],
     );
   });
 
@@ -210,7 +249,12 @@ describe("invitations and participations", () => {
         redeemInvitation({ token, userId: impostor, email: "inv-impostor@example.invalid" }),
       ).rejects.toThrow(InvitationEmailMismatchError);
 
-      const { rows } = await owner.query(`select count(*)::int as n from participations`);
+      // THIS TEST'S TENANTS, not the table: the stranger's participation stands
+      // beside them and is not this test's to count (C1c, R-3).
+      const { rows } = await owner.query(
+        `select count(*)::int as n from participations where tenant_id = any($1::uuid[])`,
+        [[TENANT_ONE, TENANT_TWO]],
+      );
       expect(rows[0].n, "a refused redemption must create no participation").toBe(0);
     });
 
@@ -445,7 +489,12 @@ describe("invitations and participations", () => {
       // usable either.
       const { token } = await anInvitation();
 
-      const stored = await owner.query(`select token_hash from invitations`);
+      // THE INVITATION THIS TEST CREATED, by its tenant — never rows[0] of the
+      // whole table, which is whatever the heap puts first (C1c, R-3).
+      const stored = await owner.query(`select token_hash from invitations where tenant_id = $1`, [
+        TENANT_ONE,
+      ]);
+      expect(stored.rows, "exactly the one invitation this test created").toHaveLength(1);
       expect(stored.rows[0].token_hash).not.toBe(token);
       expect(stored.rows[0].token_hash).toMatch(/^[0-9a-f]{64}$/);
 

@@ -1,0 +1,468 @@
+/**
+ * SPEC-0005 C1c — THE ASSET PAGE, RENDERED (`/o/[slug]/assets/[assetId]`).
+ *
+ * `modules/platform/__tests__/asset-page.test.ts` proves the resolver, the
+ * strip's read, the offerings' read and the tab rule. This proves the page
+ * that joins them: session → `resolveDesk` → `resolveAsset` → `notFound()`
+ * on a refusal → the header, the crumbs, the strip, the tabs by seat with
+ * ghosts, and the tab's body — the Issue tab reading the facts, the chain
+ * panel when the asset is tokenised, the offerings and the one link; Mediate
+ * and Audit their sentences; a member with no seat the sentence that says
+ * why. The page is called as the function it is and its markup read
+ * (RENDERED, NOT MAPPED — rule 15), against rows planted for it. The brief's
+ * lines are asserted as the brief has them — the contract, verbatim.
+ *
+ * TWO THINGS ARE STOOD IN FOR, and only these two: the session (`@/auth`
+ * reads a cookie, and there is no request here) and `next/navigation`, whose
+ * `redirect()` and `notFound()` work by throwing — the stand-ins throw too, so
+ * the page's control flow is the one Next gives it. `@/modules/platform`,
+ * `@/modules/chain` and the database are the real ones.
+ *
+ * COMMITTED RED (commit 3): the route exists as a throwing stub, so every
+ * test that renders it fails on "C1c: not built"; the refusal's component is
+ * the desk's own and is green already. Commit 5 replaces the page and edits
+ * nothing here.
+ *
+ * THE PAIRS THAT DIVERGE (rule 20): the issuer has no display name and the
+ * mediator has one, so the header's and the strip's fallback to the address
+ * are proven both ways; B is tokenised and A and C are not, so the chain
+ * panel's presence and absence are both proven; A's offering is live and B's
+ * a draft, so a list that read the sibling's row would say so.
+ *
+ * This file's own namespace (rule 27): ids `a55e7a9e-…`, slugs
+ * `c1c-asset-page-…`, addresses `…@c1c-asset-page.invalid`, the chain code
+ * `C1CPAGE`, asset names with a `C1c Page ` prefix.
+ */
+import type { Pool } from "pg";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ownerPool } from "@/db/__tests__/helpers";
+
+const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
+
+vi.mock("@/auth", () => ({
+  getSession: async () =>
+    who.userId === null
+      ? null
+      : {
+          userId: who.userId,
+          subject: "asset-page",
+          email: who.email,
+          issuer: "urn:fiamora:test",
+          absoluteExpiry: 0,
+          issuedAt: 0,
+        },
+}));
+
+vi.mock("next/navigation", () => ({
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
+  redirect: (to: string) => {
+    throw new Error(`NEXT_REDIRECT ${to}`);
+  },
+}));
+
+import DeskNotFound from "../[slug]/desk/not-found";
+import AssetNotFound from "../[slug]/assets/[assetId]/not-found";
+import AssetPage from "../[slug]/assets/[assetId]/page";
+
+const id = (group: string, n: string) => `a55e7a9e-${group}-4000-8000-0000000000${n}`;
+
+const TENANT = { halford: id("0001", "01"), abc: id("0001", "02") };
+const SLUG = { halford: "c1c-asset-page-halford", abc: "c1c-asset-page-abc", nowhere: "c1c-asset-page-nowhere" };
+const NAME = { halford: "C1c Page Halford Demo Ltd", abc: "C1c Page ABC Fintech Ltd" };
+const PERSON = {
+  // Mediator and auditor on B, mediator on C; has a display name.
+  priya: id("0002", "01"),
+  // Issuer on A, B and C, mediator on A; NO display name — the address shows.
+  martin: id("0002", "02"),
+  // Auditor on A only: a seat elsewhere in the operator.
+  tom: id("0002", "03"),
+  // Owner of ABC, no seat.
+  ade: id("0002", "04"),
+  // A revoked seat on B, older than every live one.
+  rex: id("0002", "05"),
+  stranger: id("0002", "06"),
+};
+const DISPLAY: Record<keyof typeof PERSON, string | null> = {
+  priya: "Priya P.",
+  martin: null,
+  tom: "Tom T.",
+  ade: "Ade A.",
+  rex: null,
+  stranger: null,
+};
+const EMAIL = Object.fromEntries(
+  Object.keys(PERSON).map((name) => [name, `${name}@c1c-asset-page.invalid`]),
+) as Record<keyof typeof PERSON, string>;
+const ENTITY = { walkthrough: id("0003", "01"), riverside: id("0003", "02"), cinecity: id("0003", "03") };
+const ASSET = { a: id("0004", "0a"), b: id("0004", "0b"), c: id("0004", "0c"), nobody: id("0004", "ee") };
+const ASSET_NAME = { a: "C1c Page Walkthrough Ordinaries", b: "C1c Page Riverside Loan Notes", c: "C1c Page Cinecity Fund units" };
+const VENUE = { id: id("0005", "01"), slug: "c1c-asset-page-market", name: "C1c Page Halford Market" };
+const OFFERING = { a: id("0006", "0a"), b: id("0006", "0b") };
+const CHAIN = { b: id("0007", "01"), code: "C1CPAGE", onChainAssetId: 44 };
+const TENANTS = Object.values(TENANT);
+const PEOPLE = Object.values(PERSON);
+
+const T0 = "2026-10-02T09:00:00.000Z";
+const at = (hours: number) => new Date(Date.parse(T0) + hours * 3_600_000).toISOString();
+
+/** The brief's lines, as the brief has them. */
+const REFUSAL = "You hold no seat here.";
+const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this asset.";
+const MEDIATE = "Mediation arrives in C2 — the queue and the case file.";
+const AUDIT = "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.";
+const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
+const SIGN_OUT = "Sign out";
+
+let owner: Pool;
+
+async function sweep(): Promise<void> {
+  for (const table of ["chain_assets", "seats", "offerings", "marketplaces", "assets", "legal_entities", "memberships"]) {
+    await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
+  }
+  await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
+  await owner.query(`delete from users where id = any($1::uuid[])`, [PEOPLE]);
+}
+
+/** Opens an asset's page as `person` — null is nobody — with the query given, and returns its markup. */
+async function open(
+  person: keyof typeof PERSON | null,
+  slug: string,
+  assetId: string,
+  query: Record<string, string> = {},
+): Promise<string> {
+  who.userId = person === null ? null : PERSON[person];
+  who.email = person === null ? "" : EMAIL[person];
+  return renderToStaticMarkup(
+    await AssetPage({ params: Promise.resolve({ slug, assetId }), searchParams: Promise.resolve(query) }),
+  );
+}
+
+/** Everything a reader sees, tag by tag, with the markup taken away. */
+const words = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+/**
+ * Every anchor on the page: its href and its text. The href is read as a
+ * browser reads it — React escapes `&` as `&amp;` inside an attribute, which
+ * is the HTML the page must emit, and a comparison against the raw attribute
+ * would be a comparison against the escaping rather than the address.
+ */
+const anchors = (html: string) =>
+  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [
+    (m[1] ?? "").replaceAll("&amp;", "&"),
+    m[2] ?? "",
+  ]);
+
+const here = (slug: string, assetId: string) => `/o/${slug}/assets/${assetId}`;
+
+describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, the Issue tab's reads (SPEC-0005 C1c)", () => {
+  beforeAll(async () => {
+    owner = ownerPool();
+    await sweep();
+
+    await owner.query(
+      `insert into tenants (id, name, slug, created_at) values ($1, $2, $3, $4), ($5, $6, $7, $8)`,
+      [TENANT.halford, NAME.halford, SLUG.halford, at(0), TENANT.abc, NAME.abc, SLUG.abc, at(1)],
+    );
+    for (const [name, userId] of Object.entries(PERSON) as [keyof typeof PERSON, string][]) {
+      await owner.query(`insert into users (id, email, display_name) values ($1, $2, $3)`, [userId, EMAIL[name], DISPLAY[name]]);
+    }
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [TENANT.abc, PERSON.ade]);
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+       values ($1, $2, 'C1c Page Walkthrough Holdings Ltd', 'company', 'GB', 'C1CP0001'),
+              ($3, $2, 'C1c Page Riverside Developments Ltd', 'company', 'GB', 'C1CP0002'),
+              ($4, $5, 'C1c Page Cinecity Fund LP', 'fund', 'GB', 'C1CP0003')`,
+      [ENTITY.walkthrough, TENANT.halford, ENTITY.riverside, ENTITY.cinecity, TENANT.abc],
+    );
+    await owner.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply, created_at)
+       values ($1, $2, $3, $4, 'equity_share', 5000, $5),
+              ($6, $2, $7, $8, 'bond_note', 1000, $9),
+              ($10, $11, $12, $13, 'fund_unit', 100000, $14)`,
+      [
+        ASSET.a, TENANT.halford, ENTITY.walkthrough, ASSET_NAME.a, at(0),
+        ASSET.b, ENTITY.riverside, ASSET_NAME.b, at(1),
+        ASSET.c, TENANT.abc, ENTITY.cinecity, ASSET_NAME.c, at(2),
+      ],
+    );
+    // B is on the chain; A and C are not.
+    await owner.query(
+      `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, burst_state)
+       values ($1, $2, $3, $4, $5, 0, 1000, 'complete')`,
+      [CHAIN.b, TENANT.halford, ASSET.b, CHAIN.onChainAssetId, CHAIN.code],
+    );
+    await owner.query(`insert into marketplaces (id, tenant_id, name, slug) values ($1, $2, $3, $4)`, [
+      VENUE.id,
+      TENANT.halford,
+      VENUE.name,
+      VENUE.slug,
+    ]);
+    // A's offering is live, B's a draft; C has none.
+    await owner.query(
+      `insert into offerings (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version, created_at)
+       values ($1, $2, $3, $4, 'C1c Page A Tranche', 'live', 150, 'GBP', 100, 'c1c.1', $5),
+              ($6, $2, $7, $4, 'C1c Page B Tranche', 'draft', 250, 'GBP', 10, null, $8)`,
+      [OFFERING.a, TENANT.halford, ASSET.a, VENUE.id, at(15), OFFERING.b, ASSET.b, at(16)],
+    );
+    // THE SEATS, inserted newest-first on B so the heap's order is not the
+    // grant order: Martin's issuer seat on B is the oldest live grant, Rex's
+    // revoked one older still. On A, Martin's mediator seat precedes his
+    // issuer seat.
+    for (const [tenantId, assetId, userId, role, grantedBy, hours, revoked] of [
+      [TENANT.halford, ASSET.b, PERSON.priya, "auditor", PERSON.martin, 12, false],
+      [TENANT.halford, ASSET.b, PERSON.priya, "mediator", PERSON.martin, 11, false],
+      [TENANT.halford, ASSET.b, PERSON.martin, "issuer", PERSON.martin, 10, false],
+      [TENANT.halford, ASSET.b, PERSON.rex, "auditor", PERSON.martin, 9, true],
+      [TENANT.halford, ASSET.a, PERSON.martin, "mediator", PERSON.martin, 1, false],
+      [TENANT.halford, ASSET.a, PERSON.martin, "issuer", PERSON.martin, 2, false],
+      [TENANT.halford, ASSET.a, PERSON.tom, "auditor", PERSON.martin, 3, false],
+      [TENANT.abc, ASSET.c, PERSON.priya, "mediator", PERSON.ade, 20, false],
+      [TENANT.abc, ASSET.c, PERSON.martin, "issuer", PERSON.ade, 21, false],
+    ] as const) {
+      await owner.query(
+        `insert into seats (tenant_id, asset_id, user_id, role, granted_by, granted_at, revoked_at, revoked_by)
+         values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [tenantId, assetId, userId, role, grantedBy, at(hours), revoked ? at(50 + hours) : null, revoked ? grantedBy : null],
+      );
+    }
+  });
+
+  afterAll(async () => {
+    try {
+      await sweep();
+      const { rows } = await owner.query(
+        `select (select count(*) from tenants where slug like 'c1c-asset-page-%' or id::text like 'a55e7a9e-%')::int as tenants,
+                (select count(*) from users where email like '%@c1c-asset-page.invalid' or id::text like 'a55e7a9e-%')::int as users,
+                (select count(*) from chain_assets where code = $1 or id::text like 'a55e7a9e-%')::int as chain`,
+        [CHAIN.code],
+      );
+      expect(rows, "this file leaves nothing behind").toEqual([{ tenants: 0, users: 0, chain: 0 }]);
+    } finally {
+      await owner.end();
+    }
+  });
+
+  it("sends a visitor with no session to sign in, before anything about the route is decided", async () => {
+    await expect(open(null, SLUG.halford, ASSET.b)).rejects.toThrow("NEXT_REDIRECT /sign-in");
+    await expect(open(null, SLUG.nowhere, ASSET.nobody)).rejects.toThrow("NEXT_REDIRECT /sign-in");
+  });
+
+  it("1 · the forged route — another operator's asset, an id that is nobody's, an id that is not one and a slug that is nobody's are the one refusal, the desk's own", async () => {
+    await expect(open("priya", SLUG.abc, ASSET.a)).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(open("priya", SLUG.halford, ASSET.nobody)).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(open("priya", SLUG.halford, "not-an-id")).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(open("priya", SLUG.nowhere, ASSET.a)).rejects.toThrow("NEXT_NOT_FOUND");
+    // A stranger, anywhere.
+    await expect(open("stranger", SLUG.halford, ASSET.a)).rejects.toThrow("NEXT_NOT_FOUND");
+
+    // And what Next renders for it is the desk's refusal, to the byte.
+    const refusal = renderToStaticMarkup(<AssetNotFound />);
+    expect(words(refusal)).toEqual([REFUSAL]);
+    expect(refusal).toBe(renderToStaticMarkup(<DeskNotFound />));
+  });
+
+  it("2 · a seat elsewhere in the operator does not open the page — Tom is refused on B and opens A by his auditor's seat", async () => {
+    await expect(open("tom", SLUG.halford, ASSET.b)).rejects.toThrow("NEXT_NOT_FOUND");
+
+    const html = await open("tom", SLUG.halford, ASSET.a);
+    const said = words(html);
+    expect(said).toContain("Your seats: auditor");
+    expect(said).toContain("Issue · no seat");
+    expect(said).toContain("Mediate · no seat");
+    expect(said).toContain(AUDIT);
+    expect(said).not.toContain(MEDIATE);
+    // Audit is the one live tab, so it is the one tab that is a link; the
+    // other two anchors are the crumb and the ghost toggle, which carries the
+    // open tab so the view does not jump.
+    expect(anchors(html)).toEqual([
+      [`/o/${SLUG.halford}/desk`, "Desk"],
+      [`${here(SLUG.halford, ASSET.a)}?tab=audit`, "Audit"],
+      [`${here(SLUG.halford, ASSET.a)}?tab=audit&ghosts=hidden`, "hide ghosts"],
+    ]);
+  });
+
+  it("3 · a membership opens the page with no seat — Ade on C: no seats of his own, three ghosts, and the sentence", async () => {
+    const html = await open("ade", SLUG.abc, ASSET.c);
+    expect(words(html)).toEqual([
+      NAME.abc,
+      "Ade A.",
+      SIGN_OUT,
+      "Desk",
+      "›",
+      ASSET_NAME.c,
+      "Your seats: none",
+      `Seats on this asset: Priya P. · mediator · ${EMAIL.martin} · issuer`,
+      "Issue · no seat",
+      "Mediate · no seat",
+      "Audit · no seat",
+      "hide ghosts",
+      NO_SEAT_ON_ASSET,
+    ]);
+    // No tab is live, so no tab is a link, and no tab's body is on the page.
+    expect(anchors(html)).toEqual([
+      [`/o/${SLUG.abc}/desk`, "Desk"],
+      [`${here(SLUG.abc, ASSET.c)}?ghosts=hidden`, "hide ghosts"],
+    ]);
+    expect(html).not.toContain(MEDIATE);
+    expect(html).not.toContain(AUDIT);
+    expect(html).not.toContain(ISSUANCE_LINK);
+  });
+
+  it("4 · tabs by seats — Priya on B opens on Mediate with Issue a ghost; Audit by its link; Martin on A opens on Issue with Audit a ghost", async () => {
+    const html = await open("priya", SLUG.halford, ASSET.b);
+    expect(words(html)).toEqual([
+      NAME.halford,
+      "Priya P.",
+      SIGN_OUT,
+      "Desk",
+      "›",
+      ASSET_NAME.b,
+      "Your seats: mediator · auditor",
+      `Seats on this asset: ${EMAIL.martin} · issuer · Priya P. · mediator, auditor`,
+      "Issue · no seat",
+      "Mediate",
+      "Audit",
+      "hide ghosts",
+      MEDIATE,
+    ]);
+    expect(anchors(html)).toEqual([
+      [`/o/${SLUG.halford}/desk`, "Desk"],
+      [`${here(SLUG.halford, ASSET.b)}?tab=mediate`, "Mediate"],
+      [`${here(SLUG.halford, ASSET.b)}?tab=audit`, "Audit"],
+      [`${here(SLUG.halford, ASSET.b)}?tab=mediate&ghosts=hidden`, "hide ghosts"],
+    ]);
+    // The open tab says so; the ghost is not a link.
+    expect(html).toMatch(/<a [^>]*aria-current="page"[^>]*>Mediate<\/a>/);
+    expect(html).not.toMatch(/<a [^>]*>Issue/);
+
+    // Click Audit.
+    const audit = await open("priya", SLUG.halford, ASSET.b, { tab: "audit" });
+    expect(words(audit).slice(-1)).toEqual([AUDIT]);
+    expect(audit).not.toContain(MEDIATE);
+    expect(audit).toMatch(/<a [^>]*aria-current="page"[^>]*>Audit<\/a>/);
+
+    // A ghost asked for by name opens the first live tab instead.
+    const ghostAsked = await open("priya", SLUG.halford, ASSET.b, { tab: "issue" });
+    expect(words(ghostAsked).slice(-1)).toEqual([MEDIATE]);
+    expect(ghostAsked).not.toContain(ISSUANCE_LINK);
+
+    // Martin on A: the first live tab is Issue.
+    const martin = await open("martin", SLUG.halford, ASSET.a);
+    const said = words(martin);
+    expect(said.slice(0, 3)).toEqual([NAME.halford, EMAIL.martin, SIGN_OUT]);
+    expect(said).toContain("Your seats: issuer · mediator");
+    expect(said).toContain("Issue");
+    expect(said).toContain("Mediate");
+    expect(said).toContain("Audit · no seat");
+    expect(martin).toMatch(/<a [^>]*aria-current="page"[^>]*>Issue<\/a>/);
+    expect(said).toContain(ISSUANCE_LINK);
+    expect(said).not.toContain(MEDIATE);
+  });
+
+  it("5 · ?ghosts=hidden removes the ghosts and leaves the live tabs; the link back shows them again", async () => {
+    const hidden = await open("priya", SLUG.halford, ASSET.b, { ghosts: "hidden" });
+    const said = words(hidden);
+    expect(said).not.toContain("Issue · no seat");
+    expect(said.some((line) => line.includes("no seat"))).toBe(false);
+    expect(said).toContain("Mediate");
+    expect(said).toContain("Audit");
+    expect(said).toContain(MEDIATE);
+    expect(anchors(hidden)).toEqual([
+      [`/o/${SLUG.halford}/desk`, "Desk"],
+      [`${here(SLUG.halford, ASSET.b)}?tab=mediate&ghosts=hidden`, "Mediate"],
+      [`${here(SLUG.halford, ASSET.b)}?tab=audit&ghosts=hidden`, "Audit"],
+      [`${here(SLUG.halford, ASSET.b)}?tab=mediate`, "show ghosts"],
+    ]);
+
+    // Hidden on the Audit tab: the tab stays open and the toggle keeps it.
+    const auditHidden = await open("priya", SLUG.halford, ASSET.b, { tab: "audit", ghosts: "hidden" });
+    expect(words(auditHidden).slice(-1)).toEqual([AUDIT]);
+    expect(anchors(auditHidden)).toContainEqual([`${here(SLUG.halford, ASSET.b)}?tab=audit`, "show ghosts"]);
+
+    // A member with no seat and the ghosts hidden: no tabs at all, the sentence stays.
+    const ade = await open("ade", SLUG.abc, ASSET.c, { ghosts: "hidden" });
+    expect(words(ade)).toEqual([
+      NAME.abc,
+      "Ade A.",
+      SIGN_OUT,
+      "Desk",
+      "›",
+      ASSET_NAME.c,
+      "Your seats: none",
+      `Seats on this asset: Priya P. · mediator · ${EMAIL.martin} · issuer`,
+      "show ghosts",
+      NO_SEAT_ON_ASSET,
+    ]);
+    expect(anchors(ade)).toContainEqual([here(SLUG.abc, ASSET.c), "show ghosts"]);
+  });
+
+  it("6 · the strip — the person's own seats first, then every live seat on the asset oldest grant first, by name else address; never a revoked seat, never one on another asset", async () => {
+    const b = words(await open("priya", SLUG.halford, ASSET.b));
+    expect(b).toContain("Your seats: mediator · auditor");
+    expect(b).toContain(`Seats on this asset: ${EMAIL.martin} · issuer · Priya P. · mediator, auditor`);
+    // Rex's revoked seat and Tom's seat on A are not on B's strip.
+    expect(b.join("\n")).not.toContain(EMAIL.rex);
+    expect(b.join("\n")).not.toContain("Tom T.");
+
+    const a = words(await open("tom", SLUG.halford, ASSET.a));
+    expect(a).toContain("Your seats: auditor");
+    // Martin's mediator seat was granted before his issuer seat: the roles
+    // still read issuer, mediator.
+    expect(a).toContain(`Seats on this asset: ${EMAIL.martin} · issuer, mediator · Tom T. · auditor`);
+  });
+
+  it("7 · the Issue tab reads the facts, the chain panel only when tokenised, the offerings of this asset only, and the one link to the issuance page", async () => {
+    // B, tokenised: the facts line, the panel, B's offering and not A's.
+    const b = await open("martin", SLUG.halford, ASSET.b);
+    const saidB = words(b);
+    expect(saidB).toContain(
+      `C1c Page Riverside Developments Ltd · loan notes · supply 1,000 · chain asset #${CHAIN.onChainAssetId} · ${CHAIN.code}`,
+    );
+    expect(saidB).toContain("Chain asset id");
+    expect(saidB).toContain(String(CHAIN.onChainAssetId));
+    expect(saidB).toContain("Offerings");
+    expect(saidB).toContain(`C1c Page B Tranche · ${VENUE.name} · draft`);
+    expect(b).not.toContain("C1c Page A Tranche");
+    expect(saidB).toContain(ISSUANCE_LINK);
+    expect(anchors(b)).toContainEqual(["/signed-in/issuance", ISSUANCE_LINK]);
+
+    // A, not tokenised: no panel; A's offering and not B's.
+    const a = await open("martin", SLUG.halford, ASSET.a);
+    const saidA = words(a);
+    expect(saidA).toContain("C1c Page Walkthrough Holdings Ltd · ordinary shares · supply 5,000 · not yet tokenised");
+    expect(a).not.toContain("Chain asset id");
+    expect(saidA).toContain(`C1c Page A Tranche · ${VENUE.name} · live`);
+    expect(a).not.toContain("C1c Page B Tranche");
+
+    // C, under ABC's desk: no offerings yet, said so; no panel.
+    const c = await open("martin", SLUG.abc, ASSET.c);
+    const saidC = words(c);
+    expect(saidC).toContain("C1c Page Cinecity Fund LP · fund units · supply 100,000 · not yet tokenised");
+    expect(saidC).toContain("Offerings: none yet");
+    expect(c).not.toContain("Chain asset id");
+    expect(c).not.toContain("Tranche");
+
+    // THE NEGATIVE SWEEP: nothing of the other operator, and no id this file
+    // planted but the page's own asset in its own address.
+    for (const [html, own] of [
+      [b, ASSET.b],
+      [a, ASSET.a],
+    ] as const) {
+      expect(html).not.toContain("Cinecity");
+      expect(html).not.toContain(NAME.abc);
+      expect(html.replaceAll(own, "")).not.toContain("a55e7a9e-");
+    }
+    expect(c).not.toContain("Walkthrough");
+    expect(c).not.toContain("Riverside");
+    expect(c).not.toContain(NAME.halford);
+    expect(c.replaceAll(ASSET.c, "")).not.toContain("a55e7a9e-");
+  });
+});

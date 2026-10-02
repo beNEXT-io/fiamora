@@ -13,6 +13,17 @@ import {
 import { refuseIngestedSettlement, SettlementNotRefusableError } from "../index";
 
 /**
+ * THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3): a stranger's
+ * operator holding one verdict of its own, planted once and swept at the end.
+ * "It wrote nothing on the way to refusing" used to count the WHOLE `verdicts`
+ * table, and was right only while this file was alone in the database — on the
+ * founder's it met two walkthroughs' verdicts and failed. The scoped assertion
+ * must count only what this file's tenants hold, with the stranger's row
+ * standing beside them.
+ */
+const STRANGER_TENANT = "5e771e00-0000-4000-8000-000000000001";
+
+/**
  * SPEC-0004 R2 — the default-refuse, ruling 31.
  *
  * A stranger raises a settlement in one of our assets. We hold a mediator seat,
@@ -30,6 +41,18 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
     owner = ownerPool();
     await seedTwoTenants(owner);
     await seedIssuance(owner);
+    await owner.query(`delete from verdicts where tenant_id = $1`, [STRANGER_TENANT]);
+    await owner.query(`delete from tenants where id = $1`, [STRANGER_TENANT]);
+    await owner.query(`insert into tenants (id, name, slug) values ($1,'R2 Stranger','r2-stranger')`, [
+      STRANGER_TENANT,
+    ]);
+    // A settlement refusal names nobody and cites no rulebook (the two CHECKs),
+    // so it is the one verdict a stranger's tenant can hold with no user.
+    await owner.query(
+      `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, context)
+       values ($1, null, 'REFUSE_SETTLEMENT', false, '["UNKNOWN_COUNTERPARTY"]'::jsonb, '{}'::jsonb)`,
+      [STRANGER_TENANT],
+    );
   });
   afterEach(async () => {
     await deleteChain(owner);
@@ -48,6 +71,8 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
   });
   afterAll(async () => {
     await cleanup(owner);
+    await owner.query(`delete from verdicts where tenant_id = $1`, [STRANGER_TENANT]);
+    await owner.query(`delete from tenants where id = $1`, [STRANGER_TENANT]);
     await owner.end();
   });
 
@@ -249,7 +274,12 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
       refuseIngestedSettlement({ tenantId: TENANT_B, settlementId }),
     ).rejects.toBeInstanceOf(SettlementNotRefusableError);
 
-    const { rows } = await owner.query(`select count(*)::int as n from verdicts`);
+    // THIS FILE'S TENANTS, not the table: the stranger's verdict stands beside
+    // them and is not this test's to count (C1c, R-3).
+    const { rows } = await owner.query(
+      `select count(*)::int as n from verdicts where tenant_id = any($1::uuid[])`,
+      [[TENANT_A, TENANT_B]],
+    );
     expect(rows[0].n, "and it wrote nothing on the way to refusing").toBe(0);
   });
 });

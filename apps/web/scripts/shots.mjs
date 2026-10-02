@@ -1,5 +1,6 @@
 /**
- * THE DESKS, PER PERSONA, AS PICTURES — and as a check (SPEC-0005 C1a, C1b).
+ * THE DESKS AND THE ASSET PAGES, PER PERSONA, AS PICTURES — and as a check
+ * (SPEC-0005 C1a, C1b, C1c).
  *
  *   FIXTURE_DATABASE=<name> pnpm fixture:desk   # first — plants, and unseats
  *   pnpm shots
@@ -9,13 +10,18 @@
  * Boots the dev server, signs in as each of the fixture's four people and
  * one stranger THROUGH THE SIGN-IN PAGE, in a browser — the address typed,
  * the code read from the server's own terminal, which is the stub provider's
- * delivery channel, and typed back — photographs THE PAGE SIGN-IN LANDS ON,
- * then opens the desks and the chooser as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/c1b/`.
+ * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
+ * opens the desks and the asset pages as each of them, and saves one PNG per
+ * line of the brief's checklist that has a screen, under `docs/gates/c1c/`.
  *
  * THE STUB IS NOT WEAKENED to make this possible: no fixed code, no bypass, no
  * cookie forged by the script. The session each picture is taken under is one
  * the app issued to a browser that typed a code.
+ *
+ * THE ASSET IDS ARE LEARNED FROM THE DESK, never typed here: the cards are
+ * links (C1c's click 8), so the first desk opened as Priya is read for its
+ * anchors, and every asset page after is opened at the address a card gave.
+ * A script that knew the ids would be asserting against itself.
  *
  * # It is a check as well as a camera
  *
@@ -25,20 +31,24 @@
  *   - where sign-in landed — the path, per persona (C1b's rule);
  *   - the HTTP status Next sent — which the vitest suite cannot see;
  *   - the words in `<main>`, line for line, as the brief's checklist has them;
- *   - what must NOT be in the page's source: the other operator's assets, and
- *     on a chooser the desk of a venue the person only invests at. The source
- *     is the markup PLUS the Flight payload, decoded and re-joined
- *     (`pageSource`, rule 30) — a server component's props are published even
- *     where nothing renders them (rule 19);
- *   - that the refusal at an operator the person holds nothing in, and at an
- *     operator that does not exist, are the same status, the same words and
- *     THE SAME BYTES: the four refusal pictures are hashed and must agree.
+ *   - the anchors on a desk — exactly one per card, to the asset's page, and
+ *     nothing else on a card a link (click 8);
+ *   - what must NOT be in the page's source: the other operator's assets.
+ *     The source is the markup PLUS the Flight payload, decoded and
+ *     re-joined (`pageSource`, rule 30) — a server component's props are
+ *     published even where nothing renders them (rule 19);
+ *   - that the refusal at ABC's asset under Halford's address, at an id that
+ *     is nobody's, at Halford's asset under ABC's address and at an asset the
+ *     person holds no seat on are the same status, the same words and THE
+ *     SAME BYTES: the refusal pictures are hashed and must agree — and the
+ *     sum is printed beside C1a's, so a drift in the one sentence is seen.
  *
  * # The stranger
  *
  * A per-run address nobody has used, so sign-in finds no standing and
- * provisions a tenant as it always has (click 7). Swept at the end through
- * the smoke's own sweep, with its check broader than its delete.
+ * provisions a tenant as it always has (C1b's click 7); kept here because it
+ * is the one persona that proves the legacy path still opens. Swept at the
+ * end through the smoke's own sweep, with its check broader than its delete.
  *
  * # What it is not
  *
@@ -70,15 +80,19 @@ const ORIGIN = `http://localhost:${PORT}`;
 // that was meant to fail.
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c1b");
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c1c");
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
+
+/** C1a's refusal picture, which C1b re-took byte for byte. A drift is printed, not hidden. */
+const REFUSAL_SUM_C1A = "c1e48592b2736cc65c9b403defa3361f547053bb3bc737abcef35cb024ffb1bc";
 
 const REFUSAL = ["You hold no seat here."];
 const EMPTY_DESK = "You belong to this operator but hold no seat on any of its assets.";
+const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this asset.";
 const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
-const SEATS = "Where you hold seats";
-const INVEST = "Where you invest";
-const NONE = "None.";
+const MEDIATE = "Mediation arrives in C2 — the queue and the case file.";
+const AUDIT = "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.";
+const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 const SIGN_OUT = "Sign out";
 
 const A = "Walkthrough Ordinaries";
@@ -94,103 +108,264 @@ const EVERY_NAME = [...HALFORD_ONLY, ...ABC_ONLY];
 // A chooser lists operators and venues, never assets.
 const ASSET_NAMES = ["Walkthrough", "Riverside", "Cinecity"];
 
-// One address nobody has used: the stranger of click 7.
+// One address nobody has used: the stranger of C1b's click 7.
 const STRANGER = `stranger-${randomUUID().slice(0, 6)}@halford.demo`;
 
 /**
+ * THE IDS, LEARNED FROM THE DESK. Filled by the `learn` hooks on Priya's two
+ * desks before any asset page is opened; a shot's `path` is a function of
+ * them, so a run that failed to learn an id fails naming the card, not the
+ * route.
+ */
+const ID = { A: null, B: null, C: null };
+const at = (slug, which) => () => {
+  assert(ID[which] !== null, `the id of ${which} was not learned from a desk's card before its page was opened`);
+  return `/o/${slug}/assets/${ID[which]}`;
+};
+
+/** The anchors on a page: href and text, the href read as a browser reads it. */
+const anchorsOf = (html) =>
+  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => [m[1].replaceAll("&amp;", "&"), m[2]]);
+
+/**
+ * A desk's cards are links and nothing else on a card is (click 8): the page's
+ * anchors, ALL of them, are one per card, to this operator's asset route, with
+ * the card's title as the text. Returns the ids by title.
+ */
+function learnCards(html, slug, titles, where) {
+  const found = anchorsOf(html);
+  const route = new RegExp(`^/o/${slug}/assets/([0-9a-f-]{36})$`);
+  assert(
+    found.length === titles.length && found.every(([href]) => route.test(href)),
+    `${where}: the anchors are ${JSON.stringify(found)}, expected one per card to /o/${slug}/assets/<id> and nothing else`,
+  );
+  const ids = {};
+  for (const [href, text] of found) {
+    assert(titles.includes(text), `${where}: a card links "${text}", which is not a card here`);
+    ids[text] = href.match(route)[1];
+  }
+  return ids;
+}
+
+/**
  * The people, in the order of the brief's checklist. `landing` is where sign-in
- * must put them; `says` is `<main>`'s text, line for line; `never` is what the
- * page's SOURCE must not contain.
+ * must put them (C1b's rule, kept as a check); `says` is `<main>`'s text, line
+ * for line; `never` is what the page's SOURCE must not contain; `name` the
+ * picture's file; `learn` reads something off the page for later shots.
  */
 const PEOPLE = [
   {
     who: "priya",
     email: "priya@halford.demo",
-    landing: {
-      click: "02",
-      path: "/o",
-      says: ["Priya S.", "priya@halford.demo", SIGN_OUT, SEATS, "Halford Demo Ltd · mediator on 2 · auditor on 1", "ABC Fintech Ltd · mediator on 1", INVEST, NONE],
-      never: ASSET_NAMES,
-    },
+    landing: { path: "/o", never: ASSET_NAMES },
     shots: [
       {
-        click: "03",
-        path: "/o/halford-demo/desk",
+        name: "08-priya-halford-desk-cards-are-links",
+        path: () => "/o/halford-demo/desk",
         status: 200,
         says: ["Halford Demo Ltd", "Priya S.", SIGN_OUT, SENTENCE, A, A_LINE, "mediator", B, B_LINE, "mediator · auditor"],
         never: ABC_ONLY,
+        learn: (html, where) => {
+          const ids = learnCards(html, "halford-demo", [A, B], where);
+          ID.A = ids[A];
+          ID.B = ids[B];
+        },
       },
       {
-        click: "03b",
-        path: "/o/abc-fintech/desk",
+        name: "08b-priya-abc-desk-cards-are-links",
+        path: () => "/o/abc-fintech/desk",
         status: 200,
         says: ["ABC Fintech Ltd", "Priya S.", SIGN_OUT, SENTENCE, C, C_LINE, "mediator"],
         never: HALFORD_ONLY,
+        learn: (html, where) => {
+          ID.C = learnCards(html, "abc-fintech", [C], where)[C];
+        },
       },
-    ],
-  },
-  {
-    who: "tom",
-    email: "tom@halford.demo",
-    landing: {
-      click: "04",
-      path: "/o/halford-demo/desk",
-      says: ["Halford Demo Ltd", "Tom R.", SIGN_OUT, SENTENCE, A, A_LINE, "auditor"],
-      never: ["Riverside", ...ABC_ONLY],
-    },
-    shots: [
+      // Click 1 — B opens on Mediate, the first live tab; Issue a ghost.
       {
-        click: "04b",
-        path: "/o",
+        name: "01-priya-asset-b-mediate",
+        path: at("halford-demo", "B"),
         status: 200,
-        says: ["Tom R.", "tom@halford.demo", SIGN_OUT, SEATS, "Halford Demo Ltd · auditor on 1", INVEST, "ABC Fintech"],
-        // The venue is where he invests, never a desk he could open.
-        never: [...ASSET_NAMES, "/o/abc-fintech/desk"],
+        says: [
+          "Halford Demo Ltd",
+          "Priya S.",
+          SIGN_OUT,
+          `Desk › ${B}`,
+          "Your seats: mediator · auditor",
+          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+          "Issue · no seat",
+          "Mediate",
+          "Audit",
+          "hide ghosts",
+          MEDIATE,
+        ],
+        never: ABC_ONLY,
       },
-      { click: "05", path: "/o/abc-fintech/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
-      { click: "06", path: "/o/nobody-here/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
-    ],
-  },
-  {
-    who: "ade",
-    email: "ade@abc.demo",
-    landing: {
-      click: "05",
-      path: "/o/abc-fintech/desk",
-      says: ["ABC Fintech Ltd", "Ade O.", SIGN_OUT, SENTENCE, EMPTY_DESK],
-      never: ["Cinecity", ...HALFORD_ONLY],
-    },
-    shots: [
+      // Click 2 — Audit by its link; the ghosts hidden; shown again.
       {
-        click: "05b",
-        path: "/o",
+        name: "02-priya-asset-b-audit",
+        path: () => `${at("halford-demo", "B")()}?tab=audit`,
         status: 200,
-        says: ["Ade O.", "ade@abc.demo", SIGN_OUT, SEATS, "ABC Fintech Ltd · owner · no seat", INVEST, NONE],
-        never: ASSET_NAMES,
+        says: [
+          "Halford Demo Ltd",
+          "Priya S.",
+          SIGN_OUT,
+          `Desk › ${B}`,
+          "Your seats: mediator · auditor",
+          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+          "Issue · no seat",
+          "Mediate",
+          "Audit",
+          "hide ghosts",
+          AUDIT,
+        ],
+        never: ABC_ONLY,
       },
-      { click: "07b", path: "/o/halford-demo/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      {
+        name: "02b-priya-asset-b-audit-ghosts-hidden",
+        path: () => `${at("halford-demo", "B")()}?tab=audit&ghosts=hidden`,
+        status: 200,
+        says: [
+          "Halford Demo Ltd",
+          "Priya S.",
+          SIGN_OUT,
+          `Desk › ${B}`,
+          "Your seats: mediator · auditor",
+          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+          "Mediate",
+          "Audit",
+          "show ghosts",
+          AUDIT,
+        ],
+        // THE GHOST LABELS, not the bare words: the payload carries the
+        // segment's not-found boundary pre-rendered — "You hold no seat
+        // here." — on every page under /o, by Next's design, so "no seat"
+        // alone is in every source. What must be gone is the ghost.
+        never: [...ABC_ONLY, "Issue · no seat", "Mediate · no seat", "Audit · no seat"],
+      },
+      {
+        name: "02c-priya-asset-b-audit-ghosts-shown",
+        path: () => `${at("halford-demo", "B")()}?tab=audit`,
+        status: 200,
+        contains: ["Issue · no seat", "hide ghosts", AUDIT],
+        never: ABC_ONLY,
+      },
+      // Click 3 — A: mediator only; Issue and Audit ghosts.
+      {
+        name: "03-priya-asset-a-mediate",
+        path: at("halford-demo", "A"),
+        status: 200,
+        says: [
+          "Halford Demo Ltd",
+          "Priya S.",
+          SIGN_OUT,
+          `Desk › ${A}`,
+          "Your seats: mediator",
+          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
+          "Issue · no seat",
+          "Mediate",
+          "Audit · no seat",
+          "hide ghosts",
+          MEDIATE,
+        ],
+        never: [...ABC_ONLY, "Riverside"],
+      },
     ],
   },
   {
     who: "martin",
     email: "martin@halford.demo",
-    landing: {
-      click: "06",
-      path: "/o/halford-demo/desk",
-      says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, SENTENCE, A, A_LINE, "issuer · mediator", B, B_LINE, "mediator"],
-      never: ABC_ONLY,
-    },
+    landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
     shots: [
-      { click: "08b", path: "/o/abc-fintech/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
-      // The legacy path, as it always has: only that it opens, and for whom.
-      { click: "08c", path: "/signed-in/issuance", status: 200, contains: ["Halford Demo Ltd"], never: ABC_ONLY },
+      // Click 4 — A opens on Issue: the facts, no offerings yet, the one link.
+      {
+        name: "04-martin-asset-a-issue",
+        path: at("halford-demo", "A"),
+        status: 200,
+        says: [
+          "Halford Demo Ltd",
+          "Martin H.",
+          SIGN_OUT,
+          `Desk › ${A}`,
+          "Your seats: issuer · mediator",
+          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
+          "Issue",
+          "Mediate",
+          "Audit · no seat",
+          "hide ghosts",
+          A_LINE,
+          "Offerings: none yet",
+          ISSUANCE_LINK,
+        ],
+        never: [...ABC_ONLY, "Riverside"],
+        anchorsInclude: [["/signed-in/issuance", ISSUANCE_LINK]],
+      },
+      // Click 5 — the three refusals, in one session.
+      { name: "05a-martin-halford-address-abc-asset", path: at("halford-demo", "C"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      { name: "05b-martin-halford-not-an-id", path: () => "/o/halford-demo/assets/not-an-id", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      { name: "05c-martin-abc-address-halford-asset", path: at("abc-fintech", "A"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+    ],
+  },
+  {
+    who: "tom",
+    email: "tom@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ["Riverside", ...ABC_ONLY] },
+    shots: [
+      // Click 6 — a seat at Halford, but not on B: refused; A opens by the auditor's seat.
+      { name: "06-tom-asset-b-refused", path: at("halford-demo", "B"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      {
+        name: "06b-tom-asset-a-audit",
+        path: at("halford-demo", "A"),
+        status: 200,
+        says: [
+          "Halford Demo Ltd",
+          "Tom R.",
+          SIGN_OUT,
+          `Desk › ${A}`,
+          "Your seats: auditor",
+          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
+          "Issue · no seat",
+          "Mediate · no seat",
+          "Audit",
+          "hide ghosts",
+          AUDIT,
+        ],
+        never: [...ABC_ONLY, "Riverside"],
+      },
+    ],
+  },
+  {
+    who: "ade",
+    email: "ade@abc.demo",
+    landing: { path: "/o/abc-fintech/desk", never: ["Cinecity", ...HALFORD_ONLY] },
+    shots: [
+      // Click 7 — the page opens by his membership: no seats, three ghosts, the sentence.
+      {
+        name: "07-ade-asset-c-member-no-seat",
+        path: at("abc-fintech", "C"),
+        status: 200,
+        says: [
+          "ABC Fintech Ltd",
+          "Ade O.",
+          SIGN_OUT,
+          `Desk › ${C}`,
+          "Your seats: none",
+          "Seats on this asset: Priya S. · mediator",
+          "Issue · no seat",
+          "Mediate · no seat",
+          "Audit · no seat",
+          "hide ghosts",
+          NO_SEAT_ON_ASSET,
+        ],
+        never: HALFORD_ONLY,
+      },
     ],
   },
   {
     who: "stranger",
     email: STRANGER,
     // Nothing at all: the legacy page, and a tenant of their own, as today.
-    landing: { click: "07", path: "/signed-in", contains: [STRANGER], never: EVERY_NAME },
+    landing: { path: "/signed-in", contains: [STRANGER], never: EVERY_NAME },
     shots: [],
   },
 ];
@@ -251,7 +426,8 @@ const words = (text) =>
 /** The checks every picture passes before it is taken, and the picture. */
 async function check(page, shot, where, status) {
   const said = words(await page.locator("main").innerText());
-  const source = pageSource(await page.content(), "dev");
+  const html = await page.content();
+  const source = pageSource(html, "dev");
   if (status !== undefined) {
     assert(
       status === shot.status,
@@ -273,6 +449,13 @@ async function check(page, shot, where, status) {
   for (const phrase of shot.never) {
     assert(!source.includes(phrase), `${where}: "${phrase}" is in the page's source, and must not be`);
   }
+  for (const [href, text] of shot.anchorsInclude ?? []) {
+    assert(
+      anchorsOf(html).some(([h, t]) => h === href && t === text),
+      `${where}: no link "${text}" to ${href} on the page`,
+    );
+  }
+  shot.learn?.(html, where);
   return said;
 }
 
@@ -290,40 +473,39 @@ try {
   for (const person of PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
-    // THE LANDING — the page sign-in put them on, photographed as it landed.
+    // THE LANDING — checked, not photographed: C1b's pictures stand; this is
+    // how each persona gets the session the pictures below are taken under.
     const landed = await signIn(context, person.email);
     const landedPath = new URL(landed.url()).pathname;
     assert(
       landedPath === person.landing.path,
       `${person.who}: sign-in landed on ${landedPath}, expected ${person.landing.path}`,
     );
-    const where = `${person.who} landing on ${landedPath}`;
-    const said = await check(landed, person.landing, where);
-    const landingFile = `${person.landing.click}-${person.who}-landing-${landedPath.replace(/^\//, "").replace(/\//g, "-") || "root"}.png`;
-    await landed.screenshot({ path: path.join(OUT, landingFile), fullPage: true });
+    await check(landed, person.landing, `${person.who} landing on ${landedPath}`);
     await landed.close();
-    taken += 1;
-    log(`✓ ${person.landing.click} ${where} — ${said.slice(0, 3).join(" | ")} → ${SHOWN}/${landingFile}`);
+    log(`✓ ${person.who} signed in, landed on ${landedPath}`);
 
     for (const shot of person.shots) {
+      const route = shot.path();
       const page = await context.newPage();
-      const response = await page.goto(`${ORIGIN}${shot.path}`, { waitUntil: "networkidle" });
+      const response = await page.goto(`${ORIGIN}${route}`, { waitUntil: "networkidle" });
       const status = response?.status();
-      const at = `${person.who} at ${shot.path}`;
+      const at = `${person.who} at ${route}`;
       const lines = await check(page, shot, at, status);
-      const file = `${shot.click}-${person.who}-${shot.path.replace(/^\//, "").replace(/\//g, "-")}.png`;
+      const file = `${shot.name}.png`;
       await page.screenshot({ path: path.join(OUT, file), fullPage: true });
       await page.close();
       taken += 1;
       if (shot.refusal) refusals.push({ where: at, status, said: JSON.stringify(lines), file: path.join(OUT, file) });
-      log(`✓ ${shot.click} ${at} — ${status} — ${lines.slice(0, 3).join(" | ")} → ${SHOWN}/${file}`);
+      log(`✓ ${at} — ${status} — ${lines.slice(0, 4).join(" | ")} → ${SHOWN}/${file}`);
     }
     await context.close();
   }
 
-  // ONE REFUSAL. Every one taken above — another operator's desk, nobody's
-  // desk, as four different people — is the same status, the same words and
-  // the same bytes.
+  // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
+  // an id that is nobody's, Halford's asset under ABC's address, an asset the
+  // person holds no seat on — is the same status, the same words and the
+  // same bytes, and the bytes are C1a's.
   const [first, ...rest] = refusals;
   const sum = sha256(first.file);
   for (const other of rest) {
@@ -338,6 +520,12 @@ try {
     );
   }
   log(`✓ ${refusals.length} refusals, one answer: ${first.status} ${first.said} — one picture, sha256 ${sum}`);
+  log(
+    sum === REFUSAL_SUM_C1A
+      ? `✓ the refusal picture is C1a's, byte for byte (${REFUSAL_SUM_C1A.slice(0, 8)}…)`
+      : `✗ the refusal picture is NOT C1a's (${REFUSAL_SUM_C1A.slice(0, 8)}…) — the one sentence has drifted, or its page has`,
+  );
+  assert(sum === REFUSAL_SUM_C1A, "the refusal picture differs from C1a's");
   console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/\n`);
 } catch (cause) {
   console.error(`\n✗ SHOTS FAILED: ${cause instanceof Error ? cause.message : cause}\n`);
