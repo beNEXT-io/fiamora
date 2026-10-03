@@ -164,6 +164,58 @@ async function raisedAtByRef(
   return byRef;
 }
 
+/** One `chain_evidence` row as the two folds read it. */
+interface EvidenceRecord {
+  step: string;
+  extrinsicHash: Buffer | null;
+  blockNumber: bigint;
+  blockHash: Buffer;
+  events: string;
+  observedAt: Date;
+}
+
+/**
+ * THE LATEST ROW PER STEP (PR 10, 3(b)) — ONE home for the asset panel's
+ * evidence and a settlement's (SPEC-0005 C2), because two copies of a fold
+ * drift the first time one of them learns something (as `latestChainStatusByRef`
+ * says of its own). A correction is a second row for the same step — the
+ * service holds INSERT and no UPDATE on `chain_evidence` — so the row observed
+ * last is shown and the earlier ones are counted as superseded; two
+ * `mint_asset` lines for one mint would read as two mints. AND THE FIRST
+ * OBSERVATION (PR 11, 9(a)): the earliest clock among the step's rows is kept
+ * beside the latest's, so a line can lead with the act and name the correction
+ * second — a line led by the correction's clock read as an asset created on the
+ * day it was corrected (Sitting Seven, 6.10). Oldest first by block.
+ */
+function latestPerStep(rows: readonly EvidenceRecord[]): EvidenceRow[] {
+  const latest = new Map<string, { row: EvidenceRecord; first: Date; superseded: number }>();
+  for (const r of rows) {
+    const held = latest.get(r.step);
+    if (!held) {
+      latest.set(r.step, { row: r, first: r.observedAt, superseded: 0 });
+    } else if (r.observedAt.getTime() >= held.row.observedAt.getTime()) {
+      latest.set(r.step, { row: r, first: held.first, superseded: held.superseded + 1 });
+    } else {
+      held.superseded += 1;
+      if (r.observedAt.getTime() < held.first.getTime()) held.first = r.observedAt;
+    }
+  }
+  return [...latest.values()]
+    .sort((a, b) => (a.row.blockNumber < b.row.blockNumber ? -1 : a.row.blockNumber > b.row.blockNumber ? 1 : 0))
+    .map(
+      ({ row: r, first, superseded }): EvidenceRow => ({
+        step: r.step,
+        extrinsicHash: r.extrinsicHash ? `0x${r.extrinsicHash.toString("hex")}` : null,
+        blockNumber: r.blockNumber,
+        blockHash: `0x${r.blockHash.toString("hex")}`,
+        events: r.events,
+        firstObservedAt: first,
+        observedAt: r.observedAt,
+        superseded,
+      }),
+    );
+}
+
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
    *
@@ -504,41 +556,9 @@ export class ChainSeam {
           // possible.
           .orderBy(asc(chainEvidence.blockNumber));
 
-        // THE LATEST ROW PER STEP (PR 10, 3(b)). A correction is a second row
-        // for the same step — the service holds INSERT and no UPDATE on
-        // `chain_evidence` — so the panel shows the row observed last and
-        // counts the earlier ones it supersedes; two `mint_asset` lines for
-        // one mint would read as two mints. AND THE FIRST OBSERVATION (PR 11,
-        // 9(a)): the earliest clock among the step's rows is kept beside the
-        // latest's, so the line can lead with the act and name the correction
-        // second — a line led by the correction's clock read as an asset
-        // created on the day it was corrected (Sitting Seven, 6.10).
-        const latest = new Map<string, { row: (typeof rows)[number]; first: Date; superseded: number }>();
-        for (const r of rows) {
-          const held = latest.get(r.step);
-          if (!held) {
-            latest.set(r.step, { row: r, first: r.observedAt, superseded: 0 });
-          } else if (r.observedAt.getTime() >= held.row.observedAt.getTime()) {
-            latest.set(r.step, { row: r, first: held.first, superseded: held.superseded + 1 });
-          } else {
-            held.superseded += 1;
-            if (r.observedAt.getTime() < held.first.getTime()) held.first = r.observedAt;
-          }
-        }
-        return [...latest.values()]
-          .sort((a, b) => (a.row.blockNumber < b.row.blockNumber ? -1 : a.row.blockNumber > b.row.blockNumber ? 1 : 0))
-          .map(
-            ({ row: r, first, superseded }): EvidenceRow => ({
-              step: r.step,
-              extrinsicHash: r.extrinsicHash ? `0x${r.extrinsicHash.toString("hex")}` : null,
-              blockNumber: r.blockNumber,
-              blockHash: `0x${r.blockHash.toString("hex")}`,
-              events: r.events,
-              firstObservedAt: first,
-              observedAt: r.observedAt,
-              superseded,
-            }),
-          );
+        // THE LATEST ROW PER STEP, and the first observation beside it — the
+        // one fold both evidence reads share (`latestPerStep`).
+        return latestPerStep(rows);
       }),
       withTenant(ref.tenantId, async (tx) => {
         const [row] = await tx
@@ -1183,6 +1203,38 @@ export class ChainSeam {
         bySettlement.set(row.id, { ...view, legs: [...view.legs, leg] });
       }
       return [...bySettlement.values()];
+    });
+  }
+
+  /**
+   * ONE SETTLEMENT'S EVIDENCE, the latest row per step — SPEC-0005 C2, the
+   * case file's "evidence rows so far" (charter §2: step, extrinsic, block,
+   * events, observed-at).
+   *
+   * THE PANEL'S FOLD (`latestPerStep`), by the settlement rather than the
+   * asset: a correction is a later row at the same step (iron rule 3), so the
+   * row observed last is shown, the earlier ones counted as superseded, and the
+   * step's FIRST observation kept beside it so the line leads with the act
+   * (PR 11, 9(a)). Oldest first by block.
+   *
+   * Under the settlement's tenant, so another tenant's settlement has no
+   * rows here — the policy, not a filter.
+   */
+  async settlementEvidence(ref: SettlementRef): Promise<readonly EvidenceRow[]> {
+    return withTenant(ref.tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          step: chainEvidence.step,
+          extrinsicHash: chainEvidence.extrinsicHash,
+          blockNumber: chainEvidence.blockNumber,
+          blockHash: chainEvidence.blockHash,
+          events: chainEvidence.events,
+          observedAt: chainEvidence.observedAt,
+        })
+        .from(chainEvidence)
+        .where(eq(chainEvidence.settlementId, ref.settlementId))
+        .orderBy(asc(chainEvidence.blockNumber), asc(chainEvidence.observedAt));
+      return latestPerStep(rows);
     });
   }
 

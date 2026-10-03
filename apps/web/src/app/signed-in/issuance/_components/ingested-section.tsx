@@ -57,8 +57,8 @@ const INGEST_WORDS: Record<IngestDisposition, string> = {
   cleared: "Already closed on chain when it was read. Recorded from the harvest as history.",
 };
 
-/** `2026-09-08 21:04`, to the minute, in UTC. */
-function stamp(d: Date): string {
+/** `2026-09-08 21:04`, to the minute, in UTC. Exported for the Mediate tab's case file (SPEC-0005 C2): one stamp. */
+export function stamp(d: Date): string {
   return d.toISOString().slice(0, 16).replace("T", " ");
 }
 
@@ -79,8 +79,12 @@ export function raisedLine(raisedAt: Date | null, createdAt: Date): string {
  */
 const REFUSED_PHRASE = "unauthorized settlement attempted — refused";
 
-/** 9a ruling 1.3: the panel KNOWS `allowed`, so it says it — C48a cuts both ways. */
-function judgedPhrase(allowed: boolean | null): string {
+/**
+ * 9a ruling 1.3: the panel KNOWS `allowed`, so it says it — C48a cuts both ways.
+ * Exported for the Mediate tab's case file (SPEC-0005 C2): the refused one reads
+ * there exactly as it reads here.
+ */
+export function judgedPhrase(allowed: boolean | null): string {
   if (allowed === true) return "verdict recorded — allowed, not a refusal";
   if (allowed === false) return REFUSED_PHRASE;
   // Unrepresentable — `(verdict_id is null) = (verdict_allowed is null)` is a
@@ -111,7 +115,12 @@ function groundsLine(grounds: readonly string[] | null): string {
  * — the chain contradicting our verdict is exactly what two witnesses should
  * show. Unreachable today (no approve path exists), said correctly anyway.
  */
-function ChainAnswer({ settlement: s }: { settlement: JudgedExternal["settlement"] }) {
+export function ChainAnswer({
+  settlement: s,
+}: {
+  /** The three fields the answer reads — so the Mediate tab's case file can hand it its own (SPEC-0005 C2). */
+  settlement: Pick<JudgedExternal["settlement"], "verdictAllowed" | "reject" | "rejectedAt">;
+}) {
   const ours = s.verdictAllowed === true ? "mediate" : "reject";
   const link = s.reject ? (
     <>

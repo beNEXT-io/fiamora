@@ -1136,9 +1136,6 @@ export interface CaseFile {
   chainAnswer: { verdictAllowed: boolean | null; rejectedAt: Date | null; reject: RejectEvidence | null } | null;
 }
 
-/** C2's stub: committed red, built in the commits that follow. */
-const C2_NOT_BUILT = "C2: not built";
-
 /**
  * The clock a queue row reads, and which clock it is (P33): the chain's block
  * time when the harvest carries one, else our own record's — and the row says
@@ -1392,12 +1389,120 @@ export async function listMediationQueue(desk: Desk, assetId: string): Promise<M
   return oldestFirst(rows);
 }
 
-/** One settlement's case file on an asset, for a person holding the mediator seat on it (M-2). */
+/** Whether two verdicts' reasons differ — as recorded, in order. */
+function reasonsDiffer(a: readonly string[], b: readonly string[]): boolean {
+  return a.length !== b.length || a.some((reason, i) => reason !== b[i]);
+}
+
+/**
+ * ONE SETTLEMENT'S CASE FILE — the charter's M-2 (SPEC-0005 C2), composed at
+ * read time from records that exist, for the mediator seat on its asset.
+ *
+ * ONLY ON ITS OWN ASSET: the settlement is found among this asset's own
+ * (`settlementsOfAsset`, by the asset), so a case id of another asset, of
+ * another operator, or not an id at all opens NOTHING — null, not a refusal:
+ * `?case=` is a view's state, ignored like any other the page cannot use, and
+ * a null cannot tell an id that exists elsewhere from one that exists nowhere.
+ *
+ * WHAT IT CARRIES: for an issuance, the order and BOTH verdicts — the
+ * order-time INVEST and the settlement-time SETTLE — and whether they drifted
+ * (charter §2: the reasons or the ruleset version differ); for a settlement
+ * raised by others, the one verdict — the operator's refusal — and the CHAIN'S
+ * ANSWER kept apart from ours (two witnesses: the outcome the runner linked or
+ * the verdict recorded, the rejection the interpreter harvested, and where our
+ * reject landed). Both: the legs with their three affirmations, the evidence so
+ * far. No prior decision, no hold, no exception: those arrive with W1 and C3,
+ * and the panel says so in words rather than in fields that are always empty.
+ */
 export async function readCaseFile(desk: Desk, assetId: string, settlementId: string): Promise<CaseFile | null> {
-  void desk;
-  void assetId;
-  void settlementId;
-  throw new Error(C2_NOT_BUILT);
+  const scope = mediatedAsset(desk, assetId);
+  const wanted = z.string().uuid().safeParse(settlementId);
+  if (!wanted.success) return null;
+
+  const seam = new ChainSeam();
+  const settlement = (await seam.settlementsOfAsset(scope)).find((s) => s.id === wanted.data);
+  if (!settlement) return null;
+
+  const [names, verdicts, evidence] = await Promise.all([
+    caseNames(scope.tenantId, scope.assetId, [settlement]),
+    decidingVerdicts(scope.tenantId, [settlement]),
+    seam.settlementEvidence({ tenantId: scope.tenantId, settlementId: settlement.id }),
+  ]);
+  const { at, clock } = raisedClock(settlement.raisedAt, settlement.createdAt);
+  const settlementVerdict = verdicts.get(settlement.id) ?? null;
+  const legs = settlement.legs.map(
+    (leg): CaseLeg => ({
+      legId: leg.legId,
+      tokens: leg.amount,
+      from: casePartyOf(leg.sender, names),
+      to: casePartyOf(leg.receiver, names),
+      senderStatus: leg.senderStatus,
+      receiverStatus: leg.receiverStatus,
+      mediatorStatus: leg.mediatorStatus,
+    }),
+  );
+  const common = {
+    settlementId: settlement.id,
+    state: settlement.domainState,
+    settlementRef: settlement.settlementRef,
+    raisedAt: at,
+    clock,
+    chainStatus: settlement.chainStatus,
+    settlementVerdict,
+    legs,
+    evidence,
+  };
+
+  if (settlement.origin === "platform") {
+    const order = settlement.orderId ? names.orders.get(settlement.orderId) : undefined;
+    if (!order) throw new Error(`settlement ${settlement.id} names an order this tenant does not hold`);
+    const invest = order.verdictId ? await readVerdict(scope.tenantId, order.verdictId) : null;
+    const orderVerdict = invest ? caseVerdictOf(invest) : null;
+    return {
+      ...common,
+      kind: "issuance",
+      order: {
+        tokens: order.tokens,
+        consideration: { amountMinor: considerationOf(order), currency: order.currency },
+        investor: order.investor,
+        placedAt: order.createdAt,
+      },
+      orderVerdict,
+      drift:
+        orderVerdict && settlementVerdict
+          ? {
+              reasons: reasonsDiffer(orderVerdict.reasons, settlementVerdict.reasons),
+              ruleset: orderVerdict.rulesetVersion !== settlementVerdict.rulesetVersion,
+            }
+          : null,
+      chainAnswer: null,
+    };
+  }
+
+  // OUR REJECT, WHERE IT LANDED: the mediate runner's row. It cannot say which
+  // way it went (the step label is the same for both), which is why the verb
+  // comes from the chain's own word beside it, never from this.
+  const ours = evidence.find((row) => row.step === "mediator_affirmation");
+  return {
+    ...common,
+    kind: "external",
+    order: null,
+    orderVerdict: null,
+    drift: null,
+    chainAnswer: {
+      verdictAllowed: settlement.verdictAllowed ?? settlementVerdict?.allowed ?? null,
+      rejectedAt: settlement.rejectedAt,
+      reject: ours
+        ? {
+            blockNumber: ours.blockNumber,
+            blockHash: ours.blockHash,
+            extrinsicHash: ours.extrinsicHash,
+            observedAt: ours.observedAt,
+            superseded: ours.superseded,
+          }
+        : null,
+    },
+  };
 }
 
 /* ------------------------------------------------------------------ */

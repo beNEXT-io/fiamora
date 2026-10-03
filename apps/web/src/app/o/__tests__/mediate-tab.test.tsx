@@ -256,13 +256,16 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       "leg 0 · 25 tokens · from Tom T. to someone not on your books · sender affirmed · receiver pending · mediator rejected",
       "the chain's answer beside ours",
       "ours: unauthorized settlement attempted — refused",
-      "rejected on chain",
       "decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal",
       ACT_NEXT,
     ]) {
       expect(said, line).toContain(line);
     }
     expect(anchors(html)).toContainEqual(["https://polymesh-testnet.subscan.io/block/7000020", "open on subscan"]);
+    // THE CHAIN'S VERB, then the link to where OUR reject landed — as one run of
+    // text: static markup merges adjacent text with no separator, so the verb
+    // is read with its link rather than as a word of its own (C2 commit 3, declared).
+    expect(html).toMatch(/rejected on chain · <a [^>]*href="https:\/\/polymesh-testnet\.subscan\.io\/block\/7000020"/);
 
     // RECORDED, NOT YET ON CHAIN: ours stands, the chain has not answered.
     const recorded = words(await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate", case: S.sB3.id }));

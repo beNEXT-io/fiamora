@@ -7,12 +7,16 @@
  * render. The asset page's sentences are the brief's, verbatim, and its page
  * test asserts them as the brief has them.
  */
+import { judgedPhrase, raisedLine, stamp } from "@/app/signed-in/issuance/_components/ingested-section";
+import { CHAIN_STATUS_WORDS, truncate } from "@/app/signed-in/issuance/_components/shared";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import type {
   AssetOffering,
   AssetSeat,
   AssetTabId,
+  CaseFile,
   CaseParty,
+  CaseVerdict,
   DeskCard,
   MediationRow,
   OperatorStanding,
@@ -133,6 +137,138 @@ export function queueRowLine(row: MediationRow, now: Date): string {
         ? `${tokensWords(row.tokens)} · ${formatMoney({ amount: row.consideration.amountMinor, currency: assertCurrency(row.consideration.currency) })}`
         : tokensWords(row.tokens);
   return [row.kind, row.state, parties, amount, groundsWords(row), `age ${ageWords(row.raisedAt, now)}`, MEDIATE_WORDS.notHeld].join(" · ");
+}
+
+/** The case file's fixed words (SPEC-0005 C2, the charter's M-2). */
+export const CASE_WORDS = {
+  caseFile: "Case file",
+  referral: "referral: none — the referral policy is not built yet",
+  legs: "legs",
+  legsNotRead: "legs: not yet read back",
+  evidence: "evidence",
+  noEvidence: "evidence: none yet",
+  subscan: "open on subscan",
+  chainAnswer: "the chain's answer beside ours",
+  noDecision: "no decision recorded yet",
+  holds: "prior decisions and holds: none",
+  exception: "open exception on this asset: none — the audit's checks arrive in C3",
+  actNext: "the mediator's own act — affirm, refuse, hold — arrives next.",
+  close: "close the case file",
+} as const;
+
+/** One evidence row's line and the independent witness for it, by block number (the panels' link). */
+export interface EvidenceLine {
+  text: string;
+  href: string;
+}
+
+/**
+ * THE CASE FILE, IN LINES (M-2) — made on the server like the queue's, so only
+ * the reader's words cross into the markup. The chain's answer for a
+ * settlement raised by others travels as the three facts the operator's
+ * `ChainAnswer` reads, so the two surfaces say it the same way.
+ */
+export interface CaseFileView {
+  heading: string;
+  facts: string[];
+  /** Empty while the legs are not read back. */
+  legs: string[];
+  /** Empty while nothing is recorded. */
+  evidence: EvidenceLine[];
+  /** For a settlement raised by others: ours in words, and the chain's witness when we have decided; null for an issuance. */
+  answer: { ours: string; witness: CaseFile["chainAnswer"]; chain: string } | null;
+  closing: string[];
+}
+
+/** A verdict as the case cites it: action · letter · reasons · ruleset. */
+function verdictWords(verdict: CaseVerdict): string {
+  const reasons = verdict.reasons.length > 0 ? verdict.reasons.join(", ") : "none";
+  const ruleset = verdict.rulesetVersion ? `ruleset ${verdict.rulesetVersion}` : "no ruleset";
+  return `${verdict.action} · ${verdict.allowed ? "allowed" : "refused"} · reasons: ${reasons} · ${ruleset}`;
+}
+
+/** The chain's status byte in the operator's words (one home, `CHAIN_STATUS_WORDS`), without its "chain:" label. */
+function chainStatusWords(status: number | null): string {
+  if (status === null) return "none published yet";
+  return (CHAIN_STATUS_WORDS[status] ?? `chain: ${status}`).replace(/^chain: /, "");
+}
+
+/** Whether the two verdicts drifted (charter §2): the reasons, the ruleset version, or both. */
+function driftWords(file: CaseFile): string {
+  if (file.kind === "external") return "drift: not applicable — raised by others, one verdict";
+  if (!file.orderVerdict) return "drift: not assessable — no order-time verdict";
+  if (!file.settlementVerdict || !file.drift) return "drift: not assessable — no settlement-time verdict yet";
+  const versions = `${file.orderVerdict.rulesetVersion ?? "none"} to ${file.settlementVerdict.rulesetVersion ?? "none"}`;
+  if (file.drift.reasons && file.drift.ruleset) return `drift: the reasons and the ruleset changed, ${versions}`;
+  if (file.drift.ruleset) return `drift: the ruleset changed, ${versions}`;
+  if (file.drift.reasons) return "drift: the reasons changed";
+  return "drift: none";
+}
+
+/** The case file as the panel prints it, top to bottom. */
+export function caseFileView(file: CaseFile): CaseFileView {
+  const facts = [
+    `reference ${file.settlementRef ? truncate(file.settlementRef) : "not yet recorded"}`,
+    raisedLine(file.clock === "chain" ? file.raisedAt : null, file.raisedAt),
+    `chain status: ${chainStatusWords(file.chainStatus)}`,
+  ];
+  if (file.kind === "issuance") {
+    facts.push(
+      file.order
+        ? `order: ${tokensWords(file.order.tokens)} · ${formatMoney({ amount: file.order.consideration.amountMinor, currency: assertCurrency(file.order.consideration.currency) })} · by ${file.order.investor} · placed ${stamp(file.order.placedAt)} UTC`
+        : "order: not recorded",
+      file.orderVerdict ? `order-time verdict: ${verdictWords(file.orderVerdict)}` : "order-time verdict: not recorded",
+      file.settlementVerdict ? `settlement-time verdict: ${verdictWords(file.settlementVerdict)}` : "settlement-time verdict: not yet judged",
+    );
+  } else {
+    facts.push(
+      "order: none — raised by others",
+      "order-time verdict: none — raised by others",
+      file.settlementVerdict ? `the operator's verdict: ${verdictWords(file.settlementVerdict)}` : "the operator's verdict: none yet — awaiting a verdict",
+    );
+  }
+  facts.push(driftWords(file), CASE_WORDS.referral);
+
+  const legs = file.legs.map(
+    (leg) =>
+      `leg ${leg.legId} · ${tokensWords(leg.tokens)} · from ${partyWords(leg.from)} to ${partyWords(leg.to)} · ` +
+      `sender ${leg.senderStatus} · receiver ${leg.receiverStatus} · mediator ${leg.mediatorStatus}`,
+  );
+  const evidence = file.evidence.map((row) => ({
+    text: [
+      row.step,
+      `block ${row.blockNumber.toString()}`,
+      `extrinsic ${row.extrinsicHash ? truncate(row.extrinsicHash) : "not reported"}`,
+      row.events,
+      // THE ACT'S CLOCK leads (PR 11, 9(a)); a correction is counted, not dated here.
+      `observed ${stamp(row.firstObservedAt)} UTC`,
+      ...(row.superseded > 0 ? [`${row.superseded} earlier row${row.superseded === 1 ? "" : "s"} superseded`] : []),
+    ].join(" · "),
+    href: `https://polymesh-testnet.subscan.io/block/${row.blockNumber.toString()}`,
+  }));
+
+  const decided = file.settlementVerdict;
+  const answer =
+    file.kind === "external"
+      ? {
+          ours: `ours: ${decided ? judgedPhrase(decided.allowed) : "no verdict recorded yet"}`,
+          witness: decided ? file.chainAnswer : null,
+          chain: `the chain: ${file.chainStatus === null ? "no status published yet" : chainStatusWords(file.chainStatus)}`,
+        }
+      : null;
+  const decision = !decided
+    ? CASE_WORDS.noDecision
+    : `decision recorded: ${decided.action} · ${decided.allowed ? "allowed" : "refused"} — ` +
+      (file.kind === "issuance" ? "the settlement-time verdict" : `the operator's ${decided.allowed ? "verdict" : "refusal"}`);
+
+  return {
+    heading: `${CASE_WORDS.caseFile} · ${file.kind} · ${file.state}`,
+    facts,
+    legs,
+    evidence,
+    answer,
+    closing: [decision, CASE_WORDS.holds, CASE_WORDS.exception, CASE_WORDS.actNext],
+  };
 }
 
 /** The roles in the order the pills and the lines read: issuer · mediator · auditor. */
