@@ -639,11 +639,19 @@ pub async fn begin_settlement(
                     sqlx::Error::Database(db_err) => db_err.constraint().map(str::to_string),
                     _ => None,
                 };
-                match refused_by {
+                // THE VERDICT'S SENTENCE FOR THE VERDICT'S CONSTRAINT ONLY: another
+                // refusal — the order's own unique key in a race, say — is named
+                // by its constraint and not dressed as a verdict it never was.
+                match refused_by.as_deref() {
+                    Some(constraint @ "chain_settlements_tenant_verdict_fk") => {
+                        anyhow::Error::new(e).context(format!(
+                            "insert chain_settlements — REFUSED by {constraint}: the settle \
+                             job carries a verdict this tenant does not hold, or one that \
+                             said something else; no settlement is born against it"
+                        ))
+                    }
                     Some(constraint) => anyhow::Error::new(e).context(format!(
-                        "insert chain_settlements — REFUSED by {constraint}: the settle job \
-                         carries a verdict this tenant does not hold, or one that said \
-                         something else; no settlement is born against it"
+                        "insert chain_settlements — REFUSED by {constraint}"
                     )),
                     None => anyhow::Error::new(e).context("insert chain_settlements"),
                 }

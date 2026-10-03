@@ -2806,11 +2806,22 @@ async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> 
 }
 
 /// ONE ASSET'S HEALING, as one fallible step: the chain's answer read back,
-/// then the supply and the seats recorded under the tenant the row names.
+/// then the seats and the supply recorded under the tenant the row names.
+///
+/// THE SUPPLY LAST, because it is the marker: discovery looks for
+/// `chain_total_supply is null`, so a supply written before a seat write that
+/// then failed would leave the asset looking healed with no seats — never
+/// retried, and the mediate runner waiting on the seat for ever. Seats first
+/// (an upsert, so a retry re-records the same facts), and a failure anywhere
+/// in the step leaves the asset for the next pass (chain chore 1, commit 9 —
+/// the review's catch).
 async fn heal_one(db: &crate::db::ChainDb, api: &Api, asset: Unhealed) -> Result<()> {
     let readback = read_asset_back(api, crate::widths::asset_id(asset.on_chain_asset_id)?)
         .await
         .context("read the asset back")?;
+    crate::reconcile::record_seats(db, asset.tenant_id, asset.chain_asset_id, readback.seats)
+        .await
+        .context("record the seats")?;
     crate::reconcile::record_chain_supply(
         db,
         asset.tenant_id,
@@ -2820,9 +2831,6 @@ async fn heal_one(db: &crate::db::ChainDb, api: &Api, asset: Unhealed) -> Result
     )
     .await
     .context("record the chain's supply")?;
-    crate::reconcile::record_seats(db, asset.tenant_id, asset.chain_asset_id, readback.seats)
-        .await
-        .context("record the seats")?;
     Ok(())
 }
 

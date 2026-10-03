@@ -9,7 +9,9 @@
 //! with the params the runner reads — once, however often the block replays.
 //!
 //! The negatives are the ratchet and the boundary: no verdict, a refusing
-//! verdict, or a stranger's settlement raises nothing.
+//! verdict, or a stranger's settlement raises nothing. And a receiver-first
+//! history raises it too, at the sender's affirmation — whichever affirmation
+//! completes the pair (commit 9, the review's catch: no test held that half).
 //!
 //! # Why a file of its own
 //!
@@ -392,6 +394,36 @@ async fn a_platform_settlement_with_an_allowed_verdict_raises_one_mediate_once_b
     // A REPLAY raises nothing further.
     w.interpret().await;
     assert_eq!(w.mediates().await, raised, "re-interpreting leaves one job");
+    w.done().await;
+}
+
+/// WHICHEVER AFFIRMATION COMPLETES THE PAIR: the leg row is read, not the
+/// event, so a history in which the receiver affirms first raises the
+/// mediator's job at the SENDER's affirmation — once.
+#[tokio::test]
+async fn a_receiver_first_history_raises_one_mediate_at_the_senders_affirmation() {
+    let Some(w) = world(5, "platform", Some(true)).await else {
+        return;
+    };
+    let verdict = w.verdict.expect("planted");
+
+    w.harvest(0, "ConfidentialAssets.ReceiverAffirmed", vec![70, 9])
+        .await;
+    w.interpret().await;
+    assert_eq!(w.mediates().await, vec![], "the receiver alone is not both");
+
+    w.harvest(1, "ConfidentialAssets.SenderAffirmed", vec![70, 8])
+        .await;
+    w.interpret().await;
+    assert_eq!(
+        w.mediates().await,
+        vec![(
+            format!("{}:{verdict}", w.settlement),
+            Some(serde_json::json!({ "verdictId": verdict.to_string(), "outcome": "approved" })),
+            Some(w.settlement),
+        )],
+        "the sender's affirmation completes the pair, and raises it"
+    );
     w.done().await;
 }
 
