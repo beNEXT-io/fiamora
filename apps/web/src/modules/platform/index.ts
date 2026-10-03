@@ -42,7 +42,13 @@ import {
 // `chain` at 2 and `platform` at 3 before either needed the other, precisely so
 // this edge would either fit or fail loudly. It fits: strictly below.
 import { ChainSeam, SUPPLY_CEILING, isRefusal } from "@/modules/chain";
-import type { IngestedSettlementView, JudgedExternalView } from "@/modules/chain";
+import type {
+  EvidenceRow,
+  IngestedSettlementView,
+  JudgedExternalView,
+  RejectEvidence,
+  SettlementState,
+} from "@/modules/chain";
 import type { Money } from "@/modules/ledger";
 import {
   assertCurrency,
@@ -1036,6 +1042,128 @@ export function tabsFor(roles: readonly SeatRole[], requested?: string | null): 
   const asked = tabs.find((tab) => tab.id === requested && tab.live);
   const first = tabs.find((tab) => tab.live);
   return { tabs, open: (asked ?? first)?.id ?? null };
+}
+
+/* ------------------------------------------------------------------ */
+/* The Mediate tab: the queue (M-1) and the case file (M-2)            */
+/* (SPEC-0005 C2)                                                      */
+/* ------------------------------------------------------------------ */
+
+/** A settlement's kind on the desk (charter §2): ours, from an order, or raised by others. */
+export type SettlementKind = "issuance" | "external";
+
+/**
+ * A party to a case as the platform knows it: the issuer of record, one of
+ * our investors by their display name else their address, or a key no
+ * account of ours holds.
+ */
+export type CaseParty =
+  | { kind: "issuer"; name: string }
+  | { kind: "investor"; name: string }
+  | { kind: "unknown" };
+
+/** A verdict as the queue and the case file cite it: the codes and the version, never the investor's words. */
+export interface CaseVerdict {
+  id: string;
+  action: string;
+  allowed: boolean;
+  reasons: readonly string[];
+  rulesetVersion: string | null;
+  recordedAt: Date;
+}
+
+/** Which clock a row's "raised" reads: the chain's block time, else our own record's. */
+export type RaisedClock = "chain" | "ours";
+
+/** One row of an asset's mediation queue — the charter's M-1. */
+export interface MediationRow {
+  settlementId: string;
+  kind: SettlementKind;
+  state: SettlementState;
+  /** The first leg's parties; null while an external settlement's legs are not read back. */
+  parties: { from: CaseParty; to: CaseParty } | null;
+  /** How many legs beyond the first the row does not name. */
+  moreLegs: number;
+  /** The tokens the settlement moves; null while an external settlement's legs are not read back. */
+  tokens: bigint | null;
+  /** An issuance's price × tokens, as its order recorded them; null for one raised by others. */
+  consideration: { amountMinor: bigint; currency: string } | null;
+  /** The verdict that decides the case — SETTLE for an issuance, REFUSE_SETTLEMENT for an external — linked or recorded under its reference; null when none is. */
+  verdict: CaseVerdict | null;
+  raisedAt: Date;
+  clock: RaisedClock;
+  /** Held by nobody: holds arrive with W1, so this is always null in C2. */
+  heldBy: null;
+}
+
+/** One leg of a case, with the three affirmations as the chain left them. */
+export interface CaseLeg {
+  legId: number;
+  tokens: bigint;
+  from: CaseParty;
+  to: CaseParty;
+  senderStatus: string;
+  receiverStatus: string;
+  mediatorStatus: string;
+}
+
+/** One settlement's case file — the charter's M-2, composed at read time from records that exist. */
+export interface CaseFile {
+  settlementId: string;
+  kind: SettlementKind;
+  state: SettlementState;
+  settlementRef: string | null;
+  raisedAt: Date;
+  clock: RaisedClock;
+  /** The chain's own status byte, or null until it has published one. */
+  chainStatus: number | null;
+  /** An issuance's order; null for a settlement raised by others. */
+  order: { tokens: bigint; consideration: { amountMinor: bigint; currency: string }; investor: string; placedAt: Date } | null;
+  /** The order-time verdict (INVEST); null for a settlement raised by others. */
+  orderVerdict: CaseVerdict | null;
+  /** The settlement-time verdict (SETTLE), or the refusal (REFUSE_SETTLEMENT) for one raised by others. */
+  settlementVerdict: CaseVerdict | null;
+  /** The two verdicts compared (charter §2, verdict drift); null when either is missing. */
+  drift: { reasons: boolean; ruleset: boolean } | null;
+  legs: readonly CaseLeg[];
+  /** The evidence rows so far, the latest per step, oldest first. */
+  evidence: readonly EvidenceRow[];
+  /** For a settlement raised by others, the chain's answer kept apart from ours — two witnesses; null for an issuance. */
+  chainAnswer: { verdictAllowed: boolean | null; rejectedAt: Date | null; reject: RejectEvidence | null } | null;
+}
+
+/** C2's stub: committed red, built in the commits that follow. */
+const C2_NOT_BUILT = "C2: not built";
+
+/**
+ * The clock a queue row reads, and which clock it is (P33): the chain's block
+ * time when the harvest carries one, else our own record's.
+ */
+export function raisedClock(chainRaisedAt: Date | null, createdAt: Date): { at: Date; clock: RaisedClock } {
+  void chainRaisedAt;
+  void createdAt;
+  throw new Error(C2_NOT_BUILT);
+}
+
+/** The queue's order (M-1): oldest first by the clock each row shows, then by id; nothing dropped. */
+export function oldestFirst<T extends { raisedAt: Date; settlementId: string }>(rows: readonly T[]): T[] {
+  void rows;
+  throw new Error(C2_NOT_BUILT);
+}
+
+/** An asset's mediation queue, for a person holding the mediator seat on it (M-1). */
+export async function listMediationQueue(desk: Desk, assetId: string): Promise<MediationRow[]> {
+  void desk;
+  void assetId;
+  throw new Error(C2_NOT_BUILT);
+}
+
+/** One settlement's case file on an asset, for a person holding the mediator seat on it (M-2). */
+export async function readCaseFile(desk: Desk, assetId: string, settlementId: string): Promise<CaseFile | null> {
+  void desk;
+  void assetId;
+  void settlementId;
+  throw new Error(C2_NOT_BUILT);
 }
 
 /* ------------------------------------------------------------------ */
