@@ -300,7 +300,8 @@ export function ChainPanel({ panel }: { panel: ChainPanelView }) {
 /**
  * The worker's pulse, in the three states it can be in.
  *
- * STALENESS IS THE SIGNAL. The heartbeat is rewritten every drain cycle, so a
+ * STALENESS IS THE SIGNAL. The heartbeat is rewritten every five seconds by
+ * the worker's own pulse, whatever its lap is doing (chain chore 1, R-9), so a
  * stopped worker does not remove the row — it stops advancing it. That is
  * deliberate: an absent row and a stale one mean different things (never
  * started; stopped), and collapsing them would hide the one that happens in
@@ -328,7 +329,10 @@ function Heartbeat({ at }: { at: Date | null }) {
       <span className="w-40 shrink-0 text-xs text-neutral-500">Worker heartbeat</span>
       <span className={stale ? "text-xs font-semibold text-red-700" : "text-xs"}>
         {stale
-          ? `STALE — last seen ${ageSeconds}s ago. The worker is not draining.`
+          ? // WHAT THE PANEL KNOWS, and no more (R-9): no pulse has come. That
+            // the worker is not draining was an inference, and it cried wolf
+            // while a long lap starved the old once-per-lap heartbeat.
+            `STALE — last seen ${ageSeconds}s ago. No pulse from the worker — is \`chain-gateway serve\` running?`
           : `alive — last seen ${ageSeconds}s ago`}
       </span>
     </div>

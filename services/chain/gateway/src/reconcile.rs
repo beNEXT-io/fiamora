@@ -340,13 +340,30 @@ pub async fn record_heartbeat(db: &ChainDb, instance: &str) -> Result<()> {
 
 /// THE PULSE ON ITS OWN CLOCK — R-9 (chain chore 1): `record_heartbeat` every
 /// `every`, for the life of the task, independent of the drain's lap.
+///
+/// `serve` wrote the heartbeat once per lap, at the lap's top, so a lap that
+/// ran long — a catch-up harvest, a two-extrinsic job — starved it, and the
+/// panel called a worker stale while it was plainly working. The lap-top write
+/// stays; this beats beside it, on the untenanted pool through its own handle,
+/// whatever the lap is doing. A failed write is one line, and the next beat
+/// tries again.
 pub fn spawn_pulse(
     db: ChainDb,
     instance: String,
     every: std::time::Duration,
 ) -> tokio::task::JoinHandle<()> {
-    let _ = (db, instance, every);
-    todo!("chain chore 1: not built")
+    tokio::spawn(async move {
+        let mut beats = tokio::time::interval(every);
+        // A beat that falls behind is taken once, late, and the clock moves on
+        // from it — never a burst of beats to catch up.
+        beats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            beats.tick().await;
+            if let Err(e) = record_heartbeat(&db, &instance).await {
+                eprintln!("pulse: heartbeat failed: {e:#}");
+            }
+        }
+    })
 }
 
 /// What the service last saw.

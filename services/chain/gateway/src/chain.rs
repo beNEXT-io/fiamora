@@ -2186,6 +2186,11 @@ pub async fn serve() -> Result<()> {
     println!("node    : {}", config.node_ws);
     println!("draining chain_jobs every 5s. Ctrl-C to stop.\n");
 
+    // THE PULSE ON ITS OWN CLOCK (R-9): every five seconds for the life of the
+    // process, whatever the lap below is doing. See `spawn_pulse`.
+    let _pulse =
+        crate::reconcile::spawn_pulse(db.clone(), INSTANCE.to_string(), Duration::from_secs(5));
+
     // Immediately, so the panel has a report before the first minute elapses.
     let mut last_full_report = std::time::Instant::now() - Duration::from_secs(3600);
     // Set by a gap the node cannot fill, and retried on a long backoff until
@@ -2193,9 +2198,11 @@ pub async fn serve() -> Result<()> {
     let mut watch_halt = WatchHalt::new();
 
     loop {
-        // THE PULSE, every cycle. Staleness is how a stopped worker shows on the
-        // panel — a heartbeat written only on success would go stale whenever
-        // the queue was merely empty, which is the common case and not a fault.
+        // THE PULSE, every cycle — and beside it the pulse task's, which beats
+        // even while a lap runs long (R-9). Staleness is how a stopped worker
+        // shows on the panel — a heartbeat written only on success would go
+        // stale whenever the queue was merely empty, which is the common case
+        // and not a fault.
         if let Err(e) = crate::reconcile::record_heartbeat(&db, INSTANCE).await {
             eprintln!("heartbeat failed: {e:#}");
         }

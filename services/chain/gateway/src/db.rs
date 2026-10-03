@@ -42,6 +42,11 @@ use sqlx::{Postgres, Transaction};
 /// table in SPEC-0003. Its grants are exactly the chain tables — asserted by the
 /// drift guard in `security-substrate.test.ts`, which reads
 /// `information_schema` rather than trusting this sentence.
+///
+/// CLONE SHARES THE POOL (chain chore 1, R-9): a clone is another handle on
+/// the same four connections and the same credential, not a second door —
+/// which is what `serve`'s pulse needs to beat beside the lap.
+#[derive(Clone)]
 pub struct ChainDb {
     pool: PgPool,
 }
