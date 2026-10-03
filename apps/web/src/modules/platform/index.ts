@@ -4749,7 +4749,8 @@ export function settlementJudgmentReference(settlementId: string): string {
 }
 
 /**
- * Judges a platform settlement at settlement time and raises the mediate job.
+ * Judges a platform settlement at settlement time and records the verdict; the
+ * mediate raise is the caller's (the operator's recovery script; W1's referral).
  *
  * Reads under the tenant's own scope; the caller supplies the tenant because
  * establishing one is an authority question and this composition is not the

@@ -2315,6 +2315,10 @@ mod tests {
     struct Fixture {
         db: crate::db::ChainDb,
         owner: sqlx::PgPool,
+        /// What the post-sweep needs, held so `Drop` asks nothing of the
+        /// environment: this lane's tenant and the owner's URL.
+        tenant: String,
+        owner_url: String,
         settlement: Uuid,
         settlement_ref: Vec<u8>,
         block: i64,
@@ -2344,53 +2348,14 @@ mod tests {
 
         let f = |slot: u8| format!("aa11bb00-{n:04}-4000-8000-{slot:012}");
         let tenant = f(1);
-        for t in [
-            "chain_jobs",
-            "chain_holdings_events",
-            "chain_evidence",
-            "chain_settlement_legs",
-            "chain_settlements",
-            "chain_asset_seats",
-            // BEFORE `legal_entities`, which it FKs to. Added with the custody
-            // row the ruling-40 fixtures need — a sweep that tidies only what
-            // yesterday's tests wrote is the sweep that breaks today's.
-            "chain_issuer_accounts",
-            // THE RECEIVER-CUSTODY CHAIN, added with ruling 42's either-side
-            // "ours". `our_receiver_affirms` plants an investor account, which
-            // needs a participation, an invitation, a marketplace and a user —
-            // and a sweep that tidies only what yesterday's tests wrote is the
-            // sweep that breaks today's. It broke on exactly that: the tenant
-            // would not delete because a marketplace still named it.
-            "chain_investor_accounts",
-            "orders",
-            "offerings",
-            "participations",
-            "invitations",
-            "marketplaces",
-            "chain_assets",
-            "assets",
-            "legal_entities",
-            "tenants",
-        ] {
-            let col = if t == "tenants" { "id" } else { "tenant_id" };
-            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
-                .bind(&tenant)
-                .execute(&owner)
-                .await
-                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
-        }
-        // USERS ARE NOT TENANT-SCOPED, so a tenant-keyed sweep never reaches
-        // them — but the address must still carry THIS fixture's tenant.
-        //
-        // A family-wide `interp-recv-%` deleted users belonging to other lanes,
-        // whose invitations this sweep had not touched, and the FK refused. The
-        // sweep has to be broader than what this fixture plants (rule 3) and no
-        // broader than what it OWNS.
-        sqlx::query("delete from users where email like $1")
-            .bind(format!("interp-recv-{tenant}@%"))
-            .execute(&owner)
-            .await
-            .expect("sweep the receiver-custody users");
+        // THE PRE-SWEEP: whatever a crashed run left in this lane goes before
+        // the lane is planted. Its twin runs when the fixture is dropped.
+        sweep_lane(
+            &mut owner.acquire().await.expect("an owner connection"),
+            &tenant,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:#}"));
         sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Interp Co',$2)")
             .bind(&tenant)
             .bind(format!("interp-{n}"))
@@ -2505,12 +2470,119 @@ mod tests {
         Some(Fixture {
             db,
             owner,
+            tenant,
+            owner_url,
             settlement,
             settlement_ref: r,
             block,
             chain_asset,
             decoy_chain_asset,
         })
+    }
+
+    /// ONE LANE'S SWEEP — the same tables in the same order, then the users
+    /// by address — run BEFORE a fixture plants its lane and AFTER it is
+    /// dropped (R-2, chain chore 1): one text, so the post-sweep is the
+    /// pre-sweep's twin by construction rather than by copying.
+    async fn sweep_lane(conn: &mut sqlx::PgConnection, tenant: &str) -> Result<()> {
+        for t in [
+            "chain_jobs",
+            "chain_holdings_events",
+            "chain_evidence",
+            "chain_settlement_legs",
+            "chain_settlements",
+            "chain_asset_seats",
+            // BEFORE `legal_entities`, which it FKs to. Added with the custody
+            // row the ruling-40 fixtures need — a sweep that tidies only what
+            // yesterday's tests wrote is the sweep that breaks today's.
+            "chain_issuer_accounts",
+            // THE RECEIVER-CUSTODY CHAIN, added with ruling 42's either-side
+            // "ours". `our_receiver_affirms` plants an investor account, which
+            // needs a participation, an invitation, a marketplace and a user —
+            // and a sweep that tidies only what yesterday's tests wrote is the
+            // sweep that breaks today's. It broke on exactly that: the tenant
+            // would not delete because a marketplace still named it.
+            "chain_investor_accounts",
+            "orders",
+            "offerings",
+            "participations",
+            "invitations",
+            "marketplaces",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(tenant)
+                .execute(&mut *conn)
+                .await
+                .with_context(|| format!("sweep {t}"))?;
+        }
+        // USERS ARE NOT TENANT-SCOPED, so a tenant-keyed sweep never reaches
+        // them — but the address must still carry THIS fixture's tenant.
+        //
+        // A family-wide `interp-recv-%` deleted users belonging to other lanes,
+        // whose invitations this sweep had not touched, and the FK refused. The
+        // sweep has to be broader than what this fixture plants (rule 3) and no
+        // broader than what it OWNS.
+        sqlx::query("delete from users where email like $1")
+            .bind(format!("interp-recv-{tenant}@%"))
+            .execute(&mut *conn)
+            .await
+            .context("sweep the receiver-custody users")?;
+        Ok(())
+    }
+
+    /// THE POST-SWEEP — R-2 (chain chore 1). Every fixture swept its lane
+    /// BEFORE it planted and nothing after, so every run left its tenants,
+    /// settlements and orders on the gate database. Now the lane is swept again
+    /// when the fixture goes out of scope — on every way a test ends, a failed
+    /// assertion's unwinding included.
+    ///
+    /// A `Drop` RATHER THAN A CALL AT EACH TEST'S END: thirty-two tests hold a
+    /// fixture, and thirty-two hand copies are rule 9's flagged item — the
+    /// thirty-third test is the one that forgets. And rather than once per
+    /// process: the test harness has no end-of-suite hook to stand on.
+    ///
+    /// SYNCHRONOUS BY NECESSITY. `drop` cannot await, and the tests run on a
+    /// current-thread runtime that cannot be blocked from inside, so the sweep
+    /// runs on a thread of its own, with a runtime and a connection of its
+    /// own, and the drop waits for it. The connection carries a `lock_timeout`:
+    /// a test that panicked inside a transaction left its rollback queued on
+    /// the very runtime this drop is blocking, and a sweep that waited on that
+    /// transaction's locks would wait for ever. It never panics — a panic while
+    /// a failed test unwinds aborts the binary — so a sweep that fails says so
+    /// on stderr, and `tests/namespace_clean.rs`, which `pnpm chain:rust` runs
+    /// after the suite, is what fails.
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let url = self.owner_url.clone();
+            let tenant = self.tenant.clone();
+            let swept = std::thread::spawn(move || -> Result<()> {
+                tokio::runtime::Runtime::new()?.block_on(async move {
+                    use sqlx::Connection as _;
+                    let mut conn = sqlx::PgConnection::connect(&url).await?;
+                    sqlx::query("set lock_timeout = '10s'")
+                        .execute(&mut conn)
+                        .await?;
+                    sweep_lane(&mut conn, &tenant).await
+                })
+            })
+            .join();
+            match swept {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!(
+                    "interpret fixture {}: the post-sweep failed — {e:#}",
+                    self.tenant
+                ),
+                Err(_) => eprintln!(
+                    "interpret fixture {}: the post-sweep's thread panicked",
+                    self.tenant
+                ),
+            }
+        }
     }
 
     impl Fixture {

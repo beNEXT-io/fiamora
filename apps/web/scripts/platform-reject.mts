@@ -158,7 +158,7 @@ try {
     "rejected",
   );
   if (isRefusal(raised)) {
-    console.error(`\nthe mediate raise was REFUSED: ${raised.code} — ${raised.detail}`);
+    console.error(`\nthe mediate raise was REFUSED: ${raised.code} — ${raised.message}`);
     console.error("the verdict stands; the job can be raised again once the cause is cleared");
     process.exit(1);
   }
