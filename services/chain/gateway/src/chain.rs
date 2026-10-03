@@ -2538,9 +2538,85 @@ pub struct Unhealed {
 
 /// THE HEALING PASS'S DISCOVERY — R-7 (chain chore 1): every complete asset
 /// whose readback never landed, once each, under its own tenant.
+///
+/// DISCOVERY GOES THROUGH THE QUEUE, and the first draft did not — it queried
+/// `chain_assets` on the untenanted pool and silently found NOTHING, because
+/// that table is tenant-scoped with FORCE RLS and #103's widening is
+/// `chain_jobs` alone, deliberately. An un-contexted read there is an empty
+/// answer, not an error, which is the exact failure shape `db.rs` documents
+/// and the reason the healing pass appeared to work while healing nothing.
+///
+/// `chain_jobs` IS visible un-contexted, and every completed burst left a
+/// `done` row there carrying its tenant. So the queue supplies the tenants,
+/// and the assets are read inside each — the same two-step shape the drain
+/// uses.
+///
+/// THE ROW'S TENANT, NEVER THE PASS'S (R-7). Migration 0037 gave this role a
+/// SELECT-only discovery policy on `chain_assets` (`USING (true)`), so every
+/// tenant's pass sees EVERY tenant's unhealed rows. The pass used to tag each
+/// with the tenant whose pass found it: two tenants with a completed burst
+/// each meant four findings, two of them wrong, and the wrong ones wrote
+/// nothing (the supply update matched no row) and then tripped RLS on the seat
+/// upsert, which ended the pass. Now each read selects the row's own
+/// `tenant_id`, and the set is deduped by `id`.
+///
+/// AND EACH PASS NAMES ITS OWN TENANT (chain chore 1 commit 4, declared). The
+/// widening also defeated the pass's bound: a read that did not name its tenant
+/// took the same twenty-five rows of the WHOLE table in every pass, so one
+/// tenant's assets could go unfound behind another's — measured on the gate
+/// database, where 115 unhealed rows were visible and the two the discovery
+/// test plants were never among the twenty-five. With `tenant_id = $1` the
+/// bound is per tenant, a tenant with no completed burst is not this pass's to
+/// heal, and the dedupe is the belt: a row can arrive only by its own tenant's
+/// pass.
 pub async fn discover_unhealed(db: &crate::db::ChainDb) -> Result<Vec<Unhealed>> {
-    let _ = db;
-    todo!("chain chore 1: not built")
+    use sqlx::Row as _;
+
+    let tenants = sqlx::query(
+        "select distinct tenant_id from chain_jobs where kind = 'tokenize' and state = 'done'",
+    )
+    .fetch_all(db.untenanted_pool())
+    .await
+    .context("find tenants with completed bursts")?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut unhealed: Vec<Unhealed> = Vec::new();
+    for row in tenants {
+        let tenant_id: uuid::Uuid = row.get("tenant_id");
+        let found = db
+            .with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    let rows = sqlx::query(
+                        "select id, tenant_id, on_chain_asset_id
+                           from chain_assets
+                          where tenant_id = $1
+                            and burst_state = 'complete'
+                            and chain_total_supply is null
+                            and on_chain_asset_id is not null
+                          limit 25",
+                    )
+                    .bind(tenant_id)
+                    .fetch_all(&mut **tx)
+                    .await?;
+                    Ok(rows
+                        .into_iter()
+                        .map(|r| Unhealed {
+                            chain_asset_id: r.get("id"),
+                            tenant_id: r.get("tenant_id"),
+                            on_chain_asset_id: r.get("on_chain_asset_id"),
+                        })
+                        .collect::<Vec<_>>())
+                })
+            })
+            .await
+            .with_context(|| format!("read the unhealed assets under tenant {tenant_id}"))?;
+        unhealed.extend(
+            found
+                .into_iter()
+                .filter(|asset| seen.insert(asset.chain_asset_id)),
+        );
+    }
+    Ok(unhealed)
 }
 
 /// What `serve` does with the watch on one lap — R-8 (chain chore 1).
@@ -2611,64 +2687,16 @@ impl WatchHalt {
 /// panel's supply audit stays permanently one-sided for any asset whose readback
 /// happened to fail.
 ///
-/// Untenanted discovery, tenant-scoped writes — the same shape as the drain
-/// (#103), and for the same reason: the tenant is a column on the row we have
-/// not read yet.
+/// Untenanted discovery (`discover_unhealed`), tenant-scoped writes under the
+/// tenant each ROW names — the same shape as the drain (#103), and for the same
+/// reason: the tenant is a column on the row we have not read yet.
+///
+/// ONE ASSET THAT CANNOT HEAL NO LONGER ENDS THE PASS (R-7). Each asset's read,
+/// supply and seats are one fallible step; its failure is one line naming the
+/// asset, and the pass ends only when the list does. The last line names what
+/// healed and what did not.
 async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> {
-    use sqlx::Row as _;
-
-    // DISCOVERY GOES THROUGH THE QUEUE, and the first draft did not — it queried
-    // `chain_assets` on the untenanted pool and silently found NOTHING, because
-    // that table is tenant-scoped with FORCE RLS and #103's widening is
-    // `chain_jobs` alone, deliberately. An un-contexted read there is an empty
-    // answer, not an error, which is the exact failure shape `db.rs` documents
-    // and the reason the healing pass appeared to work while healing nothing.
-    //
-    // `chain_jobs` IS visible un-contexted, and every completed burst left a
-    // `done` row there carrying its tenant. So the queue supplies the tenant,
-    // and the asset is read inside it — the same two-step shape the drain uses.
-    let tenants = sqlx::query(
-        "select distinct tenant_id from chain_jobs where kind = 'tokenize' and state = 'done'",
-    )
-    .fetch_all(db.untenanted_pool())
-    .await
-    .context("find tenants with completed bursts")?;
-
-    let mut unhealed: Vec<(uuid::Uuid, uuid::Uuid, i64)> = Vec::new();
-    for row in tenants {
-        let tenant_id: uuid::Uuid = row.get("tenant_id");
-        let found = db
-            .with_tenant(tenant_id, move |tx| {
-                Box::pin(async move {
-                    let rows = sqlx::query(
-                        "select id, on_chain_asset_id
-                           from chain_assets
-                          where burst_state = 'complete'
-                            and chain_total_supply is null
-                            and on_chain_asset_id is not null
-                          limit 25",
-                    )
-                    .fetch_all(&mut **tx)
-                    .await?;
-                    Ok(rows
-                        .into_iter()
-                        .map(|r| {
-                            (
-                                r.get::<uuid::Uuid, _>("id"),
-                                r.get::<i64, _>("on_chain_asset_id"),
-                            )
-                        })
-                        .collect::<Vec<_>>())
-                })
-            })
-            .await?;
-        unhealed.extend(
-            found
-                .into_iter()
-                .map(|(id, on_chain)| (id, tenant_id, on_chain)),
-        );
-    }
-
+    let unhealed = discover_unhealed(db).await?;
     if unhealed.is_empty() {
         return Ok(());
     }
@@ -2678,28 +2706,64 @@ async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> 
     );
 
     let api = Api::new(&config.node_ws).await?;
-    for (chain_asset_id, tenant_id, on_chain) in unhealed {
-        match read_asset_back(&api, crate::widths::asset_id(on_chain)?).await {
-            Ok(readback) => {
-                crate::reconcile::record_chain_supply(
-                    db,
-                    tenant_id,
-                    chain_asset_id,
-                    readback.total_supply,
-                    readback.max_seats,
-                )
-                .await?;
-                crate::reconcile::record_seats(db, tenant_id, chain_asset_id, readback.seats)
-                    .await?;
-                println!("  healed asset {on_chain}");
+    let mut healed: Vec<i64> = Vec::new();
+    let mut not_healed: Vec<i64> = Vec::new();
+    for asset in unhealed {
+        match heal_one(db, &api, asset).await {
+            Ok(()) => {
+                println!("  healed asset {}", asset.on_chain_asset_id);
+                healed.push(asset.on_chain_asset_id);
             }
             // Left unhealed for the next cycle rather than marked failed. The
-            // burst succeeded; only the read did not, and a read that fails
-            // twice may succeed on the third.
-            Err(e) => eprintln!("  asset {on_chain} still unreadable: {e:#}"),
+            // burst succeeded; only the read or its record did not, and a step
+            // that fails twice may succeed on the third.
+            Err(e) => {
+                eprintln!(
+                    "  asset {} could not be healed: {e:#}",
+                    asset.on_chain_asset_id
+                );
+                not_healed.push(asset.on_chain_asset_id);
+            }
         }
     }
+    println!(
+        "healing pass: healed {} · unhealed {}",
+        asset_list(&healed),
+        asset_list(&not_healed)
+    );
     Ok(())
+}
+
+/// ONE ASSET'S HEALING, as one fallible step: the chain's answer read back,
+/// then the supply and the seats recorded under the tenant the row names.
+async fn heal_one(db: &crate::db::ChainDb, api: &Api, asset: Unhealed) -> Result<()> {
+    let readback = read_asset_back(api, crate::widths::asset_id(asset.on_chain_asset_id)?)
+        .await
+        .context("read the asset back")?;
+    crate::reconcile::record_chain_supply(
+        db,
+        asset.tenant_id,
+        asset.chain_asset_id,
+        readback.total_supply,
+        readback.max_seats,
+    )
+    .await
+    .context("record the chain's supply")?;
+    crate::reconcile::record_seats(db, asset.tenant_id, asset.chain_asset_id, readback.seats)
+        .await
+        .context("record the seats")?;
+    Ok(())
+}
+
+/// On-chain asset ids as a reader scans them: `36, 38, 39`, or `none`.
+fn asset_list(ids: &[i64]) -> String {
+    if ids.is_empty() {
+        return "none".to_string();
+    }
+    ids.iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// ONE WATCHER CYCLE — ruling 24, wired into `serve`.

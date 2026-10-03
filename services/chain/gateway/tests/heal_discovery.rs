@@ -10,6 +10,16 @@
 //! is the smallest world in which the defect shows: four findings, two of them
 //! wrong.
 //!
+//! A THIRD TENANT, WITH NO COMPLETED BURST (commit 4, declared — a stronger
+//! decoy, nothing weakened). Under 0037 every pass also sees ITS unhealed row,
+//! and a pass that did not name its own tenant took the table's first
+//! twenty-five rows in every pass: on a database holding more than that, the
+//! two above were never found (measured on the gate database: 115 visible).
+//! The third tenant's row makes that red on ANY database — on a clean one the
+//! unnamed read returns it, on a full one it returns rows of tenants with no
+//! completed burst — so the claim is asserted twice: its row is not found,
+//! and every row found belongs to a tenant with a completed burst.
+//!
 //! THIS FILE'S NAMESPACE (rule 27): ids `4ea1ed00-{lane:04}-4000-8000-{slot:012}`,
 //! on-chain ids `4_270_000 + lane`, chain codes `ZZHEAL{lane:03}`. Swept before
 //! and after.
@@ -45,9 +55,9 @@ async fn sweep(owner: &sqlx::PgPool, lane: u8) {
     }
 }
 
-/// A tenant with a completed burst — the `done` tokenize job the discovery
-/// iterates — and one complete asset whose chain supply was never read back.
-async fn plant(owner: &sqlx::PgPool, lane: u8) -> Unhealed {
+/// A tenant with one complete asset whose chain supply was never read back —
+/// and, when `burst_done`, the `done` tokenize job the discovery iterates.
+async fn plant(owner: &sqlx::PgPool, lane: u8, burst_done: bool) -> Unhealed {
     sweep(owner, lane).await;
     let tenant = id(lane, 1);
     sqlx::query("insert into tenants (id, name, slug) values ($1::uuid, 'Heal Co', $2)")
@@ -88,15 +98,17 @@ async fn plant(owner: &sqlx::PgPool, lane: u8) -> Unhealed {
     .fetch_one(owner)
     .await
     .expect("an unhealed complete asset — chain_total_supply left null");
-    sqlx::query(
-        "insert into chain_jobs (tenant_id, kind, domain_ref, state)
-         values ($1::uuid, 'tokenize', $2, 'done')",
-    )
-    .bind(&tenant)
-    .bind(id(lane, 3))
-    .execute(owner)
-    .await
-    .expect("the burst's done tokenize job");
+    if burst_done {
+        sqlx::query(
+            "insert into chain_jobs (tenant_id, kind, domain_ref, state)
+             values ($1::uuid, 'tokenize', $2, 'done')",
+        )
+        .bind(&tenant)
+        .bind(id(lane, 3))
+        .execute(owner)
+        .await
+        .expect("the burst's done tokenize job");
+    }
     Unhealed {
         chain_asset_id: chain_asset,
         tenant_id: tenant.parse().expect("uuid"),
@@ -114,13 +126,24 @@ async fn the_healing_discovery_returns_each_unhealed_asset_once_under_its_own_te
         .expect("owner pool");
     let db = ChainDb::connect(&urls.chain).await.expect("chain pool");
 
-    let a = plant(&owner, 1).await;
-    let b = plant(&owner, 2).await;
+    let a = plant(&owner, 1, true).await;
+    let b = plant(&owner, 2, true).await;
+    let c = plant(&owner, 3, false).await;
 
     let found = discover_unhealed(&db).await.expect("discovery");
-    // OTHER FILES' ROWS MAY BE IN THE TABLE; the claim is about these two.
-    let ours: Vec<Unhealed> = found
-        .into_iter()
+    let done_tenants: Vec<Uuid> = sqlx::query_scalar(
+        "select distinct tenant_id from chain_jobs where kind = 'tokenize' and state = 'done'",
+    )
+    .fetch_all(&owner)
+    .await
+    .expect("the tenants with a completed burst");
+    sweep(&owner, 1).await;
+    sweep(&owner, 2).await;
+    sweep(&owner, 3).await;
+
+    // OTHER FILES' ROWS MAY BE IN THE TABLE; the first claim is about these two.
+    let ours: Vec<&Unhealed> = found
+        .iter()
         .filter(|u| u.chain_asset_id == a.chain_asset_id || u.chain_asset_id == b.chain_asset_id)
         .collect();
     assert_eq!(
@@ -128,9 +151,14 @@ async fn the_healing_discovery_returns_each_unhealed_asset_once_under_its_own_te
         2,
         "each asset once, however many tenants' passes can see it: {ours:?}"
     );
-    assert!(ours.contains(&a), "A under ITS OWN tenant: {ours:?}");
-    assert!(ours.contains(&b), "B under ITS OWN tenant: {ours:?}");
-
-    sweep(&owner, 1).await;
-    sweep(&owner, 2).await;
+    assert!(ours.contains(&&a), "A under ITS OWN tenant: {ours:?}");
+    assert!(ours.contains(&&b), "B under ITS OWN tenant: {ours:?}");
+    assert!(
+        !found.iter().any(|u| u.chain_asset_id == c.chain_asset_id),
+        "a tenant with no completed burst is not this pass's to heal: {found:?}"
+    );
+    assert!(
+        found.iter().all(|u| done_tenants.contains(&u.tenant_id)),
+        "each pass names its own tenant — every row found is a completed burst's: {found:?}"
+    );
 }
