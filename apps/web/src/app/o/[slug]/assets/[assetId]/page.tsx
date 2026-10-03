@@ -11,18 +11,23 @@ import {
   displayNameOf,
   listAssetOfferings,
   listAssetSeats,
+  listMediationQueue,
   listOrdersForOffering,
+  readCaseFile,
   readDeskOperator,
   resolveAsset,
   resolveDesk,
   tabsFor,
 } from "@/modules/platform";
 import { DeskHeader } from "../../../_components/desk-header";
+import { MediateTab } from "../../../_components/mediate-tab";
 import {
   ASSET_WORDS,
   cardLine,
+  caseFileView,
   ghostLabel,
   offeringLine,
+  queueRowLine,
   seatsOnAssetLine,
   yourSeatsLine,
 } from "../../../_components/words";
@@ -34,8 +39,11 @@ import {
  * seat* where they do not; a link hides and shows the ghosts. The Issue tab
  * READS: the card's facts, the chain panel when the asset is tokenised, the
  * asset's offerings, and one link to the issuance page where Tokenize and
- * the offering forms still live. Mediate and Audit are one sentence each —
- * what C2 and C3 bring. Nothing on this page writes.
+ * the offering forms still live. The Mediate tab READS the asset's queue
+ * (SPEC-0005 C2, the charter's M-1) — every settlement of the asset, oldest
+ * first, one line each, each a plain link to its case — and `?case=` opens
+ * that case's file beneath it (M-2), for the mediator seat alone; Audit is
+ * one sentence, what C3 brings. Nothing on this page writes.
  *
  * THE ROUTE NAMES THE TENANT AND THE ASSET; THE SESSION PROVES THE PERSON;
  * `resolveDesk` proves a seat or a membership at the operator, `resolveAsset`
@@ -79,6 +87,10 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 const assetSearchParams = z.object({
   tab: z.enum(ASSET_TABS).optional(),
   ghosts: z.enum(["hidden"]).optional(),
+  // A STRING, NOT A UUID, HERE: an ill-formed case must not cost the reader
+  // their tab and their ghosts by failing the whole parse. `readCaseFile`
+  // decides whether it names one of this asset's settlements.
+  case: z.string().optional(),
 });
 
 /** A refusal is an answer, not a fault: it becomes the 404. Anything else is rethrown. */
@@ -103,6 +115,7 @@ export default async function AssetPage({
   const query = assetSearchParams.safeParse(await searchParams);
   const requested = query.success ? query.data.tab : undefined;
   const ghostsHidden = query.success && query.data.ghosts === "hidden";
+  const requestedCase = query.success ? query.data.case : undefined;
 
   // DECIDED OUTSIDE ANY `try`. `notFound()` works by throwing, as `redirect()`
   // does: raised inside a block that catches, it would be rewritten into
@@ -122,6 +135,18 @@ export default async function AssetPage({
     listAssetOfferings(desk, asset.assetId),
   ]);
   const { tabs, open } = tabsFor(asset.roles, requested);
+
+  // THE QUEUE, read only when the Mediate tab is open — the mediator seat on
+  // this asset is what opens it, and `listMediationQueue` asks for that seat
+  // again from the resolver's seats; a refusal there is the page's one 404.
+  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId).catch(refusalToNull) : [];
+  if (queue === null) notFound();
+  const now = new Date();
+  // THE CASE FILE, when `?case=` names one of THIS asset's settlements; any
+  // other value opens nothing and is not refused — it is a view's state, and a
+  // null cannot tell a settlement elsewhere from one nowhere.
+  const caseFile =
+    open === "mediate" && requestedCase ? await readCaseFile(desk, asset.assetId, requestedCase).catch(refusalToNull) : null;
 
   let panel: ChainPanelView | null = null;
   if (open === "issue" && asset.chain) {
@@ -145,6 +170,8 @@ export default async function AssetPage({
     const parts = [tab ? `tab=${tab}` : null, hidden ? "ghosts=hidden" : null].filter((part) => part !== null);
     return parts.length > 0 ? `${here}?${parts.join("&")}` : here;
   };
+  const caseHref = (settlementId: string): string =>
+    `${here}?tab=mediate&case=${settlementId}${ghostsHidden ? "&ghosts=hidden" : ""}`;
   const shown = tabs.filter((tab) => tab.live || !ghostsHidden);
   const anyGhost = tabs.some((tab) => !tab.live);
 
@@ -223,7 +250,14 @@ export default async function AssetPage({
           </p>
         </section>
       ) : open === "mediate" ? (
-        <p className="text-sm">{ASSET_WORDS.mediate}</p>
+        <MediateTab
+          rows={queue.map((row) => ({ href: caseHref(row.settlementId), text: queueRowLine(row, now) }))}
+          casePanel={
+            caseFile
+              ? { ...caseFileView(caseFile), closeHref: `${here}?tab=mediate${ghostsHidden ? "&ghosts=hidden" : ""}` }
+              : null
+          }
+        />
       ) : (
         <p className="text-sm">{ASSET_WORDS.audit}</p>
       )}

@@ -23,6 +23,7 @@ import {
 } from "@/db/schema";
 import {
   type GrantReasonCode,
+  type VerdictView,
   INVESTOR_CATEGORIES,
   decideCase,
   evaluate,
@@ -32,6 +33,7 @@ import {
   resolveDefinitions,
   readCaseStatusForUser,
   readVerdict,
+  readVerdictsByReference,
   recordVerdict,
   resolveForPublish,
   startVerification,
@@ -42,7 +44,15 @@ import {
 // `chain` at 2 and `platform` at 3 before either needed the other, precisely so
 // this edge would either fit or fail loudly. It fits: strictly below.
 import { ChainSeam, SUPPLY_CEILING, isRefusal } from "@/modules/chain";
-import type { IngestedSettlementView, JudgedExternalView } from "@/modules/chain";
+import type {
+  AssetSettlementView,
+  ChainPartyRef,
+  EvidenceRow,
+  IngestedSettlementView,
+  JudgedExternalView,
+  RejectEvidence,
+  SettlementState,
+} from "@/modules/chain";
 import type { Money } from "@/modules/ledger";
 import {
   assertCurrency,
@@ -1036,6 +1046,463 @@ export function tabsFor(roles: readonly SeatRole[], requested?: string | null): 
   const asked = tabs.find((tab) => tab.id === requested && tab.live);
   const first = tabs.find((tab) => tab.live);
   return { tabs, open: (asked ?? first)?.id ?? null };
+}
+
+/* ------------------------------------------------------------------ */
+/* The Mediate tab: the queue (M-1) and the case file (M-2)            */
+/* (SPEC-0005 C2)                                                      */
+/* ------------------------------------------------------------------ */
+
+/** A settlement's kind on the desk (charter §2): ours, from an order, or raised by others. */
+export type SettlementKind = "issuance" | "external";
+
+/**
+ * A party to a case as the platform knows it: the issuer of record, one of
+ * our investors by their display name else their address, or a key no
+ * account of ours holds.
+ */
+export type CaseParty =
+  | { kind: "issuer"; name: string }
+  | { kind: "investor"; name: string }
+  | { kind: "unknown" };
+
+/** A verdict as the queue and the case file cite it: the codes and the version, never the investor's words. */
+export interface CaseVerdict {
+  id: string;
+  action: string;
+  allowed: boolean;
+  reasons: readonly string[];
+  rulesetVersion: string | null;
+  recordedAt: Date;
+}
+
+/** Which clock a row's "raised" reads: the chain's block time, else our own record's. */
+export type RaisedClock = "chain" | "ours";
+
+/** One row of an asset's mediation queue — the charter's M-1. */
+export interface MediationRow {
+  settlementId: string;
+  kind: SettlementKind;
+  state: SettlementState;
+  /** The first leg's parties; null while an external settlement's legs are not read back. */
+  parties: { from: CaseParty; to: CaseParty } | null;
+  /** How many legs beyond the first the row does not name. */
+  moreLegs: number;
+  /** The tokens the settlement moves; null while an external settlement's legs are not read back. */
+  tokens: bigint | null;
+  /** An issuance's price × tokens, as its order recorded them; null for one raised by others. */
+  consideration: { amountMinor: bigint; currency: string } | null;
+  /** The verdict that decides the case — SETTLE for an issuance, REFUSE_SETTLEMENT for an external — linked or recorded under its reference; null when none is. */
+  verdict: CaseVerdict | null;
+  raisedAt: Date;
+  clock: RaisedClock;
+  /** Held by nobody: holds arrive with W1, so this is always null in C2. */
+  heldBy: null;
+}
+
+/** One leg of a case, with the three affirmations as the chain left them. */
+export interface CaseLeg {
+  legId: number;
+  tokens: bigint;
+  from: CaseParty;
+  to: CaseParty;
+  senderStatus: string;
+  receiverStatus: string;
+  mediatorStatus: string;
+}
+
+/** One settlement's case file — the charter's M-2, composed at read time from records that exist. */
+export interface CaseFile {
+  settlementId: string;
+  kind: SettlementKind;
+  state: SettlementState;
+  settlementRef: string | null;
+  raisedAt: Date;
+  clock: RaisedClock;
+  /** The chain's own status byte, or null until it has published one. */
+  chainStatus: number | null;
+  /** An issuance's order; null for a settlement raised by others. */
+  order: { tokens: bigint; consideration: { amountMinor: bigint; currency: string }; investor: string; placedAt: Date } | null;
+  /** The order-time verdict (INVEST); null for a settlement raised by others. */
+  orderVerdict: CaseVerdict | null;
+  /** The settlement-time verdict (SETTLE), or the refusal (REFUSE_SETTLEMENT) for one raised by others. */
+  settlementVerdict: CaseVerdict | null;
+  /** The two verdicts compared (charter §2, verdict drift); null when either is missing. */
+  drift: { reasons: boolean; ruleset: boolean } | null;
+  legs: readonly CaseLeg[];
+  /** The evidence rows so far, the latest per step, oldest first. */
+  evidence: readonly EvidenceRow[];
+  /** For a settlement raised by others, the chain's answer kept apart from ours — two witnesses; null for an issuance. */
+  chainAnswer: { verdictAllowed: boolean | null; rejectedAt: Date | null; reject: RejectEvidence | null } | null;
+}
+
+/**
+ * The clock a queue row reads, and which clock it is (P33): the chain's block
+ * time when the harvest carries one, else our own record's — and the row says
+ * which, as the operator's queue does. For a settlement raised by others the
+ * two disagree (the chain raised it before we recorded it), and the chain's
+ * is the one that says how long it has waited.
+ */
+export function raisedClock(chainRaisedAt: Date | null, createdAt: Date): { at: Date; clock: RaisedClock } {
+  return chainRaisedAt ? { at: chainRaisedAt, clock: "chain" } : { at: createdAt, clock: "ours" };
+}
+
+/**
+ * The queue's order (M-1): oldest first by the clock each row SHOWS, then by
+ * id so equal clocks still read one way; nothing dropped, the caller's list
+ * left as it was. The heap's order and the id index's are both wrong here,
+ * and the tests plant rows so that either would read so.
+ */
+export function oldestFirst<T extends { raisedAt: Date; settlementId: string }>(rows: readonly T[]): T[] {
+  return [...rows].sort(
+    (a, b) =>
+      a.raisedAt.getTime() - b.raisedAt.getTime() ||
+      (a.settlementId < b.settlementId ? -1 : a.settlementId > b.settlementId ? 1 : 0),
+  );
+}
+
+/**
+ * THE MEDIATE TAB'S GATE — the mediator seat on THIS asset, as the Issue tab
+ * is gated on the issuer seat (SPEC-0005 C2). From the resolver's seats, never
+ * a second read of them; a seat of another role on the asset, or a mediator
+ * seat on another asset, opens nothing. One refusal, the desk's, for every
+ * reason — an id that is not one included, refused before it is sent anywhere.
+ */
+function mediatedAsset(desk: Desk, assetId: string): { tenantId: string; assetId: string } {
+  const input = parse(deskSchema, desk);
+  const wanted = z.string().uuid().safeParse(assetId);
+  if (!wanted.success) throw new DeskRefusal();
+  if (!input.seats.some((seat) => seat.assetId === wanted.data && seat.role === "mediator")) {
+    throw new DeskRefusal();
+  }
+  return { tenantId: input.tenantId, assetId: wanted.data };
+}
+
+/** What `platform`'s own tables say about the people and the orders behind an asset's settlements. */
+interface CaseNames {
+  /** The asset's issuer of record — the sender of every issuance. */
+  issuerOfRecord: string;
+  orders: Map<
+    string,
+    { tokens: bigint; pricePerTokenMinor: bigint; currency: string; createdAt: Date; verdictId: string | null; investor: string }
+  >;
+  /** A participation's person: the display name, else the address. */
+  participations: Map<string, string>;
+  /** A legal entity's name. */
+  entities: Map<string, string>;
+}
+
+/**
+ * THE NAMES, from `platform`'s own tables under the asset's tenant — the chain
+ * seam hands over ids and nothing else (iron rule 5). The people come from
+ * `users` by id: the global identity table, which no tenant owns, read as
+ * `listAssetSeats` reads it. A name that cannot be found is LOUD rather than
+ * blank: every id here came from a row this tenant holds, so a missing one is
+ * a defect, and a queue that printed nothing for a party would hide it.
+ */
+async function caseNames(tenantId: string, assetId: string, settlements: readonly AssetSettlementView[]): Promise<CaseNames> {
+  const orderIds = settlements.flatMap((s) => (s.orderId ? [s.orderId] : []));
+  const parties = settlements.flatMap((s) => s.legs.flatMap((leg) => [leg.sender, leg.receiver]));
+  const participationIds = [...new Set(parties.flatMap((p) => (p.kind === "investor" ? [p.participationId] : [])))];
+  const entityIds = [...new Set(parties.flatMap((p) => (p.kind === "issuer" ? [p.legalEntityId] : [])))];
+
+  const read = await withTenant(tenantId, async (tx) => {
+    const [asset] = await tx
+      .select({ issuerOfRecord: legalEntities.legalName })
+      .from(assets)
+      .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
+      .where(eq(assets.id, assetId));
+    const orderRows =
+      orderIds.length === 0
+        ? []
+        : await tx
+            .select({
+              id: orders.id,
+              tokens: orders.tokens,
+              pricePerTokenMinor: orders.pricePerTokenMinor,
+              currency: orders.currency,
+              createdAt: orders.createdAt,
+              verdictId: orders.verdictId,
+              userId: participations.userId,
+            })
+            .from(orders)
+            .innerJoin(
+              participations,
+              and(eq(participations.tenantId, orders.tenantId), eq(participations.id, orders.participationId)),
+            )
+            .where(inArray(orders.id, orderIds));
+    const participationRows =
+      participationIds.length === 0
+        ? []
+        : await tx
+            .select({ id: participations.id, userId: participations.userId })
+            .from(participations)
+            .where(inArray(participations.id, participationIds));
+    const entityRows =
+      entityIds.length === 0
+        ? []
+        : await tx
+            .select({ id: legalEntities.id, name: legalEntities.legalName })
+            .from(legalEntities)
+            .where(inArray(legalEntities.id, entityIds));
+    return { asset, orderRows, participationRows, entityRows };
+  });
+  if (!read.asset) throw new DeskRefusal();
+
+  const userIds = [...new Set([...read.orderRows.map((o) => o.userId), ...read.participationRows.map((p) => p.userId)])];
+  const people =
+    userIds.length === 0
+      ? []
+      : await db.select({ id: users.id, email: users.email, displayName: users.displayName }).from(users).where(inArray(users.id, userIds));
+  const nameOf = new Map(people.map((person) => [person.id, person.displayName ?? person.email]));
+  const named = (userId: string): string => {
+    const name = nameOf.get(userId);
+    if (name === undefined) throw new Error("a participation names a person the identity table does not hold");
+    return name;
+  };
+
+  return {
+    issuerOfRecord: read.asset.issuerOfRecord,
+    orders: new Map(
+      read.orderRows.map((o) => [
+        o.id,
+        { tokens: o.tokens, pricePerTokenMinor: o.pricePerTokenMinor, currency: o.currency, createdAt: o.createdAt, verdictId: o.verdictId, investor: named(o.userId) },
+      ]),
+    ),
+    participations: new Map(read.participationRows.map((p) => [p.id, named(p.userId)])),
+    entities: new Map(read.entityRows.map((e) => [e.id, e.name])),
+  };
+}
+
+/** A chain party as the platform names it. */
+function casePartyOf(ref: ChainPartyRef, names: CaseNames): CaseParty {
+  if (ref.kind === "unknown") return { kind: "unknown" };
+  const name = ref.kind === "investor" ? names.participations.get(ref.participationId) : names.entities.get(ref.legalEntityId);
+  if (name === undefined) throw new Error(`a settlement leg names ${ref.kind === "investor" ? "a participation" : "an entity"} this tenant does not hold`);
+  return { kind: ref.kind, name };
+}
+
+/** A verdict as the case cites it. */
+function caseVerdictOf(view: VerdictView): CaseVerdict {
+  return {
+    id: view.id,
+    action: view.action,
+    allowed: view.allowed,
+    reasons: view.reasons,
+    rulesetVersion: view.rulesetVersion,
+    recordedAt: view.createdAt,
+  };
+}
+
+/** The reference a settlement's deciding verdict is recorded under: the judgment for ours, the refusal for a stranger's. */
+function decidingReference(settlement: AssetSettlementView): string {
+  return settlement.origin === "platform" ? settlementJudgmentReference(settlement.id) : refusalReference(settlement.id);
+}
+
+/**
+ * THE VERDICT THAT DECIDES EACH CASE — what the runner linked, else what was
+ * recorded under the settlement's own reference and is waiting to be linked.
+ * Read by reference in one batch; a linked verdict the reference does not
+ * name (a defect, unreachable while the writers and the runner agree) is read
+ * by its id rather than hidden behind the referenced one.
+ */
+async function decidingVerdicts(
+  tenantId: string,
+  settlements: readonly AssetSettlementView[],
+): Promise<Map<string, CaseVerdict>> {
+  const byReference = await readVerdictsByReference(tenantId, settlements.map(decidingReference));
+  const deciding = new Map<string, CaseVerdict>();
+  for (const settlement of settlements) {
+    const referenced = byReference.get(decidingReference(settlement));
+    if (settlement.verdictId && referenced?.id !== settlement.verdictId) {
+      const linked = await readVerdict(tenantId, settlement.verdictId);
+      if (linked) deciding.set(settlement.id, caseVerdictOf(linked));
+      continue;
+    }
+    if (referenced) deciding.set(settlement.id, caseVerdictOf(referenced));
+  }
+  return deciding;
+}
+
+/**
+ * AN ASSET'S MEDIATION QUEUE — the charter's M-1, per asset, on the Mediate
+ * tab (SPEC-0005 C2). Every settlement of the asset, of both origins and in
+ * every state — nothing hidden — oldest first, one row each: the kind, the
+ * parties as the platform knows them, the amount, the verdict that decides it,
+ * the clock, and who holds it (nobody: holds arrive with W1).
+ *
+ * FOR THE MEDIATOR SEAT ON THIS ASSET ONLY (`mediatedAsset`). Composed at read
+ * time, as `listIngestedForRefusal` is, from three doors and no table of
+ * another module's: the settlements through `chain`'s seam, BY THE ASSET; the
+ * orders, the people and the issuer of record from `platform`'s own tables,
+ * under the asset's tenant; the verdicts through `compliance`.
+ *
+ * NOT THE OPERATOR'S QUEUE. `/signed-in/issuance`'s "Settlements raised by
+ * others" is the tenant's strangers awaiting a verdict, for anyone at the
+ * operator, with the one act it offers; this is one asset's every settlement,
+ * for that asset's mediator, with no act at all.
+ */
+export async function listMediationQueue(desk: Desk, assetId: string): Promise<MediationRow[]> {
+  const scope = mediatedAsset(desk, assetId);
+  const settlements = await new ChainSeam().settlementsOfAsset(scope);
+  const [names, verdicts] = await Promise.all([
+    caseNames(scope.tenantId, scope.assetId, settlements),
+    decidingVerdicts(scope.tenantId, settlements),
+  ]);
+
+  const rows = settlements.map((settlement): MediationRow => {
+    const { at, clock } = raisedClock(settlement.raisedAt, settlement.createdAt);
+    const common = {
+      settlementId: settlement.id,
+      state: settlement.domainState,
+      verdict: verdicts.get(settlement.id) ?? null,
+      raisedAt: at,
+      clock,
+      heldBy: null,
+    };
+    if (settlement.origin === "platform") {
+      // OURS, AS THE ORDER RECORDED IT: the issuer of record sends, the
+      // investor who placed it receives, and the amount is what was agreed.
+      const order = settlement.orderId ? names.orders.get(settlement.orderId) : undefined;
+      if (!order) throw new Error(`settlement ${settlement.id} names an order this tenant does not hold`);
+      return {
+        ...common,
+        kind: "issuance",
+        parties: { from: { kind: "issuer", name: names.issuerOfRecord }, to: { kind: "investor", name: order.investor } },
+        moreLegs: 0,
+        tokens: order.tokens,
+        consideration: { amountMinor: considerationOf(order), currency: order.currency },
+      };
+    }
+    // RAISED BY OTHERS, AS THE CHAIN LEFT IT: the legs say who and how much,
+    // and until they are read back the row says that rather than guessing.
+    const [first, ...rest] = settlement.legs;
+    return {
+      ...common,
+      kind: "external",
+      parties: first ? { from: casePartyOf(first.sender, names), to: casePartyOf(first.receiver, names) } : null,
+      moreLegs: rest.length,
+      tokens: settlement.legs.length === 0 ? null : settlement.legs.reduce((sum, leg) => sum + leg.amount, 0n),
+      consideration: null,
+    };
+  });
+  return oldestFirst(rows);
+}
+
+/** Whether two verdicts' reasons differ — as recorded, in order. */
+function reasonsDiffer(a: readonly string[], b: readonly string[]): boolean {
+  return a.length !== b.length || a.some((reason, i) => reason !== b[i]);
+}
+
+/**
+ * ONE SETTLEMENT'S CASE FILE — the charter's M-2 (SPEC-0005 C2), composed at
+ * read time from records that exist, for the mediator seat on its asset.
+ *
+ * ONLY ON ITS OWN ASSET: the settlement is found among this asset's own
+ * (`settlementsOfAsset`, by the asset), so a case id of another asset, of
+ * another operator, or not an id at all opens NOTHING — null, not a refusal:
+ * `?case=` is a view's state, ignored like any other the page cannot use, and
+ * a null cannot tell an id that exists elsewhere from one that exists nowhere.
+ *
+ * WHAT IT CARRIES: for an issuance, the order and BOTH verdicts — the
+ * order-time INVEST and the settlement-time SETTLE — and whether they drifted
+ * (charter §2: the reasons or the ruleset version differ); for a settlement
+ * raised by others, the one verdict — the operator's refusal — and the CHAIN'S
+ * ANSWER kept apart from ours (two witnesses: the outcome the runner linked or
+ * the verdict recorded, the rejection the interpreter harvested, and where our
+ * reject landed). Both: the legs with their three affirmations, the evidence so
+ * far. No prior decision, no hold, no exception: those arrive with W1 and C3,
+ * and the panel says so in words rather than in fields that are always empty.
+ */
+export async function readCaseFile(desk: Desk, assetId: string, settlementId: string): Promise<CaseFile | null> {
+  const scope = mediatedAsset(desk, assetId);
+  const wanted = z.string().uuid().safeParse(settlementId);
+  if (!wanted.success) return null;
+
+  const seam = new ChainSeam();
+  const settlement = (await seam.settlementsOfAsset(scope)).find((s) => s.id === wanted.data);
+  if (!settlement) return null;
+
+  const [names, verdicts, evidence] = await Promise.all([
+    caseNames(scope.tenantId, scope.assetId, [settlement]),
+    decidingVerdicts(scope.tenantId, [settlement]),
+    seam.settlementEvidence({ tenantId: scope.tenantId, settlementId: settlement.id }),
+  ]);
+  const { at, clock } = raisedClock(settlement.raisedAt, settlement.createdAt);
+  const settlementVerdict = verdicts.get(settlement.id) ?? null;
+  const legs = settlement.legs.map(
+    (leg): CaseLeg => ({
+      legId: leg.legId,
+      tokens: leg.amount,
+      from: casePartyOf(leg.sender, names),
+      to: casePartyOf(leg.receiver, names),
+      senderStatus: leg.senderStatus,
+      receiverStatus: leg.receiverStatus,
+      mediatorStatus: leg.mediatorStatus,
+    }),
+  );
+  const common = {
+    settlementId: settlement.id,
+    state: settlement.domainState,
+    settlementRef: settlement.settlementRef,
+    raisedAt: at,
+    clock,
+    chainStatus: settlement.chainStatus,
+    settlementVerdict,
+    legs,
+    evidence,
+  };
+
+  if (settlement.origin === "platform") {
+    const order = settlement.orderId ? names.orders.get(settlement.orderId) : undefined;
+    if (!order) throw new Error(`settlement ${settlement.id} names an order this tenant does not hold`);
+    const invest = order.verdictId ? await readVerdict(scope.tenantId, order.verdictId) : null;
+    const orderVerdict = invest ? caseVerdictOf(invest) : null;
+    return {
+      ...common,
+      kind: "issuance",
+      order: {
+        tokens: order.tokens,
+        consideration: { amountMinor: considerationOf(order), currency: order.currency },
+        investor: order.investor,
+        placedAt: order.createdAt,
+      },
+      orderVerdict,
+      drift:
+        orderVerdict && settlementVerdict
+          ? {
+              reasons: reasonsDiffer(orderVerdict.reasons, settlementVerdict.reasons),
+              ruleset: orderVerdict.rulesetVersion !== settlementVerdict.rulesetVersion,
+            }
+          : null,
+      chainAnswer: null,
+    };
+  }
+
+  // OUR REJECT, WHERE IT LANDED: the mediate runner's row. It cannot say which
+  // way it went (the step label is the same for both), which is why the verb
+  // comes from the chain's own word beside it, never from this.
+  const ours = evidence.find((row) => row.step === "mediator_affirmation");
+  return {
+    ...common,
+    kind: "external",
+    order: null,
+    orderVerdict: null,
+    drift: null,
+    chainAnswer: {
+      verdictAllowed: settlement.verdictAllowed ?? settlementVerdict?.allowed ?? null,
+      rejectedAt: settlement.rejectedAt,
+      reject: ours
+        ? {
+            blockNumber: ours.blockNumber,
+            blockHash: ours.blockHash,
+            extrinsicHash: ours.extrinsicHash,
+            observedAt: ours.observedAt,
+            superseded: ours.superseded,
+          }
+        : null,
+    },
+  };
 }
 
 /* ------------------------------------------------------------------ */

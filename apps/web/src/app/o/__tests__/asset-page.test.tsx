@@ -111,7 +111,19 @@ const at = (hours: number) => new Date(Date.parse(T0) + hours * 3_600_000).toISO
 /** The brief's lines, as the brief has them. */
 const REFUSAL = "You hold no seat here.";
 const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this asset.";
-const MEDIATE = "Mediation arrives in C2 — the queue and the case file.";
+/**
+ * The Mediate tab as C2 renders it where the asset holds no settlement — this
+ * file plants none: the read-only line, the order, and the empty queue. Its
+ * first line stands for the whole tab in the "not on this page" checks.
+ * (C2 commit 1: C1c's one sentence, "Mediation arrives in C2 — the queue and
+ * the case file.", is what the tab replaces.)
+ */
+const MEDIATE_TAB = [
+  "Read-only: the mediator's own act — affirm, refuse, hold — arrives next.",
+  "Every settlement in this asset, oldest first; nothing is hidden.",
+  "No settlements in this asset yet.",
+] as const;
+const MEDIATE = MEDIATE_TAB[0];
 const AUDIT = "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 const SIGN_OUT = "Sign out";
@@ -144,6 +156,12 @@ async function open(
 const words = (html: string) =>
   html
     .replace(/<[^>]+>/g, "\n")
+    // AS A READER SEES IT: React escapes an apostrophe in text as `&#x27;`
+    // (and `&`, `"`), so a line compared raw is a line compared against the
+    // escaping (C2 commit 2, declared).
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -331,7 +349,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
       "Mediate",
       "Audit",
       "hide ghosts",
-      MEDIATE,
+      ...MEDIATE_TAB,
     ]);
     expect(anchors(html)).toEqual([
       [`/o/${SLUG.halford}/desk`, "Desk"],
@@ -351,7 +369,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
 
     // A ghost asked for by name opens the first live tab instead.
     const ghostAsked = await open("priya", SLUG.halford, ASSET.b, { tab: "issue" });
-    expect(words(ghostAsked).slice(-1)).toEqual([MEDIATE]);
+    expect(words(ghostAsked).slice(-3)).toEqual([...MEDIATE_TAB]);
     expect(ghostAsked).not.toContain(ISSUANCE_LINK);
 
     // Martin on A: the first live tab is Issue.
@@ -374,7 +392,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     expect(said.some((line) => line.includes("no seat"))).toBe(false);
     expect(said).toContain("Mediate");
     expect(said).toContain("Audit");
-    expect(said).toContain(MEDIATE);
+    for (const line of MEDIATE_TAB) expect(said).toContain(line);
     expect(anchors(hidden)).toEqual([
       [`/o/${SLUG.halford}/desk`, "Desk"],
       [`${here(SLUG.halford, ASSET.b)}?tab=mediate&ghosts=hidden`, "Mediate"],

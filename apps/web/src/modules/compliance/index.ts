@@ -1624,6 +1624,46 @@ export async function verdictReferencesPresent(
   });
 }
 
+/**
+ * THE VERDICTS RECORDED UNDER THESE REFERENCES, by reference — SPEC-0005 C2.
+ *
+ * The Mediate tab's question about each settlement is "what has been decided
+ * about it?", and the answer is a verdict recorded under the settlement's own
+ * reference — `settlement.judged:<id>` for ours, `settlement.refused:<id>` for a
+ * stranger's — whether or not the mediate runner has linked it yet. A refusal
+ * recorded and not yet linked is still the refusal; read by the linked id
+ * alone, it would read as nothing decided (the pair the tab's test plants).
+ *
+ * READ-ONLY and under tenant context, like `readVerdict`, and for the same
+ * surface: the operator's people. `context` is not returned, for
+ * `readVerdict`'s reason. `verdicts_tenant_reference_key` makes a reference
+ * unique per tenant, so the map has at most one verdict per reference. An
+ * empty input short-circuits rather than issuing `in ()`.
+ */
+export async function readVerdictsByReference(
+  tenantId: string,
+  references: readonly string[],
+): Promise<Map<string, VerdictView>> {
+  if (references.length === 0) return new Map();
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        id: verdicts.id,
+        action: verdicts.action,
+        allowed: verdicts.allowed,
+        reasons: verdicts.reasons,
+        rulesetVersion: verdicts.rulesetVersion,
+        reference: verdicts.reference,
+        createdAt: verdicts.createdAt,
+      })
+      .from(verdicts)
+      .where(and(eq(verdicts.tenantId, tenantId), inArray(verdicts.reference, [...references])));
+    const byReference = new Map<string, VerdictView>();
+    for (const row of rows) if (row.reference) byReference.set(row.reference, { ...row, reasons: [...row.reasons] });
+    return byReference;
+  });
+}
+
 export async function readVerdict(tenantId: string, verdictId: string): Promise<VerdictView | null> {
   return withTenant(tenantId, async (tx) => {
     const rows = await tx
