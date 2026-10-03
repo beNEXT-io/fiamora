@@ -2490,6 +2490,85 @@ async fn full_status(config: &Config, instance: &str) -> Result<crate::reconcile
     })
 }
 
+/// One unhealed asset, found under its OWN tenant — R-7 (chain chore 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unhealed {
+    /// The `chain_assets` row.
+    pub chain_asset_id: uuid::Uuid,
+    /// The tenant the ROW names — never the tenant whose pass happened to find it.
+    pub tenant_id: uuid::Uuid,
+    /// The asset's id on chain.
+    pub on_chain_asset_id: i64,
+}
+
+/// THE HEALING PASS'S DISCOVERY — R-7 (chain chore 1): every complete asset
+/// whose readback never landed, once each, under its own tenant.
+pub async fn discover_unhealed(db: &crate::db::ChainDb) -> Result<Vec<Unhealed>> {
+    let _ = db;
+    todo!("chain chore 1: not built")
+}
+
+/// What `serve` does with the watch on one lap — R-8 (chain chore 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HaltTick {
+    /// Not halted: the watch cycle runs as it always has.
+    Watch,
+    /// Halted, and the next retry is not due: nothing is said.
+    Quiet,
+    /// Halted, and a retry is due now.
+    Retry {
+        /// How long ago the watch halted.
+        halted_for: Duration,
+    },
+}
+
+/// THE HALTED WATCH, RETRIED — R-8 (chain chore 1). A pure piece: a clock in,
+/// the next retry out.
+#[derive(Debug, Default)]
+pub struct WatchHalt {
+    since: Option<std::time::Instant>,
+    next: Option<std::time::Instant>,
+    backoff: Duration,
+}
+
+impl WatchHalt {
+    /// The first retry after a halt.
+    pub const FIRST_RETRY: Duration = Duration::from_secs(5 * 60);
+    /// The longest wait between retries.
+    pub const MAX_RETRY: Duration = Duration::from_secs(20 * 60);
+
+    /// Not halted.
+    pub fn new() -> Self {
+        todo!("chain chore 1: not built")
+    }
+
+    /// The watch halted at `now`. True the FIRST time — the banner — and
+    /// false while it stays halted.
+    pub fn halted(&mut self, now: std::time::Instant) -> bool {
+        let _ = (now, self.since, self.next, self.backoff);
+        todo!("chain chore 1: not built")
+    }
+
+    /// What this lap does with the watch.
+    pub fn tick(&self, now: std::time::Instant) -> HaltTick {
+        let _ = now;
+        todo!("chain chore 1: not built")
+    }
+
+    /// A retry at `now` failed: the wait doubles, bounded.
+    pub fn retry_failed(&mut self, now: std::time::Instant) {
+        let _ = now;
+        todo!("chain chore 1: not built")
+    }
+
+    /// A watch cycle succeeded at `now`: the halt clears. How long it lasted,
+    /// or `None` when there was none.
+    pub fn resumed(&mut self, now: std::time::Instant) -> Option<Duration> {
+        let _ = now;
+        todo!("chain chore 1: not built")
+    }
+}
+
 /// Re-attempts the chain readback for bursts that completed without one.
 ///
 /// THE OBLIGATION THE LABEL IMPLIES. "Not yet read back" promises a later
@@ -7190,6 +7269,97 @@ mod pass_outcome_tests {
         assert_eq!(
             by_settlement.line(s),
             format!("looked in  : chain_settlements — settlement {s}")
+        );
+    }
+}
+
+#[cfg(test)]
+mod watch_halt_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// R-8 (c), chain chore 1 — A HALTED WATCH IS RETRIED ON A LONG BACKOFF,
+    /// THE BANNER ONCE, CLEARED BY A SUCCESS. Driven with a clock, no node.
+    ///
+    /// The watcher halts for good on a gap — a block the node cannot give —
+    /// and `serve` used to set a flag and never try again until restarted. A
+    /// node that answers "no such block" ONCE for a block it has (a public RPC
+    /// at two heads) therefore stopped the watch until someone noticed. The
+    /// policy is the fix: quiet between retries, a retry when due, a failed
+    /// retry doubling the wait to a bound, a success clearing it.
+    #[test]
+    fn a_halted_watch_is_retried_on_a_long_backoff_the_banner_once_and_resumed_on_success() {
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let mut halt = WatchHalt::new();
+        assert_eq!(halt.tick(t0), HaltTick::Watch, "not halted: the watch runs");
+        assert_eq!(
+            halt.resumed(t0),
+            None,
+            "nothing to resume when nothing halted"
+        );
+
+        // THE HALT — and the banner once.
+        assert!(halt.halted(t0), "the first halt prints the banner");
+        assert!(
+            !halt.halted(at(1)),
+            "a halt reported while already halted prints nothing"
+        );
+
+        // QUIET until the first retry: five minutes, not the five-second lap.
+        assert_eq!(halt.tick(at(5)), HaltTick::Quiet);
+        assert_eq!(halt.tick(at(299)), HaltTick::Quiet);
+        assert_eq!(
+            halt.tick(at(300)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(300)
+            },
+            "the tick at the first retry tries again"
+        );
+
+        // A FAILED RETRY DOUBLES THE WAIT — ten minutes from the failure …
+        halt.retry_failed(at(300));
+        assert_eq!(halt.tick(at(899)), HaltTick::Quiet);
+        assert_eq!(
+            halt.tick(at(900)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(900)
+            }
+        );
+        // … then twenty, and twenty is the bound.
+        halt.retry_failed(at(900));
+        assert_eq!(halt.tick(at(2099)), HaltTick::Quiet);
+        assert_eq!(
+            halt.tick(at(2100)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(2100)
+            }
+        );
+        halt.retry_failed(at(2100));
+        assert_eq!(
+            halt.tick(at(3299)),
+            HaltTick::Quiet,
+            "bounded: twenty minutes, not forty"
+        );
+        assert_eq!(
+            halt.tick(at(3300)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(3300)
+            }
+        );
+
+        // A SUCCESS CLEARS IT, and says how long the watch was down.
+        assert_eq!(halt.resumed(at(3300)), Some(Duration::from_secs(3300)));
+        assert_eq!(halt.tick(at(3301)), HaltTick::Watch);
+
+        // AND A LATER HALT IS A NEW ONE: the banner again, the wait back at five.
+        assert!(halt.halted(at(4000)), "a new halt prints the banner again");
+        assert_eq!(halt.tick(at(4299)), HaltTick::Quiet);
+        assert_eq!(
+            halt.tick(at(4300)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(300)
+            }
         );
     }
 }

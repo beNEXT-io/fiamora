@@ -338,6 +338,17 @@ pub async fn record_heartbeat(db: &ChainDb, instance: &str) -> Result<()> {
     Ok(())
 }
 
+/// THE PULSE ON ITS OWN CLOCK — R-9 (chain chore 1): `record_heartbeat` every
+/// `every`, for the life of the task, independent of the drain's lap.
+pub fn spawn_pulse(
+    db: ChainDb,
+    instance: String,
+    every: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    let _ = (db, instance, every);
+    todo!("chain chore 1: not built")
+}
+
 /// What the service last saw.
 #[derive(Debug, Clone)]
 pub struct ServiceStatus {

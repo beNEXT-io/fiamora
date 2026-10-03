@@ -185,6 +185,22 @@ describe("the panel's root-age clock says when it is true (§6a)", () => {
     expect(html).toContain("Account root age");
     expect(html).not.toContain("at the last heartbeat");
   });
+
+  /**
+   * R-9 (chain chore 1), decoy (e)'s panel half — A STALE PULSE SAYS ONLY WHAT
+   * IT KNOWS. The heartbeat now beats on its own clock, so a stale one means no
+   * pulse from the worker at all — not that the worker is "not draining",
+   * which is an inference the panel cannot make and was wrong whenever a long
+   * lap starved the old lap-top pulse. The threshold stays 120 s.
+   */
+  it("says STALE, and that no pulse has come, past 120s — never that the worker is not draining", () => {
+    vi.setSystemTime(new Date(HEARTBEAT.getTime() + 200_000));
+    const html = render(600);
+    expect(html).toContain(
+      "STALE — last seen 200s ago. No pulse from the worker — is `chain-gateway serve` running?",
+    );
+    expect(html).not.toContain("not draining");
+  });
 });
 
 /**

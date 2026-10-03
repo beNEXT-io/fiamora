@@ -82,6 +82,9 @@ async fn sweep(owner: &sqlx::PgPool, tenant: &str) {
         "chain_issuer_accounts",
         "chain_assets",
         "orders",
+        // VERDICTS AFTER ORDERS AND SETTLEMENTS, which name them (chain chore
+        // 1): the verdict-at-birth tests plant the order's INVEST verdict.
+        "verdicts",
         // OFFERINGS BETWEEN ORDERS AND MARKETPLACES, in FK order. The
         // ruling-38 regression is the first test here to need one — a platform
         // settlement FKs to an order, and an order FKs to an offering — and its
@@ -593,4 +596,146 @@ async fn a_settle_job_keyed_by_order_resolves_its_settlement_tenant() {
 
     sweep(&owner, &tenant_a).await;
     sweep(&owner, &tenant_b).await;
+}
+
+/// THE ORDER BEHIND A SETTLE JOB, with the verdict that accepted it — the shape
+/// `submitOrder` leaves: an accepted order carries its INVEST verdict and its
+/// decision time (`orders_verdict_iff_decided`). Returns the verdict's id.
+async fn an_accepted_order(owner: &sqlx::PgPool, n: u8, tenant: &str) -> uuid::Uuid {
+    let (_, _, asset, participation, order) = ids(n);
+    let user = format!("5e771e00-{n:04}-4000-8000-{:012}", 6);
+    let market = format!("5e771e00-{n:04}-4000-8000-{:012}", 7);
+    let offering: uuid::Uuid = sqlx::query_scalar(
+        "insert into offerings
+             (tenant_id, marketplace_id, name, price_per_token_minor, asset_id, tokens_offered)
+         values ($1::uuid,$2::uuid,$3,100,$4::uuid,1000) returning id",
+    )
+    .bind(tenant)
+    .bind(&market)
+    .bind(format!("Settle C-1 offer {n}"))
+    .bind(&asset)
+    .fetch_one(owner)
+    .await
+    .expect("offering");
+    let verdict: uuid::Uuid = sqlx::query_scalar(
+        "insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+         values ($1::uuid,$2::uuid,'INVEST',true,'[]'::jsonb,'settle.c1','{}'::jsonb,$3) returning id",
+    )
+    .bind(tenant)
+    .bind(&user)
+    .bind(format!("order.evaluated:{order}"))
+    .fetch_one(owner)
+    .await
+    .expect("the order's INVEST verdict");
+    sqlx::query(
+        "insert into orders
+             (id, tenant_id, participation_id, offering_id, verdict_id, status, tokens,
+              price_per_token_minor, currency, client_ref, decided_at)
+         values ($1::uuid,$2::uuid,$3::uuid,$4,$5,'accepted',100,100,'GBP',$6, now())",
+    )
+    .bind(&order)
+    .bind(tenant)
+    .bind(&participation)
+    .bind(offering)
+    .bind(verdict)
+    .bind(format!("C1-{n}"))
+    .execute(owner)
+    .await
+    .expect("the accepted order");
+    verdict
+}
+
+/// Writes a verdict reference into the settle job's params, as the seam will.
+async fn carry_verdict(owner: &sqlx::PgPool, job: uuid::Uuid, verdict: uuid::Uuid) {
+    let written = sqlx::query(
+        "update chain_jobs
+            set params = params || jsonb_build_object('verdictId', $2::text, 'outcome', 'approved')
+          where id = $1",
+    )
+    .bind(job)
+    .bind(verdict)
+    .execute(owner)
+    .await
+    .expect("carry the verdict in the job's params");
+    assert_eq!(written.rows_affected(), 1, "the settle job seed planted");
+}
+
+/// R-10 (chain chore 1), decoy (a)'s birth half — THE ORDER'S VERDICT RIDES THE
+/// SETTLE JOB AND IS WRITTEN ON THE SETTLEMENT AT BIRTH.
+///
+/// The settlement row is born in the gateway, so the verdict the app recorded
+/// at acceptance has to travel in the job to reach it. Every precondition is
+/// met here, so the runner gets as far as `begin_settlement` — the row — and
+/// then fails dialling the dead node, which is after what this asserts.
+#[tokio::test]
+async fn a_settle_job_carrying_an_allowed_verdict_births_its_settlement_with_it() {
+    let Some((chain_url, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let (tenant, job) = seed(&owner, 7, true, true).await;
+    let verdict = an_accepted_order(&owner, 7, &tenant).await;
+    carry_verdict(&owner, job, verdict).await;
+
+    drain(&chain_url, job)
+        .await
+        .expect("the settle job was claimed");
+
+    let (_, _, _, _, order) = ids(7);
+    let born: Vec<(Option<uuid::Uuid>, Option<bool>)> = sqlx::query_as(
+        "select verdict_id, verdict_allowed from chain_settlements where order_id = $1::uuid",
+    )
+    .bind(&order)
+    .fetch_all(&owner)
+    .await
+    .expect("the settlement");
+    assert_eq!(
+        born,
+        vec![(Some(verdict), Some(true))],
+        "the settlement is born carrying the order's verdict, allowed"
+    );
+    sweep(&owner, &tenant).await;
+}
+
+/// …AND A VERDICT THE TENANT DOES NOT HOLD IS A FAULT NAMED BY ITS CONSTRAINT,
+/// NEVER A WAIT. The composite FK `(tenant_id, verdict_id, verdict_allowed)`
+/// refuses it at the insert, so no row is born and the job fails saying why;
+/// deferring it would retry a defect for ever.
+#[tokio::test]
+async fn a_settle_job_naming_a_verdict_its_tenant_does_not_hold_fails_naming_the_constraint() {
+    let Some((chain_url, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    let (tenant, job) = seed(&owner, 8, true, true).await;
+    an_accepted_order(&owner, 8, &tenant).await;
+    // A verdict that exists nowhere: the order is real, the reference is not.
+    carry_verdict(&owner, job, uuid::Uuid::new_v4()).await;
+
+    drain(&chain_url, job)
+        .await
+        .expect("the settle job was claimed");
+
+    let (state, _, why) = job_row(&owner, job).await;
+    assert_eq!(
+        state, "failed",
+        "a refused verdict is a fault, never a deferral"
+    );
+    let why = why.unwrap_or_default();
+    assert!(
+        why.contains("chain_settlements_tenant_verdict_fk"),
+        "the failure names the constraint that refused it: {why}"
+    );
+    let (_, _, _, _, order) = ids(8);
+    let rows: i64 =
+        sqlx::query_scalar("select count(*) from chain_settlements where order_id = $1::uuid")
+            .bind(&order)
+            .fetch_one(&owner)
+            .await
+            .expect("count");
+    assert_eq!(
+        rows, 0,
+        "no settlement is born against a verdict the tenant does not hold"
+    );
+    sweep(&owner, &tenant).await;
 }

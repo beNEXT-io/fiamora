@@ -232,12 +232,19 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       "open on subscan",
       `mediator_affirmation · block 7000011 · extrinsic ${ev(2)} · SettlementStatusUpdated, ConfidentialAssets(MediatorAffirmed · observed ${stamp(W.at(3.3))} UTC`,
       "open on subscan",
-      "decision recorded: SETTLE · allowed — the settlement-time verdict",
+      "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
       "prior decisions and holds: none",
       "open exception on this asset: none — the audit's checks arrive in C3",
       ACT_NEXT,
       "close the case file",
     ]);
+    // CHAIN CHORE 1, decoy (e)'s case-file half: the issuance's decision is
+    // the platform affirming against a verdict (level 1), never "the
+    // settlement-time verdict" — R-10's raise signs against the order's.
+    expect(said.filter((line) => line.startsWith("decision recorded:"))).toEqual([
+      "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
+    ]);
+    expect(said.some((line) => line.endsWith("— the settlement-time verdict"))).toBe(false);
     expect(anchors(html)).toContainEqual(["https://polymesh-testnet.subscan.io/block/7000010", "open on subscan"]);
     expect(anchors(html)).toContainEqual([`${here(slug, W.assets.b.id)}?tab=mediate`, "close the case file"]);
     // The queue stays above the case: opening one hides nothing.

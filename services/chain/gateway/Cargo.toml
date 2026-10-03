@@ -196,6 +196,14 @@ serde = ["dep:serde", "polymesh-api-client/serde", "codec/serde", "dep:serde-big
 # `--features harness`; ship without it.
 harness = []
 
+# `namespace-check` — THE GATE'S COUNT, AFTER THE SUITE (chain chore 1, R-2).
+#
+# `tests/namespace_clean.rs` counts what remains of the interpreter fixtures'
+# `aa11bb00-` namespace on the gate database. It is meaningful only once the
+# whole of `cargo test` has finished, so it is compiled only with this feature
+# and `pnpm chain:rust` runs it as a step of its own after the bare run.
+namespace-check = []
+
 # ISSUE #95 REMOVED THE FEATURE THAT USED TO LIVE HERE.
 #
 # `live-metadata` switched `polymesh-api` to `download_metadata` — codegen from a
