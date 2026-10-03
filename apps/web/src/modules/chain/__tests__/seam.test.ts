@@ -412,6 +412,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
             assetId: ASSET_A,
             legalEntityId: ENTITY_A,
             legs: [{ participationId: PARTICIPATION, tokens }],
+            verdict: { verdictId: VERDICT, outcome: "approved" },
           },
         );
         expect(isRefusal(result) && result.code, `tokens=${tokens}`).toBe("LegNotPositive");
@@ -438,6 +439,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
           { participationId: PARTICIPATION, tokens: 60n },
           { participationId: "0d000000-0000-4000-8000-0000000000ab", tokens: 40n },
         ],
+        verdict: { verdictId: VERDICT, outcome: "approved" as const },
       };
       const result = await seam.settle(
         { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d3" },
@@ -458,7 +460,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // the worker would meet it holding an index into an empty array.
       const result = await seam.settle(
         { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d4" },
-        { assetId: ASSET_A, legalEntityId: ENTITY_A, legs: [] },
+        { assetId: ASSET_A, legalEntityId: ENTITY_A, legs: [], verdict: { verdictId: VERDICT, outcome: "approved" } },
       );
       expect(isRefusal(result) && result.code).toBe("MultiLegNotSupported");
     });

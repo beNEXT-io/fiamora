@@ -19,6 +19,7 @@
  * more. Inventing a richer view now would be inventing PR 5's design without
  * PR 5's screen in front of it.
  */
+import type { VerdictOutcome } from "./refs";
 
 /** `chainAssetFor(assetRef)` — the chain identity of a domain asset. */
 /**
@@ -306,6 +307,14 @@ export interface SettlementIntent {
    */
   readonly legalEntityId: string;
   readonly legs: readonly SettlementLegIntent[];
+  /**
+   * THE VERDICT THAT ACCEPTED THE ORDER, by reference and by its named letter
+   * (chain chore 1, R-10). The settlement row is born in the gateway, so the
+   * reference travels in the job and is written on the row there — where the
+   * composite FK `(tenant_id, verdict_id, verdict_allowed)` judges it at the
+   * insert. This module carries it and never reads it (C28).
+   */
+  readonly verdict: { readonly verdictId: string; readonly outcome: VerdictOutcome };
 }
 
 /**

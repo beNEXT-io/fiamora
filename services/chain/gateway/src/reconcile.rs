@@ -566,11 +566,19 @@ pub async fn record_investor_account(
 /// Idempotent on the order: `chain_settlements_order_key` is unique where
 /// `order_id is not null`, so a second raise converges on the first row — which
 /// is C32 enforced by the schema rather than by the caller remembering.
+///
+/// THE VERDICT RIDES THE BIRTH (chain chore 1, R-10): the order's verdict and
+/// its letter are inserted with the row, FK-checked there. The converge branch
+/// returns an existing row AS IT IS — a row born before this chore keeps no
+/// verdict, and the operator's recovery is its path, not a back-fill here.
 pub async fn begin_settlement(
     db: &ChainDb,
     tenant_id: Uuid,
     order_id: Uuid,
     chain_asset_id: Uuid,
+    // THE ORDER'S VERDICT AND ITS LETTER (chain chore 1, R-10), or `None` for a
+    // job queued before it — whose settlement is born as before, with none.
+    verdict: Option<(Uuid, bool)>,
 ) -> Result<SettlementRow> {
     db.with_tenant(tenant_id, move |tx| {
         Box::pin(async move {
@@ -585,18 +593,44 @@ pub async fn begin_settlement(
                 return Ok(row);
             }
 
+            // THE VERDICT IS WRITTEN AS THE ROW IS BORN, and the composite FK
+            // `(tenant_id, verdict_id, verdict_allowed)` judges it HERE: a
+            // verdict that is absent, another tenant's, or that said something
+            // else refuses the insert. That is a FAULT named by its constraint
+            // — never a wait: the verdict precedes the intent by construction,
+            // so its absence is a defect in whatever raised the job.
+            let (verdict_id, verdict_allowed) = match verdict {
+                Some((id, allowed)) => (Some(id), Some(allowed)),
+                None => (None, None),
+            };
             let row = sqlx::query_as::<_, SettlementRow>(
                 "insert into chain_settlements
-                     (tenant_id, origin, order_id, domain_state, chain_asset_id)
-                 values ($1, 'platform', $2, 'pending', $3)
+                     (tenant_id, origin, order_id, domain_state, chain_asset_id,
+                      verdict_id, verdict_allowed)
+                 values ($1, 'platform', $2, 'pending', $3, $4, $5)
                  returning id, settlement_ref, domain_state",
             )
             .bind(tenant_id)
             .bind(order_id)
             .bind(chain_asset_id)
+            .bind(verdict_id)
+            .bind(verdict_allowed)
             .fetch_one(&mut **tx)
             .await
-            .context("insert chain_settlements")?;
+            .map_err(|e| {
+                let refused_by = match &e {
+                    sqlx::Error::Database(db_err) => db_err.constraint().map(str::to_string),
+                    _ => None,
+                };
+                match refused_by {
+                    Some(constraint) => anyhow::Error::new(e).context(format!(
+                        "insert chain_settlements — REFUSED by {constraint}: the settle job \
+                         carries a verdict this tenant does not hold, or one that said \
+                         something else; no settlement is born against it"
+                    )),
+                    None => anyhow::Error::new(e).context("insert chain_settlements"),
+                }
+            })?;
             Ok(row)
         })
     })

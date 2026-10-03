@@ -1755,6 +1755,9 @@ async fn run_settle_job(
     let entity: uuid::Uuid = crate::jobs::string_param(params, "legalEntityId")?
         .parse()
         .context("params.legalEntityId is not a uuid")?;
+    // THE ORDER'S VERDICT (chain chore 1, R-10), written on the settlement as it
+    // is born so the mediator's affirmation has a verdict to sign against.
+    let verdict = settle_verdict(params)?;
 
     let tenant = job.tenant_id;
     let checked: SettlePrecondition = db
@@ -1857,7 +1860,7 @@ async fn run_settle_job(
     // THE ROW BEFORE THE EXTRINSIC (C32, and #116's discipline). `origin =
     // 'platform'` with the order id — the biconditional CHECK's first live rows.
     let settlement =
-        crate::reconcile::begin_settlement(db, tenant, order_id, chain_asset_id).await?;
+        crate::reconcile::begin_settlement(db, tenant, order_id, chain_asset_id, verdict).await?;
     settlement_ref = settlement.settlement_ref.clone().or(settlement_ref);
     println!("  chain_settlements {} — order {order_id}", settlement.id);
 
@@ -1980,6 +1983,38 @@ async fn run_settle_job(
         settlement_ref.map(hex::encode).unwrap_or_default()
     );
     Ok(JobOutcome::Done)
+}
+
+/// THE VERDICT A SETTLE JOB CARRIES — chain chore 1, R-10.
+///
+/// The app carries the verdict that accepted the order — `verdictId`, and its
+/// letter as `outcome` — so the settlement can be born carrying it: the row is
+/// born HERE, and nothing else could put a verdict on it before the mediator's
+/// affirmation needs one. The outcome is parsed by name, as the mediate runner
+/// parses it: a third value is refused, never coerced.
+///
+/// BOTH OR NEITHER. A settle job queued before this chore carries neither, and
+/// it is still a settle job: its settlement is born without a verdict, exactly
+/// as before, and the operator's recovery (`platform-affirm.mts`) is its path to
+/// a mediator's affirmation. Half a verdict is not a command anyone wrote — it
+/// fails, naming what is missing.
+fn settle_verdict(params: Option<&serde_json::Value>) -> Result<Option<(uuid::Uuid, bool)>> {
+    let has = |name: &str| params.and_then(|p| p.get(name)).is_some();
+    match (has("verdictId"), has("outcome")) {
+        (false, false) => Ok(None),
+        (true, true) => {
+            let verdict: uuid::Uuid = crate::jobs::string_param(params, "verdictId")?
+                .parse()
+                .context("params.verdictId is not a uuid")?;
+            let outcome = VerdictOutcome::parse(crate::jobs::string_param(params, "outcome")?)?;
+            Ok(Some((verdict, outcome.allowed())))
+        }
+        _ => anyhow::bail!(
+            "a settle job's params carry half a verdict — `verdictId` and `outcome` travel \
+             together or not at all, and a reference without its letter (or a letter without \
+             its reference) is not a command anyone wrote"
+        ),
+    }
 }
 
 /// Runs one claimed tokenize job to completion.
