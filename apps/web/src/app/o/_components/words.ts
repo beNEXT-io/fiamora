@@ -256,10 +256,18 @@ export function caseFileView(file: CaseFile): CaseFileView {
           chain: `the chain: ${file.chainStatus === null ? "no status published yet" : chainStatusWords(file.chainStatus)}`,
         }
       : null;
+  // AN ISSUANCE ALLOWED IS THE PLATFORM AFFIRMING (chain chore 1, R-10):
+  // level 1 signs a clean case against the verdict the action names — INVEST
+  // at order time, SETTLE where the operator's recovery judged at settlement
+  // time. A refusing one is never auto-affirmed (the ratchet); only the
+  // operator's own hand (`platform-reject.mts`) records one, so it reads as
+  // the operator's refusal and never as "affirmed".
   const decision = !decided
     ? CASE_WORDS.noDecision
     : `decision recorded: ${decided.action} · ${decided.allowed ? "allowed" : "refused"} — ` +
-      (file.kind === "issuance" ? "the settlement-time verdict" : `the operator's ${decided.allowed ? "verdict" : "refusal"}`);
+      (file.kind === "issuance" && decided.allowed
+        ? "the platform affirmed against it (level 1)"
+        : `the operator's ${decided.allowed ? "verdict" : "refusal"}`);
 
   return {
     heading: `${CASE_WORDS.caseFile} · ${file.kind} · ${file.state}`,

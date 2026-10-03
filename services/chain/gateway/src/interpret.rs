@@ -1067,20 +1067,61 @@ async fn raise_custody_job(
     settlement_id: Uuid,
     kind: &str,
     domain_ref: &str,
+    // THE INTENT THE RUNNER READS, when the act needs more than its reference —
+    // `mediate`'s verdict and outcome (chain chore 1, R-10). The custody acts
+    // raised before it carry none.
+    params: Option<serde_json::Value>,
 ) -> Result<()> {
     sqlx::query(
-        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id)
-         values ($1, $2, $3::text, 'queued', $4)
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id, params)
+         values ($1, $2, $3::text, 'queued', $4, $5)
          on conflict (kind, domain_ref) where state <> 'failed' do nothing",
     )
     .bind(tenant_id)
     .bind(kind)
     .bind(domain_ref)
     .bind(settlement_id)
+    .bind(params)
     .execute(&mut **tx)
     .await
     .with_context(|| format!("raise the {kind} obligation"))?;
     Ok(())
+}
+
+/// IS THE MEDIATOR'S AFFIRMATION DUE — R-10 (chain chore 1). The verdict to
+/// sign against, or `None`.
+///
+/// ONE READ, beside `is_ours_to_act_on` rather than a widening of it: our own
+/// settlement (`origin = 'platform'`), carrying a verdict that allowed it, whose
+/// leg reads BOTH parties affirmed and the mediator still pending. The leg row,
+/// not the event, so whichever affirmation completes the pair finds it — and a
+/// leg the mediator has already answered raises nothing further.
+async fn mediation_due(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    settlement_id: Uuid,
+    leg_id: i32,
+) -> Result<Option<Uuid>> {
+    let verdict: Option<Uuid> = sqlx::query_scalar(
+        "select s.verdict_id
+           from chain_settlements s
+           join chain_settlement_legs l
+             on l.tenant_id = s.tenant_id and l.settlement_id = s.id
+          where s.id = $1
+            and l.leg_id = $2
+            and s.origin = 'platform'
+            and s.verdict_id is not null
+            and s.verdict_allowed
+            and l.sender_status = 'affirmed'
+            and l.receiver_status = 'affirmed'
+            and l.mediator_status = 'pending'",
+    )
+    .bind(settlement_id)
+    .bind(i16::try_from(leg_id).context("leg id does not fit a smallint")?)
+    .fetch_optional(&mut **tx)
+    .await
+    .context("is the mediator's affirmation due")?
+    .flatten();
+    Ok(verdict)
 }
 
 /// IS THIS SETTLEMENT ONE WE RAISED — ruling 42(a), and P53's negative.
@@ -1139,6 +1180,7 @@ async fn apply_one(
                     r.settlement_id,
                     "affirm",
                     &format!("{}:sender", r.settlement_id),
+                    None,
                 )
                 .await?;
                 // A RAISE IS A BUCKET (F-D2), and this settlement is touched.
@@ -1187,8 +1229,44 @@ async fn apply_one(
                     r.settlement_id,
                     "affirm",
                     &format!("{}:receiver", r.settlement_id),
+                    None,
                 )
                 .await?;
+            }
+
+            // BOTH PARTIES HAVE AFFIRMED, SO OUR MEDIATOR MAY — R-10 (chain chore 1).
+            //
+            // The mediator's affirmation is the last of the three, and it is
+            // raised by whichever party's affirmation completes the pair — read
+            // from the LEG ROW, not the event, so a receiver-first history raises
+            // it too, once. Only our own settlement, carrying a verdict that
+            // ALLOWED it, written at its birth from the order that accepted it: a
+            // refusing verdict is never auto-affirmed (the ratchet, I-14), a row
+            // born before this chore carries none and raises nothing, and a
+            // stranger's settlement is not ours to mediate on our own initiative.
+            //
+            // NOT AT `SettlementCreated`: the drain claims `mediate` before
+            // `affirm`, so a raise at creation would sign the mediator first —
+            // and keeping one obligation of ours in flight at a time is the
+            // sequence the affirmations above already keep.
+            //
+            // Keyed `<settlementId>:<verdictId>`, the shape `seam.mediate` keys,
+            // so `chain_jobs_idempotency_key` makes a replay raise nothing more.
+            if status == "affirmed" && matches!(party, Party::Sender | Party::Receiver) {
+                if let Some(verdict) = mediation_due(tx, r.settlement_id, leg_id).await? {
+                    raise_custody_job(
+                        tx,
+                        r.tenant_id,
+                        r.settlement_id,
+                        "mediate",
+                        &format!("{}:{verdict}", r.settlement_id),
+                        Some(serde_json::json!({
+                            "verdictId": verdict.to_string(),
+                            "outcome": "approved",
+                        })),
+                    )
+                    .await?;
+                }
             }
 
             // A MEDIATOR REJECTION IS THE SETTLEMENT'S ANSWER, not just the
@@ -1284,6 +1362,7 @@ async fn apply_one(
                         r.settlement_id,
                         "revert",
                         &format!("{}:{side}", r.settlement_id),
+                        None,
                     )
                     .await?;
                 }
@@ -1530,14 +1609,22 @@ async fn apply_one(
                 1 => {
                     if is_ours_to_act_on(tx, r.settlement_id).await? {
                         let reference = r.settlement_id.to_string();
-                        raise_custody_job(tx, r.tenant_id, r.settlement_id, "claim", &reference)
-                            .await?;
+                        raise_custody_job(
+                            tx,
+                            r.tenant_id,
+                            r.settlement_id,
+                            "claim",
+                            &reference,
+                            None,
+                        )
+                        .await?;
                         raise_custody_job(
                             tx,
                             r.tenant_id,
                             r.settlement_id,
                             "counter_update",
                             &reference,
+                            None,
                         )
                         .await?;
                         // A RAISE IS A BUCKET (F-D2): Executed raised the claim and
