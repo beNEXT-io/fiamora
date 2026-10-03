@@ -2188,8 +2188,9 @@ pub async fn serve() -> Result<()> {
 
     // Immediately, so the panel has a report before the first minute elapses.
     let mut last_full_report = std::time::Instant::now() - Duration::from_secs(3600);
-    // Set once, by a gap the node cannot fill. See the cycle below.
-    let mut watcher_halted = false;
+    // Set by a gap the node cannot fill, and retried on a long backoff until
+    // the node fills it (R-8). See the cycle below and `WatchHalt`.
+    let mut watch_halt = WatchHalt::new();
 
     loop {
         // THE PULSE, every cycle. Staleness is how a stopped worker shows on the
@@ -2247,31 +2248,60 @@ pub async fn serve() -> Result<()> {
         // deliberately: one process doing one thing at a time is also what keeps
         // two DART operations from overlapping, and the doc comment above about
         // "the subscription arrives with PR 8" is now this.
-        if watcher_halted {
-            // Said ONCE, not every five seconds. A halt that floods the log is a
-            // halt nobody reads.
-        } else if let Err(e) = watch_cycle(&db, &config, &master).await.map(|r| {
-            // `undecided` joins the reasons to speak: a cycle that could not
-            // decide something is a cycle worth a line, even if nothing landed.
-            // A crossing speaks too: the boundary line is the measurement
-            // even when the blocks around it harvested nothing (PR 9b).
-            if !r.crossings.is_empty()
-                || (r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0))
-            {
-                report_cycle(&r);
-            }
-        }) {
-            let text = format!("{e:#}");
-            if text.contains("HALTED") {
-                eprintln!("\n════ THE WATCHER HAS HALTED ════");
-                eprintln!("{text}");
-                eprintln!("The drain keeps running; chain-derived state is now STALE.");
-                eprintln!("════════════════════════════════\n");
-                watcher_halted = true;
-            } else {
-                // Ordinary faults — a dropped socket, a slow node — are retried
-                // next cycle. Only a gap halts.
-                eprintln!("watch cycle failed (will retry): {text}");
+        //
+        // HALTED, it is QUIET between retries — the banner is said ONCE, not
+        // every five seconds, because a halt that floods the log is a halt
+        // nobody reads — and tried again when `WatchHalt` says a retry is due,
+        // from the same cursor. The drain above and the interpretation below
+        // run on every lap whatever the watch is doing.
+        let tick = watch_halt.tick(std::time::Instant::now());
+        if let HaltTick::Retry { halted_for } = tick {
+            println!(
+                "watch halted {} min ago — trying again",
+                halted_for.as_secs() / 60
+            );
+        }
+        if tick != HaltTick::Quiet {
+            match watch_cycle(&db, &config, &master).await {
+                Ok(r) => {
+                    if let Some(down) = watch_halt.resumed(std::time::Instant::now()) {
+                        println!(
+                            "the watch resumed at block {} (halted {} min)",
+                            r.from,
+                            down.as_secs() / 60
+                        );
+                    }
+                    // `undecided` joins the reasons to speak: a cycle that could
+                    // not decide something is a cycle worth a line, even if
+                    // nothing landed. A crossing speaks too: the boundary line is
+                    // the measurement even when the blocks around it harvested
+                    // nothing (PR 9b).
+                    if !r.crossings.is_empty()
+                        || (r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0))
+                    {
+                        report_cycle(&r);
+                    }
+                }
+                Err(e) => {
+                    let text = format!("{e:#}");
+                    if matches!(tick, HaltTick::Retry { .. }) {
+                        // A FAILED RETRY is one line with the fault's own text,
+                        // and the wait doubles to its bound.
+                        eprintln!("watch retry failed: {text}");
+                        watch_halt.retry_failed(std::time::Instant::now());
+                    } else if text.contains("HALTED") {
+                        if watch_halt.halted(std::time::Instant::now()) {
+                            eprintln!("\n════ THE WATCHER HAS HALTED ════");
+                            eprintln!("{text}");
+                            eprintln!("The drain keeps running; chain-derived state is now STALE.");
+                            eprintln!("════════════════════════════════\n");
+                        }
+                    } else {
+                        // Ordinary faults — a dropped socket, a slow node — are
+                        // retried next cycle. Only a gap halts.
+                        eprintln!("watch cycle failed (will retry): {text}");
+                    }
+                }
             }
         }
 
@@ -2635,6 +2665,22 @@ pub enum HaltTick {
 
 /// THE HALTED WATCH, RETRIED — R-8 (chain chore 1). A pure piece: a clock in,
 /// the next retry out.
+///
+/// The watcher halts on a GAP — a block the node cannot give, or a runtime
+/// this build must not decode — and halts loud rather than skip, because a gap
+/// in the harvest is a gap in the replay history. What it must not do is stay
+/// halted for a gap that was never real: a public RPC behind a balancer at two
+/// heads can answer "no such block" once for a block it has. So `serve` tries
+/// the same watch again, from the same cursor — never past the block — five
+/// minutes after the halt, the wait doubling on each failed retry to a bound
+/// of twenty minutes: a reminder every few minutes, not a flood, and no
+/// restart for a node that recovers. A runtime halt fails every retry by the
+/// same path with its fix text, and its fix is still a rebuild.
+///
+/// A FAILED CONNECT NEVER REACHES THIS. `watcher::retry_connect` makes five
+/// attempts and its exhaustion error carries no `HALTED` — asserted by
+/// `a_connect_that_fails_is_retried_with_bounded_backoff` — so `serve` reads
+/// it as an ordinary fault and tries again on the next lap.
 #[derive(Debug, Default)]
 pub struct WatchHalt {
     since: Option<std::time::Instant>,
@@ -2650,33 +2696,51 @@ impl WatchHalt {
 
     /// Not halted.
     pub fn new() -> Self {
-        todo!("chain chore 1: not built")
+        Self::default()
     }
 
     /// The watch halted at `now`. True the FIRST time — the banner — and
-    /// false while it stays halted.
+    /// false while it stays halted: a halt reported again leaves the clock
+    /// where it was, so a retry that halts again is a failed retry, not a new
+    /// halt.
     pub fn halted(&mut self, now: std::time::Instant) -> bool {
-        let _ = (now, self.since, self.next, self.backoff);
-        todo!("chain chore 1: not built")
+        if self.since.is_some() {
+            return false;
+        }
+        self.since = Some(now);
+        self.backoff = Self::FIRST_RETRY;
+        self.next = Some(now + Self::FIRST_RETRY);
+        true
     }
 
     /// What this lap does with the watch.
     pub fn tick(&self, now: std::time::Instant) -> HaltTick {
-        let _ = now;
-        todo!("chain chore 1: not built")
+        match (self.since, self.next) {
+            (None, _) => HaltTick::Watch,
+            (Some(since), Some(next)) if now >= next => HaltTick::Retry {
+                halted_for: now.saturating_duration_since(since),
+            },
+            (Some(_), _) => HaltTick::Quiet,
+        }
     }
 
-    /// A retry at `now` failed: the wait doubles, bounded.
+    /// A retry at `now` failed: the wait doubles, bounded, and runs from the
+    /// failure.
     pub fn retry_failed(&mut self, now: std::time::Instant) {
-        let _ = now;
-        todo!("chain chore 1: not built")
+        if self.since.is_none() {
+            return;
+        }
+        self.backoff = (self.backoff * 2).min(Self::MAX_RETRY);
+        self.next = Some(now + self.backoff);
     }
 
     /// A watch cycle succeeded at `now`: the halt clears. How long it lasted,
     /// or `None` when there was none.
     pub fn resumed(&mut self, now: std::time::Instant) -> Option<Duration> {
-        let _ = now;
-        todo!("chain chore 1: not built")
+        let since = self.since.take()?;
+        self.next = None;
+        self.backoff = Duration::ZERO;
+        Some(now.saturating_duration_since(since))
     }
 }
 
