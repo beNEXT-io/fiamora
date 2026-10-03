@@ -156,6 +156,12 @@ async function open(
 const words = (html: string) =>
   html
     .replace(/<[^>]+>/g, "\n")
+    // AS A READER SEES IT: React escapes an apostrophe in text as `&#x27;`
+    // (and `&`, `"`), so a line compared raw is a line compared against the
+    // escaping (C2 commit 2, declared).
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);

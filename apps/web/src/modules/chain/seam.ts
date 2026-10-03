@@ -27,8 +27,11 @@ import type {
 import type { SettlementIntent } from "./views";
 import { domainRefOf } from "./refs";
 import type {
+  AssetSettlementLegView,
+  AssetSettlementView,
   ChainAssetView,
   ChainPanelView,
+  ChainPartyRef,
   EvidenceRow,
   HoldingPosition,
   HoldingsView,
@@ -1068,6 +1071,115 @@ export class ChainSeam {
         }
         if (row.leg_id === null || row.amount === null) continue;
         const leg: JudgedLegView = { legId: row.leg_id, amount: BigInt(row.amount) };
+        bySettlement.set(row.id, { ...view, legs: [...view.legs, leg] });
+      }
+      return [...bySettlement.values()];
+    });
+  }
+
+  /**
+   * EVERY SETTLEMENT OF ONE ASSET, BOTH ORIGINS — SPEC-0005 C2, the Mediate
+   * tab's queue and case file.
+   *
+   * BY THE SETTLEMENT'S OWN ASSET, AS THE WHERE (ruling 30): the join to
+   * `chain_assets` is on the tenant AND the chain row, and the asset is the
+   * filter the database applies — never a filter applied afterwards to a
+   * tenant's whole list, which is the read a mediator of one asset must not
+   * be able to make of another's.
+   *
+   * WHO IS ON EACH LEG is answered from this module's OWN tables: a key that
+   * is an investor account names its participation, one that is an issuer
+   * account names its legal entity, and anything else is a key none of our
+   * accounts holds. Ids, not names; `platform` holds the names.
+   *
+   * The verdict travels as the runner linked it, id and outcome, as the
+   * ingested view's does; what it says is `compliance`'s to read.
+   */
+  async settlementsOfAsset(ref: AssetRef): Promise<readonly AssetSettlementView[]> {
+    return withTenant(ref.tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: chainSettlements.id,
+          origin: chainSettlements.origin,
+          orderId: chainSettlements.orderId,
+          domainState: chainSettlements.domainState,
+          settlementRef: chainSettlements.settlementRef,
+          createdAt: chainSettlements.createdAt,
+          verdictId: chainSettlements.verdictId,
+          verdictAllowed: chainSettlements.verdictAllowed,
+          rejectedAt: chainSettlements.rejectedAt,
+          ingestDisposition: chainSettlements.ingestDisposition,
+          legId: chainSettlementLegs.legId,
+          amount: chainSettlementLegs.amount,
+          senderKey: chainSettlementLegs.senderAccountKey,
+          receiverKey: chainSettlementLegs.receiverAccountKey,
+          senderStatus: chainSettlementLegs.senderStatus,
+          receiverStatus: chainSettlementLegs.receiverStatus,
+          mediatorStatus: chainSettlementLegs.mediatorStatus,
+        })
+        .from(chainSettlements)
+        .innerJoin(
+          chainAssets,
+          and(eq(chainAssets.tenantId, chainSettlements.tenantId), eq(chainAssets.id, chainSettlements.chainAssetId)),
+        )
+        // LEFT, so a settlement whose legs are not read back is still listed.
+        .leftJoin(
+          chainSettlementLegs,
+          and(
+            eq(chainSettlementLegs.tenantId, chainSettlements.tenantId),
+            eq(chainSettlementLegs.settlementId, chainSettlements.id),
+          ),
+        )
+        .where(eq(chainAssets.assetId, ref.assetId))
+        .orderBy(asc(chainSettlements.createdAt), asc(chainSettlements.id), asc(chainSettlementLegs.legId));
+
+      const investors = await tx
+        .select({ key: chainInvestorAccounts.accountPublicKey, participationId: chainInvestorAccounts.participationId })
+        .from(chainInvestorAccounts);
+      const issuers = await tx
+        .select({ key: chainIssuerAccounts.accountPublicKey, legalEntityId: chainIssuerAccounts.legalEntityId })
+        .from(chainIssuerAccounts);
+      const parties = new Map<string, ChainPartyRef>([
+        ...investors.map((a) => [a.key.toString("hex"), { kind: "investor", participationId: a.participationId }] as const),
+        ...issuers.map((a) => [a.key.toString("hex"), { kind: "issuer", legalEntityId: a.legalEntityId }] as const),
+      ]);
+      const partyOf = (key: Buffer | null): ChainPartyRef => (key ? parties.get(key.toString("hex")) : undefined) ?? { kind: "unknown" };
+
+      const byRef = await latestChainStatusByRef(tx);
+      const raised = await raisedAtByRef(tx);
+
+      const bySettlement = new Map<string, AssetSettlementView>();
+      for (const row of rows) {
+        let view = bySettlement.get(row.id);
+        if (!view) {
+          const hexRef = row.settlementRef ? row.settlementRef.toString("hex") : null;
+          view = {
+            id: row.id,
+            origin: row.origin,
+            orderId: row.orderId,
+            domainState: row.domainState as SettlementState,
+            settlementRef: hexRef ? `0x${hexRef}` : null,
+            createdAt: row.createdAt,
+            raisedAt: hexRef ? (raised.get(hexRef) ?? null) : null,
+            chainStatus: hexRef ? (byRef.get(hexRef) ?? null) : null,
+            verdictId: row.verdictId,
+            verdictAllowed: row.verdictAllowed,
+            rejectedAt: row.rejectedAt,
+            ingestDisposition: row.ingestDisposition,
+            legs: [],
+          };
+          bySettlement.set(row.id, view);
+        }
+        if (row.legId === null || row.amount === null) continue;
+        const leg: AssetSettlementLegView = {
+          legId: row.legId,
+          amount: row.amount,
+          sender: partyOf(row.senderKey),
+          receiver: partyOf(row.receiverKey),
+          senderStatus: row.senderStatus as AssetSettlementLegView["senderStatus"],
+          receiverStatus: row.receiverStatus as AssetSettlementLegView["receiverStatus"],
+          mediatorStatus: row.mediatorStatus as AssetSettlementLegView["mediatorStatus"],
+        };
         bySettlement.set(row.id, { ...view, legs: [...view.legs, leg] });
       }
       return [...bySettlement.values()];

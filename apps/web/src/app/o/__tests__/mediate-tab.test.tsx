@@ -100,6 +100,12 @@ async function open(person: Person, slug: string, assetId: string, query: Record
 const words = (html: string) =>
   html
     .replace(/<[^>]+>/g, "\n")
+    // AS A READER SEES IT: React escapes an apostrophe in text as `&#x27;`
+    // (and `&`, `"`), so a line compared raw is a line compared against the
+    // escaping (C2 commit 2, declared).
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -294,10 +300,15 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
   it("read-only, and in codes — no form, no button, and none of the investor's words on the tab or in a case", async () => {
     const forbidden = await investorWords();
     for (const query of [{ tab: "mediate" }, { tab: "mediate", case: S.sB1.id }, { tab: "mediate", case: S.sB5.id }] as Record<string, string>[]) {
-      const html = await open("priya", W.tenants.halford.slug, W.assets.b.id, query);
-      expect(html).not.toMatch(/<form\b/);
-      expect(html).not.toMatch(/<button\b/);
-      for (const word of forbidden) expect(html, `the investor's "${word}"`).not.toContain(word);
+      const page = await open("priya", W.tenants.halford.slug, W.assets.b.id, query);
+      // THE TAB, NOT THE PAGE: the header's sign-out is a form, and it is not
+      // on the tab (C2 commit 2, declared). Greedy to the last `</section>`,
+      // so a case file nested in the tab is inside what is swept.
+      const tab = page.match(/<section aria-label="Mediate"[\s\S]*<\/section>/)?.[0] ?? "";
+      expect(tab, "the Mediate tab renders").toContain(QUEUE);
+      expect(tab).not.toMatch(/<form\b/);
+      expect(tab).not.toMatch(/<button\b/);
+      for (const word of forbidden) expect(page, `the investor's "${word}"`).not.toContain(word);
     }
   });
 });

@@ -82,8 +82,11 @@ export type {
  * ══════════════════════════════════════════════════════════════════════════ */
 
 export type {
+  AssetSettlementLegView,
+  AssetSettlementView,
   ChainAssetView,
   ChainPanelView,
+  ChainPartyRef,
   EvidenceRow,
   IngestedLegView,
   IngestedSettlementView,

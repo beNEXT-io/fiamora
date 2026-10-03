@@ -421,6 +421,65 @@ export interface IngestedSettlementView {
 /** The three terminal readings of an ingest — `chain_settlements.ingest_disposition`. */
 export type IngestDisposition = "recorded" | "unindexed" | "cleared";
 
+/**
+ * WHO IS ON ONE SIDE OF A LEG, as this module can say it — SPEC-0005 C2.
+ *
+ * A key resolves to an account we provisioned — an investor's, by their
+ * participation, or an issuer's, by its legal entity — or to nothing of ours.
+ * Ids, never names: the names are `platform`'s tables, and `platform` composes
+ * them, as it composes the operator's queue.
+ */
+export type ChainPartyRef =
+  | { readonly kind: "investor"; readonly participationId: string }
+  | { readonly kind: "issuer"; readonly legalEntityId: string }
+  | { readonly kind: "unknown" };
+
+/** One leg of a settlement, with the three affirmations as the chain left them. */
+export interface AssetSettlementLegView {
+  readonly legId: number;
+  readonly amount: bigint;
+  readonly sender: ChainPartyRef;
+  readonly receiver: ChainPartyRef;
+  readonly senderStatus: "pending" | "affirmed" | "rejected" | "finalized";
+  readonly receiverStatus: "pending" | "affirmed" | "rejected" | "finalized";
+  readonly mediatorStatus: "pending" | "affirmed" | "rejected";
+}
+
+/**
+ * EVERY SETTLEMENT OF ONE ASSET, OF BOTH ORIGINS — the Mediate tab's input
+ * (SPEC-0005 C2, the charter's M-1 and M-2).
+ *
+ * Found by the settlement's OWN asset (ruling 30), never by the tenant: a
+ * tenant holds several assets, and a mediator's queue is one asset's. A
+ * report, as `IngestedSettlementView` is: the verdict appears as its
+ * reference and the outcome `link_verdict` swore to, never its content —
+ * `platform` reads that through `compliance`'s door.
+ */
+export interface AssetSettlementView {
+  readonly id: string;
+  readonly origin: "platform" | "external";
+  /** The order behind a platform settlement; null for one raised by others. */
+  readonly orderId: string | null;
+  readonly domainState: SettlementState;
+  /** `0x`-prefixed hex, or null until a proof or `SettlementCreated` names it. */
+  readonly settlementRef: string | null;
+  /** When OUR record of it was written — the database's clock. */
+  readonly createdAt: Date;
+  /** When the CHAIN raised it — `SettlementCreated`'s block time (P33), or null. */
+  readonly raisedAt: Date | null;
+  /** The chain's own latest status byte, or null until it has published one. */
+  readonly chainStatus: number | null;
+  /** The verdict the mediate runner linked, or null until it has. */
+  readonly verdictId: string | null;
+  /** As `link_verdict` wrote it beside the id. */
+  readonly verdictAllowed: boolean | null;
+  /** The chain's word: when the interpreter recorded the rejection, or null. */
+  readonly rejectedAt: Date | null;
+  readonly ingestDisposition: IngestDisposition | null;
+  /** Empty while an external settlement's legs are not read back. */
+  readonly legs: readonly AssetSettlementLegView[];
+}
+
 /** One leg of a judged external settlement — the amount is all the operator's line needs. */
 export interface JudgedLegView {
   readonly legId: number;

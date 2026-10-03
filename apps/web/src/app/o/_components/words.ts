@@ -7,11 +7,14 @@
  * render. The asset page's sentences are the brief's, verbatim, and its page
  * test asserts them as the brief has them.
  */
+import { assertCurrency, formatMoney } from "@/modules/ledger";
 import type {
   AssetOffering,
   AssetSeat,
   AssetTabId,
+  CaseParty,
   DeskCard,
+  MediationRow,
   OperatorStanding,
   SeatRole,
 } from "@/modules/platform";
@@ -45,12 +48,92 @@ export const ASSET_WORDS = {
   showGhosts: "show ghosts",
   noSeatOnAsset: "You belong to this operator but hold no seat on this asset.",
   tabs: { issue: "Issue", mediate: "Mediate", audit: "Audit" } satisfies Record<AssetTabId, string>,
-  mediate: "Mediation arrives in C2 — the queue and the case file.",
   audit: "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.",
   offerings: "Offerings",
   noOfferings: "none yet",
   issuance: "Tokenize and manage offerings on the issuance page →",
 } as const;
+
+/**
+ * THE MEDIATE TAB'S WORDS (SPEC-0005 C2): the queue's lines (M-1) — the case
+ * file's are below them. Codes and grounds, never the investor's words: this
+ * is the mediator's surface, and a state reads as its code (`pending`,
+ * `settled`, `rejected`, `reverted`), a verdict as its action and reasons.
+ */
+export const MEDIATE_WORDS = {
+  readOnly: "Read-only: the mediator's own act — affirm, refuse, hold — arrives next.",
+  queue: "Every settlement in this asset, oldest first; nothing is hidden.",
+  empty: "No settlements in this asset yet.",
+  notHeld: "not held",
+  unknownParty: "someone not on your books",
+  partiesNotRead: "parties not yet read back",
+  amountNotRead: "amount not yet read back",
+  awaiting: "awaiting a verdict",
+  noReferral: "no referral",
+} as const;
+
+/** How long a case has waited, in the largest whole unit: `12 min`, `9 h`, `3 d`. Never rounded up. */
+export function ageWords(raisedAt: Date, now: Date): string {
+  const minutes = Math.floor((now.getTime() - raisedAt.getTime()) / 60_000);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} h`;
+  return `${Math.floor(hours / 24)} d`;
+}
+
+/** A party by name, or the words for one the platform does not know. */
+export function partyWords(party: CaseParty): string {
+  return party.kind === "unknown" ? MEDIATE_WORDS.unknownParty : party.name;
+}
+
+/** `40 tokens`, `1 token`. */
+export function tokensWords(tokens: bigint): string {
+  return `${tokens.toString()} token${tokens === 1n ? "" : "s"}`;
+}
+
+/** A verdict's reasons as its codes — the operator's citation — or that it gave none. */
+export function codesWords(reasons: readonly string[]): string {
+  return reasons.length > 0 ? reasons.join(", ") : "no codes";
+}
+
+/**
+ * THE GROUNDS (M-1), from the verdict that decides the case. The referral
+ * policy is not built (W1), so nothing is referred: an issuance reads "no
+ * referral" and what the settlement-time verdict said, if anything has; a
+ * settlement raised by others reads the operator's refusal, or that it awaits
+ * one. A refusal carries its codes.
+ */
+export function groundsWords(row: Pick<MediationRow, "kind" | "verdict">): string {
+  const verdict = row.verdict;
+  if (row.kind === "issuance") {
+    if (!verdict) return `${MEDIATE_WORDS.noReferral} · not yet judged at settlement time`;
+    return verdict.allowed
+      ? `${MEDIATE_WORDS.noReferral} · allowed at settlement time`
+      : `refused at settlement time · ${codesWords(verdict.reasons)}`;
+  }
+  if (!verdict) return MEDIATE_WORDS.awaiting;
+  return `${verdict.allowed ? "allowed" : "refused"} · ${codesWords(verdict.reasons)}`;
+}
+
+/**
+ * ONE ROW OF THE QUEUE (M-1), in one line: kind · state · parties · amount ·
+ * grounds · age · held-by. An issuance's amount carries what the order agreed,
+ * through the currency registry like every amount (iron rule 1).
+ */
+export function queueRowLine(row: MediationRow, now: Date): string {
+  const parties = row.parties
+    ? `from ${partyWords(row.parties.from)} to ${partyWords(row.parties.to)}` +
+      (row.moreLegs > 0 ? ` and ${row.moreLegs} more leg${row.moreLegs === 1 ? "" : "s"}` : "")
+    : MEDIATE_WORDS.partiesNotRead;
+  const amount =
+    row.tokens === null
+      ? MEDIATE_WORDS.amountNotRead
+      : row.consideration
+        ? `${tokensWords(row.tokens)} · ${formatMoney({ amount: row.consideration.amountMinor, currency: assertCurrency(row.consideration.currency) })}`
+        : tokensWords(row.tokens);
+  return [row.kind, row.state, parties, amount, groundsWords(row), `age ${ageWords(row.raisedAt, now)}`, MEDIATE_WORDS.notHeld].join(" · ");
+}
 
 /** The roles in the order the pills and the lines read: issuer · mediator · auditor. */
 const ROLE_ORDER: readonly SeatRole[] = ["issuer", "mediator", "auditor"];

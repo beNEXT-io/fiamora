@@ -11,6 +11,7 @@ import {
   displayNameOf,
   listAssetOfferings,
   listAssetSeats,
+  listMediationQueue,
   listOrdersForOffering,
   readDeskOperator,
   resolveAsset,
@@ -18,11 +19,13 @@ import {
   tabsFor,
 } from "@/modules/platform";
 import { DeskHeader } from "../../../_components/desk-header";
+import { MediateTab } from "../../../_components/mediate-tab";
 import {
   ASSET_WORDS,
   cardLine,
   ghostLabel,
   offeringLine,
+  queueRowLine,
   seatsOnAssetLine,
   yourSeatsLine,
 } from "../../../_components/words";
@@ -34,8 +37,10 @@ import {
  * seat* where they do not; a link hides and shows the ghosts. The Issue tab
  * READS: the card's facts, the chain panel when the asset is tokenised, the
  * asset's offerings, and one link to the issuance page where Tokenize and
- * the offering forms still live. Mediate and Audit are one sentence each —
- * what C2 and C3 bring. Nothing on this page writes.
+ * the offering forms still live. The Mediate tab READS the asset's queue
+ * (SPEC-0005 C2, the charter's M-1) — every settlement of the asset, oldest
+ * first, one line each, each a plain link to its case — for the mediator seat
+ * alone; Audit is one sentence, what C3 brings. Nothing on this page writes.
  *
  * THE ROUTE NAMES THE TENANT AND THE ASSET; THE SESSION PROVES THE PERSON;
  * `resolveDesk` proves a seat or a membership at the operator, `resolveAsset`
@@ -123,6 +128,13 @@ export default async function AssetPage({
   ]);
   const { tabs, open } = tabsFor(asset.roles, requested);
 
+  // THE QUEUE, read only when the Mediate tab is open — the mediator seat on
+  // this asset is what opens it, and `listMediationQueue` asks for that seat
+  // again from the resolver's seats; a refusal there is the page's one 404.
+  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId).catch(refusalToNull) : [];
+  if (queue === null) notFound();
+  const now = new Date();
+
   let panel: ChainPanelView | null = null;
   if (open === "issue" && asset.chain) {
     // THE ORDERS THIS ASSET'S OFFERINGS HAVE PRODUCED, resolved here because
@@ -145,6 +157,8 @@ export default async function AssetPage({
     const parts = [tab ? `tab=${tab}` : null, hidden ? "ghosts=hidden" : null].filter((part) => part !== null);
     return parts.length > 0 ? `${here}?${parts.join("&")}` : here;
   };
+  const caseHref = (settlementId: string): string =>
+    `${here}?tab=mediate&case=${settlementId}${ghostsHidden ? "&ghosts=hidden" : ""}`;
   const shown = tabs.filter((tab) => tab.live || !ghostsHidden);
   const anyGhost = tabs.some((tab) => !tab.live);
 
@@ -223,7 +237,7 @@ export default async function AssetPage({
           </p>
         </section>
       ) : open === "mediate" ? (
-        <p className="text-sm">{ASSET_WORDS.mediate}</p>
+        <MediateTab rows={queue.map((row) => ({ href: caseHref(row.settlementId), text: queueRowLine(row, now) }))} />
       ) : (
         <p className="text-sm">{ASSET_WORDS.audit}</p>
       )}
