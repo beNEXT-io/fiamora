@@ -47,13 +47,94 @@
  * before sign-in learned to land by standing. Putting the demo BACK is the
  * console's "Reset the demo" (R1), not this.
  *
+ * # The platform layer (C1d) — planted on every run
+ *
+ * Halford Demo's own venue (`/m/halford-demo`, *Halford Demo*), Tom's place on
+ * it, his VERIFIED STANDING there, and one live tranche on Walkthrough
+ * Ordinaries — so a real invest on the existing pages produces a real
+ * settlement the desk can show. Standing is exactly the rows the invest page
+ * reads before it shows an offering and takes an order (`readParticipantStanding`,
+ * `listEligibleOfferings`, `submitOrder`), planted as the smoke's own investor
+ * acquires them: the invitation he redeemed, the operator's KYC case decided
+ * `approved` in GB, the GRANT_VERIFICATION verdict that judged it — written
+ * BEFORE the grant it accounts for, as `applyCaseOutcome` orders them — and the
+ * participation stamped verified, in GB, declared `professional`. His ABC
+ * participation stays as C1a planted it: joined, never verified (KYC is once
+ * per operator, B8).
+ *
+ * The tranche is pinned to a ruleset the fixture finds BY ITS DEFINITION —
+ * `compileRuleset`'s own get-or-create key — or plants: GB, professional, from
+ * one unit's price to the whole tranche's. The tree has no "current" ruleset
+ * (ADR-0016: an offering selects one at publish, and `publishOffering` refuses
+ * a "latest"), so the fixture selects its own, and its band admits the 100
+ * units of the brief's click 8. Its version takes the fixture's date.
+ *
+ * AS ROWS, NOT THROUGH THE MODULES. `createOffering`, `publishOffering`,
+ * `compileRuleset` and `applyCaseOutcome` run as the app's role in
+ * transactions of their own, so a fixture that called them could not keep its
+ * one-transaction promise — a failure after them would leave half a demo
+ * behind. The rows have the modules' shapes, and the invariants
+ * `publishOffering` enforces are checked here before the tranche is written:
+ * the asset's denomination is the tranche's currency, and the published
+ * allocations of A plus this one stay within A's supply.
+ *
+ * # The chain layer (C1d) — only with FIXTURE_CHAIN=1, and never where a gateway watches
+ *
+ * Riverside Loan Notes (B) tokenised: its `chain_assets` row, the one seat
+ * the tokenise job records (index 0, the platform key as mediator AND
+ * auditor), an issuer account for its legal entity and an investor account
+ * for Tom's Halford participation, a draft tranche on B that exists only in
+ * this layer, and FOUR SETTLEMENTS — pending·platform, settled·platform,
+ * rejected·external (its revert job failed three times on "no recorded
+ * mediator seat": the open exception of §11's auditor journey) and
+ * reverted·external — with their orders, verdicts, legs, jobs and evidence,
+ * shaped as the gateway and the platform write them. Every reference is
+ * thirty-two bytes opening with the fixture's id prefix, so no chain will
+ * ever emit one; every clock is the fixture's.
+ *
+ * WHY IT IS GUARDED: the gateway's watcher reads every
+ * `chain_assets.on_chain_asset_id` into its seat catalogue — the largest
+ * bounds the decryption search, each supply the amount search (`watcher.rs`,
+ * `seat_catalogue`) — so an invented asset is a hazard to any database a
+ * gateway USES, whether or not one is running at the moment.
+ *
+ * THE FIFTH REFUSAL, read before any write and before any BEGIN, asks two
+ * things of the database itself. FIRST, does a gateway use it? An on-chain
+ * asset the fixture did not plant could only have been written by one, so
+ * any `chain_assets` row with an on-chain id that is not the layer's own
+ * refuses the PLANT, naming the ids found (the founder's ruling of 2 Oct,
+ * after click 2 planted the layer on his database while his gateway was
+ * stopped — a heartbeat answers "is one running NOW?", and his is used
+ * whenever he starts it). The SWEEP is not refused by them, so a database
+ * that received the layer before this guard can always be cleaned. SECOND,
+ * as a belt, is one running? A heartbeat in `chain_service_status` younger
+ * than ten minutes refuses the layer — planted or swept — and when both
+ * apply, the heartbeat's sentence is the one given. Either way, one sentence
+ * that says why, and the platform layer is not run. Where the layer is
+ * planted, B's on-chain id is still chosen BELOW the largest already in the
+ * table and not in use, read not typed — on a database the guard lets
+ * through that is 1, and the choice stays as the brief's belt. The founder's
+ * database keeps its gateway and never gets this layer: its settlements come
+ * from the real path.
+ *
+ * `FIXTURE_CHAIN=sweep` removes the layer's rows and nothing else — the
+ * platform layer and the people stay — children first, with a check broader
+ * than its delete, naming what it removed. It is the fixture's second
+ * deletion, and it deletes the layer's own verdicts: lawful only because the
+ * layer is never history — refused where a gateway watches, and never planted
+ * on the founder's database.
+ *
  * # What it does not plant, and says so
  *
- * No event, no verdict, no ledger row, no chain row: these are the rows the
- * desk's list reads, not a history. Tom's participation is planted as a
- * redemption leaves it — joined, not yet verified — because standing has a KYC
- * case and a verdict behind it, and a fixture that wrote `verified_at` alone
- * would be standing with no evidence. The fuller fixture is C1d's.
+ * No event: the fixture is not history (the brief's rule), so the
+ * `VerificationStarted`, `VerificationApproved`, `CategorisationDeclared`,
+ * `RulesetCreated`, `OfferingCreated` and `OfferingPublished` events the
+ * modules would have appended are absent, and nothing that reads them reads
+ * the demo. No ledger row. No held case and no prior attestation: the tree has
+ * neither — a hold arrives with W1's decision and an attestation with W2. In
+ * the chain layer: no `chain_events` (the watcher's harvest), no
+ * `chain_holdings_events` (the projection's), no asset-anchored burst
+ * evidence, no claim or counter update after the settled settlement.
  *
  * What prints at the end is READ BACK from the database, not recited from the
  * list below.
@@ -83,6 +164,7 @@ export function deskFixture({
   slugPrefix = "",
   emailSuffix = "demo",
   tokenLabel = "desk-fixture",
+  chainCode = "RIVERB",
 } = {}) {
   const id = (group, n) => `${idPrefix}-${group}-4000-8000-0000000000${n}`;
   const operators = {
@@ -144,7 +226,208 @@ export function deskFixture({
     role,
     grantedAt: at(30 + index),
   }));
-  return { operators, people, memberships, entities, assets, marketplace, invitation, participation, seats };
+
+  // THE PLATFORM LAYER (C1d). Halford Demo's own venue, NEWER than ABC's and
+  // given the LOWER id — so a chooser listing venues by id would read it
+  // first, and only oldest-first reads "ABC Fintech · Halford Demo" (rule 16).
+  const venue = { id: id("0006", "00"), operator: "halford", name: "Halford Demo", slug: `${slugPrefix}halford-demo`, createdAt: at(40) };
+  const venueInvitation = {
+    id: id("0007", "02"),
+    person: "tom",
+    invitedBy: "martin",
+    tokenHash: createHash("sha256").update(`${tokenLabel}:tom:halford-demo`).digest("hex"),
+    createdAt: at(41),
+    expiresAt: at(41 + 7 * 24 * 60),
+    redeemedAt: at(42),
+  };
+  // The operator's case, decided: KYC is once per operator (B8). The reference
+  // is the hash of a label, not of anything a provider issued — no webhook
+  // can drive it.
+  const verification = {
+    id: id("000a", "01"),
+    person: "tom",
+    operator: "halford",
+    providerRefHash: createHash("sha256").update(`${tokenLabel}:tom:halford-demo:verification`).digest("hex"),
+    jurisdiction: "GB",
+    createdAt: at(43),
+    decidedAt: at(44),
+  };
+  const verificationVerdict = { id: id("000b", "01"), createdAt: at(44) };
+  const venueParticipation = { id: id("0008", "02"), person: "tom", investorCategory: "professional", createdAt: at(42) };
+  const offering = {
+    id: id("000d", "01"),
+    operator: "halford",
+    asset: "A",
+    name: "Walkthrough Ordinaries — Tranche 1",
+    tokensOffered: "1000",
+    pricePerTokenMinor: "150",
+    currency: "GBP",
+    createdAt: at(46),
+  };
+  // THE RULESET THE TRANCHE IS PINNED TO: GB, professional, from one unit's
+  // price to the whole tranche's — so the 100 units of the brief's click 8
+  // are inside the band. Canonical as `compileRuleset` writes a definition.
+  const ruleset = {
+    id: id("000c", "01"),
+    operator: "halford",
+    date: new Date(T0).toISOString().slice(0, 10),
+    label: "Halford Demo — professional investors in GB",
+    definition: {
+      allowedJurisdictions: ["GB"],
+      investorCategories: ["professional"],
+      minInvestment: { minor: offering.pricePerTokenMinor, currency: offering.currency },
+      maxInvestment: {
+        minor: (BigInt(offering.pricePerTokenMinor) * BigInt(offering.tokensOffered)).toString(),
+        currency: offering.currency,
+      },
+    },
+    createdAt: at(45),
+  };
+  // THE CHAIN LAYER (C1d), for B only. Its bytes are the fixture's own: a key
+  // is the hash of a label in this namespace, and a settlement reference or a
+  // block hash opens with the id prefix's four bytes — no chain will ever emit
+  // one. Clocks continue from the platform layer's.
+  const bytes = (label) => createHash("sha256").update(`${tokenLabel}:${label}`).digest();
+  const namespaced = (tag, n) => Buffer.from(`${idPrefix}${tag}${String(n).padStart(4, "0")}`.padEnd(64, "0"), "hex");
+  const chain = {
+    asset: {
+      id: id("0010", "01"),
+      asset: "B",
+      code: chainCode,
+      supply: "1000",
+      maxSeats: 2,
+      createdAt: at(60),
+      completedAt: at(61),
+    },
+    seat: { id: id("0011", "01"), index: 0, accountKey: bytes("seat:account"), encryptionKey: bytes("seat:encryption"), observedAt: at(61) },
+    issuerAccount: {
+      id: id("0012", "01"),
+      entity: "riverside",
+      accountKey: bytes("issuer:riverside:account"),
+      encryptionKey: bytes("issuer:riverside:encryption"),
+      derivationLabel: `${tokenLabel}:issuer:riverside`,
+      registeredAt: at(58),
+    },
+    investorAccount: {
+      id: id("0012", "02"),
+      person: "tom",
+      accountKey: bytes("investor:tom:account"),
+      encryptionKey: bytes("investor:tom:encryption"),
+      derivationLabel: `${tokenLabel}:investor:tom:halford-demo`,
+      registeredAt: at(59),
+    },
+    stranger: bytes("stranger:account"),
+    // A DRAFT tranche on B — pinned, so the verdicts its orders carry can name
+    // the ruleset they were judged against; draft, so no investor sees it.
+    tranche: {
+      id: id("0013", "01"),
+      asset: "B",
+      name: "Riverside Loan Notes — Tranche 1",
+      tokensOffered: "500",
+      pricePerTokenMinor: "100",
+      currency: "GBP",
+      createdAt: at(62),
+    },
+    // The four settlements, in the order the desk's journeys meet them.
+    settlements: [
+      {
+        key: "pending",
+        id: id("0015", "01"),
+        origin: "platform",
+        state: "pending",
+        ref: namespaced("c1d0", 1),
+        order: { id: id("0014", "01"), tokens: "100", clientRef: `${tokenLabel}-b-1`, createdAt: at(63) },
+        investVerdict: { id: id("0018", "01"), createdAt: at(63) },
+        leg: { amount: "100", sender: "affirmed", receiver: "pending", mediator: "pending" },
+        createdAt: at(64),
+        jobs: [{ id: id("0016", "01"), kind: "settle", state: "done", attempts: 1, createdAt: at(63), lastAttemptAt: at(64) }],
+        evidence: [{ id: id("0017", "01"), step: "create_settlement", block: 1001, events: "SettlementCreated", observedAt: at(64) }],
+      },
+      {
+        key: "settled",
+        id: id("0015", "02"),
+        origin: "platform",
+        state: "settled",
+        ref: namespaced("c1d0", 2),
+        order: { id: id("0014", "02"), tokens: "200", clientRef: `${tokenLabel}-b-2`, createdAt: at(70) },
+        investVerdict: { id: id("0018", "02"), createdAt: at(70) },
+        settleVerdict: { id: id("0018", "03"), createdAt: at(72) },
+        leg: { amount: "200", sender: "affirmed", receiver: "affirmed", mediator: "affirmed" },
+        createdAt: at(71),
+        settledAt: at(75),
+        jobs: [
+          { id: id("0016", "02"), kind: "settle", state: "done", attempts: 1, createdAt: at(70), lastAttemptAt: at(71) },
+          { id: id("0016", "03"), kind: "mediate", state: "done", attempts: 1, outcome: "affirmed", createdAt: at(72), lastAttemptAt: at(74) },
+        ],
+        evidence: [
+          { id: id("0017", "02"), step: "create_settlement", block: 1002, events: "SettlementCreated", observedAt: at(71) },
+          { id: id("0017", "03"), step: "mediator_affirmation", block: 1003, events: "SettlementStatusUpdated, ConfidentialAssets(MediatorAffirmed", observedAt: at(74) },
+        ],
+      },
+      {
+        key: "rejected",
+        id: id("0015", "03"),
+        origin: "external",
+        state: "rejected",
+        disposition: "recorded",
+        ref: namespaced("c1d0", 3),
+        refuseVerdict: { id: id("0018", "04"), createdAt: at(81) },
+        leg: { amount: "50", sender: "affirmed", receiver: "pending", mediator: "rejected" },
+        createdAt: at(80),
+        rejectedAt: at(82),
+        jobs: [
+          { id: id("0016", "04"), kind: "ingest", state: "done", attempts: 1, createdAt: at(80), lastAttemptAt: at(80) },
+          { id: id("0016", "05"), kind: "mediate", state: "done", attempts: 1, outcome: "rejected", createdAt: at(81), lastAttemptAt: at(82) },
+          // THE OPEN EXCEPTION: three attempts, and the gateway's own words.
+          { id: id("0016", "06"), kind: "revert", state: "failed", attempts: 3, lastError: "no recorded mediator seat", createdAt: at(83), lastAttemptAt: at(88) },
+        ],
+        evidence: [
+          { id: id("0017", "04"), step: "mediator_affirmation", block: 1004, events: "SettlementStatusUpdated, ConfidentialAssets(MediatorRejected", observedAt: at(82) },
+        ],
+      },
+      {
+        key: "reverted",
+        id: id("0015", "04"),
+        origin: "external",
+        state: "reverted",
+        disposition: "cleared",
+        ref: namespaced("c1d0", 4),
+        refuseVerdict: { id: id("0018", "05"), createdAt: at(91) },
+        leg: { amount: "30", sender: "pending", receiver: "pending", mediator: "rejected", senderRevertedAt: at(95) },
+        createdAt: at(90),
+        rejectedAt: at(92),
+        revertedAt: at(95),
+        jobs: [
+          { id: id("0016", "07"), kind: "ingest", state: "done", attempts: 1, createdAt: at(90), lastAttemptAt: at(90) },
+          { id: id("0016", "08"), kind: "mediate", state: "done", attempts: 1, outcome: "rejected", createdAt: at(91), lastAttemptAt: at(92) },
+          { id: id("0016", "09"), kind: "revert", state: "done", attempts: 1, createdAt: at(93), lastAttemptAt: at(95) },
+        ],
+        evidence: [
+          { id: id("0017", "05"), step: "mediator_affirmation", block: 1005, events: "SettlementStatusUpdated, ConfidentialAssets(MediatorRejected", observedAt: at(92) },
+          { id: id("0017", "06"), step: "sender_revert_affirmation", block: 1006, events: "AccountStateLeafInserted, ConfidentialAssets(SenderAffirmationReverted", observedAt: at(95) },
+        ],
+      },
+    ],
+  };
+  return {
+    operators,
+    people,
+    memberships,
+    entities,
+    assets,
+    marketplace,
+    invitation,
+    participation,
+    seats,
+    chain,
+    venue,
+    venueInvitation,
+    verification,
+    verificationVerdict,
+    venueParticipation,
+    ruleset,
+    offering,
+  };
 }
 
 /**
@@ -455,9 +738,22 @@ export async function readBack(client, fixture) {
   ).rows;
   const participations = (
     await client.query(
-      `select p.user_id, m.slug from participations p join marketplaces m on m.id = p.marketplace_id
-        where p.user_id = any($1::uuid[]) and p.tenant_id = any($2::uuid[])`,
+      `select p.user_id, m.slug, p.verified_at, p.jurisdiction, p.investor_category
+         from participations p join marketplaces m on m.id = p.marketplace_id
+        where p.user_id = any($1::uuid[]) and p.tenant_id = any($2::uuid[])
+        order by p.created_at, p.id`,
       [userIds, tenantIds],
+    )
+  ).rows;
+  const offerings = (
+    await client.query(
+      `select o.name, m.slug, m.name as venue, a.name as asset, a.total_supply::text as supply,
+              o.tokens_offered::text as tokens, o.price_per_token_minor::text as price, o.currency,
+              o.status, o.ruleset_version
+         from offerings o join marketplaces m on m.id = o.marketplace_id join assets a on a.id = o.asset_id
+        where o.tenant_id = any($1::uuid[])
+        order by o.created_at, o.id`,
+      [tenantIds],
     )
   ).rows;
   const seats = (
@@ -469,11 +765,11 @@ export async function readBack(client, fixture) {
       [userIds, tenantIds],
     )
   ).rows;
-  return { operators, assets, people, memberships, participations, seats };
+  return { operators, assets, people, memberships, participations, seats, offerings };
 }
 
 /** The lines the founder reads, from `readBack`'s rows. */
-export function describeFixture({ operators, assets, people, memberships, participations, seats }) {
+export function describeFixture({ operators, assets, people, memberships, participations, seats, offerings = [] }) {
   const lines = [];
   const pad = (text, width) => String(text).padEnd(width);
   lines.push("  operators");
@@ -488,7 +784,13 @@ export function describeFixture({ operators, assets, people, memberships, partic
       held.set(key, [...(held.get(key) ?? []), s.role]);
     }
     const belongs = memberships.filter((m) => m.user_id === p.id).map((m) => `${m.role} of ${m.operator}`);
-    const invests = participations.filter((x) => x.user_id === p.id).map((x) => `a participation on /m/${x.slug} — not a seat`);
+    const invests = participations
+      .filter((x) => x.user_id === p.id)
+      .map((x) =>
+        x.verified_at
+          ? `a participation on /m/${x.slug}, verified (${x.jurisdiction}, ${x.investor_category}) — not a seat`
+          : `a participation on /m/${x.slug} — not a seat`,
+      );
     lines.push(`    ${pad(p.display_name ?? "", 10)} ${pad(p.email, 22)} ${[...belongs, ...invests].join("; ")}`);
     if (held.size === 0) lines.push(`      ${pad("", 10)} holds no seat`);
     for (const [asset, roles] of held) {
@@ -496,15 +798,804 @@ export function describeFixture({ operators, assets, people, memberships, partic
       lines.push(`      ${pad("", 10)} ${asset} · ${ordered.join(", ")}`);
     }
   }
+  // MINOR UNITS, AS THE COLUMNS HOLD THEM: the currency registry that formats
+  // money is TypeScript, and a second formatter here would be the second money
+  // grammar iron rule 1 forbids.
+  if (offerings.length > 0) {
+    lines.push("  offerings");
+    for (const o of offerings) {
+      lines.push(
+        `    ${o.name} on /m/${o.slug} (${o.venue}) — ${o.asset}, ${o.tokens} of ${o.supply} at ${o.price} ${o.currency} minor units each, ${o.status}` +
+          (o.ruleset_version ? `, ruleset ${o.ruleset_version}` : ""),
+      );
+    }
+  }
   return lines;
+}
+
+/* ------------------------------------------------------------------ */
+/* C1d — the platform layer and the chain layer                        */
+/* ------------------------------------------------------------------ */
+
+/** What `FIXTURE_CHAIN` asks for: "off" (unset), "plant" (1), "sweep" — or null, which is not a mode. */
+export function chainMode(value) {
+  const asked = (value ?? "").trim();
+  if (asked === "") return "off";
+  if (asked === "1") return "plant";
+  if (asked === "sweep") return "sweep";
+  return null;
+}
+
+/**
+ * THE FIFTH REFUSAL, pure: why the chain layer may not be planted or swept on
+ * this database, or null. A function of the mode, the freshest heartbeat's age
+ * in whole seconds (null when no gateway has ever reported), the instance that
+ * wrote it, the database's name, and the on-chain ids `chain_assets` holds
+ * that are not the layer's own (`foreignOnChainIds` — bigints or pg's strings,
+ * or null when not read). A live heartbeat answers first; foreign ids refuse
+ * the plant only.
+ */
+export function chainRefusal({ mode, heartbeatAgeSeconds, instance, database, foreignOnChainIds = null }) {
+  if (mode === "off") return null;
+  // NO HEARTBEAT, OR ONE OLDER THAN TEN MINUTES: no gateway is running. The
+  // epoch — the "never beaten" a version-pair writer leaves — is very old.
+  const running = heartbeatAgeSeconds !== null && heartbeatAgeSeconds !== undefined && heartbeatAgeSeconds < 600;
+  if (!running) {
+    // BUT IS ONE USED HERE? An on-chain asset the fixture did not plant was
+    // written by a gateway, which will read this table again when it next
+    // runs. It refuses the plant only — never the sweep that cleans.
+    if (mode !== "plant" || !foreignOnChainIds || foreignOnChainIds.length === 0) return null;
+    const named = foreignOnChainIds
+      .map((held) => BigInt(held))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .map((held) => `#${held}`)
+      .join(", ");
+    return (
+      `FIXTURE_CHAIN=1 is refused on ${database}: chain_assets already holds ` +
+      `${foreignOnChainIds.length === 1 ? "an on-chain asset" : "on-chain assets"} the fixture did not plant — ${named} — ` +
+      `so a gateway has written here and will read here again; the fixture's chain rows are not rows this database ` +
+      `may hold, so nothing was written and the platform layer was not run.`
+    );
+  }
+  const age = heartbeatAgeSeconds < 0 ? -heartbeatAgeSeconds : heartbeatAgeSeconds;
+  const told = `${(age - (age % 60)) / 60} min ${age % 60} s ${heartbeatAgeSeconds < 0 ? "ahead of the database's clock" : "old"}`;
+  return (
+    `FIXTURE_CHAIN=${mode === "plant" ? "1" : "sweep"} is refused on ${database}: chain_service_status shows a heartbeat ` +
+    `${told} from ${instance}, so a gateway is watching this database, and its watcher's seat catalogue reads every ` +
+    `chain_assets.on_chain_asset_id and bounds its search by the largest — a fixture's chain rows are not rows this ` +
+    `database may hold or lose while it watches, so nothing was written and the platform layer was not run.`
+  );
+}
+
+/**
+ * THE FIXTURE'S ON-CHAIN ID, pure: below the largest id already in the table
+ * and not in use, from the ids `chain_assets` holds; 1 when it holds none.
+ */
+export function chooseOnChainId(ids) {
+  const taken = new Set(ids.map((held) => BigInt(held)));
+  if (taken.size === 0) return 1n;
+  let largest = 0n;
+  for (const held of taken) if (held > largest) largest = held;
+  // THE SMALLEST FREE POSITIVE ID BELOW THE LARGEST: lower than every real
+  // one wherever the real ones start above 1, and never the new largest.
+  for (let candidate = 1n; candidate < largest; candidate += 1n) {
+    if (!taken.has(candidate)) return candidate;
+  }
+  throw new Error(
+    `no on-chain id below the largest (${largest}) is free — the chain layer would raise the watcher's bound, so it is not planted`,
+  );
+}
+
+/**
+ * The platform layer, inside the caller's transaction and after `plant` — so
+ * the operators, the people and the assets carry the ids the database holds.
+ * BY NATURAL KEY, as the rest of the fixture: a row that is there is FOUND and
+ * left as it is; a row that is not is PLANTED with the fixture's id and clock.
+ * Returns the labels in the order the rows are written: `planted`, `found`,
+ * and `rows` — every label with which it was.
+ */
+export async function plantPlatformLayer(client, fixture) {
+  const report = { planted: [], found: [], rows: [] };
+  const one = async (text, values) => (await client.query(text, values)).rows[0];
+  const settle = (row, existing, label) => {
+    if (existing) row.id = existing.id;
+    (existing ? report.found : report.planted).push(label);
+    report.rows.push({ label, planted: !existing });
+    return !existing;
+  };
+  const { operators, people, assets, venue, venueInvitation, verification, verificationVerdict, venueParticipation, ruleset, offering } = fixture;
+  const halford = operators[venue.operator];
+  const tom = people[venueParticipation.person];
+  const inviter = people[venueInvitation.invitedBy];
+
+  // 1 · THE VENUE — by its address, which no other operator may hold.
+  const heldVenue = await one(`select id, tenant_id from marketplaces where slug = $1`, [venue.slug]);
+  if (heldVenue && heldVenue.tenant_id !== halford.id) {
+    throw new Error(`the marketplace address ${venue.slug} is already held by another operator — the fixture will not share it`);
+  }
+  if (settle(venue, heldVenue, `marketplace /m/${venue.slug} — ${venue.name}, of ${halford.slug}`)) {
+    await client.query(`insert into marketplaces (id, tenant_id, name, slug, created_at) values ($1, $2, $3, $4, $5)`, [
+      venue.id,
+      halford.id,
+      venue.name,
+      venue.slug,
+      venue.createdAt,
+    ]);
+  }
+
+  // 2 · THE INVITATION HE REDEEMED — a participation names one.
+  const invited = await one(`select id from invitations where token_hash = $1`, [venueInvitation.tokenHash]);
+  if (settle(venueInvitation, invited, `invitation to ${tom.email} on /m/${venue.slug}, redeemed`)) {
+    await client.query(
+      `insert into invitations
+         (id, tenant_id, marketplace_id, email, token_hash, expires_at, status, invited_by, redeemed_at, redeemed_by, created_at)
+       values ($1, $2, $3, $4, $5, $6, 'redeemed', $7, $8, $9, $10)`,
+      [
+        venueInvitation.id,
+        halford.id,
+        venue.id,
+        tom.email,
+        venueInvitation.tokenHash,
+        venueInvitation.expiresAt,
+        inviter.id,
+        venueInvitation.redeemedAt,
+        tom.id,
+        venueInvitation.createdAt,
+      ],
+    );
+  }
+
+  // 3 · THE OPERATOR'S CASE, DECIDED — his approved case here, if he has one.
+  const decided = await one(
+    `select id, decided_at, jurisdiction from kyc_cases
+      where tenant_id = $1 and user_id = $2 and status = 'approved'
+      order by decided_at desc, id desc limit 1`,
+    [halford.id, tom.id],
+  );
+  if (settle(verification, decided, `verification case of ${tom.email} at ${halford.slug} — approved, ${decided?.jurisdiction ?? verification.jurisdiction}`)) {
+    await client.query(
+      `insert into kyc_cases (id, tenant_id, user_id, status, provider_ref_hash, jurisdiction, decided_at, created_at)
+       values ($1, $2, $3, 'approved', $4, $5, $6, $7)`,
+      [verification.id, halford.id, tom.id, verification.providerRefHash, verification.jurisdiction, verification.decidedAt, verification.createdAt],
+    );
+  }
+  const caseDecidedAt = decided?.decided_at ?? verification.decidedAt;
+  const caseJurisdiction = decided?.jurisdiction ?? verification.jurisdiction;
+
+  // 4 · THE VERDICT THAT JUDGED IT, before the grant it accounts for — under
+  // the reference `applyCaseOutcome` records, so one case has one verdict.
+  const reference = `grant.verification:${verification.id}`;
+  const judged = await one(`select id from verdicts where tenant_id = $1 and reference = $2`, [halford.id, reference]);
+  if (settle(verificationVerdict, judged, `verdict GRANT_VERIFICATION for ${tom.email} at ${halford.slug} — allowed`)) {
+    await client.query(
+      `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference, created_at)
+       values ($1, $2, $3, 'GRANT_VERIFICATION', true, '[]'::jsonb, null, $4::jsonb, $5, $6)`,
+      [
+        verificationVerdict.id,
+        halford.id,
+        tom.id,
+        JSON.stringify({ caseId: verification.id, outcome: "approved", jurisdiction: caseJurisdiction }),
+        reference,
+        verificationVerdict.createdAt,
+      ],
+    );
+  }
+
+  // 5 · THE PARTICIPATION, stamped verified as the case's approval stamps it,
+  // and declared. Found unverified, it is LEFT so: the fixture updates nothing.
+  const joined = await one(
+    `select id, verified_at from participations where tenant_id = $1 and marketplace_id = $2 and user_id = $3`,
+    [halford.id, venue.id, tom.id],
+  );
+  const standingLabel = `participation of ${tom.email} on /m/${venue.slug} — verified, ${caseJurisdiction}, ${venueParticipation.investorCategory}`;
+  if (
+    settle(
+      venueParticipation,
+      joined,
+      joined && !joined.verified_at ? `${standingLabel} — FOUND NOT VERIFIED, and left so: the fixture updates nothing` : standingLabel,
+    )
+  ) {
+    await client.query(
+      `insert into participations
+         (id, tenant_id, marketplace_id, user_id, invitation_id, investor_category, jurisdiction, verified_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        venueParticipation.id,
+        halford.id,
+        venue.id,
+        tom.id,
+        venueInvitation.id,
+        venueParticipation.investorCategory,
+        caseJurisdiction,
+        caseDecidedAt,
+        venueParticipation.createdAt,
+      ],
+    );
+  }
+
+  // 6 · THE RULESET, found by its definition as `compileRuleset` finds one,
+  // else planted under the fixture's date and the next free number.
+  const definition = JSON.stringify(ruleset.definition);
+  const compiled = await one(`select id, version from rulesets where tenant_id = $1 and definition = $2::jsonb`, [halford.id, definition]);
+  if (compiled) {
+    ruleset.version = compiled.version;
+  } else {
+    const next = await one(
+      `select coalesce(max(split_part(version, '.', 2)::int), 0) + 1 as n
+         from rulesets where tenant_id = $1 and version ~ ('^' || $2 || '\\.[0-9]+$')`,
+      [halford.id, ruleset.date],
+    );
+    ruleset.version = `${ruleset.date}.${next.n}`;
+  }
+  const band = ruleset.definition;
+  if (
+    settle(
+      ruleset,
+      compiled,
+      `ruleset ${ruleset.version} at ${halford.slug} — ${band.allowedJurisdictions.join(", ")}; ${band.investorCategories.join(", ")}; ` +
+        `${band.minInvestment.minor} to ${band.maxInvestment.minor} ${band.minInvestment.currency} minor units`,
+    )
+  ) {
+    await client.query(
+      `insert into rulesets (id, tenant_id, version, definition, status, label, created_at)
+       values ($1, $2, $3, $4::jsonb, 'available', $5, $6)`,
+      [ruleset.id, halford.id, ruleset.version, definition, ruleset.label, ruleset.createdAt],
+    );
+  }
+
+  // 7 · THE LIVE TRANCHE ON A — by its name on the asset, as `publishOffering`
+  // keeps one live name per asset.
+  const asset = assets[offering.asset];
+  const tranche = await one(
+    `select id, ruleset_version from offerings where tenant_id = $1 and asset_id = $2 and lower(name) = lower($3)`,
+    [halford.id, asset.id, offering.name],
+  );
+  const pinned = tranche?.ruleset_version ?? ruleset.version;
+  const trancheLabel =
+    `offering ${offering.name} on /m/${venue.slug} — ${offering.tokensOffered} of ${asset.supply} units at ` +
+    `${offering.pricePerTokenMinor} ${offering.currency} minor units each, live, ruleset ${pinned}`;
+  if (!tranche) {
+    // `publishOffering`'s invariants, before the row is written: the asset is
+    // denominated in the tranche's currency, and what is published of it plus
+    // this tranche stays within its supply (ADR-0012 invariants 1 and 4).
+    const held = await one(`select total_supply::text as supply, denomination_currency as currency from assets where id = $1`, [asset.id]);
+    if (held.currency !== offering.currency) {
+      throw new Error(`${asset.name} is denominated in ${held.currency}, not ${offering.currency} — the tranche would be refused at publish`);
+    }
+    const published = await one(
+      `select coalesce(sum(tokens_offered), 0)::text as allocated from offerings
+        where asset_id = $1 and status in ('live', 'paused', 'completed')`,
+      [asset.id],
+    );
+    if (BigInt(published.allocated) + BigInt(offering.tokensOffered) > BigInt(held.supply)) {
+      throw new Error(
+        `${asset.name} has ${published.allocated} of ${held.supply} units published already — ${offering.tokensOffered} more would oversell it`,
+      );
+    }
+  }
+  if (settle(offering, tranche, trancheLabel)) {
+    await client.query(
+      `insert into offerings
+         (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version, created_at)
+       values ($1, $2, $3, $4, $5, 'live', $6, $7, $8, $9, $10)`,
+      [
+        offering.id,
+        halford.id,
+        asset.id,
+        venue.id,
+        offering.name,
+        offering.pricePerTokenMinor,
+        offering.currency,
+        offering.tokensOffered,
+        ruleset.version,
+        offering.createdAt,
+      ],
+    );
+  }
+
+  return report;
+}
+
+/**
+ * The chain layer for B, inside the caller's transaction and after the
+ * platform layer (its orders are Tom's, at Halford Demo's venue; its verdicts
+ * cite the platform layer's ruleset). BY NATURAL KEY again — B's chain row by
+ * its asset, a settlement by its reference, an order by its client reference,
+ * a verdict by its reference, a job by (kind, reference), an evidence row by
+ * (settlement, step) — so a second run finds every row and plants none.
+ * Returns `{ planted, found, rows, onChainAssetId, largest }`.
+ */
+export async function plantChainLayer(client, fixture) {
+  const report = { planted: [], found: [], rows: [], onChainAssetId: null, largest: null };
+  const one = async (text, values) => (await client.query(text, values)).rows[0];
+  const settle = (row, existing, label) => {
+    if (existing) row.id = existing.id;
+    (existing ? report.found : report.planted).push(label);
+    report.rows.push({ label, planted: !existing });
+    return !existing;
+  };
+  /**
+   * A ROW FOUND BY ITS NATURAL KEY MUST BE THE LAYER'S OWN. A real chain row
+   * for B, a real issuer account for its entity, a real investor account for
+   * Tom's place, a real offering of the tranche's name: the layer will not
+   * hang settlements on them, and its sweep — which deletes by the layer's own
+   * ids — could not take them back. Refused, naming the row.
+   */
+  const ours = (existing, row, what) => {
+    if (existing && existing.id !== row.id) {
+      throw new Error(`${what} is already there and is not the fixture's (${existing.id}) — the chain layer plants only rows its sweep can take back`);
+    }
+    return existing;
+  };
+  const { operators, people, entities, assets, venueParticipation, ruleset, venue, chain } = fixture;
+  const asset = assets[chain.asset.asset];
+  const halford = operators[asset.operator];
+  const tom = people[venueParticipation.person];
+  const entity = entities[asset.entity];
+
+  // 1 · B ON THE CHAIN — its id read from the table, never typed.
+  const held = ours(
+    await one(`select id, on_chain_asset_id::text as on_chain_id from chain_assets where asset_id = $1`, [asset.id]),
+    chain.asset,
+    `${asset.name}'s chain row`,
+  );
+  if (held) {
+    report.onChainAssetId = BigInt(held.on_chain_id);
+  } else {
+    const ids = (await client.query(`select on_chain_asset_id::text as id from chain_assets where on_chain_asset_id is not null`)).rows.map(
+      (row) => row.id,
+    );
+    report.onChainAssetId = chooseOnChainId(ids);
+    report.largest = ids.length === 0 ? null : ids.map((id) => BigInt(id)).reduce((a, b) => (a > b ? a : b));
+  }
+  const tokenised =
+    `${asset.name} tokenised as chain asset #${report.onChainAssetId} · ${chain.asset.code} — complete, supply ${chain.asset.supply}` +
+    (held ? "" : report.largest === null ? " (the table held no on-chain id)" : ` (below the largest in the table, ${report.largest})`);
+  if (settle(chain.asset, held, tokenised)) {
+    await client.query(
+      `insert into chain_assets
+         (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, chain_total_supply, max_seats, burst_state, created_at, completed_at)
+       values ($1, $2, $3, $4, $5, 0, $6, $6, $7, 'complete', $8, $9)`,
+      [chain.asset.id, halford.id, asset.id, report.onChainAssetId.toString(), chain.asset.code, chain.asset.supply, chain.asset.maxSeats, chain.asset.createdAt, chain.asset.completedAt],
+    );
+  }
+
+  // 2 · THE SEAT THE TOKENISE JOB RECORDS: one platform key at index 0,
+  // mediator and auditor both (`create_asset`; `seat_catalogue`'s own note).
+  const seated = await one(`select id from chain_asset_seats where chain_asset_id = $1 and seat_index = $2`, [chain.asset.id, chain.seat.index]);
+  if (settle(chain.seat, seated, `seat ${chain.seat.index} on ${chain.asset.code} — the platform key, mediator and auditor`)) {
+    await client.query(
+      `insert into chain_asset_seats (id, tenant_id, chain_asset_id, seat_index, account_key, encryption_key, is_mediator, is_auditor, observed_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, true, true, $7, $7)`,
+      [chain.seat.id, halford.id, chain.asset.id, chain.seat.index, chain.seat.accountKey, chain.seat.encryptionKey, chain.seat.observedAt],
+    );
+  }
+
+  // 3 · THE ACCOUNTS — the issuer's for B's legal entity, Tom's for his place here.
+  const issuer = ours(
+    await one(`select id from chain_issuer_accounts where legal_entity_id = $1`, [entity.id]),
+    chain.issuerAccount,
+    `an issuer account for ${entity.legalName}`,
+  );
+  if (settle(chain.issuerAccount, issuer, `issuer account for ${entity.legalName}`)) {
+    await client.query(
+      `insert into chain_issuer_accounts
+         (id, tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label, registered_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $7)`,
+      [chain.issuerAccount.id, halford.id, entity.id, chain.issuerAccount.accountKey, chain.issuerAccount.encryptionKey, chain.issuerAccount.derivationLabel, chain.issuerAccount.registeredAt],
+    );
+  }
+  const investor = ours(
+    await one(`select id from chain_investor_accounts where participation_id = $1`, [venueParticipation.id]),
+    chain.investorAccount,
+    `an investor account for ${tom.email} on /m/${venue.slug}`,
+  );
+  if (settle(chain.investorAccount, investor, `investor account for ${tom.email} on /m/${venue.slug}`)) {
+    await client.query(
+      `insert into chain_investor_accounts
+         (id, tenant_id, participation_id, account_public_key, encryption_public_key, derivation_label, registered_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $7)`,
+      [chain.investorAccount.id, halford.id, venueParticipation.id, chain.investorAccount.accountKey, chain.investorAccount.encryptionKey, chain.investorAccount.derivationLabel, chain.investorAccount.registeredAt],
+    );
+  }
+  // The keys the legs name are the accounts' AS THE DATABASE HOLDS THEM.
+  const issuerKey = (await one(`select account_public_key as key from chain_issuer_accounts where id = $1`, [chain.issuerAccount.id])).key;
+  const tomKey = (await one(`select account_public_key as key from chain_investor_accounts where id = $1`, [chain.investorAccount.id])).key;
+
+  // 4 · THE DRAFT TRANCHE ON B, which exists only in this layer.
+  const tranche = chain.tranche;
+  const drafted = ours(
+    await one(`select id from offerings where tenant_id = $1 and asset_id = $2 and lower(name) = lower($3)`, [halford.id, asset.id, tranche.name]),
+    tranche,
+    `an offering named ${tranche.name} on ${asset.name}`,
+  );
+  if (settle(tranche, drafted, `offering ${tranche.name} — draft, ${tranche.tokensOffered} at ${tranche.pricePerTokenMinor} ${tranche.currency} minor units, ruleset ${ruleset.version}`)) {
+    await client.query(
+      `insert into offerings
+         (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version, created_at)
+       values ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, $9, $10)`,
+      [tranche.id, halford.id, asset.id, venue.id, tranche.name, tranche.pricePerTokenMinor, tranche.currency, tranche.tokensOffered, ruleset.version, tranche.createdAt],
+    );
+  }
+
+  // 5 · THE FOUR SETTLEMENTS, each with what the platform and the gateway
+  // would have written around it.
+  const verdictRow = async (verdict, values, label) => {
+    const existing = await one(`select id from verdicts where tenant_id = $1 and reference = $2`, [halford.id, values.reference]);
+    if (settle(verdict, existing, label)) {
+      await client.query(
+        `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference, created_at)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9, $10)`,
+        [verdict.id, halford.id, values.subjectId, values.action, values.allowed, JSON.stringify(values.reasons), values.rulesetVersion, JSON.stringify(values.context), values.reference, verdict.createdAt],
+      );
+    }
+    return verdict.id;
+  };
+
+  for (const s of chain.settlements) {
+    const name = `${s.state} · ${s.origin}`;
+    let orderId = null;
+    if (s.order) {
+      const consideration = (BigInt(s.order.tokens) * BigInt(tranche.pricePerTokenMinor)).toString();
+      const invest = await verdictRow(
+        s.investVerdict,
+        {
+          subjectId: tom.id,
+          action: "INVEST",
+          allowed: true,
+          reasons: [],
+          rulesetVersion: ruleset.version,
+          context: {
+            offeringId: tranche.id,
+            tokens: s.order.tokens,
+            amountMinor: consideration,
+            currency: tranche.currency,
+            investorCategory: venueParticipation.investorCategory,
+            jurisdiction: "GB",
+          },
+          reference: `order.evaluated:${s.order.id}`,
+        },
+        `verdict INVEST for ${tom.email}'s order on ${tranche.name} (${name}) — allowed`,
+      );
+      const ordered = await one(`select id from orders where tenant_id = $1 and participation_id = $2 and offering_id = $3 and client_ref = $4`, [
+        halford.id,
+        venueParticipation.id,
+        tranche.id,
+        s.order.clientRef,
+      ]);
+      if (settle(s.order, ordered, `order by ${tom.email}: ${s.order.tokens} of ${tranche.name}, accepted (${name})`)) {
+        await client.query(
+          `insert into orders
+             (id, tenant_id, participation_id, offering_id, verdict_id, status, tokens, price_per_token_minor, currency, client_ref, created_at, decided_at)
+           values ($1, $2, $3, $4, $5, 'accepted', $6, $7, $8, $9, $10, $10)`,
+          [s.order.id, halford.id, venueParticipation.id, tranche.id, invest, s.order.tokens, tranche.pricePerTokenMinor, tranche.currency, s.order.clientRef, s.order.createdAt],
+        );
+      }
+      orderId = s.order.id;
+    }
+
+    const existing = await one(`select id from chain_settlements where settlement_ref = $1`, [s.ref]);
+    const label = `settlement ${s.ref.toString("hex").slice(0, 16)}… — ${name}${s.disposition ? `, ${s.disposition}` : ""}`;
+    const fresh = settle(s, existing, label);
+
+    // ITS VERDICT: the settlement-time SETTLE for the settled platform one
+    // (the reference `judgeSettlement` records), REFUSE_SETTLEMENT — no
+    // defendant, no rulebook — for the external ones; none yet for the pending.
+    let verdictId = null;
+    let verdictAllowed = null;
+    if (s.settleVerdict) {
+      verdictId = await verdictRow(
+        s.settleVerdict,
+        {
+          subjectId: tom.id,
+          action: "SETTLE",
+          allowed: true,
+          reasons: [],
+          rulesetVersion: ruleset.version,
+          context: { settlementId: s.id, orderId, offeringId: tranche.id, tokens: s.order.tokens },
+          reference: `settlement.judged:${s.id}`,
+        },
+        `verdict SETTLE on the ${name} settlement — allowed`,
+      );
+      verdictAllowed = true;
+    }
+    if (s.refuseVerdict) {
+      verdictId = await verdictRow(
+        s.refuseVerdict,
+        {
+          subjectId: null,
+          action: "REFUSE_SETTLEMENT",
+          allowed: false,
+          reasons: ["UNKNOWN_COUNTERPARTY"],
+          rulesetVersion: null,
+          context: { settlementId: s.id, legs: [{ legId: 0, sender: "ours", receiver: "unknown" }] },
+          reference: `settlement.refused:${s.id}`,
+        },
+        `verdict REFUSE_SETTLEMENT on the ${name} settlement`,
+      );
+      verdictAllowed = false;
+    }
+
+    if (fresh) {
+      await client.query(
+        `insert into chain_settlements
+           (id, tenant_id, origin, order_id, chain_asset_id, settlement_ref, domain_state, verdict_id, verdict_allowed,
+            ingest_disposition, created_at, settled_at, rejected_at, reverted_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [s.id, halford.id, s.origin, orderId, chain.asset.id, s.ref, s.state, verdictId, verdictAllowed, s.disposition ?? null, s.createdAt, s.settledAt ?? null, s.rejectedAt ?? null, s.revertedAt ?? null],
+      );
+      // ONE LEG: issuer to Tom for ours; Tom to a stranger for the external
+      // ones — Tom's account is ours, which is why a revert is ours to drive.
+      const [sender, receiver] = s.origin === "platform" ? [issuerKey, tomKey] : [tomKey, chain.stranger];
+      await client.query(
+        `insert into chain_settlement_legs
+           (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount,
+            sender_status, receiver_status, mediator_status, sender_reverted_at, created_at)
+         values ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [halford.id, s.id, sender, receiver, s.leg.amount, s.leg.sender, s.leg.receiver, s.leg.mediator, s.leg.senderRevertedAt ?? null, s.createdAt],
+      );
+    }
+
+    // ITS JOBS, under the references their producers use: `settle` by the
+    // order, `mediate` by settlement and verdict, `ingest` by the settlement,
+    // `revert` by settlement and side.
+    for (const job of s.jobs) {
+      const domainRef =
+        job.kind === "settle" ? orderId : job.kind === "mediate" ? `${s.id}:${verdictId}` : job.kind === "revert" ? `${s.id}:sender` : s.id;
+      const params =
+        job.kind === "settle"
+          ? { assetId: asset.id, legalEntityId: entity.id, participationId: venueParticipation.id, tokens: s.order.tokens }
+          : job.kind === "mediate"
+            ? { verdictId, outcome: job.outcome }
+            : null;
+      const queued = await one(`select id from chain_jobs where kind = $1 and domain_ref = $2`, [job.kind, domainRef]);
+      if (settle(job, queued, `job ${job.kind} on the ${name} settlement — ${job.state}${job.lastError ? ` after ${job.attempts} attempts: "${job.lastError}"` : ""}`)) {
+        await client.query(
+          `insert into chain_jobs
+             (id, tenant_id, kind, domain_ref, params, settlement_id, state, attempts, last_attempt_at, last_error, created_at)
+           values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)`,
+          [job.id, halford.id, job.kind, domainRef, params === null ? null : JSON.stringify(params), s.id, job.state, job.attempts, job.lastAttemptAt, job.lastError ?? null, job.createdAt],
+        );
+      }
+    }
+
+    // ITS EVIDENCE, as the gateway records an included extrinsic: the step,
+    // the chain's events in the order it emits them, and block bytes of the
+    // fixture's namespace.
+    for (const row of s.evidence) {
+      const seen = await one(`select id from chain_evidence where settlement_id = $1 and step = $2`, [s.id, row.step]);
+      if (settle(row, seen, `evidence ${row.step} on the ${name} settlement`)) {
+        const block = Buffer.from(`${s.ref.toString("hex").slice(0, 56)}${row.block.toString(16).padStart(8, "0")}`, "hex");
+        await client.query(
+          `insert into chain_evidence
+             (id, tenant_id, settlement_id, step, extrinsic_hash, block_number, block_hash, events, observed_at, created_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
+          [
+            row.id,
+            halford.id,
+            s.id,
+            row.step,
+            block,
+            row.block,
+            block,
+            `Balances(Withdraw, ConfidentialAssets(${row.events}, Balances(Deposit, TransactionPayment(TransactionFeePaid, System(ExtrinsicSuccess`,
+            row.observedAt,
+          ],
+        );
+      }
+    }
+  }
+
+  return report;
+}
+
+/**
+ * The chain layer's own sweep, inside the caller's transaction: the layer's
+ * rows and nothing else — never the platform layer, never the people —
+ * CHILDREN FIRST, by the fixture's ids and natural keys. Then a CHECK BROADER
+ * THAN THE DELETE (rule 10): every row that still bears a mark of the layer —
+ * B's chain row by its asset or its code, a settlement by its reference's
+ * namespace bytes, a leg or an account by the layer's keys, a job or a verdict
+ * naming a settlement of B, an order or a tranche on B by name. Returns
+ * `{ removed, left }`, table by table.
+ */
+export async function sweepChainLayer(client, fixture) {
+  const { operators, assets, chain } = fixture;
+  const asset = assets[chain.asset.asset];
+  const halford = operators[asset.operator];
+  const prefix = Buffer.from(chain.settlements[0].ref.subarray(0, 4));
+
+  // THE LAYER'S OWN ROWS, BY ITS OWN IDS AND BYTES — a row it found and
+  // refused to own was never planted, so there is nothing of anyone else's
+  // here to take.
+  const settlementIds = (
+    await client.query(`select id from chain_settlements where settlement_ref = any($1::bytea[]) or chain_asset_id = $2`, [
+      chain.settlements.map((s) => s.ref),
+      chain.asset.id,
+    ])
+  ).rows.map((row) => row.id);
+  const orderIds = chain.settlements.filter((s) => s.order).map((s) => s.order.id);
+  const verdictIds = chain.settlements.flatMap((s) => [s.investVerdict, s.settleVerdict, s.refuseVerdict].filter(Boolean).map((v) => v.id));
+  const jobIds = chain.settlements.flatMap((s) => s.jobs.map((job) => job.id));
+
+  const removed = {};
+  const remove = async (table, text, values) => {
+    removed[table] = (await client.query(text, values)).rowCount ?? 0;
+  };
+  await remove("chain_evidence", `delete from chain_evidence where settlement_id = any($1::uuid[]) or chain_asset_id = $2`, [settlementIds, chain.asset.id]);
+  await remove("chain_jobs", `delete from chain_jobs where id = any($1::uuid[]) or settlement_id = any($2::uuid[])`, [jobIds, settlementIds]);
+  await remove("chain_settlement_legs", `delete from chain_settlement_legs where settlement_id = any($1::uuid[])`, [settlementIds]);
+  await remove("chain_settlements", `delete from chain_settlements where id = any($1::uuid[])`, [settlementIds]);
+  await remove("orders", `delete from orders where id = any($1::uuid[])`, [orderIds]);
+  await remove("verdicts", `delete from verdicts where id = any($1::uuid[])`, [verdictIds]);
+  await remove("offerings", `delete from offerings where id = $1`, [chain.tranche.id]);
+  await remove("chain_investor_accounts", `delete from chain_investor_accounts where id = $1`, [chain.investorAccount.id]);
+  await remove("chain_issuer_accounts", `delete from chain_issuer_accounts where id = $1`, [chain.issuerAccount.id]);
+  await remove("chain_asset_seats", `delete from chain_asset_seats where chain_asset_id = $1`, [chain.asset.id]);
+  await remove("chain_assets", `delete from chain_assets where id = $1`, [chain.asset.id]);
+
+  // BROADER THAN THE DELETE (rule 10): by the layer's MARKS, not its ids — its
+  // code, its key bytes, its references' namespace bytes, its tranche's name,
+  // its client references, the settlements its verdicts and jobs name.
+  const left = (
+    await client.query(
+      `select
+         (select count(*) from chain_assets where code = $1 or id = $2)::int as chain_assets,
+         (select count(*) from chain_asset_seats where encryption_key = $3 or chain_asset_id = $2)::int as chain_asset_seats,
+         (select count(*) from chain_issuer_accounts where account_public_key = $4)::int as chain_issuer_accounts,
+         (select count(*) from chain_investor_accounts where account_public_key = $5)::int as chain_investor_accounts,
+         (select count(*) from chain_settlements where substring(settlement_ref from 1 for 4) = $6)::int as chain_settlements,
+         (select count(*) from chain_settlement_legs
+           where sender_account_key = any($7::bytea[]) or receiver_account_key = any($7::bytea[]))::int as chain_settlement_legs,
+         (select count(*) from chain_jobs where id = any($8::uuid[]) or domain_ref like any($9::text[]))::int as chain_jobs,
+         (select count(*) from chain_evidence where substring(block_hash from 1 for 4) = $6)::int as chain_evidence,
+         (select count(*) from offerings where asset_id = $10 and lower(name) = lower($11))::int as offerings,
+         (select count(*) from orders where tenant_id = $12 and client_ref = any($13::text[]))::int as orders,
+         (select count(*) from verdicts
+           where id = any($14::uuid[]) or (tenant_id = $12 and (context->>'settlementId') = any($15::text[])))::int as verdicts`,
+      [
+        chain.asset.code,
+        chain.asset.id,
+        chain.seat.encryptionKey,
+        chain.issuerAccount.accountKey,
+        chain.investorAccount.accountKey,
+        prefix,
+        [chain.issuerAccount.accountKey, chain.investorAccount.accountKey, chain.stranger],
+        jobIds,
+        [...settlementIds, ...chain.settlements.map((s) => s.id), ...orderIds].map((id) => `${id}%`),
+        asset.id,
+        chain.tranche.name,
+        halford.id,
+        chain.settlements.filter((s) => s.order).map((s) => s.order.clientRef),
+        verdictIds,
+        [...settlementIds, ...chain.settlements.map((s) => s.id)],
+      ],
+    )
+  ).rows[0];
+  return { removed, left };
+}
+
+/**
+ * THE WHOLE RUN ON ONE CLIENT — what `main` calls, and what the tests drive.
+ *
+ * With `chain` other than "off", THE FIFTH REFUSAL COMES FIRST, BEFORE ANY
+ * WRITE AND BEFORE ANY `BEGIN`: the freshest heartbeat in
+ * `chain_service_status` is read and judged by `chainRefusal`, and a refusal
+ * returns its sentence with nothing sent but that read — the platform layer
+ * is not run either. Then ONE transaction: the desk's rows (`plant`), the
+ * platform layer, the chain layer when asked, the read-back and the tidy-up;
+ * or, for "sweep", the chain layer's sweep and nothing else. A failure rolls
+ * the whole of it back and is rethrown.
+ *
+ * Returns `{ refused, lines, report }`: the sentence when refused, else the
+ * lines `main` prints and what each part did.
+ */
+export async function runFixture(client, fixture, { chain = "off", database }) {
+  if (chain !== "off") {
+    // FIRST THE TABLE, for the plant: every on-chain asset that is not the
+    // layer's own row — a gateway's, by the only thing that could have
+    // written it. Then the heartbeat. Both before any BEGIN.
+    const foreign =
+      chain === "plant"
+        ? (
+            await client.query(
+              `select on_chain_asset_id::text as id from chain_assets
+                where on_chain_asset_id is not null and id <> $1
+                order by on_chain_asset_id`,
+              [fixture.chain.asset.id],
+            )
+          ).rows.map((row) => row.id)
+        : null;
+    const { rows } = await client.query(
+      `select instance, extract(epoch from (now() - heartbeat_at))::int as age
+         from chain_service_status order by heartbeat_at desc limit 1`,
+    );
+    const refused = chainRefusal({
+      mode: chain,
+      heartbeatAgeSeconds: rows[0]?.age ?? null,
+      instance: rows[0]?.instance ?? null,
+      database,
+      foreignOnChainIds: foreign,
+    });
+    if (refused) return { refused, lines: [], report: null };
+  }
+
+  await client.query("begin");
+  try {
+    const { rows } = await client.query(`select to_regclass('public.seats') is not null as present`);
+    if (!rows[0].present) {
+      throw new Error(
+        `there is no \`seats\` table on ${database} — migration 0056 is not applied. Run pnpm db:migrate, then this again.`,
+      );
+    }
+    if (chain === "sweep") {
+      const swept = await sweepChainLayer(client, fixture);
+      // A SWEEP NARROWER THAN ITS CHECK REMOVES NOTHING: rolled back whole, and
+      // the run fails naming what the check still found (rule 10).
+      const left = Object.entries(swept.left).filter(([, n]) => n > 0);
+      if (left.length > 0) {
+        throw new Error(
+          `the chain layer's sweep is narrower than its check — ${left.map(([table, n]) => `${n} ${table}`).join(", ")} still bear the layer's marks; rolled back, nothing removed`,
+        );
+      }
+      await client.query("commit");
+      return { refused: null, lines: sweptLines(swept), report: { chain: swept } };
+    }
+    const desk = await plant(client, fixture);
+    const platform = await plantPlatformLayer(client, fixture);
+    const chained = chain === "plant" ? await plantChainLayer(client, fixture) : null;
+    const held = await readBack(client, fixture);
+    const unseated = await unseat(client, fixture);
+    await client.query("commit");
+
+    const lines = ["", ...describeFixture(held), ""];
+    if (desk.planted.length === 0) {
+      lines.push(`  nothing changed: all ${desk.found.length} rows were already there.`);
+    } else {
+      lines.push(`  planted ${desk.planted.length} rows, found ${desk.found.length} already there:`);
+      for (const label of desk.planted) lines.push(`    + ${label}`);
+    }
+    lines.push(`  the platform layer — planted ${platform.planted.length}, already there ${platform.found.length}:`);
+    for (const row of platform.rows) lines.push(row.planted ? `    + ${row.label}` : `    already there: ${row.label}`);
+    if (chained) lines.push(...chainLines(chained));
+    else lines.push("  chain layer not planted: FIXTURE_CHAIN is not set");
+    for (const line of unseated) lines.push(`  ${line}`);
+    lines.push("");
+    return { refused: null, lines, report: { desk, platform, chain: chained } };
+  } catch (cause) {
+    await client.query("rollback").catch(() => {});
+    throw cause;
+  }
+}
+
+/** The chain layer's lines, from what `plantChainLayer` returned — the platform layer's voice. */
+function chainLines(chained) {
+  const lines = [`  the chain layer (FIXTURE_CHAIN=1) — planted ${chained.planted.length}, already there ${chained.found.length}:`];
+  for (const row of chained.rows) lines.push(row.planted ? `    + ${row.label}` : `    already there: ${row.label}`);
+  return lines;
+}
+
+/** The sweep's lines, from what `sweepChainLayer` returned. */
+function sweptLines(swept) {
+  const removed = Object.entries(swept.removed).filter(([, n]) => n > 0);
+  return [
+    "",
+    removed.length === 0
+      ? "  the chain layer swept (FIXTURE_CHAIN=sweep): nothing of it was there"
+      : `  the chain layer swept (FIXTURE_CHAIN=sweep): removed ${removed.map(([table, n]) => `${n} ${table}`).join(", ")}`,
+    "  checked, broader than the delete: 0 rows of the layer remain",
+    "  the platform layer and the people were not touched",
+    "",
+  ];
 }
 
 async function main() {
   // READ BEFORE `.env` IS LOADED: only the shell can name the database, and
-  // only a value present now came from the shell (`loadEnvFile` sets absent
-  // keys alone).
+  // only the shell can ask for the chain layer — `loadEnvFile` sets absent
+  // keys alone, so a value present now came from the person typing.
   const fromShell = process.env.MIGRATION_DATABASE_URL;
   const named = process.env.FIXTURE_DATABASE;
+  const asked = process.env.FIXTURE_CHAIN;
   if (process.env.NODE_ENV !== "production" && existsSync(".env")) process.loadEnvFile(".env");
 
   const dryRun = process.argv.includes("--dry-run");
@@ -516,42 +1607,35 @@ async function main() {
     console.error(`\n✗ FIXTURE REFUSED: ${refused}\n`);
     process.exit(1);
   }
+  const chain = chainMode(asked);
+  if (chain === null) {
+    console.error(
+      `\n✗ FIXTURE REFUSED: FIXTURE_CHAIN=${asked} is not a mode — 1 plants the chain layer, sweep removes it, and unset plants neither.\n`,
+    );
+    process.exit(1);
+  }
 
+  const database = databaseName(url);
   console.error(`\n  ${targetLine("fixture", url, source)} — named by the shell`);
   if (dryRun) {
-    console.log(`  dry run: would plant the desk's fixture on ${databaseName(url)} — nothing done`);
+    console.log(`  dry run: would plant the desk's fixture on ${database} — nothing done`);
+    if (chain === "off") console.log("  chain layer not planted: FIXTURE_CHAIN is not set");
+    if (chain === "plant") console.log(`  dry run: FIXTURE_CHAIN=1 would plant the chain layer on ${database}, unless a gateway's heartbeat there is under ten minutes old`);
+    if (chain === "sweep") console.log(`  dry run: FIXTURE_CHAIN=sweep would sweep the chain layer from ${database}, unless a gateway's heartbeat there is under ten minutes old`);
     return;
   }
 
-  const fixture = deskFixture();
   const client = new Client({ connectionString: url });
   await client.connect();
   try {
-    await client.query("begin");
-    const { rows } = await client.query(`select to_regclass('public.seats') is not null as present`);
-    if (!rows[0].present) {
-      throw new Error(
-        `there is no \`seats\` table on ${databaseName(url)} — migration 0056 is not applied. Run pnpm db:migrate, then this again.`,
-      );
+    const result = await runFixture(client, deskFixture(), { chain, database });
+    if (result.refused) {
+      console.error(`\n✗ FIXTURE REFUSED: ${result.refused}\n`);
+      process.exitCode = 1;
+      return;
     }
-    const report = await plant(client, fixture);
-    const held = await readBack(client, fixture);
-    const unseated = await unseat(client, fixture);
-    await client.query("commit");
-
-    console.log("");
-    for (const line of describeFixture(held)) console.log(line);
-    console.log("");
-    if (report.planted.length === 0) {
-      console.log(`  nothing changed: all ${report.found.length} rows were already there.`);
-    } else {
-      console.log(`  planted ${report.planted.length} rows, found ${report.found.length} already there:`);
-      for (const label of report.planted) console.log(`    + ${label}`);
-    }
-    for (const line of unseated) console.log(`  ${line}`);
-    console.log("");
+    for (const line of result.lines) console.log(line);
   } catch (cause) {
-    await client.query("rollback").catch(() => {});
     console.error(`\n✗ FIXTURE FAILED, and nothing was kept: ${cause instanceof Error ? cause.message : cause}\n`);
     process.exitCode = 1;
   } finally {
