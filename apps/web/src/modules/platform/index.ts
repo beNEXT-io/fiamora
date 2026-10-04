@@ -43,10 +43,11 @@ import {
 // rather than picking a direction in silence. `module-boundaries.test.ts` ranked
 // `chain` at 2 and `platform` at 3 before either needed the other, precisely so
 // this edge would either fit or fail loudly. It fits: strictly below.
-import { ChainSeam, SUPPLY_CEILING, isRefusal } from "@/modules/chain";
+import { ChainSeam, SUPPLY_CEILING, blockFor, isRefusal } from "@/modules/chain";
 import type {
   AssetSettlementView,
   ChainPartyRef,
+  RegisterPosition,
   EvidenceRow,
   IngestedSettlementView,
   JudgedExternalView,
@@ -1181,10 +1182,21 @@ export function oldestFirst<T extends { raisedAt: Date; settlementId: string }>(
  * reason — an id that is not one included, refused before it is sent anywhere.
  */
 function mediatedAsset(desk: Desk, assetId: string): { tenantId: string; assetId: string } {
+  return seatedOn(desk, assetId, "mediator");
+}
+
+/**
+ * A TAB'S GATE — this role's seat on THIS asset (SPEC-0005 C2, C3): from the
+ * resolver's seats, never a second read of them; a seat of another role on
+ * the asset, or this role's seat on another asset, opens nothing. One refusal,
+ * the desk's, for every reason — an id that is not one included, refused
+ * before it is sent anywhere.
+ */
+function seatedOn(desk: Desk, assetId: string, role: SeatRole): { tenantId: string; assetId: string } {
   const input = parse(deskSchema, desk);
   const wanted = z.string().uuid().safeParse(assetId);
   if (!wanted.success) throw new DeskRefusal();
-  if (!input.seats.some((seat) => seat.assetId === wanted.data && seat.role === "mediator")) {
+  if (!input.seats.some((seat) => seat.assetId === wanted.data && seat.role === role)) {
     throw new DeskRefusal();
   }
   return { tenantId: input.tenantId, assetId: wanted.data };
@@ -1536,7 +1548,11 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
 /* ------------------------------------------------------------------ */
 
 /** A holder as the platform names it: one of our investors, or a key no account of ours holds. */
-export type AuditHolderParty = { kind: "investor"; name: string } | { kind: "unknown" };
+export type AuditHolderParty =
+  | { kind: "investor"; name: string }
+  /** An issuer account of an entity other than this asset's issuer — named by the entity, a holder like any other. */
+  | { kind: "entity"; name: string }
+  | { kind: "unknown" };
 
 /** One line of the cap table: the account, who it is, and its position as at the block. */
 export interface AuditHolder {
@@ -1671,21 +1687,326 @@ export type AuditView =
       exceptions: AuditException[];
     };
 
-/** C3's stub: committed red, built in the commits that follow. */
-const C3_NOT_BUILT = "C3: not built";
-
-/** The supply check (charter A-3): declared = chain-reported; positions = settled; positions ≤ declared; a missing readback said. */
+/**
+ * THE SUPPLY CHECK (charter A-3, four ways — the order's addition: settled).
+ *
+ * Agreement is three facts at once: the declared supply equals the chain's
+ * own readback; the register's positions equal what the asset's settled
+ * platform settlements delivered (every settled issuance must have reached the
+ * register); and the positions do not exceed the declared supply. A readback
+ * that has not run is SAID — `readback-missing` — and is never agreement,
+ * whatever the other three say. Pure, and every way it disagrees is listed,
+ * in one order, because each one is an exception of its own.
+ */
 export function supplyCheck(figures: SupplyFigures): SupplyCheck {
-  void figures;
-  throw new Error(C3_NOT_BUILT);
+  const disagreements: SupplyDisagreement[] = [];
+  if (figures.chainReported === null) disagreements.push("readback-missing");
+  else if (figures.chainReported !== figures.declared) disagreements.push("declared-vs-chain");
+  if (figures.inPositions !== figures.settled) disagreements.push("positions-vs-settled");
+  if (figures.inPositions > figures.declared) disagreements.push("positions-above-declared");
+  return { ...figures, agree: disagreements.length === 0, disagreements };
 }
 
-/** One asset's audit, for a person holding the auditor seat on it (charter A-2–A-6). */
+/** The steps a settlement can be evidenced by, in the order the chain takes them (A-5). */
+const AUDIT_STEPS = [
+  "create_settlement",
+  "sender_affirmation",
+  "receiver_affirmation",
+  "mediator_affirmation",
+  "receiver_claim",
+  "sender_update_counter",
+  "sender_revert_affirmation",
+  "receiver_revert_affirmation",
+] as const;
+
+/**
+ * THE STEPS A SETTLEMENT'S LEGS IMPLY — evidence completeness (A-5), the
+ * brief's rule, derived from the legs and never a fixed six:
+ *
+ *   created ⇒ `create_settlement` — "created" being a leg read back: the
+ *     gateway records a platform settlement's leg once the chain has created
+ *     it (an adopted one included, whose creating block it never learned —
+ *     which is exactly a gap, and shown as one);
+ *   sender affirmed ⇒ `sender_affirmation`; receiver affirmed ⇒
+ *     `receiver_affirmation` — a FINALISED side affirmed first, so it implies
+ *     its affirmation too;
+ *   mediator affirmed or rejected ⇒ `mediator_affirmation` — one extrinsic
+ *     carries either answer;
+ *   receiver finalized ⇒ `receiver_claim`; sender finalized ⇒
+ *     `sender_update_counter`;
+ *   a side's revert recorded ⇒ that side's revert affirmation.
+ *
+ * ALL OF THEM FOR A PLATFORM SETTLEMENT; for one raised by others, ONLY THE
+ * PLATFORM'S OWN ACTS: the mediator's (the platform's seat on every asset) and
+ * a party's where its account is ours. A stranger's act is the watcher's to
+ * see, not ours to evidence — and its creation is the stranger's.
+ */
+function stepsExpected(settlement: AssetSettlementView): string[] {
+  const platform = settlement.origin === "platform";
+  const ours = (party: ChainPartyRef) => platform || party.kind !== "unknown";
+  const steps = new Set<string>();
+  for (const leg of settlement.legs) {
+    if (platform) steps.add("create_settlement");
+    const sender = ours(leg.sender);
+    const receiver = ours(leg.receiver);
+    if (sender && (leg.senderStatus === "affirmed" || leg.senderStatus === "finalized")) steps.add("sender_affirmation");
+    if (receiver && (leg.receiverStatus === "affirmed" || leg.receiverStatus === "finalized")) steps.add("receiver_affirmation");
+    if (leg.mediatorStatus === "affirmed" || leg.mediatorStatus === "rejected") steps.add("mediator_affirmation");
+    if (receiver && leg.receiverStatus === "finalized") steps.add("receiver_claim");
+    if (sender && leg.senderStatus === "finalized") steps.add("sender_update_counter");
+    if (sender && leg.senderRevertedAt !== null) steps.add("sender_revert_affirmation");
+    if (receiver && leg.receiverRevertedAt !== null) steps.add("receiver_revert_affirmation");
+  }
+  return AUDIT_STEPS.filter((step) => steps.has(step));
+}
+
+/** The register's widest block: the whole of it, when no cursor says where it was read to. */
+const WHOLE_REGISTER = 9_223_372_036_854_775_807n;
+
+/** Oldest first by our own record, then by id — so equal clocks still read one way. */
+const byCreated = (a: AssetSettlementView, b: AssetSettlementView): number =>
+  a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+const tokensOf = (settlement: AssetSettlementView): bigint => settlement.legs.reduce((sum, leg) => sum + leg.amount, 0n);
+
+/** The order the exceptions' kinds read in when their clocks tie. */
+const EXCEPTION_ORDER: readonly AuditException["kind"][] = ["supply", "coverage", "revert", "evidence"];
+
+/**
+ * ONE ASSET'S AUDIT — the charter's A-2 to A-6 (SPEC-0005 C3), for the
+ * auditor seat on THIS asset only (`seatedOn`, as the Mediate tab is for the
+ * mediator's). Composed at read time from records that exist — the register,
+ * the settlements with their legs, verdicts and jobs, their evidence, the
+ * interpreter's cursor — through `chain`'s seam and `compliance`'s door, under
+ * the asset's tenant. NOTHING STORED, NOTHING WRITTEN (A-1, I-5): no exceptions
+ * table, no attestations table; every exception is open until W2.
+ *
+ *   the cap table (A-2) — the register summed to the block: the interpreter's
+ *     cursor by default, a block at or below it when asked (`blockFor`),
+ *     refused above it. Holders named through `platform`'s own tables — an
+ *     investor by their participation's person, another entity's account by
+ *     the entity — and a key no account of ours holds listed by its key, never
+ *     dropped; the asset's own issuer is the remainder, declared − Σ
+ *     positions. A zero position is not a holder. Largest first.
+ *   THE FOUR CHECKS ARE ALWAYS AT THE CURSOR — a settlement's state is
+ *     current, not historical; only the cap table follows `block`:
+ *   the supply check (A-3) — `supplyCheck` over declared, chain-reported,
+ *     settled and in positions;
+ *   verdict coverage (A-4) — every settled settlement covered by a LINKED,
+ *     allowed decision with its mediator's leg affirmed, named by the
+ *     decision's action; I-7 for every refusal: a revert that completed, or
+ *     an exception carrying the job's last error;
+ *   evidence completeness (A-5) — the steps the legs imply (`stepsExpected`),
+ *     each one present in `chain_evidence` with its block hash, or a gap;
+ *   the exceptions (A-6) — each typed, judged at the cursor's block, dated by
+ *     its subject's own clock and listed newest first.
+ *
+ * An asset with no chain row has nothing on chain to audit, and says so.
+ */
 export async function readAudit(desk: Desk, assetId: string, block?: bigint | null): Promise<AuditView> {
-  void desk;
-  void assetId;
-  void block;
-  throw new Error(C3_NOT_BUILT);
+  const scope = seatedOn(desk, assetId, "auditor");
+  const seam = new ChainSeam();
+
+  const [asset, chain, cursor] = await Promise.all([
+    withTenant(scope.tenantId, async (tx) => {
+      const [row] = await tx
+        .select({ declared: assets.totalSupply, entityId: assets.legalEntityId, issuer: legalEntities.legalName })
+        .from(assets)
+        .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
+        .where(eq(assets.id, scope.assetId));
+      return row;
+    }),
+    seam.chainAssetFor(scope),
+    seam.interpreterCursor(),
+  ]);
+  if (!asset) throw new DeskRefusal();
+  if (!chain) return { tokenised: false, assetId: scope.assetId };
+
+  const choice = blockFor(cursor?.block ?? null, block ?? null);
+  const [atCursor, settlements, evidence] = await Promise.all([
+    seam.holdingsAt(scope, cursor?.block ?? WHOLE_REGISTER),
+    seam.settlementsOfAsset(scope),
+    seam.evidenceOfAsset(scope),
+  ]);
+  const atBlock = "refused" in choice ? [] : choice.block === cursor?.block ? atCursor : await seam.holdingsAt(scope, choice.block);
+
+  // THE NAMES, from `platform`'s own tables under the asset's tenant; the
+  // people from the identity table by id, as `caseNames` reads them.
+  const positions = [...atCursor, ...atBlock];
+  const participationIds = [...new Set(positions.flatMap((p) => (p.party.kind === "investor" ? [p.party.participationId] : [])))];
+  const entityIds = [
+    ...new Set(positions.flatMap((p) => (p.party.kind === "issuer" && p.party.legalEntityId !== asset.entityId ? [p.party.legalEntityId] : []))),
+  ];
+  const read = await withTenant(scope.tenantId, async (tx) => ({
+    participations:
+      participationIds.length === 0
+        ? []
+        : await tx.select({ id: participations.id, userId: participations.userId }).from(participations).where(inArray(participations.id, participationIds)),
+    entities:
+      entityIds.length === 0
+        ? []
+        : await tx.select({ id: legalEntities.id, name: legalEntities.legalName }).from(legalEntities).where(inArray(legalEntities.id, entityIds)),
+  }));
+  const userIds = [...new Set(read.participations.map((p) => p.userId))];
+  const people =
+    userIds.length === 0
+      ? []
+      : await db.select({ id: users.id, email: users.email, displayName: users.displayName }).from(users).where(inArray(users.id, userIds));
+  const personOf = new Map(people.map((person) => [person.id, person.displayName ?? person.email]));
+  const participationName = new Map(read.participations.map((p) => [p.id, personOf.get(p.userId)]));
+  const entityName = new Map(read.entities.map((e) => [e.id, e.name]));
+
+  /** A position's holder, or null for the asset's own issuer — the remainder, never a holder. */
+  const holderOf = (position: RegisterPosition): AuditHolder | null => {
+    const party = position.party;
+    if (party.kind === "issuer" && party.legalEntityId === asset.entityId) return null;
+    if (party.kind === "investor") {
+      const name = participationName.get(party.participationId);
+      if (name === undefined) throw new Error("a register account names a participation this tenant does not hold");
+      return { accountKey: position.accountKey, party: { kind: "investor", name }, tokens: position.tokens };
+    }
+    if (party.kind === "issuer") {
+      const name = entityName.get(party.legalEntityId);
+      if (name === undefined) throw new Error("a register account names an entity this tenant does not hold");
+      return { accountKey: position.accountKey, party: { kind: "entity", name }, tokens: position.tokens };
+    }
+    return { accountKey: position.accountKey, party: { kind: "unknown" }, tokens: position.tokens };
+  };
+  const holdersOf = (rows: readonly RegisterPosition[]): AuditHolder[] =>
+    rows
+      .map(holderOf)
+      .filter((holder): holder is AuditHolder => holder !== null && holder.tokens !== 0n)
+      .sort((a, b) => (a.tokens > b.tokens ? -1 : a.tokens < b.tokens ? 1 : a.accountKey < b.accountKey ? -1 : 1));
+  const sum = (holders: readonly AuditHolder[]): bigint => holders.reduce((total, holder) => total + holder.tokens, 0n);
+
+  const capTable: AuditCapTable =
+    "refused" in choice
+      ? choice.refused === "above-cursor"
+        ? { kind: "refused", reason: "above-cursor", requested: choice.requested }
+        : { kind: "refused", reason: "no-cursor" }
+      : (() => {
+          const holders = holdersOf(atBlock);
+          const inPositions = sum(holders);
+          return { kind: "read", block: choice.block, basis: choice.basis, holders, inPositions, unissued: asset.declared - inPositions };
+        })();
+
+  // THE FOUR CHECKS, AT THE CURSOR.
+  const ordered = [...settlements].sort(byCreated);
+  const supply = supplyCheck({
+    declared: asset.declared,
+    chainReported: chain.chainTotalSupply,
+    settled: ordered.filter((s) => s.origin === "platform" && s.domainState === "settled").reduce((total, s) => total + tokensOf(s), 0n),
+    inPositions: sum(holdersOf(atCursor)),
+  });
+
+  // VERDICT COVERAGE: the decision is the LINKED verdict — one only recorded
+  // under the settlement's reference has signed nothing yet.
+  const settled = ordered.filter((s) => s.domainState === "settled");
+  const deciding = await decidingVerdicts(scope.tenantId, settled);
+  const coverageRows: AuditCoverageRow[] = settled.map((s) => {
+    const found = deciding.get(s.id);
+    const decision = found && s.verdictId !== null && found.id === s.verdictId ? found : null;
+    const mediatorAffirmed = s.legs.length > 0 && s.legs.every((leg) => leg.mediatorStatus === "affirmed");
+    return {
+      settlementId: s.id,
+      settlementRef: s.settlementRef,
+      tokens: tokensOf(s),
+      decision,
+      kind: decision === null ? null : decision.action === "SETTLE" ? "settlement-time" : decision.action === "INVEST" ? "level-1" : "other",
+      covered: mediatorAffirmed && (decision?.allowed ?? false),
+    };
+  });
+
+  // I-7: EVERY REFUSAL IS FOLLOWED BY A REVERT — owed where an affirmation of
+  // ours was locking the sender's tokens, complete when the leg records the
+  // revert, the settlement reads reverted, or the revert job is done.
+  const refusals: AuditRefusalRow[] = ordered
+    .filter((s) => s.domainState === "rejected" || s.domainState === "reverted")
+    .map((s) => {
+      const ours = (party: ChainPartyRef) => s.origin === "platform" || party.kind !== "unknown";
+      const owed = s.legs.some(
+        (leg) => ours(leg.sender) && (leg.senderStatus === "affirmed" || leg.senderStatus === "finalized" || leg.senderRevertedAt !== null),
+      );
+      const revert: AuditRefusalRow["revert"] = !owed
+        ? "not-owed"
+        : s.domainState === "reverted" || s.legs.some((leg) => leg.senderRevertedAt !== null) || s.revertJob?.state === "done"
+          ? "completed"
+          : s.revertJob?.state === "queued" || s.revertJob?.state === "running"
+            ? "in-progress"
+            : "not-completed";
+      return { settlementId: s.id, settlementRef: s.settlementRef, tokens: tokensOf(s), revert, job: s.revertJob };
+    });
+
+  // EVIDENCE COMPLETENESS: every settlement of the asset, its implied steps.
+  const evidenceRows: AuditEvidenceRow[] = ordered.map((s) => {
+    const present = new Set((evidence.get(s.id) ?? []).map((row) => row.step));
+    const expected = stepsExpected(s);
+    return { settlementId: s.id, settlementRef: s.settlementRef, expected, missing: expected.filter((step) => !present.has(step)) };
+  });
+  const expectedCount = evidenceRows.reduce((total, row) => total + row.expected.length, 0);
+  const missingCount = evidenceRows.reduce((total, row) => total + row.missing.length, 0);
+
+  // THE EXCEPTIONS: typed, judged at the cursor, dated by their subjects' own clocks, newest first.
+  const judgedAt = cursor?.block ?? null;
+  const byId = new Map(ordered.map((s) => [s.id, s]));
+  const exceptions: AuditException[] = [
+    ...supply.disagreements.map(
+      (disagreement): AuditException => ({
+        kind: "supply", settlementId: null, settlementRef: null, accountKey: null, block: judgedAt, status: "open", at: cursor?.at ?? null,
+        detail: { kind: "supply", disagreement, figures: { declared: supply.declared, chainReported: supply.chainReported, settled: supply.settled, inPositions: supply.inPositions } },
+      }),
+    ),
+    ...coverageRows
+      .filter((row) => !row.covered)
+      .map((row): AuditException => {
+        const s = byId.get(row.settlementId)!;
+        return {
+          kind: "coverage", settlementId: s.id, settlementRef: s.settlementRef, accountKey: null, block: judgedAt, status: "open",
+          at: s.settledAt ?? s.createdAt, detail: { kind: "coverage" },
+        };
+      }),
+    ...refusals
+      .filter((row) => row.revert === "not-completed")
+      .map((row): AuditException => {
+        const s = byId.get(row.settlementId)!;
+        return {
+          kind: "revert", settlementId: s.id, settlementRef: s.settlementRef, accountKey: null, block: judgedAt, status: "open",
+          at: s.rejectedAt ?? s.createdAt, detail: { kind: "revert", job: row.job },
+        };
+      }),
+    ...evidenceRows.flatMap((row) =>
+      row.missing.map((step): AuditException => {
+        const s = byId.get(row.settlementId)!;
+        return {
+          kind: "evidence", settlementId: s.id, settlementRef: s.settlementRef, accountKey: null, block: judgedAt, status: "open",
+          at: s.createdAt, detail: { kind: "evidence", step },
+        };
+      }),
+    ),
+  ];
+  const time = (at: Date | null) => (at === null ? Number.NEGATIVE_INFINITY : at.getTime());
+  const stepRank = (x: AuditException) => (x.detail.kind === "evidence" ? AUDIT_STEPS.indexOf(x.detail.step as (typeof AUDIT_STEPS)[number]) : -1);
+  exceptions.sort(
+    (a, b) =>
+      time(b.at) - time(a.at) ||
+      EXCEPTION_ORDER.indexOf(a.kind) - EXCEPTION_ORDER.indexOf(b.kind) ||
+      (a.settlementId ?? "").localeCompare(b.settlementId ?? "") ||
+      stepRank(a) - stepRank(b),
+  );
+
+  return {
+    tokenised: true,
+    assetId: scope.assetId,
+    decimals: chain.decimals,
+    issuer: asset.issuer,
+    cursor,
+    capTable,
+    supply,
+    coverage: { settled: settled.length, covered: coverageRows.filter((row) => row.covered).length, rows: coverageRows },
+    refusals,
+    evidence: { settlements: ordered.length, expected: expectedCount, present: expectedCount - missingCount, rows: evidenceRows },
+    exceptions,
+  };
 }
 
 /* ------------------------------------------------------------------ */
