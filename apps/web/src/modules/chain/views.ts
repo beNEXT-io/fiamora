@@ -452,6 +452,17 @@ export interface AssetSettlementLegView {
   readonly senderStatus: "pending" | "affirmed" | "rejected" | "finalized";
   readonly receiverStatus: "pending" | "affirmed" | "rejected" | "finalized";
   readonly mediatorStatus: "pending" | "affirmed" | "rejected";
+  /** When the sender's affirmation was withdrawn — the status returns to pending, so this says it happened (C3, I-7). */
+  readonly senderRevertedAt: Date | null;
+  /** The receiver's, where the chain asked for it. */
+  readonly receiverRevertedAt: Date | null;
+}
+
+/** A settlement's revert job as the outbox left it — the latest raised (SPEC-0005 C3, I-7). */
+export interface AssetRevertJobView {
+  readonly state: "queued" | "running" | "done" | "failed";
+  readonly attempts: number;
+  readonly lastError: string | null;
 }
 
 /**
@@ -484,9 +495,15 @@ export interface AssetSettlementView {
   readonly verdictAllowed: boolean | null;
   /** The chain's word: when the interpreter recorded the rejection, or null. */
   readonly rejectedAt: Date | null;
+  /** When the settlement settled, or null (SPEC-0005 C3: the date a coverage gap is dated by). */
+  readonly settledAt: Date | null;
+  /** When its revert completed, or null. */
+  readonly revertedAt: Date | null;
   readonly ingestDisposition: IngestDisposition | null;
   /** Empty while an external settlement's legs are not read back. */
   readonly legs: readonly AssetSettlementLegView[];
+  /** The latest `revert` job raised for it, or null when none was (SPEC-0005 C3, I-7). */
+  readonly revertJob: AssetRevertJobView | null;
 }
 
 /**

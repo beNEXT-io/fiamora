@@ -83,6 +83,7 @@ export type {
  * ══════════════════════════════════════════════════════════════════════════ */
 
 export type {
+  AssetRevertJobView,
   AssetSettlementLegView,
   AssetSettlementView,
   BlockChoice,

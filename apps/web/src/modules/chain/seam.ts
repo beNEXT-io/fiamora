@@ -11,6 +11,7 @@ import {
   chainServiceStatus,
   chainSettlementLegs,
   chainSettlements,
+  chainWatcherCursor,
 } from "@/db/schema";
 import { SUPPLY_CEILING } from "./ceiling";
 import { ONE_SHOT_LIKE } from "./instances";
@@ -27,6 +28,7 @@ import type {
 import type { SettlementIntent } from "./views";
 import { domainRefOf } from "./refs";
 import type {
+  AssetRevertJobView,
   AssetSettlementLegView,
   AssetSettlementView,
   ChainAssetView,
@@ -189,8 +191,28 @@ interface EvidenceRecord {
  * second — a line led by the correction's clock read as an asset created on the
  * day it was corrected (Sitting Seven, 6.10). Oldest first by block.
  */
-/** C3's stub: committed red, built in the commits that follow. */
-const C3_NOT_BUILT = "C3: not built";
+/**
+ * WHO A KEY IS, AS THIS MODULE CAN SAY IT — ONE home for a settlement's legs
+ * (SPEC-0005 C2) and the register's accounts (C3): a key that is an investor
+ * account names its participation, one that is an issuer account its legal
+ * entity, and anything else is a key none of our accounts holds. Ids, never
+ * names — `platform` holds the names. Read under the caller's tenant.
+ */
+async function partiesOf(
+  tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+): Promise<(key: Buffer | null) => ChainPartyRef> {
+  const investors = await tx
+    .select({ key: chainInvestorAccounts.accountPublicKey, participationId: chainInvestorAccounts.participationId })
+    .from(chainInvestorAccounts);
+  const issuers = await tx
+    .select({ key: chainIssuerAccounts.accountPublicKey, legalEntityId: chainIssuerAccounts.legalEntityId })
+    .from(chainIssuerAccounts);
+  const parties = new Map<string, ChainPartyRef>([
+    ...investors.map((a) => [a.key.toString("hex"), { kind: "investor", participationId: a.participationId }] as const),
+    ...issuers.map((a) => [a.key.toString("hex"), { kind: "issuer", legalEntityId: a.legalEntityId }] as const),
+  ]);
+  return (key) => (key ? parties.get(key.toString("hex")) : undefined) ?? { kind: "unknown" };
+}
 
 function latestPerStep(rows: readonly EvidenceRecord[]): EvidenceRow[] {
   const latest = new Map<string, { row: EvidenceRecord; first: Date; superseded: number }>();
@@ -1138,6 +1160,8 @@ export class ChainSeam {
           verdictId: chainSettlements.verdictId,
           verdictAllowed: chainSettlements.verdictAllowed,
           rejectedAt: chainSettlements.rejectedAt,
+          settledAt: chainSettlements.settledAt,
+          revertedAt: chainSettlements.revertedAt,
           ingestDisposition: chainSettlements.ingestDisposition,
           legId: chainSettlementLegs.legId,
           amount: chainSettlementLegs.amount,
@@ -1146,6 +1170,8 @@ export class ChainSeam {
           senderStatus: chainSettlementLegs.senderStatus,
           receiverStatus: chainSettlementLegs.receiverStatus,
           mediatorStatus: chainSettlementLegs.mediatorStatus,
+          senderRevertedAt: chainSettlementLegs.senderRevertedAt,
+          receiverRevertedAt: chainSettlementLegs.receiverRevertedAt,
         })
         .from(chainSettlements)
         .innerJoin(
@@ -1163,20 +1189,30 @@ export class ChainSeam {
         .where(eq(chainAssets.assetId, ref.assetId))
         .orderBy(asc(chainSettlements.createdAt), asc(chainSettlements.id), asc(chainSettlementLegs.legId));
 
-      const investors = await tx
-        .select({ key: chainInvestorAccounts.accountPublicKey, participationId: chainInvestorAccounts.participationId })
-        .from(chainInvestorAccounts);
-      const issuers = await tx
-        .select({ key: chainIssuerAccounts.accountPublicKey, legalEntityId: chainIssuerAccounts.legalEntityId })
-        .from(chainIssuerAccounts);
-      const parties = new Map<string, ChainPartyRef>([
-        ...investors.map((a) => [a.key.toString("hex"), { kind: "investor", participationId: a.participationId }] as const),
-        ...issuers.map((a) => [a.key.toString("hex"), { kind: "issuer", legalEntityId: a.legalEntityId }] as const),
-      ]);
-      const partyOf = (key: Buffer | null): ChainPartyRef => (key ? parties.get(key.toString("hex")) : undefined) ?? { kind: "unknown" };
-
+      const partyOf = await partiesOf(tx);
       const byRef = await latestChainStatusByRef(tx);
       const raised = await raisedAtByRef(tx);
+
+      // THE LATEST REVERT JOB per settlement (SPEC-0005 C3, I-7): a failed one
+      // raised again is judged by the later — oldest first, so the last set wins.
+      const ids = [...new Set(rows.map((row) => row.id))];
+      const jobs =
+        ids.length === 0
+          ? []
+          : await tx
+              .select({
+                settlementId: chainJobs.settlementId,
+                state: chainJobs.state,
+                attempts: chainJobs.attempts,
+                lastError: chainJobs.lastError,
+              })
+              .from(chainJobs)
+              .where(and(eq(chainJobs.kind, "revert"), inArray(chainJobs.settlementId, ids)))
+              .orderBy(asc(chainJobs.createdAt), asc(chainJobs.id));
+      const revertJobs = new Map<string, AssetRevertJobView>();
+      for (const job of jobs) {
+        if (job.settlementId) revertJobs.set(job.settlementId, { state: job.state, attempts: job.attempts, lastError: job.lastError });
+      }
 
       const bySettlement = new Map<string, AssetSettlementView>();
       for (const row of rows) {
@@ -1195,8 +1231,11 @@ export class ChainSeam {
             verdictId: row.verdictId,
             verdictAllowed: row.verdictAllowed,
             rejectedAt: row.rejectedAt,
+            settledAt: row.settledAt,
+            revertedAt: row.revertedAt,
             ingestDisposition: row.ingestDisposition,
             legs: [],
+            revertJob: revertJobs.get(row.id) ?? null,
           };
           bySettlement.set(row.id, view);
         }
@@ -1209,6 +1248,8 @@ export class ChainSeam {
           senderStatus: row.senderStatus as AssetSettlementLegView["senderStatus"],
           receiverStatus: row.receiverStatus as AssetSettlementLegView["receiverStatus"],
           mediatorStatus: row.mediatorStatus as AssetSettlementLegView["mediatorStatus"],
+          senderRevertedAt: row.senderRevertedAt,
+          receiverRevertedAt: row.receiverRevertedAt,
         };
         bySettlement.set(row.id, { ...view, legs: [...view.legs, leg] });
       }
@@ -1248,22 +1289,106 @@ export class ChainSeam {
     });
   }
 
-  /** SPEC-0005 C3 — the register summed by account as at a block, under the asset's tenant. */
+  /**
+   * THE REGISTER AS AT A BLOCK — SPEC-0005 C3, the cap table's input (A-2).
+   *
+   * Every account's rows of ONE asset's register with `block_number <= B`,
+   * summed and counted, under the asset's tenant and by the asset as the
+   * WHERE (ruling 30). The sum is `numeric` and arrives as a string — parsed
+   * with BigInt, never Number. The key carries who it is as this module can
+   * say it (`partiesOf`), ids only: the names are `platform`'s to compose
+   * (rule 2). The issuer's account comes back with its net delivered out,
+   * negative, because the mint writes no row (ruling 28) — a reader holds it
+   * as the remainder, never as a position. Ordered by key.
+   */
   async holdingsAt(ref: AssetRef, block: bigint): Promise<readonly RegisterPosition[]> {
-    void ref;
-    void block;
-    throw new Error(C3_NOT_BUILT);
+    return withTenant(ref.tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          key: chainHoldingsEvents.accountPublicKey,
+          tokens: sql<string>`sum(${chainHoldingsEvents.delta})`,
+          rows: sql<string>`count(*)`,
+        })
+        .from(chainHoldingsEvents)
+        .innerJoin(
+          chainAssets,
+          and(eq(chainAssets.tenantId, chainHoldingsEvents.tenantId), eq(chainAssets.id, chainHoldingsEvents.chainAssetId)),
+        )
+        .where(and(eq(chainAssets.assetId, ref.assetId), sql`${chainHoldingsEvents.blockNumber} <= ${block}`))
+        .groupBy(chainHoldingsEvents.accountPublicKey)
+        .orderBy(asc(chainHoldingsEvents.accountPublicKey));
+      const partyOf = await partiesOf(tx);
+      return rows.map(
+        (r): RegisterPosition => ({
+          accountKey: `0x${r.key.toString("hex")}`,
+          party: partyOf(r.key),
+          tokens: BigInt(r.tokens),
+          rows: Number.parseInt(r.rows, 10),
+        }),
+      );
+    });
   }
 
-  /** SPEC-0005 C3 — the interpreter's cursor: the block the projection has read to, and when it moved. */
+  /**
+   * THE INTERPRETER'S CURSOR — SPEC-0005 C3: the last block whose events the
+   * projection has applied, and when it moved.
+   *
+   * THROUGH THE ORDINARY POOL, WITH NO TENANT: the row is not a tenant's — it is
+   * the service's own position, and 0057 (the ruling of 4 Oct) grants the app
+   * SELECT on the table with a policy that keeps the read to THIS row; the
+   * watcher's row stays the service's. The block crosses as text and then a
+   * BigInt, as every count here does. Null when no interpreter has ever moved.
+   */
   async interpreterCursor(): Promise<InterpreterCursor | null> {
-    throw new Error(C3_NOT_BUILT);
+    const [row] = await db
+      .select({
+        block: sql<string>`${chainWatcherCursor.lastFinalizedBlock}::text`,
+        at: chainWatcherCursor.updatedAt,
+      })
+      .from(chainWatcherCursor)
+      .where(eq(chainWatcherCursor.id, "interpreter"));
+    return row ? { block: BigInt(row.block), at: row.at } : null;
   }
 
-  /** SPEC-0005 C3 — every settlement's evidence on one asset, the latest row per step, by settlement id. */
+  /**
+   * EVERY SETTLEMENT'S EVIDENCE ON ONE ASSET — SPEC-0005 C3, evidence
+   * completeness (A-5). ONE read by the asset as the WHERE (ruling 30), rather
+   * than `settlementEvidence` once per settlement: the audit judges every
+   * settlement of the asset at once, and N reads for N settlements is a cost
+   * paid on every render of the tab. Folded per settlement by the panels' own
+   * fold (`latestPerStep`) — a correction counted, never read as a second act —
+   * and keyed by settlement id; a settlement with no evidence has no entry.
+   */
   async evidenceOfAsset(ref: AssetRef): Promise<ReadonlyMap<string, readonly EvidenceRow[]>> {
-    void ref;
-    throw new Error(C3_NOT_BUILT);
+    return withTenant(ref.tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          settlementId: chainEvidence.settlementId,
+          step: chainEvidence.step,
+          extrinsicHash: chainEvidence.extrinsicHash,
+          blockNumber: chainEvidence.blockNumber,
+          blockHash: chainEvidence.blockHash,
+          events: chainEvidence.events,
+          observedAt: chainEvidence.observedAt,
+        })
+        .from(chainEvidence)
+        .innerJoin(
+          chainSettlements,
+          and(eq(chainSettlements.tenantId, chainEvidence.tenantId), eq(chainSettlements.id, chainEvidence.settlementId)),
+        )
+        .innerJoin(
+          chainAssets,
+          and(eq(chainAssets.tenantId, chainSettlements.tenantId), eq(chainAssets.id, chainSettlements.chainAssetId)),
+        )
+        .where(eq(chainAssets.assetId, ref.assetId))
+        .orderBy(asc(chainEvidence.blockNumber), asc(chainEvidence.observedAt));
+      const bySettlement = new Map<string, EvidenceRecord[]>();
+      for (const { settlementId, ...row } of rows) {
+        if (!settlementId) continue;
+        bySettlement.set(settlementId, [...(bySettlement.get(settlementId) ?? []), row]);
+      }
+      return new Map([...bySettlement].map(([id, list]) => [id, latestPerStep(list)] as const));
+    });
   }
 
   async serviceHealth(tenantId: string): Promise<ServiceHealth> {
