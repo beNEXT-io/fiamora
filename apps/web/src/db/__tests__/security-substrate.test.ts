@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool, PoolClient } from "pg";
+import { holdCursor } from "@/test/interpreter-cursor";
 import { appPool, ownerPool } from "./helpers";
 
 /**
@@ -1712,6 +1713,41 @@ describe("security substrate", () => {
       ];
 
       expect(rows, "the live grant matrix on the chain tables").toEqual(expected);
+    });
+
+    /**
+     * SPEC-0005 C3, THE RULING OF 4 OCTOBER (option 1; migration 0057): the app
+     * may read THE INTERPRETER'S ROW of the cursor, and nothing else of it. The
+     * auditor's question — as at which block is the register complete? — is one
+     * only that row answers; the watcher's row stays the service's.
+     *
+     * READ, NOT ATTEMPTED AS A WRITE (rule 3): the reads are the grant's own
+     * acts; the write privileges are asked of the catalogue. Both rows are
+     * planted — the watcher's to WIN (rule 16): with no watcher row, "returns
+     * none" would pass whatever the policy said. Held and put back (the
+     * harness): the cursor is one global row per name.
+     */
+    it("C3 (0057): the app reads the interpreter's cursor row and no other — SELECT alone", async () => {
+      const held = await holdCursor({
+        interpreter: { block: 8_000_400n, at: new Date("2026-10-04T12:00:00Z") },
+        watcher: { block: 8_000_999n, at: new Date("2026-10-04T12:01:00Z") },
+      });
+      try {
+        const interpreter = await app.query(`select last_finalized_block from chain_watcher_cursor where id = 'interpreter'`);
+        expect(interpreter.rows.map((r) => String(r.last_finalized_block)), "the interpreter's row, as the app reads it").toEqual(["8000400"]);
+        const watcher = await app.query(`select last_finalized_block from chain_watcher_cursor where id = 'watcher'`);
+        expect(watcher.rows, "the watcher's row stays the service's").toEqual([]);
+        const all = await app.query(`select id from chain_watcher_cursor`);
+        expect(all.rows.map((r) => r.id), "the whole table, as the app sees it").toEqual(["interpreter"]);
+      } finally {
+        await held.release();
+      }
+      const { rows } = await owner.query<{ privilege_type: string }>(
+        `select privilege_type from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = 'chain_watcher_cursor' and grantee = 'fiamora_app'
+          order by privilege_type`,
+      );
+      expect(rows.map((r) => r.privilege_type), "the app's privileges on the cursor").toEqual(["SELECT"]);
     });
 
     /**
