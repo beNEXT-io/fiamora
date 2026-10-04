@@ -1506,6 +1506,164 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
 }
 
 /* ------------------------------------------------------------------ */
+/* The Audit tab: the cap table at a block, the supply check, verdict  */
+/* coverage, evidence completeness, exceptions (SPEC-0005 C3)          */
+/* ------------------------------------------------------------------ */
+
+/** A holder as the platform names it: one of our investors, or a key no account of ours holds. */
+export type AuditHolderParty = { kind: "investor"; name: string } | { kind: "unknown" };
+
+/** One line of the cap table: the account, who it is, and its position as at the block. */
+export interface AuditHolder {
+  /** `0x` + the 32-byte account key. */
+  accountKey: string;
+  party: AuditHolderParty;
+  tokens: bigint;
+}
+
+/**
+ * THE CAP TABLE AT A BLOCK (charter A-2) — the register summed to the block,
+ * or why it was not: a block above the projection's cursor, or no cursor yet.
+ */
+export type AuditCapTable =
+  | {
+      kind: "read";
+      block: bigint;
+      /** The cursor's own block, or one the reader chose below it. */
+      basis: "cursor" | "chosen";
+      /** Largest position first; an account the platform cannot name by its key, never dropped. */
+      holders: AuditHolder[];
+      inPositions: bigint;
+      /** Declared − Σ positions: the remainder with the issuer. */
+      unissued: bigint;
+    }
+  | { kind: "refused"; reason: "above-cursor"; requested: bigint }
+  | { kind: "refused"; reason: "no-cursor" };
+
+/** The four figures of the supply check (charter A-3, the order's fourth: settled). */
+export interface SupplyFigures {
+  /** `assets.total_supply` — the platform's. */
+  declared: bigint;
+  /** `chain_assets.chain_total_supply` — read back from the chain; null until it has been. */
+  chainReported: bigint | null;
+  /** Σ tokens of the asset's settled platform settlements. */
+  settled: bigint;
+  /** The register summed at the cursor, the issuer's account aside. */
+  inPositions: bigint;
+}
+
+/** Why the four do not agree — each one an exception of kind `supply`. */
+export type SupplyDisagreement = "readback-missing" | "declared-vs-chain" | "positions-vs-settled" | "positions-above-declared";
+
+/** The supply check: the figures, whether they agree, and each way they do not. */
+export interface SupplyCheck extends SupplyFigures {
+  agree: boolean;
+  disagreements: SupplyDisagreement[];
+}
+
+/** The decision a settled settlement carries, named for what it was (chain chore 1's decision 43). */
+export type CoverageKind = "settlement-time" | "level-1" | "other";
+
+/** One settled settlement under verdict coverage (charter A-4). */
+export interface AuditCoverageRow {
+  settlementId: string;
+  settlementRef: string | null;
+  tokens: bigint;
+  /** The verdict LINKED on the row — the one the mediator signed against — or null. */
+  decision: CaseVerdict | null;
+  /** From the decision's action; null with no decision. */
+  kind: CoverageKind | null;
+  /** A linked, allowed decision, and the mediator's leg reads affirmed. */
+  covered: boolean;
+}
+
+/** The revert job as the outbox left it, when there is one. */
+export interface AuditRevertJob {
+  state: "queued" | "running" | "done" | "failed";
+  attempts: number;
+  lastError: string | null;
+}
+
+/** One refusal under I-7: every refusal is followed by a revert that completed. */
+export interface AuditRefusalRow {
+  settlementId: string;
+  settlementRef: string | null;
+  tokens: bigint;
+  /** `not-owed`: nothing of ours was affirmed, so nothing of ours is locked. */
+  revert: "completed" | "in-progress" | "not-completed" | "not-owed";
+  job: AuditRevertJob | null;
+}
+
+/** One settlement under evidence completeness (charter A-5): the steps its legs imply, and those absent. */
+export interface AuditEvidenceRow {
+  settlementId: string;
+  settlementRef: string | null;
+  expected: string[];
+  missing: string[];
+}
+
+/** What an exception says, as facts — its line is the app's to word (rule 19). */
+export type AuditExceptionDetail =
+  | { kind: "supply"; disagreement: SupplyDisagreement; figures: SupplyFigures }
+  | { kind: "coverage" }
+  | { kind: "revert"; job: AuditRevertJob | null }
+  | { kind: "evidence"; step: string };
+
+/** One exception (charter A-6): typed, dated, derived — and open, every one, until W2. */
+export interface AuditException {
+  kind: "supply" | "coverage" | "revert" | "evidence";
+  /** The settlement it is about; null for the asset's supply. */
+  settlementId: string | null;
+  settlementRef: string | null;
+  /** The holder it is about — no kind this bite names one; carried for the list's shape. */
+  accountKey: string | null;
+  /** The block it is judged at: the projection's cursor. */
+  block: bigint | null;
+  detail: AuditExceptionDetail;
+  status: "open";
+  /** The clock the list is ordered by, newest first: the subject's own. */
+  at: Date | null;
+}
+
+/** The Audit tab's read, composed at read time; nothing stored, nothing written. */
+export type AuditView =
+  | { tokenised: false; assetId: string }
+  | {
+      tokenised: true;
+      assetId: string;
+      decimals: number;
+      /** The asset's issuer of record — the issuer's line names it. */
+      issuer: string;
+      /** The interpreter's cursor; the four checks are always at it. */
+      cursor: { block: bigint; at: Date } | null;
+      /** The register at the block asked for — the only thing that follows `?block=`. */
+      capTable: AuditCapTable;
+      supply: SupplyCheck;
+      coverage: { settled: number; covered: number; rows: AuditCoverageRow[] };
+      refusals: AuditRefusalRow[];
+      evidence: { settlements: number; expected: number; present: number; rows: AuditEvidenceRow[] };
+      /** Newest first. */
+      exceptions: AuditException[];
+    };
+
+/** C3's stub: committed red, built in the commits that follow. */
+const C3_NOT_BUILT = "C3: not built";
+
+/** The supply check (charter A-3): declared = chain-reported; positions = settled; positions ≤ declared; a missing readback said. */
+export function supplyCheck(figures: SupplyFigures): SupplyCheck {
+  void figures;
+  throw new Error(C3_NOT_BUILT);
+}
+
+/** One asset's audit, for a person holding the auditor seat on it (charter A-2–A-6). */
+export async function readAudit(desk: Desk, assetId: string, block?: bigint | null): Promise<AuditView> {
+  void desk;
+  void assetId;
+  void block;
+  throw new Error(C3_NOT_BUILT);
+}
+
+/* ------------------------------------------------------------------ */
 /* Marketplaces                                                        */
 /* ------------------------------------------------------------------ */
 

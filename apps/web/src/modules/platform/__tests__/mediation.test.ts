@@ -17,7 +17,11 @@
  *       verdicts with their codes and ruleset versions, the drift between them,
  *       the legs and their three affirmations, the evidence (the latest row per
  *       step, the correction counted) — and, for a settlement raised by others,
- *       the chain's answer kept apart from ours.
+ *       the chain's answer kept apart from ours;
+ *   (g) R-11 (SPEC-0005 C3) — a case's DECISION, the verdict the mediator
+ *       signed or will sign against, told apart from its SETTLEMENT-TIME
+ *       verdict: born under the order's INVEST, a case has the first and not
+ *       the second, so no drift is assessed; judged under SETTLE, both.
  *
  * The M-1 fields are pinned here row by row; the tab that renders them, and
  * decoy (b) — the queue for the mediator, the ghost for anyone else — is
@@ -102,7 +106,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     try {
       const left = await sweepMediationWorld(owner, W);
       expect(left, "this file leaves nothing behind, counted by its marks").toEqual({
-        tenants: 0, users: 0, chain_assets: 0, settlements: 0, investor_accounts: 0, issuer_accounts: 0, verdicts: 0, orders: 0,
+        tenants: 0, users: 0, chain_assets: 0, settlements: 0, investor_accounts: 0, issuer_accounts: 0, verdicts: 0, orders: 0, holdings: 0, jobs: 0,
       });
     } finally {
       await owner.end();
@@ -211,6 +215,10 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       settlementVerdict: {
         id: W.verdicts.vSettleB1.id, action: "SETTLE", allowed: true, reasons: [], rulesetVersion: W.rulesets.settlement, recordedAt: W.verdicts.vSettleB1.createdAt,
       },
+      // THE DECISION (C3, R-11) — the verdict the mediator signed against; here the settlement-time one.
+      decision: {
+        id: W.verdicts.vSettleB1.id, action: "SETTLE", allowed: true, reasons: [], rulesetVersion: W.rulesets.settlement, recordedAt: W.verdicts.vSettleB1.createdAt,
+      },
       // THE PAIR THAT DIVERGES: the same reasons under another ruleset.
       drift: { reasons: false, ruleset: true },
       legs: [
@@ -271,6 +279,30 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       legs: [expect.objectContaining({ senderStatus: "affirmed", receiverStatus: "affirmed", mediatorStatus: "pending" })],
     });
     expect(pending?.evidence.map((row) => row.step)).toEqual(["create_settlement", "sender_affirmation", "receiver_affirmation"]);
+  });
+
+  it("(g) R-11 — the decision is told apart from the settlement-time verdict: born under INVEST, a case has its decision and no settlement-time verdict, so no drift; under SETTLE, both", async () => {
+    // BORN CARRYING THE ORDER'S OWN VERDICT (chain chore 1): that verdict is the decision, and nothing judged it at settlement time.
+    const invest = await readCaseFile(martin, W.assets.e.id, S.sE8.id);
+    expect(invest).toMatchObject({
+      kind: "issuance",
+      state: "pending",
+      orderVerdict: { id: W.orders.oE8.verdict, action: "INVEST", allowed: true },
+      decision: { id: W.orders.oE8.verdict, action: "INVEST", allowed: true, rulesetVersion: W.rulesets.order },
+      settlementVerdict: null,
+      drift: null,
+    });
+    // JUDGED AT SETTLEMENT TIME: the decision IS the settlement-time verdict, and the drift is assessed against it.
+    const settle = await readCaseFile(martin, W.assets.e.id, S.sE3.id);
+    expect(settle).toMatchObject({
+      decision: { id: W.verdicts.vSettleE3.id, action: "SETTLE", allowed: true },
+      settlementVerdict: { id: W.verdicts.vSettleE3.id, action: "SETTLE", allowed: true },
+      drift: { reasons: false, ruleset: true },
+    });
+    // THE QUEUE'S VERDICT IS THE DECISION, so its grounds can say which judgment it was.
+    const queue = new Map((await listMediationQueue(martin, W.assets.e.id)).map((row) => [row.settlementId, row]));
+    expect(queue.get(S.sE8.id)?.verdict).toMatchObject({ id: W.orders.oE8.verdict, action: "INVEST", allowed: true });
+    expect(queue.get(S.sE3.id)?.verdict).toMatchObject({ id: W.verdicts.vSettleE3.id, action: "SETTLE", allowed: true });
   });
 
   it("(c) a case is opened only on its own asset, by its mediator — another asset's settlement, another operator's and an id that is not one open nothing", async () => {

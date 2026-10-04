@@ -36,8 +36,10 @@ import type {
   HoldingPosition,
   HoldingsView,
   IngestedSettlementView,
+  InterpreterCursor,
   JudgedExternalView,
   JudgedLegView,
+  RegisterPosition,
   ServiceHealth,
   SettlementState,
   SeatView,
@@ -187,6 +189,9 @@ interface EvidenceRecord {
  * second — a line led by the correction's clock read as an asset created on the
  * day it was corrected (Sitting Seven, 6.10). Oldest first by block.
  */
+/** C3's stub: committed red, built in the commits that follow. */
+const C3_NOT_BUILT = "C3: not built";
+
 function latestPerStep(rows: readonly EvidenceRecord[]): EvidenceRow[] {
   const latest = new Map<string, { row: EvidenceRecord; first: Date; superseded: number }>();
   for (const r of rows) {
@@ -1241,6 +1246,24 @@ export class ChainSeam {
         .orderBy(asc(chainEvidence.blockNumber), asc(chainEvidence.observedAt));
       return latestPerStep(rows);
     });
+  }
+
+  /** SPEC-0005 C3 — the register summed by account as at a block, under the asset's tenant. */
+  async holdingsAt(ref: AssetRef, block: bigint): Promise<readonly RegisterPosition[]> {
+    void ref;
+    void block;
+    throw new Error(C3_NOT_BUILT);
+  }
+
+  /** SPEC-0005 C3 — the interpreter's cursor: the block the projection has read to, and when it moved. */
+  async interpreterCursor(): Promise<InterpreterCursor | null> {
+    throw new Error(C3_NOT_BUILT);
+  }
+
+  /** SPEC-0005 C3 — every settlement's evidence on one asset, the latest row per step, by settlement id. */
+  async evidenceOfAsset(ref: AssetRef): Promise<ReadonlyMap<string, readonly EvidenceRow[]>> {
+    void ref;
+    throw new Error(C3_NOT_BUILT);
   }
 
   async serviceHealth(tenantId: string): Promise<ServiceHealth> {

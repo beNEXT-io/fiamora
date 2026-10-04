@@ -66,10 +66,12 @@ import {
   listDeskLines,
   listEligibleOfferings,
   listStanding,
+  readAudit,
   readParticipantStanding,
   resolveDesk,
   submitOrder,
 } from "@/modules/platform";
+import { holdCursor } from "@/test/interpreter-cursor";
 import { databaseName, verdict } from "../_gate-target.mjs";
 import {
   chainMode,
@@ -1201,6 +1203,47 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     const second = await c1dRun("plant");
     expect(second.refused, "a second run of the layer is refused by its own row").toBeNull();
     expect(second.report.chain.planted).toEqual([]);
+  });
+
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 200 · in positions 0, four evidence steps missing, one refusal without a completed revert — six exceptions, every one open (the addendum's numbers)", async () => {
+    await setUp();
+    await c1dRun("plant");
+    const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
+    // THE CURSOR, HELD (the harness): one global row, written and put back.
+    const held = await holdCursor({ interpreter: { block: 2000n, at: new Date() } });
+    try {
+      const audit = await readAudit(desk, C1D_ASSET.B);
+      expect(audit.tokenised).toBe(true);
+      // THE CASE THE FOURTH FIGURE EXISTS FOR: the register carries none of the 200 settled.
+      expect(audit.supply).toEqual({
+        declared: 1000n, chainReported: 1000n, settled: 200n, inPositions: 0n, agree: false, disagreements: ["positions-vs-settled"],
+      });
+      expect(audit.coverage).toMatchObject({ settled: 1, covered: 1, rows: [{ tokens: 200n, kind: "settlement-time", covered: true }] });
+      expect(audit.refusals.map((r) => [r.tokens, r.revert, r.job?.lastError ?? null])).toEqual([
+        [50n, "not-completed", "no recorded mediator seat"],
+        [30n, "completed", null],
+      ]);
+      expect(audit.evidence).toMatchObject({ settlements: 4, expected: 10, present: 6 });
+      const [pending, settled, rejected] = ["01", "02", "03"].map((n) => c1dId("0015", n));
+      expect(
+        audit.exceptions.map((x) => [
+          x.kind,
+          x.settlementId,
+          x.detail.kind === "evidence" ? x.detail.step : x.detail.kind === "supply" ? x.detail.disagreement : null,
+        ]),
+      ).toEqual([
+        ["supply", null, "positions-vs-settled"],
+        ["revert", rejected, null],
+        // TOM'S AFFIRMATION OF A STRANGER'S SETTLEMENT WAS THE PLATFORM'S ACT — his account is ours.
+        ["evidence", rejected, "sender_affirmation"],
+        ["evidence", settled, "sender_affirmation"],
+        ["evidence", settled, "receiver_affirmation"],
+        ["evidence", pending, "sender_affirmation"],
+      ]);
+      for (const x of audit.exceptions) expect(x.status).toBe("open");
+    } finally {
+      await held.release();
+    }
   });
 
   it("8 · the layer's sweep removes the layer and names what it removed — the platform layer and the people untouched, and a check broader than the delete", async () => {

@@ -16,7 +16,12 @@
  *       raised by others, the chain's answer beside ours; a case id that is not
  *       this asset's opens nothing;
  *   (d) a mediator of asset X sees no row of asset Y, on the page as in the read;
- *   (e) the rows are oldest first, nothing hidden.
+ *   (e) the rows are oldest first, nothing hidden;
+ *   (g) R-11 (SPEC-0005 C3) — a case born under the order's INVEST reads so:
+ *       the queue's grounds "allowed at order time (level 1)", the
+ *       settlement-time verdict not yet judged, no drift, and the decision
+ *       line waiting on the mediator's leg; one judged under SETTLE as C2 had
+ *       it.
  *
  * READ-ONLY, swept: no form and no button anywhere on the tab. CODES, NOT THE
  * INVESTOR'S WORDS: the investor page's own `SETTLEMENT_WORDS` are read from its
@@ -89,6 +94,9 @@ const ROW = {
   sB3: "external · pending · from Tom T. to someone not on your books · 7 tokens · refused · UNKNOWN_COUNTERPARTY · age 6 h · not held",
   sB4: "external · pending · parties not yet read back · amount not yet read back · awaiting a verdict · age 5 h · not held",
   sC1: "external · pending · from someone not on your books to someone not on your books · 9 tokens · awaiting a verdict · age 9 h · not held",
+  // C3, R-11: born under the order's INVEST, and judged at settlement time — on E, where Martin mediates.
+  sE8: `issuance · pending · from ${W.entities.riverside.name} to Tom T. · 9 tokens · £18.00 · no referral · allowed at order time (level 1) · age 5 h · not held`,
+  sE3: `issuance · settled · from ${W.entities.riverside.name} to Tom T. · 12 tokens · £24.00 · no referral · allowed at settlement time · age 7 h · not held`,
 } as const;
 
 let owner: Pool;
@@ -145,7 +153,7 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     try {
       const left = await sweepMediationWorld(owner, W);
       expect(left, "this file leaves nothing behind, counted by its marks").toEqual({
-        tenants: 0, users: 0, chain_assets: 0, settlements: 0, investor_accounts: 0, issuer_accounts: 0, verdicts: 0, orders: 0,
+        tenants: 0, users: 0, chain_assets: 0, settlements: 0, investor_accounts: 0, issuer_accounts: 0, verdicts: 0, orders: 0, holdings: 0, jobs: 0,
       });
     } finally {
       await owner.end();
@@ -344,6 +352,40 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       expect(html).not.toContain("Walkthrough");
       expect(html).not.toContain(S.sC1.ref.slice(2, 12));
     }
+  });
+
+  it("(g) R-11's words — born under INVEST: the queue's grounds, the settlement-time verdict not yet judged, no drift, and the decision line waiting on the mediator's leg; under SETTLE, as today", async () => {
+    const slug = W.tenants.halford.slug;
+    const queue = words(await open("martin", slug, W.assets.e.id, { tab: "mediate" }));
+    expect(queue).toContain(ROW.sE8);
+    expect(queue).toContain(ROW.sE3);
+
+    const PENDING = "decision pending — level 1 affirms against the order-time verdict once both parties have affirmed";
+    const RECORDED = "decision recorded: INVEST · allowed — the platform affirmed against it (level 1)";
+    const pending = words(await open("martin", slug, W.assets.e.id, { tab: "mediate", case: S.sE8.id }));
+    expect(pending).toContain("order-time verdict: INVEST · allowed · reasons: none · ruleset c2.1");
+    expect(pending).toContain("settlement-time verdict: not yet judged — level 1 affirmed against the order-time verdict");
+    expect(pending).toContain("drift: not assessable — no settlement-time verdict");
+    expect(pending).toContain(PENDING);
+    expect(pending).not.toContain(RECORDED);
+
+    // THE PAIR THAT DIVERGES MOST (rule 20): the SAME case, its mediator's leg now affirmed — only the decision line moves.
+    await owner.query(`update chain_settlement_legs set mediator_status = 'affirmed' where settlement_id = $1`, [S.sE8.id]);
+    try {
+      const affirmed = words(await open("martin", slug, W.assets.e.id, { tab: "mediate", case: S.sE8.id }));
+      expect(affirmed).toContain(RECORDED);
+      expect(affirmed).not.toContain(PENDING);
+      expect(affirmed).toContain("settlement-time verdict: not yet judged — level 1 affirmed against the order-time verdict");
+      expect(affirmed).toContain("drift: not assessable — no settlement-time verdict");
+    } finally {
+      await owner.query(`update chain_settlement_legs set mediator_status = 'pending' where settlement_id = $1`, [S.sE8.id]);
+    }
+
+    // JUDGED AT SETTLEMENT TIME: every line as C2 wrote it.
+    const settle = words(await open("martin", slug, W.assets.e.id, { tab: "mediate", case: S.sE3.id }));
+    expect(settle).toContain("settlement-time verdict: SETTLE · allowed · reasons: none · ruleset c2.2");
+    expect(settle).toContain("drift: the ruleset changed, c2.1 to c2.2");
+    expect(settle).toContain("decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)");
   });
 
   it("read-only, and in codes — no form, no button, and none of the investor's words on the tab or in a case", async () => {
