@@ -19,6 +19,7 @@ import type {
   AuditException,
   AuditHolder,
   AuditRefusalRow,
+  AuditRevertSide,
   AuditView,
   CaseFile,
   CaseParty,
@@ -158,7 +159,9 @@ export const CASE_WORDS = {
   chainAnswer: "the chain's answer beside ours",
   noDecision: "no decision recorded yet",
   holds: "prior decisions and holds: none",
-  exception: "open exception on this asset: none — the audit's checks arrive in C3",
+  // TRUE WHATEVER THE ASSET HOLDS (C3 addendum 2, ruling 2): no count, no list, no referral ground on the
+  // mediator's surface — M-4 is W2's.
+  exception: "open exceptions on this asset: listed on the Audit tab — the mediator's view of them arrives with W2",
   actNext: "the mediator's own act — affirm, refuse, hold — arrives next.",
   close: "close the case file",
 } as const;
@@ -230,7 +233,7 @@ export function caseFileView(file: CaseFile): CaseFileView {
       file.settlementVerdict
         ? `settlement-time verdict: ${verdictWords(file.settlementVerdict)}`
         : file.decision?.action === "INVEST"
-          ? "settlement-time verdict: not yet judged — level 1 affirmed against the order-time verdict"
+          ? "settlement-time verdict: not yet judged — level 1 judges by the order-time verdict"
           : "settlement-time verdict: not yet judged",
     );
   } else {
@@ -469,12 +472,15 @@ export function auditLines(view: AuditView, now: Date): AuditLines {
       : `${coverage.settled} settled · ${coverage.covered} ${coverage.covered === 1 ? "carries" : "carry"} the decision that signed ${coverage.covered === 1 ? "it" : "them"}`,
     ...coverage.rows.map((row) => `${tokens(row.tokens)} · ${ref(row.settlementRef)} · ${covered(row)}`),
   ];
-  const revertWords = (row: AuditRefusalRow): string => {
-    if (row.revert === "completed") return "revert completed";
-    if (row.revert === "not-owed") return "no revert owed — nothing of ours was affirmed";
-    if (row.revert === "in-progress") return `revert in progress — the revert job is ${row.job?.state ?? "queued"}`;
-    return `revert not completed — ${failedJob(row.job)}`;
-  };
+  // EACH SIDE ON ITS OWN (addendum 2, ruling 3), sender first.
+  const sideWords = (x: AuditRevertSide): string =>
+    x.revert === "completed"
+      ? `${x.side}: revert completed`
+      : x.revert === "in-progress"
+        ? `${x.side}: revert in progress — ${failedJob(x.job)}`
+        : `${x.side}: revert not completed — ${failedJob(x.job)}`;
+  const revertWords = (row: AuditRefusalRow): string =>
+    row.revert === "not-owed" ? "no revert owed — nothing of ours was affirmed" : row.sides.map(sideWords).join(" · ");
   if (view.refusals.length === 0) {
     coverageLines.push(AUDIT_WORDS.noRefusals);
   } else {
@@ -524,7 +530,7 @@ export function auditLines(view: AuditView, now: Date): AuditLines {
         return row ? covered(row) : "settled without a recorded decision";
       }
       case "revert":
-        return `refusal without a completed revert — ${failedJob(d.job)}`;
+        return `refusal without a completed revert — ${d.side}: ${failedJob(d.job)}`;
       case "evidence":
         return `evidence missing: ${d.step}`;
     }
@@ -553,11 +559,25 @@ export function auditLines(view: AuditView, now: Date): AuditLines {
   };
 }
 
-/** A revert job that did not finish, in a line: none raised, failed with its words, or still on its way. */
-function failedJob(job: AuditRefusalRow["job"]): string {
+/** The most of a job's error the tab quotes: its first line, and no more than this many characters of it. */
+const ERROR_QUOTE_LIMIT = 160;
+
+/**
+ * THE GATEWAY'S ERROR IS EVIDENCE, KEPT (C3 addendum 2, ruling 6): quoted as
+ * it was written, never reworded — bounded to its first line and 160
+ * characters, an ellipsis outside the quote where it was cut.
+ */
+function quotedError(error: string): string {
+  const [first = ""] = error.split(/\r?\n/, 1);
+  const cut = first.length > ERROR_QUOTE_LIMIT || first.length < error.length;
+  return `the job's last error: "${first.slice(0, ERROR_QUOTE_LIMIT)}"${cut ? "…" : ""}`;
+}
+
+/** A revert job that did not finish, in a line: none raised, failed with its quoted error, or still on its way. */
+function failedJob(job: AuditRevertSide["job"]): string {
   if (job === null) return "no revert job";
   if (job.state === "failed") {
-    return `the revert job failed after ${job.attempts} attempt${plural(job.attempts)}${job.lastError ? `: ${job.lastError}` : ""}`;
+    return `the revert job failed after ${job.attempts} attempt${plural(job.attempts)}${job.lastError ? `: ${quotedError(job.lastError)}` : ""}`;
   }
   return `the revert job is ${job.state}`;
 }

@@ -36,6 +36,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { truncate } from "@/app/signed-in/issuance/_components/shared";
+import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { code, SRC } from "@/test/source-scan";
 import { mediationWorld, plantMediationWorld, sweepMediationWorld } from "@/test/mediation-world";
@@ -71,11 +72,14 @@ const hex = (bytes: Buffer) => `0x${bytes.toString("hex")}`;
 
 /** The tab's fixed lines, as the brief words them where it does. */
 const READ_ONLY = "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.";
-const AT_CURSOR = "as at block 8000400 — the projection's cursor, 2 min ago";
+// TWO AND A HALF HOURS BACK, read as "2 h": half an hour of slack before a slow run reads "3 h" (the C3 review, nit 11).
+const AT_CURSOR = "as at block 8000400 — the projection's cursor, 2 h ago";
 const CHECKS_AT_CURSOR = "the checks below are at the cursor, block 8000400 — a settlement's state is current, not historical";
 const NO_ATTESTATION = "no prior attestation — the diff arrives with W2";
 const SIX_STEPS = "the six steps: create · sender · receiver · mediator · claim · counter";
 const SHAPE = "kind · settlement or holder · block · detail · status (every status open until W2)";
+/** F's long gateway error as the tab quotes it: its first line, cut at 160 characters (addendum 2, ruling 6) — written out, not derived. */
+const QUOTE_160 = "submit sender_revert_affirmation: the node answered 1010 (Invalid Transaction): the transaction is outdated — its mortal era passed before it was included, and ";
 
 let owner: Pool;
 let held: HeldCursor;
@@ -109,11 +113,12 @@ async function investorWords(): Promise<string[]> {
   return said;
 }
 
-describe("/o/[slug]/assets/[assetId] — the Audit tab: the cap table at a block, the four checks, the exceptions; read-only (SPEC-0005 C3)", () => {
+// UNDER THE GATE ONLY: the world gives A, B, D, E and F on-chain ids (tokenised, addendum 2, ruling 6), which R-6 allows only where no gateway watches.
+describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the cap table at a block, the four checks, the exceptions; read-only (SPEC-0005 C3) — under the gate only: the world plants on-chain ids", () => {
   beforeAll(async () => {
     owner = ownerPool();
-    await plantMediationWorld(owner, W);
-    held = await holdCursor({ interpreter: { block: CURSOR, at: new Date(Date.now() - 150_000) } });
+    await plantMediationWorld(owner, W, { onChainIds: true });
+    held = await holdCursor({ interpreter: { block: CURSOR, at: new Date(Date.now() - 150 * 60_000) } });
   });
 
   afterAll(async () => {
@@ -210,28 +215,70 @@ describe("/o/[slug]/assets/[assetId] — the Audit tab: the cap table at a block
       `15 tokens · ${truncate(S.sE2.ref)} · settled without a recorded decision`,
       `12 tokens · ${truncate(S.sE3.ref)} · judged at settlement time (SETTLE · allowed, the operator's recovery)`,
       "refusals: 3 — 2 reverts completed, 1 not",
-      `7 tokens · ${truncate(S.sE4.ref)} · revert not completed — the revert job failed after 3 attempts: no recorded mediator seat`,
-      `6 tokens · ${truncate(S.sE5.ref)} · revert completed`,
-      `5 tokens · ${truncate(S.sE6.ref)} · revert completed`,
+      `7 tokens · ${truncate(S.sE4.ref)} · sender: revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`,
+      `6 tokens · ${truncate(S.sE5.ref)} · sender: revert completed`,
+      `5 tokens · ${truncate(S.sE6.ref)} · sender: revert completed`,
       "Evidence completeness",
-      "8 settlements · 28 steps expected · 26 present with block hashes",
+      "8 settlements · 29 steps expected · 26 present with block hashes",
       SIX_STEPS,
       `${truncate(S.sE1.ref)} · missing receiver_claim`,
       `${truncate(S.sE3.ref)} · missing mediator_affirmation`,
+      // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6).
+      `${truncate(S.sE5.ref)} · missing sender_affirmation`,
       "Exceptions",
       SHAPE,
       "supply · the asset · block 8000400 · settled 47 · in positions 0 — the register is short of the settlements by 47 · open",
-      `revert · ${truncate(S.sE4.ref)} · block 8000400 · refusal without a completed revert — the revert job failed after 3 attempts: no recorded mediator seat · open`,
+      `evidence · ${truncate(S.sE5.ref)} · block 8000400 · evidence missing: sender_affirmation · open`,
+      `revert · ${truncate(S.sE4.ref)} · block 8000400 · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · open`,
       `evidence · ${truncate(S.sE3.ref)} · block 8000400 · evidence missing: mediator_affirmation · open`,
       `coverage · ${truncate(S.sE2.ref)} · block 8000400 · settled without a recorded decision · open`,
       `evidence · ${truncate(S.sE1.ref)} · block 8000400 · evidence missing: receiver_claim · open`,
     ]);
   });
 
+  it("the review's decoys, in words — Tom on F: another entity a holder, the declared remainder; each coverage gap named for its conjunct; every refusal state, side by side; the gateway's error quoted and bounded; G not tokenised", async () => {
+    const lines = auditOf(await open("tom", slug(), W.assets.f.id, { tab: "audit" }));
+    const between = (from: string, to: string) => lines.slice(lines.indexOf(from), lines.indexOf(to));
+    expect(between("Cap table", "Supply check")).toEqual([
+      "Cap table",
+      AT_CURSOR,
+      CHECKS_AT_CURSOR,
+      "2 holders",
+      "Tom T. · 20",
+      `${W.entities.riverside.name} · 10`,
+      `unissued 970 of 1,000 — with ${W.entities.walkthrough.name}`,
+      NO_ATTESTATION,
+    ]);
+    expect(lines).toContain(
+      "declared 1,000 (the platform) · chain-reported 900 (read back from the chain) · settled 36 (the asset's settled platform settlements) · in positions 30 · the four do not agree",
+    );
+    expect(between("Verdict coverage", "Evidence completeness")).toEqual([
+      "Verdict coverage",
+      "3 settled · 0 carry the decision that signed them",
+      `11 tokens · ${truncate(S.sF1.ref)} · settled against a refusal (SETTLE · refused)`,
+      `12 tokens · ${truncate(S.sF2.ref)} · settled without a recorded decision`,
+      `13 tokens · ${truncate(S.sF3.ref)} · settled without the mediator's affirmation recorded`,
+      "refusals: 6 — 1 revert completed, 1 in progress, 1 owed none, 3 not",
+      `14 tokens · ${truncate(S.sF4.ref)} · sender: revert not completed — the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"… · receiver: revert completed`,
+      `15 tokens · ${truncate(S.sF5.ref)} · receiver: revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`,
+      `33 tokens · ${truncate(S.sF6.ref)} · sender: revert not completed — no revert job`,
+      `18 tokens · ${truncate(S.sF7.ref)} · sender: revert in progress — the revert job is queued`,
+      `19 tokens · ${truncate(S.sF8.ref)} · no revert owed — nothing of ours was affirmed`,
+      `21 tokens · ${truncate(S.sF9.ref)} · sender: revert completed`,
+    ]);
+    expect(lines).toContain(
+      `revert · ${truncate(S.sF4.ref)} · block 8000400 · refusal without a completed revert — sender: the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"… · open`,
+    );
+    // QUOTED, NEVER REWORDED — AND BOUNDED: the error's second line is nowhere on the page.
+    expect(await open("tom", slug(), W.assets.f.id, { tab: "audit" })).not.toContain("Caused by");
+    // G: a chain row whose burst never gave it an id — "Not tokenised", as its card says "not yet tokenised".
+    expect(auditOf(await open("tom", slug(), W.assets.g.id, { tab: "audit" }))).toEqual([READ_ONLY, "Cap table", "Not tokenised — nothing on chain to audit."]);
+  });
+
   it("(f) by seat — Tom reads A's audit and nothing of B's; Martin on A sees the ghost; the forged route is refused as C1c's decoy 1 refuses it", async () => {
     // THE POSITIVE CONTROL: B's auditor reads B's own refusal — so its absence on A is an absence of something that renders.
     const b = auditOf(await open("priya", slug(), W.assets.b.id, { tab: "audit" }));
-    expect(b).toContain(`revert · ${truncate(S.sB2.ref)} · block 8000400 · refusal without a completed revert — no revert job · open`);
+    expect(b).toContain(`revert · ${truncate(S.sB2.ref)} · block 8000400 · refusal without a completed revert — sender: no revert job · open`);
 
     // A'S EXCEPTIONS, PINNED TO THE LINE: its own supply readback and nothing else.
     const a = auditOf(await open("tom", slug(), W.assets.a.id));

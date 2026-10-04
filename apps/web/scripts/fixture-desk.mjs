@@ -146,6 +146,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 
 import { databaseName, sourceOf, targetLine } from "./_gate-target.mjs";
+import { HEARTBEAT_SQL, heartbeatRefusal } from "./_gateway-live.mjs";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", ""]);
 
@@ -837,10 +838,10 @@ export function chainMode(value) {
  */
 export function chainRefusal({ mode, heartbeatAgeSeconds, instance, database, foreignOnChainIds = null }) {
   if (mode === "off") return null;
-  // NO HEARTBEAT, OR ONE OLDER THAN TEN MINUTES: no gateway is running. The
-  // epoch — the "never beaten" a version-pair writer leaves — is very old.
-  const running = heartbeatAgeSeconds !== null && heartbeatAgeSeconds !== undefined && heartbeatAgeSeconds < 600;
-  if (!running) {
+  // A LIVE GATEWAY ANSWERS FIRST — the rule the cursor harness obeys too, in
+  // one text (`_gateway-live.mjs`; C3 addendum 2, ruling 1(a)).
+  const live = heartbeatRefusal({ subject: `FIXTURE_CHAIN=${mode === "plant" ? "1" : "sweep"}`, database, heartbeatAgeSeconds, instance });
+  if (!live) {
     // BUT IS ONE USED HERE? An on-chain asset the fixture did not plant was
     // written by a gateway, which will read this table again when it next
     // runs. It refuses the plant only — never the sweep that cleans.
@@ -857,11 +858,8 @@ export function chainRefusal({ mode, heartbeatAgeSeconds, instance, database, fo
       `may hold, so nothing was written and the platform layer was not run.`
     );
   }
-  const age = heartbeatAgeSeconds < 0 ? -heartbeatAgeSeconds : heartbeatAgeSeconds;
-  const told = `${(age - (age % 60)) / 60} min ${age % 60} s ${heartbeatAgeSeconds < 0 ? "ahead of the database's clock" : "old"}`;
   return (
-    `FIXTURE_CHAIN=${mode === "plant" ? "1" : "sweep"} is refused on ${database}: chain_service_status shows a heartbeat ` +
-    `${told} from ${instance}, so a gateway is watching this database, and its watcher's seat catalogue reads every ` +
+    `${live}, and its watcher's seat catalogue reads every ` +
     `chain_assets.on_chain_asset_id and bounds its search by the largest — a fixture's chain rows are not rows this ` +
     `database may hold or lose while it watches, so nothing was written and the platform layer was not run.`
   );
@@ -1506,10 +1504,7 @@ export async function runFixture(client, fixture, { chain = "off", database }) {
             )
           ).rows.map((row) => row.id)
         : null;
-    const { rows } = await client.query(
-      `select instance, extract(epoch from (now() - heartbeat_at))::int as age
-         from chain_service_status order by heartbeat_at desc limit 1`,
-    );
+    const { rows } = await client.query(HEARTBEAT_SQL);
     const refused = chainRefusal({
       mode: chain,
       heartbeatAgeSeconds: rows[0]?.age ?? null,

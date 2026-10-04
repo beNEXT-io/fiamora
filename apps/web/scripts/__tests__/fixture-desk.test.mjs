@@ -71,6 +71,7 @@ import {
   resolveDesk,
   submitOrder,
 } from "@/modules/platform";
+import { UNDER_GATE } from "@/test/gate";
 import { holdCursor } from "@/test/interpreter-cursor";
 import { databaseName, verdict } from "../_gate-target.mjs";
 import {
@@ -544,7 +545,6 @@ const TRANCHE = "Walkthrough Ordinaries — Tranche 1";
 const VERSION = "2026-09-29.1";
 /** The fixture's clock (`fixture-desk.mjs`): every row it writes is dated from here. */
 const C1D_T0 = Date.parse("2026-09-29T09:00:00.000Z");
-const UNDER_GATE = process.env.CHAIN_GATE === "1" || Boolean(process.env.CI);
 
 /** The platform layer's rows, in the order they are planted and reported. */
 const PLATFORM_LABELS = [
@@ -1205,7 +1205,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(second.report.chain.planted).toEqual([]);
   });
 
-  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 200 · in positions 0, four evidence steps missing, one refusal without a completed revert — six exceptions, every one open (the addendum's numbers)", async () => {
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 200 · in positions 0, five evidence steps missing, one side's revert not completed — seven exceptions, every one open (addendum 1's numbers, and addendum 2's fifth step)", async () => {
     await setUp();
     await c1dRun("plant");
     const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
@@ -1219,12 +1219,14 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         declared: 1000n, chainReported: 1000n, settled: 200n, inPositions: 0n, agree: false, disagreements: ["positions-vs-settled"],
       });
       expect(audit.coverage).toMatchObject({ settled: 1, covered: 1, rows: [{ tokens: 200n, kind: "settlement-time", covered: true }] });
-      expect(audit.refusals.map((r) => [r.tokens, r.revert, r.job?.lastError ?? null])).toEqual([
-        [50n, "not-completed", "no recorded mediator seat"],
-        [30n, "completed", null],
+      // BY SIDE (addendum 2, ruling 3): Tom's account is ours, so his sender side owes the revert — its own job, `:sender`.
+      expect(audit.refusals.map((r) => [r.tokens, r.revert, r.sides.map((x) => [x.side, x.revert, x.job?.lastError ?? null])])).toEqual([
+        [50n, "not-completed", [["sender", "not-completed", "no recorded mediator seat"]]],
+        [30n, "completed", [["sender", "completed", null]]],
       ]);
-      expect(audit.evidence).toMatchObject({ settlements: 4, expected: 10, present: 6 });
-      const [pending, settled, rejected] = ["01", "02", "03"].map((n) => c1dId("0015", n));
+      // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6): the reverted external expects Tom's affirmation too.
+      expect(audit.evidence).toMatchObject({ settlements: 4, expected: 11, present: 6 });
+      const [pending, settled, rejected, reverted] = ["01", "02", "03", "04"].map((n) => c1dId("0015", n));
       expect(
         audit.exceptions.map((x) => [
           x.kind,
@@ -1233,6 +1235,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         ]),
       ).toEqual([
         ["supply", null, "positions-vs-settled"],
+        ["evidence", reverted, "sender_affirmation"],
         ["revert", rejected, null],
         // TOM'S AFFIRMATION OF A STRANGER'S SETTLEMENT WAS THE PLATFORM'S ACT — his account is ours.
         ["evidence", rejected, "sender_affirmation"],

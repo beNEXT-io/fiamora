@@ -28,7 +28,6 @@ import type {
 import type { SettlementIntent } from "./views";
 import { domainRefOf } from "./refs";
 import type {
-  AssetRevertJobView,
   AssetSettlementLegView,
   AssetSettlementView,
   ChainAssetView,
@@ -179,19 +178,6 @@ interface EvidenceRecord {
 }
 
 /**
- * THE LATEST ROW PER STEP (PR 10, 3(b)) — ONE home for the asset panel's
- * evidence and a settlement's (SPEC-0005 C2), because two copies of a fold
- * drift the first time one of them learns something (as `latestChainStatusByRef`
- * says of its own). A correction is a second row for the same step — the
- * service holds INSERT and no UPDATE on `chain_evidence` — so the row observed
- * last is shown and the earlier ones are counted as superseded; two
- * `mint_asset` lines for one mint would read as two mints. AND THE FIRST
- * OBSERVATION (PR 11, 9(a)): the earliest clock among the step's rows is kept
- * beside the latest's, so a line can lead with the act and name the correction
- * second — a line led by the correction's clock read as an asset created on the
- * day it was corrected (Sitting Seven, 6.10). Oldest first by block.
- */
-/**
  * WHO A KEY IS, AS THIS MODULE CAN SAY IT — ONE home for a settlement's legs
  * (SPEC-0005 C2) and the register's accounts (C3): a key that is an investor
  * account names its participation, one that is an issuer account its legal
@@ -214,6 +200,19 @@ async function partiesOf(
   return (key) => (key ? parties.get(key.toString("hex")) : undefined) ?? { kind: "unknown" };
 }
 
+/**
+ * THE LATEST ROW PER STEP (PR 10, 3(b)) — ONE home for the asset panel's
+ * evidence and a settlement's (SPEC-0005 C2), because two copies of a fold
+ * drift the first time one of them learns something (as `latestChainStatusByRef`
+ * says of its own). A correction is a second row for the same step — the
+ * service holds INSERT and no UPDATE on `chain_evidence` — so the row observed
+ * last is shown and the earlier ones are counted as superseded; two
+ * `mint_asset` lines for one mint would read as two mints. AND THE FIRST
+ * OBSERVATION (PR 11, 9(a)): the earliest clock among the step's rows is kept
+ * beside the latest's, so a line can lead with the act and name the correction
+ * second — a line led by the correction's clock read as an asset created on the
+ * day it was corrected (Sitting Seven, 6.10). Oldest first by block.
+ */
 function latestPerStep(rows: readonly EvidenceRecord[]): EvidenceRow[] {
   const latest = new Map<string, { row: EvidenceRecord; first: Date; superseded: number }>();
   for (const r of rows) {
@@ -1193,8 +1192,11 @@ export class ChainSeam {
       const byRef = await latestChainStatusByRef(tx);
       const raised = await raisedAtByRef(tx);
 
-      // THE LATEST REVERT JOB per settlement (SPEC-0005 C3, I-7): a failed one
-      // raised again is judged by the later — oldest first, so the last set wins.
+      // THE LATEST REVERT JOB per settlement AND SIDE (SPEC-0005 C3, I-7): the
+      // gateway raises one per affirmed side of ours, in one transaction, so
+      // their clocks are equal and only the side tells them apart (ruling 47);
+      // a failed one raised again is judged by the later — oldest first, so
+      // the last set wins.
       const ids = [...new Set(rows.map((row) => row.id))];
       const jobs =
         ids.length === 0
@@ -1202,6 +1204,7 @@ export class ChainSeam {
           : await tx
               .select({
                 settlementId: chainJobs.settlementId,
+                domainRef: chainJobs.domainRef,
                 state: chainJobs.state,
                 attempts: chainJobs.attempts,
                 lastError: chainJobs.lastError,
@@ -1209,9 +1212,15 @@ export class ChainSeam {
               .from(chainJobs)
               .where(and(eq(chainJobs.kind, "revert"), inArray(chainJobs.settlementId, ids)))
               .orderBy(asc(chainJobs.createdAt), asc(chainJobs.id));
-      const revertJobs = new Map<string, AssetRevertJobView>();
+      const revertJobs = new Map<string, AssetSettlementView["revertJobs"]>();
       for (const job of jobs) {
-        if (job.settlementId) revertJobs.set(job.settlementId, { state: job.state, attempts: job.attempts, lastError: job.lastError });
+        if (!job.settlementId) continue;
+        // A SIDE'S JOB BY ITS OWN REFERENCE (addendum 2, ruling 3) — under any other, no side's.
+        const side =
+          job.domainRef === `${job.settlementId}:sender` ? "sender" : job.domainRef === `${job.settlementId}:receiver` ? "receiver" : null;
+        if (side === null) continue;
+        const held = revertJobs.get(job.settlementId) ?? { sender: null, receiver: null };
+        revertJobs.set(job.settlementId, { ...held, [side]: { state: job.state, attempts: job.attempts, lastError: job.lastError } });
       }
 
       const bySettlement = new Map<string, AssetSettlementView>();
@@ -1235,7 +1244,7 @@ export class ChainSeam {
             revertedAt: row.revertedAt,
             ingestDisposition: row.ingestDisposition,
             legs: [],
-            revertJob: revertJobs.get(row.id) ?? null,
+            revertJobs: revertJobs.get(row.id) ?? { sender: null, receiver: null },
           };
           bySettlement.set(row.id, view);
         }

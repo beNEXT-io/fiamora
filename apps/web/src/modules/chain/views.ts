@@ -502,8 +502,14 @@ export interface AssetSettlementView {
   readonly ingestDisposition: IngestDisposition | null;
   /** Empty while an external settlement's legs are not read back. */
   readonly legs: readonly AssetSettlementLegView[];
-  /** The latest `revert` job raised for it, or null when none was (SPEC-0005 C3, I-7). */
-  readonly revertJob: AssetRevertJobView | null;
+  /**
+   * The latest `revert` job raised for each SIDE of it, or null where none was
+   * (SPEC-0005 C3, I-7; addendum 2, ruling 3). A revert discharges one side of
+   * one settlement, and the gateway raises one per affirmed side of ours —
+   * `<settlement>:sender`, `<settlement>:receiver` (ruling 47). Never the
+   * latest across sides: a job under any other reference is no side's.
+   */
+  readonly revertJobs: { readonly sender: AssetRevertJobView | null; readonly receiver: AssetRevertJobView | null };
 }
 
 /**

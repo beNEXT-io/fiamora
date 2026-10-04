@@ -40,9 +40,10 @@
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { type Desk, DeskRefusal, readAudit, resolveDesk, supplyCheck } from "@/modules/platform";
+import { type Desk, DeskRefusal, listDeskCards, readAudit, resolveDesk, supplyCheck } from "@/modules/platform";
+import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
-import { mediationWorld, plantMediationWorld, sweepMediationWorld } from "@/test/mediation-world";
+import { MULTILINE_ERROR, mediationWorld, plantMediationWorld, sweepMediationWorld } from "@/test/mediation-world";
 
 const T0 = Date.parse("2026-10-04T08:00:00.000Z");
 const W = mediationWorld(
@@ -86,7 +87,9 @@ describe("the supply check, without a database (b) — four ways, and a missing 
   });
 });
 
-describe("the Audit tab's read — readAudit, by the auditor seat on one asset (SPEC-0005 C3)", () => {
+// UNDER THE GATE ONLY: tokenised has one definition — a chain row with its on-chain id (addendum 2, ruling 6) — so the
+// world gives A, B, D, E and F on-chain ids, which R-6 allows only where no gateway watches.
+describe.runIf(UNDER_GATE)("the Audit tab's read — readAudit, by the auditor seat on one asset (SPEC-0005 C3) — under the gate only: the world plants on-chain ids", () => {
   let owner: Pool;
   let held: HeldCursor;
   let tom: Desk;
@@ -95,7 +98,7 @@ describe("the Audit tab's read — readAudit, by the auditor seat on one asset (
 
   beforeAll(async () => {
     owner = ownerPool();
-    await plantMediationWorld(owner, W);
+    await plantMediationWorld(owner, W, { onChainIds: true });
     held = await holdCursor({ interpreter: { block: CURSOR, at: W.at(7) } });
     tom = await resolveDesk(W.people.tom.id, W.tenants.halford.slug);
     martin = await resolveDesk(W.people.martin.id, W.tenants.halford.slug);
@@ -188,25 +191,34 @@ describe("the Audit tab's read — readAudit, by the auditor seat on one asset (
   it("(d) I-7 — a refusal whose revert job failed carries the job's last error; the sender's revert recorded, or the job done, is complete", async () => {
     expect(await readAudit(tom, W.assets.e.id)).toMatchObject({
       refusals: [
-        { settlementId: S.sE4.id, tokens: 7n, revert: "not-completed", job: { state: "failed", attempts: 3, lastError: "no recorded mediator seat" } },
-        { settlementId: S.sE5.id, tokens: 6n, revert: "completed", job: null },
-        { settlementId: S.sE6.id, tokens: 5n, revert: "completed", job: { state: "done", attempts: 1, lastError: null } },
+        {
+          settlementId: S.sE4.id, tokens: 7n, revert: "not-completed",
+          sides: [{ side: "sender", revert: "not-completed", job: { state: "failed", attempts: 3, lastError: "no recorded mediator seat" } }],
+        },
+        // THE LEG RECORDS THE REVERT — no job needed to say so.
+        { settlementId: S.sE5.id, tokens: 6n, revert: "completed", sides: [{ side: "sender", revert: "completed", job: null }] },
+        // THE SIDE'S OWN JOB, `:sender`, DONE — the leg not yet updated.
+        { settlementId: S.sE6.id, tokens: 5n, revert: "completed", sides: [{ side: "sender", revert: "completed", job: { state: "done", attempts: 1, lastError: null } }] },
       ],
     });
     expect(await readAudit(tom, W.assets.d.id)).toMatchObject({ refusals: [] });
   });
 
-  it("(e) evidence completeness — the steps the legs imply: a missing claim and a missing mediator row are gaps; a stranger's own step is not ours", async () => {
+  it("(e) evidence completeness — the steps the legs imply: a missing claim and a missing mediator row are gaps; a reverted side was an affirmed one; a stranger's own step is not ours", async () => {
     const e = await readAudit(tom, W.assets.e.id);
-    expect(e).toMatchObject({ evidence: { settlements: 8, expected: 28, present: 26 } });
+    expect(e).toMatchObject({ evidence: { settlements: 8, expected: 29, present: 26 } });
     if (!e.tokenised) throw new Error("E is tokenised");
     const rowOf = (id: string) => e.evidence.rows.find((row) => row.settlementId === id);
     expect(rowOf(S.sE1.id)).toEqual({ settlementId: S.sE1.id, settlementRef: S.sE1.ref, expected: SIX, missing: ["receiver_claim"] });
     expect(rowOf(S.sE3.id)).toEqual({ settlementId: S.sE3.id, settlementRef: S.sE3.ref, expected: SIX, missing: ["mediator_affirmation"] });
     // THE STRANGER AFFIRMED AS RECEIVER, and no row of ours says so — rightly: only our sender's step is ours.
     expect(rowOf(S.sE7.id)).toEqual({ settlementId: S.sE7.id, settlementRef: S.sE7.ref, expected: ["sender_affirmation"], missing: [] });
-    // A REFUSAL'S STEPS: the mediator's, and our sender's revert — not the affirmation it withdrew.
-    expect(rowOf(S.sE5.id)).toEqual({ settlementId: S.sE5.id, settlementRef: S.sE5.ref, expected: ["mediator_affirmation", "sender_revert_affirmation"], missing: [] });
+    // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6): the revert's step, and the affirmation it withdrew — which
+    // no row of E's records, so it is missing.
+    expect(rowOf(S.sE5.id)).toEqual({
+      settlementId: S.sE5.id, settlementRef: S.sE5.ref,
+      expected: ["sender_affirmation", "mediator_affirmation", "sender_revert_affirmation"], missing: ["sender_affirmation"],
+    });
     expect(e.evidence.rows.map((row) => row.settlementId)).toEqual(
       (["sE1", "sE2", "sE3", "sE4", "sE5", "sE6", "sE7", "sE8"] as const).map((name) => S[name].id),
     );
@@ -214,7 +226,7 @@ describe("the Audit tab's read — readAudit, by the auditor seat on one asset (
     expect(await readAudit(tom, W.assets.d.id)).toMatchObject({ evidence: { settlements: 2, expected: 12, present: 12 } });
   });
 
-  it("the exceptions — E's five, newest first by each one's own clock, every one open and judged at the cursor; D has none", async () => {
+  it("the exceptions — E's six, newest first by each one's own clock, every one open and judged at the cursor; D has none", async () => {
     const e = await readAudit(tom, W.assets.e.id);
     if (!e.tokenised) throw new Error("E is tokenised");
     expect(e.exceptions).toEqual([
@@ -223,8 +235,12 @@ describe("the Audit tab's read — readAudit, by the auditor seat on one asset (
         detail: { kind: "supply", disagreement: "positions-vs-settled", figures: { declared: 500n, chainReported: 500n, settled: 47n, inPositions: 0n } },
       },
       {
+        kind: "evidence", settlementId: S.sE5.id, settlementRef: S.sE5.ref, accountKey: null, block: CURSOR, status: "open", at: S.sE5.createdAt,
+        detail: { kind: "evidence", step: "sender_affirmation" },
+      },
+      {
         kind: "revert", settlementId: S.sE4.id, settlementRef: S.sE4.ref, accountKey: null, block: CURSOR, status: "open", at: S.sE4.rejectedAt,
-        detail: { kind: "revert", job: { state: "failed", attempts: 3, lastError: "no recorded mediator seat" } },
+        detail: { kind: "revert", side: "sender", job: { state: "failed", attempts: 3, lastError: "no recorded mediator seat" } },
       },
       {
         kind: "evidence", settlementId: S.sE3.id, settlementRef: S.sE3.ref, accountKey: null, block: CURSOR, status: "open", at: S.sE3.createdAt,
@@ -240,6 +256,67 @@ describe("the Audit tab's read — readAudit, by the auditor seat on one asset (
       },
     ]);
     expect(await readAudit(tom, W.assets.d.id)).toMatchObject({ exceptions: [] });
+  });
+
+  /*
+   * THE REVIEW'S DECOYS (C3's review, catches 3 and 5), on F — each the only
+   * one of its kind, so the mutation it answers has nowhere else to go red.
+   */
+  it("(c) coverage one conjunct at a time — a linked SETTLE that refused, an allowed one never linked, a linked one with the mediator pending: none covered", async () => {
+    const f = await readAudit(tom, W.assets.f.id);
+    if (!f.tokenised) throw new Error("F is tokenised");
+    expect(f.coverage).toMatchObject({ settled: 3, covered: 0 });
+    expect(f.coverage.rows.map((row) => [row.settlementId, row.decision?.action ?? null, row.decision?.allowed ?? null, row.covered])).toEqual([
+      [S.sF1.id, "SETTLE", false, false],
+      // RECORDED UNDER ITS REFERENCE, NEVER LINKED: what signed it is not on the row.
+      [S.sF2.id, null, null, false],
+      [S.sF3.id, "SETTLE", true, false],
+    ]);
+    // A gap each, newest first by the day it settled.
+    expect(f.exceptions.filter((x) => x.kind === "coverage").map((x) => x.settlementId)).toEqual([S.sF3.id, S.sF2.id, S.sF1.id]);
+  });
+
+  it("(a) another entity's issuer account is a holder, never the remainder; the unissued figure is the declared supply's, not the chain's", async () => {
+    const f = await readAudit(tom, W.assets.f.id);
+    if (!f.tokenised) throw new Error("F is tokenised");
+    expect(f.capTable).toEqual({
+      kind: "read", block: CURSOR, basis: "cursor",
+      holders: [tomHolder(20n), { accountKey: hex(W.keys.riverside), party: { kind: "entity", name: W.entities.riverside.name }, tokens: 10n }],
+      inPositions: 30n,
+      // DECLARED 1,000, READ BACK 900 — the remainder is the declared supply's.
+      unissued: 970n,
+    });
+    expect(f.supply).toMatchObject({ declared: 1000n, chainReported: 900n, inPositions: 30n, agree: false });
+    expect(f.supply.disagreements).toContain("declared-vs-chain");
+  });
+
+  it("(d) I-7 by side (addendum 2, ruling 3) — the sender's failed and the receiver's done: one exception, the sender's; the receiver ours alone; two legs, one reverted; queued, with a done affirm under the same reference; nothing of ours affirmed; a failed revert raised again and done", async () => {
+    const f = await readAudit(tom, W.assets.f.id);
+    if (!f.tokenised) throw new Error("F is tokenised");
+    const side = (x: (typeof f.refusals)[number]["sides"][number]) => [x.side, x.revert, x.job?.state ?? null, x.job?.lastError ?? null];
+    expect(f.refusals.map((r) => [r.settlementId, r.tokens, r.revert, r.sides.map(side)])).toEqual([
+      [S.sF4.id, 14n, "not-completed", [["sender", "not-completed", "failed", MULTILINE_ERROR], ["receiver", "completed", "done", null]]],
+      [S.sF5.id, 15n, "not-completed", [["receiver", "not-completed", "failed", "no recorded mediator seat"]]],
+      [S.sF6.id, 33n, "not-completed", [["sender", "not-completed", null, null]]],
+      [S.sF7.id, 18n, "in-progress", [["sender", "in-progress", "queued", null]]],
+      [S.sF8.id, 19n, "not-owed", []],
+      [S.sF9.id, 21n, "completed", [["sender", "completed", "done", null]]],
+    ]);
+    // ONE EXCEPTION PER SIDE NOT COMPLETED, naming it — none for the one in progress, none for the one owed nothing.
+    expect(f.exceptions.filter((x) => x.kind === "revert").map((x) => [x.settlementId, x.detail.kind === "revert" ? x.detail.side : null])).toEqual([
+      [S.sF6.id, "sender"],
+      [S.sF5.id, "receiver"],
+      [S.sF4.id, "sender"],
+    ]);
+  });
+
+  it("tokenised has one definition (addendum 2, ruling 6) — a chain row with its on-chain id: G, whose burst never gave it one, is not tokenised on the card or the audit; D, with one, is tokenised on both", async () => {
+    const cards = await listDeskCards(tom);
+    const card = (id: string) => cards.find((c) => c.assetId === id);
+    expect(card(W.assets.g.id)?.chain).toBeNull();
+    expect(await readAudit(tom, W.assets.g.id)).toEqual({ tokenised: false, assetId: W.assets.g.id });
+    expect(String(card(W.assets.d.id)?.chain?.onChainAssetId)).toBe(W.onChainIds.d?.toString());
+    expect(await readAudit(tom, W.assets.d.id)).toMatchObject({ tokenised: true });
   });
 
   it("(f) the auditor's seat on THIS asset alone — another role, another asset's seat, no seat, not an id: one refusal; A's read carries nothing of B's", async () => {

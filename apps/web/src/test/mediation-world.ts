@@ -43,6 +43,21 @@
  *      own steps are absent and ours present, a pending issuance under
  *      INVEST with the mediator pending (R-11's case) — and no register at
  *      all, so in positions 0 against 47 settled.
+ *   F  the DECOYS THE REVIEW FOUND MISSING (C3's review, catches 3 and 5) —
+ *      Tom audits it. Declared 1,000 and read back 900, so the unissued figure
+ *      says which supply it read. Its register holds Tom 20 and ANOTHER
+ *      ENTITY'S issuer account 10 — a holder, never the remainder — and 5
+ *      more above the cursor, which only a read of the whole register counts.
+ *      Three settled issuances, each failing one conjunct of coverage: a
+ *      linked SETTLE that refused; an allowed SETTLE recorded under the
+ *      reference and never linked; a linked, allowed SETTLE with the mediator
+ *      leg pending. Six refusals, one for each way I-7 reads a revert: both
+ *      sides ours, the sender's job failed and the receiver's done, at one
+ *      clock with the receiver's id the larger, so a pick by id reads "done";
+ *      the receiver ours alone, its job failed; two legs of ours, one
+ *      reverted and one still affirmed, and no job; a revert job queued, with
+ *      a done `ingest` job raised after it at the bare id; one where nothing
+ *      of ours was affirmed; and a failed revert raised again and done.
  *
  * THE DECOYS ARE PLANTED TO WIN (rule 16). By age B reads sB2, sB5, sB1, sB3,
  * sB4; the rows are INSERTED sB4, sB1, sB3, sB5, sB2 and their ids order sB1,
@@ -54,14 +69,24 @@
  * kinds' order nor the rows' insertion order; and E's rows are INSERTED in
  * an order that is neither their age nor their ids'.
  *
- * NO ON-CHAIN ID ANYWHERE. Every `chain_assets` row leaves `on_chain_asset_id`
- * null, so a gateway's watcher — whose seat catalogue reads every id it finds
- * (R-6) — has nothing of this world to read, on whatever database the suite
- * runs; and no `chain_events` row is planted, so every row's "raised" reads
- * our own clock. Which clock wins when the chain has one is pinned without a
- * database, by `raisedClock` and `oldestFirst`.
+ * NO ON-CHAIN ID, unless the caller asks under the gate. Every `chain_assets`
+ * row leaves `on_chain_asset_id` null by default, so a gateway's watcher —
+ * whose seat catalogue reads every id it finds (R-6) — has nothing of this
+ * world to read, on whatever database the suite runs; and no `chain_events`
+ * row is planted, so every row's "raised" reads our own clock. Which clock
+ * wins when the chain has one is pinned without a database, by `raisedClock`
+ * and `oldestFirst`.
+ *
+ * THE AUDIT ASKS FOR THEM (C3, addendum 2, ruling 6): tokenised has one
+ * definition — a chain row WITH its on-chain id — so the audit's files plant
+ * with `{ onChainIds: true }`, and A, B, D, E and F get ids from this
+ * namespace's own span. They run UNDER THE GATE ONLY, where no gateway
+ * watches, and the plant refuses anywhere else. G keeps its chain row and no
+ * id — its Tokenize burst not yet through — so "Not tokenised" is read where
+ * the card reads "not yet tokenised".
  */
 import type { Pool } from "pg";
+import { UNDER_GATE } from "@/test/gate";
 
 /** One test file's marks (rule 27). */
 export interface WorldNamespace {
@@ -86,16 +111,33 @@ type LegSpec = {
   receiver: string;
   mediator: string;
   senderRevertedAt?: Date;
+  receiverRevertedAt?: Date;
 };
 type EvidenceSpec = { step: string; block: bigint; events: string; observedAt: Date };
-/** A job the outbox holds for a settlement — C3 reads the revert's (I-7). */
-type JobSpec = { kind: "revert"; state: "queued" | "running" | "done" | "failed"; attempts: number; lastError: string | null; createdAt: Date };
-type Verdicts = "vSettleB1" | "vRefuseB2" | "vRefuseB5" | "vSettleD1" | "vSettleE3" | "vRefuseE4" | "vRefuseE5" | "vRefuseE6";
-type Orders = "oA1" | "oB1" | "oD1" | "oD2" | "oE1" | "oE2" | "oE3" | "oE8";
+/**
+ * A job the outbox holds for a settlement — C3 reads the revert's, by side
+ * (I-7; ruling 47; addendum 2, ruling 3): `side` names the `<settlement>:<side>`
+ * reference the gateway writes for a revert — and for an `affirm`, which keys
+ * the same way — and null the bare settlement id. An `id` where a decoy needs
+ * the order.
+ */
+type JobSpec = {
+  id?: string;
+  kind: "revert" | "ingest" | "affirm";
+  side: "sender" | "receiver" | null;
+  state: "queued" | "running" | "done" | "failed";
+  attempts: number;
+  lastError: string | null;
+  createdAt: Date;
+};
+type Verdicts =
+  | "vSettleB1" | "vRefuseB2" | "vRefuseB5" | "vSettleD1" | "vSettleE3" | "vRefuseE4" | "vRefuseE5" | "vRefuseE6"
+  | "vSettleF1" | "vSettleF3";
+type Orders = "oA1" | "oB1" | "oD1" | "oD2" | "oE1" | "oE2" | "oE3" | "oE8" | "oF1" | "oF2" | "oF3" | "oF4";
 type SettlementSpec = {
   id: string;
   ref: string;
-  asset: "a" | "b" | "c" | "d" | "e";
+  asset: "a" | "b" | "c" | "d" | "e" | "f";
   origin: "platform" | "external";
   state: "pending" | "settled" | "rejected" | "reverted";
   disposition: "recorded" | "unindexed" | "cleared" | null;
@@ -107,9 +149,20 @@ type SettlementSpec = {
   rejectedAt?: Date;
   revertedAt?: Date;
   leg: LegSpec | null;
+  /** Legs 1, 2 … where a settlement has more than one. */
+  moreLegs?: LegSpec[];
   evidence: EvidenceSpec[];
   jobs?: JobSpec[];
 };
+
+/**
+ * A gateway error past one line and 160 characters (`format!("{e:#}")` joins a
+ * chain; a node's own answer can be long). The tab quotes its first line, cut
+ * at 160 characters — C3 addendum 2, ruling 6.
+ */
+export const MULTILINE_ERROR =
+  "submit sender_revert_affirmation: the node answered 1010 (Invalid Transaction): the transaction is outdated — its mortal era passed " +
+  "before it was included, and the gateway signs it again on its next attempt\nCaused by: rpc error: code 1010";
 
 /** Everything the world plants, by name, for the tests to plant and to assert against. */
 export function mediationWorld(ns: WorldNamespace, t0: number) {
@@ -141,9 +194,25 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     // C3 — the clean audit, and the one with every exception.
     d: { id: id("0004", "0d"), tenant: "halford" as const, entity: "walkthrough" as const, name: `${ns.name} Audit Ordinaries`, kind: "equity_share", supply: 1000n, chainId: id("0005", "0d"), code: `${ns.code}D` },
     e: { id: id("0004", "0e"), tenant: "halford" as const, entity: "riverside" as const, name: `${ns.name} Audit Notes`, kind: "bond_note", supply: 500n, chainId: id("0005", "0e"), code: `${ns.code}E` },
+    // C3's review — the decoys that win.
+    f: { id: id("0004", "0f"), tenant: "halford" as const, entity: "walkthrough" as const, name: `${ns.name} Audit Decoys`, kind: "equity_share", supply: 1000n, chainId: id("0005", "0f"), code: `${ns.code}F` },
+    // C3, addendum 2: a chain row whose burst never gave it an id — not tokenised.
+    g: { id: id("0004", "10"), tenant: "halford" as const, entity: "walkthrough" as const, name: `${ns.name} Mid-burst Ordinaries`, kind: "equity_share", supply: 100n, chainId: id("0005", "10"), code: `${ns.code}G` },
+  };
+  /**
+   * THE ON-CHAIN IDS THE AUDIT'S FILES ASK FOR — a span of eight from this
+   * namespace's own last four hex digits, above every id a real chain or the
+   * fixture (which picks below the largest it finds, from 1) would hold, and
+   * inside the column's width. On-chain ids are global (rule 27): the span is
+   * the partition, asserted here. G is never given one.
+   */
+  const onChainBase = 4_100_000_000n + BigInt(`0x${ns.prefix.slice(-4)}`) * 8n;
+  if (onChainBase + 7n > 4_294_967_295n) throw new Error(`the on-chain span of ${ns.prefix} leaves the column's width`);
+  const onChainIds: Partial<Record<keyof typeof assets, bigint>> = {
+    a: onChainBase + 1n, b: onChainBase + 2n, d: onChainBase + 3n, e: onChainBase + 4n, f: onChainBase + 5n,
   };
   /** What the chain reported back after the mint (C3's supply check) — null where no readback ran. */
-  const chainReported: Record<keyof typeof assets, bigint | null> = { a: null, b: null, c: null, d: 1000n, e: 500n };
+  const chainReported: Record<keyof typeof assets, bigint | null> = { a: null, b: null, c: null, d: 1000n, e: 500n, f: 900n, g: null };
   const venue = { id: id("0006", "01"), name: `${ns.name} Halford Market`, slug: `${ns.slug}-market` };
   const participations = {
     tom: { id: id("0008", "01"), invitation: id("0007", "01"), person: "tom" as const },
@@ -154,6 +223,7 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     b: { id: id("0009", "0b"), asset: "b" as const, name: `${ns.name} B Tranche`, price: 250n },
     d: { id: id("0009", "0d"), asset: "d" as const, name: `${ns.name} D Tranche`, price: 100n },
     e: { id: id("0009", "0e"), asset: "e" as const, name: `${ns.name} E Tranche`, price: 200n },
+    f: { id: id("0009", "0f"), asset: "f" as const, name: `${ns.name} F Tranche`, price: 100n },
   };
   const rulesets = { order: "c2.1", settlement: "c2.2" };
   const orders = {
@@ -165,6 +235,10 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     oE2: { id: id("000a", "06"), offering: "e" as const, participation: "tom" as const, tokens: 15n, createdAt: at(2.35), verdict: id("000b", "0a") },
     oE3: { id: id("000a", "07"), offering: "e" as const, participation: "tom" as const, tokens: 12n, createdAt: at(2.75), verdict: id("000b", "0b") },
     oE8: { id: id("000a", "08"), offering: "e" as const, participation: "tom" as const, tokens: 9n, createdAt: at(4.55), verdict: id("000b", "0c") },
+    oF1: { id: id("000a", "09"), offering: "f" as const, participation: "tom" as const, tokens: 11n, createdAt: at(4.95), verdict: id("000b", "12") },
+    oF2: { id: id("000a", "0a"), offering: "f" as const, participation: "tom" as const, tokens: 12n, createdAt: at(5.05), verdict: id("000b", "13") },
+    oF3: { id: id("000a", "0b"), offering: "f" as const, participation: "tom" as const, tokens: 13n, createdAt: at(5.15), verdict: id("000b", "14") },
+    oF4: { id: id("000a", "0c"), offering: "f" as const, participation: "tom" as const, tokens: 14n, createdAt: at(5.25), verdict: id("000b", "18") },
   };
   const verdicts = {
     vSettleB1: { id: id("000b", "03"), createdAt: at(3.2) },
@@ -176,7 +250,13 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     vRefuseE4: { id: id("000b", "0f"), createdAt: at(3.3) },
     vRefuseE5: { id: id("000b", "10"), createdAt: at(3.7) },
     vRefuseE6: { id: id("000b", "11"), createdAt: at(4.1) },
+    // F: a SETTLE that REFUSED, linked; one allowed and never linked; one allowed and linked.
+    vSettleF1: { id: id("000b", "15"), createdAt: at(5.02) },
+    vSettleF2: { id: id("000b", "16"), createdAt: at(5.12) },
+    vSettleF3: { id: id("000b", "17"), createdAt: at(5.22) },
   };
+  /** The settlement-time verdicts that REFUSED — linked with `verdict_allowed` false, as the composite key demands. */
+  const refusedSettle: readonly Verdicts[] = ["vSettleF1"];
   const keys = {
     walkthrough: bytes("a1"),
     riverside: bytes("a2"),
@@ -208,7 +288,8 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
       .filter((row) => !without.includes(row.step));
   const finalised = (from: Party, to: Party, amount: bigint): LegSpec => ({ from, to, amount, sender: "finalized", receiver: "finalized", mediator: "affirmed" });
   const settlements: Record<
-    "sA1" | "sB1" | "sB2" | "sB3" | "sB4" | "sB5" | "sC1" | "sD1" | "sD2" | "sE1" | "sE2" | "sE3" | "sE4" | "sE5" | "sE6" | "sE7" | "sE8",
+    | "sA1" | "sB1" | "sB2" | "sB3" | "sB4" | "sB5" | "sC1" | "sD1" | "sD2" | "sE1" | "sE2" | "sE3" | "sE4" | "sE5" | "sE6" | "sE7" | "sE8"
+    | "sF1" | "sF2" | "sF3" | "sF4" | "sF5" | "sF6" | "sF7" | "sF8" | "sF9",
     SettlementSpec
   > = {
     sB1: {
@@ -304,7 +385,7 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
         { step: "sender_affirmation", block: 8_100_040n, events: "SenderAffirmed", observedAt: at(3.25) },
         { step: "mediator_affirmation", block: 8_100_041n, events: "SettlementStatusUpdated, ConfidentialAssets(MediatorRejected", observedAt: at(3.35) },
       ],
-      jobs: [{ kind: "revert", state: "failed", attempts: 3, lastError: "no recorded mediator seat", createdAt: at(3.45) }],
+      jobs: [{ kind: "revert", side: "sender", state: "failed", attempts: 3, lastError: "no recorded mediator seat", createdAt: at(3.45) }],
     },
     sE5: {
       // Refused, and the sender's revert recorded on the leg — no job needed to say so.
@@ -325,7 +406,7 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
         { step: "sender_affirmation", block: 8_100_060n, events: "SenderAffirmed", observedAt: at(4.05) },
         { step: "mediator_affirmation", block: 8_100_061n, events: "SettlementStatusUpdated, ConfidentialAssets(MediatorRejected", observedAt: at(4.15) },
       ],
-      jobs: [{ kind: "revert", state: "done", attempts: 1, lastError: null, createdAt: at(4.25) }],
+      jobs: [{ kind: "revert", side: "sender", state: "done", attempts: 1, lastError: null, createdAt: at(4.25) }],
     },
     sE7: {
       // A STRANGER'S ACT IS NOT OURS TO EVIDENCE: the stranger affirmed as receiver, and no row of ours says so.
@@ -345,11 +426,95 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
         { step: "receiver_affirmation", block: 8_100_082n, events: "ReceiverAffirmed", observedAt: at(4.7) },
       ],
     },
+    // F — THE DECOYS THE REVIEW FOUND MISSING. Coverage, one conjunct each:
+    sF1: {
+      // Linked, and the linked SETTLE REFUSED — settled against a refusal.
+      id: id("000c", "12"), ref: ref("12"), asset: "f", origin: "platform", state: "settled", disposition: null,
+      order: "oF1", linked: "vSettleF1", createdAt: at(5.0), settledAt: at(5.04),
+      leg: finalised("walkthrough", "tom", 11n), evidence: sixSteps(8_200_010n, at(5.02)),
+    },
+    sF2: {
+      // An allowed SETTLE under its reference, NEVER LINKED — what signed it is not on the row.
+      id: id("000c", "13"), ref: ref("13"), asset: "f", origin: "platform", state: "settled", disposition: null,
+      order: "oF2", linked: null, createdAt: at(5.1), settledAt: at(5.14),
+      leg: finalised("walkthrough", "tom", 12n), evidence: sixSteps(8_200_020n, at(5.12)),
+    },
+    sF3: {
+      // Linked and allowed — and the MEDIATOR LEG PENDING.
+      id: id("000c", "14"), ref: ref("14"), asset: "f", origin: "platform", state: "settled", disposition: null,
+      order: "oF3", linked: "vSettleF3", createdAt: at(5.2), settledAt: at(5.24),
+      leg: { from: "walkthrough", to: "tom", amount: 13n, sender: "finalized", receiver: "finalized", mediator: "pending" },
+      evidence: sixSteps(8_200_030n, at(5.22), ["mediator_affirmation"]),
+    },
+    // …and I-7, one refusal for each way a revert is read:
+    sF4: {
+      // BOTH SIDES OURS: the sender's job failed, the receiver's done — one clock, the receiver's id the larger.
+      id: id("000c", "15"), ref: ref("15"), asset: "f", origin: "platform", state: "rejected", disposition: null,
+      order: "oF4", linked: null, createdAt: at(5.3), rejectedAt: at(5.34),
+      leg: { from: "walkthrough", to: "tom", amount: 14n, sender: "affirmed", receiver: "affirmed", mediator: "rejected" },
+      evidence: [],
+      jobs: [
+        // ITS ERROR RUNS PAST A LINE AND PAST 160 CHARACTERS, as the gateway's error chain can — quoted, and bounded.
+        {
+          id: id("0010", "01"), kind: "revert", side: "sender", state: "failed", attempts: 2,
+          lastError: MULTILINE_ERROR, createdAt: at(5.36),
+        },
+        { id: id("0010", "02"), kind: "revert", side: "receiver", state: "done", attempts: 1, lastError: null, createdAt: at(5.36) },
+      ],
+    },
+    sF5: {
+      // THE RECEIVER OURS ALONE: a stranger sent to Tom, Tom affirmed, the receiver's job failed.
+      id: id("000c", "16"), ref: ref("16"), asset: "f", origin: "external", state: "rejected", disposition: "recorded",
+      order: null, linked: null, createdAt: at(5.4), rejectedAt: at(5.44),
+      leg: { from: "stranger", to: "tom", amount: 15n, sender: "affirmed", receiver: "affirmed", mediator: "rejected" },
+      evidence: [],
+      jobs: [{ id: id("0010", "03"), kind: "revert", side: "receiver", state: "failed", attempts: 3, lastError: "no recorded mediator seat", createdAt: at(5.46) }],
+    },
+    sF6: {
+      // TWO LEGS OF OURS: one reverted, one still affirmed — and no job of the sender's own: the one done
+      // here sits at the BARE id, which is no side's reference (addendum 2, ruling 3).
+      id: id("000c", "17"), ref: ref("17"), asset: "f", origin: "external", state: "rejected", disposition: "recorded",
+      order: null, linked: null, createdAt: at(5.5), rejectedAt: at(5.54),
+      leg: { from: "tom", to: "stranger", amount: 16n, sender: "pending", receiver: "pending", mediator: "rejected", senderRevertedAt: at(5.56) },
+      moreLegs: [{ from: "tom", to: "stranger", amount: 17n, sender: "affirmed", receiver: "pending", mediator: "rejected" }],
+      evidence: [],
+      jobs: [{ id: id("0010", "08"), kind: "revert", side: null, state: "done", attempts: 1, lastError: null, createdAt: at(5.58) }],
+    },
+    sF7: {
+      // A REVERT QUEUED — and a done `affirm` job under the same `:sender` reference, raised after it.
+      id: id("000c", "18"), ref: ref("18"), asset: "f", origin: "external", state: "rejected", disposition: "recorded",
+      order: null, linked: null, createdAt: at(5.6), rejectedAt: at(5.64),
+      leg: { from: "tom", to: "stranger", amount: 18n, sender: "affirmed", receiver: "pending", mediator: "rejected" },
+      evidence: [],
+      jobs: [
+        { id: id("0010", "04"), kind: "revert", side: "sender", state: "queued", attempts: 0, lastError: null, createdAt: at(5.66) },
+        { id: id("0010", "05"), kind: "affirm", side: "sender", state: "done", attempts: 1, lastError: null, createdAt: at(5.68) },
+      ],
+    },
+    sF8: {
+      // NOTHING OF OURS AFFIRMED: Tom never affirmed, so nothing of his is locked.
+      id: id("000c", "19"), ref: ref("19"), asset: "f", origin: "external", state: "rejected", disposition: "recorded",
+      order: null, linked: null, createdAt: at(5.7), rejectedAt: at(5.74),
+      leg: { from: "tom", to: "stranger", amount: 19n, sender: "pending", receiver: "pending", mediator: "rejected" },
+      evidence: [],
+    },
+    sF9: {
+      // A FAILED REVERT RAISED AGAIN, AND DONE — the later job is the one that speaks.
+      id: id("000c", "1a"), ref: ref("1a"), asset: "f", origin: "external", state: "rejected", disposition: "recorded",
+      order: null, linked: null, createdAt: at(5.8), rejectedAt: at(5.84),
+      leg: { from: "tom", to: "stranger", amount: 21n, sender: "affirmed", receiver: "pending", mediator: "rejected" },
+      evidence: [],
+      jobs: [
+        { id: id("0010", "06"), kind: "revert", side: "sender", state: "failed", attempts: 3, lastError: "the node was unreachable", createdAt: at(5.86) },
+        { id: id("0010", "07"), kind: "revert", side: "sender", state: "done", attempts: 1, lastError: null, createdAt: at(5.9) },
+      ],
+    },
   };
   /** The order the rows are INSERTED in — neither age nor id (rule 16). */
   const insertOrder = [
     "sB4", "sB1", "sB3", "sB5", "sB2", "sA1", "sC1",
     "sD2", "sD1", "sE5", "sE2", "sE8", "sE4", "sE1", "sE7", "sE3", "sE6",
+    "sF5", "sF2", "sF9", "sF1", "sF7", "sF4", "sF8", "sF3", "sF6",
   ] as const;
   /**
    * D'S REGISTER (C3, decoy (a)) — two accounts at three blocks, as the
@@ -358,10 +523,13 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
    * then, with no settlement, 10 from Tom to a key no account of ours holds.
    */
   const blocks = { first: 8_000_100n, middle: 8_000_200n, third: 8_000_300n } as const;
-  const holdings: { block: bigint; event: number; settlement: "sD1" | "sD2" | null; deltas: [Party, bigint][]; at: Date }[] = [
-    { block: blocks.first, event: 1, settlement: "sD1", deltas: [["walkthrough", -40n], ["tom", 40n]], at: at(1.2) },
-    { block: blocks.middle, event: 1, settlement: "sD2", deltas: [["walkthrough", -25n], ["tom", 25n]], at: at(1.7) },
-    { block: blocks.third, event: 1, settlement: null, deltas: [["tom", -10n], ["stranger", 10n]], at: at(1.8) },
+  const holdings: { asset: "d" | "f"; block: bigint; event: number; settlement: "sD1" | "sD2" | null; deltas: [Party, bigint][]; at: Date }[] = [
+    { asset: "d", block: blocks.first, event: 1, settlement: "sD1", deltas: [["walkthrough", -40n], ["tom", 40n]], at: at(1.2) },
+    { asset: "d", block: blocks.middle, event: 1, settlement: "sD2", deltas: [["walkthrough", -25n], ["tom", 25n]], at: at(1.7) },
+    { asset: "d", block: blocks.third, event: 1, settlement: null, deltas: [["tom", -10n], ["stranger", 10n]], at: at(1.8) },
+    // F'S REGISTER: Tom 20 and ANOTHER ENTITY'S issuer account 10 below the cursor; Tom 5 more above it.
+    { asset: "f", block: 8_000_350n, event: 1, settlement: null, deltas: [["walkthrough", -30n], ["tom", 20n], ["riverside", 10n]], at: at(5.95) },
+    { asset: "f", block: 8_000_500n, event: 1, settlement: null, deltas: [["walkthrough", -5n], ["tom", 5n]], at: at(6.0) },
   ];
   /** B's queue by age, oldest first: what the queue must read. */
   const byAgeOnB = ["sB2", "sB5", "sB1", "sB3", "sB4"] as const;
@@ -379,10 +547,12 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     ["halford", "e", "martin", "issuer", 0.74],
     ["halford", "e", "martin", "mediator", 0.75],
     ["halford", "e", "tom", "auditor", 0.76],
+    ["halford", "f", "tom", "auditor", 0.77],
+    ["halford", "g", "tom", "auditor", 0.78],
   ];
   return {
-    ns, at, tenants, people, entities, assets, chainReported, venue, participations, offerings, rulesets, orders, verdicts,
-    keys, encryption, accounts, settlements, insertOrder, byAgeOnB, seats, blocks, holdings,
+    ns, at, tenants, people, entities, assets, onChainIds, chainReported, venue, participations, offerings, rulesets, orders, verdicts,
+    refusedSettle, keys, encryption, accounts, settlements, insertOrder, byAgeOnB, seats, blocks, holdings,
   };
 }
 
@@ -420,8 +590,15 @@ async function deleteWorld(owner: Pool, w: MediationWorld): Promise<void> {
   await owner.query(`delete from users where id = any($1::uuid[])`, [Object.values(w.people).map((p) => p.id)]);
 }
 
-/** Plants the world, after clearing anything a crashed run left under the same marks. */
-export async function plantMediationWorld(owner: Pool, w: MediationWorld): Promise<void> {
+/**
+ * Plants the world, after clearing anything a crashed run left under the same
+ * marks — with A, B, D, E and F's on-chain ids where the caller asks, under
+ * the gate only (R-6).
+ */
+export async function plantMediationWorld(owner: Pool, w: MediationWorld, options: { onChainIds?: boolean } = {}): Promise<void> {
+  if (options.onChainIds && !UNDER_GATE) {
+    throw new Error("the world's on-chain ids are planted under the gate only — a gateway's seat catalogue reads every id it finds (R-6)");
+  }
   await deleteWorld(owner, w);
   const { tenants, people, entities, assets, venue, participations, offerings, orders, verdicts, keys, encryption, accounts, settlements, rulesets, at } = w;
   const H = tenants.halford.id;
@@ -448,13 +625,14 @@ export async function plantMediationWorld(owner: Pool, w: MediationWorld): Promi
        values ($1, $2, $3, $4, $5, $6, $7)`,
       [asset.id, tenant, entities[asset.entity].id, asset.name, asset.kind, asset.supply.toString(), at(0)],
     );
-    // NO ON-CHAIN ID: nothing here a watcher could read (R-6). The chain's own
+    // NO ON-CHAIN ID unless asked, under the gate (R-6). The chain's own
     // supply, where the readback ran (C3's supply check), beside it.
     const reported = w.chainReported[key as keyof typeof assets];
+    const onChainId = options.onChainIds ? (w.onChainIds[key as keyof typeof assets] ?? null) : null;
     await owner.query(
       `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, chain_total_supply, burst_state, created_at)
-       values ($1, $2, $3, null, $4, 0, $5, $6, 'complete', $7)`,
-      [asset.chainId, tenant, asset.id, asset.code, asset.supply.toString(), reported === null ? null : reported.toString(), at(0)],
+       values ($1, $2, $3, $4, $5, 0, $6, $7, 'complete', $8)`,
+      [asset.chainId, tenant, asset.id, onChainId === null ? null : onChainId.toString(), asset.code, asset.supply.toString(), reported === null ? null : reported.toString(), at(0)],
     );
   }
   for (const [tenant, asset, person, role, hours] of w.seats) {
@@ -523,9 +701,13 @@ export async function plantMediationWorld(owner: Pool, w: MediationWorld): Promi
     subject: people.ivy.id, action: "SETTLE", allowed: true, reasons: [], ruleset: rulesets.settlement,
     reference: `settlement.judged:${settlements.sB1.id}`,
   });
-  for (const [key, s] of [["vSettleD1", settlements.sD1], ["vSettleE3", settlements.sE3]] as const) {
+  for (const [key, s] of [
+    ["vSettleD1", settlements.sD1], ["vSettleE3", settlements.sE3],
+    ["vSettleF1", settlements.sF1], ["vSettleF2", settlements.sF2], ["vSettleF3", settlements.sF3],
+  ] as const) {
+    const refused = (w.refusedSettle as readonly string[]).includes(key);
     await verdict(verdicts[key], {
-      subject: people.tom.id, action: "SETTLE", allowed: true, reasons: [], ruleset: rulesets.settlement,
+      subject: people.tom.id, action: "SETTLE", allowed: !refused, reasons: refused ? ["ABOVE_LIMIT"] : [], ruleset: rulesets.settlement,
       reference: `settlement.judged:${s.id}`,
     });
   }
@@ -550,7 +732,7 @@ export async function plantMediationWorld(owner: Pool, w: MediationWorld): Promi
         ? null
         : s.linked === "invest"
           ? { id: orders[s.order as Orders].verdict, allowed: true }
-          : { id: verdicts[s.linked].id, allowed: s.linked.startsWith("vSettle") };
+          : { id: verdicts[s.linked].id, allowed: s.linked.startsWith("vSettle") && !w.refusedSettle.includes(s.linked) };
     await owner.query(
       `insert into chain_settlements (id, tenant_id, origin, order_id, chain_asset_id, settlement_ref, domain_state, verdict_id, verdict_allowed,
                                       ingest_disposition, created_at, settled_at, rejected_at, reverted_at)
@@ -561,19 +743,22 @@ export async function plantMediationWorld(owner: Pool, w: MediationWorld): Promi
         s.createdAt, s.settledAt ?? null, s.rejectedAt ?? null, s.revertedAt ?? null,
       ],
     );
-    if (s.leg) {
+    for (const [legId, leg] of (s.leg ? [s.leg, ...(s.moreLegs ?? [])] : []).entries()) {
       await owner.query(
         `insert into chain_settlement_legs (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount,
-                                            sender_status, receiver_status, mediator_status, sender_reverted_at, created_at)
-         values ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [tenant, s.id, keys[s.leg.from], keys[s.leg.to], s.leg.amount.toString(), s.leg.sender, s.leg.receiver, s.leg.mediator, s.leg.senderRevertedAt ?? null, s.createdAt],
+                                            sender_status, receiver_status, mediator_status, sender_reverted_at, receiver_reverted_at, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          tenant, s.id, legId, keys[leg.from], keys[leg.to], leg.amount.toString(), leg.sender, leg.receiver, leg.mediator,
+          leg.senderRevertedAt ?? null, leg.receiverRevertedAt ?? null, s.createdAt,
+        ],
       );
     }
     for (const job of s.jobs ?? []) {
       await owner.query(
-        `insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id, attempts, last_error, created_at, last_attempt_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $8)`,
-        [tenant, job.kind, s.id, job.state, s.id, job.attempts, job.lastError, job.createdAt],
+        `insert into chain_jobs (id, tenant_id, kind, domain_ref, state, settlement_id, attempts, last_error, created_at, last_attempt_at)
+         values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
+        [job.id ?? null, tenant, job.kind, job.side === null ? s.id : `${s.id}:${job.side}`, job.state, s.id, job.attempts, job.lastError, job.createdAt],
       );
     }
     for (const [n, row] of s.evidence.entries()) {
@@ -588,7 +773,7 @@ export async function plantMediationWorld(owner: Pool, w: MediationWorld): Promi
   await plantRegister(owner, w);
 }
 
-/** D's register (C3), planted after the settlements its rows name. */
+/** D's and F's registers (C3), planted after the settlements their rows name. */
 async function plantRegister(owner: Pool, w: MediationWorld): Promise<void> {
   const tenant = w.tenants.halford.id;
   for (const row of w.holdings) {
@@ -596,7 +781,7 @@ async function plantRegister(owner: Pool, w: MediationWorld): Promise<void> {
       await owner.query(
         `insert into chain_holdings_events (tenant_id, chain_asset_id, account_public_key, delta, settlement_id, block_number, event_index, observed_at, block_time, created_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8)`,
-        [tenant, w.assets.d.chainId, w.keys[party], delta.toString(), row.settlement === null ? null : w.settlements[row.settlement].id, row.block.toString(), row.event, row.at],
+        [tenant, w.assets[row.asset].chainId, w.keys[party], delta.toString(), row.settlement === null ? null : w.settlements[row.settlement].id, row.block.toString(), row.event, row.at],
       );
     }
   }

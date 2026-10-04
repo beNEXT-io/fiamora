@@ -569,6 +569,18 @@ const INSTRUMENT_WORDS: Record<(typeof assets.$inferSelect)["instrumentType"], s
 };
 
 /**
+ * TOKENISED, IN ONE PLACE (SPEC-0005 C3, addendum 2, ruling 6): a
+ * `chain_assets` row WITH its on-chain asset id. The desk's card and the asset
+ * page read it as `chain` — "chain asset #N · CODE" on the card, and the Issue
+ * tab's chain panel rendered (`page.tsx`) — and the Audit tab reads the same,
+ * so it says "Not tokenised" exactly where the card says "not yet tokenised":
+ * a row whose Tokenize burst has not yet given it an id is not tokenised.
+ */
+function isTokenised<T extends { onChainAssetId: number | null }>(chain: T | null | undefined): chain is T & { onChainAssetId: number } {
+  return chain !== null && chain !== undefined && chain.onChainAssetId !== null;
+}
+
+/**
  * What a desk renders by: one card per asset the person holds a seat on in
  * this operator, oldest asset first — the asset's name, its issuer of record
  * (the legal entity, ADR-0012: the operator runs the desk, the entity
@@ -623,14 +635,14 @@ export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
 
   return rows.map((row) => {
     const chain = onChain.get(row.id);
-    const tokenised = chain !== undefined && chain.onChainAssetId !== null;
+    const tokenised = isTokenised(chain);
     return {
       assetId: row.id,
       name: row.name,
       issuerOfRecord: row.issuerOfRecord,
       instrument: INSTRUMENT_WORDS[row.instrumentType],
       supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
-      chain: tokenised ? { onChainAssetId: chain.onChainAssetId as number, code: chain.code } : null,
+      chain: tokenised ? { onChainAssetId: chain.onChainAssetId, code: chain.code } : null,
       roles: SEAT_ROLES.filter((role) =>
         input.seats.some((held) => held.assetId === row.id && held.role === role),
       ),
@@ -903,7 +915,7 @@ export async function resolveAsset(desk: Desk, assetId: string): Promise<AssetDe
   if (!row) throw new DeskRefusal();
 
   const chain = await new ChainSeam().chainAssetFor({ tenantId: input.tenantId, assetId: id });
-  const tokenised = chain !== null && chain.onChainAssetId !== null;
+  const tokenised = isTokenised(chain);
   return {
     tenantId: input.tenantId,
     assetId: row.id,
@@ -911,7 +923,7 @@ export async function resolveAsset(desk: Desk, assetId: string): Promise<AssetDe
     issuerOfRecord: row.issuerOfRecord,
     instrument: INSTRUMENT_WORDS[row.instrumentType],
     supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
-    chain: tokenised ? { onChainAssetId: chain.onChainAssetId as number, code: chain.code } : null,
+    chain: tokenised ? { onChainAssetId: chain.onChainAssetId, code: chain.code } : null,
     roles,
     membership: input.membership,
     legalEntityId: row.legalEntityId,
@@ -1625,14 +1637,26 @@ export interface AuditRevertJob {
   lastError: string | null;
 }
 
+/** A side of a settlement a revert discharges — one job each, as the gateway raises them (ruling 47). */
+export type RevertSide = "sender" | "receiver";
+
+/** One side of a refusal under I-7, judged on its own (addendum 2, ruling 3). */
+export interface AuditRevertSide {
+  side: RevertSide;
+  revert: "completed" | "in-progress" | "not-completed";
+  /** The side's latest revert job, by its own reference — or null where none was raised. */
+  job: AuditRevertJob | null;
+}
+
 /** One refusal under I-7: every refusal is followed by a revert that completed. */
 export interface AuditRefusalRow {
   settlementId: string;
   settlementRef: string | null;
   tokens: bigint;
-  /** `not-owed`: nothing of ours was affirmed, so nothing of ours is locked. */
+  /** The refusal as a whole — the worst of its sides; `not-owed` where no side's affirmation was ours. */
   revert: "completed" | "in-progress" | "not-completed" | "not-owed";
-  job: AuditRevertJob | null;
+  /** Each side the platform custodies and affirmed, sender first; none where nothing of ours was. */
+  sides: AuditRevertSide[];
 }
 
 /** One settlement under evidence completeness (charter A-5): the steps its legs imply, and those absent. */
@@ -1647,7 +1671,7 @@ export interface AuditEvidenceRow {
 export type AuditExceptionDetail =
   | { kind: "supply"; disagreement: SupplyDisagreement; figures: SupplyFigures }
   | { kind: "coverage" }
-  | { kind: "revert"; job: AuditRevertJob | null }
+  | { kind: "revert"; side: RevertSide; job: AuditRevertJob | null }
   | { kind: "evidence"; step: string };
 
 /** One exception (charter A-6): typed, dated, derived — and open, every one, until W2. */
@@ -1749,8 +1773,9 @@ function stepsExpected(settlement: AssetSettlementView): string[] {
     if (platform) steps.add("create_settlement");
     const sender = ours(leg.sender);
     const receiver = ours(leg.receiver);
-    if (sender && (leg.senderStatus === "affirmed" || leg.senderStatus === "finalized")) steps.add("sender_affirmation");
-    if (receiver && (leg.receiverStatus === "affirmed" || leg.receiverStatus === "finalized")) steps.add("receiver_affirmation");
+    // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6): one cannot revert what one did not affirm.
+    if (sender && (leg.senderStatus === "affirmed" || leg.senderStatus === "finalized" || leg.senderRevertedAt !== null)) steps.add("sender_affirmation");
+    if (receiver && (leg.receiverStatus === "affirmed" || leg.receiverStatus === "finalized" || leg.receiverRevertedAt !== null)) steps.add("receiver_affirmation");
     if (leg.mediatorStatus === "affirmed" || leg.mediatorStatus === "rejected") steps.add("mediator_affirmation");
     if (receiver && leg.receiverStatus === "finalized") steps.add("receiver_claim");
     if (sender && leg.senderStatus === "finalized") steps.add("sender_update_counter");
@@ -1820,7 +1845,7 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     seam.interpreterCursor(),
   ]);
   if (!asset) throw new DeskRefusal();
-  if (!chain) return { tokenised: false, assetId: scope.assetId };
+  if (!isTokenised(chain)) return { tokenised: false, assetId: scope.assetId };
 
   const choice = blockFor(cursor?.block ?? null, block ?? null);
   const [atCursor, settlements, evidence] = await Promise.all([
@@ -1917,24 +1942,48 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     };
   });
 
-  // I-7: EVERY REFUSAL IS FOLLOWED BY A REVERT — owed where an affirmation of
-  // ours was locking the sender's tokens, complete when the leg records the
-  // revert, the settlement reads reverted, or the revert job is done.
+  // I-7: EVERY REFUSAL IS FOLLOWED BY A REVERT — JUDGED PER SIDE THE PLATFORM
+  // CUSTODIES AND AFFIRMED (addendum 2, ruling 3): the sender's by the job
+  // `<settlement>:sender` and the leg's `sender_reverted_at`, the receiver's
+  // by `<settlement>:receiver` and `receiver_reverted_at` — never the latest
+  // job across sides. A side is owed where a leg of ours on it was affirmed —
+  // standing, or since reverted; it is completed when EVERY such leg records
+  // its revert, or its job is done; in progress while its job is queued or
+  // running; not completed otherwise — and each side not completed is an
+  // exception that names it. (A settlement reading `reverted` needs no word of
+  // its own: the interpreter writes it only when no leg of ours is still
+  // affirmed, so every owed leg already records its revert.)
+  const SIDES: readonly RevertSide[] = ["sender", "receiver"];
   const refusals: AuditRefusalRow[] = ordered
     .filter((s) => s.domainState === "rejected" || s.domainState === "reverted")
     .map((s) => {
       const ours = (party: ChainPartyRef) => s.origin === "platform" || party.kind !== "unknown";
-      const owed = s.legs.some(
-        (leg) => ours(leg.sender) && (leg.senderStatus === "affirmed" || leg.senderStatus === "finalized" || leg.senderRevertedAt !== null),
-      );
-      const revert: AuditRefusalRow["revert"] = !owed
-        ? "not-owed"
-        : s.domainState === "reverted" || s.legs.some((leg) => leg.senderRevertedAt !== null) || s.revertJob?.state === "done"
+      const sides = SIDES.flatMap((side): AuditRevertSide[] => {
+        const owedLegs = s.legs.filter((leg) => {
+          const [party, status, revertedAt] =
+            side === "sender" ? [leg.sender, leg.senderStatus, leg.senderRevertedAt] : [leg.receiver, leg.receiverStatus, leg.receiverRevertedAt];
+          return ours(party) && (status === "affirmed" || status === "finalized" || revertedAt !== null);
+        });
+        if (owedLegs.length === 0) return [];
+        const job = s.revertJobs[side];
+        const discharged =
+          owedLegs.every((leg) => (side === "sender" ? leg.senderRevertedAt : leg.receiverRevertedAt) !== null) || job?.state === "done";
+        const revert: AuditRevertSide["revert"] = discharged
           ? "completed"
-          : s.revertJob?.state === "queued" || s.revertJob?.state === "running"
+          : job?.state === "queued" || job?.state === "running"
             ? "in-progress"
             : "not-completed";
-      return { settlementId: s.id, settlementRef: s.settlementRef, tokens: tokensOf(s), revert, job: s.revertJob };
+        return [{ side, revert, job }];
+      });
+      const revert: AuditRefusalRow["revert"] =
+        sides.length === 0
+          ? "not-owed"
+          : sides.some((x) => x.revert === "not-completed")
+            ? "not-completed"
+            : sides.some((x) => x.revert === "in-progress")
+              ? "in-progress"
+              : "completed";
+      return { settlementId: s.id, settlementRef: s.settlementRef, tokens: tokensOf(s), revert, sides };
     });
 
   // EVIDENCE COMPLETENESS: every settlement of the asset, its implied steps.
@@ -1965,15 +2014,17 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
           at: s.settledAt ?? s.createdAt, detail: { kind: "coverage" },
         };
       }),
-    ...refusals
-      .filter((row) => row.revert === "not-completed")
-      .map((row): AuditException => {
-        const s = byId.get(row.settlementId)!;
-        return {
-          kind: "revert", settlementId: s.id, settlementRef: s.settlementRef, accountKey: null, block: judgedAt, status: "open",
-          at: s.rejectedAt ?? s.createdAt, detail: { kind: "revert", job: row.job },
-        };
-      }),
+    ...refusals.flatMap((row) =>
+      row.sides
+        .filter((x) => x.revert === "not-completed")
+        .map((x): AuditException => {
+          const s = byId.get(row.settlementId)!;
+          return {
+            kind: "revert", settlementId: s.id, settlementRef: s.settlementRef, accountKey: null, block: judgedAt, status: "open",
+            at: s.rejectedAt ?? s.createdAt, detail: { kind: "revert", side: x.side, job: x.job },
+          };
+        }),
+    ),
     ...evidenceRows.flatMap((row) =>
       row.missing.map((step): AuditException => {
         const s = byId.get(row.settlementId)!;
@@ -1985,7 +2036,13 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     ),
   ];
   const time = (at: Date | null) => (at === null ? Number.NEGATIVE_INFINITY : at.getTime());
-  const stepRank = (x: AuditException) => (x.detail.kind === "evidence" ? AUDIT_STEPS.indexOf(x.detail.step as (typeof AUDIT_STEPS)[number]) : -1);
+  // WITHIN ONE SETTLEMENT: its evidence in the steps' order, its revert's sides sender first.
+  const stepRank = (x: AuditException) =>
+    x.detail.kind === "evidence"
+      ? AUDIT_STEPS.indexOf(x.detail.step as (typeof AUDIT_STEPS)[number])
+      : x.detail.kind === "revert"
+        ? SIDES.indexOf(x.detail.side)
+        : -1;
   exceptions.sort(
     (a, b) =>
       time(b.at) - time(a.at) ||

@@ -101,7 +101,9 @@ describe("the seam's reads for the audit (SPEC-0005 C3)", () => {
     expect(await seam.holdingsAt(E, W.blocks.third)).toEqual([]);
   });
 
-  it("the cursor — the interpreter's row as the app reads it, never the watcher's planted beside it; with none, null", async () => {
+  // PLANTS AND RESTORES, NOTHING MORE (addendum 2, ruling 1(b)): "no cursor" is `blockFor(null, …)`'s, above, pure —
+  // the seam's null branch is read code, and no row a gateway reads is ever deleted to reach it.
+  it("the cursor — the interpreter's row as the app reads it, never the watcher's planted beside it", async () => {
     // THE DECOY THAT WINS: the watcher's row is the larger, and the newer.
     const held = await holdCursor({
       interpreter: { block: 8_000_400n, at: W.at(7) },
@@ -111,13 +113,6 @@ describe("the seam's reads for the audit (SPEC-0005 C3)", () => {
       expect(await seam.interpreterCursor()).toEqual({ block: 8_000_400n, at: W.at(7) });
     } finally {
       await held.release();
-    }
-
-    const none = await holdCursor({ interpreter: null });
-    try {
-      expect(await seam.interpreterCursor()).toBeNull();
-    } finally {
-      await none.release();
     }
   });
 

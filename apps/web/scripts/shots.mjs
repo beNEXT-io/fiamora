@@ -22,7 +22,7 @@
  * database where the C1d walkthrough tokenised A and left Tom's order pending
  * (R-10, ruled to the chain PR after C2), so A's card names its chain id —
  * matched, never typed — and the Issue tab carries the chain panel. The
- * folders stay per increment: this run writes `docs/gates/c2/`, and the
+ * folders stay per increment: this run writes `docs/gates/c3/`, and the
  * earlier increments' folders keep the pictures their PRs were merged with.
  *
  * THE CHAIN RUN (`SHOTS_CHAIN=1`), on a database where the fixture's chain
@@ -35,15 +35,21 @@
  * on, so nobody mistakes them for the demo.
  *
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
- * tab — the fixture's thinness read as its six exceptions (the register short
- * of the settlements by 200, four evidence steps missing, the refusal without
- * a completed revert) — and the same tab at a chosen block; Tom on A, which
+ * tab — the fixture's thinness read as its seven exceptions (the register
+ * short of the settlements by 200, five evidence steps missing, the sender's
+ * revert not completed) — and the same tab at a chosen block; Tom on A, which
  * the fixture never tokenises, reading "Not tokenised"; Martin on A, for whom
- * Audit is a ghost. The run reads the interpreter's cursor wherever the
- * database holds one, and matches "T ago", never types it. The demo run's
- * Audit pictures are the founder's walkthrough's (the order's last sentence:
- * his real rows are not photographed by the Builder); its Audit expectations
- * are C3's words, written for the demo database.
+ * Audit is a ghost. THE RUN PLANTS THE INTERPRETER'S CURSOR IT NEEDS THROUGH
+ * THE HARNESS (`_gateway-live.mjs`, C3 addendum 2, ruling 6), at block 2000,
+ * with the harness's refusal — never over a live gateway — and removes it at
+ * the end: no hand step. The age beside it is matched, never typed.
+ *
+ * AND FROM C3 THE DEMO RUN IS TAKEN ON THE SCRATCH'S PLATFORM LAYER (addendum
+ * 2, ruling 6): the fixture planted without its chain layer, so A is not
+ * tokenised and holds no settlement — its queue reads empty and its Audit
+ * "Not tokenised". The pictures that need the founder's real rows — A's
+ * register at a block, the 25-token case under INVEST with R-11's words — are
+ * his walkthrough's, never the Builder's.
  *
  * THE STUB IS NOT WEAKENED to make this possible: no fixed code, no bypass, no
  * cookie forged by the script. The session each picture is taken under is one
@@ -97,6 +103,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { webkit } from "@playwright/test";
+import { holdCursor } from "./_gateway-live.mjs";
 
 import { databaseName } from "./_gate-target.mjs";
 import { assert, createHarness } from "./_harness.mjs";
@@ -147,12 +154,6 @@ const SIGN_OUT = "Sign out";
 
 const A = "Walkthrough Ordinaries";
 const A_LINE = "Walkthrough Holdings Ltd · ordinary shares · supply 5,000 · not yet tokenised";
-/** A on the demo's database since the C1d walkthrough tokenised it: the id and code are read, not typed. */
-const A_TOKENISED = /^Walkthrough Holdings Ltd · ordinary shares · supply 5,000 · chain asset #\d+ · [A-Z0-9]+$/;
-/** Tom's pending order on A, the queue's one row there (R-10's shape: nothing judged at settlement time). */
-const ROW_A = new RegExp(
-  `^issuance · pending · from Walkthrough Holdings Ltd to Tom R\\. · 100 tokens · £150\\.00 · no referral · not yet judged at settlement time · ${AGE}$`,
-);
 const B = "Riverside Loan Notes";
 const B_LINE = "Riverside Developments Ltd · loan notes · supply 1,000 · not yet tokenised";
 const C = "Cinecity Fund units";
@@ -173,7 +174,7 @@ const STRANGER = `stranger-${randomUUID().slice(0, 6)}@halford.demo`;
  * them, so a run that failed to learn an id fails naming the card, not the
  * route.
  */
-const ID = { A: null, B: null, C: null, caseA: null, caseRejected: null };
+const ID = { A: null, B: null, C: null, caseRejected: null };
 const at = (slug, which) => () => {
   assert(ID[which] !== null, `the id of ${which} was not learned from a desk's card before its page was opened`);
   return `/o/${slug}/assets/${ID[which]}`;
@@ -231,7 +232,7 @@ const PEOPLE = [
         name: "08-priya-halford-desk-cards-are-links",
         path: () => "/o/halford-demo/desk",
         status: 200,
-        says: ["Halford Demo Ltd", "Priya S.", SIGN_OUT, SENTENCE, A, A_TOKENISED, "mediator", B, B_LINE, "mediator · auditor"],
+        says: ["Halford Demo Ltd", "Priya S.", SIGN_OUT, SENTENCE, A, A_LINE, "mediator", B, B_LINE, "mediator · auditor"],
         never: ABC_ONLY,
         learn: (html, where) => {
           const ids = learnCards(html, "halford-demo", [A, B], where);
@@ -326,9 +327,8 @@ const PEOPLE = [
         never: ABC_ONLY,
       },
       // Click 3 — A: mediator only; Issue and Audit ghosts. From C2 the tab is
-      // A's queue, and Tom's pending settlement is its row: Priya mediates A
-      // (the fixture's seats since C1a), so the brief's C2 click 4 — "a ghost
-      // for her" — reads otherwise here, and says so in the PR.
+      // A's queue — empty on the platform layer, which holds no settlement:
+      // Priya mediates A (the fixture's seats since C1a).
       {
         name: "03-priya-asset-a-mediate",
         path: at("halford-demo", "A"),
@@ -346,7 +346,7 @@ const PEOPLE = [
           "hide ghosts",
           READ_ONLY,
           QUEUE,
-          ROW_A,
+          EMPTY_QUEUE,
         ],
         never: [...ABC_ONLY, "Riverside"],
       },
@@ -357,27 +357,19 @@ const PEOPLE = [
     email: "martin@halford.demo",
     landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
     shots: [
-      // C1c's click 4, as C1d's click 5 sees it: the facts, Tranche 1 live on
-      // Halford Demo's venue, and the one link — and, A tokenised by the C1d
-      // walkthrough, the chain panel between them (so `contains`, not `says`).
+      // C1c's click 4: the facts, Tranche 1 live on Halford Demo's venue, and
+      // the one link — A not tokenised on the platform layer, so no chain panel.
       {
         name: "04-martin-asset-a-issue",
         path: at("halford-demo", "A"),
         status: 200,
-        contains: [
-          `Desk › ${A}`,
-          "Your seats: issuer · mediator",
-          "Walkthrough Holdings Ltd · ordinary shares · supply 5,000 · chain asset #",
-          "Chain asset id",
-          "Offerings",
-          TRANCHE_LINE,
-          ISSUANCE_LINK,
-        ],
-        never: [...ABC_ONLY, "Riverside"],
+        contains: [`Desk › ${A}`, "Your seats: issuer · mediator", A_LINE, "Offerings", TRANCHE_LINE, ISSUANCE_LINK],
+        never: [...ABC_ONLY, "Riverside", "Chain asset id"],
         anchorsInclude: [["/signed-in/issuance", ISSUANCE_LINK]],
       },
-      // C2 click 2 — A's Mediate tab: the read-only line, the order, and Tom's
-      // pending settlement as the one row, a link to its case.
+      // C2 click 2 — A's Mediate tab: the read-only line, the order, and an
+      // empty queue on the platform layer (the case files are the chain run's,
+      // and the 25-token case under INVEST the founder's walkthrough's).
       {
         name: "11-martin-asset-a-mediate-queue",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
@@ -395,37 +387,7 @@ const PEOPLE = [
           "hide ghosts",
           READ_ONLY,
           QUEUE,
-          ROW_A,
-        ],
-        never: [...ABC_ONLY, "Riverside", "Settling"],
-        learn: (html, where) => {
-          ID.caseA = learnCase(html, ROW_A, where);
-        },
-      },
-      // C2 click 3 — its case file: one verdict of two (nothing judged at
-      // settlement time), the legs affirmed by both parties and the mediator
-      // pending, the evidence the gateway wrote, no hold, no exception.
-      {
-        name: "12-martin-asset-a-case-file",
-        path: atCase("halford-demo", "A", "caseA"),
-        status: 200,
-        contains: [
-          READ_ONLY,
-          "Case file · issuance · pending",
-          "order: 100 tokens · £150.00 · by Tom R. · placed ",
-          "order-time verdict: INVEST · allowed · reasons: none · ruleset ",
-          "settlement-time verdict: not yet judged",
-          "drift: not assessable — no settlement-time verdict yet",
-          "referral: none — the referral policy is not built yet",
-          "leg 0 · 100 tokens · from Walkthrough Holdings Ltd to Tom R. · sender affirmed · receiver affirmed · mediator pending",
-          "create_settlement · block ",
-          "sender_affirmation · block ",
-          "receiver_affirmation · block ",
-          "no decision recorded yet",
-          "prior decisions and holds: none",
-          "open exception on this asset: none — the audit's checks arrive in C3",
-          ACT_NEXT,
-          "close the case file",
+          EMPTY_QUEUE,
         ],
         never: [...ABC_ONLY, "Riverside", "Settling"],
       },
@@ -442,12 +404,27 @@ const PEOPLE = [
     shots: [
       // Click 6 — a seat at Halford, but not on B: refused; A opens by the auditor's seat.
       { name: "06-tom-asset-b-refused", path: at("halford-demo", "B"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      // C3 — A's Audit, by the auditor's seat: not tokenised on the platform layer
+      // (A's real register is the founder's walkthrough's, clicks 1 and 6).
       {
         name: "06b-tom-asset-a-audit",
         path: at("halford-demo", "A"),
         status: 200,
-        // THE AUDIT OF A's REAL REGISTER: its lines are the founder's walkthrough's (C3) — the tab is open, by the auditor's seat.
-        contains: [`Desk › ${A}`, "Your seats: auditor", "Issue · no seat", "Mediate · no seat", AUDIT, CAP_TABLE, "Supply check", "Exceptions"],
+        says: [
+          "Halford Demo Ltd",
+          "Tom R.",
+          SIGN_OUT,
+          `Desk › ${A}`,
+          "Your seats: auditor",
+          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
+          "Issue · no seat",
+          "Mediate · no seat",
+          "Audit",
+          "hide ghosts",
+          AUDIT,
+          CAP_TABLE,
+          NOT_TOKENISED,
+        ],
         never: [...ABC_ONLY, "Riverside"],
       },
       // C2 click 4 — Mediate asked for by address: a ghost for Tom, who holds
@@ -456,7 +433,7 @@ const PEOPLE = [
         name: "13-tom-asset-a-mediate-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
-        contains: [`Desk › ${A}`, "Mediate · no seat", AUDIT, CAP_TABLE],
+        contains: [`Desk › ${A}`, "Mediate · no seat", AUDIT, CAP_TABLE, NOT_TOKENISED],
         never: [...ABC_ONLY, "Riverside", READ_ONLY, QUEUE, "not held", "Case file"],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
@@ -618,8 +595,9 @@ const CHAIN_PEOPLE = [
         never: [...ABC_ONLY, "Chain asset id", "Returned"],
       },
       // C3 click 5's picture, on the scratch — B's Audit tab, as its auditor reads it:
-      // the register short of the settlements by 200, the four steps the fixture
-      // never notarised, the refusal whose revert never landed. Six exceptions.
+      // the register short of the settlements by 200, the five steps the fixture
+      // never notarised (a reverted side was an affirmed one, addendum 2), the
+      // sender's revert that never landed. Seven exceptions.
       {
         name: "04-priya-asset-b-audit-exceptions",
         path: () => `${at("halford-demo", "B")()}?tab=audit`,
@@ -647,19 +625,21 @@ const CHAIN_PEOPLE = [
           "1 settled · 1 carries the decision that signed it",
           new RegExp(`^200 tokens · ${REF} · judged at settlement time \\(SETTLE · allowed, the operator's recovery\\)$`),
           "refusals: 2 — 1 revert completed, 1 not",
-          new RegExp(`^50 tokens · ${REF} · revert not completed — the revert job failed after 3 attempts: no recorded mediator seat$`),
-          new RegExp(`^30 tokens · ${REF} · revert completed$`),
+          new RegExp(`^50 tokens · ${REF} · sender: revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"$`),
+          new RegExp(`^30 tokens · ${REF} · sender: revert completed$`),
           "Evidence completeness",
-          "4 settlements · 10 steps expected · 6 present with block hashes",
+          "4 settlements · 11 steps expected · 6 present with block hashes",
           "the six steps: create · sender · receiver · mediator · claim · counter",
           new RegExp(`^${REF} · missing sender_affirmation$`),
           new RegExp(`^${REF} · missing sender_affirmation$`),
           new RegExp(`^${REF} · missing receiver_affirmation$`),
           new RegExp(`^${REF} · missing sender_affirmation$`),
+          new RegExp(`^${REF} · missing sender_affirmation$`),
           "Exceptions",
           "kind · settlement or holder · block · detail · status (every status open until W2)",
           `supply · the asset · block ${CURSOR} · settled 200 · in positions 0 — the register is short of the settlements by 200 · open`,
-          new RegExp(`^revert · ${REF} · block ${CURSOR} · refusal without a completed revert — the revert job failed after 3 attempts: no recorded mediator seat · open$`),
+          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+          new RegExp(`^revert · ${REF} · block ${CURSOR} · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · open$`),
           new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
           new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
           new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: receiver_affirmation · open$`),
@@ -809,8 +789,14 @@ async function check(page, shot, where, status) {
 
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
+let heldCursor = null;
 try {
   mkdirSync(OUT, { recursive: true });
+  if (CHAIN_RUN) {
+    // THE CURSOR THE AUDIT'S DEFAULT BLOCK READS, planted through the harness — with its refusal of a live gateway.
+    heldCursor = await holdCursor({ interpreter: { block: BigInt(CURSOR), at: new Date() } });
+    log(`holding the interpreter's cursor at block ${CURSOR} for the run, through the harness`);
+  }
   log(`booting \`next dev\` on ${ORIGIN}`);
   await waitForBoot();
   browser = await webkit.launch();
@@ -887,6 +873,7 @@ try {
 } finally {
   await browser?.close();
   shutdown();
+  await heldCursor?.release();
   // The stranger — and the tenant sign-in gave them — leave with the run.
   await sweepFixtures({
     url: process.env.MIGRATION_DATABASE_URL,

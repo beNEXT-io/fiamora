@@ -244,7 +244,7 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       "open on subscan",
       "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
       "prior decisions and holds: none",
-      "open exception on this asset: none — the audit's checks arrive in C3",
+      "open exceptions on this asset: listed on the Audit tab — the mediator's view of them arrives with W2",
       ACT_NEXT,
       "close the case file",
     ]);
@@ -368,7 +368,7 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     const RECORDED = "decision recorded: INVEST · allowed — the platform affirmed against it (level 1)";
     const pending = words(await open("martin", slug, W.assets.e.id, { tab: "mediate", case: S.sE8.id }));
     expect(pending).toContain("order-time verdict: INVEST · allowed · reasons: none · ruleset c2.1");
-    expect(pending).toContain("settlement-time verdict: not yet judged — level 1 affirmed against the order-time verdict");
+    expect(pending).toContain("settlement-time verdict: not yet judged — level 1 judges by the order-time verdict");
     expect(pending).toContain("drift: not assessable — no settlement-time verdict");
     expect(pending).toContain(PENDING);
     expect(pending).not.toContain(RECORDED);
@@ -379,7 +379,7 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       const affirmed = words(await open("martin", slug, W.assets.e.id, { tab: "mediate", case: S.sE8.id }));
       expect(affirmed).toContain(RECORDED);
       expect(affirmed).not.toContain(PENDING);
-      expect(affirmed).toContain("settlement-time verdict: not yet judged — level 1 affirmed against the order-time verdict");
+      expect(affirmed).toContain("settlement-time verdict: not yet judged — level 1 judges by the order-time verdict");
       expect(affirmed).toContain("drift: not assessable — no settlement-time verdict");
     } finally {
       await owner.query(`update chain_settlement_legs set mediator_status = 'pending' where settlement_id = $1`, [S.sE8.id]);
