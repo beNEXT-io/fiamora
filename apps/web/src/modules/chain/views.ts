@@ -452,6 +452,17 @@ export interface AssetSettlementLegView {
   readonly senderStatus: "pending" | "affirmed" | "rejected" | "finalized";
   readonly receiverStatus: "pending" | "affirmed" | "rejected" | "finalized";
   readonly mediatorStatus: "pending" | "affirmed" | "rejected";
+  /** When the sender's affirmation was withdrawn — the status returns to pending, so this says it happened (C3, I-7). */
+  readonly senderRevertedAt: Date | null;
+  /** The receiver's, where the chain asked for it. */
+  readonly receiverRevertedAt: Date | null;
+}
+
+/** A settlement's revert job as the outbox left it — the latest raised (SPEC-0005 C3, I-7). */
+export interface AssetRevertJobView {
+  readonly state: "queued" | "running" | "done" | "failed";
+  readonly attempts: number;
+  readonly lastError: string | null;
 }
 
 /**
@@ -484,10 +495,63 @@ export interface AssetSettlementView {
   readonly verdictAllowed: boolean | null;
   /** The chain's word: when the interpreter recorded the rejection, or null. */
   readonly rejectedAt: Date | null;
+  /** When the settlement settled, or null (SPEC-0005 C3: the date a coverage gap is dated by). */
+  readonly settledAt: Date | null;
+  /** When its revert completed, or null. */
+  readonly revertedAt: Date | null;
   readonly ingestDisposition: IngestDisposition | null;
   /** Empty while an external settlement's legs are not read back. */
   readonly legs: readonly AssetSettlementLegView[];
+  /**
+   * The latest `revert` job raised for each SIDE of it, or null where none was
+   * (SPEC-0005 C3, I-7; addendum 2, ruling 3). A revert discharges one side of
+   * one settlement, and the gateway raises one per affirmed side of ours —
+   * `<settlement>:sender`, `<settlement>:receiver` (ruling 47). Never the
+   * latest across sides: a job under any other reference is no side's.
+   */
+  readonly revertJobs: { readonly sender: AssetRevertJobView | null; readonly receiver: AssetRevertJobView | null };
 }
+
+/**
+ * ONE ACCOUNT'S POSITION IN THE REGISTER AS AT A BLOCK — SPEC-0005 C3, the
+ * cap table's input (charter A-2).
+ *
+ * The key and the sum, and who the key is AS THIS MODULE CAN SAY IT — ids,
+ * never names (rule 2: the names are `platform`'s to compose). An issuer's
+ * account sums to its NET DELIVERED OUT, negative: the mint writes no row
+ * (ruling 28), so its holding is the remainder, never this sum.
+ */
+export interface RegisterPosition {
+  /** `0x` + the 32-byte account key. */
+  readonly accountKey: string;
+  readonly party: ChainPartyRef;
+  /** Σ delta of the account's rows with `block_number <= B` — `bigint` end to end. */
+  readonly tokens: bigint;
+  /** How many rows were summed. */
+  readonly rows: number;
+}
+
+/**
+ * HOW FAR THE PROJECTION HAS READ — the interpreter's row of
+ * `chain_watcher_cursor` (SPEC-0005 C3; migration 0057 opens that one row to
+ * the app, read-only, and nothing else of the table).
+ */
+export interface InterpreterCursor {
+  /** The last finalized block whose events the interpreter has applied. */
+  readonly block: bigint;
+  /** When the cursor last moved — the row's own clock. */
+  readonly at: Date;
+}
+
+/**
+ * WHICH BLOCK THE REGISTER IS READ AT (SPEC-0005 C3): the cursor by default,
+ * an earlier block when one is asked for — and a refusal above the cursor,
+ * because the projection cannot answer past what it has read. `blockFor`.
+ */
+export type BlockChoice =
+  | { readonly block: bigint; readonly basis: "cursor" | "chosen" }
+  | { readonly refused: "above-cursor"; readonly requested: bigint; readonly cursor: bigint }
+  | { readonly refused: "no-cursor" };
 
 /** One leg of a judged external settlement — the amount is all the operator's line needs. */
 export interface JudgedLegView {

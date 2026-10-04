@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { UNDER_GATE } from "@/test/gate";
 import { REPO_ROOT } from "@/test/source-scan";
 
 /**
@@ -58,16 +59,15 @@ const EXAMPLE = path.join(SERVICE, ".env.example");
 const CUSTODY_PROVISIONED = existsSync(ENV);
 
 /**
+ * `it`, gated on custody: run when provisioned, FAIL under the gate, skip otherwise.
+ *
  * R51 — UNDER THE GATE, A SKIPPED TEST IS A FAILED TEST. `pnpm chain` runs
  * vitest with `CHAIN_GATE=1` and CI sets it in the job's env (provisioning the
  * custody file first). Off the gate a missing `.env` is still a skip that says
  * so; under it, the same absence is a failure naming the rule, because the gate
  * promised custody and a skip would leave the run green with these three never
- * executed.
+ * executed. `UNDER_GATE` is `@/test/gate`'s — one text for the suite (rule 9).
  */
-const UNDER_GATE = process.env.CHAIN_GATE === "1" || Boolean(process.env.CI);
-
-/** `it`, gated on custody: run when provisioned, FAIL under the gate, skip otherwise. */
 function provisioned(name: string, fn: () => Promise<void>): void {
   if (CUSTODY_PROVISIONED) {
     it(name, fn);

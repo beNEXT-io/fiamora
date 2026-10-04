@@ -10,10 +10,17 @@
 import { judgedPhrase, raisedLine, stamp } from "@/app/signed-in/issuance/_components/ingested-section";
 import { CHAIN_STATUS_WORDS, truncate } from "@/app/signed-in/issuance/_components/shared";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
+import { formatTokenAmount } from "@/modules/platform";
 import type {
   AssetOffering,
   AssetSeat,
   AssetTabId,
+  AuditCoverageRow,
+  AuditException,
+  AuditHolder,
+  AuditRefusalRow,
+  AuditRevertSide,
+  AuditView,
   CaseFile,
   CaseParty,
   CaseVerdict,
@@ -52,7 +59,6 @@ export const ASSET_WORDS = {
   showGhosts: "show ghosts",
   noSeatOnAsset: "You belong to this operator but hold no seat on this asset.",
   tabs: { issue: "Issue", mediate: "Mediate", audit: "Audit" } satisfies Record<AssetTabId, string>,
-  audit: "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.",
   offerings: "Offerings",
   noOfferings: "none yet",
   issuance: "Tokenize and manage offerings on the issuance page →",
@@ -104,14 +110,16 @@ export function codesWords(reasons: readonly string[]): string {
 /**
  * THE GROUNDS (M-1), from the verdict that decides the case. The referral
  * policy is not built (W1), so nothing is referred: an issuance reads "no
- * referral" and what the settlement-time verdict said, if anything has; a
- * settlement raised by others reads the operator's refusal, or that it awaits
- * one. A refusal carries its codes.
+ * referral" and what decided it — the order's own verdict, for one born
+ * carrying it (R-11), else what the settlement-time verdict said, if
+ * anything has; a settlement raised by others reads the operator's refusal,
+ * or that it awaits one. A refusal carries its codes.
  */
 export function groundsWords(row: Pick<MediationRow, "kind" | "verdict">): string {
   const verdict = row.verdict;
   if (row.kind === "issuance") {
     if (!verdict) return `${MEDIATE_WORDS.noReferral} · not yet judged at settlement time`;
+    if (verdict.action === "INVEST" && verdict.allowed) return `${MEDIATE_WORDS.noReferral} · allowed at order time (level 1)`;
     return verdict.allowed
       ? `${MEDIATE_WORDS.noReferral} · allowed at settlement time`
       : `refused at settlement time · ${codesWords(verdict.reasons)}`;
@@ -151,7 +159,9 @@ export const CASE_WORDS = {
   chainAnswer: "the chain's answer beside ours",
   noDecision: "no decision recorded yet",
   holds: "prior decisions and holds: none",
-  exception: "open exception on this asset: none — the audit's checks arrive in C3",
+  // TRUE WHATEVER THE ASSET HOLDS (C3 addendum 2, ruling 2): no count, no list, no referral ground on the
+  // mediator's surface — M-4 is W2's.
+  exception: "open exceptions on this asset: listed on the Audit tab — the mediator's view of them arrives with W2",
   actNext: "the mediator's own act — affirm, refuse, hold — arrives next.",
   close: "close the case file",
 } as const;
@@ -197,6 +207,8 @@ function chainStatusWords(status: number | null): string {
 function driftWords(file: CaseFile): string {
   if (file.kind === "external") return "drift: not applicable — raised by others, one verdict";
   if (!file.orderVerdict) return "drift: not assessable — no order-time verdict";
+  // BORN UNDER THE ORDER'S OWN VERDICT (R-11): nothing will judge it at settlement time.
+  if (!file.settlementVerdict && file.decision?.action === "INVEST") return "drift: not assessable — no settlement-time verdict";
   if (!file.settlementVerdict || !file.drift) return "drift: not assessable — no settlement-time verdict yet";
   const versions = `${file.orderVerdict.rulesetVersion ?? "none"} to ${file.settlementVerdict.rulesetVersion ?? "none"}`;
   if (file.drift.reasons && file.drift.ruleset) return `drift: the reasons and the ruleset changed, ${versions}`;
@@ -218,7 +230,11 @@ export function caseFileView(file: CaseFile): CaseFileView {
         ? `order: ${tokensWords(file.order.tokens)} · ${formatMoney({ amount: file.order.consideration.amountMinor, currency: assertCurrency(file.order.consideration.currency) })} · by ${file.order.investor} · placed ${stamp(file.order.placedAt)} UTC`
         : "order: not recorded",
       file.orderVerdict ? `order-time verdict: ${verdictWords(file.orderVerdict)}` : "order-time verdict: not recorded",
-      file.settlementVerdict ? `settlement-time verdict: ${verdictWords(file.settlementVerdict)}` : "settlement-time verdict: not yet judged",
+      file.settlementVerdict
+        ? `settlement-time verdict: ${verdictWords(file.settlementVerdict)}`
+        : file.decision?.action === "INVEST"
+          ? "settlement-time verdict: not yet judged — level 1 judges by the order-time verdict"
+          : "settlement-time verdict: not yet judged",
     );
   } else {
     facts.push(
@@ -247,7 +263,7 @@ export function caseFileView(file: CaseFile): CaseFileView {
     href: `https://polymesh-testnet.subscan.io/block/${row.blockNumber.toString()}`,
   }));
 
-  const decided = file.settlementVerdict;
+  const decided = file.decision;
   const answer =
     file.kind === "external"
       ? {
@@ -262,12 +278,19 @@ export function caseFileView(file: CaseFile): CaseFileView {
   // time. A refusing one is never auto-affirmed (the ratchet); only the
   // operator's own hand (`platform-reject.mts`) records one, so it reads as
   // the operator's refusal and never as "affirmed".
+  //
+  // AND UNDER THE ORDER-TIME VERDICT IT WAITS FOR THE MEDIATOR (R-11): a
+  // settlement is born carrying INVEST, so "affirmed" is said only once the
+  // mediator's leg reads so — never from the moment `settle` drains.
+  const mediatorAffirmed = file.legs.length > 0 && file.legs.every((leg) => leg.mediatorStatus === "affirmed");
   const decision = !decided
     ? CASE_WORDS.noDecision
-    : `decision recorded: ${decided.action} · ${decided.allowed ? "allowed" : "refused"} — ` +
-      (file.kind === "issuance" && decided.allowed
-        ? "the platform affirmed against it (level 1)"
-        : `the operator's ${decided.allowed ? "verdict" : "refusal"}`);
+    : file.kind === "issuance" && decided.action === "INVEST" && decided.allowed && !mediatorAffirmed
+      ? "decision pending — level 1 affirms against the order-time verdict once both parties have affirmed"
+      : `decision recorded: ${decided.action} · ${decided.allowed ? "allowed" : "refused"} — ` +
+        (file.kind === "issuance" && decided.allowed
+          ? "the platform affirmed against it (level 1)"
+          : `the operator's ${decided.allowed ? "verdict" : "refusal"}`);
 
   return {
     heading: `${CASE_WORDS.caseFile} · ${file.kind} · ${file.state}`,
@@ -321,4 +344,240 @@ export function standingLine(operator: OperatorStanding): string {
   );
   parts.push(...(held.length > 0 ? held : [CHOOSER_WORDS.noSeat]));
   return parts.join(" · ");
+}
+
+/* ------------------------------------------------------------------ */
+/* The Audit tab (SPEC-0005 C3)                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * THE AUDIT TAB'S WORDS (SPEC-0005 C3) — the brief's where it gives them
+ * ("as at block N — the projection's cursor, T ago", "no prior attestation
+ * — the diff arrives with W2", "the three agree" made four, "not yet read
+ * back", "settled without a recorded decision", "refusal without a completed
+ * revert", "evidence missing: ⟨step⟩", "None on this asset.", the list's
+ * shape), and the Builder's where it does not — said in the PR. Codes and
+ * figures, never the investor's words: this is the auditor's surface.
+ */
+export const AUDIT_WORDS = {
+  readOnly: "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.",
+  notTokenised: "Not tokenised — nothing on chain to audit.",
+  capTable: "Cap table",
+  supply: "Supply check",
+  coverage: "Verdict coverage",
+  evidence: "Evidence completeness",
+  exceptions: "Exceptions",
+  noAttestation: "no prior attestation — the diff arrives with W2",
+  noCursor: "the projection's cursor is not recorded yet — there is no block to read the register at",
+  checksWhole: "the checks below read the register whole — no cursor is recorded",
+  noSettled: "none settled yet",
+  noRefusals: "refusals: none, no revert owed",
+  sixSteps: "the six steps: create · sender · receiver · mediator · claim · counter",
+  nothingMissing: "Nothing missing.",
+  noExceptions: "None on this asset.",
+  shape: "kind · settlement or holder · block · detail · status (every status open until W2)",
+} as const;
+
+/** One section of the tab: a heading and its lines, top to bottom. */
+export interface AuditSection {
+  heading: string;
+  lines: string[];
+}
+
+/** The tab as it prints, made on the server so only the reader's line crosses (rule 19). */
+export interface AuditLines {
+  readOnly: string;
+  sections: AuditSection[];
+}
+
+/** `1` → "", else "s". */
+const plural = (n: number | bigint) => (n === 1 || n === 1n ? "" : "s");
+
+/**
+ * THE AUDIT TAB, IN LINES — in the brief's order: the cap table at its block,
+ * then the four checks at the cursor (the supply check, verdict coverage with
+ * the refusals, evidence completeness), then the exceptions, newest first.
+ * Every count through the one formatter at the asset's exponent (I-13), a
+ * figure that can fall below zero signed rather than refused.
+ */
+export function auditLines(view: AuditView, now: Date): AuditLines {
+  if (!view.tokenised) return { readOnly: AUDIT_WORDS.readOnly, sections: [{ heading: AUDIT_WORDS.capTable, lines: [AUDIT_WORDS.notTokenised] }] };
+
+  const fmt = (amount: bigint) => (amount < 0n ? `−${formatTokenAmount(-amount, view.decimals)}` : formatTokenAmount(amount, view.decimals));
+  const tokens = (amount: bigint) => `${fmt(amount)} token${plural(amount)}`;
+  const ref = (settlementRef: string | null) => (settlementRef ? truncate(settlementRef) : "reference not yet recorded");
+  const cursor = view.cursor;
+  const checksAt = cursor
+    ? `the checks below are at the cursor, block ${cursor.block.toString()} — a settlement's state is current, not historical`
+    : AUDIT_WORDS.checksWhole;
+
+  // THE CAP TABLE, at its block.
+  const cap: string[] = [];
+  const table = view.capTable;
+  if (table.kind === "refused") {
+    cap.push(
+      table.reason === "above-cursor" && cursor
+        ? `block ${table.requested.toString()} is above the projection's cursor, block ${cursor.block.toString()} — the projection cannot answer past what it has read`
+        : AUDIT_WORDS.noCursor,
+      checksAt,
+    );
+  } else {
+    cap.push(
+      table.basis === "cursor" && cursor
+        ? `as at block ${table.block.toString()} — the projection's cursor, ${ageWords(cursor.at, now)} ago`
+        : `as at block ${table.block.toString()} — chosen`,
+      checksAt,
+    );
+    const holder = (h: AuditHolder) =>
+      h.party.kind === "unknown" ? `a holder known only by key ${truncate(h.accountKey)} · ${fmt(h.tokens)}` : `${h.party.name} · ${fmt(h.tokens)}`;
+    if (table.holders.length === 0) {
+      cap.push(`no holders yet — ${fmt(table.unissued)} unissued`);
+    } else {
+      if (table.holders.length === 1) cap.push(`one holder — ${holder(table.holders[0]!)}`);
+      else cap.push(`${table.holders.length} holders`, ...table.holders.map(holder));
+      cap.push(`unissued ${fmt(table.unissued)} of ${fmt(view.supply.declared)} — with ${view.issuer}`);
+    }
+    cap.push(AUDIT_WORDS.noAttestation);
+  }
+
+  // THE SUPPLY CHECK, four ways.
+  const supply = view.supply;
+  const supplyLine = [
+    `declared ${fmt(supply.declared)} (the platform)`,
+    supply.chainReported === null ? "chain-reported not yet read back" : `chain-reported ${fmt(supply.chainReported)} (read back from the chain)`,
+    `settled ${fmt(supply.settled)} (the asset's settled platform settlements)`,
+    `in positions ${fmt(supply.inPositions)}`,
+    supply.agree
+      ? "the four agree"
+      : supply.disagreements.includes("readback-missing")
+        ? "not agreed — the chain's figure is not yet read back"
+        : "the four do not agree",
+  ].join(" · ");
+
+  // VERDICT COVERAGE, and the refusals I-7 holds to their reverts.
+  const coverage = view.coverage;
+  const covered = (row: AuditCoverageRow): string => {
+    const decision = row.decision;
+    if (row.covered && decision) {
+      if (row.kind === "settlement-time") return `judged at settlement time (${decision.action} · allowed, the operator's recovery)`;
+      if (row.kind === "level-1") return `level 1 — affirmed against the order-time verdict (${decision.action} · allowed)`;
+      return `decided under ${decision.action} · allowed`;
+    }
+    if (!decision) return "settled without a recorded decision";
+    return decision.allowed ? "settled without the mediator's affirmation recorded" : `settled against a refusal (${decision.action} · refused)`;
+  };
+  const coverageLines = [
+    coverage.settled === 0
+      ? AUDIT_WORDS.noSettled
+      : `${coverage.settled} settled · ${coverage.covered} ${coverage.covered === 1 ? "carries" : "carry"} the decision that signed ${coverage.covered === 1 ? "it" : "them"}`,
+    ...coverage.rows.map((row) => `${tokens(row.tokens)} · ${ref(row.settlementRef)} · ${covered(row)}`),
+  ];
+  // EACH SIDE ON ITS OWN (addendum 2, ruling 3), sender first.
+  const sideWords = (x: AuditRevertSide): string =>
+    x.revert === "completed"
+      ? `${x.side}: revert completed`
+      : x.revert === "in-progress"
+        ? `${x.side}: revert in progress — ${failedJob(x.job)}`
+        : `${x.side}: revert not completed — ${failedJob(x.job)}`;
+  const revertWords = (row: AuditRefusalRow): string =>
+    row.revert === "not-owed" ? "no revert owed — nothing of ours was affirmed" : row.sides.map(sideWords).join(" · ");
+  if (view.refusals.length === 0) {
+    coverageLines.push(AUDIT_WORDS.noRefusals);
+  } else {
+    const count = (state: AuditRefusalRow["revert"]) => view.refusals.filter((row) => row.revert === state).length;
+    const parts = [
+      count("completed") > 0 ? `${count("completed")} revert${plural(count("completed"))} completed` : null,
+      count("in-progress") > 0 ? `${count("in-progress")} in progress` : null,
+      count("not-owed") > 0 ? `${count("not-owed")} owed none` : null,
+      count("not-completed") > 0 ? `${count("not-completed")} not` : null,
+    ].filter((part) => part !== null);
+    coverageLines.push(
+      `refusals: ${view.refusals.length} — ${parts.join(", ")}`,
+      ...view.refusals.map((row) => `${tokens(row.tokens)} · ${ref(row.settlementRef)} · ${revertWords(row)}`),
+    );
+  }
+
+  // EVIDENCE COMPLETENESS.
+  const evidence = view.evidence;
+  const missing = evidence.rows.flatMap((row) => row.missing.map((step) => `${ref(row.settlementRef)} · missing ${step}`));
+  const evidenceLines = [
+    `${evidence.settlements} settlement${plural(evidence.settlements)} · ${evidence.expected} steps expected · ${evidence.present} present with block hashes`,
+    AUDIT_WORDS.sixSteps,
+    ...(missing.length === 0 ? [AUDIT_WORDS.nothingMissing] : missing),
+  ];
+
+  // THE EXCEPTIONS, newest first, the list's shape shown with them or alone.
+  const coverageOf = new Map(coverage.rows.map((row) => [row.settlementId, row]));
+  const detail = (x: AuditException): string => {
+    const d = x.detail;
+    switch (d.kind) {
+      case "supply": {
+        const f = d.figures;
+        if (d.disagreement === "readback-missing") return "chain-reported not yet read back";
+        if (d.disagreement === "declared-vs-chain") {
+          const gap = f.declared - (f.chainReported ?? 0n);
+          return `declared ${fmt(f.declared)} · chain-reported ${fmt(f.chainReported ?? 0n)} — they differ by ${fmt(gap < 0n ? -gap : gap)}`;
+        }
+        if (d.disagreement === "positions-vs-settled") {
+          return f.inPositions < f.settled
+            ? `settled ${fmt(f.settled)} · in positions ${fmt(f.inPositions)} — the register is short of the settlements by ${fmt(f.settled - f.inPositions)}`
+            : `settled ${fmt(f.settled)} · in positions ${fmt(f.inPositions)} — the register exceeds the settlements by ${fmt(f.inPositions - f.settled)}`;
+        }
+        return `in positions ${fmt(f.inPositions)} · declared ${fmt(f.declared)} — positions exceed the declared supply by ${fmt(f.inPositions - f.declared)}`;
+      }
+      case "coverage": {
+        const row = x.settlementId ? coverageOf.get(x.settlementId) : undefined;
+        return row ? covered(row) : "settled without a recorded decision";
+      }
+      case "revert":
+        return `refusal without a completed revert — ${d.side}: ${failedJob(d.job)}`;
+      case "evidence":
+        return `evidence missing: ${d.step}`;
+    }
+  };
+  const subject = (x: AuditException) =>
+    x.settlementRef ? truncate(x.settlementRef) : x.settlementId ? "reference not yet recorded" : x.accountKey ? `holder ${truncate(x.accountKey)}` : "the asset";
+  const exceptionLines =
+    view.exceptions.length === 0
+      ? [AUDIT_WORDS.noExceptions, AUDIT_WORDS.shape]
+      : [
+          AUDIT_WORDS.shape,
+          ...view.exceptions.map(
+            (x) => `${x.kind} · ${subject(x)} · ${x.block === null ? "block not recorded" : `block ${x.block.toString()}`} · ${detail(x)} · ${x.status}`,
+          ),
+        ];
+
+  return {
+    readOnly: AUDIT_WORDS.readOnly,
+    sections: [
+      { heading: AUDIT_WORDS.capTable, lines: cap },
+      { heading: AUDIT_WORDS.supply, lines: [supplyLine] },
+      { heading: AUDIT_WORDS.coverage, lines: coverageLines },
+      { heading: AUDIT_WORDS.evidence, lines: evidenceLines },
+      { heading: AUDIT_WORDS.exceptions, lines: exceptionLines },
+    ],
+  };
+}
+
+/** The most of a job's error the tab quotes: its first line, and no more than this many characters of it. */
+const ERROR_QUOTE_LIMIT = 160;
+
+/**
+ * THE GATEWAY'S ERROR IS EVIDENCE, KEPT (C3 addendum 2, ruling 6): quoted as
+ * it was written, never reworded — bounded to its first line and 160
+ * characters, an ellipsis outside the quote where it was cut.
+ */
+function quotedError(error: string): string {
+  const [first = ""] = error.split(/\r?\n/, 1);
+  const cut = first.length > ERROR_QUOTE_LIMIT || first.length < error.length;
+  return `the job's last error: "${first.slice(0, ERROR_QUOTE_LIMIT)}"${cut ? "…" : ""}`;
+}
+
+/** A revert job that did not finish, in a line: none raised, failed with its quoted error, or still on its way. */
+function failedJob(job: AuditRevertSide["job"]): string {
+  if (job === null) return "no revert job";
+  if (job.state === "failed") {
+    return `the revert job failed after ${job.attempts} attempt${plural(job.attempts)}${job.lastError ? `: ${quotedError(job.lastError)}` : ""}`;
+  }
+  return `the revert job is ${job.state}`;
 }

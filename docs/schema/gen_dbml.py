@@ -53,7 +53,7 @@ SECURITY = {
  "chain_service_status":  dict(born="0031", rls="E+F (0031) — UNTENANTED, role-scoped policies", policies=["chain_service_status_app_read: FOR SELECT TO fiamora_app USING (true)", "chain_service_status_service_write: FOR ALL TO fiamora_chain"], app="S (0031)", chain="S I U (0031)"),
  "chain_account_states":  dict(born="0034", rls="E+F (0034)", policies=["chain_account_states_tenant_isolation"], app="NOTHING — not even SELECT (0034): the prover's private state", chain="S I U (0034)"),
  "chain_events":          dict(born="0036", rls="E+F (0036) — UNTENANTED, role-scoped policies (the harvest is what the chain SAID)", policies=["chain_events_service_write: FOR ALL TO fiamora_chain USING (true)", "chain_events_app_read: FOR SELECT TO fiamora_app USING (true)"], app="S (0036)", chain="S I (0036) — append-only by grant"),
- "chain_watcher_cursor":  dict(born="0036 (+0038)", rls="E+F (0036) — UNTENANTED", policies=["chain_watcher_cursor_service_write: FOR ALL TO fiamora_chain"], app="NOTHING — not even SELECT (0036)", chain="S I U (0036)"),
+ "chain_watcher_cursor":  dict(born="0036 (+0038)", rls="E+F (0036) — UNTENANTED", policies=["chain_watcher_cursor_service_write: FOR ALL TO fiamora_chain", "chain_watcher_cursor_app_read_interpreter: FOR SELECT TO fiamora_app USING (id = 'interpreter') (0057)"], app="S — the interpreter's row alone (0057); the watcher's stays the service's", chain="S I U (0036)"),
 }
 
 def q(s):  # DBML single-quoted string escape

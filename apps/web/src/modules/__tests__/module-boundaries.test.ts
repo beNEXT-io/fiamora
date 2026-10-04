@@ -127,6 +127,10 @@ const OWNED: Record<ModuleName, string[]> = {
     "chainSettlementLegs",
     "chainHoldingsEvents",
     "chainJobs",
+    // SPEC-0005 C3, claimed by its first reader: the interpreter's cursor,
+    // readable by the app since 0057 (the ruling of 4 Oct) — the interpreter's
+    // row alone, through the seam. The guard caught the read before the claim.
+    "chainWatcherCursor",
   ],
 };
 

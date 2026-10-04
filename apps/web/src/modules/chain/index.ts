@@ -21,6 +21,7 @@
  */
 
 export { ChainSeam } from "./seam";
+export { blockFor } from "./block";
 
 export {
   FAULT_SENTINEL,
@@ -82,8 +83,10 @@ export type {
  * ══════════════════════════════════════════════════════════════════════════ */
 
 export type {
+  AssetRevertJobView,
   AssetSettlementLegView,
   AssetSettlementView,
+  BlockChoice,
   ChainAssetView,
   ChainPanelView,
   ChainPartyRef,
@@ -91,8 +94,10 @@ export type {
   IngestedLegView,
   IngestedSettlementView,
   IngestDisposition,
+  InterpreterCursor,
   JudgedExternalView,
   JudgedLegView,
+  RegisterPosition,
   RejectEvidence,
   SeatView,
   ServiceObservation,

@@ -400,6 +400,13 @@
       "when": 1790721499664,
       "tag": "0056_seats",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1791124259684,
+      "tag": "0057_the_interpreters_cursor_is_readable",
+      "breakpoints": true
     }
   ]
 }
