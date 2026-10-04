@@ -497,11 +497,25 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // THE INTERPRETER'S ROW, AND ONLY IT (SPEC-0005 C3, 0057 — the ruling of
+        // 4 Oct). The auditor's "as at which block is the register complete?"
+        // is answered by that row alone; SELECT, to the app, and the predicate
+        // is the whole containment — if this ever reads `usingExpr: "true"`,
+        // the watcher's own row is the app's too.
+        tbl: "chain_watcher_cursor",
+        polname: "chain_watcher_cursor_app_read_interpreter",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(id = 'interpreter'::text)",
+        checkExpr: "",
+      },
+      {
         // THE CURSOR (ruling 24). FOR ALL rather than append-only: "how far I
         // have read" is a what-I-see-now fact maintained by overwriting, the
-        // `chain_service_status` class, not a what-happened one. There is
-        // deliberately NO app policy — the cursor is this service's own
-        // bookkeeping and answers no question a request handler has.
+        // `chain_service_status` class, not a what-happened one. The app's one
+        // policy (above, 0057) reads the interpreter's row and nothing else;
+        // the watcher's is still this service's own bookkeeping.
         tbl: "chain_watcher_cursor",
         polname: "chain_watcher_cursor_service_write",
         cmd: "*",
@@ -775,6 +789,10 @@ describe("security substrate", () => {
       "chain_service_status_app_read",
       "chain_service_status_service_write",
       "chain_settlements_service_discovery",
+      // SPEC-0005 C3 (0057, the ruling of 4 Oct): the app reads the
+      // interpreter's row of the cursor. The table has no tenant column to
+      // narrow on; `id = 'interpreter'` is its narrowing, SELECT-only.
+      "chain_watcher_cursor_app_read_interpreter",
       "chain_watcher_cursor_service_write",
       "invitations_token_read",
       "kyc_cases_provider_ref_read",
@@ -1657,7 +1675,15 @@ describe("security substrate", () => {
      * reconciliation table. If a `fiamora_app` row ever appears for this table,
      * the boundary has moved and it was not this ruling that moved it.
      */
-    const CHAIN_ONLY = ["chain_account_states", "chain_watcher_cursor"] as const;
+    const CHAIN_ONLY = ["chain_account_states"] as const;
+    /**
+     * THE INTERPRETER'S CURSOR — out of `CHAIN_ONLY` since SPEC-0005 C3 (0057,
+     * the ruling of 4 Oct). The app holds SELECT on the table and its one
+     * policy keeps that to the interpreter's row; the watcher's row stays the
+     * service's. The row-level half is asserted where it can be read — "C3
+     * (0057): the app reads the interpreter's cursor row and no other" below.
+     */
+    const INTERPRETER_CURSOR = "chain_watcher_cursor";
 
     it("holds exactly the ruled matrix on the chain tables, and the app holds SELECT alone", async () => {
       const { rows } = await owner.query<{
@@ -1679,7 +1705,7 @@ describe("security substrate", () => {
       );
 
       const expected = [
-        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT]
+        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT, INTERPRETER_CURSOR]
           .slice()
           .sort()
           .map((t) => ({
@@ -1700,7 +1726,7 @@ describe("security substrate", () => {
         // NO `fiamora_app` ENTRY FOR `CHAIN_ONLY` — the absence is the assertion.
         // The query sweeps every `chain\_%` table for both roles, so a grant
         // appearing there shows up as an unexpected row rather than as silence.
-        ...[...RECONCILIATION, ...APPEND_ONLY, ...CHAIN_ONLY, SELF_REPORT]
+        ...[...RECONCILIATION, ...APPEND_ONLY, ...CHAIN_ONLY, SELF_REPORT, INTERPRETER_CURSOR]
           .slice()
           .sort()
           .map((t) => ({
@@ -1781,7 +1807,7 @@ describe("security substrate", () => {
      * generically. Stated per table anyway, for the same reason B12 states it:
      * a generic failure says "some table regressed", and a named one says which.
      */
-    for (const table of [...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT]) {
+    for (const table of [...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT, INTERPRETER_CURSOR]) {
       it(`${table}: RLS is enabled AND forced`, async () => {
         const { rows } = await owner.query(
           `select relrowsecurity, relforcerowsecurity from pg_class

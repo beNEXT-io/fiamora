@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0056 (57 files), branch spec-0005/c1a at commit 2 (SPEC-0005 C1a), snapshot 0056_snapshot.json sha256 958f77fe8c4fe7ae7563e8e9ff7f02b1a9dbe9afcccb60e01e6b2ee9248a211d
-// Snapshot id 728eba5d-5aea-487e-b6eb-4d269388b9b8 (prev c613fc7f-899f-4b5a-bcd3-3ef6641bf372); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0057 (58 files), branch spec-0005/c3 at commit 2c (SPEC-0005 C3), snapshot 0057_snapshot.json sha256 b68f7eb2a8cc83d10b7b886c96fc13b428237b318c01805cd7016ca012b6e7ef
+// Snapshot id c7bd1d65-28b8-4830-9598-6d9be6ebcce3 (prev 728eba5d-5aea-487e-b6eb-4d269388b9b8); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0056 (57 files), branch spec-0005/c1a at commit 2 (SPEC-0005 C1a), snapshot 0056_snapshot.json sha256 958f77fe8c4fe7ae7563e8e9ff7f02b1a9dbe9afcccb60e01e6b2ee9248a211d.
+  Fiamora schema as built — migrations 0000–0057 (58 files), branch spec-0005/c3 at commit 2c (SPEC-0005 C3), snapshot 0057_snapshot.json sha256 b68f7eb2a8cc83d10b7b886c96fc13b428237b318c01805cd7016ca012b6e7ef.
   30 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -836,8 +836,8 @@ Table chain_watcher_cursor {
     - chain_watcher_cursor_named: "chain_watcher_cursor"."id" in ('watcher', 'interpreter')
     - chain_watcher_cursor_block_positive: "chain_watcher_cursor"."last_finalized_block" >= 0
   RLS: E+F (0036) — UNTENANTED.
-  Policies: chain_watcher_cursor_service_write: FOR ALL TO fiamora_chain.
-  Grants — fiamora_app: NOTHING — not even SELECT (0036); fiamora_chain: S I U (0036).
+  Policies: chain_watcher_cursor_service_write: FOR ALL TO fiamora_chain; chain_watcher_cursor_app_read_interpreter: FOR SELECT TO fiamora_app USING (id = 'interpreter') (0057).
+  Grants — fiamora_app: S — the interpreter's row alone (0057); the watcher's stays the service's; fiamora_chain: S I U (0036).
   '''
 }
 
