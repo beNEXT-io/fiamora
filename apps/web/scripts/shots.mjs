@@ -1,6 +1,6 @@
 /**
  * THE DESKS AND THE ASSET PAGES, PER PERSONA, AS PICTURES — and as a check
- * (SPEC-0005 C1a, C1b, C1c, C1d, C2).
+ * (SPEC-0005 C1a, C1b, C1c, C1d, C2, C3).
  *
  *   FIXTURE_DATABASE=<name> pnpm fixture:desk   # first — plants, and unseats
  *   pnpm shots
@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/c2/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/c3/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -31,8 +31,19 @@
  * a ghost and no chain panel is hers — and, from C2, her Mediate tab on B
  * listing the fixture's four settlements, and the rejected external's case
  * file with the chain's answer beside ours. Written under
- * `docs/gates/c2/chain/`, each file named first by the database it was taken
+ * `docs/gates/c3/chain/`, each file named first by the database it was taken
  * on, so nobody mistakes them for the demo.
+ *
+ * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
+ * tab — the fixture's thinness read as its six exceptions (the register short
+ * of the settlements by 200, four evidence steps missing, the refusal without
+ * a completed revert) — and the same tab at a chosen block; Tom on A, which
+ * the fixture never tokenises, reading "Not tokenised"; Martin on A, for whom
+ * Audit is a ghost. The run reads the interpreter's cursor wherever the
+ * database holds one, and matches "T ago", never types it. The demo run's
+ * Audit pictures are the founder's walkthrough's (the order's last sentence:
+ * his real rows are not photographed by the Builder); its Audit expectations
+ * are C3's words, written for the demo database.
  *
  * THE STUB IS NOT WEAKENED to make this possible: no fixed code, no bypass, no
  * cookie forged by the script. The session each picture is taken under is one
@@ -102,7 +113,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c2", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c3", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -121,7 +132,14 @@ const EMPTY_QUEUE = "No settlements in this asset yet.";
 const ACT_NEXT = "the mediator's own act — affirm, refuse, hold — arrives next.";
 /** An age is the page's own clock against the row's: matched, never typed. */
 const AGE = "age \\d+ (?:min|h|d) · not held";
-const AUDIT = "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.";
+/** The Audit tab (C3): its read-only line, its first heading, and an untokenised asset's one sentence. */
+const AUDIT = "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.";
+const CAP_TABLE = "Cap table";
+const NOT_TOKENISED = "Not tokenised — nothing on chain to audit.";
+/** The chain run's interpreter cursor, held on the scratch for the run — above every block the fixture's evidence names. */
+const CURSOR = "2000";
+/** A settlement's reference as the panels truncate it — the fixture's, matched, never typed. */
+const REF = "0x[0-9a-f]{8}…[0-9a-f]{6}";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 const TRANCHE = "Walkthrough Ordinaries — Tranche 1";
 const TRANCHE_LINE = `${TRANCHE} · Halford Demo · live`;
@@ -271,6 +289,8 @@ const PEOPLE = [
           "Audit",
           "hide ghosts",
           AUDIT,
+          CAP_TABLE,
+          NOT_TOKENISED,
         ],
         never: ABC_ONLY,
       },
@@ -289,6 +309,8 @@ const PEOPLE = [
           "Audit",
           "show ghosts",
           AUDIT,
+          CAP_TABLE,
+          NOT_TOKENISED,
         ],
         // THE GHOST LABELS, not the bare words: the payload carries the
         // segment's not-found boundary pre-rendered — "You hold no seat
@@ -424,19 +446,8 @@ const PEOPLE = [
         name: "06b-tom-asset-a-audit",
         path: at("halford-demo", "A"),
         status: 200,
-        says: [
-          "Halford Demo Ltd",
-          "Tom R.",
-          SIGN_OUT,
-          `Desk › ${A}`,
-          "Your seats: auditor",
-          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
-          "Issue · no seat",
-          "Mediate · no seat",
-          "Audit",
-          "hide ghosts",
-          AUDIT,
-        ],
+        // THE AUDIT OF A's REAL REGISTER: its lines are the founder's walkthrough's (C3) — the tab is open, by the auditor's seat.
+        contains: [`Desk › ${A}`, "Your seats: auditor", "Issue · no seat", "Mediate · no seat", AUDIT, CAP_TABLE, "Supply check", "Exceptions"],
         never: [...ABC_ONLY, "Riverside"],
       },
       // C2 click 4 — Mediate asked for by address: a ghost for Tom, who holds
@@ -445,19 +456,7 @@ const PEOPLE = [
         name: "13-tom-asset-a-mediate-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
-        says: [
-          "Halford Demo Ltd",
-          "Tom R.",
-          SIGN_OUT,
-          `Desk › ${A}`,
-          "Your seats: auditor",
-          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
-          "Issue · no seat",
-          "Mediate · no seat",
-          "Audit",
-          "hide ghosts",
-          AUDIT,
-        ],
+        contains: [`Desk › ${A}`, "Mediate · no seat", AUDIT, CAP_TABLE],
         never: [...ABC_ONLY, "Riverside", READ_ONLY, QUEUE, "not held", "Case file"],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
@@ -555,6 +554,15 @@ const CHAIN_PEOPLE = [
           ID.B = ids[B];
         },
       },
+      // C3 click 7's ghost — Martin issues and mediates A, and audits nothing: Audit
+      // asked for by address opens the first live tab, and no audit is on it.
+      {
+        name: "07-martin-asset-a-audit-ghost",
+        path: () => `${at("halford-demo", "A")()}?tab=audit`,
+        status: 200,
+        contains: [`Desk › ${A}`, "Your seats: issuer · mediator", "Issue", "Mediate", "Audit · no seat"],
+        never: [...ABC_ONLY, "Riverside", AUDIT, CAP_TABLE, "Supply check"],
+      },
     ],
   },
   {
@@ -608,6 +616,98 @@ const CHAIN_PEOPLE = [
           ACT_NEXT,
         ],
         never: [...ABC_ONLY, "Chain asset id", "Returned"],
+      },
+      // C3 click 5's picture, on the scratch — B's Audit tab, as its auditor reads it:
+      // the register short of the settlements by 200, the four steps the fixture
+      // never notarised, the refusal whose revert never landed. Six exceptions.
+      {
+        name: "04-priya-asset-b-audit-exceptions",
+        path: () => `${at("halford-demo", "B")()}?tab=audit`,
+        status: 200,
+        says: [
+          "Halford Demo Ltd",
+          "Priya S.",
+          SIGN_OUT,
+          `Desk › ${B}`,
+          "Your seats: mediator · auditor",
+          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+          "Issue · no seat",
+          "Mediate",
+          "Audit",
+          "hide ghosts",
+          AUDIT,
+          CAP_TABLE,
+          new RegExp(`^as at block ${CURSOR} — the projection's cursor, .+ ago$`),
+          `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
+          "no holders yet — 1,000 unissued",
+          "no prior attestation — the diff arrives with W2",
+          "Supply check",
+          "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 200 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
+          "Verdict coverage",
+          "1 settled · 1 carries the decision that signed it",
+          new RegExp(`^200 tokens · ${REF} · judged at settlement time \\(SETTLE · allowed, the operator's recovery\\)$`),
+          "refusals: 2 — 1 revert completed, 1 not",
+          new RegExp(`^50 tokens · ${REF} · revert not completed — the revert job failed after 3 attempts: no recorded mediator seat$`),
+          new RegExp(`^30 tokens · ${REF} · revert completed$`),
+          "Evidence completeness",
+          "4 settlements · 10 steps expected · 6 present with block hashes",
+          "the six steps: create · sender · receiver · mediator · claim · counter",
+          new RegExp(`^${REF} · missing sender_affirmation$`),
+          new RegExp(`^${REF} · missing sender_affirmation$`),
+          new RegExp(`^${REF} · missing receiver_affirmation$`),
+          new RegExp(`^${REF} · missing sender_affirmation$`),
+          "Exceptions",
+          "kind · settlement or holder · block · detail · status (every status open until W2)",
+          `supply · the asset · block ${CURSOR} · settled 200 · in positions 0 — the register is short of the settlements by 200 · open`,
+          new RegExp(`^revert · ${REF} · block ${CURSOR} · refusal without a completed revert — the revert job failed after 3 attempts: no recorded mediator seat · open$`),
+          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: receiver_affirmation · open$`),
+          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+        ],
+        never: [...ABC_ONLY, "Chain asset id", "Returned", "Settling"],
+      },
+      // …at a chosen block below the cursor: the cap table follows it, the checks stay at the cursor.
+      {
+        name: "05-priya-asset-b-audit-at-a-block",
+        path: () => `${at("halford-demo", "B")()}?tab=audit&block=1003`,
+        status: 200,
+        contains: [
+          "as at block 1003 — chosen",
+          `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
+          "no holders yet — 1,000 unissued",
+          "settled 200 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
+        ],
+        never: [...ABC_ONLY, "Chain asset id"],
+      },
+    ],
+  },
+  {
+    who: "tom",
+    email: "tom@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ["Riverside", ...ABC_ONLY] },
+    shots: [
+      // Tom on A, the fixture's untokenised asset: the tab is his, and says there is nothing on chain.
+      {
+        name: "06-tom-asset-a-audit-not-tokenised",
+        path: () => `${at("halford-demo", "A")()}?tab=audit`,
+        status: 200,
+        says: [
+          "Halford Demo Ltd",
+          "Tom R.",
+          SIGN_OUT,
+          `Desk › ${A}`,
+          "Your seats: auditor",
+          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
+          "Issue · no seat",
+          "Mediate · no seat",
+          "Audit",
+          "hide ghosts",
+          AUDIT,
+          CAP_TABLE,
+          NOT_TOKENISED,
+        ],
+        never: [...ABC_ONLY, "Riverside"],
       },
     ],
   },
