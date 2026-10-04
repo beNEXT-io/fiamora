@@ -13,16 +13,19 @@ import {
   listAssetSeats,
   listMediationQueue,
   listOrdersForOffering,
+  readAudit,
   readCaseFile,
   readDeskOperator,
   resolveAsset,
   resolveDesk,
   tabsFor,
 } from "@/modules/platform";
+import { AuditTab } from "../../../_components/audit-tab";
 import { DeskHeader } from "../../../_components/desk-header";
 import { MediateTab } from "../../../_components/mediate-tab";
 import {
   ASSET_WORDS,
+  auditLines,
   cardLine,
   caseFileView,
   ghostLabel,
@@ -42,8 +45,11 @@ import {
  * the offering forms still live. The Mediate tab READS the asset's queue
  * (SPEC-0005 C2, the charter's M-1) — every settlement of the asset, oldest
  * first, one line each, each a plain link to its case — and `?case=` opens
- * that case's file beneath it (M-2), for the mediator seat alone; Audit is
- * one sentence, what C3 brings. Nothing on this page writes.
+ * that case's file beneath it (M-2), for the mediator seat alone. The Audit
+ * tab READS the asset's audit (SPEC-0005 C3, the charter's A-2–A-6) — the
+ * cap table as at the projection's cursor, or `?block=` below it, and the
+ * four checks at the cursor, with the exceptions they raise — for the
+ * auditor seat alone. Nothing on this page writes.
  *
  * THE ROUTE NAMES THE TENANT AND THE ASSET; THE SESSION PROVES THE PERSON;
  * `resolveDesk` proves a seat or a membership at the operator, `resolveAsset`
@@ -91,7 +97,13 @@ const assetSearchParams = z.object({
   // their tab and their ghosts by failing the whole parse. `readCaseFile`
   // decides whether it names one of this asset's settlements.
   case: z.string().optional(),
+  // THE CAP TABLE'S BLOCK (C3), a string for the same reason: digits are a
+  // block, and anything else is ignored — the cursor, as if unasked.
+  block: z.string().optional(),
 });
+
+/** `?block=` as a block, or null for anything that is not one. */
+const blockOf = (value: string | undefined): bigint | null => (value && /^\d{1,19}$/.test(value) ? BigInt(value) : null);
 
 /** A refusal is an answer, not a fault: it becomes the 404. Anything else is rethrown. */
 const refusalToNull = (cause: unknown): null => {
@@ -116,6 +128,7 @@ export default async function AssetPage({
   const requested = query.success ? query.data.tab : undefined;
   const ghostsHidden = query.success && query.data.ghosts === "hidden";
   const requestedCase = query.success ? query.data.case : undefined;
+  const requestedBlock = query.success ? blockOf(query.data.block) : null;
 
   // DECIDED OUTSIDE ANY `try`. `notFound()` works by throwing, as `redirect()`
   // does: raised inside a block that catches, it would be rewritten into
@@ -147,6 +160,12 @@ export default async function AssetPage({
   // null cannot tell a settlement elsewhere from one nowhere.
   const caseFile =
     open === "mediate" && requestedCase ? await readCaseFile(desk, asset.assetId, requestedCase).catch(refusalToNull) : null;
+
+  // THE AUDIT, read only when the Audit tab is open — the auditor seat on this
+  // asset is what opens it, and `readAudit` asks for that seat again from the
+  // resolver's seats; a refusal there is the page's one 404.
+  const audit = open === "audit" ? await readAudit(desk, asset.assetId, requestedBlock).catch(refusalToNull) : undefined;
+  if (audit === null) notFound();
 
   let panel: ChainPanelView | null = null;
   if (open === "issue" && asset.chain) {
@@ -258,9 +277,9 @@ export default async function AssetPage({
               : null
           }
         />
-      ) : (
-        <p className="text-sm">{ASSET_WORDS.audit}</p>
-      )}
+      ) : audit ? (
+        <AuditTab lines={auditLines(audit, now)} />
+      ) : null}
     </main>
   );
 }

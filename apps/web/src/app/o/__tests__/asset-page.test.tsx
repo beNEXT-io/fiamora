@@ -124,7 +124,10 @@ const MEDIATE_TAB = [
   "No settlements in this asset yet.",
 ] as const;
 const MEDIATE = MEDIATE_TAB[0];
-const AUDIT = "Audit arrives in C3 — the cap table at a block, the supply check, verdict coverage, exceptions.";
+// THE AUDIT TAB'S OWN FIRST LINE (SPEC-0005 C3, commit 5 — declared): C1c
+// pinned the placeholder sentence C3 replaces; the tab's read-only line is
+// what renders whenever the tab is open, tokenised or not.
+const AUDIT = "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 const SIGN_OUT = "Sign out";
 
@@ -363,7 +366,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
 
     // Click Audit.
     const audit = await open("priya", SLUG.halford, ASSET.b, { tab: "audit" });
-    expect(words(audit).slice(-1)).toEqual([AUDIT]);
+    expect(words(audit)).toContain(AUDIT);
     expect(audit).not.toContain(MEDIATE);
     expect(audit).toMatch(/<a [^>]*aria-current="page"[^>]*>Audit<\/a>/);
 
@@ -402,7 +405,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
 
     // Hidden on the Audit tab: the tab stays open and the toggle keeps it.
     const auditHidden = await open("priya", SLUG.halford, ASSET.b, { tab: "audit", ghosts: "hidden" });
-    expect(words(auditHidden).slice(-1)).toEqual([AUDIT]);
+    expect(words(auditHidden)).toContain(AUDIT);
     expect(anchors(auditHidden)).toContainEqual([`${here(SLUG.halford, ASSET.b)}?tab=audit`, "show ghosts"]);
 
     // A member with no seat and the ghosts hidden: no tabs at all, the sentence stays.
