@@ -104,14 +104,16 @@ export function codesWords(reasons: readonly string[]): string {
 /**
  * THE GROUNDS (M-1), from the verdict that decides the case. The referral
  * policy is not built (W1), so nothing is referred: an issuance reads "no
- * referral" and what the settlement-time verdict said, if anything has; a
- * settlement raised by others reads the operator's refusal, or that it awaits
- * one. A refusal carries its codes.
+ * referral" and what decided it — the order's own verdict, for one born
+ * carrying it (R-11), else what the settlement-time verdict said, if
+ * anything has; a settlement raised by others reads the operator's refusal,
+ * or that it awaits one. A refusal carries its codes.
  */
 export function groundsWords(row: Pick<MediationRow, "kind" | "verdict">): string {
   const verdict = row.verdict;
   if (row.kind === "issuance") {
     if (!verdict) return `${MEDIATE_WORDS.noReferral} · not yet judged at settlement time`;
+    if (verdict.action === "INVEST" && verdict.allowed) return `${MEDIATE_WORDS.noReferral} · allowed at order time (level 1)`;
     return verdict.allowed
       ? `${MEDIATE_WORDS.noReferral} · allowed at settlement time`
       : `refused at settlement time · ${codesWords(verdict.reasons)}`;
@@ -197,6 +199,8 @@ function chainStatusWords(status: number | null): string {
 function driftWords(file: CaseFile): string {
   if (file.kind === "external") return "drift: not applicable — raised by others, one verdict";
   if (!file.orderVerdict) return "drift: not assessable — no order-time verdict";
+  // BORN UNDER THE ORDER'S OWN VERDICT (R-11): nothing will judge it at settlement time.
+  if (!file.settlementVerdict && file.decision?.action === "INVEST") return "drift: not assessable — no settlement-time verdict";
   if (!file.settlementVerdict || !file.drift) return "drift: not assessable — no settlement-time verdict yet";
   const versions = `${file.orderVerdict.rulesetVersion ?? "none"} to ${file.settlementVerdict.rulesetVersion ?? "none"}`;
   if (file.drift.reasons && file.drift.ruleset) return `drift: the reasons and the ruleset changed, ${versions}`;
@@ -218,7 +222,11 @@ export function caseFileView(file: CaseFile): CaseFileView {
         ? `order: ${tokensWords(file.order.tokens)} · ${formatMoney({ amount: file.order.consideration.amountMinor, currency: assertCurrency(file.order.consideration.currency) })} · by ${file.order.investor} · placed ${stamp(file.order.placedAt)} UTC`
         : "order: not recorded",
       file.orderVerdict ? `order-time verdict: ${verdictWords(file.orderVerdict)}` : "order-time verdict: not recorded",
-      file.settlementVerdict ? `settlement-time verdict: ${verdictWords(file.settlementVerdict)}` : "settlement-time verdict: not yet judged",
+      file.settlementVerdict
+        ? `settlement-time verdict: ${verdictWords(file.settlementVerdict)}`
+        : file.decision?.action === "INVEST"
+          ? "settlement-time verdict: not yet judged — level 1 affirmed against the order-time verdict"
+          : "settlement-time verdict: not yet judged",
     );
   } else {
     facts.push(
@@ -247,7 +255,7 @@ export function caseFileView(file: CaseFile): CaseFileView {
     href: `https://polymesh-testnet.subscan.io/block/${row.blockNumber.toString()}`,
   }));
 
-  const decided = file.settlementVerdict;
+  const decided = file.decision;
   const answer =
     file.kind === "external"
       ? {
@@ -262,12 +270,19 @@ export function caseFileView(file: CaseFile): CaseFileView {
   // time. A refusing one is never auto-affirmed (the ratchet); only the
   // operator's own hand (`platform-reject.mts`) records one, so it reads as
   // the operator's refusal and never as "affirmed".
+  //
+  // AND UNDER THE ORDER-TIME VERDICT IT WAITS FOR THE MEDIATOR (R-11): a
+  // settlement is born carrying INVEST, so "affirmed" is said only once the
+  // mediator's leg reads so — never from the moment `settle` drains.
+  const mediatorAffirmed = file.legs.length > 0 && file.legs.every((leg) => leg.mediatorStatus === "affirmed");
   const decision = !decided
     ? CASE_WORDS.noDecision
-    : `decision recorded: ${decided.action} · ${decided.allowed ? "allowed" : "refused"} — ` +
-      (file.kind === "issuance" && decided.allowed
-        ? "the platform affirmed against it (level 1)"
-        : `the operator's ${decided.allowed ? "verdict" : "refusal"}`);
+    : file.kind === "issuance" && decided.action === "INVEST" && decided.allowed && !mediatorAffirmed
+      ? "decision pending — level 1 affirms against the order-time verdict once both parties have affirmed"
+      : `decision recorded: ${decided.action} · ${decided.allowed ? "allowed" : "refused"} — ` +
+        (file.kind === "issuance" && decided.allowed
+          ? "the platform affirmed against it (level 1)"
+          : `the operator's ${decided.allowed ? "verdict" : "refusal"}`);
 
   return {
     heading: `${CASE_WORDS.caseFile} · ${file.kind} · ${file.state}`,

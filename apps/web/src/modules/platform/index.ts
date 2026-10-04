@@ -1125,8 +1125,20 @@ export interface CaseFile {
   order: { tokens: bigint; consideration: { amountMinor: bigint; currency: string }; investor: string; placedAt: Date } | null;
   /** The order-time verdict (INVEST); null for a settlement raised by others. */
   orderVerdict: CaseVerdict | null;
-  /** The settlement-time verdict (SETTLE), or the refusal (REFUSE_SETTLEMENT) for one raised by others. */
+  /**
+   * The settlement-time verdict — SETTLE, for an issuance — or the refusal
+   * (REFUSE_SETTLEMENT) for one raised by others. Null for an issuance born
+   * carrying its order's INVEST (chain chore 1): that verdict is its decision,
+   * and nothing judged it at settlement time (R-11).
+   */
   settlementVerdict: CaseVerdict | null;
+  /**
+   * THE DECISION — the verdict the mediator signed, or will sign, against:
+   * linked on the row, else recorded under the settlement's own reference.
+   * The order's INVEST for a settlement born carrying it; SETTLE where the
+   * operator's recovery judged; the refusal for one raised by others (R-11).
+   */
+  decision: CaseVerdict | null;
   /** The two verdicts compared (charter §2, verdict drift); null when either is missing. */
   drift: { reasons: boolean; ruleset: boolean } | null;
   legs: readonly CaseLeg[];
@@ -1300,11 +1312,16 @@ function decidingReference(settlement: AssetSettlementView): string {
 }
 
 /**
- * THE VERDICT THAT DECIDES EACH CASE — what the runner linked, else what was
- * recorded under the settlement's own reference and is waiting to be linked.
- * Read by reference in one batch; a linked verdict the reference does not
- * name (a defect, unreachable while the writers and the runner agree) is read
- * by its id rather than hidden behind the referenced one.
+ * THE VERDICT THAT DECIDES EACH CASE — what is linked on the row, else what
+ * was recorded under the settlement's own reference and is waiting to be
+ * linked. Read by reference in one batch, and a linked verdict the reference
+ * does not name by its id.
+ *
+ * THAT LINKED VERDICT IS THE NORMAL CASE, NOT A DEFECT (R-11): since chain
+ * chore 1 a platform settlement is born carrying its order's INVEST, which no
+ * settlement-time reference names. It is the case's decision; only a SETTLE
+ * verdict is its settlement-time verdict, and `readCaseFile` tells the two
+ * apart.
  */
 async function decidingVerdicts(
   tenantId: string,
@@ -1429,7 +1446,14 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
     seam.settlementEvidence({ tenantId: scope.tenantId, settlementId: settlement.id }),
   ]);
   const { at, clock } = raisedClock(settlement.raisedAt, settlement.createdAt);
-  const settlementVerdict = verdicts.get(settlement.id) ?? null;
+  // THE DECISION AND THE SETTLEMENT-TIME VERDICT, TOLD APART (R-11): an
+  // issuance's settlement-time verdict is a SETTLE one; born carrying its
+  // order's INVEST, it has a decision and no settlement-time verdict. For a
+  // settlement raised by others the decision is the operator's verdict, and
+  // the case file has always shown it in that place.
+  const decision = verdicts.get(settlement.id) ?? null;
+  const settlementVerdict =
+    settlement.origin === "platform" && decision !== null && decision.action !== "SETTLE" ? null : decision;
   const legs = settlement.legs.map(
     (leg): CaseLeg => ({
       legId: leg.legId,
@@ -1449,6 +1473,7 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
     clock,
     chainStatus: settlement.chainStatus,
     settlementVerdict,
+    decision,
     legs,
     evidence,
   };

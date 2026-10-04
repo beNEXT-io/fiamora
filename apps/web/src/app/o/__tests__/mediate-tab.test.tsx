@@ -286,15 +286,19 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       order: null,
       orderVerdict: null,
       settlementVerdict: refusal,
+      decision: refusal,
       drift: null,
       legs: [],
       evidence: [],
       chainAnswer: null,
     };
     expect(caseFileView(file).closing[0]).toBe("decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal");
-    // The control: the same file, allowed, is level 1's.
-    expect(caseFileView({ ...file, settlementVerdict: { ...refusal, action: "INVEST", allowed: true, reasons: [] } }).closing[0]).toBe(
-      "decision recorded: INVEST · allowed — the platform affirmed against it (level 1)",
+    // The control: the same file, allowed, is level 1's — under SETTLE, which
+    // nothing gates; an INVEST decision waits for the mediator's leg (R-11, C3
+    // commit 2, declared), and (g) pins that on the rendered page.
+    const settle = { ...refusal, action: "SETTLE", allowed: true, reasons: [] };
+    expect(caseFileView({ ...file, settlementVerdict: settle, decision: settle }).closing[0]).toBe(
+      "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
     );
   });
 
