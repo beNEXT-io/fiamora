@@ -4124,12 +4124,23 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
       // on the participation, `settle` on the order reference (C7, C32) — which
       // is the same property that lets the posting above re-fire. The common
       // case, everything already landed, costs two no-op round trips.
+      // THE ORDER'S OWN VERDICT RIDES THE RE-RAISE (chain chore 1, R-10), read
+      // back from the row the order names — its letter included, never assumed
+      // from the order's status. An accepted order always names one
+      // (`orders_verdict_iff_decided`), so a missing one is a defect, and loud.
+      const healedVerdict = birth.existing.verdictId
+        ? await readVerdict(standing.tenantId, birth.existing.verdictId)
+        : null;
+      if (!healedVerdict) {
+        throw new Error(`accepted order ${birth.id} names no readable verdict — the settle intent cannot carry one`);
+      }
       healedRaise = await raiseChainWork(
         standing,
         offering.assetId,
         offering.legalEntityId,
         birth.id,
         tokens,
+        { verdictId: healedVerdict.id, allowed: healedVerdict.allowed },
       );
     }
     await recordDecided({
@@ -4256,6 +4267,9 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
       offering.legalEntityId,
       birth.id,
       tokens,
+      // THE VERDICT JUST RECORDED, and the letter the engine gave it — the same
+      // value written into it above (chain chore 1, R-10).
+      { verdictId, allowed: outcome.allowed },
     );
   }
 
@@ -4331,6 +4345,13 @@ async function raiseChainWork(
   legalEntityId: string,
   orderId: string,
   tokens: bigint,
+  /**
+   * The verdict that accepted the order — its id and its letter (chain chore 1,
+   * R-10). It rides the settle intent to the gateway, which writes it on the
+   * settlement as the row is born, FK-checked; the interpreter later raises the
+   * mediator's affirmation against it once both parties have affirmed.
+   */
+  verdict: { verdictId: string; allowed: boolean },
 ): Promise<ChainRaiseOutcome> {
   const seam = new ChainSeam();
   try {
@@ -4344,6 +4365,8 @@ async function raiseChainWork(
         assetId,
         legalEntityId,
         legs: [{ participationId: standing.participationId, tokens }],
+        // NAMED, NEVER A BARE BOOLEAN (ruling 26): the letter the verdict holds.
+        verdict: { verdictId: verdict.verdictId, outcome: verdict.allowed ? "approved" : "rejected" },
       },
     );
     return {
@@ -4726,7 +4749,8 @@ export function settlementJudgmentReference(settlementId: string): string {
 }
 
 /**
- * Judges a platform settlement at settlement time and raises the mediate job.
+ * Judges a platform settlement at settlement time and records the verdict; the
+ * mediate raise is the caller's (the operator's recovery script; W1's referral).
  *
  * Reads under the tenant's own scope; the caller supplies the tenant because
  * establishing one is an authority question and this composition is not the

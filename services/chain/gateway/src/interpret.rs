@@ -1067,20 +1067,61 @@ async fn raise_custody_job(
     settlement_id: Uuid,
     kind: &str,
     domain_ref: &str,
+    // THE INTENT THE RUNNER READS, when the act needs more than its reference —
+    // `mediate`'s verdict and outcome (chain chore 1, R-10). The custody acts
+    // raised before it carry none.
+    params: Option<serde_json::Value>,
 ) -> Result<()> {
     sqlx::query(
-        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id)
-         values ($1, $2, $3::text, 'queued', $4)
+        "insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id, params)
+         values ($1, $2, $3::text, 'queued', $4, $5)
          on conflict (kind, domain_ref) where state <> 'failed' do nothing",
     )
     .bind(tenant_id)
     .bind(kind)
     .bind(domain_ref)
     .bind(settlement_id)
+    .bind(params)
     .execute(&mut **tx)
     .await
     .with_context(|| format!("raise the {kind} obligation"))?;
     Ok(())
+}
+
+/// IS THE MEDIATOR'S AFFIRMATION DUE — R-10 (chain chore 1). The verdict to
+/// sign against, or `None`.
+///
+/// ONE READ, beside `is_ours_to_act_on` rather than a widening of it: our own
+/// settlement (`origin = 'platform'`), carrying a verdict that allowed it, whose
+/// leg reads BOTH parties affirmed and the mediator still pending. The leg row,
+/// not the event, so whichever affirmation completes the pair finds it — and a
+/// leg the mediator has already answered raises nothing further.
+async fn mediation_due(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    settlement_id: Uuid,
+    leg_id: i32,
+) -> Result<Option<Uuid>> {
+    let verdict: Option<Uuid> = sqlx::query_scalar(
+        "select s.verdict_id
+           from chain_settlements s
+           join chain_settlement_legs l
+             on l.tenant_id = s.tenant_id and l.settlement_id = s.id
+          where s.id = $1
+            and l.leg_id = $2
+            and s.origin = 'platform'
+            and s.verdict_id is not null
+            and s.verdict_allowed
+            and l.sender_status = 'affirmed'
+            and l.receiver_status = 'affirmed'
+            and l.mediator_status = 'pending'",
+    )
+    .bind(settlement_id)
+    .bind(i16::try_from(leg_id).context("leg id does not fit a smallint")?)
+    .fetch_optional(&mut **tx)
+    .await
+    .context("is the mediator's affirmation due")?
+    .flatten();
+    Ok(verdict)
 }
 
 /// IS THIS SETTLEMENT ONE WE RAISED — ruling 42(a), and P53's negative.
@@ -1139,6 +1180,7 @@ async fn apply_one(
                     r.settlement_id,
                     "affirm",
                     &format!("{}:sender", r.settlement_id),
+                    None,
                 )
                 .await?;
                 // A RAISE IS A BUCKET (F-D2), and this settlement is touched.
@@ -1187,8 +1229,44 @@ async fn apply_one(
                     r.settlement_id,
                     "affirm",
                     &format!("{}:receiver", r.settlement_id),
+                    None,
                 )
                 .await?;
+            }
+
+            // BOTH PARTIES HAVE AFFIRMED, SO OUR MEDIATOR MAY — R-10 (chain chore 1).
+            //
+            // The mediator's affirmation is the last of the three, and it is
+            // raised by whichever party's affirmation completes the pair — read
+            // from the LEG ROW, not the event, so a receiver-first history raises
+            // it too, once. Only our own settlement, carrying a verdict that
+            // ALLOWED it, written at its birth from the order that accepted it: a
+            // refusing verdict is never auto-affirmed (the ratchet, I-14), a row
+            // born before this chore carries none and raises nothing, and a
+            // stranger's settlement is not ours to mediate on our own initiative.
+            //
+            // NOT AT `SettlementCreated`: the drain claims `mediate` before
+            // `affirm`, so a raise at creation would sign the mediator first —
+            // and keeping one obligation of ours in flight at a time is the
+            // sequence the affirmations above already keep.
+            //
+            // Keyed `<settlementId>:<verdictId>`, the shape `seam.mediate` keys,
+            // so `chain_jobs_idempotency_key` makes a replay raise nothing more.
+            if status == "affirmed" && matches!(party, Party::Sender | Party::Receiver) {
+                if let Some(verdict) = mediation_due(tx, r.settlement_id, leg_id).await? {
+                    raise_custody_job(
+                        tx,
+                        r.tenant_id,
+                        r.settlement_id,
+                        "mediate",
+                        &format!("{}:{verdict}", r.settlement_id),
+                        Some(serde_json::json!({
+                            "verdictId": verdict.to_string(),
+                            "outcome": "approved",
+                        })),
+                    )
+                    .await?;
+                }
             }
 
             // A MEDIATOR REJECTION IS THE SETTLEMENT'S ANSWER, not just the
@@ -1284,6 +1362,7 @@ async fn apply_one(
                         r.settlement_id,
                         "revert",
                         &format!("{}:{side}", r.settlement_id),
+                        None,
                     )
                     .await?;
                 }
@@ -1530,14 +1609,22 @@ async fn apply_one(
                 1 => {
                     if is_ours_to_act_on(tx, r.settlement_id).await? {
                         let reference = r.settlement_id.to_string();
-                        raise_custody_job(tx, r.tenant_id, r.settlement_id, "claim", &reference)
-                            .await?;
+                        raise_custody_job(
+                            tx,
+                            r.tenant_id,
+                            r.settlement_id,
+                            "claim",
+                            &reference,
+                            None,
+                        )
+                        .await?;
                         raise_custody_job(
                             tx,
                             r.tenant_id,
                             r.settlement_id,
                             "counter_update",
                             &reference,
+                            None,
                         )
                         .await?;
                         // A RAISE IS A BUCKET (F-D2): Executed raised the claim and
@@ -2228,6 +2315,10 @@ mod tests {
     struct Fixture {
         db: crate::db::ChainDb,
         owner: sqlx::PgPool,
+        /// What the post-sweep needs, held so `Drop` asks nothing of the
+        /// environment: this lane's tenant and the owner's URL.
+        tenant: String,
+        owner_url: String,
         settlement: Uuid,
         settlement_ref: Vec<u8>,
         block: i64,
@@ -2257,53 +2348,14 @@ mod tests {
 
         let f = |slot: u8| format!("aa11bb00-{n:04}-4000-8000-{slot:012}");
         let tenant = f(1);
-        for t in [
-            "chain_jobs",
-            "chain_holdings_events",
-            "chain_evidence",
-            "chain_settlement_legs",
-            "chain_settlements",
-            "chain_asset_seats",
-            // BEFORE `legal_entities`, which it FKs to. Added with the custody
-            // row the ruling-40 fixtures need — a sweep that tidies only what
-            // yesterday's tests wrote is the sweep that breaks today's.
-            "chain_issuer_accounts",
-            // THE RECEIVER-CUSTODY CHAIN, added with ruling 42's either-side
-            // "ours". `our_receiver_affirms` plants an investor account, which
-            // needs a participation, an invitation, a marketplace and a user —
-            // and a sweep that tidies only what yesterday's tests wrote is the
-            // sweep that breaks today's. It broke on exactly that: the tenant
-            // would not delete because a marketplace still named it.
-            "chain_investor_accounts",
-            "orders",
-            "offerings",
-            "participations",
-            "invitations",
-            "marketplaces",
-            "chain_assets",
-            "assets",
-            "legal_entities",
-            "tenants",
-        ] {
-            let col = if t == "tenants" { "id" } else { "tenant_id" };
-            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
-                .bind(&tenant)
-                .execute(&owner)
-                .await
-                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
-        }
-        // USERS ARE NOT TENANT-SCOPED, so a tenant-keyed sweep never reaches
-        // them — but the address must still carry THIS fixture's tenant.
-        //
-        // A family-wide `interp-recv-%` deleted users belonging to other lanes,
-        // whose invitations this sweep had not touched, and the FK refused. The
-        // sweep has to be broader than what this fixture plants (rule 3) and no
-        // broader than what it OWNS.
-        sqlx::query("delete from users where email like $1")
-            .bind(format!("interp-recv-{tenant}@%"))
-            .execute(&owner)
-            .await
-            .expect("sweep the receiver-custody users");
+        // THE PRE-SWEEP: whatever a crashed run left in this lane goes before
+        // the lane is planted. Its twin runs when the fixture is dropped.
+        sweep_lane(
+            &mut owner.acquire().await.expect("an owner connection"),
+            &tenant,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:#}"));
         sqlx::query("insert into tenants (id,name,slug) values ($1::uuid,'Interp Co',$2)")
             .bind(&tenant)
             .bind(format!("interp-{n}"))
@@ -2418,12 +2470,119 @@ mod tests {
         Some(Fixture {
             db,
             owner,
+            tenant,
+            owner_url,
             settlement,
             settlement_ref: r,
             block,
             chain_asset,
             decoy_chain_asset,
         })
+    }
+
+    /// ONE LANE'S SWEEP — the same tables in the same order, then the users
+    /// by address — run BEFORE a fixture plants its lane and AFTER it is
+    /// dropped (R-2, chain chore 1): one text, so the post-sweep is the
+    /// pre-sweep's twin by construction rather than by copying.
+    async fn sweep_lane(conn: &mut sqlx::PgConnection, tenant: &str) -> Result<()> {
+        for t in [
+            "chain_jobs",
+            "chain_holdings_events",
+            "chain_evidence",
+            "chain_settlement_legs",
+            "chain_settlements",
+            "chain_asset_seats",
+            // BEFORE `legal_entities`, which it FKs to. Added with the custody
+            // row the ruling-40 fixtures need — a sweep that tidies only what
+            // yesterday's tests wrote is the sweep that breaks today's.
+            "chain_issuer_accounts",
+            // THE RECEIVER-CUSTODY CHAIN, added with ruling 42's either-side
+            // "ours". `our_receiver_affirms` plants an investor account, which
+            // needs a participation, an invitation, a marketplace and a user —
+            // and a sweep that tidies only what yesterday's tests wrote is the
+            // sweep that breaks today's. It broke on exactly that: the tenant
+            // would not delete because a marketplace still named it.
+            "chain_investor_accounts",
+            "orders",
+            "offerings",
+            "participations",
+            "invitations",
+            "marketplaces",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(tenant)
+                .execute(&mut *conn)
+                .await
+                .with_context(|| format!("sweep {t}"))?;
+        }
+        // USERS ARE NOT TENANT-SCOPED, so a tenant-keyed sweep never reaches
+        // them — but the address must still carry THIS fixture's tenant.
+        //
+        // A family-wide `interp-recv-%` deleted users belonging to other lanes,
+        // whose invitations this sweep had not touched, and the FK refused. The
+        // sweep has to be broader than what this fixture plants (rule 3) and no
+        // broader than what it OWNS.
+        sqlx::query("delete from users where email like $1")
+            .bind(format!("interp-recv-{tenant}@%"))
+            .execute(&mut *conn)
+            .await
+            .context("sweep the receiver-custody users")?;
+        Ok(())
+    }
+
+    /// THE POST-SWEEP — R-2 (chain chore 1). Every fixture swept its lane
+    /// BEFORE it planted and nothing after, so every run left its tenants,
+    /// settlements and orders on the gate database. Now the lane is swept again
+    /// when the fixture goes out of scope — on every way a test ends, a failed
+    /// assertion's unwinding included.
+    ///
+    /// A `Drop` RATHER THAN A CALL AT EACH TEST'S END: thirty-two tests hold a
+    /// fixture, and thirty-two hand copies are rule 9's flagged item — the
+    /// thirty-third test is the one that forgets. And rather than once per
+    /// process: the test harness has no end-of-suite hook to stand on.
+    ///
+    /// SYNCHRONOUS BY NECESSITY. `drop` cannot await, and the tests run on a
+    /// current-thread runtime that cannot be blocked from inside, so the sweep
+    /// runs on a thread of its own, with a runtime and a connection of its
+    /// own, and the drop waits for it. The connection carries a `lock_timeout`:
+    /// a test that panicked inside a transaction left its rollback queued on
+    /// the very runtime this drop is blocking, and a sweep that waited on that
+    /// transaction's locks would wait for ever. It never panics — a panic while
+    /// a failed test unwinds aborts the binary — so a sweep that fails says so
+    /// on stderr, and `tests/namespace_clean.rs`, which `pnpm chain:rust` runs
+    /// after the suite, is what fails.
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let url = self.owner_url.clone();
+            let tenant = self.tenant.clone();
+            let swept = std::thread::spawn(move || -> Result<()> {
+                tokio::runtime::Runtime::new()?.block_on(async move {
+                    use sqlx::Connection as _;
+                    let mut conn = sqlx::PgConnection::connect(&url).await?;
+                    sqlx::query("set lock_timeout = '10s'")
+                        .execute(&mut conn)
+                        .await?;
+                    sweep_lane(&mut conn, &tenant).await
+                })
+            })
+            .join();
+            match swept {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!(
+                    "interpret fixture {}: the post-sweep failed — {e:#}",
+                    self.tenant
+                ),
+                Err(_) => eprintln!(
+                    "interpret fixture {}: the post-sweep's thread panicked",
+                    self.tenant
+                ),
+            }
+        }
     }
 
     impl Fixture {

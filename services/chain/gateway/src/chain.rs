@@ -1755,6 +1755,9 @@ async fn run_settle_job(
     let entity: uuid::Uuid = crate::jobs::string_param(params, "legalEntityId")?
         .parse()
         .context("params.legalEntityId is not a uuid")?;
+    // THE ORDER'S VERDICT (chain chore 1, R-10), written on the settlement as it
+    // is born so the mediator's affirmation has a verdict to sign against.
+    let verdict = settle_verdict(params)?;
 
     let tenant = job.tenant_id;
     let checked: SettlePrecondition = db
@@ -1857,7 +1860,7 @@ async fn run_settle_job(
     // THE ROW BEFORE THE EXTRINSIC (C32, and #116's discipline). `origin =
     // 'platform'` with the order id — the biconditional CHECK's first live rows.
     let settlement =
-        crate::reconcile::begin_settlement(db, tenant, order_id, chain_asset_id).await?;
+        crate::reconcile::begin_settlement(db, tenant, order_id, chain_asset_id, verdict).await?;
     settlement_ref = settlement.settlement_ref.clone().or(settlement_ref);
     println!("  chain_settlements {} — order {order_id}", settlement.id);
 
@@ -1980,6 +1983,38 @@ async fn run_settle_job(
         settlement_ref.map(hex::encode).unwrap_or_default()
     );
     Ok(JobOutcome::Done)
+}
+
+/// THE VERDICT A SETTLE JOB CARRIES — chain chore 1, R-10.
+///
+/// The app carries the verdict that accepted the order — `verdictId`, and its
+/// letter as `outcome` — so the settlement can be born carrying it: the row is
+/// born HERE, and nothing else could put a verdict on it before the mediator's
+/// affirmation needs one. The outcome is parsed by name, as the mediate runner
+/// parses it: a third value is refused, never coerced.
+///
+/// BOTH OR NEITHER. A settle job queued before this chore carries neither, and
+/// it is still a settle job: its settlement is born without a verdict, exactly
+/// as before, and the operator's recovery (`platform-affirm.mts`) is its path to
+/// a mediator's affirmation. Half a verdict is not a command anyone wrote — it
+/// fails, naming what is missing.
+fn settle_verdict(params: Option<&serde_json::Value>) -> Result<Option<(uuid::Uuid, bool)>> {
+    let has = |name: &str| params.and_then(|p| p.get(name)).is_some();
+    match (has("verdictId"), has("outcome")) {
+        (false, false) => Ok(None),
+        (true, true) => {
+            let verdict: uuid::Uuid = crate::jobs::string_param(params, "verdictId")?
+                .parse()
+                .context("params.verdictId is not a uuid")?;
+            let outcome = VerdictOutcome::parse(crate::jobs::string_param(params, "outcome")?)?;
+            Ok(Some((verdict, outcome.allowed())))
+        }
+        _ => anyhow::bail!(
+            "a settle job's params carry half a verdict — `verdictId` and `outcome` travel \
+             together or not at all, and a reference without its letter (or a letter without \
+             its reference) is not a command anyone wrote"
+        ),
+    }
 }
 
 /// Runs one claimed tokenize job to completion.
@@ -2151,15 +2186,23 @@ pub async fn serve() -> Result<()> {
     println!("node    : {}", config.node_ws);
     println!("draining chain_jobs every 5s. Ctrl-C to stop.\n");
 
+    // THE PULSE ON ITS OWN CLOCK (R-9): every five seconds for the life of the
+    // process, whatever the lap below is doing. See `spawn_pulse`.
+    let _pulse =
+        crate::reconcile::spawn_pulse(db.clone(), INSTANCE.to_string(), Duration::from_secs(5));
+
     // Immediately, so the panel has a report before the first minute elapses.
     let mut last_full_report = std::time::Instant::now() - Duration::from_secs(3600);
-    // Set once, by a gap the node cannot fill. See the cycle below.
-    let mut watcher_halted = false;
+    // Set by a gap the node cannot fill, and retried on a long backoff until
+    // the node fills it (R-8). See the cycle below and `WatchHalt`.
+    let mut watch_halt = WatchHalt::new();
 
     loop {
-        // THE PULSE, every cycle. Staleness is how a stopped worker shows on the
-        // panel — a heartbeat written only on success would go stale whenever
-        // the queue was merely empty, which is the common case and not a fault.
+        // THE PULSE, every cycle — and beside it the pulse task's, which beats
+        // even while a lap runs long (R-9). Staleness is how a stopped worker
+        // shows on the panel — a heartbeat written only on success would go
+        // stale whenever the queue was merely empty, which is the common case
+        // and not a fault.
         if let Err(e) = crate::reconcile::record_heartbeat(&db, INSTANCE).await {
             eprintln!("heartbeat failed: {e:#}");
         }
@@ -2212,31 +2255,60 @@ pub async fn serve() -> Result<()> {
         // deliberately: one process doing one thing at a time is also what keeps
         // two DART operations from overlapping, and the doc comment above about
         // "the subscription arrives with PR 8" is now this.
-        if watcher_halted {
-            // Said ONCE, not every five seconds. A halt that floods the log is a
-            // halt nobody reads.
-        } else if let Err(e) = watch_cycle(&db, &config, &master).await.map(|r| {
-            // `undecided` joins the reasons to speak: a cycle that could not
-            // decide something is a cycle worth a line, even if nothing landed.
-            // A crossing speaks too: the boundary line is the measurement
-            // even when the blocks around it harvested nothing (PR 9b).
-            if !r.crossings.is_empty()
-                || (r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0))
-            {
-                report_cycle(&r);
-            }
-        }) {
-            let text = format!("{e:#}");
-            if text.contains("HALTED") {
-                eprintln!("\n════ THE WATCHER HAS HALTED ════");
-                eprintln!("{text}");
-                eprintln!("The drain keeps running; chain-derived state is now STALE.");
-                eprintln!("════════════════════════════════\n");
-                watcher_halted = true;
-            } else {
-                // Ordinary faults — a dropped socket, a slow node — are retried
-                // next cycle. Only a gap halts.
-                eprintln!("watch cycle failed (will retry): {text}");
+        //
+        // HALTED, it is QUIET between retries — the banner is said ONCE, not
+        // every five seconds, because a halt that floods the log is a halt
+        // nobody reads — and tried again when `WatchHalt` says a retry is due,
+        // from the same cursor. The drain above and the interpretation below
+        // run on every lap whatever the watch is doing.
+        let tick = watch_halt.tick(std::time::Instant::now());
+        if let HaltTick::Retry { halted_for } = tick {
+            println!(
+                "watch halted {} min ago — trying again",
+                halted_for.as_secs() / 60
+            );
+        }
+        if tick != HaltTick::Quiet {
+            match watch_cycle(&db, &config, &master).await {
+                Ok(r) => {
+                    if let Some(down) = watch_halt.resumed(std::time::Instant::now()) {
+                        println!(
+                            "the watch resumed at block {} (halted {} min)",
+                            r.from,
+                            down.as_secs() / 60
+                        );
+                    }
+                    // `undecided` joins the reasons to speak: a cycle that could
+                    // not decide something is a cycle worth a line, even if
+                    // nothing landed. A crossing speaks too: the boundary line is
+                    // the measurement even when the blocks around it harvested
+                    // nothing (PR 9b).
+                    if !r.crossings.is_empty()
+                        || (r.blocks > 0 && (r.harvested > 0 || r.foreign > 0 || r.undecided > 0))
+                    {
+                        report_cycle(&r);
+                    }
+                }
+                Err(e) => {
+                    let text = format!("{e:#}");
+                    if matches!(tick, HaltTick::Retry { .. }) {
+                        // A FAILED RETRY is one line with the fault's own text,
+                        // and the wait doubles to its bound.
+                        eprintln!("watch retry failed: {text}");
+                        watch_halt.retry_failed(std::time::Instant::now());
+                    } else if text.contains("HALTED") {
+                        if watch_halt.halted(std::time::Instant::now()) {
+                            eprintln!("\n════ THE WATCHER HAS HALTED ════");
+                            eprintln!("{text}");
+                            eprintln!("The drain keeps running; chain-derived state is now STALE.");
+                            eprintln!("════════════════════════════════\n");
+                        }
+                    } else {
+                        // Ordinary faults — a dropped socket, a slow node — are
+                        // retried next cycle. Only a gap halts.
+                        eprintln!("watch cycle failed (will retry): {text}");
+                    }
+                }
             }
         }
 
@@ -2490,29 +2562,53 @@ async fn full_status(config: &Config, instance: &str) -> Result<crate::reconcile
     })
 }
 
-/// Re-attempts the chain readback for bursts that completed without one.
+/// One unhealed asset, found under its OWN tenant — R-7 (chain chore 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unhealed {
+    /// The `chain_assets` row.
+    pub chain_asset_id: uuid::Uuid,
+    /// The tenant the ROW names — never the tenant whose pass happened to find it.
+    pub tenant_id: uuid::Uuid,
+    /// The asset's id on chain.
+    pub on_chain_asset_id: i64,
+}
+
+/// THE HEALING PASS'S DISCOVERY — R-7 (chain chore 1): every complete asset
+/// whose readback never landed, once each, under its own tenant.
 ///
-/// THE OBLIGATION THE LABEL IMPLIES. "Not yet read back" promises a later
-/// attempt; this is that attempt. Without it the promise is decorative, and the
-/// panel's supply audit stays permanently one-sided for any asset whose readback
-/// happened to fail.
+/// DISCOVERY GOES THROUGH THE QUEUE, and the first draft did not — it queried
+/// `chain_assets` on the untenanted pool and silently found NOTHING, because
+/// that table is tenant-scoped with FORCE RLS and #103's widening is
+/// `chain_jobs` alone, deliberately. An un-contexted read there is an empty
+/// answer, not an error, which is the exact failure shape `db.rs` documents
+/// and the reason the healing pass appeared to work while healing nothing.
 ///
-/// Untenanted discovery, tenant-scoped writes — the same shape as the drain
-/// (#103), and for the same reason: the tenant is a column on the row we have
-/// not read yet.
-async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> {
+/// `chain_jobs` IS visible un-contexted, and every completed burst left a
+/// `done` row there carrying its tenant. So the queue supplies the tenants,
+/// and the assets are read inside each — the same two-step shape the drain
+/// uses.
+///
+/// THE ROW'S TENANT, NEVER THE PASS'S (R-7). Migration 0037 gave this role a
+/// SELECT-only discovery policy on `chain_assets` (`USING (true)`), so every
+/// tenant's pass sees EVERY tenant's unhealed rows. The pass used to tag each
+/// with the tenant whose pass found it: two tenants with a completed burst
+/// each meant four findings, two of them wrong, and the wrong ones wrote
+/// nothing (the supply update matched no row) and then tripped RLS on the seat
+/// upsert, which ended the pass. Now each read selects the row's own
+/// `tenant_id`, and the set is deduped by `id`.
+///
+/// AND EACH PASS NAMES ITS OWN TENANT (chain chore 1 commit 4, declared). The
+/// widening also defeated the pass's bound: a read that did not name its tenant
+/// took the same twenty-five rows of the WHOLE table in every pass, so one
+/// tenant's assets could go unfound behind another's — measured on the gate
+/// database, where 115 unhealed rows were visible and the two the discovery
+/// test plants were never among the twenty-five. With `tenant_id = $1` the
+/// bound is per tenant, a tenant with no completed burst is not this pass's to
+/// heal, and the dedupe is the belt: a row can arrive only by its own tenant's
+/// pass.
+pub async fn discover_unhealed(db: &crate::db::ChainDb) -> Result<Vec<Unhealed>> {
     use sqlx::Row as _;
 
-    // DISCOVERY GOES THROUGH THE QUEUE, and the first draft did not — it queried
-    // `chain_assets` on the untenanted pool and silently found NOTHING, because
-    // that table is tenant-scoped with FORCE RLS and #103's widening is
-    // `chain_jobs` alone, deliberately. An un-contexted read there is an empty
-    // answer, not an error, which is the exact failure shape `db.rs` documents
-    // and the reason the healing pass appeared to work while healing nothing.
-    //
-    // `chain_jobs` IS visible un-contexted, and every completed burst left a
-    // `done` row there carrying its tenant. So the queue supplies the tenant,
-    // and the asset is read inside it — the same two-step shape the drain uses.
     let tenants = sqlx::query(
         "select distinct tenant_id from chain_jobs where kind = 'tokenize' and state = 'done'",
     )
@@ -2520,41 +2616,158 @@ async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> 
     .await
     .context("find tenants with completed bursts")?;
 
-    let mut unhealed: Vec<(uuid::Uuid, uuid::Uuid, i64)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut unhealed: Vec<Unhealed> = Vec::new();
     for row in tenants {
         let tenant_id: uuid::Uuid = row.get("tenant_id");
         let found = db
             .with_tenant(tenant_id, move |tx| {
                 Box::pin(async move {
                     let rows = sqlx::query(
-                        "select id, on_chain_asset_id
+                        "select id, tenant_id, on_chain_asset_id
                            from chain_assets
-                          where burst_state = 'complete'
+                          where tenant_id = $1
+                            and burst_state = 'complete'
                             and chain_total_supply is null
                             and on_chain_asset_id is not null
                           limit 25",
                     )
+                    .bind(tenant_id)
                     .fetch_all(&mut **tx)
                     .await?;
                     Ok(rows
                         .into_iter()
-                        .map(|r| {
-                            (
-                                r.get::<uuid::Uuid, _>("id"),
-                                r.get::<i64, _>("on_chain_asset_id"),
-                            )
+                        .map(|r| Unhealed {
+                            chain_asset_id: r.get("id"),
+                            tenant_id: r.get("tenant_id"),
+                            on_chain_asset_id: r.get("on_chain_asset_id"),
                         })
                         .collect::<Vec<_>>())
                 })
             })
-            .await?;
+            .await
+            .with_context(|| format!("read the unhealed assets under tenant {tenant_id}"))?;
         unhealed.extend(
             found
                 .into_iter()
-                .map(|(id, on_chain)| (id, tenant_id, on_chain)),
+                .filter(|asset| seen.insert(asset.chain_asset_id)),
         );
     }
+    Ok(unhealed)
+}
 
+/// What `serve` does with the watch on one lap — R-8 (chain chore 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HaltTick {
+    /// Not halted: the watch cycle runs as it always has.
+    Watch,
+    /// Halted, and the next retry is not due: nothing is said.
+    Quiet,
+    /// Halted, and a retry is due now.
+    Retry {
+        /// How long ago the watch halted.
+        halted_for: Duration,
+    },
+}
+
+/// THE HALTED WATCH, RETRIED — R-8 (chain chore 1). A pure piece: a clock in,
+/// the next retry out.
+///
+/// The watcher halts on a GAP — a block the node cannot give, or a runtime
+/// this build must not decode — and halts loud rather than skip, because a gap
+/// in the harvest is a gap in the replay history. What it must not do is stay
+/// halted for a gap that was never real: a public RPC behind a balancer at two
+/// heads can answer "no such block" once for a block it has. So `serve` tries
+/// the same watch again, from the same cursor — never past the block — five
+/// minutes after the halt, the wait doubling on each failed retry to a bound
+/// of twenty minutes: a reminder every few minutes, not a flood, and no
+/// restart for a node that recovers. A runtime halt fails every retry by the
+/// same path with its fix text, and its fix is still a rebuild.
+///
+/// A FAILED CONNECT NEVER REACHES THIS. `watcher::retry_connect` makes five
+/// attempts and its exhaustion error carries no `HALTED` — asserted by
+/// `a_connect_that_fails_is_retried_with_bounded_backoff` — so `serve` reads
+/// it as an ordinary fault and tries again on the next lap.
+#[derive(Debug, Default)]
+pub struct WatchHalt {
+    since: Option<std::time::Instant>,
+    next: Option<std::time::Instant>,
+    backoff: Duration,
+}
+
+impl WatchHalt {
+    /// The first retry after a halt.
+    pub const FIRST_RETRY: Duration = Duration::from_secs(5 * 60);
+    /// The longest wait between retries.
+    pub const MAX_RETRY: Duration = Duration::from_secs(20 * 60);
+
+    /// Not halted.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The watch halted at `now`. True the FIRST time — the banner — and
+    /// false while it stays halted: a halt reported again leaves the clock
+    /// where it was, so a retry that halts again is a failed retry, not a new
+    /// halt.
+    pub fn halted(&mut self, now: std::time::Instant) -> bool {
+        if self.since.is_some() {
+            return false;
+        }
+        self.since = Some(now);
+        self.backoff = Self::FIRST_RETRY;
+        self.next = Some(now + Self::FIRST_RETRY);
+        true
+    }
+
+    /// What this lap does with the watch.
+    pub fn tick(&self, now: std::time::Instant) -> HaltTick {
+        match (self.since, self.next) {
+            (None, _) => HaltTick::Watch,
+            (Some(since), Some(next)) if now >= next => HaltTick::Retry {
+                halted_for: now.saturating_duration_since(since),
+            },
+            (Some(_), _) => HaltTick::Quiet,
+        }
+    }
+
+    /// A retry at `now` failed: the wait doubles, bounded, and runs from the
+    /// failure.
+    pub fn retry_failed(&mut self, now: std::time::Instant) {
+        if self.since.is_none() {
+            return;
+        }
+        self.backoff = (self.backoff * 2).min(Self::MAX_RETRY);
+        self.next = Some(now + self.backoff);
+    }
+
+    /// A watch cycle succeeded at `now`: the halt clears. How long it lasted,
+    /// or `None` when there was none.
+    pub fn resumed(&mut self, now: std::time::Instant) -> Option<Duration> {
+        let since = self.since.take()?;
+        self.next = None;
+        self.backoff = Duration::ZERO;
+        Some(now.saturating_duration_since(since))
+    }
+}
+
+/// Re-attempts the chain readback for bursts that completed without one.
+///
+/// THE OBLIGATION THE LABEL IMPLIES. "Not yet read back" promises a later
+/// attempt; this is that attempt. Without it the promise is decorative, and the
+/// panel's supply audit stays permanently one-sided for any asset whose readback
+/// happened to fail.
+///
+/// Untenanted discovery (`discover_unhealed`), tenant-scoped writes under the
+/// tenant each ROW names — the same shape as the drain (#103), and for the same
+/// reason: the tenant is a column on the row we have not read yet.
+///
+/// ONE ASSET THAT CANNOT HEAL NO LONGER ENDS THE PASS (R-7). Each asset's read,
+/// supply and seats are one fallible step; its failure is one line naming the
+/// asset, and the pass ends only when the list does. The last line names what
+/// healed and what did not.
+async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> {
+    let unhealed = discover_unhealed(db).await?;
     if unhealed.is_empty() {
         return Ok(());
     }
@@ -2564,28 +2777,72 @@ async fn heal_readbacks(db: &crate::db::ChainDb, config: &Config) -> Result<()> 
     );
 
     let api = Api::new(&config.node_ws).await?;
-    for (chain_asset_id, tenant_id, on_chain) in unhealed {
-        match read_asset_back(&api, crate::widths::asset_id(on_chain)?).await {
-            Ok(readback) => {
-                crate::reconcile::record_chain_supply(
-                    db,
-                    tenant_id,
-                    chain_asset_id,
-                    readback.total_supply,
-                    readback.max_seats,
-                )
-                .await?;
-                crate::reconcile::record_seats(db, tenant_id, chain_asset_id, readback.seats)
-                    .await?;
-                println!("  healed asset {on_chain}");
+    let mut healed: Vec<i64> = Vec::new();
+    let mut not_healed: Vec<i64> = Vec::new();
+    for asset in unhealed {
+        match heal_one(db, &api, asset).await {
+            Ok(()) => {
+                println!("  healed asset {}", asset.on_chain_asset_id);
+                healed.push(asset.on_chain_asset_id);
             }
             // Left unhealed for the next cycle rather than marked failed. The
-            // burst succeeded; only the read did not, and a read that fails
-            // twice may succeed on the third.
-            Err(e) => eprintln!("  asset {on_chain} still unreadable: {e:#}"),
+            // burst succeeded; only the read or its record did not, and a step
+            // that fails twice may succeed on the third.
+            Err(e) => {
+                eprintln!(
+                    "  asset {} could not be healed: {e:#}",
+                    asset.on_chain_asset_id
+                );
+                not_healed.push(asset.on_chain_asset_id);
+            }
         }
     }
+    println!(
+        "healing pass: healed {} · unhealed {}",
+        asset_list(&healed),
+        asset_list(&not_healed)
+    );
     Ok(())
+}
+
+/// ONE ASSET'S HEALING, as one fallible step: the chain's answer read back,
+/// then the seats and the supply recorded under the tenant the row names.
+///
+/// THE SUPPLY LAST, because it is the marker: discovery looks for
+/// `chain_total_supply is null`, so a supply written before a seat write that
+/// then failed would leave the asset looking healed with no seats — never
+/// retried, and the mediate runner waiting on the seat for ever. Seats first
+/// (an upsert, so a retry re-records the same facts), and a failure anywhere
+/// in the step leaves the asset for the next pass (chain chore 1, commit 9 —
+/// the review's catch).
+async fn heal_one(db: &crate::db::ChainDb, api: &Api, asset: Unhealed) -> Result<()> {
+    let readback = read_asset_back(api, crate::widths::asset_id(asset.on_chain_asset_id)?)
+        .await
+        .context("read the asset back")?;
+    crate::reconcile::record_seats(db, asset.tenant_id, asset.chain_asset_id, readback.seats)
+        .await
+        .context("record the seats")?;
+    crate::reconcile::record_chain_supply(
+        db,
+        asset.tenant_id,
+        asset.chain_asset_id,
+        readback.total_supply,
+        readback.max_seats,
+    )
+    .await
+    .context("record the chain's supply")?;
+    Ok(())
+}
+
+/// On-chain asset ids as a reader scans them: `36, 38, 39`, or `none`.
+fn asset_list(ids: &[i64]) -> String {
+    if ids.is_empty() {
+        return "none".to_string();
+    }
+    ids.iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// ONE WATCHER CYCLE — ruling 24, wired into `serve`.
@@ -7190,6 +7447,97 @@ mod pass_outcome_tests {
         assert_eq!(
             by_settlement.line(s),
             format!("looked in  : chain_settlements — settlement {s}")
+        );
+    }
+}
+
+#[cfg(test)]
+mod watch_halt_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// R-8 (c), chain chore 1 — A HALTED WATCH IS RETRIED ON A LONG BACKOFF,
+    /// THE BANNER ONCE, CLEARED BY A SUCCESS. Driven with a clock, no node.
+    ///
+    /// The watcher halts for good on a gap — a block the node cannot give —
+    /// and `serve` used to set a flag and never try again until restarted. A
+    /// node that answers "no such block" ONCE for a block it has (a public RPC
+    /// at two heads) therefore stopped the watch until someone noticed. The
+    /// policy is the fix: quiet between retries, a retry when due, a failed
+    /// retry doubling the wait to a bound, a success clearing it.
+    #[test]
+    fn a_halted_watch_is_retried_on_a_long_backoff_the_banner_once_and_resumed_on_success() {
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let mut halt = WatchHalt::new();
+        assert_eq!(halt.tick(t0), HaltTick::Watch, "not halted: the watch runs");
+        assert_eq!(
+            halt.resumed(t0),
+            None,
+            "nothing to resume when nothing halted"
+        );
+
+        // THE HALT — and the banner once.
+        assert!(halt.halted(t0), "the first halt prints the banner");
+        assert!(
+            !halt.halted(at(1)),
+            "a halt reported while already halted prints nothing"
+        );
+
+        // QUIET until the first retry: five minutes, not the five-second lap.
+        assert_eq!(halt.tick(at(5)), HaltTick::Quiet);
+        assert_eq!(halt.tick(at(299)), HaltTick::Quiet);
+        assert_eq!(
+            halt.tick(at(300)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(300)
+            },
+            "the tick at the first retry tries again"
+        );
+
+        // A FAILED RETRY DOUBLES THE WAIT — ten minutes from the failure …
+        halt.retry_failed(at(300));
+        assert_eq!(halt.tick(at(899)), HaltTick::Quiet);
+        assert_eq!(
+            halt.tick(at(900)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(900)
+            }
+        );
+        // … then twenty, and twenty is the bound.
+        halt.retry_failed(at(900));
+        assert_eq!(halt.tick(at(2099)), HaltTick::Quiet);
+        assert_eq!(
+            halt.tick(at(2100)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(2100)
+            }
+        );
+        halt.retry_failed(at(2100));
+        assert_eq!(
+            halt.tick(at(3299)),
+            HaltTick::Quiet,
+            "bounded: twenty minutes, not forty"
+        );
+        assert_eq!(
+            halt.tick(at(3300)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(3300)
+            }
+        );
+
+        // A SUCCESS CLEARS IT, and says how long the watch was down.
+        assert_eq!(halt.resumed(at(3300)), Some(Duration::from_secs(3300)));
+        assert_eq!(halt.tick(at(3301)), HaltTick::Watch);
+
+        // AND A LATER HALT IS A NEW ONE: the banner again, the wait back at five.
+        assert!(halt.halted(at(4000)), "a new halt prints the banner again");
+        assert_eq!(halt.tick(at(4299)), HaltTick::Quiet);
+        assert_eq!(
+            halt.tick(at(4300)),
+            HaltTick::Retry {
+                halted_for: Duration::from_secs(300)
+            }
         );
     }
 }

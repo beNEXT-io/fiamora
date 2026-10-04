@@ -411,6 +411,11 @@ export class ChainSeam {
         legalEntityId: intent.legalEntityId,
         participationId: leg.participationId,
         tokens: leg.tokens.toString(),
+        // THE ORDER'S VERDICT (chain chore 1, R-10), by reference and by its
+        // named letter — ruling 26: never a bare boolean. The worker writes
+        // both onto the settlement as it is born, where the FK judges them.
+        verdictId: intent.verdict.verdictId,
+        outcome: intent.verdict.outcome,
       });
     });
   }

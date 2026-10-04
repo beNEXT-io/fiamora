@@ -45,6 +45,8 @@ import { ownerPool } from "@/db/__tests__/helpers";
 import { truncate } from "@/app/signed-in/issuance/_components/shared";
 import { code, SRC } from "@/test/source-scan";
 import { mediationWorld, plantMediationWorld, sweepMediationWorld } from "@/test/mediation-world";
+import type { CaseFile, CaseVerdict } from "@/modules/platform";
+import { caseFileView } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -232,16 +234,60 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       "open on subscan",
       `mediator_affirmation · block 7000011 · extrinsic ${ev(2)} · SettlementStatusUpdated, ConfidentialAssets(MediatorAffirmed · observed ${stamp(W.at(3.3))} UTC`,
       "open on subscan",
-      "decision recorded: SETTLE · allowed — the settlement-time verdict",
+      "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
       "prior decisions and holds: none",
       "open exception on this asset: none — the audit's checks arrive in C3",
       ACT_NEXT,
       "close the case file",
     ]);
+    // CHAIN CHORE 1, decoy (e)'s case-file half: the issuance's decision is
+    // the platform affirming against a verdict (level 1), never "the
+    // settlement-time verdict" — R-10's raise signs against the order's.
+    expect(said.filter((line) => line.startsWith("decision recorded:"))).toEqual([
+      "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
+    ]);
+    expect(said.some((line) => line.endsWith("— the settlement-time verdict"))).toBe(false);
     expect(anchors(html)).toContainEqual(["https://polymesh-testnet.subscan.io/block/7000010", "open on subscan"]);
     expect(anchors(html)).toContainEqual([`${here(slug, W.assets.b.id)}?tab=mediate`, "close the case file"]);
     // The queue stays above the case: opening one hides nothing.
     expect(said).toContain(ROW.sB2);
+  });
+
+  it("(e) a refused issuance never reads as the platform affirming — only the operator's hand records one, and it reads as the operator's refusal", () => {
+    // MAPPED, NOT RENDERED — declared (chain chore 1 commit 3). No production
+    // path refuses an issuance at mediation (the ratchet: a refused order never
+    // reaches settle), so no world here plants one; `platform-reject.mts` is
+    // the one hand that does. The branch is the pair that diverges most
+    // (rule 20), so it is pinned on the mapping the page renders.
+    const refusal: CaseVerdict = {
+      id: "c2a5e002-00ee-4000-8000-000000000001",
+      action: "REFUSE_SETTLEMENT",
+      allowed: false,
+      reasons: ["GATE_HARNESS_PLATFORM_REJECTION"],
+      rulesetVersion: null,
+      recordedAt: new Date(0),
+    };
+    const file: CaseFile = {
+      settlementId: "c2a5e002-00ee-4000-8000-000000000002",
+      kind: "issuance",
+      state: "rejected",
+      settlementRef: null,
+      raisedAt: new Date(0),
+      clock: "ours",
+      chainStatus: null,
+      order: null,
+      orderVerdict: null,
+      settlementVerdict: refusal,
+      drift: null,
+      legs: [],
+      evidence: [],
+      chainAnswer: null,
+    };
+    expect(caseFileView(file).closing[0]).toBe("decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal");
+    // The control: the same file, allowed, is level 1's.
+    expect(caseFileView({ ...file, settlementVerdict: { ...refusal, action: "INVEST", allowed: true, reasons: [] } }).closing[0]).toBe(
+      "decision recorded: INVEST · allowed — the platform affirmed against it (level 1)",
+    );
   });
 
   it("(c) a settlement raised by others — one verdict, no order, and the chain's answer beside ours; the refused one still reads as the operator's panel says it", async () => {

@@ -641,6 +641,44 @@ describe("submitOrder", () => {
       ).toHaveLength(1);
     });
 
+    it("carries the order's own verdict in the settle intent — at acceptance and at the heal (chain chore 1, R-10)", async () => {
+      // THE VERDICT RIDES THE INTENT. The settlement is born in the gateway, so
+      // the INVEST verdict that accepted the order travels in the settle job and
+      // is written on the row there, FK-checked. Both raise sites carry it: the
+      // acceptance, where the verdict was just recorded, and the heal, where it
+      // is read back from the order's own row — and its outcome is the verdict's
+      // own letter, never a constant.
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      await completeChainHalf(await assetOf(offeringId));
+
+      const first = await invest(offeringId, "10", "ref-verdict-rides");
+      expect(first.status).toBe("accepted");
+      const [order] = await rowsOf<{ verdict_id: string }>(`select verdict_id from orders where id = $1`, [
+        first.orderId,
+      ]);
+      const params = async () =>
+        (
+          await rowsOf<{ params: Record<string, unknown> }>(
+            `select params from chain_jobs where kind = 'settle' and domain_ref = $1`,
+            [first.orderId],
+          )
+        )[0]?.params;
+      expect(await params(), "the acceptance carries the verdict that accepted the order").toMatchObject({
+        verdictId: order!.verdict_id,
+        outcome: "approved",
+      });
+
+      // THE HEAL: the job lost, the retry re-raises it from the order's own row.
+      await owner.query(`delete from chain_jobs where kind = 'settle' and tenant_id = $1`, [TENANT]);
+      const healed = await invest(offeringId, "10", "ref-verdict-rides");
+      expect(healed.deduplicated).toBe(true);
+      expect(await params(), "the heal carries the same verdict, read from the order").toMatchObject({
+        verdictId: order!.verdict_id,
+        outcome: "approved",
+      });
+    });
+
     it("raises NOTHING when the healed order is not accepted", async () => {
       // THE GUARD ON THE RULING, and my first ladder missed it: moving the raise
       // outside `healed === "accepted"` passed every test, because none of them

@@ -289,10 +289,16 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
     const PARTICIPATION = "0d000000-0000-4000-8000-0000000000aa";
 
     /** One leg, issuer to investor — the only shape this slice creates (C18). */
+    // THE ORDER'S VERDICT RIDES THE INTENT (chain chore 1, R-10): the settlement
+    // is born in the gateway, so the verdict that accepted the order has to
+    // travel in the job to be written on it. The seam carries the reference
+    // and never reads it (C28); the FK judges it at the row's birth.
+    const VERDICT = "0d000000-0000-4000-8000-0000000000e1";
     const oneLeg = (participationId: string) => ({
       assetId: ASSET_A,
       legalEntityId: ENTITY_A,
       legs: [{ participationId, tokens: 100n }],
+      verdict: { verdictId: VERDICT, outcome: "approved" as const },
     });
 
     it("settle enqueues on the order reference and converges", async () => {
@@ -406,6 +412,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
             assetId: ASSET_A,
             legalEntityId: ENTITY_A,
             legs: [{ participationId: PARTICIPATION, tokens }],
+            verdict: { verdictId: VERDICT, outcome: "approved" },
           },
         );
         expect(isRefusal(result) && result.code, `tokens=${tokens}`).toBe("LegNotPositive");
@@ -432,6 +439,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
           { participationId: PARTICIPATION, tokens: 60n },
           { participationId: "0d000000-0000-4000-8000-0000000000ab", tokens: 40n },
         ],
+        verdict: { verdictId: VERDICT, outcome: "approved" as const },
       };
       const result = await seam.settle(
         { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d3" },
@@ -452,7 +460,7 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       // the worker would meet it holding an index into an empty array.
       const result = await seam.settle(
         { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d4" },
-        { assetId: ASSET_A, legalEntityId: ENTITY_A, legs: [] },
+        { assetId: ASSET_A, legalEntityId: ENTITY_A, legs: [], verdict: { verdictId: VERDICT, outcome: "approved" } },
       );
       expect(isRefusal(result) && result.code).toBe("MultiLegNotSupported");
     });
@@ -472,6 +480,9 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
         legalEntityId: ENTITY_A,
         participationId: PARTICIPATION,
         tokens: "100",
+        // AND THE VERDICT, by reference and by its named letter (ruling 26).
+        verdictId: VERDICT,
+        outcome: "approved",
       });
     });
 
