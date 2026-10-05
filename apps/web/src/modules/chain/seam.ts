@@ -1313,13 +1313,38 @@ export class ChainSeam {
   /**
    * A DECISION'S MEDIATE JOB, FOUND BY ITS REFERENCE — SPEC-0005 W1, addendum 2.
    *
-   * COMMITTED RED (W1 commit 1b): a throwing stub, so the decoys that read it
-   * compile and fail on their own assertions; W1 commit 5 builds it.
+   * The decision names no job: the settlement and the verdict it names ARE
+   * the job's reference, composed exactly as `mediate` composes it above (C24:
+   * the reference is the key). `chain_jobs_idempotency_key` is PARTIAL —
+   * `(kind, domain_ref) WHERE state <> 'failed'` (0032) — so one reference can
+   * name a failed row and a live one, and `enqueue` says the same: the live
+   * job, not whichever row comes back. So the live row is the job, and the
+   * failed rows beside it are its history, newest first — never a pick by
+   * heap or by clock, either of which can land on a failure.
+   *
+   * Read-only, Postgres only, under the settlement's tenant: another tenant's
+   * reference reads nothing (the policy, not a filter).
    */
   async mediateJobFor(ref: SettlementRef, verdict: VerdictRef): Promise<MediateJobRead> {
-    void ref;
-    void verdict;
-    throw new Error("mediateJobFor is not built yet — W1 commit 5");
+    return withTenant(ref.tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: chainJobs.id,
+          state: chainJobs.state,
+          attempts: chainJobs.attempts,
+          lastError: chainJobs.lastError,
+          createdAt: chainJobs.createdAt,
+          lastAttemptAt: chainJobs.lastAttemptAt,
+          nextAttemptAt: chainJobs.nextAttemptAt,
+        })
+        .from(chainJobs)
+        .where(and(eq(chainJobs.kind, "mediate"), eq(chainJobs.domainRef, `${domainRefOf(ref)}:${verdict.verdictId}`)))
+        .orderBy(desc(chainJobs.createdAt), desc(chainJobs.id));
+      return {
+        job: rows.find((row) => row.state !== "failed") ?? null,
+        history: rows.filter((row) => row.state === "failed"),
+      };
+    });
   }
 
   /**

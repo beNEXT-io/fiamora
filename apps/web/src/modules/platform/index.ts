@@ -15,6 +15,8 @@ import {
   participations,
   marketplaces,
   memberships,
+  decisions,
+  holds,
   offerings,
   orders,
   referrals,
@@ -25,7 +27,9 @@ import {
 import {
   type GrantReasonCode,
   type VerdictView,
+  AFFIRM_REASON_CODES,
   INVESTOR_CATEGORIES,
+  REFUSE_REASON_CODES,
   decideCase,
   evaluate,
   jurisdictionField,
@@ -44,7 +48,7 @@ import {
 // rather than picking a direction in silence. `module-boundaries.test.ts` ranked
 // `chain` at 2 and `platform` at 3 before either needed the other, precisely so
 // this edge would either fit or fail loudly. It fits: strictly below.
-import { ChainSeam, SUPPLY_CEILING, blockFor, isRefusal } from "@/modules/chain";
+import { ChainSeam, SUPPLY_CEILING, blockFor, isAccepted, isRefusal } from "@/modules/chain";
 import type {
   AssetSettlementView,
   ChainPartyRef,
@@ -5667,13 +5671,62 @@ export async function judgeSettlement(
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* SPEC-0005 W1 — the act: affirm, refuse, hold                         */
+/* ------------------------------------------------------------------ */
+
 /**
- * A PERSON'S ACT ON A REFERRED SETTLEMENT — SPEC-0005 W1: affirm, refuse or
- * hold, by the mediator seat on its asset, with a reason code and a note.
- *
- * COMMITTED RED (W1 commit 1): a throwing stub, so the decoys that call it
- * compile and fail on their own assertions; W1 commit 5 builds it.
+ * A hold's reasons — the desk's vocabulary, never the verdict's: a hold is not
+ * a verdict (brief 4.1). `HOLD_OTHER` asks for a note.
  */
+export const HOLD_REASON_CODES = ["HOLD_AWAITING_DOCUMENTS", "HOLD_AWAITING_COUNTERPARTY", "HOLD_ESCALATED", "HOLD_OTHER"] as const;
+export type HoldReasonCode = (typeof HOLD_REASON_CODES)[number];
+
+/** The reasons each act takes: a decision's are `compliance`'s, a hold's the desk's. */
+export const ACT_REASONS = { affirm: AFFIRM_REASON_CODES, refuse: REFUSE_REASON_CODES, hold: HOLD_REASON_CODES } as const;
+
+/** The reasons that ask for a note — "other", either way. */
+const NOTE_REQUIRED: readonly string[] = ["DECISION_OTHER", "HOLD_OTHER"];
+
+/** A hold's length in hours: a day when unsaid, five days at most (the brief's click 4). */
+export const HOLD_HOURS = { default: 24, max: 120 } as const;
+
+/**
+ * EVERY REFUSAL OF THE ACT, keyed as the page's `?msg=` carries it, with the
+ * sentence the page prints — one definition for the act and the page, so the
+ * sentence a refusal carries and the one a person reads cannot drift apart.
+ * The ratchet's refusal carries its codes; its banner prints this without them,
+ * because the case file already shows the second run's codes.
+ */
+export const DECIDE_REFUSALS = {
+  "no-seat": "no mediator seat on this asset",
+  unknown: "no such settlement on this asset",
+  external: "raised by others — the operator's to refuse",
+  party: "you are a party to this settlement",
+  decided: "decided already",
+  cleared: "cleared — the engine's to affirm",
+  "before-w1": "before W1 — the engine's",
+  "not-pending": "no longer pending — nothing is left to decide",
+  "carries-verdict": "it carries a verdict already — the key has its answer",
+  "verdict-stands": "an earlier decision's verdict stands — decide as it did to complete it",
+  ratchet: "the settlement-time verdict refused — affirm is closed; refuse or hold",
+  reason: "choose a reason from this act's own list",
+  note: "a note is required when the reason is other",
+  hours: "a hold lasts between 1 and 120 hours",
+} as const;
+export type DecideRefusalKey = keyof typeof DECIDE_REFUSALS;
+
+/** The act refused, at one gate, in that gate's sentence. Nothing is written before a refusal. */
+export class DecideRefusal extends Error {
+  readonly name = "DecideRefusal";
+  readonly key: DecideRefusalKey;
+  constructor(key: DecideRefusalKey, sentence?: string) {
+    super(sentence ?? DECIDE_REFUSALS[key]);
+    this.key = key;
+  }
+}
+
+/** A person's act, as the form posts it — the actor from the session, never the form. */
 export interface DecideInput {
   /** The person acting — the session's, never the form's. */
   actorUserId: string;
@@ -5684,7 +5737,15 @@ export interface DecideInput {
   holdHours?: number;
 }
 
-/** What the act wrote: a hold's row, or a decision's verdict, row and mediate job. */
+const decideInputSchema = z.object({
+  actorUserId: z.string().uuid(),
+  act: z.enum(["affirm", "refuse", "hold"]),
+  reasonCode: z.string().min(1).max(64),
+  note: z.string().max(1000),
+  holdHours: z.number().int().optional(),
+});
+
+/** What the act wrote: a hold's row, or a decision's verdict, row and mediate job — and what it still owes. */
 export interface DecideResult {
   act: DecideInput["act"];
   /** The rules' second run, recorded once under `settlement.judged:<id>`. */
@@ -5693,14 +5754,320 @@ export interface DecideResult {
   verdictId: string | null;
   decisionId: string | null;
   mediateJobId: string | null;
+  /**
+   * What the decision still owes, said rather than left to guess (addendum 2):
+   * the raise that did not land, the money a refusal did not yet return. The
+   * next attempt completes either; the case file says so meanwhile.
+   */
+  owed: { raise: boolean; money: boolean };
 }
 
-export async function decide(desk: Desk, assetId: string, settlementId: string, input: DecideInput): Promise<DecideResult> {
-  void desk;
-  void assetId;
-  void settlementId;
-  void input;
-  throw new Error("decide is not built yet — W1 commit 5");
+/** The order behind a platform settlement, and the person who placed it. */
+async function orderBehind(tenantId: string, orderId: string) {
+  const [row] = await withTenant(tenantId, (tx) =>
+    tx
+      .select({
+        id: orders.id,
+        offeringId: orders.offeringId,
+        participationId: orders.participationId,
+        tokens: orders.tokens,
+        pricePerTokenMinor: orders.pricePerTokenMinor,
+        currency: orders.currency,
+        investorUserId: participations.userId,
+      })
+      .from(orders)
+      .innerJoin(participations, and(eq(participations.tenantId, orders.tenantId), eq(participations.id, orders.participationId)))
+      .where(eq(orders.id, orderId))
+      .limit(1),
+  );
+  if (!row) throw new Error(`the settlement's order ${orderId} is not in tenant ${tenantId}`);
+  return row;
+}
+
+/**
+ * A PERSON'S ACT ON A REFERRED SETTLEMENT — SPEC-0005 W1: affirm, refuse or
+ * hold, under the mediator seat on its asset, with a reason code and a note.
+ *
+ * (1) THE GATES, each a `DecideRefusal` in the sentence the page prints, and
+ * nothing written before one:
+ *   - the mediator seat on this asset, read LIVE from `seats` — never trusted
+ *     from the desk, which was resolved before this request and may hold a seat
+ *     revoked since; its id is what the decision records;
+ *   - the settlement found among this asset's own, and the platform's — one
+ *     raised by others stays the operator's queue, refuse-only (D-3);
+ *   - the person is not the investor behind the order (I-6), by user id;
+ *   - no decision yet — and where there is one, whatever it still owes is
+ *     completed first (`completeDecision`), so the next attempt is the heal;
+ *   - referred: a cleared case or one born before W1 is the engine's to affirm
+ *     (R-16), and the gateway reads no table of the desk's to be told otherwise;
+ *   - pending, and carrying no verdict;
+ *   - the act's own terms: a reason from its list, a note for "other", a
+ *     hold's hours.
+ * (2) THE RULES' SECOND RUN — `judgeSettlement`, recorded once under
+ * `settlement.judged:<id>` and idempotent across holds and the decision, so the
+ * person decides with both verdicts in view (M-2).
+ * (3) THE RATCHET (I-14) — a second run that refuses closes affirm; refuse and
+ * hold stay open.
+ * (4) A HOLD writes its row and raises nothing: a note for people, never a lock
+ * on the chain. AN AFFIRM OR A REFUSE records `DECIDE_SETTLEMENT`, then the
+ * decision row, then the mediate raise, then — for a refusal — the ledger's
+ * mirror of the order's consideration (R-18). VERDICT, THEN ROW, THEN RAISE:
+ * `recordVerdict`'s safety order. A failure after the verdict leaves a verdict
+ * nobody acted on — inert — and what is owed is returned as owed, never thrown
+ * as a fault: a refusal whose money did not post is loud, never a silent debit.
+ */
+export async function decide(desk: Desk, assetId: string, settlementId: string, request: DecideInput): Promise<DecideResult> {
+  const scope = parse(deskSchema, desk);
+  const input = parse(decideInputSchema, request);
+  const tenantId = scope.tenantId;
+  const asset = z.string().uuid().safeParse(assetId);
+  if (!asset.success) throw new DecideRefusal("no-seat");
+
+  // THE SEAT, LIVE.
+  const [seat] = await withTenant(tenantId, (tx) =>
+    tx
+      .select({ id: seats.id })
+      .from(seats)
+      .where(
+        and(eq(seats.assetId, asset.data), eq(seats.userId, input.actorUserId), eq(seats.role, "mediator"), isNull(seats.revokedAt)),
+      )
+      .limit(1),
+  );
+  if (!seat) throw new DecideRefusal("no-seat");
+
+  // THE SETTLEMENT, AMONG THIS ASSET'S OWN — through the seam, by the asset.
+  const wanted = z.string().uuid().safeParse(settlementId);
+  const settlement = wanted.success
+    ? (await new ChainSeam().settlementsOfAsset({ tenantId, assetId: asset.data })).find((row) => row.id === wanted.data)
+    : undefined;
+  if (!settlement) throw new DecideRefusal("unknown");
+  if (settlement.origin !== "platform" || settlement.orderId === null) throw new DecideRefusal("external");
+
+  const order = await orderBehind(tenantId, settlement.orderId);
+  if (order.investorUserId === input.actorUserId) throw new DecideRefusal("party");
+
+  const [decided] = await withTenant(tenantId, (tx) =>
+    tx
+      .select({ verdictId: decisions.verdictId, act: decisions.act })
+      .from(decisions)
+      .where(eq(decisions.settlementId, settlement.id))
+      .limit(1),
+  );
+  if (decided) {
+    await completeDecision(tenantId, settlement, decided, order);
+    throw new DecideRefusal("decided");
+  }
+
+  const [referral] = await withTenant(tenantId, (tx) =>
+    tx.select({ id: referrals.id, outcome: referrals.outcome }).from(referrals).where(eq(referrals.orderId, order.id)).limit(1),
+  );
+  if (!referral) throw new DecideRefusal("before-w1");
+  if (referral.outcome !== "referred") throw new DecideRefusal("cleared");
+  if (settlement.domainState !== "pending") throw new DecideRefusal("not-pending");
+  if (settlement.verdictId !== null) throw new DecideRefusal("carries-verdict");
+
+  // THE ACT'S OWN TERMS.
+  if (!(ACT_REASONS[input.act] as readonly string[]).includes(input.reasonCode)) throw new DecideRefusal("reason");
+  const note = input.note.trim();
+  if (NOTE_REQUIRED.includes(input.reasonCode) && note === "") throw new DecideRefusal("note");
+  const hours = input.holdHours ?? HOLD_HOURS.default;
+  if (input.act === "hold" && (hours < 1 || hours > HOLD_HOURS.max)) throw new DecideRefusal("hours");
+
+  // (2) THE RULES' SECOND RUN, once.
+  const judged = await judgeSettlement(tenantId, order.id);
+
+  // (3) THE RATCHET.
+  if (input.act === "affirm" && !judged.allowed) {
+    throw new DecideRefusal(
+      "ratchet",
+      `the settlement-time verdict refused (${judged.reasons.join(", ")}) — affirm is closed; refuse or hold`,
+    );
+  }
+
+  // (4) A HOLD: its row, its event, and nothing raised.
+  if (input.act === "hold") {
+    const [hold] = await withTenant(tenantId, (tx) =>
+      tx
+        .insert(holds)
+        .values({
+          tenantId,
+          settlementId: settlement.id,
+          seatId: seat.id,
+          userId: input.actorUserId,
+          reasonCode: input.reasonCode,
+          note: note === "" ? null : note,
+          // THE DATABASE'S CLOCK, both ends: `created_at` is the same now().
+          expiresAt: sql`now() + make_interval(hours => ${hours}::int)`,
+        })
+        .returning({ id: holds.id, expiresAt: holds.expiresAt }),
+    );
+    if (!hold) throw new Error(`the hold on settlement ${settlement.id} wrote no row`);
+    await recordEvent({
+      tenantId,
+      stream: `settlement:${settlement.id}`,
+      type: "SettlementHeld",
+      payload: { settlementId: settlement.id, holdId: hold.id, seatId: seat.id, reasonCode: input.reasonCode, note, expiresAt: hold.expiresAt.toISOString() },
+      actorUserId: input.actorUserId,
+      reference: `settlement.held:${hold.id}`,
+    });
+    return {
+      act: "hold", settlementVerdictId: judged.verdictId, holdId: hold.id, verdictId: null, decisionId: null, mediateJobId: null,
+      owed: { raise: false, money: false },
+    };
+  }
+
+  // (4) AN AFFIRM OR A REFUSE: the verdict first.
+  const act = input.act;
+  const allowed = act === "affirm";
+  const recorded = await recordVerdict({
+    tenantId,
+    subjectId: judged.subjectId,
+    action: "DECIDE_SETTLEMENT",
+    allowed,
+    reasons: [input.reasonCode],
+    // THE OFFERING'S PINNED VERSION — the rules the person decided under.
+    rulesetVersion: judged.rulesetVersion,
+    context: {
+      settlementId: settlement.id,
+      orderId: order.id,
+      offeringId: order.offeringId,
+      referralId: referral.id,
+      author: { kind: "person", seatId: seat.id, userId: input.actorUserId },
+      note,
+    },
+    reference: `settlement.decided:${settlement.id}`,
+  });
+  // A VERDICT ALREADY UNDER THIS REFERENCE is a first attempt that died before
+  // its row. Deciding the same way completes it; deciding otherwise cannot —
+  // one reference, one letter — and is told so rather than written against it.
+  if (recorded.deduplicated) {
+    const stored = await readVerdict(tenantId, recorded.verdictId);
+    if (!stored || stored.allowed !== allowed) throw new DecideRefusal("verdict-stands");
+  }
+
+  // THEN THE ROW. One per settlement, and the constraint is the rule: a
+  // decision that lands between the gate above and this insert wins.
+  const [row] = await withTenant(tenantId, (tx) =>
+    tx
+      .insert(decisions)
+      .values({
+        tenantId,
+        settlementId: settlement.id,
+        verdictId: recorded.verdictId,
+        authorKind: "person",
+        seatId: seat.id,
+        userId: input.actorUserId,
+        act,
+        reasonCode: input.reasonCode,
+        note: note === "" ? null : note,
+      })
+      .onConflictDoNothing({ target: [decisions.tenantId, decisions.settlementId] })
+      .returning({ id: decisions.id }),
+  );
+  if (!row) throw new DecideRefusal("decided");
+
+  // THEN THE RAISE, AND FOR A REFUSAL THE MONEY — what the decision owes.
+  const done = await completeDecision(tenantId, settlement, { verdictId: recorded.verdictId, act }, order);
+
+  await recordEvent({
+    tenantId,
+    stream: `settlement:${settlement.id}`,
+    type: "SettlementDecided",
+    payload: {
+      settlementId: settlement.id, decisionId: row.id, verdictId: recorded.verdictId, act,
+      reasonCode: input.reasonCode, seatId: seat.id, note,
+    },
+    actorUserId: input.actorUserId,
+    reference: `settlement.decided:${settlement.id}`,
+  });
+  return {
+    act, settlementVerdictId: judged.verdictId, holdId: null, verdictId: recorded.verdictId, decisionId: row.id,
+    mediateJobId: done.jobId, owed: { raise: done.raiseOwed, money: done.moneyOwed },
+  };
+}
+
+/**
+ * WHAT A DECISION OWES, COMPLETED — the raise and, for a refusal, the money
+ * (SPEC-0005 W1, addendum 2). Run in the act's own breath, and again by every
+ * later attempt on a decided case, so a decision whose tail did not land is
+ * finished by the next attempt rather than stranded. Both halves converge:
+ *
+ *   THE RAISE, only while the settlement waits, and only where no row under
+ *   the decision's reference exists at all (`mediateJobFor`). A LIVE job is
+ *   under way; a FAILED one is the chain's answer, and raising it again is not
+ *   this act's to decide (R-17's vehicle is chain chore 2).
+ *
+ *   THE MONEY, for a refusal: the ledger's mirror of the order's
+ *   consideration, idempotent by its reference — posted once, however often
+ *   this runs.
+ *
+ * A failure in either is returned as owed, never thrown: the decision stands.
+ */
+async function completeDecision(
+  tenantId: string,
+  settlement: AssetSettlementView,
+  decision: { verdictId: string; act: "affirm" | "refuse" },
+  order: Awaited<ReturnType<typeof orderBehind>>,
+): Promise<{ jobId: string | null; raiseOwed: boolean; moneyOwed: boolean }> {
+  const seam = new ChainSeam();
+  let jobId: string | null = null;
+  let raiseOwed = false;
+  if (settlement.domainState === "pending") {
+    try {
+      const read = await seam.mediateJobFor({ tenantId, settlementId: settlement.id }, { tenantId, verdictId: decision.verdictId });
+      if (read.job) {
+        jobId = read.job.id;
+      } else if (read.history.length === 0) {
+        const raised = await seam.mediate(
+          { tenantId, settlementId: settlement.id },
+          { tenantId, verdictId: decision.verdictId },
+          decision.act === "affirm" ? "approved" : "rejected",
+        );
+        if (isAccepted(raised)) jobId = raised.job.id;
+        else raiseOwed = true;
+      }
+    } catch {
+      raiseOwed = true;
+    }
+  }
+  let moneyOwed = false;
+  if (decision.act === "refuse") {
+    try {
+      await postRefusal(tenantId, order);
+    } catch {
+      moneyOwed = true;
+    }
+  }
+  return { jobId, raiseOwed, moneyOwed };
+}
+
+/** The reference a refused order's reversal is posted under — one definition, writer and reader alike. */
+export function orderRefusedReference(orderId: string): string {
+  return `order.refused:${orderId}`;
+}
+
+/**
+ * THE MIRROR OF `postConsideration` — a person's refusal returns the money
+ * (SPEC-0005 W1, R-18). The legs of `order.accepted` reversed: the
+ * participant's commitment credited, the offering's subscription debited, the
+ * same consideration computed from the ORDER's own terms. Idempotent by its
+ * reference, so it is posted once however many attempts reach it. The tokens
+ * come back by the chain's revert (I-7); this is the money's half.
+ */
+async function postRefusal(
+  tenantId: string,
+  order: { id: string; participationId: string; offeringId: string; tokens: bigint; pricePerTokenMinor: bigint; currency: string },
+): Promise<void> {
+  const consideration = multiplyMoney(moneyFromMinorUnits(order.pricePerTokenMinor, order.currency), order.tokens);
+  await post({
+    tenantId,
+    reference: orderRefusedReference(order.id),
+    kind: "order.refused",
+    legs: [
+      { account: { kind: "participant_commitment", externalRef: order.participationId }, direction: "credit", money: consideration },
+      { account: { kind: "offering_subscription", externalRef: order.offeringId }, direction: "debit", money: consideration },
+    ],
+  });
 }
 
 /** The reference a settlement's refusal is recorded under. ONE definition,
