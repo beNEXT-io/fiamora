@@ -84,8 +84,41 @@
  * watches, and the plant refuses anywhere else. G keeps its chain row and no
  * id — its Tokenize burst not yet through — so "Not tokenised" is read where
  * the card reads "not yet tokenised".
+ *
+ * W1 GIVES B THE DESK'S FIRST WRITES — planted by `plantDeskWorld` ON TOP
+ * of the base world, because B's two new offerings carry the mediator
+ * requirement and its new cases carry referral, hold and decision rows, every
+ * one of them migration 0058's: the C2 and C3 suites never call it and read
+ * exactly the B they always read. B is the fixture's Riverside, which gains the
+ * same offering and cases (the order's commit 7), so the gate's pictures and
+ * these decoys show one world. Its seats gain a mediator who is also an
+ * investor (Tom — I-6), a mediator whose seat a test revokes (Rae), an
+ * auditor (Ivy); Kai mediates A and nothing on B; Martin stays B's issuer
+ * alone. Three offerings — Series 2 requires a mediator, Series 1 does not,
+ * and B's tranche was published before W1 (its two columns at their defaults)
+ * — and ten cases, one for each thing the act must tell apart:
+ *
+ *   sReferred     referred · pending — Tom's 100 under Series 2: the act's target.
+ *   sHeld         referred · pending — held by Priya until two hours from now.
+ *   sHoldExpired  referred · pending — Ivy's; Priya's hold EXPIRED an hour ago.
+ *   sAffirmed     referred · settled — decided by Priya (affirmed): the rules'
+ *                 second run, her DECIDE_SETTLEMENT verdict linked, the
+ *                 decision row, its mediate job done.
+ *   sCleared      cleared · pending  — Series 1: the order's INVEST rides; the engine's.
+ *   sBeforeW1     before W1 · pending — B's tranche; no referral row at all.
+ *   sExternal     external · pending — raised by others; never the person's in W1.
+ *   sLapsed       referred · pending — Lee's, whose verification has LAPSED:
+ *                 the second run refuses, so an affirm meets the ratchet (I-14).
+ *   sRefuseTarget referred · pending — Ivy's 50: the refusal's target, its
+ *                 consideration posted at acceptance so the reversal mirrors it.
+ *   sRefused      referred · reverted — refused by Priya: her verdict linked,
+ *                 both sides' reverts done (both parties are ours, and both had
+ *                 affirmed — I-7), the ledger's `order.refused` posted.
+ *   sClearedPreW1 cleared · pending — accepted after W1 under B's tranche, which
+ *                 was published before it: not required, and no reason pinned.
  */
 import type { Pool } from "pg";
+import { moneyFromMinorUnits, multiplyMoney, post } from "@/modules/ledger";
 import { UNDER_GATE } from "@/test/gate";
 
 /** One test file's marks (rule 27). */
@@ -102,7 +135,7 @@ export interface WorldNamespace {
   readonly name: string;
 }
 
-type Party = "walkthrough" | "riverside" | "tom" | "ivy" | "stranger";
+type Party = "walkthrough" | "riverside" | "tom" | "ivy" | "lee" | "stranger";
 type LegSpec = {
   from: Party;
   to: Party;
@@ -123,8 +156,11 @@ type EvidenceSpec = { step: string; block: bigint; events: string; observedAt: D
  */
 type JobSpec = {
   id?: string;
-  kind: "revert" | "ingest" | "affirm";
+  kind: "revert" | "ingest" | "affirm" | "mediate";
   side: "sender" | "receiver" | null;
+  /** A `mediate` job's: the verdict its `<settlement>:<verdict>` reference names, and the intent it carries. */
+  verdict?: string;
+  params?: Record<string, string>;
   state: "queued" | "running" | "done" | "failed";
   attempts: number;
   lastError: string | null;
@@ -181,6 +217,10 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     tom: { id: id("0002", "03"), email: `tom@${ns.domain}`, display: "Tom T." as string | null },
     ivy: { id: id("0002", "04"), email: `ivy@${ns.domain}`, display: null as string | null },
     ade: { id: id("0002", "05"), email: `ade@${ns.domain}`, display: "Ade A." as string | null },
+    // W1: a mediator on A and nothing on B; a mediator on B whose seat a test revokes; an investor whose verification lapsed.
+    kai: { id: id("0002", "06"), email: `kai@${ns.domain}`, display: "Kai K." as string | null },
+    rae: { id: id("0002", "07"), email: `rae@${ns.domain}`, display: "Rae R." as string | null },
+    lee: { id: id("0002", "08"), email: `lee@${ns.domain}`, display: "Lee L." as string | null },
   };
   const entities = {
     walkthrough: { id: id("0003", "01"), tenant: "halford" as const, name: `${ns.name} Walkthrough Holdings Ltd` },
@@ -262,14 +302,16 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     riverside: bytes("a2"),
     tom: bytes("b1"),
     ivy: bytes("b2"),
+    lee: bytes("b3"),
     stranger: bytes("ff"),
   };
-  const encryption = { walkthrough: bytes("e1"), riverside: bytes("e2"), tom: bytes("e3"), ivy: bytes("e4") };
+  const encryption = { walkthrough: bytes("e1"), riverside: bytes("e2"), tom: bytes("e3"), ivy: bytes("e4"), lee: bytes("e5") };
   const accounts = {
     walkthrough: id("000e", "01"),
     riverside: id("000e", "02"),
     tom: id("000f", "01"),
     ivy: id("000f", "02"),
+    lee: id("000f", "03"),
   };
   const ref = (n: string) => `0x${bytes(`c2${n}`).toString("hex")}`;
   /** A settled issuance's six steps, evidenced — less the ones a decoy leaves out. */
@@ -550,16 +592,220 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     ["halford", "f", "tom", "auditor", 0.77],
     ["halford", "g", "tom", "auditor", 0.78],
   ];
+  const desk = deskWorld({ ns, id, at, ref, sixSteps, finalised, rulesetVersion: rulesets.order });
   return {
     ns, at, tenants, people, entities, assets, onChainIds, chainReported, venue, participations, offerings, rulesets, orders, verdicts,
-    refusedSettle, keys, encryption, accounts, settlements, insertOrder, byAgeOnB, seats, blocks, holdings,
+    refusedSettle, keys, encryption, accounts, settlements, insertOrder, byAgeOnB, seats, blocks, holdings, desk,
   };
+}
+
+/** A leg both parties have affirmed and the mediator has not answered — where a referred case waits. */
+const awaitingMediator = (from: Party, to: Party, amount: bigint): LegSpec => ({ from, to, amount, sender: "affirmed", receiver: "affirmed", mediator: "pending" });
+
+/** The three steps a pending issuance has evidenced by the time both parties have affirmed. */
+const affirmedSteps = (block: bigint, observedAt: Date): EvidenceSpec[] => [
+  { step: "create_settlement", block, events: "SettlementCreated", observedAt },
+  { step: "sender_affirmation", block: block + 1n, events: "SenderAffirmed", observedAt },
+  { step: "receiver_affirmation", block: block + 2n, events: "ReceiverAffirmed", observedAt },
+];
+
+type DeskOrders =
+  | "oReferred" | "oHeld" | "oHoldExpired" | "oAffirmed" | "oCleared" | "oBeforeW1" | "oLapsed" | "oRefuseTarget" | "oRefused"
+  | "oClearedPreW1";
+type DeskSettlements =
+  | "sReferred" | "sHeld" | "sHoldExpired" | "sAffirmed" | "sCleared" | "sBeforeW1" | "sExternal" | "sLapsed" | "sRefuseTarget" | "sRefused"
+  | "sClearedPreW1";
+/** A desk case: a settlement spec on B naming a desk order, and the verdict linked on its row. */
+type DeskSettlementSpec = Omit<SettlementSpec, "asset" | "order" | "linked"> & {
+  order: DeskOrders | null;
+  /** The order's own INVEST (`invest`) — a cleared or pre-W1 birth — or a person's decision, or none: a referred birth. */
+  linked: "invest" | "vDecideAffirmed" | "vDecideRefused" | null;
+};
+
+/**
+ * W1'S DESK ON B — everything `plantDeskWorld` plants. The requirement's
+ * reason is the issuer's own words, either way; B's tranche has none, because
+ * it was published before W1 and the columns' defaults are exactly what such
+ * an offering holds. The holds run on the REAL clock, not the world's: "held
+ * until" and "expired" are judged against the page's now, so one hold ends two
+ * hours ahead of it and the other ended an hour behind, whatever `t0` a file
+ * chose. Every id is in a group or a span the base world leaves alone (rule 27).
+ */
+function deskWorld(w: {
+  ns: WorldNamespace;
+  id: (group: string, n: string) => string;
+  at: (hours: number) => Date;
+  ref: (n: string) => string;
+  sixSteps: (block: bigint, observedAt: Date, without?: readonly string[]) => EvidenceSpec[];
+  finalised: (from: Party, to: Party, amount: bigint) => LegSpec;
+  rulesetVersion: string;
+}) {
+  const { ns, id, at, ref } = w;
+  const offerings = {
+    required: {
+      id: id("0009", "11"), name: `${ns.name} B Series 2`, price: 250n, tokens: 400n, publishedAt: at(1.0),
+      required: true, reason: "this offering's regime requires a review of every subscription",
+    },
+    notRequired: {
+      id: id("0009", "12"), name: `${ns.name} B Series 1`, price: 250n, tokens: 100n, publishedAt: at(0.95),
+      required: false, reason: "this offering's regime asks for no review of a subscription",
+    },
+  };
+  /** VERIFIED ONCE, LAPSED SINCE: the order-time verdict allowed him; the settlement-time run will not. */
+  const lee = { id: id("0008", "03"), invitation: id("0007", "03"), person: "lee" as const };
+  /** `beforeW1` is the base world's B tranche — published before W1, its columns at their defaults. */
+  type Offering = keyof typeof offerings | "beforeW1";
+  type Participation = "tom" | "ivy" | "lee";
+  const orders: Record<DeskOrders, { id: string; offering: Offering; participation: Participation; tokens: bigint; createdAt: Date; verdict: string }> = {
+    oReferred: { id: id("000a", "11"), offering: "required", participation: "tom", tokens: 100n, createdAt: at(2.0), verdict: id("000b", "21") },
+    oHeld: { id: id("000a", "12"), offering: "required", participation: "tom", tokens: 20n, createdAt: at(2.1), verdict: id("000b", "22") },
+    oHoldExpired: { id: id("000a", "13"), offering: "required", participation: "ivy", tokens: 30n, createdAt: at(2.2), verdict: id("000b", "23") },
+    oAffirmed: { id: id("000a", "14"), offering: "required", participation: "tom", tokens: 40n, createdAt: at(1.5), verdict: id("000b", "24") },
+    oCleared: { id: id("000a", "15"), offering: "notRequired", participation: "tom", tokens: 10n, createdAt: at(2.4), verdict: id("000b", "25") },
+    oBeforeW1: { id: id("000a", "16"), offering: "beforeW1", participation: "tom", tokens: 15n, createdAt: at(1.2), verdict: id("000b", "26") },
+    oRefused: { id: id("000a", "17"), offering: "required", participation: "ivy", tokens: 60n, createdAt: at(1.3), verdict: id("000b", "27") },
+    oLapsed: { id: id("000a", "18"), offering: "required", participation: "lee", tokens: 25n, createdAt: at(2.6), verdict: id("000b", "28") },
+    oRefuseTarget: { id: id("000a", "19"), offering: "required", participation: "ivy", tokens: 50n, createdAt: at(2.7), verdict: id("000b", "29") },
+    oClearedPreW1: { id: id("000a", "1a"), offering: "beforeW1", participation: "tom", tokens: 12n, createdAt: at(2.8), verdict: id("000b", "2e") },
+  };
+  /** The two decided cases' verdicts: the rules' second run, then the person's decision the key signed against. */
+  const verdicts = {
+    vSettleAffirmed: { id: id("000b", "2a"), createdAt: at(1.6) },
+    vDecideAffirmed: { id: id("000b", "2b"), createdAt: at(1.65) },
+    vSettleRefused: { id: id("000b", "2c"), createdAt: at(1.4) },
+    vDecideRefused: { id: id("000b", "2d"), createdAt: at(1.45) },
+  };
+  const settlements: Record<DeskSettlements, DeskSettlementSpec> = {
+    sReferred: {
+      id: id("000c", "41"), ref: ref("41"), origin: "platform", state: "pending", disposition: null, order: "oReferred", linked: null,
+      createdAt: at(2.05), leg: awaitingMediator("riverside", "tom", 100n), evidence: affirmedSteps(8_300_010n, at(2.06)),
+    },
+    sHeld: {
+      id: id("000c", "42"), ref: ref("42"), origin: "platform", state: "pending", disposition: null, order: "oHeld", linked: null,
+      createdAt: at(2.15), leg: awaitingMediator("riverside", "tom", 20n), evidence: affirmedSteps(8_300_020n, at(2.16)),
+    },
+    sHoldExpired: {
+      id: id("000c", "43"), ref: ref("43"), origin: "platform", state: "pending", disposition: null, order: "oHoldExpired", linked: null,
+      createdAt: at(2.25), leg: awaitingMediator("riverside", "ivy", 30n), evidence: affirmedSteps(8_300_030n, at(2.26)),
+    },
+    sAffirmed: {
+      id: id("000c", "44"), ref: ref("44"), origin: "platform", state: "settled", disposition: null, order: "oAffirmed", linked: "vDecideAffirmed",
+      createdAt: at(1.55), settledAt: at(1.9), leg: w.finalised("riverside", "tom", 40n), evidence: w.sixSteps(8_300_040n, at(1.7)),
+      jobs: [{
+        kind: "mediate", side: null, verdict: verdicts.vDecideAffirmed.id, params: { verdictId: verdicts.vDecideAffirmed.id, outcome: "approved" },
+        state: "done", attempts: 1, lastError: null, createdAt: at(1.66),
+      }],
+    },
+    sCleared: {
+      id: id("000c", "45"), ref: ref("45"), origin: "platform", state: "pending", disposition: null, order: "oCleared", linked: "invest",
+      createdAt: at(2.45), leg: awaitingMediator("riverside", "tom", 10n), evidence: affirmedSteps(8_300_050n, at(2.46)),
+    },
+    sBeforeW1: {
+      id: id("000c", "46"), ref: ref("46"), origin: "platform", state: "pending", disposition: null, order: "oBeforeW1", linked: "invest",
+      createdAt: at(1.25), leg: awaitingMediator("riverside", "tom", 15n), evidence: affirmedSteps(8_300_060n, at(1.26)),
+    },
+    sExternal: {
+      id: id("000c", "47"), ref: ref("47"), origin: "external", state: "pending", disposition: "recorded", order: null, linked: null,
+      createdAt: at(2.5), leg: { from: "tom", to: "stranger", amount: 5n, sender: "affirmed", receiver: "pending", mediator: "pending" },
+      evidence: [{ step: "sender_affirmation", block: 8_300_070n, events: "SenderAffirmed", observedAt: at(2.51) }],
+    },
+    sLapsed: {
+      id: id("000c", "48"), ref: ref("48"), origin: "platform", state: "pending", disposition: null, order: "oLapsed", linked: null,
+      createdAt: at(2.65), leg: awaitingMediator("riverside", "lee", 25n), evidence: affirmedSteps(8_300_080n, at(2.66)),
+    },
+    sRefuseTarget: {
+      id: id("000c", "49"), ref: ref("49"), origin: "platform", state: "pending", disposition: null, order: "oRefuseTarget", linked: null,
+      createdAt: at(2.75), leg: awaitingMediator("riverside", "ivy", 50n), evidence: affirmedSteps(8_300_090n, at(2.76)),
+    },
+    sRefused: {
+      id: id("000c", "4a"), ref: ref("4a"), origin: "platform", state: "reverted", disposition: null, order: "oRefused", linked: "vDecideRefused",
+      createdAt: at(1.35), rejectedAt: at(1.6), revertedAt: at(1.8),
+      leg: {
+        from: "riverside", to: "ivy", amount: 60n, sender: "affirmed", receiver: "affirmed", mediator: "rejected",
+        senderRevertedAt: at(1.8), receiverRevertedAt: at(1.82),
+      },
+      evidence: [
+        ...affirmedSteps(8_300_100n, at(1.36)),
+        { step: "mediator_affirmation", block: 8_300_103n, events: "SettlementStatusUpdated, ConfidentialAssets(MediatorRejected", observedAt: at(1.6) },
+        { step: "sender_revert_affirmation", block: 8_300_104n, events: "AccountStateLeafInserted, ConfidentialAssets(SenderAffirmationReverted", observedAt: at(1.8) },
+        { step: "receiver_revert_affirmation", block: 8_300_105n, events: "ConfidentialAssets(ReceiverAffirmationReverted", observedAt: at(1.82) },
+      ],
+      jobs: [
+        {
+          kind: "mediate", side: null, verdict: verdicts.vDecideRefused.id, params: { verdictId: verdicts.vDecideRefused.id, outcome: "rejected" },
+          state: "done", attempts: 1, lastError: null, createdAt: at(1.46),
+        },
+        { kind: "revert", side: "sender", state: "done", attempts: 1, lastError: null, createdAt: at(1.61) },
+        { kind: "revert", side: "receiver", state: "done", attempts: 1, lastError: null, createdAt: at(1.62) },
+      ],
+    },
+    sClearedPreW1: {
+      id: id("000c", "4b"), ref: ref("4b"), origin: "platform", state: "pending", disposition: null, order: "oClearedPreW1", linked: "invest",
+      createdAt: at(2.85), leg: awaitingMediator("riverside", "tom", 12n), evidence: affirmedSteps(8_300_110n, at(2.86)),
+    },
+  };
+  /** Inserted in an order that is neither their age nor their ids' (rule 16). */
+  const insertOrder: readonly DeskSettlements[] = [
+    "sBeforeW1", "sRefuseTarget", "sAffirmed", "sReferred", "sExternal", "sClearedPreW1", "sRefused", "sHoldExpired", "sLapsed", "sHeld", "sCleared",
+  ];
+  /**
+   * B's new seats, with their ids. Priya's mediator seat on B is the base
+   * world's, and the holds and decisions below name it by looking it up.
+   */
+  const seats = {
+    tomMediatorB: { id: id("0012", "01"), asset: "b" as const, person: "tom" as const, role: "mediator", hours: 0.8 },
+    raeMediatorB: { id: id("0012", "02"), asset: "b" as const, person: "rae" as const, role: "mediator", hours: 0.81 },
+    ivyAuditorB: { id: id("0012", "03"), asset: "b" as const, person: "ivy" as const, role: "auditor", hours: 0.82 },
+    kaiMediatorA: { id: id("0012", "04"), asset: "a" as const, person: "kai" as const, role: "mediator", hours: 0.83 },
+  };
+  const now = Date.now();
+  const holds = {
+    live: {
+      id: id("0014", "01"), settlement: "sHeld" as const, reason: "HOLD_AWAITING_DOCUMENTS", note: "asked for the source of funds",
+      createdAt: new Date(now - 3_600_000), expiresAt: new Date(now + 2 * 3_600_000),
+    },
+    expired: {
+      id: id("0014", "02"), settlement: "sHoldExpired" as const, reason: "HOLD_AWAITING_COUNTERPARTY", note: "waiting on the registrar",
+      createdAt: new Date(now - 4 * 3_600_000), expiresAt: new Date(now - 3_600_000),
+    },
+  };
+  /** Every evaluation the requirement made at acceptance — B's tranche's order has none: it was accepted before W1. */
+  const referrals: Record<Exclude<DeskOrders, "oBeforeW1">, { id: string; outcome: "referred" | "cleared" }> = {
+    oReferred: { id: id("0013", "01"), outcome: "referred" },
+    oHeld: { id: id("0013", "02"), outcome: "referred" },
+    oHoldExpired: { id: id("0013", "03"), outcome: "referred" },
+    oAffirmed: { id: id("0013", "04"), outcome: "referred" },
+    oCleared: { id: id("0013", "05"), outcome: "cleared" },
+    oRefused: { id: id("0013", "07"), outcome: "referred" },
+    oLapsed: { id: id("0013", "08"), outcome: "referred" },
+    oRefuseTarget: { id: id("0013", "09"), outcome: "referred" },
+    oClearedPreW1: { id: id("0013", "0a"), outcome: "cleared" },
+  };
+  const decisions = {
+    sAffirmed: {
+      id: id("0015", "01"), verdict: "vDecideAffirmed" as const, act: "affirm" as const, reason: "DECISION_REVIEWED_NO_CONCERN",
+      note: "checked against the register", decidedAt: at(1.65),
+    },
+    sRefused: {
+      id: id("0015", "02"), verdict: "vDecideRefused" as const, act: "refuse" as const, reason: "DECISION_SOURCE_OF_FUNDS_UNCLEAR",
+      note: "the source of funds was not shown", decidedAt: at(1.45),
+    },
+  };
+  return { offerings, lee, orders, verdicts, settlements, insertOrder, seats, holds, referrals, decisions };
 }
 
 export type MediationWorld = ReturnType<typeof mediationWorld>;
 
 const TENANT_TABLES = [
-  // THE REGISTER FIRST: its rows name the settlements and the assets below.
+  // W1's DESK ROWS FIRST: a decision names its verdict and its seat, a hold its seat, a referral its order.
+  "decisions",
+  "holds",
+  "referrals",
+  // What the desk's act writes beside them: its events and the refusal's reversal.
+  "events",
+  "ledger_entries",
+  "ledger_accounts",
+  // THE REGISTER: its rows name the settlements and the assets below.
   "chain_holdings_events",
   "chain_evidence",
   "chain_jobs",
@@ -571,6 +817,7 @@ const TENANT_TABLES = [
   "orders",
   "verdicts",
   "offerings",
+  "rulesets",
   "participations",
   "invitations",
   "marketplaces",
@@ -580,10 +827,16 @@ const TENANT_TABLES = [
   "memberships",
 ];
 
-/** Deletes the world by its tenants and its people. */
+/**
+ * Deletes the world by its tenants and its people. A table not yet migrated
+ * holds no row of anyone's and is passed over — which is what lets the W1
+ * decoys' red commit, before 0058 exists, leave every other suite green.
+ */
 async function deleteWorld(owner: Pool, w: MediationWorld): Promise<void> {
   const tenantIds = Object.values(w.tenants).map((t) => t.id);
   for (const table of TENANT_TABLES) {
+    const { rows } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
+    if (!rows[0]?.present) continue;
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenantIds]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [tenantIds]);
@@ -678,24 +931,9 @@ export async function plantMediationWorld(owner: Pool, w: MediationWorld, option
     );
   }
 
-  const verdict = async (v: { id: string; createdAt: Date }, values: { subject: string | null; action: string; allowed: boolean; reasons: string[]; ruleset: string | null; reference: string }) =>
-    owner.query(
-      `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference, created_at)
-       values ($1, $2, $3, $4, $5, $6::jsonb, $7, '{}'::jsonb, $8, $9)`,
-      [v.id, H, values.subject, values.action, values.allowed, JSON.stringify(values.reasons), values.ruleset, values.reference, v.createdAt],
-    );
+  const verdict = (v: { id: string; createdAt: Date }, values: VerdictValues) => plantVerdict(owner, H, v, values);
   for (const order of Object.values(orders)) {
-    const offering = offerings[order.offering];
-    const participation = participations[order.participation];
-    await verdict(
-      { id: order.verdict, createdAt: order.createdAt },
-      { subject: people[participation.person].id, action: "INVEST", allowed: true, reasons: [], ruleset: rulesets.order, reference: `order.evaluated:${order.id}` },
-    );
-    await owner.query(
-      `insert into orders (id, tenant_id, participation_id, offering_id, verdict_id, status, tokens, price_per_token_minor, currency, client_ref, created_at, decided_at)
-       values ($1, $2, $3, $4, $5, 'accepted', $6, $7, 'GBP', $8, $9, $9)`,
-      [order.id, H, participation.id, offering.id, order.verdict, order.tokens.toString(), offering.price.toString(), `${w.ns.slug}-${order.id}`, order.createdAt],
-    );
+    await plantOrder(owner, w, order, offerings[order.offering], participations[order.participation]);
   }
   await verdict(verdicts.vSettleB1, {
     subject: people.ivy.id, action: "SETTLE", allowed: true, reasons: [], ruleset: rulesets.settlement,
@@ -733,44 +971,100 @@ export async function plantMediationWorld(owner: Pool, w: MediationWorld, option
         : s.linked === "invest"
           ? { id: orders[s.order as Orders].verdict, allowed: true }
           : { id: verdicts[s.linked].id, allowed: s.linked.startsWith("vSettle") && !w.refusedSettle.includes(s.linked) };
-    await owner.query(
-      `insert into chain_settlements (id, tenant_id, origin, order_id, chain_asset_id, settlement_ref, domain_state, verdict_id, verdict_allowed,
-                                      ingest_disposition, created_at, settled_at, rejected_at, reverted_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-      [
-        s.id, tenant, s.origin, s.order === null ? null : orders[s.order].id, asset.chainId, Buffer.from(s.ref.slice(2), "hex"), s.state,
-        linked?.id ?? null, linked?.allowed ?? null, s.disposition,
-        s.createdAt, s.settledAt ?? null, s.rejectedAt ?? null, s.revertedAt ?? null,
-      ],
-    );
-    for (const [legId, leg] of (s.leg ? [s.leg, ...(s.moreLegs ?? [])] : []).entries()) {
-      await owner.query(
-        `insert into chain_settlement_legs (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount,
-                                            sender_status, receiver_status, mediator_status, sender_reverted_at, receiver_reverted_at, created_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [
-          tenant, s.id, legId, keys[leg.from], keys[leg.to], leg.amount.toString(), leg.sender, leg.receiver, leg.mediator,
-          leg.senderRevertedAt ?? null, leg.receiverRevertedAt ?? null, s.createdAt,
-        ],
-      );
-    }
-    for (const job of s.jobs ?? []) {
-      await owner.query(
-        `insert into chain_jobs (id, tenant_id, kind, domain_ref, state, settlement_id, attempts, last_error, created_at, last_attempt_at)
-         values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
-        [job.id ?? null, tenant, job.kind, job.side === null ? s.id : `${s.id}:${job.side}`, job.state, s.id, job.attempts, job.lastError, job.createdAt],
-      );
-    }
-    for (const [n, row] of s.evidence.entries()) {
-      const hash = Buffer.from(`${s.ref.slice(2, 58)}${n}${"0".repeat(7)}`, "hex");
-      await owner.query(
-        `insert into chain_evidence (tenant_id, settlement_id, step, extrinsic_hash, block_number, block_hash, events, observed_at, created_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $8)`,
-        [tenant, s.id, row.step, hash, row.block.toString(), hash, row.events, row.observedAt],
-      );
-    }
+    await plantSettlement(owner, w, s, { tenant, chainAssetId: asset.chainId, orderId: s.order === null ? null : orders[s.order].id, linked });
   }
   await plantRegister(owner, w);
+}
+
+type VerdictValues = {
+  subject: string | null;
+  action: string;
+  allowed: boolean;
+  reasons: string[];
+  ruleset: string | null;
+  reference: string;
+  context?: Record<string, unknown>;
+};
+
+/** One verdict row, as `recordVerdict` would have written it. */
+async function plantVerdict(owner: Pool, tenant: string, v: { id: string; createdAt: Date }, values: VerdictValues): Promise<void> {
+  await owner.query(
+    `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference, created_at)
+     values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9, $10)`,
+    [
+      v.id, tenant, values.subject, values.action, values.allowed, JSON.stringify(values.reasons), values.ruleset,
+      JSON.stringify(values.context ?? {}), values.reference, v.createdAt,
+    ],
+  );
+}
+
+/** One accepted order and its order-time verdict (INVEST, allowed) — the base world's and the desk's. */
+async function plantOrder(
+  owner: Pool,
+  w: MediationWorld,
+  order: { id: string; verdict: string; tokens: bigint; createdAt: Date },
+  offering: { id: string; price: bigint },
+  participation: { id: string; person: keyof MediationWorld["people"] },
+): Promise<void> {
+  const H = w.tenants.halford.id;
+  await plantVerdict(owner, H, { id: order.verdict, createdAt: order.createdAt }, {
+    subject: w.people[participation.person].id, action: "INVEST", allowed: true, reasons: [], ruleset: w.rulesets.order,
+    reference: `order.evaluated:${order.id}`,
+  });
+  await owner.query(
+    `insert into orders (id, tenant_id, participation_id, offering_id, verdict_id, status, tokens, price_per_token_minor, currency, client_ref, created_at, decided_at)
+     values ($1, $2, $3, $4, $5, 'accepted', $6, $7, 'GBP', $8, $9, $9)`,
+    [order.id, H, participation.id, offering.id, order.verdict, order.tokens.toString(), offering.price.toString(), `${w.ns.slug}-${order.id}`, order.createdAt],
+  );
+}
+
+/** One settlement — its row, its legs, its jobs, its evidence: the base world's and the desk's, one writer. */
+async function plantSettlement(
+  owner: Pool,
+  w: MediationWorld,
+  s: Omit<SettlementSpec, "asset" | "order" | "linked">,
+  where: { tenant: string; chainAssetId: string; orderId: string | null; linked: { id: string; allowed: boolean } | null },
+): Promise<void> {
+  const { keys } = w;
+  const { tenant, linked } = where;
+  await owner.query(
+    `insert into chain_settlements (id, tenant_id, origin, order_id, chain_asset_id, settlement_ref, domain_state, verdict_id, verdict_allowed,
+                                    ingest_disposition, created_at, settled_at, rejected_at, reverted_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+    [
+      s.id, tenant, s.origin, where.orderId, where.chainAssetId, Buffer.from(s.ref.slice(2), "hex"), s.state,
+      linked?.id ?? null, linked?.allowed ?? null, s.disposition,
+      s.createdAt, s.settledAt ?? null, s.rejectedAt ?? null, s.revertedAt ?? null,
+    ],
+  );
+  for (const [legId, leg] of (s.leg ? [s.leg, ...(s.moreLegs ?? [])] : []).entries()) {
+    await owner.query(
+      `insert into chain_settlement_legs (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key, amount,
+                                          sender_status, receiver_status, mediator_status, sender_reverted_at, receiver_reverted_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [
+        tenant, s.id, legId, keys[leg.from], keys[leg.to], leg.amount.toString(), leg.sender, leg.receiver, leg.mediator,
+        leg.senderRevertedAt ?? null, leg.receiverRevertedAt ?? null, s.createdAt,
+      ],
+    );
+  }
+  for (const job of s.jobs ?? []) {
+    // A `mediate` keys on its settlement and its verdict (`seam.mediate`); a revert or an affirm on its side.
+    const domainRef = job.verdict ? `${s.id}:${job.verdict}` : job.side === null ? s.id : `${s.id}:${job.side}`;
+    await owner.query(
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, settlement_id, attempts, last_error, created_at, last_attempt_at)
+       values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $10)`,
+      [job.id ?? null, tenant, job.kind, domainRef, job.params ? JSON.stringify(job.params) : null, job.state, s.id, job.attempts, job.lastError, job.createdAt],
+    );
+  }
+  for (const [n, row] of s.evidence.entries()) {
+    const hash = Buffer.from(`${s.ref.slice(2, 58)}${n}${"0".repeat(7)}`, "hex");
+    await owner.query(
+      `insert into chain_evidence (tenant_id, settlement_id, step, extrinsic_hash, block_number, block_hash, events, observed_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $8)`,
+      [tenant, s.id, row.step, hash, row.block.toString(), hash, row.events, row.observedAt],
+    );
+  }
 }
 
 /** D's and F's registers (C3), planted after the settlements their rows name. */
@@ -811,3 +1105,217 @@ export async function sweepMediationWorld(owner: Pool, w: MediationWorld): Promi
   );
   return rows[0] as Record<string, number>;
 }
+
+/**
+ * W1'S DESK, PLANTED ON TOP OF THE BASE WORLD — `plantMediationWorld` first.
+ * The ruleset the offerings pin (the rules' second run resolves it), B's new
+ * seats, the lapsed investor, B's two new offerings with the event that pinned
+ * each, the orders with the consideration posted at acceptance, the referrals,
+ * the cases, their holds and their decisions. Every desk row is migration
+ * 0058's or rides beside one, so before 0058 this throws at its first: the
+ * decoys' own red, and nobody else's.
+ */
+export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<void> {
+  const { tenants, people, assets, venue, rulesets, keys, encryption, accounts, desk, at } = w;
+  const H = tenants.halford.id;
+
+  // THE RULESET EVERY OFFERING IN THE WORLD PINS, in its compiled shape — the
+  // rules' second run resolves it. It admits the world's own investors: their
+  // category is read from the rows planted above, never retyped (B19a — one
+  // vocabulary, and it is `compliance`'s).
+  const { rows: admitted } = await owner.query<{ category: string }>(
+    `select distinct investor_category as category from participations where id = any($1::uuid[])`,
+    [[w.participations.tom.id, w.participations.ivy.id]],
+  );
+  const definition = {
+    allowedJurisdictions: ["GB"],
+    investorCategories: admitted.map((row) => row.category),
+    minInvestment: { minor: "1", currency: "GBP" },
+    maxInvestment: { minor: "100000000", currency: "GBP" },
+  };
+  await owner.query(
+    `insert into rulesets (tenant_id, version, definition, status, label, created_at) values ($1, $2, $3::jsonb, 'available', $4, $5)`,
+    [H, rulesets.order, JSON.stringify(definition), `${w.ns.name} the world's ruleset`, at(0.5)],
+  );
+  for (const seat of Object.values(desk.seats)) {
+    await owner.query(
+      `insert into seats (id, tenant_id, asset_id, user_id, role, granted_by, granted_at) values ($1, $2, $3, $4, $5, $6, $7)`,
+      [seat.id, H, assets[seat.asset].id, people[seat.person].id, seat.role, people.martin.id, at(seat.hours)],
+    );
+  }
+  // LEE, VERIFIED ONCE AND LAPSED SINCE: no standing, so no jurisdiction either
+  // (`participations_verified_with_jurisdiction`) — what the second run reads.
+  const lee = desk.lee;
+  await owner.query(
+    `insert into invitations (id, tenant_id, marketplace_id, email, token_hash, expires_at, status, invited_by, redeemed_at, redeemed_by, created_at)
+     values ($1, $2, $3, $4, $5, $6, 'redeemed', $7, $8, $9, $8)`,
+    [lee.invitation, H, venue.id, people.lee.email, `${w.ns.slug}-token-lee`, at(720), people.martin.id, at(0.8), people.lee.id],
+  );
+  await owner.query(
+    `insert into participations (id, tenant_id, marketplace_id, user_id, invitation_id, investor_category, jurisdiction, verified_at, created_at)
+     values ($1, $2, $3, $4, $5, 'professional', null, null, $6)`,
+    [lee.id, H, venue.id, people.lee.id, lee.invitation, at(0.9)],
+  );
+  await owner.query(
+    `insert into chain_investor_accounts (id, tenant_id, participation_id, account_public_key, encryption_public_key, derivation_label, registered_at, created_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $7)`,
+    [accounts.lee, H, lee.id, keys.lee, encryption.lee, `investor/${lee.id}`, at(0.9)],
+  );
+
+  for (const offering of Object.values(desk.offerings)) {
+    await owner.query(
+      `insert into offerings (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version,
+                              mediator_required, mediator_requirement_reason, created_at)
+       values ($1, $2, $3, $4, $5, 'live', $6, 'GBP', $7, $8, $9, $10, $11)`,
+      [
+        offering.id, H, assets.b.id, venue.id, offering.name, offering.price.toString(), offering.tokens.toString(), rulesets.order,
+        offering.required, offering.reason, at(0.9),
+      ],
+    );
+    // THE EVENT THAT PINNED IT, as `publishOffering` records one: the Issue tab's name and clock.
+    await owner.query(
+      `insert into events (tenant_id, stream, type, payload, actor_user_id, reference, created_at)
+       values ($1, $2, 'OfferingPublished', $3::jsonb, $4, $5, $6)`,
+      [
+        H, `offering:${offering.id}`,
+        JSON.stringify({
+          offeringId: offering.id, rulesetVersion: rulesets.order, mediatorRequired: offering.required, mediatorRequirementReason: offering.reason,
+        }),
+        people.martin.id, `offering.published:${offering.id}`, offering.publishedAt,
+      ],
+    );
+  }
+
+  const participationOf = { tom: w.participations.tom, ivy: w.participations.ivy, lee };
+  const offeringOf = (key: (typeof desk.orders)[DeskOrders]["offering"]) => (key === "beforeW1" ? w.offerings.b : desk.offerings[key]);
+  const considerationOf = (order: (typeof desk.orders)[DeskOrders]) =>
+    multiplyMoney(moneyFromMinorUnits(offeringOf(order.offering).price, "GBP"), order.tokens);
+  for (const order of Object.values(desk.orders)) {
+    const participation = participationOf[order.participation];
+    const offering = offeringOf(order.offering);
+    await plantOrder(owner, w, order, offering, participation);
+    // THE CONSIDERATION, POSTED AT ACCEPTANCE as `postConsideration` posts it — the posting a refusal mirrors.
+    await post({
+      tenantId: H,
+      reference: `order.accepted:${order.id}`,
+      kind: "order.accepted",
+      legs: [
+        { account: { kind: "participant_commitment", externalRef: participation.id }, direction: "debit", money: considerationOf(order) },
+        { account: { kind: "offering_subscription", externalRef: offering.id }, direction: "credit", money: considerationOf(order) },
+      ],
+    });
+  }
+  for (const [orderKey, referral] of Object.entries(desk.referrals) as [keyof typeof desk.referrals, (typeof desk.referrals)[keyof typeof desk.referrals]][]) {
+    const order = desk.orders[orderKey];
+    // B's TRANCHE WAS PUBLISHED BEFORE W1: not required, and no reason was ever pinned.
+    const requirement = order.offering === "beforeW1" ? { required: false, reason: null } : desk.offerings[order.offering];
+    await owner.query(
+      `insert into referrals (id, tenant_id, order_id, offering_id, outcome, detail, created_at) values ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+      [
+        referral.id, H, order.id, offeringOf(order.offering).id, referral.outcome,
+        JSON.stringify({ mediatorRequired: requirement.required, mediatorRequirementReason: requirement.reason, verdictId: order.verdict }),
+        order.createdAt,
+      ],
+    );
+  }
+
+  // THE TWO DECIDED CASES' VERDICTS — the rules' second run, then the person's —
+  // before the settlements whose rows link the second.
+  const priyaSeat = await liveSeat(owner, w, "b", "priya", "mediator");
+  for (const [key, decision] of Object.entries(desk.decisions) as [keyof typeof desk.decisions, (typeof desk.decisions)[keyof typeof desk.decisions]][]) {
+    const s = desk.settlements[key];
+    const order = desk.orders[s.order as Exclude<DeskOrders, "oBeforeW1">];
+    const subject = people[order.participation].id;
+    await plantVerdict(owner, H, key === "sAffirmed" ? desk.verdicts.vSettleAffirmed : desk.verdicts.vSettleRefused, {
+      subject, action: "SETTLE", allowed: true, reasons: [], ruleset: rulesets.order, reference: `settlement.judged:${s.id}`,
+    });
+    await plantVerdict(owner, H, desk.verdicts[decision.verdict], {
+      subject, action: "DECIDE_SETTLEMENT", allowed: decision.act === "affirm", reasons: [decision.reason], ruleset: rulesets.order,
+      reference: `settlement.decided:${s.id}`,
+      context: {
+        settlementId: s.id, orderId: order.id, offeringId: offeringOf(order.offering).id,
+        referralId: desk.referrals[s.order as keyof typeof desk.referrals].id,
+        author: { kind: "person", seatId: priyaSeat, userId: people.priya.id }, note: decision.note,
+      },
+    });
+  }
+  for (const key of desk.insertOrder) {
+    const s = desk.settlements[key];
+    const order = s.order === null ? null : desk.orders[s.order];
+    const linked =
+      s.linked === null
+        ? null
+        : s.linked === "invest"
+          ? { id: (order as NonNullable<typeof order>).verdict, allowed: true }
+          : { id: desk.verdicts[s.linked].id, allowed: s.linked === "vDecideAffirmed" };
+    await plantSettlement(owner, w, s, { tenant: H, chainAssetId: assets.b.chainId, orderId: order?.id ?? null, linked });
+  }
+  // THE ORDER'S REFUSAL, MIRRORED IN THE LEDGER — the posting a person's refusal makes (R-18).
+  const refused = desk.orders.oRefused;
+  await post({
+    tenantId: H,
+    reference: `order.refused:${refused.id}`,
+    kind: "order.refused",
+    legs: [
+      { account: { kind: "participant_commitment", externalRef: participationOf[refused.participation].id }, direction: "credit", money: considerationOf(refused) },
+      { account: { kind: "offering_subscription", externalRef: offeringOf(refused.offering).id }, direction: "debit", money: considerationOf(refused) },
+    ],
+  });
+
+  for (const hold of Object.values(desk.holds)) {
+    await owner.query(
+      `insert into holds (id, tenant_id, settlement_id, seat_id, user_id, reason_code, note, expires_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [hold.id, H, desk.settlements[hold.settlement].id, priyaSeat, people.priya.id, hold.reason, hold.note, hold.expiresAt, hold.createdAt],
+    );
+  }
+  for (const [key, decision] of Object.entries(desk.decisions) as [keyof typeof desk.decisions, (typeof desk.decisions)[keyof typeof desk.decisions]][]) {
+    await owner.query(
+      `insert into decisions (id, tenant_id, settlement_id, verdict_id, author_kind, seat_id, user_id, act, reason_code, note, decided_at)
+       values ($1, $2, $3, $4, 'person', $5, $6, $7, $8, $9, $10)`,
+      [
+        decision.id, H, desk.settlements[key].id, desk.verdicts[decision.verdict].id, priyaSeat, people.priya.id, decision.act, decision.reason,
+        decision.note, decision.decidedAt,
+      ],
+    );
+  }
+}
+
+/** A person's live seat, read from the table — the base world's seats carry no id of their own. */
+export async function liveSeat(
+  owner: Pool,
+  w: MediationWorld,
+  asset: keyof MediationWorld["assets"],
+  person: keyof MediationWorld["people"],
+  role: string,
+): Promise<string> {
+  const { rows } = await owner.query<{ id: string }>(
+    `select id from seats where tenant_id = $1 and asset_id = $2 and user_id = $3 and role = $4 and revoked_at is null`,
+    [w.tenants[w.assets[asset].tenant].id, w.assets[asset].id, w.people[person].id, role],
+  );
+  if (rows.length !== 1) throw new Error(`${person} holds ${rows.length} live ${role} seats on ${asset}, not one`);
+  return rows[0]!.id;
+}
+
+/**
+ * Sweeps the world as `sweepMediationWorld` does, and counts what the desk
+ * planted or a decoy wrote BY ITS MARKS — the tenant's prefix on every row —
+ * so a row the delete missed is counted rather than assumed gone. A table not
+ * yet migrated counts zero: it holds no row of anyone's.
+ */
+export async function sweepDeskWorld(owner: Pool, w: MediationWorld): Promise<Record<string, number>> {
+  const base = await sweepMediationWorld(owner, w);
+  const like = `${w.ns.prefix}-%`;
+  const desk: Record<string, number> = {};
+  for (const table of ["referrals", "decisions", "holds", "events", "ledger_entries", "ledger_accounts", "rulesets", "seats"] as const) {
+    const { rows: present } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
+    if (!present[0]?.present) {
+      desk[table] = 0;
+      continue;
+    }
+    const { rows } = await owner.query<{ n: number }>(`select count(*)::int as n from ${table} where tenant_id::text like $1 or id::text like $1`, [like]);
+    desk[table] = rows[0]!.n;
+  }
+  return { ...base, ...desk };
+}
+

@@ -805,4 +805,132 @@ describe("offerings", () => {
       expect(rows[0].payload.rulesetVersion).toBe(ruleset);
     });
   });
+
+  /**
+   * SPEC-0005 W1 — THE MEDIATOR REQUIREMENT, PINNED AT PUBLICATION: the brief's
+   * decoy (b).
+   *
+   * Two fields join the ruleset on `publishOffering`, under the ruleset's own
+   * doctrine: required, with no default, because inferring the most
+   * policy-bearing fields in the product is the ambient default this codebase
+   * refuses. The issuer states the regime either way — a regulator asks why a
+   * review was NOT required as readily as why it was. Both land on the row and
+   * on `OfferingPublished` with the actor; once live they never change — in
+   * code (a repeat returns what was pinned) and in the database (a trigger on
+   * the two columns, proven inside transactions that always roll back, rule 10).
+   *
+   * COMMITTED RED (W1 commit 1): migration 0058 adds the columns and the
+   * trigger (commit 2); `publishOffering` requires and pins them (commit 3).
+   */
+  describe("W1: the mediator requirement — two required fields, pinned at publication with the actor, never changed once live (decoy b)", () => {
+    const REASON = "this offering's regime requires a review of every subscription";
+    const NO_REVIEW = "this offering's regime asks for no review of a subscription";
+
+    async function aPublishable() {
+      const rulesetVersion = await aRuleset();
+      const offeringId = await aDraft(await anAsset(1000n), 100n);
+      return { tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion };
+    }
+    const rowOf = async (offeringId: string) =>
+      (
+        await owner.query(
+          `select status, mediator_required, mediator_requirement_reason from offerings where id = $1`,
+          [offeringId],
+        )
+      ).rows[0];
+    const publishedEvents = async (offeringId: string) =>
+      (
+        await owner.query(
+          `select payload, actor_user_id from events where tenant_id = $1 and type = 'OfferingPublished' and stream = $2`,
+          [TENANT_ONE, `offering:${offeringId}`],
+        )
+      ).rows;
+
+    /** Statements the owner attempts in order, inside a transaction that always rolls back: the first refusal's message, or null. */
+    async function attemptRolledBack(statements: [sql: string, params: unknown[]][]): Promise<string | null> {
+      const client = await owner.connect();
+      try {
+        await client.query("begin");
+        for (const [sql, params] of statements) await client.query(sql, params);
+        return null;
+      } catch (cause) {
+        return (cause as Error).message;
+      } finally {
+        await client.query("rollback");
+        client.release();
+      }
+    }
+
+    it("refuses a publish without the switch, or without a reason in words — and the draft stays a draft", async () => {
+      const base = await aPublishable();
+      const refused: [string, Record<string, unknown>][] = [
+        ["no requirement at all", base],
+        ["no switch", { ...base, mediatorRequirementReason: REASON }],
+        ["no reason", { ...base, mediatorRequired: true }],
+        ["an empty reason", { ...base, mediatorRequired: false, mediatorRequirementReason: "" }],
+        ["a blank reason", { ...base, mediatorRequired: true, mediatorRequirementReason: "   " }],
+        ["a reason past 500 characters", { ...base, mediatorRequired: true, mediatorRequirementReason: "x".repeat(501) }],
+        ["the switch as a word", { ...base, mediatorRequired: "true", mediatorRequirementReason: REASON }],
+      ];
+      for (const [why, request] of refused) {
+        await expect(publishOffering(request), why).rejects.toBeInstanceOf(InvalidRequestError);
+      }
+      expect((await rowOf(base.offeringId)).status, "nothing pinned, nothing published").toBe("draft");
+    });
+
+    it("pins both on the row and on OfferingPublished beside the ruleset, with the actor — required, and not required with its reason", async () => {
+      const required = await aPublishable();
+      await publishOffering({ ...required, mediatorRequired: true, mediatorRequirementReason: REASON });
+      expect(await rowOf(required.offeringId)).toEqual({ status: "live", mediator_required: true, mediator_requirement_reason: REASON });
+      const [event] = await publishedEvents(required.offeringId);
+      expect(event.actor_user_id).toBe(ACTOR);
+      expect(event.payload).toMatchObject({ rulesetVersion: required.rulesetVersion, mediatorRequired: true, mediatorRequirementReason: REASON });
+
+      // THE REGIME STATED EITHER WAY: not required is pinned with its reason too.
+      const offeringId = await aDraft(await anAsset(1000n, TENANT_TWO), 100n, TENANT_TWO);
+      const rulesetVersion = await aRuleset(TENANT_TWO);
+      await publishOffering({ tenantId: TENANT_TWO, actorUserId: ACTOR, offeringId, rulesetVersion, mediatorRequired: false, mediatorRequirementReason: NO_REVIEW });
+      expect(await rowOf(offeringId)).toEqual({ status: "live", mediator_required: false, mediator_requirement_reason: NO_REVIEW });
+    });
+
+    it("a repeat publish returns what was PINNED, never what it asked — and writes nothing", async () => {
+      const base = await aPublishable();
+      await publishOffering({ ...base, mediatorRequired: true, mediatorRequirementReason: REASON });
+      const again = await publishOffering({ ...base, mediatorRequired: false, mediatorRequirementReason: "a change of mind" });
+      expect(again).toMatchObject({ offeringId: base.offeringId, rulesetVersion: base.rulesetVersion, mediatorRequired: true, mediatorRequirementReason: REASON });
+      expect(await rowOf(base.offeringId)).toEqual({ status: "live", mediator_required: true, mediator_requirement_reason: REASON });
+      expect(await publishedEvents(base.offeringId), "one OfferingPublished").toHaveLength(1);
+    });
+
+    it("refuses an UPDATE of either column once the offering is live or paused — the database's own refusal, rolled back every time", async () => {
+      const base = await aPublishable();
+      await publishOffering({ ...base, mediatorRequired: true, mediatorRequirementReason: REASON });
+      for (const [why, sql] of [
+        ["the switch", "update offerings set mediator_required = false where id = $1"],
+        ["the reason", "update offerings set mediator_requirement_reason = 'rewritten' where id = $1"],
+      ] as const) {
+        expect(await attemptRolledBack([[sql, [base.offeringId]]]), `${why}, on a live offering`).toMatch(/pinned at publication/);
+      }
+      // PAUSED IS STILL PUBLISHED: only a draft is unpinned.
+      expect(
+        await attemptRolledBack([
+          ["update offerings set status = 'paused' where id = $1", [base.offeringId]],
+          ["update offerings set mediator_required = false where id = $1", [base.offeringId]],
+        ]),
+        "the switch, on a paused offering",
+      ).toMatch(/pinned at publication/);
+      expect(await rowOf(base.offeringId), "as pinned").toEqual({ status: "live", mediator_required: true, mediator_requirement_reason: REASON });
+    });
+
+    it("a draft may still be changed — the trigger binds a published offering only", async () => {
+      const base = await aPublishable();
+      expect(
+        await attemptRolledBack([
+          ["update offerings set mediator_required = true, mediator_requirement_reason = 'drafted' where id = $1", [base.offeringId]],
+        ]),
+        "a draft's columns are its issuer's until publication",
+      ).toBeNull();
+      expect(await rowOf(base.offeringId), "rolled back").toEqual({ status: "draft", mediator_required: false, mediator_requirement_reason: null });
+    });
+  });
 });

@@ -5450,6 +5450,42 @@ export async function judgeSettlement(
   };
 }
 
+/**
+ * A PERSON'S ACT ON A REFERRED SETTLEMENT — SPEC-0005 W1: affirm, refuse or
+ * hold, by the mediator seat on its asset, with a reason code and a note.
+ *
+ * COMMITTED RED (W1 commit 1): a throwing stub, so the decoys that call it
+ * compile and fail on their own assertions; W1 commit 5 builds it.
+ */
+export interface DecideInput {
+  /** The person acting — the session's, never the form's. */
+  actorUserId: string;
+  act: "affirm" | "refuse" | "hold";
+  reasonCode: string;
+  note: string;
+  /** A hold's length in hours: 24 when absent, at most 120. */
+  holdHours?: number;
+}
+
+/** What the act wrote: a hold's row, or a decision's verdict, row and mediate job. */
+export interface DecideResult {
+  act: DecideInput["act"];
+  /** The rules' second run, recorded once under `settlement.judged:<id>`. */
+  settlementVerdictId: string;
+  holdId: string | null;
+  verdictId: string | null;
+  decisionId: string | null;
+  mediateJobId: string | null;
+}
+
+export async function decide(desk: Desk, assetId: string, settlementId: string, input: DecideInput): Promise<DecideResult> {
+  void desk;
+  void assetId;
+  void settlementId;
+  void input;
+  throw new Error("decide is not built yet — W1 commit 5");
+}
+
 /** The reference a settlement's refusal is recorded under. ONE definition,
  *  because the writer and the reader must agree and two copies would not. */
 function refusalReference(settlementId: string): string {

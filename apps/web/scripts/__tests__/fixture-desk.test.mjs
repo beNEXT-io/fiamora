@@ -595,6 +595,11 @@ async function c1dSweep() {
     await c1dOwner.query(`select id from tenants where slug like 'fixture-c1d-%' or id::text like 'de5cc1d0-%'`)
   ).rows.map((row) => row.id);
   for (const table of [
+    // W1 (0058): the desk's rows name settlements, verdicts, seats, orders and
+    // offerings, so they go first — passed over until the migration makes them.
+    "decisions",
+    "holds",
+    "referrals",
     "chain_evidence",
     "chain_asset_seats",
     "chain_holdings_events",
@@ -620,6 +625,8 @@ async function c1dSweep() {
     "marketplaces",
     "memberships",
   ]) {
+    const present = (await c1dOwner.query(`select to_regclass($1) is not null as present`, [`public.${table}`])).rows[0].present;
+    if (!present) continue;
     await c1dOwner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
   }
   await c1dOwner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
@@ -1324,5 +1331,87 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       await noHeartbeat();
       client.release();
     }
+  });
+
+  it("10 · W1 — B gains a second offering at REQUIRED with its reason, and its cases: decided by Priya (affirmed), refused with both reverts and the reversal, a hold expired, one referred and pending (decoy i)", async () => {
+    // THE GATE'S PICTURES SHOW EVERY STATE WITHOUT THE FOUNDER'S ROWS: the
+    // desk's cases on B, in the layer, from the fixture's clock — read back
+    // from the rows as planted.
+    await setUp();
+    await c1dRun("plant");
+    const priya = await c1dPersonId(C1D_PRIYA);
+
+    const required = (
+      await c1dOwner.query(
+        `select id, status, ruleset_version, mediator_required, mediator_requirement_reason as reason
+           from offerings where asset_id = $1 and mediator_required order by created_at`,
+        [C1D_ASSET.B],
+      )
+    ).rows;
+    expect(required.map(({ status, ruleset_version, reason }) => ({ status, ruleset_version, reason }))).toEqual([
+      { status: "live", ruleset_version: VERSION, reason: "this offering's regime requires a review of every subscription" },
+    ]);
+
+    // ITS CASES, OLDEST FIRST: each with its referral, its linked verdict, its decision.
+    const cases = (
+      await c1dOwner.query(
+        `select s.id, s.order_id, s.domain_state, v.action, v.allowed, r.outcome, d.act, d.user_id = $2 as by_priya
+           from chain_settlements s
+           join orders o on o.id = s.order_id
+           left join verdicts v on v.id = s.verdict_id
+           left join referrals r on r.order_id = o.id
+           left join decisions d on d.settlement_id = s.id
+          where o.offering_id = $1
+          order by s.created_at`,
+        [required[0].id, priya],
+      )
+    ).rows;
+    expect(cases.map((c) => [c.domain_state, c.outcome, c.action, c.allowed, c.act, c.by_priya])).toEqual([
+      ["settled", "referred", "DECIDE_SETTLEMENT", true, "affirm", true],
+      ["reverted", "referred", "DECIDE_SETTLEMENT", false, "refuse", true],
+      ["pending", "referred", null, null, null, null],
+      ["pending", "referred", null, null, null, null],
+    ]);
+    const [affirmed, refused, expired, waiting] = cases;
+    for (const c of cases) {
+      const ref = (await c1dOwner.query(`select encode(substring(settlement_ref from 1 for 4), 'hex') as head from chain_settlements where id = $1`, [c.id])).rows[0];
+      expect(ref.head, "the fixture's namespace, which no chain will ever emit").toBe(C1D.idPrefix);
+    }
+
+    const jobs = (
+      await c1dOwner.query(`select settlement_id, kind, domain_ref, state from chain_jobs where settlement_id = any($1::uuid[]) order by created_at, kind`, [
+        cases.map((c) => c.id),
+      ])
+    ).rows;
+    const jobsOf = (id) => jobs.filter((job) => job.settlement_id === id).map((job) => `${job.kind} ${job.state}`);
+    const verdictOf = async (id) => (await c1dOwner.query(`select verdict_id from chain_settlements where id = $1`, [id])).rows[0].verdict_id;
+    expect(jobsOf(affirmed.id)).toEqual(["settle done", "mediate done"]);
+    expect(jobs.find((job) => job.settlement_id === affirmed.id && job.kind === "mediate").domain_ref).toBe(`${affirmed.id}:${await verdictOf(affirmed.id)}`);
+    expect(jobsOf(refused.id)).toEqual(["settle done", "mediate done", "revert done", "revert done"]);
+    expect(jobsOf(expired.id)).toEqual(["settle done"]);
+    expect(jobsOf(waiting.id)).toEqual(["settle done"]);
+
+    // THE HOLD, EXPIRED BY THE FIXTURE'S OWN CLOCK — and none on the case still waiting.
+    const holds = (
+      await c1dOwner.query(`select settlement_id, user_id = $2 as by_priya, expires_at < now() as expired from holds where settlement_id = any($1::uuid[])`, [
+        cases.map((c) => c.id),
+        priya,
+      ])
+    ).rows;
+    expect(holds).toEqual([{ settlement_id: expired.id, by_priya: true, expired: true }]);
+
+    // THE REFUSAL'S MONEY: the ledger's `order.refused` mirroring `order.accepted`, leg for leg.
+    const legsOf = async (reference) =>
+      (
+        await c1dOwner.query(
+          `select a.kind, e.direction, e.amount_minor::text as amount from ledger_entries e join ledger_accounts a on a.id = e.account_id
+            where e.reference in ($1 || '#debit', $1 || '#credit') order by a.kind`,
+          [reference],
+        )
+      ).rows;
+    const accepted = await legsOf(`order.accepted:${refused.order_id}`);
+    const reversed = await legsOf(`order.refused:${refused.order_id}`);
+    expect(accepted).toHaveLength(2);
+    expect(reversed.map((l) => [l.kind, l.direction === "debit" ? "credit" : "debit", l.amount])).toEqual(accepted.map((l) => [l.kind, l.direction, l.amount]));
   });
 });

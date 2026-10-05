@@ -139,7 +139,17 @@ describe("security substrate", () => {
    * rather than merely beside it: a ledger line that can be edited is a running
    * total somebody can adjust, not evidence. A correction is a reversing group.
    */
-  const APPEND_ONLY = ["events", "verdicts", "ledger_entries"] as const;
+  const APPEND_ONLY = [
+    "events",
+    "verdicts",
+    "ledger_entries",
+    // SPEC-0005 W1 (0058): the desk's first writes. A referral, a hold, a
+    // decision — each is what was said at its moment, and a correction is a
+    // new row (I-4): a renewal is a second hold, never an edited first.
+    "referrals",
+    "holds",
+    "decisions",
+  ] as const;
 
   describe("A11: append-only is enforced by grant, not convention", () => {
     for (const table of APPEND_ONLY) {
@@ -164,6 +174,43 @@ describe("security substrate", () => {
         [[...APPEND_ONLY]],
       );
       expect(rows).toEqual([]);
+    });
+  });
+
+  /**
+   * SPEC-0005 W1 — THE DESK'S THREE TABLES (migration 0058): decoy (h).
+   *
+   * Asked of the catalogue, never attempted (rule 3): the app holds SELECT and
+   * INSERT and nothing else — no UPDATE, no DELETE, a correction is a new row
+   * (I-4) — and the chain role holds NOTHING: the gateway reads no table of the
+   * desk's, which is what keeps a person's act off the interpreter's path
+   * (R-16). Each is forced under RLS with the house's tenant policy, pinned in
+   * full by the census below; its parents are same-tenant, pinned by the edge
+   * census.
+   */
+  describe("W1 (0058): referrals, decisions, holds — the app SELECT and INSERT alone, the chain role nothing, RLS forced", () => {
+    const DESK = ["decisions", "holds", "referrals"] as const;
+
+    it("the grant matrix on the desk's tables, both roles", async () => {
+      const { rows } = await owner.query<{ table_name: string; grantee: string; privs: string }>(
+        `select table_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = any($1::text[]) and grantee in ('fiamora_app', 'fiamora_chain')
+          group by table_name, grantee
+          order by table_name, grantee`,
+        [[...DESK]],
+      );
+      expect(rows).toEqual(DESK.map((table_name) => ({ table_name, grantee: "fiamora_app", privs: "INSERT,SELECT" })));
+    });
+
+    it("each exists, under RLS enabled AND forced — the owner's bypass closed", async () => {
+      const { rows } = await owner.query<{ relname: string; enabled: boolean; forced: boolean }>(
+        `select relname, relrowsecurity as enabled, relforcerowsecurity as forced
+           from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname = any($1::text[])
+          order by relname`,
+        [[...DESK]],
+      );
+      expect(rows).toEqual(DESK.map((relname) => ({ relname, enabled: true, forced: true })));
     });
   });
 
@@ -525,8 +572,28 @@ describe("security substrate", () => {
         checkExpr: "true",
       },
       {
+        // SPEC-0005 W1 (0058) — the house's tenant policy, as 0031 writes it.
+        tbl: "decisions",
+        polname: "decisions_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         tbl: "events",
         polname: "events_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 W1 (0058) — the house's tenant policy, as 0031 writes it.
+        tbl: "holds",
+        polname: "holds_tenant_isolation",
         cmd: "*",
         permissive: true,
         roles: "PUBLIC",
@@ -692,6 +759,16 @@ describe("security substrate", () => {
         cmd: "*",
         permissive: true,
         roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 W1 (0058) — the house's tenant policy, as 0031 writes it.
+        tbl: "referrals",
+        polname: "referrals_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
@@ -1175,6 +1252,16 @@ describe("security substrate", () => {
         // did not give. RI checks are RLS-exempt, so this is the chain service
         // proving facts about `verdicts` while holding no grant on it at all.
         "chain_settlements: FOREIGN KEY (tenant_id, verdict_id, verdict_allowed) REFERENCES verdicts(tenant_id, id, allowed)",
+        // SPEC-0005 W1 (0058) — the desk's rows name their parents same-tenant:
+        // a decision its settlement, its verdict and the seat it was made
+        // under; a hold its settlement and its seat; a referral its order and
+        // its offering. The seat edges are why 0058 gives `seats` a unique
+        // (tenant_id, id) to point at, as SPEC-0004 PR 1 did for `orders`.
+        "decisions: FOREIGN KEY (tenant_id, seat_id) REFERENCES seats(tenant_id, id)",
+        "decisions: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
+        "decisions: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
+        "holds: FOREIGN KEY (tenant_id, seat_id) REFERENCES seats(tenant_id, id)",
+        "holds: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "invitations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
         "ledger_entries: FOREIGN KEY (tenant_id, account_id) REFERENCES ledger_accounts(tenant_id, id)",
         "offerings: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
@@ -1193,6 +1280,8 @@ describe("security substrate", () => {
         "orders: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
         "participations: FOREIGN KEY (tenant_id, invitation_id) REFERENCES invitations(tenant_id, id)",
         "participations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
+        "referrals: FOREIGN KEY (tenant_id, offering_id) REFERENCES offerings(tenant_id, id)",
+        "referrals: FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
         // SPEC-0005 C1a — a seat is on an asset of its OWN tenant. This edge is
         // what refuses the forged route: a seat naming another tenant's asset
         // passes the policy (its tenant is the context's) and stops here.
