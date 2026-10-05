@@ -17,6 +17,10 @@
  *       pre-W1, external or decided case, or to a party (I-6);
  *   the refusals — every gate's sentence is the one the page prints for its
  *       `?msg=`, parsed and never indexed;
+ *   the decision's consequences (addendum 2) — the mediate job found by its
+ *       reference, the live row read as the job (queued · running · signed at
+ *       block N · failed after N attempts) with a failed earlier attempt beside
+ *       it, a raise still owed; and a refusal's money, posted or owed;
  *   the Audit tab — a person's decision named for what it was, and their
  *       refusal held to its revert.
  *
@@ -28,8 +32,9 @@
  * are the real ones. UNDER THE GATE ONLY: the world plants on-chain ids for
  * the audit (R-6), and the ratchet's case runs the act.
  *
- * COMMITTED RED (W1 commit 1): the desk's rows are migration 0058's and the
- * words commit 6's; commits 2–6 turn it green and edit nothing here.
+ * COMMITTED RED (W1 commit 1, the job's and the money's lines amended by
+ * commit 1b as addendum 2 words them): the desk's rows are migration 0058's
+ * and the words commit 6's; commits 2–6 turn it green and edit nothing here.
  *
  * This file's own namespace (rule 27): ids and key bytes `dec1de02-…`, slugs
  * `w1-words-…`, addresses `…@w1-words.invalid`, chain codes `W1WRDS…`, names
@@ -229,7 +234,8 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     expect(words(affirmed)).toEqual(
       expect.arrayContaining([
         `decision recorded: affirmed by Priya P. (mediator) · reviewed — no concern · "${D.decisions.sAffirmed.note}" · ${stamp(D.decisions.sAffirmed.decidedAt)} UTC · verdict ${D.verdicts.vDecideAffirmed.id}`,
-        "the mediator's affirmation: done",
+        // ITS MEDIATOR STEP'S BLOCK (the six steps from 8,300,040: the fourth).
+        "the mediator's affirmation: signed at block 8300043",
       ]),
     );
     expect(actButtons(affirmed), "decided: no act").toEqual([]);
@@ -238,8 +244,8 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     expect(words(refused)).toEqual(
       expect.arrayContaining([
         `decision recorded: refused by Priya P. (mediator) · source of funds unclear · "${D.decisions.sRefused.note}" · ${stamp(D.decisions.sRefused.decidedAt)} UTC · verdict ${D.verdicts.vDecideRefused.id}`,
-        "the mediator's refusal: done",
-        `the money: returned in the ledger — order.refused:${D.orders.oRefused.id}`,
+        "the mediator's refusal: signed at block 8300103",
+        `the money's return: posted — order.refused:${D.orders.oRefused.id}`,
       ]),
     );
 
@@ -279,6 +285,39 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     const theirs = await investorWords();
     for (const html of [referred, affirmed, refused]) {
       for (const word of theirs) expect(words(html), word).not.toContain(word);
+    }
+  });
+
+  it("what a decision still owes, in words: its mediate job found by its reference — the live row the job, a failed one its history — and a refusal's money, posted or owed (addendum 2)", async () => {
+    await ready();
+    const file = async (key: keyof typeof S) => words(await open("priya", { tab: "mediate", case: S[key].id }));
+
+    // THE LIVE ROW IS THE JOB, whichever row a pick by heap or by newest would reach.
+    expect(await file("sAffirmedQueued")).toContain(`the mediator's affirmation: queued (an earlier attempt failed: "${D.errors.notReady}")`);
+    // NO LIVE ROW: the newest failed one is what the chain answered.
+    expect(await file("sAffirmedFailed")).toContain(`the mediator's affirmation: failed after 3 attempts: "${D.errors.noSeat}"`);
+    // NO ROW AT ALL: the decision stands and the raise is owed.
+    expect(await file("sAffirmedUnraised")).toContain("the mediator's affirmation: not yet raised — the next attempt raises it");
+
+    // THE MONEY'S RETURN, while it is owed — and once posted (above, on the refused case).
+    const owed = await file("sRefusedOwed");
+    expect(owed).toEqual(
+      expect.arrayContaining([
+        `decision recorded: refused by Priya P. (mediator) · sanctions concern · "${D.decisions.sRefusedOwed.note}" · ${stamp(D.decisions.sRefusedOwed.decidedAt)} UTC · verdict ${D.verdicts.vDecideRefusedOwed.id}`,
+        "the mediator's refusal: signed at block 8300133",
+        "the money's return: owed — the next attempt returns it",
+      ]),
+    );
+
+    // AND THE QUEUE NAMES EACH DECISION FOR WHAT IT WAS.
+    const html = await open("priya", { tab: "mediate" });
+    for (const [piece, tail] of [
+      [`${FROM} to Tom T. · 6 tokens · £15.00`, "decided: affirmed by Priya P. · counterparty known"],
+      [`${FROM} to Tom T. · 7 tokens · £17.50`, "decided: affirmed by Priya P. · amount justified"],
+      [`${FROM} to Tom T. · 8 tokens · £20.00`, "decided: affirmed by Priya P. · reviewed — no concern"],
+      [`${FROM} to ${nameOf("ivy")} · 9 tokens · £22.50`, "decided: refused by Priya P. · sanctions concern"],
+    ] as const) {
+      expect(rowOf(html, piece).endsWith(` · ${tail}`), `${piece} → ${tail}`).toBe(true);
     }
   });
 

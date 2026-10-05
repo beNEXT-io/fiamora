@@ -13,8 +13,10 @@
  *       `<settlement>:<verdict>`); a refusal the same with rejected and the
  *       ledger's `order.refused` posting mirroring `order.accepted` once; the
  *       rules' second run recorded once across a hold and a decision; a second
- *       decision refused — and the money a refusal owes returned by the next
- *       attempt, never posted twice.
+ *       decision refused — and what a decision still owes completed by the
+ *       next attempt (addendum 2): a raise never made is made, once; a raise
+ *       that failed, or one live, stands as it is; a refusal's money is
+ *       returned, never posted twice.
  *   (f) THE RATCHET (I-14) — Lee's verification has lapsed, so the second run
  *       refuses: an affirm is refused with the codes, a refusal admitted.
  *
@@ -370,6 +372,49 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       await expect(act("priya", S.sRefuseTarget.id, { act: "hold", reasonCode: "HOLD_ESCALATED" })).rejects.toMatchObject({ message: "decided already" });
       expect(await legs(`order.refused:${order.id}`), "the money returned, once").toHaveLength(2);
       expect(await footprint(S.sRefuseTarget.id)).toMatchObject({ holds: 0, decisions: 1, jobs: 1 });
+    });
+
+    it("a raise the decision still owes is made by the next attempt — once, approved, under the decision's own reference (addendum 2)", async () => {
+      await ready();
+      const s = S.sAffirmedUnraised;
+      const verdict = D.verdicts.vDecideAffirmedUnraised;
+      expect(await footprint(s.id)).toMatchObject({ decisions: 1, jobs: 0 });
+      for (const attempt of [1, 2]) {
+        await expect(act("priya", s.id, { act: "hold", reasonCode: "HOLD_ESCALATED" }), `attempt ${attempt}`).rejects.toMatchObject({
+          message: "decided already",
+        });
+      }
+      const { rows: jobs } = await owner.query(`select kind, domain_ref, params, state from chain_jobs where settlement_id = $1`, [s.id]);
+      expect(jobs).toEqual([
+        { kind: "mediate", domain_ref: `${s.id}:${verdict.id}`, params: { verdictId: verdict.id, outcome: "approved" }, state: "queued" },
+      ]);
+      expect(await footprint(s.id), "a raise completed, and nothing else written").toMatchObject({ holds: 0, decisions: 1, verdicts: 2 });
+    });
+
+    it("a raise that FAILED is the chain's answer, and one that is live is under way — the next attempt raises nothing beside either", async () => {
+      await ready();
+      for (const key of ["sAffirmedFailed", "sAffirmedQueued"] as const) {
+        const before = await footprint(S[key].id);
+        await expect(act("priya", S[key].id, { act: "refuse", reasonCode: "DECISION_SANCTIONS_CONCERN" }), key).rejects.toMatchObject({
+          message: "decided already",
+        });
+        expect(await footprint(S[key].id), key).toEqual(before);
+      }
+    });
+
+    it("a refusal's money still owed is returned by the next attempt — the world's own owed case, posted once", async () => {
+      await ready();
+      const order = D.orders.oRefusedOwed;
+      expect(await legs(`order.refused:${order.id}`), "owed").toEqual([]);
+      for (const attempt of [1, 2]) {
+        await expect(act("priya", S.sRefusedOwed.id, { act: "hold", reasonCode: "HOLD_ESCALATED" }), `attempt ${attempt}`).rejects.toMatchObject({
+          message: "decided already",
+        });
+      }
+      expect((await legs(`order.refused:${order.id}`)).map((l) => [l.kind, l.direction, l.amount])).toEqual([
+        ["offering_subscription", "debit", "2250"],
+        ["participant_commitment", "credit", "2250"],
+      ]);
     });
   });
 });

@@ -116,6 +116,17 @@
  *                 affirmed — I-7), the ledger's `order.refused` posted.
  *   sClearedPreW1 cleared · pending — accepted after W1 under B's tranche, which
  *                 was published before it: not required, and no reason pinned.
+ *
+ * And four decided by Priya, for what a decision still owes (W1, addendum 2):
+ *
+ *   sAffirmedQueued   affirmed · its mediate job queued, after a FAILED attempt
+ *                     under the same reference — the failed row planted FIRST
+ *                     and dated LATER, so a pick by heap or by newest reaches
+ *                     it (rule 16): the live row is the job, the failed one history.
+ *   sAffirmedFailed   affirmed · its only mediate job failed: the chain's answer.
+ *   sAffirmedUnraised affirmed · no mediate job at all: the raise is owed.
+ *   sRefusedOwed      refused · rejected, both reverts queued, and NO
+ *                     `order.refused` posting: the money's return is owed.
  */
 import type { Pool } from "pg";
 import { moneyFromMinorUnits, multiplyMoney, post } from "@/modules/ledger";
@@ -611,15 +622,18 @@ const affirmedSteps = (block: bigint, observedAt: Date): EvidenceSpec[] => [
 
 type DeskOrders =
   | "oReferred" | "oHeld" | "oHoldExpired" | "oAffirmed" | "oCleared" | "oBeforeW1" | "oLapsed" | "oRefuseTarget" | "oRefused"
-  | "oClearedPreW1";
+  | "oClearedPreW1" | "oAffirmedQueued" | "oAffirmedFailed" | "oAffirmedUnraised" | "oRefusedOwed";
 type DeskSettlements =
   | "sReferred" | "sHeld" | "sHoldExpired" | "sAffirmed" | "sCleared" | "sBeforeW1" | "sExternal" | "sLapsed" | "sRefuseTarget" | "sRefused"
-  | "sClearedPreW1";
+  | "sClearedPreW1" | "sAffirmedQueued" | "sAffirmedFailed" | "sAffirmedUnraised" | "sRefusedOwed";
+/** The person's verdicts the world plants — DECIDE_SETTLEMENT, one per decided case. */
+type DecideVerdicts =
+  | "vDecideAffirmed" | "vDecideRefused" | "vDecideAffirmedQueued" | "vDecideAffirmedFailed" | "vDecideAffirmedUnraised" | "vDecideRefusedOwed";
 /** A desk case: a settlement spec on B naming a desk order, and the verdict linked on its row. */
 type DeskSettlementSpec = Omit<SettlementSpec, "asset" | "order" | "linked"> & {
   order: DeskOrders | null;
   /** The order's own INVEST (`invest`) — a cleared or pre-W1 birth — or a person's decision, or none: a referred birth. */
-  linked: "invest" | "vDecideAffirmed" | "vDecideRefused" | null;
+  linked: "invest" | DecideVerdicts | null;
 };
 
 /**
@@ -667,6 +681,10 @@ function deskWorld(w: {
     oLapsed: { id: id("000a", "18"), offering: "required", participation: "lee", tokens: 25n, createdAt: at(2.6), verdict: id("000b", "28") },
     oRefuseTarget: { id: id("000a", "19"), offering: "required", participation: "ivy", tokens: 50n, createdAt: at(2.7), verdict: id("000b", "29") },
     oClearedPreW1: { id: id("000a", "1a"), offering: "beforeW1", participation: "tom", tokens: 12n, createdAt: at(2.8), verdict: id("000b", "2e") },
+    oAffirmedQueued: { id: id("000a", "1c"), offering: "required", participation: "tom", tokens: 6n, createdAt: at(3.0), verdict: id("000b", "30") },
+    oAffirmedFailed: { id: id("000a", "1d"), offering: "required", participation: "tom", tokens: 7n, createdAt: at(3.1), verdict: id("000b", "31") },
+    oAffirmedUnraised: { id: id("000a", "1e"), offering: "required", participation: "tom", tokens: 8n, createdAt: at(3.2), verdict: id("000b", "32") },
+    oRefusedOwed: { id: id("000a", "1f"), offering: "required", participation: "ivy", tokens: 9n, createdAt: at(3.3), verdict: id("000b", "33") },
   };
   /** The two decided cases' verdicts: the rules' second run, then the person's decision the key signed against. */
   const verdicts = {
@@ -674,7 +692,23 @@ function deskWorld(w: {
     vDecideAffirmed: { id: id("000b", "2b"), createdAt: at(1.65) },
     vSettleRefused: { id: id("000b", "2c"), createdAt: at(1.4) },
     vDecideRefused: { id: id("000b", "2d"), createdAt: at(1.45) },
+    vSettleAffirmedQueued: { id: id("000b", "34"), createdAt: at(3.03) },
+    vDecideAffirmedQueued: { id: id("000b", "38"), createdAt: at(3.04) },
+    vSettleAffirmedFailed: { id: id("000b", "35"), createdAt: at(3.11) },
+    vDecideAffirmedFailed: { id: id("000b", "39"), createdAt: at(3.12) },
+    vSettleAffirmedUnraised: { id: id("000b", "36"), createdAt: at(3.21) },
+    vDecideAffirmedUnraised: { id: id("000b", "3a"), createdAt: at(3.22) },
+    vSettleRefusedOwed: { id: id("000b", "37"), createdAt: at(3.31) },
+    vDecideRefusedOwed: { id: id("000b", "3b"), createdAt: at(3.32) },
   };
+  /** Two gateway errors, each one line under 160 characters — quoted whole. */
+  const errors = {
+    notReady: "submit mediator_affirmation: the node answered 1010 (Invalid Transaction): the settlement is not yet affirmed by both parties",
+    noSeat: "submit mediator_affirmation: the node answered 1010 (Invalid Transaction): the mediator key holds no seat on this asset",
+  };
+  const mediateJob = (verdict: { id: string }, outcome: "approved" | "rejected", job: Omit<JobSpec, "kind" | "side" | "verdict" | "params">): JobSpec => ({
+    kind: "mediate", side: null, verdict: verdict.id, params: { verdictId: verdict.id, outcome }, ...job,
+  });
   const settlements: Record<DeskSettlements, DeskSettlementSpec> = {
     sReferred: {
       id: id("000c", "41"), ref: ref("41"), origin: "platform", state: "pending", disposition: null, order: "oReferred", linked: null,
@@ -691,10 +725,7 @@ function deskWorld(w: {
     sAffirmed: {
       id: id("000c", "44"), ref: ref("44"), origin: "platform", state: "settled", disposition: null, order: "oAffirmed", linked: "vDecideAffirmed",
       createdAt: at(1.55), settledAt: at(1.9), leg: w.finalised("riverside", "tom", 40n), evidence: w.sixSteps(8_300_040n, at(1.7)),
-      jobs: [{
-        kind: "mediate", side: null, verdict: verdicts.vDecideAffirmed.id, params: { verdictId: verdicts.vDecideAffirmed.id, outcome: "approved" },
-        state: "done", attempts: 1, lastError: null, createdAt: at(1.66),
-      }],
+      jobs: [mediateJob(verdicts.vDecideAffirmed, "approved", { state: "done", attempts: 1, lastError: null, createdAt: at(1.66) })],
     },
     sCleared: {
       id: id("000c", "45"), ref: ref("45"), origin: "platform", state: "pending", disposition: null, order: "oCleared", linked: "invest",
@@ -731,10 +762,7 @@ function deskWorld(w: {
         { step: "receiver_revert_affirmation", block: 8_300_105n, events: "ConfidentialAssets(ReceiverAffirmationReverted", observedAt: at(1.82) },
       ],
       jobs: [
-        {
-          kind: "mediate", side: null, verdict: verdicts.vDecideRefused.id, params: { verdictId: verdicts.vDecideRefused.id, outcome: "rejected" },
-          state: "done", attempts: 1, lastError: null, createdAt: at(1.46),
-        },
+        mediateJob(verdicts.vDecideRefused, "rejected", { state: "done", attempts: 1, lastError: null, createdAt: at(1.46) }),
         { kind: "revert", side: "sender", state: "done", attempts: 1, lastError: null, createdAt: at(1.61) },
         { kind: "revert", side: "receiver", state: "done", attempts: 1, lastError: null, createdAt: at(1.62) },
       ],
@@ -743,10 +771,43 @@ function deskWorld(w: {
       id: id("000c", "4b"), ref: ref("4b"), origin: "platform", state: "pending", disposition: null, order: "oClearedPreW1", linked: "invest",
       createdAt: at(2.85), leg: awaitingMediator("riverside", "tom", 12n), evidence: affirmedSteps(8_300_110n, at(2.86)),
     },
+    sAffirmedQueued: {
+      // THE FAILED ATTEMPT LINKED THE VERDICT BEFORE IT FAILED TO SIGN; the live job signs it next.
+      id: id("000c", "4c"), ref: ref("4c"), origin: "platform", state: "pending", disposition: null, order: "oAffirmedQueued", linked: "vDecideAffirmedQueued",
+      createdAt: at(3.02), leg: awaitingMediator("riverside", "tom", 6n), evidence: affirmedSteps(8_300_120n, at(3.025)),
+      jobs: [
+        // THE DECOY FIRST AND LATER (rule 16): heap order and newest-first both reach the failed row.
+        mediateJob(verdicts.vDecideAffirmedQueued, "approved", { state: "failed", attempts: 3, lastError: errors.notReady, createdAt: at(3.08) }),
+        mediateJob(verdicts.vDecideAffirmedQueued, "approved", { state: "queued", attempts: 0, lastError: null, createdAt: at(3.05) }),
+      ],
+    },
+    sAffirmedFailed: {
+      id: id("000c", "4d"), ref: ref("4d"), origin: "platform", state: "pending", disposition: null, order: "oAffirmedFailed", linked: "vDecideAffirmedFailed",
+      createdAt: at(3.105), leg: awaitingMediator("riverside", "tom", 7n), evidence: affirmedSteps(8_300_140n, at(3.106)),
+      jobs: [mediateJob(verdicts.vDecideAffirmedFailed, "approved", { state: "failed", attempts: 3, lastError: errors.noSeat, createdAt: at(3.13) })],
+    },
+    sAffirmedUnraised: {
+      id: id("000c", "4e"), ref: ref("4e"), origin: "platform", state: "pending", disposition: null, order: "oAffirmedUnraised", linked: null,
+      createdAt: at(3.205), leg: awaitingMediator("riverside", "tom", 8n), evidence: affirmedSteps(8_300_150n, at(3.206)),
+    },
+    sRefusedOwed: {
+      id: id("000c", "4f"), ref: ref("4f"), origin: "platform", state: "rejected", disposition: null, order: "oRefusedOwed", linked: "vDecideRefusedOwed",
+      createdAt: at(3.305), rejectedAt: at(3.36), leg: { from: "riverside", to: "ivy", amount: 9n, sender: "affirmed", receiver: "affirmed", mediator: "rejected" },
+      evidence: [
+        ...affirmedSteps(8_300_130n, at(3.306)),
+        { step: "mediator_affirmation", block: 8_300_133n, events: "SettlementStatusUpdated, ConfidentialAssets(MediatorRejected", observedAt: at(3.36) },
+      ],
+      jobs: [
+        mediateJob(verdicts.vDecideRefusedOwed, "rejected", { state: "done", attempts: 1, lastError: null, createdAt: at(3.33) }),
+        { kind: "revert", side: "sender", state: "queued", attempts: 0, lastError: null, createdAt: at(3.37) },
+        { kind: "revert", side: "receiver", state: "queued", attempts: 0, lastError: null, createdAt: at(3.37) },
+      ],
+    },
   };
   /** Inserted in an order that is neither their age nor their ids' (rule 16). */
   const insertOrder: readonly DeskSettlements[] = [
-    "sBeforeW1", "sRefuseTarget", "sAffirmed", "sReferred", "sExternal", "sClearedPreW1", "sRefused", "sHoldExpired", "sLapsed", "sHeld", "sCleared",
+    "sBeforeW1", "sRefuseTarget", "sAffirmedUnraised", "sAffirmed", "sReferred", "sRefusedOwed", "sExternal", "sClearedPreW1", "sRefused",
+    "sAffirmedQueued", "sHoldExpired", "sLapsed", "sAffirmedFailed", "sHeld", "sCleared",
   ];
   /**
    * B's new seats, with their ids. Priya's mediator seat on B is the base
@@ -780,18 +841,41 @@ function deskWorld(w: {
     oLapsed: { id: id("0013", "08"), outcome: "referred" },
     oRefuseTarget: { id: id("0013", "09"), outcome: "referred" },
     oClearedPreW1: { id: id("0013", "0a"), outcome: "cleared" },
+    oAffirmedQueued: { id: id("0013", "0c"), outcome: "referred" },
+    oAffirmedFailed: { id: id("0013", "0d"), outcome: "referred" },
+    oAffirmedUnraised: { id: id("0013", "0e"), outcome: "referred" },
+    oRefusedOwed: { id: id("0013", "0f"), outcome: "referred" },
   };
+  /** Every decision is Priya's, under her mediator seat on B; each names its second run and its own verdict. */
   const decisions = {
     sAffirmed: {
-      id: id("0015", "01"), verdict: "vDecideAffirmed" as const, act: "affirm" as const, reason: "DECISION_REVIEWED_NO_CONCERN",
+      id: id("0015", "01"), settleVerdict: "vSettleAffirmed", verdict: "vDecideAffirmed", act: "affirm", reason: "DECISION_REVIEWED_NO_CONCERN",
       note: "checked against the register", decidedAt: at(1.65),
     },
     sRefused: {
-      id: id("0015", "02"), verdict: "vDecideRefused" as const, act: "refuse" as const, reason: "DECISION_SOURCE_OF_FUNDS_UNCLEAR",
+      id: id("0015", "02"), settleVerdict: "vSettleRefused", verdict: "vDecideRefused", act: "refuse", reason: "DECISION_SOURCE_OF_FUNDS_UNCLEAR",
       note: "the source of funds was not shown", decidedAt: at(1.45),
     },
-  };
-  return { offerings, lee, orders, verdicts, settlements, insertOrder, seats, holds, referrals, decisions };
+    sAffirmedQueued: {
+      id: id("0015", "03"), settleVerdict: "vSettleAffirmedQueued", verdict: "vDecideAffirmedQueued", act: "affirm", reason: "DECISION_COUNTERPARTY_KNOWN",
+      note: "known to the registrar", decidedAt: at(3.04),
+    },
+    sAffirmedFailed: {
+      id: id("0015", "04"), settleVerdict: "vSettleAffirmedFailed", verdict: "vDecideAffirmedFailed", act: "affirm", reason: "DECISION_AMOUNT_JUSTIFIED",
+      note: "within the investor's stated means", decidedAt: at(3.12),
+    },
+    sAffirmedUnraised: {
+      id: id("0015", "05"), settleVerdict: "vSettleAffirmedUnraised", verdict: "vDecideAffirmedUnraised", act: "affirm", reason: "DECISION_REVIEWED_NO_CONCERN",
+      note: "nothing of concern", decidedAt: at(3.22),
+    },
+    sRefusedOwed: {
+      id: id("0015", "06"), settleVerdict: "vSettleRefusedOwed", verdict: "vDecideRefusedOwed", act: "refuse", reason: "DECISION_SANCTIONS_CONCERN",
+      note: "a name close to one on the list", decidedAt: at(3.32),
+    },
+  } satisfies Partial<Record<DeskSettlements, {
+    id: string; settleVerdict: keyof typeof verdicts; verdict: DecideVerdicts; act: "affirm" | "refuse"; reason: string; note: string; decidedAt: Date;
+  }>>;
+  return { offerings, lee, orders, verdicts, errors, settlements, insertOrder, seats, holds, referrals, decisions };
 }
 
 export type MediationWorld = ReturnType<typeof mediationWorld>;
@@ -1219,14 +1303,15 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
     );
   }
 
-  // THE TWO DECIDED CASES' VERDICTS — the rules' second run, then the person's —
+  // THE DECIDED CASES' VERDICTS — the rules' second run, then the person's —
   // before the settlements whose rows link the second.
   const priyaSeat = await liveSeat(owner, w, "b", "priya", "mediator");
-  for (const [key, decision] of Object.entries(desk.decisions) as [keyof typeof desk.decisions, (typeof desk.decisions)[keyof typeof desk.decisions]][]) {
+  const decided = Object.entries(desk.decisions) as [keyof typeof desk.decisions, (typeof desk.decisions)[keyof typeof desk.decisions]][];
+  for (const [key, decision] of decided) {
     const s = desk.settlements[key];
     const order = desk.orders[s.order as Exclude<DeskOrders, "oBeforeW1">];
     const subject = people[order.participation].id;
-    await plantVerdict(owner, H, key === "sAffirmed" ? desk.verdicts.vSettleAffirmed : desk.verdicts.vSettleRefused, {
+    await plantVerdict(owner, H, desk.verdicts[decision.settleVerdict], {
       subject, action: "SETTLE", allowed: true, reasons: [], ruleset: rulesets.order, reference: `settlement.judged:${s.id}`,
     });
     await plantVerdict(owner, H, desk.verdicts[decision.verdict], {
@@ -1247,7 +1332,7 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
         ? null
         : s.linked === "invest"
           ? { id: (order as NonNullable<typeof order>).verdict, allowed: true }
-          : { id: desk.verdicts[s.linked].id, allowed: s.linked === "vDecideAffirmed" };
+          : { id: desk.verdicts[s.linked].id, allowed: decided.some(([, decision]) => decision.verdict === s.linked && decision.act === "affirm") };
     await plantSettlement(owner, w, s, { tenant: H, chainAssetId: assets.b.chainId, orderId: order?.id ?? null, linked });
   }
   // THE ORDER'S REFUSAL, MIRRORED IN THE LEDGER — the posting a person's refusal makes (R-18).
@@ -1269,7 +1354,7 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
       [hold.id, H, desk.settlements[hold.settlement].id, priyaSeat, people.priya.id, hold.reason, hold.note, hold.expiresAt, hold.createdAt],
     );
   }
-  for (const [key, decision] of Object.entries(desk.decisions) as [keyof typeof desk.decisions, (typeof desk.decisions)[keyof typeof desk.decisions]][]) {
+  for (const [key, decision] of decided) {
     await owner.query(
       `insert into decisions (id, tenant_id, settlement_id, verdict_id, author_kind, seat_id, user_id, act, reason_code, note, decided_at)
        values ($1, $2, $3, $4, 'person', $5, $6, $7, $8, $9, $10)`,

@@ -40,6 +40,7 @@ import type {
   InterpreterCursor,
   JudgedExternalView,
   JudgedLegView,
+  MediateJobRead,
   RegisterPosition,
   ServiceHealth,
   SettlementState,
@@ -1296,6 +1297,18 @@ export class ChainSeam {
         .orderBy(asc(chainEvidence.blockNumber), asc(chainEvidence.observedAt));
       return latestPerStep(rows);
     });
+  }
+
+  /**
+   * A DECISION'S MEDIATE JOB, FOUND BY ITS REFERENCE — SPEC-0005 W1, addendum 2.
+   *
+   * COMMITTED RED (W1 commit 1b): a throwing stub, so the decoys that read it
+   * compile and fail on their own assertions; W1 commit 5 builds it.
+   */
+  async mediateJobFor(ref: SettlementRef, verdict: VerdictRef): Promise<MediateJobRead> {
+    void ref;
+    void verdict;
+    throw new Error("mediateJobFor is not built yet — W1 commit 5");
   }
 
   /**

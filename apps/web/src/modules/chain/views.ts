@@ -465,6 +465,31 @@ export interface AssetRevertJobView {
   readonly lastError: string | null;
 }
 
+/** One `mediate` job row as the outbox holds it — a decision's (SPEC-0005 W1, addendum 2). */
+export interface MediateJobView {
+  readonly id: string;
+  readonly state: "queued" | "running" | "done" | "failed";
+  readonly attempts: number;
+  readonly lastError: string | null;
+  readonly createdAt: Date;
+  readonly lastAttemptAt: Date | null;
+  readonly nextAttemptAt: Date | null;
+}
+
+/**
+ * A DECISION'S MEDIATE JOB, FOUND BY ITS REFERENCE — SPEC-0005 W1, addendum 2.
+ *
+ * `chain_jobs_idempotency_key` is PARTIAL — `(kind, domain_ref) WHERE state <>
+ * 'failed'` (0032) — so one reference can name a failed row and a live one:
+ * the live row is the job, and the failed rows are its history.
+ */
+export interface MediateJobRead {
+  /** The live row (`state <> 'failed'`, one at most by the key), or null where none is. */
+  readonly job: MediateJobView | null;
+  /** The failed rows under the same reference, newest first. */
+  readonly history: readonly MediateJobView[];
+}
+
 /**
  * EVERY SETTLEMENT OF ONE ASSET, OF BOTH ORIGINS — the Mediate tab's input
  * (SPEC-0005 C2, the charter's M-1 and M-2).
