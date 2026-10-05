@@ -313,8 +313,15 @@ export interface SettlementIntent {
    * reference travels in the job and is written on the row there — where the
    * composite FK `(tenant_id, verdict_id, verdict_allowed)` judges it at the
    * insert. This module carries it and never reads it (C28).
+   *
+   * ABSENT FOR A REFERRED ORDER (SPEC-0005 W1): an order under an offering that
+   * requires a mediator rides WITHOUT a verdict, so its settlement is born
+   * carrying none and the interpreter's `mediation_due` — both affirmed, a
+   * verdict present and allowed — can never fire for it. The first verdict it
+   * will carry is a person's (`DECIDE_SETTLEMENT`), linked when the mediate job
+   * that person's decision raised runs.
    */
-  readonly verdict: { readonly verdictId: string; readonly outcome: VerdictOutcome };
+  readonly verdict?: { readonly verdictId: string; readonly outcome: VerdictOutcome };
 }
 
 /**

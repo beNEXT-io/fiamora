@@ -441,8 +441,19 @@ export class ChainSeam {
         // THE ORDER'S VERDICT (chain chore 1, R-10), by reference and by its
         // named letter — ruling 26: never a bare boolean. The worker writes
         // both onto the settlement as it is born, where the FK judges them.
-        verdictId: intent.verdict.verdictId,
-        outcome: intent.verdict.outcome,
+        //
+        // BOTH KEYS OR NEITHER (SPEC-0005 W1) — the gateway's own rule, in
+        // `settle_verdict` (services/chain/gateway/src/chain.rs):
+        //
+        //     match (has("verdictId"), has("outcome")) {
+        //         (false, false) => Ok(None),
+        //         (true, true) => { … Ok(Some((verdict, outcome.allowed()))) }
+        //         _ => anyhow::bail!("a settle job's params carry half a verdict — …"),
+        //     }
+        //
+        // A REFERRED order carries neither, so its settlement is born with no
+        // verdict and nothing can sign it until a person decides.
+        ...(intent.verdict ? { verdictId: intent.verdict.verdictId, outcome: intent.verdict.outcome } : {}),
       });
     });
   }

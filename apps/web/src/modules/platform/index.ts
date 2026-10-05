@@ -17,6 +17,7 @@ import {
   memberships,
   offerings,
   orders,
+  referrals,
   seats,
   tenants,
   users,
@@ -4680,6 +4681,12 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
         // carries no entity of its own, and this is the one read that already
         // holds the offering under tenant context.
         legalEntityId: assets.legalEntityId,
+        // AND ITS MEDIATOR REQUIREMENT (SPEC-0005 W1), under the same context.
+        // Read with the rest because it cannot move: a live offering's
+        // requirement is pinned (0058's trigger), so what this read says is what
+        // the referral at acceptance below evaluates.
+        mediatorRequired: offerings.mediatorRequired,
+        mediatorRequirementReason: offerings.mediatorRequirementReason,
       })
       .from(offerings)
       .innerJoin(assets, eq(assets.id, offerings.assetId))
@@ -4827,13 +4834,18 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
       if (!healedVerdict) {
         throw new Error(`accepted order ${birth.id} names no readable verdict — the settle intent cannot carry one`);
       }
+      // AND THE REFERRAL RIDES THE HEAL (SPEC-0005 W1): the row the first pass
+      // wrote is read back — written now only if that pass died before it — so
+      // a retry never hands the gateway the INVEST verdict a person was meant
+      // to replace.
+      const healedReferral = await referralFor(standing, offering, birth.id, healedVerdict.id, input.userId);
       healedRaise = await raiseChainWork(
         standing,
         offering.assetId,
         offering.legalEntityId,
         birth.id,
         tokens,
-        { verdictId: healedVerdict.id, allowed: healedVerdict.allowed },
+        healedReferral.outcome === "cleared" ? { verdictId: healedVerdict.id, allowed: healedVerdict.allowed } : null,
       );
     }
     await recordDecided({
@@ -4954,15 +4966,19 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
   let chainRaise: ChainRaiseOutcome | null = null;
   if (status === "accepted") {
     await postConsideration(standing, offering.id, birth.id, consideration);
+    // THE REQUIREMENT SPEAKS (SPEC-0005 W1), after the acceptance and before
+    // the raise: one referral row per evaluation, cleared or referred.
+    const referral = await referralFor(standing, offering, birth.id, verdictId, input.userId);
     chainRaise = await raiseChainWork(
       standing,
       offering.assetId,
       offering.legalEntityId,
       birth.id,
       tokens,
-      // THE VERDICT JUST RECORDED, and the letter the engine gave it — the same
-      // value written into it above (chain chore 1, R-10).
-      { verdictId, allowed: outcome.allowed },
+      // CLEARED: the verdict just recorded rides, with the letter the engine
+      // gave it (chain chore 1, R-10). REFERRED: none — the settlement is born
+      // without one, and the first it carries is a person's.
+      referral.outcome === "cleared" ? { verdictId, allowed: outcome.allowed } : null,
     );
   }
 
@@ -4985,6 +5001,72 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
 /* ------------------------------------------------------------------ */
 /* SPEC-0003 step 6 — reads for the two audit surfaces                 */
 /* ------------------------------------------------------------------ */
+
+/**
+ * THE REQUIREMENT AT ACCEPTANCE — SPEC-0005 W1 (the brief's decisions; §10 as
+ * amended by erratum 0.2.7).
+ *
+ * An accepted order is REFERRED when the offering it was placed under requires
+ * a mediator, and CLEARED otherwise — an offering published before W1 states
+ * no requirement and clears. One row per evaluation, keyed on the ORDER: the
+ * gateway births the settlement minutes after this speaks, so the row cannot
+ * name it, and the queue resolves order → settlement as it already does.
+ *
+ * IDEMPOTENT ON THE ORDER. The first pass writes the row; the heal reads it
+ * back, and writes it only where the first pass died before it did — so one
+ * order is evaluated once, whatever retries follow. What the row says is the
+ * authority for the raise: cleared, the order's verdict rides; referred, none.
+ *
+ * A referral is recorded on the order's stream (`SettlementReferred`), keyed
+ * so the heal adds none. A cleared one is not an event: the order's own
+ * `OrderAccepted` already says everything a cleared order did.
+ */
+async function referralFor(
+  standing: ParticipantStanding,
+  offering: { id: string; mediatorRequired: boolean; mediatorRequirementReason: string | null },
+  orderId: string,
+  verdictId: string,
+  actorUserId: string,
+): Promise<{ id: string; outcome: "cleared" | "referred" }> {
+  const evaluated = offering.mediatorRequired ? "referred" : "cleared";
+  const row = await withTenant(standing.tenantId, async (tx) => {
+    const [written] = await tx
+      .insert(referrals)
+      .values({
+        tenantId: standing.tenantId,
+        orderId,
+        offeringId: offering.id,
+        outcome: evaluated,
+        // WHAT IT READ: the switch, the reason (null before W1) and the order's verdict.
+        detail: {
+          mediatorRequired: offering.mediatorRequired,
+          mediatorRequirementReason: offering.mediatorRequirementReason,
+          verdictId,
+        },
+      })
+      .onConflictDoNothing({ target: [referrals.tenantId, referrals.orderId] })
+      .returning({ id: referrals.id, outcome: referrals.outcome });
+    if (written) return written;
+    const [read] = await tx
+      .select({ id: referrals.id, outcome: referrals.outcome })
+      .from(referrals)
+      .where(eq(referrals.orderId, orderId))
+      .limit(1);
+    if (!read) throw new Error(`order ${orderId}'s referral neither wrote nor reads back`);
+    return read;
+  });
+  if (row.outcome === "referred") {
+    await recordEvent({
+      tenantId: standing.tenantId,
+      stream: `order:${orderId}`,
+      type: "SettlementReferred",
+      payload: { orderId, offeringId: offering.id, referralId: row.id, reason: offering.mediatorRequirementReason },
+      actorUserId,
+      reference: `order.referred:${orderId}`,
+    });
+  }
+  return row;
+}
 
 /**
  * THE CHAIN WORK AN ACCEPTED ORDER RAISES — SPEC-0004 C7 and C32.
@@ -5043,8 +5125,11 @@ async function raiseChainWork(
    * R-10). It rides the settle intent to the gateway, which writes it on the
    * settlement as the row is born, FK-checked; the interpreter later raises the
    * mediator's affirmation against it once both parties have affirmed.
+   *
+   * NULL FOR A REFERRED ORDER (SPEC-0005 W1): the intent then carries no
+   * verdict, and the settlement is born without one.
    */
-  verdict: { verdictId: string; allowed: boolean },
+  verdict: { verdictId: string; allowed: boolean } | null,
 ): Promise<ChainRaiseOutcome> {
   const seam = new ChainSeam();
   try {
@@ -5059,7 +5144,7 @@ async function raiseChainWork(
         legalEntityId,
         legs: [{ participationId: standing.participationId, tokens }],
         // NAMED, NEVER A BARE BOOLEAN (ruling 26): the letter the verdict holds.
-        verdict: { verdictId: verdict.verdictId, outcome: verdict.allowed ? "approved" : "rejected" },
+        ...(verdict ? { verdict: { verdictId: verdict.verdictId, outcome: verdict.allowed ? "approved" : "rejected" } as const } : {}),
       },
     );
     return {
