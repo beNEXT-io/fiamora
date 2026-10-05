@@ -1086,11 +1086,15 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     );
     expect(accounts.rows).toEqual([{ issuer: 1, investor: 1 }]);
 
-    // THE DRAFT TRANCHE ON B, which exists only in this layer.
+    // THE DRAFT TRANCHE ON B, which exists only in this layer — and, since W1
+    // (commit 7, declared), the live offering at required beside it (test 10).
     const tranche = (
-      await c1dOwner.query(`select id, status, ruleset_version from offerings where asset_id = $1`, [C1D_ASSET.B])
+      await c1dOwner.query(`select id, status, ruleset_version from offerings where asset_id = $1 order by created_at`, [C1D_ASSET.B])
     ).rows;
-    expect(tranche).toEqual([{ id: c1dId("0013", "01"), status: "draft", ruleset_version: VERSION }]);
+    expect(tranche).toEqual([
+      { id: c1dId("0013", "01"), status: "draft", ruleset_version: VERSION },
+      { id: c1dId("0019", "01"), status: "live", ruleset_version: VERSION },
+    ]);
 
     const settlements = (
       await c1dOwner.query(
@@ -1101,9 +1105,10 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
            left join orders o on o.id = s.order_id
            left join participations p on p.user_id = $2 and p.id = o.participation_id
            left join verdicts v on v.id = s.verdict_id
-          where s.chain_asset_id = $1
+          where s.chain_asset_id = $1 and s.id = any($3::uuid[])
           order by s.created_at`,
-        [asset.id, tom],
+        // C1D's FOUR — W1's four cases on B are test 10's (W1 commit 7, declared).
+        [asset.id, tom, ["01", "02", "03", "04"].map((n) => c1dId("0015", n))],
       )
     ).rows;
     expect(settlements.map((s) => [s.origin, s.domain_state, s.ingest_disposition, s.verdict_action, s.verdict_allowed])).toEqual([
@@ -1212,7 +1217,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(second.report.chain.planted).toEqual([]);
   });
 
-  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 200 · in positions 0, five evidence steps missing, one side's revert not completed — seven exceptions, every one open (addendum 1's numbers, and addendum 2's fifth step)", async () => {
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed — seven exceptions, every one open (addendum 1's numbers, addendum 2's fifth step, and W1's four cases, which owe none)", async () => {
     await setUp();
     await c1dRun("plant");
     const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
@@ -1222,17 +1227,29 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       const audit = await readAudit(desk, C1D_ASSET.B);
       expect(audit.tokenised).toBe(true);
       // THE CASE THE FOURTH FIGURE EXISTS FOR: the register carries none of the 200 settled.
+      // W1 (commit 7, declared): its affirmed 100 is settled too, and covered —
+      // by a person's decision, named for what it was.
       expect(audit.supply).toEqual({
-        declared: 1000n, chainReported: 1000n, settled: 200n, inPositions: 0n, agree: false, disagreements: ["positions-vs-settled"],
+        declared: 1000n, chainReported: 1000n, settled: 300n, inPositions: 0n, agree: false, disagreements: ["positions-vs-settled"],
       });
-      expect(audit.coverage).toMatchObject({ settled: 1, covered: 1, rows: [{ tokens: 200n, kind: "settlement-time", covered: true }] });
+      expect(audit.coverage).toMatchObject({
+        settled: 2,
+        covered: 2,
+        rows: [
+          { tokens: 200n, kind: "settlement-time", covered: true },
+          { tokens: 100n, kind: "person", covered: true, decidedBy: "Priya S.", offering: "Riverside Loan Notes — Series 2" },
+        ],
+      });
       // BY SIDE (addendum 2, ruling 3): Tom's account is ours, so his sender side owes the revert — its own job, `:sender`.
       expect(audit.refusals.map((r) => [r.tokens, r.revert, r.sides.map((x) => [x.side, x.revert, x.job?.lastError ?? null])])).toEqual([
         [50n, "not-completed", [["sender", "not-completed", "no recorded mediator seat"]]],
         [30n, "completed", [["sender", "completed", null]]],
+        // W1's REFUSAL: both sides ours and affirmed, both reverted (I-7).
+        [60n, "completed", [["sender", "completed", null], ["receiver", "completed", null]]],
       ]);
       // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6): the reverted external expects Tom's affirmation too.
-      expect(audit.evidence).toMatchObject({ settlements: 4, expected: 11, present: 6 });
+      // W1's four cases carry every step they imply: 18 of 18.
+      expect(audit.evidence).toMatchObject({ settlements: 8, expected: 29, present: 24 });
       const [pending, settled, rejected, reverted] = ["01", "02", "03", "04"].map((n) => c1dId("0015", n));
       expect(
         audit.exceptions.map((x) => [
@@ -1272,14 +1289,26 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     } finally {
       client.release();
     }
+    // C1D's ROWS AND W1's (commit 7, declared): W1's four cases bring 18
+    // evidence rows, 8 jobs, 4 legs and settlements, 4 orders, 8 verdicts (four
+    // INVEST, two SETTLE, two DECIDE_SETTLEMENT), its offering and the offering's
+    // ledger account, 10 ledger legs (four `order.accepted`, one `order.refused`),
+    // 4 referrals, 2 decisions and a hold.
     expect(swept.removed).toEqual({
-      chain_evidence: 6,
-      chain_jobs: 9,
-      chain_settlement_legs: 4,
-      chain_settlements: 4,
-      orders: 2,
-      verdicts: 5,
-      offerings: 1,
+      decisions: 2,
+      holds: 1,
+      referrals: 4,
+      ledger_entries: 10,
+      ledger_accounts: 1,
+      chain_evidence: 24,
+      chain_jobs: 17,
+      chain_settlement_legs: 8,
+      chain_settlements: 8,
+      orders: 6,
+      verdicts: 13,
+      offerings: 2,
+      // NONE HERE: no person acted on this namespace's cases (a person's act writes the act's events).
+      events: 0,
       chain_investor_accounts: 1,
       chain_issuer_accounts: 1,
       chain_asset_seats: 1,
@@ -1294,16 +1323,16 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // NOT ZERO, BY DIFFERENCE: test 3's real order — click 8's — raised a
     // `provision_investor_account` job for Tom, as every accepted order does.
     // It is not the layer's, and the sweep leaves it.
-    expect(after.chain_jobs).toBe(before.chain_jobs - 9);
+    expect(after.chain_jobs).toBe(before.chain_jobs - 17);
     // Only B's row goes: the table holds nothing else of this namespace.
     expect(after.chain_assets).toBe(before.chain_assets - 1);
     // The platform layer and the people: exactly as they were.
     for (const table of ["kyc_cases", "participations", "invitations", "rulesets", "marketplaces", "users", "events"]) {
       expect(after[table], table).toBe(before[table]);
     }
-    expect(after.offerings).toBe(before.offerings - 1);
-    expect(after.verdicts).toBe(before.verdicts - 5);
-    expect(after.orders).toBe(before.orders - 2);
+    expect(after.offerings).toBe(before.offerings - 2);
+    expect(after.verdicts).toBe(before.verdicts - 13);
+    expect(after.orders).toBe(before.orders - 6);
 
     // And it plants again.
     const again = await c1dRun("plant");
