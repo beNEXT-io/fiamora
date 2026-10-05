@@ -62,6 +62,7 @@ import {
   multiplyMoney,
   parseMoney,
   post,
+  readStream,
   recordEvent,
 } from "@/modules/ledger";
 
@@ -840,6 +841,23 @@ export async function displayNameOf(userId: string): Promise<string | null> {
   return row?.displayName ?? null;
 }
 
+/**
+ * People by id, as a desk names them — the display name, else the address
+ * (SPEC-0005 W1). `users` carries no RLS (0001), as `displayNameOf` reads it.
+ * One read for the desk's new surfaces; the three that predate it
+ * (`listAssetSeats`, `caseNames`, `readAudit`) each hold a copy of the same
+ * three lines, flagged to converge here (rule 9).
+ */
+async function peopleNamed(userIds: readonly string[]): Promise<Map<string, string>> {
+  const wanted = [...new Set(userIds)];
+  if (wanted.length === 0) return new Map();
+  const rows = await db
+    .select({ id: users.id, email: users.email, displayName: users.displayName })
+    .from(users)
+    .where(inArray(users.id, wanted));
+  return new Map(rows.map((person) => [person.id, person.displayName ?? person.email]));
+}
+
 /* ------------------------------------------------------------------ */
 /* The asset page: the resolver, the strip, the offerings, the tabs   */
 /* (SPEC-0005 C1c)                                                     */
@@ -999,6 +1017,51 @@ export interface AssetOffering {
   /** The marketplace's name. */
   marketplace: string;
   status: (typeof offerings.$inferSelect)["status"];
+  /** The mediator requirement as published (SPEC-0005 W1); null on a draft, whose requirement is chosen when it publishes. */
+  requirement: OfferingRequirement | null;
+}
+
+/** Who pinned a requirement and when — the `OfferingPublished` event's actor and clock. */
+export interface RequirementPin {
+  by: string;
+  at: Date;
+}
+
+/**
+ * AN OFFERING'S MEDIATOR REQUIREMENT, AS PUBLISHED (SPEC-0005 W1). An offering
+ * published before W1 stated none: its columns hold their defaults, and the
+ * absent reason is what says so. The pin is null where no `OfferingPublished`
+ * event names the offering — a row planted by hand, never a publish.
+ */
+export type OfferingRequirement =
+  | { kind: "required"; reason: string; pin: RequirementPin | null }
+  | { kind: "not-required"; reason: string; pin: RequirementPin | null }
+  | { kind: "before-w1" };
+
+/** The requirement a published offering's row and its publication event say. */
+function requirementOf(row: { mediatorRequired: boolean; mediatorRequirementReason: string | null }, pin: RequirementPin | null): OfferingRequirement {
+  if (row.mediatorRequirementReason === null) return { kind: "before-w1" };
+  return { kind: row.mediatorRequired ? "required" : "not-required", reason: row.mediatorRequirementReason, pin };
+}
+
+/**
+ * WHO PINNED EACH OFFERING'S REQUIREMENT, AND WHEN — from its `OfferingPublished`
+ * event, read through `ledger`'s door (`events` is ledger's table) under the
+ * tenant, and the actor named as the desk names people.
+ */
+async function requirementPins(tenantId: string, offeringIds: readonly string[]): Promise<Map<string, RequirementPin>> {
+  const published = new Map<string, { actorUserId: string | null; at: Date }>();
+  for (const offeringId of offeringIds) {
+    const event = (await readStream(tenantId, `offering:${offeringId}`)).find((row) => row.type === "OfferingPublished");
+    if (event) published.set(offeringId, { actorUserId: event.actorUserId, at: event.createdAt });
+  }
+  const names = await peopleNamed([...published.values()].flatMap((row) => (row.actorUserId ? [row.actorUserId] : [])));
+  const pins = new Map<string, RequirementPin>();
+  for (const [offeringId, row] of published) {
+    const by = row.actorUserId ? names.get(row.actorUserId) : undefined;
+    if (by) pins.set(offeringId, { by, at: row.at });
+  }
+  return pins;
 }
 
 /**
@@ -1015,14 +1078,30 @@ export async function listAssetOfferings(desk: Desk, assetId: string): Promise<A
   const input = parse(deskSchema, desk);
   const id = parse(z.string().uuid(), assetId);
 
-  return withTenant(input.tenantId, (tx) =>
+  const rows = await withTenant(input.tenantId, (tx) =>
     tx
-      .select({ id: offerings.id, name: offerings.name, marketplace: marketplaces.name, status: offerings.status })
+      .select({
+        id: offerings.id,
+        name: offerings.name,
+        marketplace: marketplaces.name,
+        status: offerings.status,
+        mediatorRequired: offerings.mediatorRequired,
+        mediatorRequirementReason: offerings.mediatorRequirementReason,
+      })
       .from(offerings)
       .innerJoin(marketplaces, eq(marketplaces.id, offerings.marketplaceId))
       .where(eq(offerings.assetId, id))
       .orderBy(offerings.createdAt, offerings.id),
   );
+  // THE PIN, where there is one to read: a reason stated at publication.
+  const pins = await requirementPins(
+    input.tenantId,
+    rows.filter((row) => row.status !== "draft" && row.mediatorRequirementReason !== null).map((row) => row.id),
+  );
+  return rows.map(({ mediatorRequired, mediatorRequirementReason, ...offering }) => ({
+    ...offering,
+    requirement: offering.status === "draft" ? null : requirementOf({ mediatorRequired, mediatorRequirementReason }, pins.get(offering.id) ?? null),
+  }));
 }
 
 /** The tabs, in the order the page shows them. */
@@ -2643,11 +2722,28 @@ const publishOfferingSchema = z.object({
    * refuses on far less important fields.
    */
   rulesetVersion: z.string().min(1).max(64),
+  /**
+   * Whether a mediator reviews every subscription under this offering
+   * (SPEC-0005 W1; D-1, ruled 5 October 2026). Required, with no default, for
+   * the ruleset's own reason: the requirement is the regime, and inferring it
+   * is exactly the ambient default this codebase refuses. Pinned beside the
+   * ruleset and never changed once live — a change of mind is a new offering.
+   */
+  mediatorRequired: z.boolean(),
+  /**
+   * The regime in the issuer's own words, EITHER WAY: a regulator asks why a
+   * review was not required as readily as why it was.
+   */
+  mediatorRequirementReason: z.string().trim().min(1).max(500),
 });
 
 export interface PublishOfferingResult {
   offeringId: string;
   rulesetVersion: string;
+  /** As pinned: on a repeat, the row's values, never the request's. */
+  mediatorRequired: boolean;
+  /** Null only for an offering published before W1, which stated none. */
+  mediatorRequirementReason: string | null;
 }
 
 /**
@@ -2691,6 +2787,8 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
         tokensOffered: offerings.tokensOffered,
         currency: offerings.currency,
         rulesetVersion: offerings.rulesetVersion,
+        mediatorRequired: offerings.mediatorRequired,
+        mediatorRequirementReason: offerings.mediatorRequirementReason,
       })
       .from(offerings)
       .where(eq(offerings.id, input.offeringId))
@@ -2700,12 +2798,20 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
     if (!offering) throw new UnknownOfferingError(input.offeringId);
 
     // Already live: return what was pinned. Re-running the sum would count this
-    // offering against itself and refuse a retry that changes nothing.
+    // offering against itself and refuse a retry that changes nothing — and
+    // the requirement it returns is the ROW'S, never the request's: a repeat
+    // that asked for something else is not a way to change it (W1).
     if (offering.status !== "draft") {
       if (!offering.rulesetVersion) {
         throw new InvalidRequestError("a published offering is missing its ruleset version");
       }
-      return { id: offering.id, rulesetVersion: offering.rulesetVersion, alreadyLive: true };
+      return {
+        id: offering.id,
+        rulesetVersion: offering.rulesetVersion,
+        mediatorRequired: offering.mediatorRequired,
+        mediatorRequirementReason: offering.mediatorRequirementReason,
+        alreadyLive: true,
+      };
     }
 
     // The serialisation point. Everything below reads a supply figure that
@@ -2797,12 +2903,26 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
       );
     }
 
+    // THE REGIME PINNED BESIDE ITS RULES, in the one write that makes the
+    // offering live (W1). The row is still a draft as this runs, so 0058's
+    // trigger lets it pass; from the next statement on, it refuses any change.
     await tx
       .update(offerings)
-      .set({ status: "live", rulesetVersion: selected.version })
+      .set({
+        status: "live",
+        rulesetVersion: selected.version,
+        mediatorRequired: input.mediatorRequired,
+        mediatorRequirementReason: input.mediatorRequirementReason,
+      })
       .where(eq(offerings.id, offering.id));
 
-    return { id: offering.id, rulesetVersion: selected.version, alreadyLive: false };
+    return {
+      id: offering.id,
+      rulesetVersion: selected.version,
+      mediatorRequired: input.mediatorRequired,
+      mediatorRequirementReason: input.mediatorRequirementReason,
+      alreadyLive: false,
+    };
   });
 
   await recordEvent({
@@ -2812,12 +2932,24 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
     // The pinned version, not the currently-active one: on the idempotent path
     // a newer ruleset may since have been activated, and the event must describe
     // the offering as it is rather than as the tenant is now configured.
-    payload: { offeringId: published.id, rulesetVersion: published.rulesetVersion },
+    // And the requirement beside it, as pinned (W1): the Issue tab reads who
+    // pinned it and when from this event.
+    payload: {
+      offeringId: published.id,
+      rulesetVersion: published.rulesetVersion,
+      mediatorRequired: published.mediatorRequired,
+      mediatorRequirementReason: published.mediatorRequirementReason,
+    },
     actorUserId: input.actorUserId,
     reference: `offering.published:${published.id}`,
   });
 
-  return { offeringId: published.id, rulesetVersion: published.rulesetVersion };
+  return {
+    offeringId: published.id,
+    rulesetVersion: published.rulesetVersion,
+    mediatorRequired: published.mediatorRequired,
+    mediatorRequirementReason: published.mediatorRequirementReason,
+  };
 }
 
 export interface LegalEntitySummary {

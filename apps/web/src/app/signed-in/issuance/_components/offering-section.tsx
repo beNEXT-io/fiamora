@@ -130,12 +130,24 @@ export function OfferingSection({
     const owned = await getTenantForUser(actor.userId);
     if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
 
+    // THE REQUIREMENT, STATED (SPEC-0005 W1): the issuer's switch and the
+    // regime in words, both required. A post without either is told so in its
+    // own words rather than as "check the form" — decided before the `try`,
+    // because `redirect()` throws and the `catch` below would swallow it.
+    const switched = formData.get("mediatorRequired");
+    const reason = String(formData.get("mediatorRequirementReason") ?? "").trim();
+    if ((switched !== "true" && switched !== "false") || reason === "") {
+      redirect("/signed-in/issuance?msg=offering_no_requirement");
+    }
+
     try {
       await publishOffering({
         tenantId: owned.id,
         actorUserId: actor.userId,
         offeringId: String(formData.get("offeringId") ?? ""),
         rulesetVersion: String(formData.get("rulesetVersion") ?? ""),
+        mediatorRequired: switched === "true",
+        mediatorRequirementReason: reason,
       });
     } catch (cause) {
       // B8's three successors under ADR-0016, told apart because they send an
@@ -288,6 +300,29 @@ export function OfferingSection({
                       </option>
                     ))}
                   </select>
+                  {/* THE MEDIATOR REQUIREMENT (SPEC-0005 W1), beside the
+                      ruleset and pinned with it: neither choice preselected,
+                      for the ruleset's reason — the regime is the issuer's to
+                      state, either way, never a default nobody picked. */}
+                  <fieldset className="flex items-center gap-2 text-xs">
+                    <legend className="sr-only">Mediator</legend>
+                    <label className="flex items-center gap-1">
+                      <input type="radio" name="mediatorRequired" value="true" required />
+                      a mediator is required
+                    </label>
+                    <label className="flex items-center gap-1">
+                      <input type="radio" name="mediatorRequired" value="false" required />
+                      not required
+                    </label>
+                  </fieldset>
+                  <input
+                    name="mediatorRequirementReason"
+                    required
+                    maxLength={500}
+                    aria-label="Why — the regime, in your words"
+                    placeholder="why — the regime, in your words"
+                    className="w-64 rounded border border-neutral-300 px-2 py-1 text-xs"
+                  />
                   <button
                     type="submit"
                     className="rounded border border-neutral-900 px-3 py-1 text-xs"

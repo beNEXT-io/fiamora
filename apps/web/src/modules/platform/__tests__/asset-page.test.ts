@@ -457,10 +457,12 @@ describe("the strip and the Issue tab's reads", () => {
     expect(both.rows).toEqual([{ asset_id: ASSET.walkthrough }, { asset_id: ASSET.riverside }]);
 
     expect(await listAssetOfferings(priyaAtHalford, ASSET.riverside)).toEqual([
-      { id: OFFERING.b, name: "C1c B Tranche", marketplace: VENUE.halford.name, status: "draft" },
+      // A DRAFT STATES NO REQUIREMENT YET (W1): it is chosen when it publishes.
+      { id: OFFERING.b, name: "C1c B Tranche", marketplace: VENUE.halford.name, status: "draft", requirement: null },
     ]);
     expect(await listAssetOfferings(priyaAtHalford, ASSET.walkthrough)).toEqual([
-      { id: OFFERING.a, name: "C1c A Tranche", marketplace: VENUE.halford.name, status: "live" },
+      // LIVE SINCE BEFORE W1: its columns at their defaults, so it stated none.
+      { id: OFFERING.a, name: "C1c A Tranche", marketplace: VENUE.halford.name, status: "live", requirement: { kind: "before-w1" } },
     ]);
     const zaraAtAbc = await resolveDesk(PERSON.zara, SLUG.abc);
     expect(await listAssetOfferings(zaraAtAbc, ASSET.cinecity)).toEqual([]);

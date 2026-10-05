@@ -108,6 +108,11 @@ export const BANNERS = {
     tone: "refusal",
     text: "Choose the ruleset this offering is judged against — a live offering permanently records the rules it was published under.",
   },
+  // SPEC-0005 W1 — the requirement is the regime, stated either way.
+  offering_no_requirement: {
+    tone: "refusal",
+    text: "Say whether a mediator reviews every subscription under this offering, and why, in your words — the requirement is pinned with the ruleset and never changes once live.",
+  },
   offering_supply: {
     tone: "refusal",
     text: "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",

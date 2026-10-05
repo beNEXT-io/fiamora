@@ -460,7 +460,8 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     const saidA = words(a);
     expect(saidA).toContain("C1c Page Walkthrough Holdings Ltd · ordinary shares · supply 5,000 · not yet tokenised");
     expect(a).not.toContain("Chain asset id");
-    expect(saidA).toContain(`C1c Page A Tranche · ${VENUE.name} · live`);
+    // PLANTED WITHOUT W1's COLUMNS, as every offering stood when 0058 ran: "not required (before W1)".
+    expect(saidA).toContain(`C1c Page A Tranche · ${VENUE.name} · live · mediator: not required (before W1)`);
     expect(a).not.toContain("C1c Page B Tranche");
 
     // C, under ABC's desk: no offerings yet, said so; no panel.

@@ -35,6 +35,16 @@ const TENANT_TWO = "2222bbbb-2222-4222-8222-222222222222";
 const ACTOR = "3333cccc-3333-4333-8333-333333333333";
 const OUTSIDER = "4444dddd-4444-4444-8444-444444444444";
 
+/**
+ * The requirement every publish states since SPEC-0005 W1 — a switch and the
+ * regime in words, required with no default. Not required, so each test
+ * below refuses or passes for its own reason and not for this one.
+ */
+const NOT_REQUIRED = {
+  mediatorRequired: false,
+  mediatorRequirementReason: "this offering's regime asks for no review of a subscription",
+} as const;
+
 describe("offerings", () => {
   let owner: Pool;
   let app: Pool;
@@ -288,6 +298,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId,
           rulesetVersion: "",
+          ...NOT_REQUIRED,
         }),
       ).rejects.toThrow(InvalidRequestError);
 
@@ -305,6 +316,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId,
           rulesetVersion: "1999-01-01.1",
+          ...NOT_REQUIRED,
         }),
       ).rejects.toThrow(UnknownRulesetError);
     });
@@ -324,6 +336,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId,
           rulesetVersion: ruleset,
+          ...NOT_REQUIRED,
         }),
       ).rejects.toThrow(RulesetNotSelectableError);
 
@@ -347,6 +360,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId,
           rulesetVersion: theirs,
+          ...NOT_REQUIRED,
         }),
       ).rejects.toThrow(UnknownRulesetError);
     });
@@ -370,12 +384,14 @@ describe("offerings", () => {
         actorUserId: ACTOR,
         offeringId: trancheA,
         rulesetVersion: professional,
+        ...NOT_REQUIRED,
       });
       await publishOffering({
         tenantId: TENANT_ONE,
         actorUserId: ACTOR,
         offeringId: trancheB,
         rulesetVersion: wider,
+        ...NOT_REQUIRED,
       });
 
       const { rows } = await owner.query(
@@ -397,6 +413,7 @@ describe("offerings", () => {
         actorUserId: ACTOR,
         offeringId,
         rulesetVersion: ruleset,
+        ...NOT_REQUIRED,
       });
 
       await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: ruleset });
@@ -426,7 +443,7 @@ describe("offerings", () => {
    */
   describe("P42: one published name per asset — live, paused or completed", () => {
     const publish = (offeringId: string, rulesetVersion: string) =>
-      publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion });
+      publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion, ...NOT_REQUIRED });
 
     it("refuses a second live offering of the asset under the same name, however cased or spaced", async () => {
       const ruleset = await aRuleset();
@@ -527,7 +544,7 @@ describe("offerings", () => {
       const offeringId = await aDraft(assetId, 100n);
 
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset }),
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED }),
       ).resolves.toBeTruthy();
     });
 
@@ -539,6 +556,7 @@ describe("offerings", () => {
         actorUserId: ACTOR,
         offeringId: await aDraft(assetId, 60n),
         rulesetVersion: ruleset,
+        ...NOT_REQUIRED,
       });
 
       const second = await aDraft(assetId, 41n, TENANT_ONE, "Series B");
@@ -548,6 +566,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId: second,
           rulesetVersion: ruleset,
+          ...NOT_REQUIRED,
         });
         expect.unreachable("should have refused");
       } catch (error) {
@@ -575,6 +594,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId: real,
           rulesetVersion: ruleset,
+          ...NOT_REQUIRED,
         }),
       ).resolves.toBeTruthy();
     });
@@ -588,6 +608,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId: first,
           rulesetVersion: ruleset,
+          ...NOT_REQUIRED,
         });
       await owner.query(`update offerings set status = 'paused' where id = $1`, [first]);
 
@@ -598,6 +619,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId: second,
           rulesetVersion: ruleset,
+          ...NOT_REQUIRED,
         }),
       ).rejects.toThrow(SupplyExceededError);
     });
@@ -628,7 +650,7 @@ describe("offerings", () => {
 
       const outcomes = await Promise.allSettled(
         drafts.map((offeringId) =>
-          publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset }),
+          publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED }),
         ),
       );
 
@@ -671,6 +693,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId: await aDraft(assetId, 60n),
           rulesetVersion: ruleset,
+          ...NOT_REQUIRED,
         }),
       ).resolves.toBeTruthy();
     });
@@ -687,7 +710,7 @@ describe("offerings", () => {
       const offeringId = await aDraft(assetId, 60n);
 
       try {
-        await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset });
+        await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED });
         expect.unreachable("should have refused a currency mismatch");
       } catch (error) {
         expect(error).toBeInstanceOf(OfferingCurrencyMismatchError);
@@ -716,7 +739,7 @@ describe("offerings", () => {
       await owner.query(`update assets set denomination_currency = 'EUR' where id = $1`, [assetId]);
 
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset }),
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED }),
       ).rejects.toThrow(OfferingCurrencyMismatchError);
     });
 
@@ -733,6 +756,7 @@ describe("offerings", () => {
           actorUserId: ACTOR,
           offeringId: await aDraft(assetId, 500n),
           rulesetVersion: ruleset,
+          ...NOT_REQUIRED,
         }),
       ).rejects.toThrow(OfferingCurrencyMismatchError);
     });
@@ -766,7 +790,7 @@ describe("offerings", () => {
       // Still publishes: the constraints refused the bad writes, and the good
       // row was never touched.
       await expect(
-        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset }),
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED }),
       ).resolves.toBeTruthy();
     });
   });
@@ -796,8 +820,8 @@ describe("offerings", () => {
       const assetId = await anAsset(1000n);
       const offeringId = await aDraft(assetId, 100n);
 
-      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset });
-      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset });
+      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED });
+      await publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED });
 
       const rows = await events("OfferingPublished");
       expect(rows).toHaveLength(1);

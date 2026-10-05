@@ -696,6 +696,9 @@ try {
       offeringId: offeringIdFrom(issuance),
       // Explicit, because publishing selects rather than inherits.
       rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", `Professional only ${runId}`),
+      // And the requirement beside it (SPEC-0005 W1): stated, as a person states it.
+      mediatorRequired: "false",
+      mediatorRequirementReason: "this tranche's regime asks for no review of a subscription",
     },
     issuanceUrl,
     { near: 'name="offeringId"' },
@@ -767,6 +770,8 @@ try {
       // The OTHER ruleset. The whole point: two live offerings of one asset,
       // each pinned to different rules.
       rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", widerLabel),
+      mediatorRequired: "false",
+      mediatorRequirementReason: "this tranche's regime asks for no review of a subscription",
     },
     issuanceUrl,
     { near: 'name="offeringId"' },

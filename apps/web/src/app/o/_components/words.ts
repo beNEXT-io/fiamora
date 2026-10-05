@@ -330,9 +330,21 @@ export function ghostLabel(tab: AssetTabId): string {
   return `${ASSET_WORDS.tabs[tab]} · ${ASSET_WORDS.noSeat}`;
 }
 
-/** An offering's line on the Issue tab: name · marketplace · status. */
+/**
+ * An offering's line on the Issue tab: name · marketplace · status, and once
+ * published its mediator requirement (SPEC-0005 W1) in one of three forms —
+ * required, with its reason and who pinned it when; not required, with its
+ * reason; or not required (before W1), for an offering that stated none. A
+ * draft's requirement is chosen when it publishes, so a draft's line has none.
+ */
 export function offeringLine(offering: AssetOffering): string {
-  return `${offering.name} · ${offering.marketplace} · ${offering.status}`;
+  const line = `${offering.name} · ${offering.marketplace} · ${offering.status}`;
+  const requirement = offering.requirement;
+  if (requirement === null) return line;
+  if (requirement.kind === "before-w1") return `${line} · mediator: not required (before W1)`;
+  if (requirement.kind === "not-required") return `${line} · mediator: not required — "${requirement.reason}"`;
+  const pinned = requirement.pin ? ` by ${requirement.pin.by}, ${stamp(requirement.pin.at)} UTC` : "";
+  return `${line} · mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
 }
 
 /** A chooser row's line: the membership, then the seats by role — or "no seat". */
