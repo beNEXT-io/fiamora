@@ -205,6 +205,12 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
     // moment the page changed shape.
     const matches = [...html.matchAll(/name="(\$ACTION_ID_[a-z0-9]+)"/g)];
     let actionId;
+    // WHERE THE CHOSEN FORM'S ACTION FIELD SITS — its form's body starts there.
+    // Not `html.indexOf(actionId)`: one action can serve several forms (SPEC-0005
+    // W1's Affirm, Refuse and Hold all post `actOnCase`), and the first
+    // occurrence of its id is the FIRST such form, whichever one was picked —
+    // so a Hold was posted with Affirm's hidden `act` (the W1 review's #7).
+    let actionAt;
 
     if (formIndex && typeof formIndex === "object" && formIndex.near) {
       const marker = html.indexOf(formIndex.near);
@@ -214,7 +220,9 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
       // The hidden action field is emitted at the top of its own form, so the
       // owning action is the last one declared before the marker.
       const before = matches.filter((m) => m.index < marker);
-      actionId = before.length ? before[before.length - 1][1] : undefined;
+      const owning = before.length ? before[before.length - 1] : undefined;
+      actionId = owning?.[1];
+      actionAt = owning?.index;
       if (!actionId) {
         throw new Error(`no server action precedes "${formIndex.near}" at ${formUrl}`);
       }
@@ -226,6 +234,7 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
           `no server-action field #${formIndex} in the form at ${formUrl} (found ${unique.length})`,
         );
       }
+      actionAt = html.indexOf(actionId);
     }
 
     const body = new FormData();
@@ -239,8 +248,8 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
     // markup entirely and every assertion would still have passed, while a real
     // invitee fell through to the issuer path. A test may drive a form; it may not
     // supply the form's own parts.
-    const formEnd = html.indexOf("</form>", html.indexOf(actionId));
-    const formBody = formEnd === -1 ? "" : html.slice(html.indexOf(actionId), formEnd);
+    const formEnd = html.indexOf("</form>", actionAt);
+    const formBody = formEnd === -1 ? "" : html.slice(actionAt, formEnd);
     for (const [, name, value] of formBody.matchAll(
       /<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g,
     )) {

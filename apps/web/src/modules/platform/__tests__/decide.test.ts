@@ -42,6 +42,7 @@ import { ownerPool } from "@/db/__tests__/helpers";
 import { UNDER_GATE } from "@/test/gate";
 import { HEARTBEAT_SQL, heartbeatRefusal } from "@/test/interpreter-cursor";
 import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
+import { post } from "@/modules/ledger";
 import { decide, resolveDesk } from "../index";
 
 const W = mediationWorld(
@@ -415,6 +416,91 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
         ["offering_subscription", "debit", "2250"],
         ["participant_commitment", "credit", "2250"],
       ]);
+    });
+
+    it("a refusal returns the acceptance AS POSTED — where none landed, nothing goes back and the money is owed; where it lands, exactly that comes back (the W1 review's #12)", async () => {
+      // THE ACCEPTANCE'S POSTING THAT HAS NOT LANDED — an order stands accepted
+      // while `submitOrder`'s resume still owes its posting — staged as the
+      // owner. A refusal recomputing the consideration from the order's terms
+      // would return money that was never taken.
+      await ready();
+      const order = D.orders.oHoldExpired;
+      const H = W.tenants.halford.id;
+      await owner.query(`delete from ledger_entries where tenant_id = $1 and reference like $2`, [H, `order.accepted:${order.id}#%`]);
+      const result = await act("priya", S.sHoldExpired.id, { act: "refuse", reasonCode: "DECISION_DOCUMENTS_MISSING", note: "no current documents" });
+      expect(result.owed, "the decision stands; the money is owed").toEqual({ raise: false, money: true });
+      expect(await legs(`order.refused:${order.id}`), "nothing returned that was never taken").toEqual([]);
+      expect(await footprint(S.sHoldExpired.id)).toMatchObject({ decisions: 1, jobs: 1 });
+
+      // THE ACCEPTANCE LANDS — at seven pence, deliberately NOT the order's
+      // terms (30 tokens), so the pair diverges (rule 20): a mirror returns what
+      // the ledger says was taken, and a recomputation could not produce 7.
+      await post({
+        tenantId: H,
+        reference: `order.accepted:${order.id}`,
+        kind: "order.accepted",
+        legs: [
+          { account: { kind: "participant_commitment", externalRef: W.participations.ivy.id }, direction: "debit", money: { amount: 7n, currency: "GBP" } },
+          { account: { kind: "offering_subscription", externalRef: D.offerings.required.id }, direction: "credit", money: { amount: 7n, currency: "GBP" } },
+        ],
+      });
+      await expect(act("priya", S.sHoldExpired.id, { act: "hold", reasonCode: "HOLD_ESCALATED" })).rejects.toMatchObject({ message: "decided already" });
+      expect((await legs(`order.refused:${order.id}`)).map((l) => [l.kind, l.external_ref, l.direction, l.amount, l.currency])).toEqual([
+        ["offering_subscription", D.offerings.required.id, "debit", "7", "GBP"],
+        ["participant_commitment", W.participations.ivy.id, "credit", "7", "GBP"],
+      ]);
+    });
+
+    it("a decision whose event was lost is given it by the next attempt — once, and in the DECIDER's name, whoever attempts (the W1 review's #6)", async () => {
+      // THE EVENT THAT NEVER LANDED, staged as the owner: the decision, its
+      // verdict and its job stand. Tom attempts — a mediator on B and no party
+      // to Ivy's order — so the event's author and the attempt's diverge.
+      await ready();
+      const s = S.sRefusedOwed;
+      const decision = D.decisions.sRefusedOwed;
+      const reference = `settlement.decided:${s.id}`;
+      await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, reference]);
+      for (const attempt of [1, 2]) {
+        await expect(act("tom", s.id, { act: "hold", reasonCode: "HOLD_ESCALATED" }), `attempt ${attempt}`).rejects.toMatchObject({
+          message: "decided already",
+          faults: [],
+        });
+      }
+      const { rows } = await owner.query(`select type, stream, actor_user_id, payload from events where tenant_id = $1 and reference = $2`, [
+        W.tenants.halford.id,
+        reference,
+      ]);
+      expect(rows).toEqual([
+        {
+          type: "SettlementDecided",
+          stream: `settlement:${s.id}`,
+          actor_user_id: W.people.priya.id,
+          payload: {
+            settlementId: s.id, decisionId: decision.id, verdictId: D.verdicts.vDecideRefusedOwed.id, act: "refuse",
+            reasonCode: "DECISION_SANCTIONS_CONCERN", seatId: await liveSeat(owner, W, "b", "priya", "mediator"), note: "a name close to one on the list",
+          },
+        },
+      ]);
+    });
+
+    it("a fault in what a decision owes is RETURNED, never swallowed — on the act's result, and on the refusal a later attempt meets (the W1 review's #3 and #6)", async () => {
+      // AN ACCEPTANCE THE LEDGER ITSELF WOULD REFUSE, staged as the owner: its
+      // credit leg moved to another currency, so its mirror cannot balance and
+      // `post` says so — a fault, not a refusal of the act.
+      await ready();
+      const order = D.orders.oHeld;
+      await owner.query(`update ledger_entries set currency = 'EUR' where tenant_id = $1 and reference = $2`, [
+        W.tenants.halford.id,
+        `order.accepted:${order.id}#credit`,
+      ]);
+      const result = await act("priya", S.sHeld.id, { act: "refuse", reasonCode: "DECISION_SANCTIONS_CONCERN" });
+      expect(result.owed).toEqual({ raise: false, money: true });
+      expect(result.faults).toEqual([expect.objectContaining({ name: "MixedCurrencyError" })]);
+      expect(await legs(`order.refused:${order.id}`)).toEqual([]);
+      await expect(act("priya", S.sHeld.id, { act: "hold", reasonCode: "HOLD_ESCALATED" })).rejects.toMatchObject({
+        message: "decided already",
+        faults: [expect.objectContaining({ name: "MixedCurrencyError" })],
+      });
     });
   });
 });

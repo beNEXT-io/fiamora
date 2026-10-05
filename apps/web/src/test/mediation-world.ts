@@ -1363,6 +1363,21 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
         decision.note, decision.decidedAt,
       ],
     );
+    // AND ITS EVENT, as `completeDecision` records one in the decider's name.
+    // A decision whose event was lost is a decoy's to stage, never the world's
+    // default: without these, every decided case here would already be one.
+    await owner.query(
+      `insert into events (tenant_id, stream, type, payload, actor_user_id, reference, created_at)
+       values ($1, $2, 'SettlementDecided', $3::jsonb, $4, $5, $6)`,
+      [
+        H, `settlement:${desk.settlements[key].id}`,
+        JSON.stringify({
+          settlementId: desk.settlements[key].id, decisionId: decision.id, verdictId: desk.verdicts[decision.verdict].id, act: decision.act,
+          reasonCode: decision.reason, seatId: priyaSeat, note: decision.note,
+        }),
+        people.priya.id, `settlement.decided:${desk.settlements[key].id}`, decision.decidedAt,
+      ],
+    );
   }
 }
 

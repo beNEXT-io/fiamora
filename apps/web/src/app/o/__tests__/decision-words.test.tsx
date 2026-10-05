@@ -71,6 +71,8 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
+import { SERVER_ERROR_SENTINEL } from "@/log";
+import { actOnCase } from "../[slug]/assets/[assetId]/actions";
 import AssetPage from "../[slug]/assets/[assetId]/page";
 
 const W = mediationWorld(
@@ -362,5 +364,32 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
       `40 tokens · ${truncate(S.sAffirmed.ref)} · decided by Priya P. (DECIDE_SETTLEMENT · allowed) — ${D.offerings.required.name} requires a mediator`,
     );
     expect(lines).toContain(`60 tokens · ${truncate(S.sRefused.ref)} · sender: revert completed · receiver: revert completed`);
+  });
+
+  it("a fault in what a decision owes is LOGGED by the act's action, as a fault — the page reads the owed sentence, and the cause is not swallowed between the module and the page (the W1 review's #3 and #6)", async () => {
+    // AN ACCEPTANCE THE LEDGER ITSELF WOULD REFUSE, staged as the owner, so the
+    // refusal's mirror cannot balance. Last in the file: it decides a case.
+    await ready();
+    await owner.query(`update ledger_entries set currency = 'EUR' where tenant_id = $1 and reference = $2`, [
+      W.tenants.halford.id,
+      `order.accepted:${D.orders.oRefuseTarget.id}#credit`,
+    ]);
+    who.userId = W.people.priya.id;
+    who.email = W.people.priya.email;
+    const form = new FormData();
+    for (const [field, value] of Object.entries({
+      slug: SLUG, assetId: B, settlementId: S.sRefuseTarget.id, act: "refuse", reasonCode: "DECISION_SANCTIONS_CONCERN", note: "", holdHours: "",
+    })) {
+      form.set(field, value);
+    }
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(actOnCase(form)).rejects.toThrow(`NEXT_REDIRECT /o/${SLUG}/assets/${B}?tab=mediate&case=${S.sRefuseTarget.id}&msg=money-owed`);
+      expect(errors.mock.calls).toEqual([
+        [`${SERVER_ERROR_SENTINEL} [platform] decide: completing the decision failed`, { name: "MixedCurrencyError", code: undefined, constraint: undefined }],
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
   });
 });

@@ -31,6 +31,52 @@
  */
 
 /**
+ * THE TABLES A RUN'S TENANTS ARE SWEPT FROM, children first — exported so the
+ * catalogue can be asked whether it agrees (`sweep-fixtures.test.mjs`).
+ *
+ * FK order. `participations` names an invitation and an invitation names a
+ * marketplace, both by composite same-tenant keys, so venues cannot go first.
+ * Tables absent from a given script's flow simply delete nothing. SPEC-0003
+ * step 5 put THREE tables in front of the rest, and getting that order wrong is
+ * not a quiet failure — it is a loud one wearing someone else's clothes.
+ * `orders` references `offerings`, `participations` AND `verdicts`, so leaving
+ * it out made the delete of all three fail, the sweep abort, and the NEXT run
+ * report "compiling a ruleset redirected to ruleset_exists" — a message about
+ * rulesets, caused by orders, three tables away. Children first, always.
+ *
+ * CHAIN TABLES FIRST (PR 7a). An accepted order now raises chain work, so
+ * `smoke` — which invests — writes `chain_jobs` where it never used to. This
+ * sweep learned about them the way the paragraph above describes: the delete
+ * of `tenants` failed on `chain_jobs_tenant_id_tenants_id_fk`, the sweep aborted
+ * mid-way, and the report said "swept 58, and then the sweep itself errored" —
+ * a message about tenants, caused by a table three steps away.
+ *
+ * AND THE THIRD TIME, CAUGHT BY THE CATALOGUE RATHER THAN BY A RUN (SPEC-0005
+ * W1's review): every accepted order writes a `referrals` row since W1 commit
+ * 4, and `referrals` names its order — so the delete of `orders` would have
+ * failed on `referrals_tenant_order_fk` at the first `pnpm chain`. The list was
+ * a mirror somebody had to remember to extend (rule 15); the test now reads
+ * every `tenant_id` column and every foreign key from the live catalogue and
+ * holds this list to both.
+ */
+export const SWEPT_TABLES = [
+  // THE DESK'S ROWS FIRST (W1): a decision and a hold name a settlement, a
+  // seat and a verdict.
+  "decisions", "holds",
+  "chain_evidence", "chain_asset_seats", "chain_holdings_events",
+  // JOBS BEFORE SETTLEMENTS — reversed by ruling 38's `chain_jobs.settlement_id`
+  // FK. The old order deletes a settlement a job still names, and the sweep
+  // aborts exactly as it did on `chain_jobs_tenant_id_tenants_id_fk`.
+  "chain_settlement_legs", "chain_jobs", "chain_settlements",
+  "chain_investor_accounts", "chain_issuer_accounts", "chain_account_states", "chain_assets",
+  // A REFERRAL BEFORE ITS ORDER AND ITS OFFERING (W1).
+  "ledger_entries", "ledger_accounts", "referrals", "orders",
+  "events", "verdicts", "kyc_cases", "participations", "invitations",
+  // A SEAT BEFORE ITS ASSET.
+  "offerings", "seats", "assets", "legal_entities", "rulesets", "marketplaces",
+];
+
+/**
  * @param {object} options
  * @param {string|undefined} options.url          MIGRATION_DATABASE_URL; absent → skip
  * @param {string} options.deleteEmailLike        narrow: what a run creates
@@ -90,34 +136,9 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
       swept += result.rowCount ?? 0;
     };
 
-    // FK order. `participations` names an invitation and an invitation names a
-    // marketplace, both by composite same-tenant keys, so venues cannot go
-    // first. Tables absent from a given script's flow simply delete nothing.
-    // SPEC-0003 step 5 put THREE tables in front of the rest, and getting that
-    // order wrong is not a quiet failure — it is a loud one wearing someone
-    // else's clothes. `orders` references `offerings`, `participations` AND
-    // `verdicts`, so leaving it out made the delete of all three fail, the sweep
-    // abort, and the NEXT run report "compiling a ruleset redirected to
-    // ruleset_exists" — a message about rulesets, caused by orders, three tables
-    // away. Children first, always.
-    // CHAIN TABLES FIRST (PR 7a). An accepted order now raises chain work, so
-    // `smoke` — which invests — writes `chain_jobs` where it never used to. This
-    // sweep learned about them the way the comment above describes: the delete of
-    // `tenants` failed on `chain_jobs_tenant_id_tenants_id_fk`, the sweep aborted
-    // mid-way, and the report said "swept 58, and then the sweep itself errored"
-    // — a message about tenants, caused by a table three steps away. Children
-    // first, always, and a sweep that does not know about a table is a sweep that
-    // blocks every run after it.
-    for (const table of ["chain_evidence", "chain_asset_seats", "chain_holdings_events",
-                         // JOBS BEFORE SETTLEMENTS — reversed by ruling 38's
-                         // `chain_jobs.settlement_id` FK. The old order deletes
-                         // a settlement a job still names, and the sweep aborts
-                         // exactly as it did on `chain_jobs_tenant_id_tenants_id_fk`.
-                         "chain_settlement_legs", "chain_jobs", "chain_settlements",
-                         "chain_investor_accounts", "chain_issuer_accounts", "chain_assets",
-                         "ledger_entries", "ledger_accounts", "orders",
-                         "events", "verdicts", "kyc_cases", "participations", "invitations",
-                         "offerings", "assets", "legal_entities", "rulesets", "marketplaces"]) {
+    // FK order, children first (`SWEPT_TABLES`): a sweep that does not know
+    // about a table is a sweep that blocks every run after it.
+    for (const table of SWEPT_TABLES) {
       await run(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenantIds]);
     }
     await run(`delete from memberships where user_id in (${mine})`, [deleteEmailLike]);

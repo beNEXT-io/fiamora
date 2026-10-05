@@ -60,7 +60,7 @@ import type {
   RejectEvidence,
   SettlementState,
 } from "@/modules/chain";
-import type { Money } from "@/modules/ledger";
+import type { AccountRef, Money } from "@/modules/ledger";
 import {
   assertCurrency,
   isOfferable,
@@ -4876,6 +4876,11 @@ const submitOrderSchema = z.object({
   clientRef: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
 });
 
+/** The reference an accepted order's consideration is posted under — one definition, the writer and the refusal that mirrors it. */
+function orderAcceptedReference(orderId: string): string {
+  return `order.accepted:${orderId}`;
+}
+
 /**
  * The posting an accepted order makes. Shared by the first pass and the resume,
  * so a healed order settles through exactly the code the original would have.
@@ -4888,7 +4893,7 @@ async function postConsideration(
 ): Promise<void> {
   await post({
     tenantId: standing.tenantId,
-    reference: `order.accepted:${orderId}`,
+    reference: orderAcceptedReference(orderId),
     kind: "order.accepted",
     legs: [
       {
@@ -6030,13 +6035,20 @@ export const DECIDE_REFUSALS = {
 } as const;
 export type DecideRefusalKey = keyof typeof DECIDE_REFUSALS;
 
-/** The act refused, at one gate, in that gate's sentence. Nothing is written before a refusal. */
+/**
+ * The act refused, at one gate, in that gate's sentence. Nothing is written
+ * before a refusal — save a decided case's own completion, which runs first
+ * and whose faults ride here so the caller can say them (no module logs).
+ */
 export class DecideRefusal extends Error {
   readonly name = "DecideRefusal";
   readonly key: DecideRefusalKey;
-  constructor(key: DecideRefusalKey, sentence?: string) {
+  /** What completing a decided case could not do, as caught — empty for every other refusal. */
+  readonly faults: readonly unknown[];
+  constructor(key: DecideRefusalKey, sentence?: string, faults: readonly unknown[] = []) {
     super(sentence ?? DECIDE_REFUSALS[key]);
     this.key = key;
+    this.faults = faults;
   }
 }
 
@@ -6074,6 +6086,23 @@ export interface DecideResult {
    * next attempt completes either; the case file says so meanwhile.
    */
   owed: { raise: boolean; money: boolean };
+  /**
+   * WHY, where a fault is the reason: each cause caught while completing the
+   * decision, returned rather than swallowed so the caller can log it — no
+   * module in this repo logs (`AppliedCaseOutcome.converged`'s rule).
+   */
+  faults: readonly unknown[];
+}
+
+/** A decision as its row records it — what completing it reads, and what its event says. */
+interface DecisionRecord {
+  id: string;
+  verdictId: string;
+  act: "affirm" | "refuse";
+  reasonCode: string;
+  seatId: string | null;
+  userId: string | null;
+  note: string | null;
 }
 
 /** The order behind a platform settlement, and the person who placed it. */
@@ -6124,11 +6153,13 @@ async function orderBehind(tenantId: string, orderId: string) {
  * hold stay open.
  * (4) A HOLD writes its row and raises nothing: a note for people, never a lock
  * on the chain. AN AFFIRM OR A REFUSE records `DECIDE_SETTLEMENT`, then the
- * decision row, then the mediate raise, then — for a refusal — the ledger's
- * mirror of the order's consideration (R-18). VERDICT, THEN ROW, THEN RAISE:
- * `recordVerdict`'s safety order. A failure after the verdict leaves a verdict
- * nobody acted on — inert — and what is owed is returned as owed, never thrown
- * as a fault: a refusal whose money did not post is loud, never a silent debit.
+ * decision row, then what the decision owes (`completeDecision`): its event,
+ * the mediate raise, and — for a refusal — the ledger's mirror of the order's
+ * acceptance as posted (R-18). VERDICT, THEN ROW, THEN RAISE: `recordVerdict`'s
+ * safety order. A failure after the verdict leaves a verdict nobody acted on —
+ * inert — and what is owed is returned as owed, with its cause among the
+ * faults, never thrown: a refusal whose money did not post is loud, never a
+ * silent debit.
  */
 export async function decide(desk: Desk, assetId: string, settlementId: string, request: DecideInput): Promise<DecideResult> {
   const scope = parse(deskSchema, desk);
@@ -6155,10 +6186,13 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
       ? (await new ChainSeam().settlementsOfAsset({ tenantId, assetId: asset.data })).find((row) => row.id === wanted.data)
       : undefined;
   const order = settlement?.origin === "platform" && settlement.orderId ? await orderBehind(tenantId, settlement.orderId) : null;
-  const [decided] = settlement
+  const [decided]: DecisionRecord[] = settlement
     ? await withTenant(tenantId, (tx) =>
         tx
-          .select({ verdictId: decisions.verdictId, act: decisions.act })
+          .select({
+            id: decisions.id, verdictId: decisions.verdictId, act: decisions.act, reasonCode: decisions.reasonCode,
+            seatId: decisions.seatId, userId: decisions.userId, note: decisions.note,
+          })
           .from(decisions)
           .where(eq(decisions.settlementId, settlement.id))
           .limit(1),
@@ -6178,8 +6212,12 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
     referral: referral?.outcome ?? null,
   });
   // A DECIDED CASE IS COMPLETED BEFORE IT IS REFUSED: whatever its decision
-  // still owes — the raise, a refusal's money — the next attempt finishes.
-  if (refusal === "decided" && settlement && decided && order) await completeDecision(tenantId, settlement, decided, order);
+  // still owes — its event, the raise, a refusal's money — the next attempt
+  // finishes, and what it could not do rides on the refusal.
+  if (refusal === "decided" && settlement && decided && order) {
+    const done = await completeDecision(tenantId, settlement, decided, order);
+    throw new DecideRefusal("decided", undefined, done.faults);
+  }
   if (refusal !== null) throw new DecideRefusal(refusal);
   if (!seat || !settlement || !order || !referral) throw new Error("the gates admitted an act whose facts are missing");
 
@@ -6229,7 +6267,7 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
     });
     return {
       act: "hold", settlementVerdictId: judged.verdictId, holdId: hold.id, verdictId: null, decisionId: null, mediateJobId: null,
-      owed: { raise: false, money: false },
+      owed: { raise: false, money: false }, faults: [],
     };
   }
 
@@ -6283,49 +6321,70 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
   );
   if (!row) throw new DecideRefusal("decided");
 
-  // THEN THE RAISE, AND FOR A REFUSAL THE MONEY — what the decision owes.
-  const done = await completeDecision(tenantId, settlement, { verdictId: recorded.verdictId, act }, order);
-
-  await recordEvent({
+  // THEN WHAT THE DECISION OWES — its event, the raise, and for a refusal the money.
+  const done = await completeDecision(
     tenantId,
-    stream: `settlement:${settlement.id}`,
-    type: "SettlementDecided",
-    payload: {
-      settlementId: settlement.id, decisionId: row.id, verdictId: recorded.verdictId, act,
-      reasonCode: input.reasonCode, seatId: seat.id, note,
+    settlement,
+    {
+      id: row.id, verdictId: recorded.verdictId, act, reasonCode: input.reasonCode, seatId: seat.id, userId: input.actorUserId,
+      note: note === "" ? null : note,
     },
-    actorUserId: input.actorUserId,
-    reference: `settlement.decided:${settlement.id}`,
-  });
+    order,
+  );
   return {
     act, settlementVerdictId: judged.verdictId, holdId: null, verdictId: recorded.verdictId, decisionId: row.id,
-    mediateJobId: done.jobId, owed: { raise: done.raiseOwed, money: done.moneyOwed },
+    mediateJobId: done.jobId, owed: { raise: done.raiseOwed, money: done.moneyOwed }, faults: done.faults,
   };
 }
 
 /**
- * WHAT A DECISION OWES, COMPLETED — the raise and, for a refusal, the money
- * (SPEC-0005 W1, addendum 2). Run in the act's own breath, and again by every
- * later attempt on a decided case, so a decision whose tail did not land is
- * finished by the next attempt rather than stranded. Both halves converge:
+ * WHAT A DECISION OWES, COMPLETED — its event, the raise and, for a refusal,
+ * the money (SPEC-0005 W1, addendum 2). Run in the act's own breath, and again
+ * by every later attempt on a decided case, so a decision whose tail did not
+ * land is finished by the next attempt rather than stranded. All three
+ * converge:
+ *
+ *   THE EVENT, `SettlementDecided` on the settlement's stream in the decider's
+ *   name, idempotent by its reference — so a decision whose event was lost is
+ *   given it, once, by the next attempt (the W1 review's #6), and the act's
+ *   failure sentence ("nothing was decided") stays true: nothing after the
+ *   decision row throws.
  *
  *   THE RAISE, only while the settlement waits, and only where no row under
  *   the decision's reference exists at all (`mediateJobFor`). A LIVE job is
  *   under way; a FAILED one is the chain's answer, and raising it again is not
  *   this act's to decide (R-17's vehicle is chain chore 2).
  *
- *   THE MONEY, for a refusal: the ledger's mirror of the order's
- *   consideration, idempotent by its reference — posted once, however often
- *   this runs.
+ *   THE MONEY, for a refusal: the ledger's mirror of the order's acceptance as
+ *   posted (`postRefusal`), idempotent by its reference — posted once, however
+ *   often this runs, and owed while there is nothing yet to mirror.
  *
- * A failure in either is returned as owed, never thrown: the decision stands.
+ * A failure in any is returned — as owed, and its cause among the faults —
+ * never thrown: the decision stands.
  */
 async function completeDecision(
   tenantId: string,
   settlement: AssetSettlementView,
-  decision: { verdictId: string; act: "affirm" | "refuse" },
-  order: Awaited<ReturnType<typeof orderBehind>>,
-): Promise<{ jobId: string | null; raiseOwed: boolean; moneyOwed: boolean }> {
+  decision: DecisionRecord,
+  order: { id: string },
+): Promise<{ jobId: string | null; raiseOwed: boolean; moneyOwed: boolean; faults: unknown[] }> {
+  const faults: unknown[] = [];
+  try {
+    await recordEvent({
+      tenantId,
+      stream: `settlement:${settlement.id}`,
+      type: "SettlementDecided",
+      payload: {
+        settlementId: settlement.id, decisionId: decision.id, verdictId: decision.verdictId, act: decision.act,
+        reasonCode: decision.reasonCode, seatId: decision.seatId, note: decision.note,
+      },
+      ...(decision.userId ? { actorUserId: decision.userId } : {}),
+      reference: `settlement.decided:${settlement.id}`,
+    });
+  } catch (cause) {
+    faults.push(cause);
+  }
+
   const seam = new ChainSeam();
   let jobId: string | null = null;
   let raiseOwed = false;
@@ -6343,19 +6402,21 @@ async function completeDecision(
         if (isAccepted(raised)) jobId = raised.job.id;
         else raiseOwed = true;
       }
-    } catch {
+    } catch (cause) {
       raiseOwed = true;
+      faults.push(cause);
     }
   }
   let moneyOwed = false;
   if (decision.act === "refuse") {
     try {
-      await postRefusal(tenantId, order);
-    } catch {
+      moneyOwed = !(await postRefusal(tenantId, order.id));
+    } catch (cause) {
       moneyOwed = true;
+      faults.push(cause);
     }
   }
-  return { jobId, raiseOwed, moneyOwed };
+  return { jobId, raiseOwed, moneyOwed, faults };
 }
 
 /** The reference a refused order's reversal is posted under — one definition, writer and reader alike. */
@@ -6365,26 +6426,33 @@ export function orderRefusedReference(orderId: string): string {
 
 /**
  * THE MIRROR OF `postConsideration` — a person's refusal returns the money
- * (SPEC-0005 W1, R-18). The legs of `order.accepted` reversed: the
- * participant's commitment credited, the offering's subscription debited, the
- * same consideration computed from the ORDER's own terms. Idempotent by its
- * reference, so it is posted once however many attempts reach it. The tokens
- * come back by the chain's revert (I-7); this is the money's half.
+ * (SPEC-0005 W1, R-18): the legs of `order.accepted` AS POSTED, each reversed —
+ * the participant's commitment credited, the offering's subscription debited.
+ * READ FROM THE LEDGER, NEVER RECOMPUTED from the order's terms (the W1
+ * review's #12): what goes back is exactly what was taken, and an acceptance
+ * whose posting has not landed — `submitOrder`'s resume still owes it — has
+ * nothing to mirror, so nothing goes back and the money stays owed until an
+ * attempt finds the posting. Idempotent by its reference, so it is posted once
+ * however many attempts reach it. The tokens come back by the chain's revert
+ * (I-7); this is the money's half.
+ *
+ * @returns whether the money went back — false when there was nothing to mirror.
  */
-async function postRefusal(
-  tenantId: string,
-  order: { id: string; participationId: string; offeringId: string; tokens: bigint; pricePerTokenMinor: bigint; currency: string },
-): Promise<void> {
-  const consideration = multiplyMoney(moneyFromMinorUnits(order.pricePerTokenMinor, order.currency), order.tokens);
+async function postRefusal(tenantId: string, orderId: string): Promise<boolean> {
+  const accepted = await readPostingGroup(tenantId, orderAcceptedReference(orderId));
+  if (accepted.length === 0) return false;
   await post({
     tenantId,
-    reference: orderRefusedReference(order.id),
+    reference: orderRefusedReference(orderId),
     kind: "order.refused",
-    legs: [
-      { account: { kind: "participant_commitment", externalRef: order.participationId }, direction: "credit", money: consideration },
-      { account: { kind: "offering_subscription", externalRef: order.offeringId }, direction: "debit", money: consideration },
-    ],
+    legs: accepted.map((leg) => ({
+      // `post` parses the kind against the ledger's own accounts; a stranger fails there, loudly.
+      account: { kind: leg.accountKind as AccountRef["kind"], externalRef: leg.externalRef },
+      direction: leg.direction === "debit" ? "credit" : "debit",
+      money: leg.money,
+    })),
   });
+  return true;
 }
 
 /** The reference a settlement's refusal is recorded under. ONE definition,

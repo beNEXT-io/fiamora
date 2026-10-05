@@ -22,7 +22,10 @@ import type { ActMessage } from "../../../_components/words";
  * NEVER A 500 FOR A REFUSAL: a gate's refusal comes back as its key, a desk
  * refusal as no seat, a malformed post as `invalid` — and the redirect is
  * decided OUTSIDE the `try`, because `redirect()` throws and a `catch` would
- * swallow it (CLAUDE.md). Only a fault is logged, and it reads `failed`.
+ * swallow it (CLAUDE.md). Only a fault is logged: one that stopped the act
+ * reads `failed`; one that left a decision owing something — its event, the
+ * raise, the money — rides back on the result or the refusal and is logged
+ * here, because `platform` returns causes and never logs them.
  */
 const actFields = z.object({
   slug: z.string().min(1).max(200),
@@ -64,6 +67,7 @@ export async function actOnCase(formData: FormData): Promise<void> {
       note,
       ...(act === "hold" && hours !== undefined ? { holdHours: hours } : {}),
     });
+    for (const fault of result.faults) logDriverError("platform", "decide: completing the decision", fault);
     message =
       result.act === "hold"
         ? "held"
@@ -75,8 +79,10 @@ export async function actOnCase(formData: FormData): Promise<void> {
               ? "affirmed"
               : "refused";
   } catch (cause) {
-    if (cause instanceof DecideRefusal) message = cause.key;
-    else if (cause instanceof DeskRefusal) message = "no-seat";
+    if (cause instanceof DecideRefusal) {
+      for (const fault of cause.faults) logDriverError("platform", "decide: completing the decision", fault);
+      message = cause.key;
+    } else if (cause instanceof DeskRefusal) message = "no-seat";
     else if (cause instanceof InvalidRequestError) message = "invalid";
     else {
       logDriverError("platform", "decide", cause);
