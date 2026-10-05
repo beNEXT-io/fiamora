@@ -127,6 +127,12 @@
  *   sAffirmedUnraised affirmed · no mediate job at all: the raise is owed.
  *   sRefusedOwed      refused · rejected, both reverts queued, and NO
  *                     `order.refused` posting: the money's return is owed.
+ *
+ * And two more of Ivy's, referred, pending and untouched, for addendum 3's
+ * decoys — each stages its own past on its case:
+ *
+ *   sDeadAttempt      a dead attempt's verdict, left with no row (#1).
+ *   sLapseAfterHold   held, then its investor's verification lapses (#4).
  */
 import type { Pool } from "pg";
 import { moneyFromMinorUnits, multiplyMoney, post } from "@/modules/ledger";
@@ -622,10 +628,10 @@ const affirmedSteps = (block: bigint, observedAt: Date): EvidenceSpec[] => [
 
 type DeskOrders =
   | "oReferred" | "oHeld" | "oHoldExpired" | "oAffirmed" | "oCleared" | "oBeforeW1" | "oLapsed" | "oRefuseTarget" | "oRefused"
-  | "oClearedPreW1" | "oAffirmedQueued" | "oAffirmedFailed" | "oAffirmedUnraised" | "oRefusedOwed";
+  | "oClearedPreW1" | "oAffirmedQueued" | "oAffirmedFailed" | "oAffirmedUnraised" | "oRefusedOwed" | "oDeadAttempt" | "oLapseAfterHold";
 type DeskSettlements =
   | "sReferred" | "sHeld" | "sHoldExpired" | "sAffirmed" | "sCleared" | "sBeforeW1" | "sExternal" | "sLapsed" | "sRefuseTarget" | "sRefused"
-  | "sClearedPreW1" | "sAffirmedQueued" | "sAffirmedFailed" | "sAffirmedUnraised" | "sRefusedOwed";
+  | "sClearedPreW1" | "sAffirmedQueued" | "sAffirmedFailed" | "sAffirmedUnraised" | "sRefusedOwed" | "sDeadAttempt" | "sLapseAfterHold";
 /** The person's verdicts the world plants — DECIDE_SETTLEMENT, one per decided case. */
 type DecideVerdicts =
   | "vDecideAffirmed" | "vDecideRefused" | "vDecideAffirmedQueued" | "vDecideAffirmedFailed" | "vDecideAffirmedUnraised" | "vDecideRefusedOwed";
@@ -685,6 +691,9 @@ function deskWorld(w: {
     oAffirmedFailed: { id: id("000a", "1d"), offering: "required", participation: "tom", tokens: 7n, createdAt: at(3.1), verdict: id("000b", "31") },
     oAffirmedUnraised: { id: id("000a", "1e"), offering: "required", participation: "tom", tokens: 8n, createdAt: at(3.2), verdict: id("000b", "32") },
     oRefusedOwed: { id: id("000a", "1f"), offering: "required", participation: "ivy", tokens: 9n, createdAt: at(3.3), verdict: id("000b", "33") },
+    // ADDENDUM 3's TWO: a case a dead attempt left a verdict on (#1), and one held before its investor's verification lapsed (#4).
+    oDeadAttempt: { id: id("000a", "20"), offering: "required", participation: "ivy", tokens: 11n, createdAt: at(3.4), verdict: id("000b", "3c") },
+    oLapseAfterHold: { id: id("000a", "21"), offering: "required", participation: "ivy", tokens: 13n, createdAt: at(3.5), verdict: id("000b", "3d") },
   };
   /** The two decided cases' verdicts: the rules' second run, then the person's decision the key signed against. */
   const verdicts = {
@@ -803,11 +812,20 @@ function deskWorld(w: {
         { kind: "revert", side: "receiver", state: "queued", attempts: 0, lastError: null, createdAt: at(3.37) },
       ],
     },
+    // ADDENDUM 3: referred, pending, undecided and unheld — each decoy stages its own past on it.
+    sDeadAttempt: {
+      id: id("000c", "50"), ref: ref("50"), origin: "platform", state: "pending", disposition: null, order: "oDeadAttempt", linked: null,
+      createdAt: at(3.45), leg: awaitingMediator("riverside", "ivy", 11n), evidence: affirmedSteps(8_300_160n, at(3.46)),
+    },
+    sLapseAfterHold: {
+      id: id("000c", "51"), ref: ref("51"), origin: "platform", state: "pending", disposition: null, order: "oLapseAfterHold", linked: null,
+      createdAt: at(3.55), leg: awaitingMediator("riverside", "ivy", 13n), evidence: affirmedSteps(8_300_170n, at(3.56)),
+    },
   };
   /** Inserted in an order that is neither their age nor their ids' (rule 16). */
   const insertOrder: readonly DeskSettlements[] = [
-    "sBeforeW1", "sRefuseTarget", "sAffirmedUnraised", "sAffirmed", "sReferred", "sRefusedOwed", "sExternal", "sClearedPreW1", "sRefused",
-    "sAffirmedQueued", "sHoldExpired", "sLapsed", "sAffirmedFailed", "sHeld", "sCleared",
+    "sBeforeW1", "sRefuseTarget", "sLapseAfterHold", "sAffirmedUnraised", "sAffirmed", "sReferred", "sRefusedOwed", "sExternal", "sClearedPreW1",
+    "sRefused", "sDeadAttempt", "sAffirmedQueued", "sHoldExpired", "sLapsed", "sAffirmedFailed", "sHeld", "sCleared",
   ];
   /**
    * B's new seats, with their ids. Priya's mediator seat on B is the base
@@ -845,6 +863,8 @@ function deskWorld(w: {
     oAffirmedFailed: { id: id("0013", "0d"), outcome: "referred" },
     oAffirmedUnraised: { id: id("0013", "0e"), outcome: "referred" },
     oRefusedOwed: { id: id("0013", "0f"), outcome: "referred" },
+    oDeadAttempt: { id: id("0013", "10"), outcome: "referred" },
+    oLapseAfterHold: { id: id("0013", "11"), outcome: "referred" },
   };
   /** Every decision is Priya's, under her mediator seat on B; each names its second run and its own verdict. */
   const decisions = {
@@ -1316,10 +1336,11 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
     });
     await plantVerdict(owner, H, desk.verdicts[decision.verdict], {
       subject, action: "DECIDE_SETTLEMENT", allowed: decision.act === "affirm", reasons: [decision.reason], ruleset: rulesets.order,
-      reference: `settlement.decided:${s.id}`,
+      // ITS OWN DECISION'S REFERENCE, as `decide` records one (addendum 3, #1).
+      reference: `settlement.decided:${s.id}:${decision.id}`,
       context: {
         settlementId: s.id, orderId: order.id, offeringId: offeringOf(order.offering).id,
-        referralId: desk.referrals[s.order as keyof typeof desk.referrals].id,
+        referralId: desk.referrals[s.order as keyof typeof desk.referrals].id, decisionId: decision.id,
         author: { kind: "person", seatId: priyaSeat, userId: people.priya.id }, note: decision.note,
       },
     });
@@ -1346,6 +1367,8 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
       { account: { kind: "offering_subscription", externalRef: offeringOf(refused.offering).id }, direction: "debit", money: considerationOf(refused) },
     ],
   });
+  // AND THE ORDER RETURNED beside its money, as `completeDecision` leaves one (addendum 3, #5).
+  await owner.query(`update orders set status = 'returned' where id = $1`, [refused.id]);
 
   for (const hold of Object.values(desk.holds)) {
     await owner.query(
@@ -1356,11 +1379,11 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
   }
   for (const [key, decision] of decided) {
     await owner.query(
-      `insert into decisions (id, tenant_id, settlement_id, verdict_id, author_kind, seat_id, user_id, act, reason_code, note, decided_at)
-       values ($1, $2, $3, $4, 'person', $5, $6, $7, $8, $9, $10)`,
+      `insert into decisions (id, tenant_id, settlement_id, verdict_id, verdict_allowed, author_kind, seat_id, user_id, act, reason_code, note, decided_at)
+       values ($1, $2, $3, $4, $5, 'person', $6, $7, $8, $9, $10, $11)`,
       [
-        decision.id, H, desk.settlements[key].id, desk.verdicts[decision.verdict].id, priyaSeat, people.priya.id, decision.act, decision.reason,
-        decision.note, decision.decidedAt,
+        decision.id, H, desk.settlements[key].id, desk.verdicts[decision.verdict].id, decision.act === "affirm", priyaSeat, people.priya.id,
+        decision.act, decision.reason, decision.note, decision.decidedAt,
       ],
     );
     // AND ITS EVENT, as `completeDecision` records one in the decider's name.

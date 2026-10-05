@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
-import { DecideRefusal, DeskRefusal, InvalidRequestError, decide, resolveDesk } from "@/modules/platform";
+import { DecideRefusal, DeskRefusal, InvalidRequestError, completeDecided, decide, resolveDesk } from "@/modules/platform";
 import type { ActMessage } from "../../../_components/words";
 
 /**
@@ -26,12 +26,17 @@ import type { ActMessage } from "../../../_components/words";
  * reads `failed`; one that left a decision owing something — its event, the
  * raise, the money — rides back on the result or the refusal and is logged
  * here, because `platform` returns causes and never logs them.
+ *
+ * "COMPLETE THE DECISION" (addendum 3, #3) posts here too, as the act
+ * `complete`: `completeDecided` alone, and its answer by key — completed, and
+ * what; still owed, its fault's line read on the page from the attempt's own
+ * event; or nothing owed.
  */
 const actFields = z.object({
   slug: z.string().min(1).max(200),
   assetId: z.string().uuid(),
   settlementId: z.string().uuid(),
-  act: z.enum(["affirm", "refuse", "hold"]),
+  act: z.enum(["affirm", "refuse", "hold", "complete"]),
   reasonCode: z.string().max(64),
   note: z.string().max(1000),
   holdHours: z.string().max(4),
@@ -60,24 +65,41 @@ export async function actOnCase(formData: FormData): Promise<void> {
     // A HOLD'S HOURS, a whole number or nothing: anything else is out of range,
     // and `decide` says so in its own sentence.
     const hours = holdHours === "" ? undefined : /^\d+$/.test(holdHours) && holdHours.length <= 3 ? Number.parseInt(holdHours, 10) : -1;
-    const result = await decide(desk, assetId, settlementId, {
-      actorUserId: session.userId,
-      act,
-      reasonCode,
-      note,
-      ...(act === "hold" && hours !== undefined ? { holdHours: hours } : {}),
-    });
-    for (const fault of result.faults) logDriverError("platform", "decide: completing the decision", fault);
-    message =
-      result.act === "hold"
-        ? "held"
-        : result.owed.money
-          ? "money-owed"
-          : result.owed.raise
-            ? "raise-owed"
-            : result.act === "affirm"
-              ? "affirmed"
-              : "refused";
+    if (act === "complete") {
+      const done = await completeDecided(desk, assetId, settlementId, { actorUserId: session.userId });
+      for (const fault of done.faults) logDriverError("platform", "decide: completing the decision", fault);
+      message =
+        done.owed.raise || done.owed.money
+          ? "still-owed"
+          : done.completed.raise && done.completed.money
+            ? "completed-refusal-money"
+            : done.completed.raise
+              ? done.act === "affirm"
+                ? "completed-affirmation"
+                : "completed-refusal"
+              : done.completed.money
+                ? "completed-money"
+                : "nothing-owed";
+    } else {
+      const result = await decide(desk, assetId, settlementId, {
+        actorUserId: session.userId,
+        act,
+        reasonCode,
+        note,
+        ...(act === "hold" && hours !== undefined ? { holdHours: hours } : {}),
+      });
+      for (const fault of result.faults) logDriverError("platform", "decide: completing the decision", fault);
+      message =
+        result.act === "hold"
+          ? "held"
+          : result.owed.money
+            ? "money-owed"
+            : result.owed.raise
+              ? "raise-owed"
+              : result.act === "affirm"
+                ? "affirmed"
+                : "refused";
+    }
   } catch (cause) {
     if (cause instanceof DecideRefusal) {
       for (const fault of cause.faults) logDriverError("platform", "decide: completing the decision", fault);

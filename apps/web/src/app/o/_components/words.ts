@@ -113,6 +113,19 @@ export const REASON_WORDS: Record<DecisionReasonCode | HoldReasonCode, string> =
   HOLD_OTHER: "other",
 };
 
+/**
+ * WHAT A PARTY IS TOLD IN PLACE OF THE GROUNDS (addendum 3, #8) — the ruling's
+ * sentences. A viewer who is the investor behind the order sees the case and
+ * its state; the codes, the notes and a hold's reason were withheld before
+ * they left `platform`, and these say so rather than leaving a gap.
+ */
+export const PARTY_WORDS = {
+  decision: "decision: recorded — the grounds are not shown to a party",
+  grounds: "the grounds are not shown to a party",
+  reason: "the reason is not shown to a party",
+  reasons: "not shown to a party",
+} as const;
+
 /** A stored code in words — looked up as an own key, never through the prototype; an unknown code reads as itself. */
 export function reasonWords(code: string): string {
   return Object.hasOwn(REASON_WORDS, code) ? REASON_WORDS[code as keyof typeof REASON_WORDS] : code;
@@ -146,6 +159,11 @@ export function codesWords(reasons: readonly string[]): string {
   return reasons.length > 0 ? reasons.join(", ") : "no codes";
 }
 
+/** A verdict's codes, or — for a party's own case — that they are withheld (addendum 3, #8). */
+function verdictCodes(verdict: CaseVerdict): string {
+  return verdict.withheld ? `reasons ${PARTY_WORDS.reasons}` : codesWords(verdict.reasons);
+}
+
 /**
  * THE GROUNDS (M-1). An issuance reads what the offering's requirement said
  * at acceptance (W1) — referred to a person, or cleared and affirmed against
@@ -164,10 +182,10 @@ export function groundsWords(row: Pick<MediationRow, "kind" | "verdict" | "refer
     if (verdict.action === "INVEST" && verdict.allowed) return `${MEDIATE_WORDS.beforeW1} · allowed at order time (level 1)`;
     return verdict.allowed
       ? `${MEDIATE_WORDS.beforeW1} · allowed at settlement time`
-      : `${MEDIATE_WORDS.beforeW1} · refused at settlement time · ${codesWords(verdict.reasons)}`;
+      : `${MEDIATE_WORDS.beforeW1} · refused at settlement time · ${verdictCodes(verdict)}`;
   }
   if (!verdict) return MEDIATE_WORDS.awaiting;
-  return `${verdict.allowed ? "allowed" : "refused"} · ${codesWords(verdict.reasons)}`;
+  return `${verdict.allowed ? "allowed" : "refused"} · ${verdictCodes(verdict)}`;
 }
 
 /**
@@ -176,10 +194,12 @@ export function groundsWords(row: Pick<MediationRow, "kind" | "verdict" | "refer
  */
 export function holderWords(holder: CaseHolder): string {
   switch (holder.kind) {
-    case "decided":
-      return `decided: ${holder.act === "affirm" ? "affirmed" : "refused"} by ${holder.by} · ${reasonWords(holder.reasonCode)}`;
+    case "decided": {
+      const decided = `decided: ${holder.act === "affirm" ? "affirmed" : "refused"} by ${holder.by}`;
+      return holder.reasonCode === null ? `${decided} — ${PARTY_WORDS.grounds}` : `${decided} · ${reasonWords(holder.reasonCode)}`;
+    }
     case "held":
-      return `held by ${holder.by} until ${hhmm(holder.until)} UTC — ${reasonWords(holder.reasonCode)}`;
+      return `held by ${holder.by} until ${hhmm(holder.until)} UTC — ${holder.reasonCode === null ? PARTY_WORDS.reason : reasonWords(holder.reasonCode)}`;
     case "hold-expired":
       return `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by}`;
     case "not-held":
@@ -211,12 +231,15 @@ export const CASE_WORDS = {
   caseFile: "Case file",
   referralBeforeW1: "referral: none — the order was accepted before W1",
   referralExternal: "referral: none — raised by others",
-  notJudgedReferred: "settlement-time verdict: not yet judged — runs at the first act",
+  // THE SECOND RUN IS THE DECISION'S (addendum 3, #4): a hold judges nothing.
+  notJudgedReferred: "settlement-time verdict: not yet judged — runs when a decision is made",
   noneYetYours: "decision: none yet — yours to make",
   noneYet: "decision: none yet",
   noHolds: "holds: none",
-  raiseOwed: "not yet raised — the next attempt raises it",
-  moneyOwed: "the money's return: owed — the next attempt returns it",
+  // WHAT COMPLETES IT, BY NAME (addendum 3, #3): the one control a decided case that owes offers.
+  raiseOwed: `not yet raised — "complete the decision" raises it`,
+  moneyOwed: `the money's return: owed — "complete the decision" returns it`,
+  complete: "complete the decision",
   legs: "legs",
   legsNotRead: "legs: not yet read back",
   evidence: "evidence",
@@ -247,8 +270,16 @@ export const ACT_MESSAGES = {
   held: "held — a note for people: nothing moves on chain, and a second mediator sees who has it",
   affirmed: "decision recorded: affirmed — the mediator's affirmation is queued",
   refused: "decision recorded: refused — the mediator's refusal is queued, and the money's return posted",
-  "money-owed": "decision recorded: refused — the money's return is owed; the next attempt returns it",
-  "raise-owed": "decision recorded — the mediator's act is not yet raised; the next attempt raises it",
+  "money-owed": `decision recorded: refused — the money's return is owed; "complete the decision" returns it`,
+  "raise-owed": `decision recorded — the mediator's act is not yet raised; "complete the decision" raises it`,
+  // "COMPLETE THE DECISION" ANSWERS IN ITS OWN SENTENCE (addendum 3, #3).
+  "completed-affirmation": "completed: the mediator's affirmation raised",
+  "completed-refusal": "completed: the mediator's refusal raised",
+  "completed-money": "completed: the money posted",
+  "completed-refusal-money": "completed: the mediator's refusal raised · the money posted",
+  // THE FAULT'S FIRST LINE IS NOT IN THE ADDRESS: the page adds it from the attempt's own event (`actMessageFor`).
+  "still-owed": "still owed",
+  "nothing-owed": "nothing is owed — the decision is complete",
   invalid: "the act was not understood — choose a reason and try again",
   failed: "the act could not be recorded — nothing was decided; try again",
 } as const;
@@ -257,6 +288,19 @@ export type ActMessage = keyof typeof ACT_MESSAGES;
 /** `?msg=` as one of the act's messages, or nothing — an own key, never one the prototype lends. */
 export function actMessageOf(value: string | undefined): string | null {
   return value !== undefined && Object.hasOwn(ACT_MESSAGES, value) ? ACT_MESSAGES[value as ActMessage] : null;
+}
+
+/**
+ * THE BANNER, for the case it came back to (addendum 3, #3): the message by
+ * its key — and for "still owed", why, read from the latest "complete the
+ * decision" the case recorded, never from the address. A fault's first line
+ * is quoted as the desk quotes one: bounded, and an ellipsis where cut.
+ */
+export function actMessageFor(value: string | undefined, file: CaseFile | null): string | null {
+  const message = actMessageOf(value);
+  if (value !== "still-owed" || message === null) return message;
+  const why = file?.completion?.why;
+  return why ? `${message}: ${boundedLine(why)}` : message;
 }
 
 /** One act's form on the case file: the act, its button, the reasons it takes in words, and whether it asks for hours. */
@@ -291,11 +335,13 @@ export interface CaseFileView {
   closing: string[];
   /** The act's forms, where the gates admit it (W1) — none otherwise, and the gate's sentence in the closing lines. */
   act: { settlementId: string; forms: ActForm[] } | null;
+  /** "complete the decision" — one control, on a decided case that still owes (addendum 3, #3); null elsewhere. */
+  complete: { settlementId: string; label: string } | null;
 }
 
 /** A verdict as the case cites it: action · letter · reasons · ruleset. */
 function verdictWords(verdict: CaseVerdict): string {
-  const reasons = verdict.reasons.length > 0 ? verdict.reasons.join(", ") : "none";
+  const reasons = verdict.withheld ? PARTY_WORDS.reasons : verdict.reasons.length > 0 ? verdict.reasons.join(", ") : "none";
   const ruleset = verdict.rulesetVersion ? `ruleset ${verdict.rulesetVersion}` : "no ruleset";
   return `${verdict.action} · ${verdict.allowed ? "allowed" : "refused"} · reasons: ${reasons} · ${ruleset}`;
 }
@@ -333,8 +379,11 @@ function referralWords(referral: CaseReferral): string {
     : `cleared: ${referral.offering} does not require a mediator — "${requirement.reason}"${pinned}`;
 }
 
-/** One hold, as it stands. */
+/** One hold, as it stands — for a party, without its reason or its note (addendum 3, #8). */
 function holdWords(hold: CaseHold): string {
+  if (hold.reasonCode === null) {
+    return `hold by ${hold.by} (mediator) · ${stamp(hold.from)} – ${stamp(hold.until)} UTC · ${hold.status} — ${PARTY_WORDS.reason}`;
+  }
   const note = hold.note ? ` · "${hold.note}"` : "";
   return `hold by ${hold.by} (mediator) · ${reasonWords(hold.reasonCode)}${note} · ${stamp(hold.from)} – ${stamp(hold.until)} UTC · ${hold.status}`;
 }
@@ -362,7 +411,9 @@ function decisionLines(decision: CaseDecision): string[] {
   const verb = decision.act === "affirm" ? "affirmed" : "refused";
   const note = decision.note ? ` · "${decision.note}"` : "";
   const lines = [
-    `decision recorded: ${verb} by ${decision.by} (mediator) · ${reasonWords(decision.reasonCode)}${note} · ${stamp(decision.decidedAt)} UTC · verdict ${decision.verdictId}`,
+    decision.reasonCode === null
+      ? PARTY_WORDS.decision
+      : `decision recorded: ${verb} by ${decision.by} (mediator) · ${reasonWords(decision.reasonCode)}${note} · ${stamp(decision.decidedAt)} UTC · verdict ${decision.verdictId}`,
     `the mediator's ${decision.act === "affirm" ? "affirmation" : "refusal"}: ${jobWords(decision)}`,
   ];
   if (decision.money) {
@@ -477,6 +528,7 @@ export function caseFileView(file: CaseFile): CaseFileView {
     answer,
     closing: [...decision, ...(file.holds.length === 0 ? [CASE_WORDS.noHolds] : file.holds.map(holdWords)), CASE_WORDS.exception, ...closedBy],
     act: file.act?.kind === "open" ? { settlementId: file.settlementId, forms: actForms(file.act.acts) } : null,
+    complete: file.act?.kind === "complete" ? { settlementId: file.settlementId, label: CASE_WORDS.complete } : null,
   };
 }
 
@@ -768,6 +820,12 @@ function quoteOf(error: string): string {
   const [first = ""] = error.split(/\r?\n/, 1);
   const cut = first.length > ERROR_QUOTE_LIMIT || first.length < error.length;
   return `"${first.slice(0, ERROR_QUOTE_LIMIT)}"${cut ? "…" : ""}`;
+}
+
+/** A line as the banner says it — its first line, 160 characters, an ellipsis where it was cut. */
+function boundedLine(text: string): string {
+  const [first = ""] = text.split(/\r?\n/, 1);
+  return first.length > ERROR_QUOTE_LIMIT || first.length < text.length ? `${first.slice(0, ERROR_QUOTE_LIMIT)}…` : first;
 }
 
 /** A revert job that did not finish, in a line: none raised, failed with its quoted error, or still on its way. */

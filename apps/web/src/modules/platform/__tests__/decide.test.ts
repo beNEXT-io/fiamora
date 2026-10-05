@@ -43,7 +43,7 @@ import { UNDER_GATE } from "@/test/gate";
 import { HEARTBEAT_SQL, heartbeatRefusal } from "@/test/interpreter-cursor";
 import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { post } from "@/modules/ledger";
-import { decide, resolveDesk } from "../index";
+import { REFERRED_BY_HAND, assertNotReferred, completeDecided, decide, resolveDesk } from "../index";
 
 const W = mediationWorld(
   { prefix: "dec1de01", slug: "w1-decide", domain: "w1-decide.invalid", code: "W1DCDE", name: "W1 Decide" },
@@ -80,7 +80,7 @@ async function footprint(settlementId: string) {
   const { rows } = await owner.query(
     `select (select count(*) from holds where settlement_id = $1::uuid)::int as holds,
             (select count(*) from decisions where settlement_id = $1::uuid)::int as decisions,
-            (select count(*) from verdicts where reference in ('settlement.judged:' || $1::text, 'settlement.decided:' || $1::text))::int as verdicts,
+            (select count(*) from verdicts where reference = 'settlement.judged:' || $1::text or reference like 'settlement.decided:' || $1::text || '%')::int as verdicts,
             (select count(*) from chain_jobs where settlement_id = $1::uuid)::int as jobs,
             (select count(*) from events where stream = 'settlement:' || $1::text)::int as events,
             (select verdict_id from chain_settlements where id = $1::uuid) as linked`,
@@ -103,6 +103,12 @@ async function legs(reference: string) {
 
 const S = D.settlements;
 const NO_SEAT = "no mediator seat on this asset";
+
+/** An order's status and its verdict, as the row holds them. */
+async function statusOf(orderId: string): Promise<{ status: string; verdict_id: string | null }> {
+  const { rows } = await owner.query<{ status: string; verdict_id: string | null }>(`select status, verdict_id from orders where id = $1`, [orderId]);
+  return rows[0]!;
+}
 
 describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-0005 W1, decoys d, e, f) — under the gate only, never over a live gateway", () => {
   beforeAll(() => {
@@ -220,8 +226,8 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       await ready();
       await act("priya", S.sLapsed.id, { act: "refuse", reasonCode: "DECISION_DOCUMENTS_MISSING", note: "no current verification" });
       const { rows } = await owner.query<{ action: string; allowed: boolean }>(
-        `select action, allowed from verdicts where tenant_id = $1 and reference in ($2, $3) order by created_at`,
-        [W.tenants.halford.id, `settlement.judged:${S.sLapsed.id}`, `settlement.decided:${S.sLapsed.id}`],
+        `select action, allowed from verdicts where tenant_id = $1 and (reference = $2 or reference like $3) order by created_at`,
+        [W.tenants.halford.id, `settlement.judged:${S.sLapsed.id}`, `settlement.decided:${S.sLapsed.id}:%`],
       );
       expect(rows).toEqual([
         { action: "SETTLE", allowed: false },
@@ -232,12 +238,13 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
   });
 
   describe("(e) the act — hold, affirm, refuse, in the order verdict → row → raise → reversal", () => {
-    it("a hold writes its row under the person's seat, records the rules' second run, and raises NOTHING", async () => {
+    it("a hold writes its row under the person's seat and raises NOTHING — no job, and no second run: that runs when a decision is made (addendum 3, #4)", async () => {
       await ready();
       const priyaSeat = await liveSeat(owner, W, "b", "priya", "mediator");
       const before = Date.now();
       const result = await act("priya", S.sReferred.id, { act: "hold", reasonCode: "HOLD_AWAITING_DOCUMENTS", note: "asked for the source of funds", holdHours: 1 });
       expect(result.act).toBe("hold");
+      expect(result.settlementVerdictId, "nothing judged at a hold").toBeNull();
       const { rows: holds } = await owner.query(
         `select id, seat_id, user_id, reason_code, note, expires_at from holds where settlement_id = $1`,
         [S.sReferred.id],
@@ -247,8 +254,9 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       const lasts = (holds[0].expires_at as Date).getTime() - before;
       expect(lasts, "an hour, as asked").toBeGreaterThan(3_590_000);
       expect(lasts).toBeLessThan(3_660_000);
-      // A NOTE FOR PEOPLE, NEVER A LOCK ON THE CHAIN: no job, no verdict linked.
-      expect(await footprint(S.sReferred.id)).toMatchObject({ holds: 1, decisions: 0, verdicts: 1, jobs: 0, linked: null });
+      // A NOTE FOR PEOPLE, NEVER A LOCK ON THE CHAIN: no job, no verdict linked —
+      // and NO SETTLE verdict: the rules' second run is the decision's (addendum 3, #4).
+      expect(await footprint(S.sReferred.id)).toMatchObject({ holds: 1, decisions: 0, verdicts: 0, jobs: 0, linked: null });
       const { rows: events } = await owner.query(`select type from events where stream = $1`, [`settlement:${S.sReferred.id}`]);
       expect(events.map((e) => e.type)).toEqual(["SettlementHeld"]);
     });
@@ -260,13 +268,15 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       const result = await act("priya", S.sReferred.id, { act: "affirm", reasonCode: "DECISION_REVIEWED_NO_CONCERN", note: "checked against the register" });
 
       const { rows: verdicts } = await owner.query(
-        `select id, subject_id, action, allowed, reasons, ruleset_version, context, created_at from verdicts where tenant_id = $1 and reference = $2`,
-        [W.tenants.halford.id, `settlement.decided:${S.sReferred.id}`],
+        `select id, subject_id, action, allowed, reasons, ruleset_version, context, reference, created_at from verdicts where tenant_id = $1 and reference like $2`,
+        [W.tenants.halford.id, `settlement.decided:${S.sReferred.id}%`],
       );
       expect(verdicts).toHaveLength(1);
       const verdict = verdicts[0];
       expect(verdict).toMatchObject({
         id: result.verdictId,
+        // ITS OWN DECISION'S REFERENCE (addendum 3, #1): one per attempt, minted before the verdict.
+        reference: `settlement.decided:${S.sReferred.id}:${result.decisionId}`,
         subject_id: W.people.tom.id,
         action: "DECIDE_SETTLEMENT",
         allowed: true,
@@ -278,17 +288,18 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
         orderId: order.id,
         offeringId: D.offerings.required.id,
         referralId: D.referrals.oReferred.id,
+        decisionId: result.decisionId,
         author: { kind: "person", seatId: priyaSeat, userId: W.people.priya.id },
         note: "checked against the register",
       });
 
       const { rows: decisions } = await owner.query(
-        `select id, verdict_id, author_kind, seat_id, user_id, act, reason_code, note, decided_at from decisions where settlement_id = $1`,
+        `select id, verdict_id, verdict_allowed, author_kind, seat_id, user_id, act, reason_code, note, decided_at from decisions where settlement_id = $1`,
         [S.sReferred.id],
       );
       expect(decisions).toEqual([
         {
-          id: result.decisionId, verdict_id: verdict.id, author_kind: "person", seat_id: priyaSeat, user_id: W.people.priya.id,
+          id: result.decisionId, verdict_id: verdict.id, verdict_allowed: true, author_kind: "person", seat_id: priyaSeat, user_id: W.people.priya.id,
           act: "affirm", reason_code: "DECISION_REVIEWED_NO_CONCERN", note: "checked against the register", decided_at: expect.any(Date),
         },
       ]);
@@ -305,8 +316,13 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       expect((verdict.created_at as Date).getTime()).toBeLessThanOrEqual((decisions[0].decided_at as Date).getTime());
       expect((decisions[0].decided_at as Date).getTime()).toBeLessThanOrEqual((jobs[0].created_at as Date).getTime());
 
-      // THE SECOND RUN ONCE, across the hold above and this decision; nothing posted for an affirm.
+      // THE SECOND RUN, ONCE, AT THIS DECISION — the hold above ran none — and nothing posted for an affirm.
       expect(await footprint(S.sReferred.id)).toMatchObject({ holds: 1, decisions: 1, verdicts: 2, jobs: 1 });
+      const { rows: judged } = await owner.query(`select created_at from verdicts where tenant_id = $1 and reference = $2`, [
+        W.tenants.halford.id,
+        `settlement.judged:${S.sReferred.id}`,
+      ]);
+      expect((judged[0].created_at as Date).getTime(), "the second run is the decision's, after the hold").toBeLessThanOrEqual((verdict.created_at as Date).getTime());
       expect(await legs(`order.refused:${order.id}`)).toEqual([]);
       const { rows: events } = await owner.query(`select type from events where stream = $1 order by created_at`, [`settlement:${S.sReferred.id}`]);
       expect(events.map((e) => e.type)).toEqual(["SettlementHeld", "SettlementDecided"]);
@@ -327,11 +343,18 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       const order = D.orders.oRefuseTarget;
       const result = await act("priya", S.sRefuseTarget.id, { act: "refuse", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR", note: "the source of funds was not shown" });
 
-      const { rows: verdicts } = await owner.query(`select id, action, allowed, reasons from verdicts where tenant_id = $1 and reference = $2`, [
+      const { rows: verdicts } = await owner.query(`select id, action, allowed, reasons, reference from verdicts where tenant_id = $1 and reference like $2`, [
         W.tenants.halford.id,
-        `settlement.decided:${S.sRefuseTarget.id}`,
+        `settlement.decided:${S.sRefuseTarget.id}%`,
       ]);
-      expect(verdicts).toEqual([{ id: result.verdictId, action: "DECIDE_SETTLEMENT", allowed: false, reasons: ["DECISION_SOURCE_OF_FUNDS_UNCLEAR"] }]);
+      expect(verdicts).toEqual([
+        {
+          id: result.verdictId, action: "DECIDE_SETTLEMENT", allowed: false, reasons: ["DECISION_SOURCE_OF_FUNDS_UNCLEAR"],
+          reference: `settlement.decided:${S.sRefuseTarget.id}:${result.decisionId}`,
+        },
+      ]);
+      const { rows: row } = await owner.query(`select verdict_allowed from decisions where id = $1`, [result.decisionId]);
+      expect(row, "the row carries its verdict's letter").toEqual([{ verdict_allowed: false }]);
       const { rows: jobs } = await owner.query(`select kind, domain_ref, params from chain_jobs where settlement_id = $1`, [S.sRefuseTarget.id]);
       expect(jobs).toEqual([
         { kind: "mediate", domain_ref: `${S.sRefuseTarget.id}:${result.verdictId}`, params: { verdictId: result.verdictId, outcome: "rejected" } },
@@ -348,6 +371,8 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
         ["offering_subscription", D.offerings.required.id, "debit", "12500", "GBP"],
         ["participant_commitment", W.participations.ivy.id, "credit", "12500", "GBP"],
       ]);
+      // AND THE ORDER READS RETURNED beside its money (addendum 3, #5): its INVEST verdict stays, and the tranche frees.
+      expect(await statusOf(order.id)).toEqual({ status: "returned", verdict_id: order.verdict });
     });
 
     it("a second refusal is refused and posts nothing — the reversal is posted once, by its reference", async () => {
@@ -369,9 +394,11 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       await ready();
       const order = D.orders.oRefuseTarget;
       await owner.query(`delete from ledger_entries where tenant_id = $1 and reference like $2`, [W.tenants.halford.id, `order.refused:${order.id}#%`]);
+      await owner.query(`update orders set status = 'accepted' where id = $1`, [order.id]);
       expect(await legs(`order.refused:${order.id}`)).toEqual([]);
       await expect(act("priya", S.sRefuseTarget.id, { act: "hold", reasonCode: "HOLD_ESCALATED" })).rejects.toMatchObject({ message: "decided already" });
       expect(await legs(`order.refused:${order.id}`), "the money returned, once").toHaveLength(2);
+      expect((await statusOf(order.id)).status, "and the order returned with it").toBe("returned");
       expect(await footprint(S.sRefuseTarget.id)).toMatchObject({ holds: 0, decisions: 1, jobs: 1 });
     });
 
@@ -430,6 +457,7 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       const result = await act("priya", S.sHoldExpired.id, { act: "refuse", reasonCode: "DECISION_DOCUMENTS_MISSING", note: "no current documents" });
       expect(result.owed, "the decision stands; the money is owed").toEqual({ raise: false, money: true });
       expect(await legs(`order.refused:${order.id}`), "nothing returned that was never taken").toEqual([]);
+      expect((await statusOf(order.id)).status, "not returned while nothing went back").toBe("accepted");
       expect(await footprint(S.sHoldExpired.id)).toMatchObject({ decisions: 1, jobs: 1 });
 
       // THE ACCEPTANCE LANDS — at seven pence, deliberately NOT the order's
@@ -449,6 +477,7 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
         ["offering_subscription", D.offerings.required.id, "debit", "7", "GBP"],
         ["participant_commitment", W.participations.ivy.id, "credit", "7", "GBP"],
       ]);
+      expect((await statusOf(order.id)).status, "returned beside its money").toBe("returned");
     });
 
     it("a decision whose event was lost is given it by the next attempt — once, and in the DECIDER's name, whoever attempts (the W1 review's #6)", async () => {
@@ -497,9 +526,209 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       expect(result.owed).toEqual({ raise: false, money: true });
       expect(result.faults).toEqual([expect.objectContaining({ name: "MixedCurrencyError" })]);
       expect(await legs(`order.refused:${order.id}`)).toEqual([]);
+      expect((await statusOf(order.id)).status, "not returned while the money is owed").toBe("accepted");
       await expect(act("priya", S.sHeld.id, { act: "hold", reasonCode: "HOLD_ESCALATED" })).rejects.toMatchObject({
         message: "decided already",
         faults: [expect.objectContaining({ name: "MixedCurrencyError" })],
+      });
+    });
+  });
+
+  describe("addendum 3 — a reference per attempt (#1), the second run at the decision (#4)", () => {
+    it("a DEAD ATTEMPT's verdict is adopted by nobody: another person's attempt the other way is admitted, records its own verdict under its own decision's reference, and cites it", async () => {
+      // THE DEAD ATTEMPT, staged as the owner: Tom affirmed, his verdict was
+      // recorded under his decision's reference, and the attempt died before
+      // its row. One reference for every attempt would hand Priya's refusal
+      // that verdict — Tom's letter, Tom's grounds, under Priya's name.
+      await ready();
+      const s = S.sDeadAttempt;
+      const order = D.orders.oDeadAttempt;
+      const H = W.tenants.halford.id;
+      const dead = { decision: "dec1de01-0017-4000-8000-000000000001", verdict: "dec1de01-0017-4000-8000-000000000002" };
+      await owner.query(
+        `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+         values ($1, $2, $3, 'DECIDE_SETTLEMENT', true, '["DECISION_REVIEWED_NO_CONCERN"]'::jsonb, $4, $5::jsonb, $6)`,
+        [
+          dead.verdict, H, W.people.ivy.id, W.rulesets.order,
+          JSON.stringify({
+            settlementId: s.id, orderId: order.id, decisionId: dead.decision,
+            author: { kind: "person", seatId: D.seats.tomMediatorB.id, userId: W.people.tom.id }, note: "",
+          }),
+          `settlement.decided:${s.id}:${dead.decision}`,
+        ],
+      );
+
+      const result = await act("priya", s.id, { act: "refuse", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR", note: "the source of funds was not shown" });
+
+      // ITS OWN VERDICT, under its own decision's reference, and the row cites it.
+      const { rows: verdicts } = await owner.query(
+        `select id, allowed, reasons, reference, context from verdicts where tenant_id = $1 and reference like $2 order by created_at`,
+        [H, `settlement.decided:${s.id}%`],
+      );
+      expect(verdicts.map((v) => v.id), "the dead verdict, then Priya's own").toEqual([dead.verdict, result.verdictId]);
+      expect(verdicts[1]).toMatchObject({
+        allowed: false,
+        reasons: ["DECISION_SOURCE_OF_FUNDS_UNCLEAR"],
+        reference: `settlement.decided:${s.id}:${result.decisionId}`,
+        context: { decisionId: result.decisionId, author: { kind: "person", userId: W.people.priya.id }, note: "the source of funds was not shown" },
+      });
+      const { rows: decisions } = await owner.query(`select id, verdict_id, verdict_allowed, act, user_id from decisions where settlement_id = $1`, [s.id]);
+      expect(decisions).toEqual([{ id: result.decisionId, verdict_id: result.verdictId, verdict_allowed: false, act: "refuse", user_id: W.people.priya.id }]);
+
+      // THE DEAD VERDICT LEADS NOWHERE: no row, no job and no settlement names it.
+      const { rows: naming } = await owner.query(
+        `select (select count(*) from decisions where verdict_id = $1)::int as decisions,
+                (select count(*) from chain_jobs where domain_ref like '%' || $1::text or params->>'verdictId' = $1::text)::int as jobs,
+                (select count(*) from chain_settlements where verdict_id = $1::uuid)::int as settlements`,
+        [dead.verdict],
+      );
+      expect(naming).toEqual([{ decisions: 0, jobs: 0, settlements: 0 }]);
+      const { rows: jobs } = await owner.query(`select domain_ref, params from chain_jobs where settlement_id = $1`, [s.id]);
+      expect(jobs).toEqual([{ domain_ref: `${s.id}:${result.verdictId}`, params: { verdictId: result.verdictId, outcome: "rejected" } }]);
+    });
+
+    it("an affirm after a hold, with the investor's verification lapsed in between, is refused by the ratchet — the second run is the decision's, never the hold's", async () => {
+      await ready();
+      const s = S.sLapseAfterHold;
+      await act("priya", s.id, { act: "hold", reasonCode: "HOLD_AWAITING_DOCUMENTS", holdHours: 2 });
+      expect(await footprint(s.id), "a hold judges nothing").toMatchObject({ holds: 1, verdicts: 0 });
+
+      // THE LAPSE, between the hold and the decision — restored however the act answers.
+      const ivy = W.participations.ivy.id;
+      const { rows: was } = await owner.query<{ verified_at: Date; jurisdiction: string }>(
+        `select verified_at, jurisdiction from participations where id = $1`,
+        [ivy],
+      );
+      try {
+        await owner.query(`update participations set verified_at = null, jurisdiction = null where id = $1`, [ivy]);
+        await expect(act("priya", s.id, { act: "affirm", reasonCode: "DECISION_REVIEWED_NO_CONCERN" })).rejects.toMatchObject({
+          name: "DecideRefusal",
+          key: "ratchet",
+          message: "the settlement-time verdict refused (SUBJECT_JURISDICTION_UNDECLARED, SUBJECT_NOT_VERIFIED) — affirm is closed; refuse or hold",
+        });
+      } finally {
+        await owner.query(`update participations set verified_at = $2, jurisdiction = $3 where id = $1`, [ivy, was[0]!.verified_at, was[0]!.jurisdiction]);
+      }
+      // THE SECOND RUN, recorded at the decision — refusing — and nothing else written.
+      expect(await footprint(s.id)).toMatchObject({ holds: 1, decisions: 0, verdicts: 1, jobs: 0, linked: null });
+      const { rows } = await owner.query(`select action, allowed from verdicts where tenant_id = $1 and reference = $2`, [
+        W.tenants.halford.id,
+        `settlement.judged:${s.id}`,
+      ]);
+      expect(rows).toEqual([{ action: "SETTLE", allowed: false }]);
+    });
+  });
+
+  describe("addendum 3, #2 — the hand scripts' guard: a referred case is the Mediate tab's", () => {
+    const H = W.tenants.halford.id;
+
+    it("refuses a settlement whose order the requirement referred to a person — decided or not — in the ruled sentence", async () => {
+      await ready();
+      for (const order of [D.orders.oReferred, D.orders.oAffirmed]) {
+        await expect(assertNotReferred(H, order.id)).rejects.toMatchObject({ name: "ReferredSettlementError", message: REFERRED_BY_HAND });
+      }
+      expect(REFERRED_BY_HAND).toBe(
+        "this settlement is referred to a person under its offering's requirement — the Mediate tab decides it (W1); the hand acts only on settlements born before W1 or raised by others",
+      );
+    });
+
+    it("lets the hand act on one born before W1, one cleared, and one raised by others", async () => {
+      await ready();
+      for (const orderId of [D.orders.oBeforeW1.id, D.orders.oCleared.id, null]) {
+        await expect(assertNotReferred(H, orderId), String(orderId)).resolves.toBeUndefined();
+      }
+    });
+  });
+
+  /**
+   * ADDENDUM 3, #3 — "complete the decision": `completeDecision` alone, behind
+   * the mediator seat and the party gates, for a decided case that still owes
+   * a raise or the money. Each case's owing is staged as the owner — the job or
+   * the posting removed, the order put back — because the (e) tests above have
+   * already completed the world's own.
+   */
+  describe("addendum 3, #3 — complete the decision: what a decision still owes, completed on its own", () => {
+    const H = W.tenants.halford.id;
+    const complete = async (person: Person, settlementId: string) =>
+      completeDecided(await deskOf(person), B, settlementId, { actorUserId: W.people[person].id });
+    const attempts = async (settlementId: string) =>
+      (
+        await owner.query(`select actor_user_id, payload from events where stream = $1 and type = 'DecisionCompletionAttempted' order by created_at`, [
+          `settlement:${settlementId}`,
+        ])
+      ).rows;
+    /** The raise owed again: the decision's mediate job removed. */
+    const owingTheRaise = (settlementId: string) => owner.query(`delete from chain_jobs where settlement_id = $1 and kind = 'mediate'`, [settlementId]);
+    /** The money owed again: the reversal removed, and the order back to accepted. */
+    const owingTheMoney = async (orderId: string) => {
+      await owner.query(`delete from ledger_entries where tenant_id = $1 and reference like $2`, [H, `order.refused:${orderId}#%`]);
+      await owner.query(`update orders set status = 'accepted' where id = $1`, [orderId]);
+    };
+
+    it("the gates: no mediator seat, a party, a case nobody decided — each refused in its sentence, nothing written", async () => {
+      await ready();
+      await owingTheRaise(S.sAffirmedUnraised.id);
+      const before = await footprint(S.sAffirmedUnraised.id);
+      await expect(complete("kai", S.sAffirmedUnraised.id)).rejects.toMatchObject({ name: "DecideRefusal", message: NO_SEAT });
+      // TOM'S OWN ORDER: a party completes nothing, as a party decides nothing (I-6).
+      await expect(complete("tom", S.sAffirmedUnraised.id)).rejects.toMatchObject({ name: "DecideRefusal", message: "you are a party to this settlement" });
+      expect(await footprint(S.sAffirmedUnraised.id)).toEqual(before);
+      await expect(complete("priya", S.sCleared.id)).rejects.toMatchObject({ name: "DecideRefusal", message: "no decision yet — there is nothing to complete" });
+      expect(await attempts(S.sAffirmedUnraised.id)).toEqual([]);
+    });
+
+    it("a raise owed is raised — once, approved, under the decision's own reference — and the attempt is recorded in the person's name", async () => {
+      await ready();
+      const s = S.sAffirmedUnraised;
+      const verdict = D.verdicts.vDecideAffirmedUnraised;
+      await owingTheRaise(s.id);
+      const result = await complete("priya", s.id);
+      expect(result).toMatchObject({ completed: { raise: true, money: false }, owed: { raise: false, money: false }, why: null, faults: [] });
+      const { rows: jobs } = await owner.query(`select kind, domain_ref, params, state from chain_jobs where settlement_id = $1`, [s.id]);
+      expect(jobs).toEqual([{ kind: "mediate", domain_ref: `${s.id}:${verdict.id}`, params: { verdictId: verdict.id, outcome: "approved" }, state: "queued" }]);
+      const [attempt] = await attempts(s.id);
+      expect(attempt).toMatchObject({ payload: { completed: { raise: true, money: false }, owed: { raise: false, money: false }, why: null } });
+      // AND AGAIN: nothing owed, nothing raised beside the live job.
+      expect(await complete("priya", s.id)).toMatchObject({ completed: { raise: false, money: false }, owed: { raise: false, money: false } });
+      expect((await owner.query(`select count(*)::int as n from chain_jobs where settlement_id = $1`, [s.id])).rows[0].n).toBe(1);
+    });
+
+    it("the money owed is returned and the order returned with it — and a fault is said in its first line, never swallowed", async () => {
+      await ready();
+      const s = S.sRefusedOwed;
+      const order = D.orders.oRefusedOwed;
+      await owingTheMoney(order.id);
+      expect(await complete("priya", s.id)).toMatchObject({ completed: { raise: false, money: true }, owed: { raise: false, money: false }, why: null });
+      expect((await legs(`order.refused:${order.id}`)).map((l) => [l.kind, l.direction, l.amount])).toEqual([
+        ["offering_subscription", "debit", "2250"],
+        ["participant_commitment", "credit", "2250"],
+      ]);
+      expect((await statusOf(order.id)).status).toBe("returned");
+
+      // A FAULT: the acceptance moved to another currency, so its mirror cannot balance.
+      await owingTheMoney(order.id);
+      await owner.query(`update ledger_entries set currency = 'EUR' where tenant_id = $1 and reference = $2`, [H, `order.accepted:${order.id}#credit`]);
+      const stuck = await complete("priya", s.id);
+      expect(stuck).toMatchObject({
+        completed: { raise: false, money: false },
+        owed: { raise: false, money: true },
+        why: "Cannot combine GBP with EUR: amounts sum only within one currency.",
+        faults: [expect.objectContaining({ name: "MixedCurrencyError" })],
+      });
+      expect((await statusOf(order.id)).status, "not returned while owed").toBe("accepted");
+      const recorded = await attempts(s.id);
+      expect(recorded.at(-1)).toMatchObject({
+        actor_user_id: W.people.priya.id,
+        payload: { owed: { raise: false, money: true }, why: "Cannot combine GBP with EUR: amounts sum only within one currency." },
+      });
+    });
+
+    it("nothing owed: nothing to complete, nothing written but the attempt", async () => {
+      await ready();
+      const before = await footprint(S.sAffirmed.id);
+      expect(await complete("priya", S.sAffirmed.id)).toMatchObject({ completed: { raise: false, money: false }, owed: { raise: false, money: false }, why: null });
+      expect(await footprint(S.sAffirmed.id), "the attempt is an event; no row, no job, no verdict").toMatchObject({
+        holds: before.holds, decisions: before.decisions, verdicts: before.verdicts, jobs: before.jobs,
       });
     });
   });

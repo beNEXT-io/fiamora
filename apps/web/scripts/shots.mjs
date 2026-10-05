@@ -645,7 +645,8 @@ const CHAIN_PEOPLE = [
         contains: [
           "Case file · issuance · pending",
           `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}"`,
-          "settlement-time verdict: not yet judged — runs at the first act",
+          // THE SECOND RUN IS THE DECISION'S (addendum 3, #4).
+          "settlement-time verdict: not yet judged — runs when a decision is made",
           "holds: none",
           "decision: none yet — yours to make",
           "Affirm",
@@ -656,8 +657,9 @@ const CHAIN_PEOPLE = [
         never: [...ABC_ONLY, "Settling", "Returned"],
       },
       // …HELD THROUGH ITS FORM, as a person holds it: the reason, a note, one
-      // hour — and the page comes back to the case saying so. The rules' second
-      // run is recorded at this first act; nothing is raised, nothing signs.
+      // hour — and the page comes back to the case saying so. A hold judges
+      // nothing (addendum 3, #4): the rules' second run waits for the decision,
+      // so the line still says so; nothing is raised, nothing signs.
       {
         name: "09-priya-asset-b-case-referred-held",
         path: atCase("halford-demo", "B", "caseReferred"),
@@ -665,8 +667,8 @@ const CHAIN_PEOPLE = [
         act: { button: "Hold", reason: "HOLD_AWAITING_DOCUMENTS", note: "asked for the source of funds", hours: "1", lands: "held" },
         contains: [
           "held — a note for people: nothing moves on chain, and a second mediator sees who has it",
-          "settlement-time verdict: SETTLE · allowed · reasons: none · ruleset ",
-          "drift: none",
+          "settlement-time verdict: not yet judged — runs when a decision is made",
+          "drift: not assessable — no settlement-time verdict yet",
           'hold by Priya S. (mediator) · awaiting documents · "asked for the source of funds" · ',
           " UTC · in force",
           "decision: none yet — yours to make",

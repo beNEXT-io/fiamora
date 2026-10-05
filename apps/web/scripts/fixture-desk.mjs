@@ -1653,10 +1653,11 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
         {
           subjectId: tom.id, action: "DECIDE_SETTLEMENT", allowed: verdictAllowed, reasons: [c.decision.reasonCode], rulesetVersion: ruleset.version,
           context: {
-            settlementId: c.id, orderId: c.order.id, offeringId: offering.id, referralId: c.referral.id,
+            settlementId: c.id, orderId: c.order.id, offeringId: offering.id, referralId: c.referral.id, decisionId: c.decision.id,
             author: { kind: "person", seatId: seat.id, userId: priya.id }, note: c.decision.note,
           },
-          reference: `settlement.decided:${c.id}`,
+          // ITS OWN DECISION'S REFERENCE, as `decide` records one (addendum 3, #1).
+          reference: `settlement.decided:${c.id}:${c.decision.id}`,
         },
         `verdict DECIDE_SETTLEMENT by ${priya.email} on the ${name} settlement — ${verdictAllowed ? "allowed" : "refused"}`,
       );
@@ -1727,9 +1728,9 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
       const decided = await one(`select id from decisions where tenant_id = $1 and settlement_id = $2`, [halford.id, c.id]);
       if (settle(c.decision, decided, `decision by ${priya.email} on the ${name} settlement — ${c.decision.act}, ${c.decision.reasonCode}`)) {
         await client.query(
-          `insert into decisions (id, tenant_id, settlement_id, verdict_id, author_kind, seat_id, user_id, act, reason_code, note, decided_at)
-           values ($1, $2, $3, $4, 'person', $5, $6, $7, $8, $9, $10)`,
-          [c.decision.id, halford.id, c.id, verdictId, seat.id, priya.id, c.decision.act, c.decision.reasonCode, c.decision.note, c.decision.decidedAt],
+          `insert into decisions (id, tenant_id, settlement_id, verdict_id, verdict_allowed, author_kind, seat_id, user_id, act, reason_code, note, decided_at)
+           values ($1, $2, $3, $4, $5, 'person', $6, $7, $8, $9, $10, $11)`,
+          [c.decision.id, halford.id, c.id, verdictId, verdictAllowed, seat.id, priya.id, c.decision.act, c.decision.reasonCode, c.decision.note, c.decision.decidedAt],
         );
       }
     }
@@ -1745,6 +1746,11 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
         c.revertedAt,
         `posting order.refused for ${tom.email}'s order on ${offering.name} — the consideration returned (${name})`,
       );
+      // AND THE ORDER RETURNED beside its money, as `completeDecision` leaves one (addendum 3, #5).
+      const returned = await client.query(`update orders set status = 'returned' where id = $1 and status = 'accepted'`, [c.order.id]);
+      const label = `order by ${tom.email} on ${offering.name} — returned (${name})`;
+      (returned.rowCount ? report.planted : report.found).push(label);
+      report.rows.push({ label, planted: returned.rowCount > 0 });
     }
   }
 }

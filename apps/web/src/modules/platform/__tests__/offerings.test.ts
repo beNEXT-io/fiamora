@@ -956,5 +956,47 @@ describe("offerings", () => {
       ).toBeNull();
       expect(await rowOf(base.offeringId), "rolled back").toEqual({ status: "draft", mediator_required: false, mediator_requirement_reason: null });
     });
+
+    it("refuses a REQUIRED offering without a reason in words — the CHECK, for every writer, the owner included (addendum 3, #11)", async () => {
+      // Without it, `requirementOf` would read a required row with no reason as
+      // "not required (before W1)" while `submitOrder` referred its orders.
+      const base = await aPublishable();
+      for (const [why, reason] of [
+        ["no reason", null],
+        ["an empty reason", ""],
+        ["a blank reason", "   "],
+      ] as const) {
+        expect(
+          await attemptRolledBack([["update offerings set mediator_required = true, mediator_requirement_reason = $2 where id = $1", [base.offeringId, reason]]]),
+          why,
+        ).toMatch(/offerings_requirement_has_reason/);
+      }
+      // NOT REQUIRED ASKS NOTHING OF THE DATABASE: the default every pre-W1 offering holds.
+      expect(await attemptRolledBack([["update offerings set mediator_required = false, mediator_requirement_reason = null where id = $1", [base.offeringId]]])).toBeNull();
+    });
+
+    it("refuses a published offering going back to DRAFT — the trigger's second half, so an unpinned requirement is never one step away (addendum 3, #11)", async () => {
+      const base = await aPublishable();
+      await publishOffering({ ...base, mediatorRequired: true, mediatorRequirementReason: REASON });
+      expect(
+        await attemptRolledBack([["update offerings set status = 'draft' where id = $1", [base.offeringId]]]),
+        "live → draft",
+      ).toMatch(/never returns to draft/);
+      expect(
+        await attemptRolledBack([
+          ["update offerings set status = 'paused' where id = $1", [base.offeringId]],
+          ["update offerings set status = 'draft' where id = $1", [base.offeringId]],
+        ]),
+        "paused → draft",
+      ).toMatch(/never returns to draft/);
+      // THE LIFE IT STILL HAS: live → paused → live.
+      expect(
+        await attemptRolledBack([
+          ["update offerings set status = 'paused' where id = $1", [base.offeringId]],
+          ["update offerings set status = 'live' where id = $1", [base.offeringId]],
+        ]),
+      ).toBeNull();
+      expect((await rowOf(base.offeringId)).status, "rolled back").toBe("live");
+    });
   });
 });

@@ -2172,8 +2172,31 @@ try {
     const afterHold = await (await fetch(`${ORIGIN}${heldDone.location}`, { headers: { cookie } })).text();
     assert(afterHold.includes("held — a note for people"), "the page did not answer the hold in its own sentence");
     assert(afterHold.includes("held by "), "the case file does not say who holds the case");
-    assertNoServerErrors(w1Cursor, "publishing a reviewed tranche, ordering on it, and holding its case");
     log("✓ a hold is recorded under the mediator's seat, raises nothing, and the file says who has it");
+
+    // THE DECISION, through the real form — and then "complete the decision"
+    // (addendum 3, #3), the control that renders only where a decision still
+    // owes something: so the raise is made owed here, as the owner, and the
+    // control is put inside the guard's reach the same way (rule 18).
+    const affirmed = await submitForm(afterHold, cookie, { reasonCode: "DECISION_REVIEWED_NO_CONCERN" }, caseUrl, {
+      near: 'name="act" value="affirm"',
+    });
+    assert(affirmed.location === `${caseUrl}&msg=affirmed`, `affirming the case redirected to ${affirmed.location}`);
+    await sql(`delete from chain_jobs where kind = 'mediate' and settlement_id = $1`, [planted.id]);
+    const owing = await (await fetch(`${ORIGIN}${caseUrl}`, { headers: { cookie } })).text();
+    assert(owing.includes('name="act" value="complete"'), "a decision that still owes its raise offered no way to complete it");
+    assertActionsUnbound(owing, caseUrl);
+    const completed = await submitForm(owing, cookie, {}, caseUrl, { near: 'name="act" value="complete"' });
+    assert(completed.location === `${caseUrl}&msg=completed-affirmation`, `completing the decision redirected to ${completed.location}`);
+    const [{ n: raisedAgain }] = await sql(
+      `select count(*)::int as n from chain_jobs where kind = 'mediate' and settlement_id = $1 and state = 'queued'`,
+      [planted.id],
+    );
+    assert(raisedAgain === 1, `completing the decision raised ${raisedAgain} mediate jobs — it raises the one it owed`);
+    const answered = await (await fetch(`${ORIGIN}${completed.location}`, { headers: { cookie } })).text();
+    assert(answered.includes("completed: the mediator&#x27;s affirmation raised"), "the control did not answer in its own sentence");
+    assertNoServerErrors(w1Cursor, "publishing a reviewed tranche, ordering on it, holding, deciding and completing its case");
+    log("✓ a decision that still owes is completed by its one control — unbound, and answered in its own sentence");
   }
 
   // THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3): a

@@ -214,6 +214,139 @@ describe("security substrate", () => {
     });
   });
 
+  /**
+   * SPEC-0005 W1, ADDENDUM 3 #9 — THE SCHEMA BINDS A DECISION'S DIRECTION AND
+   * ITS PERSON. Constraint proofs, so the attempt is made — inside a
+   * transaction that always rolls back (rule 10), and the last proof re-runs
+   * them all and counts what is left: zero. A decision claiming affirm against
+   * a refusing verdict, a decision whose act and letter disagree, and a hold or
+   * a decision naming another person's seat are refused by the keys and the
+   * CHECK themselves, whoever writes them — the owner included.
+   */
+  describe("W1 (0058, addendum 3 #9): a decision's letter is its verdict's, and a seat on a row is that row's person's", () => {
+    const one = (result: { rows: unknown[] }) => (result.rows[0] as { id: string }).id;
+
+    /** A platform settlement on an asset, a mediator seated on it, another person beside, and a refusing DECIDE verdict. */
+    async function seedDesk(client: PoolClient, tag: string) {
+      const base = await seedOffering(client, `w1-${tag}`);
+      const offeringId = one(
+        await client.query(
+          `insert into offerings (tenant_id, marketplace_id, asset_id, name, tokens_offered, price_per_token_minor, currency, status)
+           values ($1, $2, $3, $4, 1000, 100, 'GBP', 'draft') returning id`,
+          [base.tenantId, base.marketplaceId, base.assetId, `w1-${tag}`],
+        ),
+      );
+      const participationId = one(
+        await client.query(
+          `insert into participations (tenant_id, marketplace_id, user_id, invitation_id) values ($1, $2, $3, $4) returning id`,
+          [base.tenantId, base.marketplaceId, base.userId, base.invitationId],
+        ),
+      );
+      const orderId = one(
+        await client.query(
+          `insert into orders (tenant_id, offering_id, participation_id, tokens, price_per_token_minor, currency, client_ref)
+           values ($1, $2, $3, 1, 100, 'GBP', $4) returning id`,
+          [base.tenantId, offeringId, participationId, `w1-${tag}`],
+        ),
+      );
+      const chainAssetId = one(
+        await client.query(
+          `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state) values ($1, $2, $3, 1000, 'complete') returning id`,
+          [base.tenantId, base.assetId, `ZZW1${tag.slice(0, 6).toUpperCase()}`],
+        ),
+      );
+      const settlementId = one(
+        await client.query(
+          `insert into chain_settlements (tenant_id, origin, order_id, chain_asset_id) values ($1, 'platform', $2, $3) returning id`,
+          [base.tenantId, orderId, chainAssetId],
+        ),
+      );
+      const mediator = one(await client.query(`insert into users (email) values ($1) returning id`, [`w1-${tag}-mediator@example.invalid`]));
+      const other = one(await client.query(`insert into users (email) values ($1) returning id`, [`w1-${tag}-other@example.invalid`]));
+      const seatId = one(
+        await client.query(
+          `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $3) returning id`,
+          [base.tenantId, base.assetId, mediator],
+        ),
+      );
+      const refusing = one(
+        await client.query(
+          `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context)
+           values ($1, $2, 'DECIDE_SETTLEMENT', false, '["DECISION_OTHER"]'::jsonb, 'w1.1', '{}'::jsonb) returning id`,
+          [base.tenantId, base.userId],
+        ),
+      );
+      return { tenantId: base.tenantId, settlementId, mediator, other, seatId, refusing };
+    }
+    type Desk = Awaited<ReturnType<typeof seedDesk>>;
+    const decide = (client: PoolClient, f: Desk, act: "affirm" | "refuse", verdictAllowed: boolean, userId: string) =>
+      client.query(
+        `insert into decisions (tenant_id, settlement_id, verdict_id, verdict_allowed, author_kind, seat_id, user_id, act, reason_code)
+         values ($1, $2, $3, $4, 'person', $5, $6, $7, 'DECISION_OTHER')`,
+        [f.tenantId, f.settlementId, f.refusing, verdictAllowed, f.seatId, userId, act],
+      );
+    const hold = (client: PoolClient, f: Desk, userId: string) =>
+      client.query(
+        `insert into holds (tenant_id, settlement_id, seat_id, user_id, reason_code, expires_at)
+         values ($1, $2, $3, $4, 'HOLD_OTHER', now() + interval '1 hour')`,
+        [f.tenantId, f.settlementId, f.seatId, userId],
+      );
+
+    it("REFUSES a decision claiming affirm against a refusing verdict — the verdict's own letter, by ruling 26's three-column key", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "affirm-on-refusal");
+        await expect(decide(client, f, "affirm", true, f.mediator)).rejects.toThrow(/decisions_tenant_verdict_fk/);
+      });
+    });
+
+    it("REFUSES a decision whose act and claimed letter disagree — the CHECK", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "act-against-letter");
+        await expect(decide(client, f, "affirm", false, f.mediator)).rejects.toThrow(/decisions_act_matches_verdict/);
+      });
+    });
+
+    it("REFUSES a hold, and a decision, naming another person's seat — the person rides the seat's key", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hold-other-seat");
+        await expect(hold(client, f, f.other)).rejects.toThrow(/holds_tenant_seat_fk/);
+      });
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "decide-other-seat");
+        await expect(decide(client, f, "refuse", false, f.other)).rejects.toThrow(/decisions_tenant_seat_fk/);
+      });
+    });
+
+    it("ADMITS the honest rows — a refusal on its refusing verdict, a hold under the person's own seat — so the keys refuse what they name and no more", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "honest");
+        await expect(decide(client, f, "refuse", false, f.mediator)).resolves.toBeDefined();
+        await expect(hold(client, f, f.mediator)).resolves.toBeDefined();
+      });
+    });
+
+    it("leaves NOTHING behind — the rule-10 assertion, not a hope", async () => {
+      // COUNTED BY THIS DESCRIBE'S OWN MARKS, never database-wide: other files
+      // write decisions and holds in parallel, and a global count would read
+      // their rows as this file's leak.
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "sweep");
+        await decide(client, f, "affirm", true, f.mediator).catch(() => {});
+      });
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "sweep-hold");
+        await hold(client, f, f.other).catch(() => {});
+      });
+      const { rows } = await owner.query<{ tenants: number; decisions: number; holds: number; users: number }>(
+        `select (select count(*) from tenants where slug like 'a8-w1-%')::int as tenants,
+                (select count(*) from decisions d join tenants t on t.id = d.tenant_id where t.slug like 'a8-w1-%')::int as decisions,
+                (select count(*) from holds h join tenants t on t.id = h.tenant_id where t.slug like 'a8-w1-%')::int as holds,
+                (select count(*) from users where email like 'w1-%@example.invalid' or email like 'a8-w1-%@example.invalid')::int as users`,
+      );
+      expect(rows).toEqual([{ tenants: 0, decisions: 0, holds: 0, users: 0 }]);
+    });
+  });
+
   describe("drift guard: every tenant-scoped table stays protected", () => {
     it("has RLS enabled AND forced on every table carrying a tenant_id", async () => {
       const { rows } = await owner.query<{ relname: string }>(
@@ -1255,12 +1388,16 @@ describe("security substrate", () => {
         // SPEC-0005 W1 (0058) — the desk's rows name their parents same-tenant:
         // a decision its settlement, its verdict and the seat it was made
         // under; a hold its settlement and its seat; a referral its order and
-        // its offering. The seat edges are why 0058 gives `seats` a unique
-        // (tenant_id, id) to point at, as SPEC-0004 PR 1 did for `orders`.
-        "decisions: FOREIGN KEY (tenant_id, seat_id) REFERENCES seats(tenant_id, id)",
+        // its offering. AND THE KEYS CARRY MORE THAN THE TENANT (addendum 3,
+        // #9): a decision's verdict edge carries its LETTER, ruling 26's three
+        // columns, so a row claiming affirm against a refusing verdict is no
+        // row; a decision's and a hold's seat edge carries the PERSON, against
+        // the unique `(tenant_id, id, user_id)` 0058 gives `seats`, so a seat on
+        // a row is that row's person's.
+        "decisions: FOREIGN KEY (tenant_id, seat_id, user_id) REFERENCES seats(tenant_id, id, user_id)",
         "decisions: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
-        "decisions: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
-        "holds: FOREIGN KEY (tenant_id, seat_id) REFERENCES seats(tenant_id, id)",
+        "decisions: FOREIGN KEY (tenant_id, verdict_id, verdict_allowed) REFERENCES verdicts(tenant_id, id, allowed)",
+        "holds: FOREIGN KEY (tenant_id, seat_id, user_id) REFERENCES seats(tenant_id, id, user_id)",
         "holds: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "invitations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
         "ledger_entries: FOREIGN KEY (tenant_id, account_id) REFERENCES ledger_accounts(tenant_id, id)",

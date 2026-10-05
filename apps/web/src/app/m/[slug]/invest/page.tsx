@@ -68,11 +68,16 @@ const CATEGORIES = INVESTOR_CATEGORIES.map((value) => ({ value, label: humanise(
  * presses it again. The happy path never leaves one for more than a moment,
  * which is exactly why smoke plants one rather than waiting for one.
  */
-const ORDER_WORDS: Record<string, string> = {
+const ORDER_WORDS: Record<OwnOrder["status"], string> = {
   submitted: "Processing",
   accepted: "Accepted",
   refused: "Not eligible",
   unfilled: "Fully subscribed",
+  // A PERSON'S REFUSAL AFTER ACCEPTANCE (SPEC-0005 W1, addendum 3 #5): the
+  // investor's words are unchanged — the order WAS accepted, and the settlement
+  // line beside it says "Returned" (I-8). Typed over every status, so a sixth
+  // cannot reach this page as its raw word.
+  returned: "Accepted",
 };
 
 /**
@@ -152,7 +157,7 @@ function OwnOrders({
             key={order.id}
             className="flex flex-wrap items-baseline justify-between gap-2 rounded border border-neutral-300 p-3"
           >
-            <span className="font-medium">{ORDER_WORDS[order.status] ?? order.status}</span>
+            <span className="font-medium">{ORDER_WORDS[order.status]}</span>
             {/* ABSENT, NOT BLANK. An order with no settlement yet shows nothing
                 here rather than a hopeful word — an accepted order whose chain
                 work has not been raised has genuinely not begun settling, and

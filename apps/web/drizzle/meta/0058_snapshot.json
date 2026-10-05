@@ -1,5 +1,5 @@
 {
-  "id": "3bef9106-6ced-4e31-9d40-869281001f13",
+  "id": "21516b06-4ed6-411a-811d-6487c15097e1",
   "prevId": "c7bd1d65-28b8-4830-9598-6d9be6ebcce3",
   "version": "7",
   "dialect": "postgresql",
@@ -2274,6 +2274,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "verdict_allowed": {
+          "name": "verdict_allowed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
         "author_kind": {
           "name": "author_kind",
           "type": "text",
@@ -2383,11 +2389,13 @@
           "tableTo": "verdicts",
           "columnsFrom": [
             "tenant_id",
-            "verdict_id"
+            "verdict_id",
+            "verdict_allowed"
           ],
           "columnsTo": [
             "tenant_id",
-            "id"
+            "id",
+            "allowed"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -2398,11 +2406,13 @@
           "tableTo": "seats",
           "columnsFrom": [
             "tenant_id",
-            "seat_id"
+            "seat_id",
+            "user_id"
           ],
           "columnsTo": [
             "tenant_id",
-            "id"
+            "id",
+            "user_id"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -2428,6 +2438,10 @@
         "decisions_act_check": {
           "name": "decisions_act_check",
           "value": "\"decisions\".\"act\" in ('affirm', 'refuse')"
+        },
+        "decisions_act_matches_verdict": {
+          "name": "decisions_act_matches_verdict",
+          "value": "(\"decisions\".\"act\" = 'affirm') = \"decisions\".\"verdict_allowed\""
         },
         "decisions_person_names_its_seat": {
           "name": "decisions_person_names_its_seat",
@@ -2703,11 +2717,13 @@
           "tableTo": "seats",
           "columnsFrom": [
             "tenant_id",
-            "seat_id"
+            "seat_id",
+            "user_id"
           ],
           "columnsTo": [
             "tenant_id",
-            "id"
+            "id",
+            "user_id"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -3890,6 +3906,10 @@
         "offerings_status_check": {
           "name": "offerings_status_check",
           "value": "\"offerings\".\"status\" in ('draft','live','paused','completed')"
+        },
+        "offerings_requirement_has_reason": {
+          "name": "offerings_requirement_has_reason",
+          "value": "\"offerings\".\"mediator_required\" = false or (\"offerings\".\"mediator_requirement_reason\" is not null and btrim(\"offerings\".\"mediator_requirement_reason\") <> '')"
         }
       },
       "isRLSEnabled": false
@@ -4133,7 +4153,7 @@
         },
         "orders_status_check": {
           "name": "orders_status_check",
-          "value": "\"orders\".\"status\" in ('submitted', 'accepted', 'refused', 'unfilled')"
+          "value": "\"orders\".\"status\" in ('submitted', 'accepted', 'refused', 'unfilled', 'returned')"
         },
         "orders_tokens_positive": {
           "name": "orders_tokens_positive",
@@ -4793,6 +4813,15 @@
           "columns": [
             "tenant_id",
             "id"
+          ]
+        },
+        "seats_tenant_id_user_key": {
+          "name": "seats_tenant_id_user_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "id",
+            "user_id"
           ]
         }
       },

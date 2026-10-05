@@ -168,6 +168,8 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       // W1 (commit 6, declared): a case born before W1 has no referral row, and nobody has it.
       referral: null,
       holder: { kind: "not-held" },
+      // ADDENDUM 3 (#8, declared): no viewer named, so no row is a party's.
+      party: false,
     });
 
     const b = new Map((await listMediationQueue(priya, W.assets.b.id)).map((row) => [row.settlementId, row]));
@@ -242,6 +244,9 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       holds: [],
       personDecision: null,
       act: null,
+      // ADDENDUM 3 (declared): no viewer, so no party (#8); no decision, so nothing completed (#3).
+      party: false,
+      completion: null,
     });
 
     // RAISED BY OTHERS: one verdict, no order, and the chain's answer beside ours.

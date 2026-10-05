@@ -513,6 +513,21 @@ describe("submitOrder", () => {
       await aParticipant();
       expect((await invest(offeringId, "100", "ref-exact")).status).toBe("accepted");
     });
+
+    it("counts a RETURNED order for nothing — a person's refusal frees its tokens for the next investor (SPEC-0005 W1, addendum 3, #5)", async () => {
+      // THE RETURN, staged as the owner: `completeDecision` writes it beside a
+      // refusal's posting (decide.test.ts proves that writer). The sum stays on
+      // `accepted`, so a tranche a refusal emptied is a tranche that sells.
+      const offeringId = await aLiveOffering(10n, await aRuleset());
+      await aParticipant();
+      const first = await invest(offeringId, "10", "ref-then-returned");
+      expect(first.status).toBe("accepted");
+      await owner.query(`update orders set status = 'returned' where id = $1`, [first.orderId]);
+      const second = await invest(offeringId, "10", "ref-after-the-return");
+      expect(second.status, "the book the return emptied").toBe("accepted");
+      const [row] = await rowsOf<{ status: string; verdict_id: string | null }>(`select status, verdict_id from orders where id = $1`, [first.orderId]);
+      expect(row, "the returned order keeps its verdict").toEqual({ status: "returned", verdict_id: expect.any(String) });
+    });
   });
 
   describe("B23: idempotent on the caller's key", () => {

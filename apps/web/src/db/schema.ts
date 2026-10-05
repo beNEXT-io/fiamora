@@ -718,6 +718,17 @@ export const offerings = pgTable(
      * carrying when it held UPDATE and DELETE nothing issued (#78).
      */
     check("offerings_status_check", sql`${t.status} in ('draft','live','paused','completed')`),
+    /**
+     * A REQUIRED OFFERING SAYS WHY (SPEC-0005 W1, addendum 3 #11). Without it a
+     * row could be required with no reason, which `requirementOf` reads as "not
+     * required (before W1)" while `submitOrder` refers its orders — the two
+     * readers of one switch disagreeing. Not required asks nothing: the default
+     * every offering published before W1 holds.
+     */
+    check(
+      "offerings_requirement_has_reason",
+      sql`${t.mediatorRequired} = false or (${t.mediatorRequirementReason} is not null and btrim(${t.mediatorRequirementReason}) <> '')`,
+    ),
   ],
 );
 
@@ -725,7 +736,8 @@ export const offerings = pgTable(
  * An investor's intent to take part of an offering, and what was decided about
  * it (SPEC-0003 step 5).
  *
- * FOUR STATUSES, AND THE FOURTH IS THE POINT.
+ * FOUR STATUSES, AND THE FOURTH IS THE POINT — and a fifth since W1,
+ * `returned`, below the CHECK.
  *
  *   submitted  the birth state — written BEFORE evaluate, so a decision always
  *              has a row to land on (C4). The only status with no verdict.
@@ -769,7 +781,7 @@ export const orders = pgTable(
      * state that must not.
      */
     verdictId: uuid("verdict_id"),
-    status: text("status", { enum: ["submitted", "accepted", "refused", "unfilled"] })
+    status: text("status", { enum: ["submitted", "accepted", "refused", "unfilled", "returned"] })
       .notNull()
       .default("submitted"),
     tokens: bigint("tokens", { mode: "bigint" }).notNull(),
@@ -833,9 +845,17 @@ export const orders = pgTable(
       "orders_verdict_iff_decided",
       sql`(${t.status} = 'submitted') = (${t.verdictId} is null)`,
     ),
+    /**
+     * `returned` (SPEC-0005 W1, addendum 3 #5): accepted, then refused by a
+     * person after acceptance — its tokens reverted, its consideration given
+     * back by the ledger's `order.refused`. Written by `completeDecision` beside
+     * that posting and never otherwise. It keeps its INVEST verdict, so the
+     * biconditional above holds; and the capacity sum reads `accepted` alone,
+     * so the tranche it held frees.
+     */
     check(
       "orders_status_check",
-      sql`${t.status} in ('submitted', 'accepted', 'refused', 'unfilled')`,
+      sql`${t.status} in ('submitted', 'accepted', 'refused', 'unfilled', 'returned')`,
     ),
     check("orders_tokens_positive", sql`${t.tokens} > 0`),
     check("orders_price_positive", sql`${t.pricePerTokenMinor} > 0`),
@@ -917,6 +937,12 @@ export const seats = pgTable(
      * `orders` needed one for SPEC-0004's settlements.
      */
     unique("seats_tenant_id_key").on(t.tenantId, t.id),
+    /**
+     * AND THE PERSON (addendum 3, #9): what a decision's and a hold's seat key
+     * points at, so a seat named on either is that row's person's — never
+     * another's seat beside one's own name.
+     */
+    unique("seats_tenant_id_user_key").on(t.tenantId, t.id, t.userId),
     /** One LIVE seat per role per asset per person; history is not counted. */
     uniqueIndex("seats_live_key")
       .on(t.tenantId, t.assetId, t.userId, t.role)
@@ -2744,6 +2770,13 @@ export const decisions = pgTable(
     tenantId: tenantId(),
     settlementId: uuid("settlement_id").notNull(),
     verdictId: uuid("verdict_id").notNull(),
+    /**
+     * THE VERDICT'S LETTER, CARRIED (addendum 3, #9) — ruling 26's third
+     * column: the key below proves the verdict SAID it, and the CHECK binds the
+     * act to it, so a decision claiming affirm against a refusing verdict is
+     * no row at all.
+     */
+    verdictAllowed: boolean("verdict_allowed").notNull(),
     /** D-8's authorship: a person in W1; the rules engine and the agent hold their places (R2). */
     authorKind: text("author_kind", { enum: ["person", "rule_engine", "agent"] }).notNull(),
     /** The seat the person acted under, read live at the act. */
@@ -2763,18 +2796,21 @@ export const decisions = pgTable(
       foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
       name: "decisions_tenant_settlement_fk",
     }),
+    // THREE COLUMNS — ruling 26's, against `verdicts_tenant_id_outcome_key`.
     foreignKey({
-      columns: [t.tenantId, t.verdictId],
-      foreignColumns: [verdicts.tenantId, verdicts.id],
+      columns: [t.tenantId, t.verdictId, t.verdictAllowed],
+      foreignColumns: [verdicts.tenantId, verdicts.id, verdicts.allowed],
       name: "decisions_tenant_verdict_fk",
     }),
+    // THE PERSON RIDES THE SEAT'S KEY: the seat is the decider's own.
     foreignKey({
-      columns: [t.tenantId, t.seatId],
-      foreignColumns: [seats.tenantId, seats.id],
+      columns: [t.tenantId, t.seatId, t.userId],
+      foreignColumns: [seats.tenantId, seats.id, seats.userId],
       name: "decisions_tenant_seat_fk",
     }),
     check("decisions_author_kind_check", sql`${t.authorKind} in ('person', 'rule_engine', 'agent')`),
     check("decisions_act_check", sql`${t.act} in ('affirm', 'refuse')`),
+    check("decisions_act_matches_verdict", sql`(${t.act} = 'affirm') = ${t.verdictAllowed}`),
     /** A person's decision names the seat and the person; the other kinds' shape is R2's to rule. */
     check("decisions_person_names_its_seat", sql`${t.authorKind} <> 'person' or (${t.seatId} is not null and ${t.userId} is not null)`),
   ],
@@ -2812,9 +2848,10 @@ export const holds = pgTable(
       foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
       name: "holds_tenant_settlement_fk",
     }),
+    // THE PERSON RIDES THE SEAT'S KEY: a hold under another's seat is no row (addendum 3, #9).
     foreignKey({
-      columns: [t.tenantId, t.seatId],
-      foreignColumns: [seats.tenantId, seats.id],
+      columns: [t.tenantId, t.seatId, t.userId],
+      foreignColumns: [seats.tenantId, seats.id, seats.userId],
       name: "holds_tenant_seat_fk",
     }),
     check("holds_expiry_after_creation", sql`${t.expiresAt} > ${t.createdAt}`),

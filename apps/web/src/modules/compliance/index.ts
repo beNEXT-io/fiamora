@@ -945,8 +945,12 @@ export type DecisionReasonCode = (typeof DECISION_REASON_CODES)[number];
  * re-order every historical refusal that carries a later code. Appending cannot.
  * The discipline starts before it strictly binds — adopting it only once the
  * first verdict is stored would mean remembering to start.
+ *
+ * EXPORTED, READ-ONLY, as every code compliance can write (SPEC-0005 W1,
+ * addendum 3 #8): a party's view is swept for all of them, and a sweep reads
+ * its vocabulary from its home rather than a copy (rule 30).
  */
-const REASON_ORDER: readonly ReasonCode[] = [
+export const REASON_ORDER: readonly ReasonCode[] = [
   "SUBJECT_CATEGORY_UNDECLARED",
   "SUBJECT_CATEGORY_NOT_PERMITTED",
   "SUBJECT_CATEGORY_UNKNOWN_TO_RULESET",

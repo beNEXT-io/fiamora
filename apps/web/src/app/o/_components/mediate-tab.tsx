@@ -31,7 +31,9 @@ export interface ActTarget {
  * THE ACT (W1): on a case the gates admit, the case file carries one form per
  * act — Affirm · Refuse · Hold — each a plain HTML form posting to the asset
  * page's server action, no client JavaScript; anywhere else, no form, and the
- * gate's sentence in its place.
+ * gate's sentence in its place. On a decided case that still owes a raise or
+ * the money, ONE control instead — "complete the decision" (addendum 3, #3) —
+ * posting to the same action.
  */
 export function MediateTab({
   rows,
@@ -105,6 +107,19 @@ function ActFormView({ form, settlementId, target }: { form: ActForm; settlement
   );
 }
 
+/** "complete the decision": the case and the act, nothing to choose — `completeDecision` alone, behind the act's own gates (addendum 3, #3). */
+function CompleteFormView({ complete, target }: { complete: NonNullable<CaseFileView["complete"]>; target: ActTarget }) {
+  return (
+    <form action={target.action} className="flex flex-wrap items-center gap-2 rounded border border-neutral-300 p-2 text-xs">
+      <input type="hidden" name="slug" value={target.slug} />
+      <input type="hidden" name="assetId" value={target.assetId} />
+      <input type="hidden" name="settlementId" value={complete.settlementId} />
+      <input type="hidden" name="act" value="complete" />
+      <button type="submit" className="rounded border border-neutral-900 px-3 py-1">{complete.label}</button>
+    </form>
+  );
+}
+
 /** The case file (M-2), top to bottom, as `caseFileView` made it — and the act's forms beneath the evidence, where admitted. */
 function CaseFilePanel({ panel, target }: { panel: CasePanel; target: ActTarget }) {
   return (
@@ -166,6 +181,7 @@ function CaseFilePanel({ panel, target }: { panel: CasePanel; target: ActTarget 
           ))}
         </div>
       ) : null}
+      {panel.complete ? <CompleteFormView complete={panel.complete} target={target} /> : null}
       <p>
         <a href={panel.closeHref} className="underline underline-offset-4">
           {CASE_WORDS.close}

@@ -26,7 +26,7 @@ import { DeskHeader } from "../../../_components/desk-header";
 import { MediateTab } from "../../../_components/mediate-tab";
 import {
   ASSET_WORDS,
-  actMessageOf,
+  actMessageFor,
   auditLines,
   cardLine,
   caseFileView,
@@ -134,7 +134,6 @@ export default async function AssetPage({
   const ghostsHidden = query.success && query.data.ghosts === "hidden";
   const requestedCase = query.success ? query.data.case : undefined;
   const requestedBlock = query.success ? blockOf(query.data.block) : null;
-  const message = actMessageOf(query.success ? query.data.msg : undefined);
 
   // DECIDED OUTSIDE ANY `try`. `notFound()` works by throwing, as `redirect()`
   // does: raised inside a block that catches, it would be rewritten into
@@ -158,7 +157,8 @@ export default async function AssetPage({
   // THE QUEUE, read only when the Mediate tab is open — the mediator seat on
   // this asset is what opens it, and `listMediationQueue` asks for that seat
   // again from the resolver's seats; a refusal there is the page's one 404.
-  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId).catch(refusalToNull) : [];
+  // FOR THIS PERSON (addendum 3, #8): their own cases' rows carry no grounds.
+  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : [];
   if (queue === null) notFound();
   const now = new Date();
   // THE CASE FILE, when `?case=` names one of THIS asset's settlements; any
@@ -169,6 +169,9 @@ export default async function AssetPage({
     open === "mediate" && requestedCase
       ? await readCaseFile(desk, asset.assetId, requestedCase, session.userId).catch(refusalToNull)
       : null;
+  // WHAT THE ACT CAME BACK TO, by its key — and for "still owed", why, read
+  // from the case's own latest attempt, never from the address (addendum 3, #3).
+  const message = actMessageFor(query.success ? query.data.msg : undefined, caseFile);
 
   // THE AUDIT, read only when the Audit tab is open — the auditor seat on this
   // asset is what opens it, and `readAudit` asks for that seat again from the

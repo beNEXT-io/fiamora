@@ -302,6 +302,9 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       holds: [],
       personDecision: null,
       act: null,
+      // ADDENDUM 3 (declared): no viewer, so no party; nothing decided, so nothing to complete.
+      party: false,
+      completion: null,
     };
     expect(caseFileView(file).closing[0]).toBe("decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal");
     // The control: the same file, allowed, is level 1's — under SETTLE, which
