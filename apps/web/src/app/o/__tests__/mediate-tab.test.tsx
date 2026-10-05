@@ -80,23 +80,27 @@ const W = mediationWorld(
 const S = W.settlements;
 type Person = keyof typeof W.people;
 
-/** The tab's own lines. */
-const READ_ONLY = "Read-only: the mediator's own act — affirm, refuse, hold — arrives next.";
-const QUEUE = "Every settlement in this asset, oldest first; nothing is hidden.";
-const ACT_NEXT = "the mediator's own act — affirm, refuse, hold — arrives next.";
+/**
+ * The tab's own lines — as W1 words them (commit 6, declared): the act has
+ * arrived, on a referred case's file, and a case whose hold expired comes back
+ * to the top. This world plants no referred case, so no form renders here.
+ */
+const LEAD =
+  "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.";
+const QUEUE = "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.";
 
 /** Each settlement's row, as the queue prints it. */
 const ROW = {
-  sA1: `issuance · pending · from ${W.entities.walkthrough.name} to Tom T. · 100 tokens · £150.00 · no referral · not yet judged at settlement time · age 4 h · not held`,
+  sA1: `issuance · pending · from ${W.entities.walkthrough.name} to Tom T. · 100 tokens · £150.00 · before W1 · not yet judged at settlement time · age 4 h · not held`,
   sB2: "external · rejected · from Tom T. to someone not on your books · 25 tokens · refused · UNKNOWN_COUNTERPARTY · age 9 h · not held",
   sB5: "external · reverted · from Tom T. to someone not on your books · 3 tokens · refused · UNKNOWN_COUNTERPARTY · age 8 h · not held",
-  sB1: `issuance · settled · from ${W.entities.riverside.name} to ${W.people.ivy.email} · 40 tokens · £100.00 · no referral · allowed at settlement time · age 7 h · not held`,
+  sB1: `issuance · settled · from ${W.entities.riverside.name} to ${W.people.ivy.email} · 40 tokens · £100.00 · before W1 · allowed at settlement time · age 7 h · not held`,
   sB3: "external · pending · from Tom T. to someone not on your books · 7 tokens · refused · UNKNOWN_COUNTERPARTY · age 6 h · not held",
   sB4: "external · pending · parties not yet read back · amount not yet read back · awaiting a verdict · age 5 h · not held",
   sC1: "external · pending · from someone not on your books to someone not on your books · 9 tokens · awaiting a verdict · age 9 h · not held",
   // C3, R-11: born under the order's INVEST, and judged at settlement time — on E, where Martin mediates.
-  sE8: `issuance · pending · from ${W.entities.riverside.name} to Tom T. · 9 tokens · £18.00 · no referral · allowed at order time (level 1) · age 5 h · not held`,
-  sE3: `issuance · settled · from ${W.entities.riverside.name} to Tom T. · 12 tokens · £24.00 · no referral · allowed at settlement time · age 7 h · not held`,
+  sE8: `issuance · pending · from ${W.entities.riverside.name} to Tom T. · 9 tokens · £18.00 · before W1 · allowed at order time (level 1) · age 5 h · not held`,
+  sE3: `issuance · settled · from ${W.entities.riverside.name} to Tom T. · 12 tokens · £24.00 · before W1 · allowed at settlement time · age 7 h · not held`,
 } as const;
 
 let owner: Pool;
@@ -164,7 +168,7 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     const html = await open("martin", W.tenants.halford.slug, W.assets.a.id, { tab: "mediate" });
     const said = words(html);
     expect(html).toMatch(/<a [^>]*aria-current="page"[^>]*>Mediate<\/a>/);
-    expect(said.slice(-3)).toEqual([READ_ONLY, QUEUE, ROW.sA1]);
+    expect(said.slice(-3)).toEqual([LEAD, QUEUE, ROW.sA1]);
     expect(anchors(html)).toContainEqual([caseHref(W.tenants.halford.slug, W.assets.a.id, S.sA1.id), ROW.sA1]);
   });
 
@@ -234,7 +238,8 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       "order-time verdict: INVEST · allowed · reasons: none · ruleset c2.1",
       "settlement-time verdict: SETTLE · allowed · reasons: none · ruleset c2.2",
       "drift: the ruleset changed, c2.1 to c2.2",
-      "referral: none — the referral policy is not built yet",
+      // W1: accepted before W1 — no evaluation, so no referral.
+      "referral: none — the order was accepted before W1",
       "legs",
       `leg 0 · 40 tokens · from ${W.entities.riverside.name} to ${W.people.ivy.email} · sender affirmed · receiver affirmed · mediator affirmed`,
       "evidence",
@@ -243,9 +248,10 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       `mediator_affirmation · block 7000011 · extrinsic ${ev(2)} · SettlementStatusUpdated, ConfidentialAssets(MediatorAffirmed · observed ${stamp(W.at(3.3))} UTC`,
       "open on subscan",
       "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
-      "prior decisions and holds: none",
+      "holds: none",
       "open exceptions on this asset: listed on the Audit tab — the mediator's view of them arrives with W2",
-      ACT_NEXT,
+      // W1: no act here — the gate's own sentence in its place.
+      "before W1 — the engine's",
       "close the case file",
     ]);
     // CHAIN CHORE 1, decoy (e)'s case-file half: the issuance's decision is
@@ -291,6 +297,11 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       legs: [],
       evidence: [],
       chainAnswer: null,
+      // W1 (commit 6, declared): the hand's refusal predates the requirement; no hold, no person, no viewer.
+      referral: { kind: "before-w1" },
+      holds: [],
+      personDecision: null,
+      act: null,
     };
     expect(caseFileView(file).closing[0]).toBe("decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal");
     // The control: the same file, allowed, is level 1's — under SETTLE, which
@@ -315,7 +326,8 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       "the chain's answer beside ours",
       "ours: unauthorized settlement attempted — refused",
       "decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal",
-      ACT_NEXT,
+      // W1: the stranger's stays the operator's queue, refuse-only (D-3).
+      "raised by others — the operator's to refuse",
     ]) {
       expect(said, line).toContain(line);
     }

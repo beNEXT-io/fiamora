@@ -52,6 +52,7 @@ import { ChainSeam, SUPPLY_CEILING, blockFor, isAccepted, isRefusal } from "@/mo
 import type {
   AssetSettlementView,
   ChainPartyRef,
+  MediateJobRead,
   RegisterPosition,
   EvidenceRow,
   IngestedSettlementView,
@@ -67,6 +68,7 @@ import {
   multiplyMoney,
   parseMoney,
   post,
+  readPostingGroup,
   readStream,
   recordEvent,
 } from "@/modules/ledger";
@@ -1193,9 +1195,59 @@ export interface MediationRow {
   verdict: CaseVerdict | null;
   raisedAt: Date;
   clock: RaisedClock;
-  /** Held by nobody: holds arrive with W1, so this is always null in C2. */
-  heldBy: null;
+  /** What the offering's requirement said at acceptance (W1): null for one born before W1, or raised by others. */
+  referral: "cleared" | "referred" | null;
+  /** Who has the case (W1): decided by, held by, a hold expired, or nobody. */
+  holder: CaseHolder;
 }
+
+/**
+ * WHO HAS THE CASE — the queue's last column (SPEC-0005 W1). A decision
+ * outranks a hold; a hold whose expiry has passed is a marker, never an act —
+ * it says who had it, and the case returns to the top of the queue.
+ */
+export type CaseHolder =
+  | { kind: "decided"; act: "affirm" | "refuse"; by: string; reasonCode: string }
+  | { kind: "held"; by: string; until: Date; reasonCode: string }
+  | { kind: "hold-expired"; by: string; expiredAt: Date }
+  | { kind: "not-held" };
+
+/** The requirement as it spoke for one case (W1). */
+export type CaseReferral =
+  | { kind: "referred" | "cleared"; offering: string; requirement: OfferingRequirement }
+  | { kind: "before-w1" }
+  | { kind: "external" };
+
+/** One hold on a case, and how it stands: in force, expired, or renewed by a later one before it ran out. */
+export interface CaseHold {
+  by: string;
+  reasonCode: string;
+  note: string | null;
+  from: Date;
+  until: Date;
+  status: "in force" | "expired" | "renewed";
+}
+
+/** A person's decision on a case, and what it still owes (W1, addendum 2). */
+export interface CaseDecision {
+  act: "affirm" | "refuse";
+  by: string;
+  reasonCode: string;
+  note: string | null;
+  decidedAt: Date;
+  verdictId: string;
+  /** The mediate job, found by the decision's reference: the live row, and the failed ones as history. */
+  job: MediateJobRead;
+  /** The block the mediator's signature landed in, where the evidence names one. */
+  signedAtBlock: bigint | null;
+  /** A refusal's money — posted under its reference, or still owed; null for an affirm. */
+  money: { state: "posted" | "owed"; reference: string } | null;
+}
+
+/** What the person viewing may do: the acts the form offers, or the gate that closes it (W1). */
+export type CaseAct =
+  | { kind: "open"; acts: readonly DecideInput["act"][] }
+  | { kind: "closed"; refusal: DecideRefusalKey };
 
 /** One leg of a case, with the three affirmations as the chain left them. */
 export interface CaseLeg {
@@ -1243,6 +1295,14 @@ export interface CaseFile {
   evidence: readonly EvidenceRow[];
   /** For a settlement raised by others, the chain's answer kept apart from ours — two witnesses; null for an issuance. */
   chainAnswer: { verdictAllowed: boolean | null; rejectedAt: Date | null; reject: RejectEvidence | null } | null;
+  /** The requirement as it spoke for this case (W1). */
+  referral: CaseReferral;
+  /** Every hold on it, newest first (W1). */
+  holds: readonly CaseHold[];
+  /** A person's decision on it, and what it still owes (W1); null where none is. */
+  personDecision: CaseDecision | null;
+  /** What the person viewing may do here (W1); null where no viewer was named. */
+  act: CaseAct | null;
 }
 
 /**
@@ -1304,7 +1364,16 @@ interface CaseNames {
   issuerOfRecord: string;
   orders: Map<
     string,
-    { tokens: bigint; pricePerTokenMinor: bigint; currency: string; createdAt: Date; verdictId: string | null; investor: string }
+    {
+      tokens: bigint;
+      pricePerTokenMinor: bigint;
+      currency: string;
+      createdAt: Date;
+      verdictId: string | null;
+      investor: string;
+      /** The investor's own id — the party the act's I-6 gate compares (W1). */
+      userId: string;
+    }
   >;
   /** A participation's person: the display name, else the address. */
   participations: Map<string, string>;
@@ -1386,12 +1455,110 @@ async function caseNames(tenantId: string, assetId: string, settlements: readonl
     orders: new Map(
       read.orderRows.map((o) => [
         o.id,
-        { tokens: o.tokens, pricePerTokenMinor: o.pricePerTokenMinor, currency: o.currency, createdAt: o.createdAt, verdictId: o.verdictId, investor: named(o.userId) },
+        {
+          tokens: o.tokens, pricePerTokenMinor: o.pricePerTokenMinor, currency: o.currency, createdAt: o.createdAt, verdictId: o.verdictId,
+          investor: named(o.userId), userId: o.userId,
+        },
       ]),
     ),
     participations: new Map(read.participationRows.map((p) => [p.id, named(p.userId)])),
     entities: new Map(read.entityRows.map((e) => [e.id, e.name])),
   };
+}
+
+/**
+ * THE DESK'S OWN ROWS ABOUT A SET OF SETTLEMENTS (SPEC-0005 W1) — the
+ * referral each order's evaluation wrote, every hold newest first, the
+ * decision — under the tenant, with the people named. `platform`'s tables,
+ * read by `platform`.
+ */
+async function deskFacts(tenantId: string, settlements: readonly AssetSettlementView[]) {
+  const ids = settlements.map((s) => s.id);
+  const orderIds = settlements.flatMap((s) => (s.orderId ? [s.orderId] : []));
+  const read = await withTenant(tenantId, async (tx) => ({
+    referrals:
+      orderIds.length === 0
+        ? []
+        : await tx
+            .select({ id: referrals.id, orderId: referrals.orderId, offeringId: referrals.offeringId, outcome: referrals.outcome })
+            .from(referrals)
+            .where(inArray(referrals.orderId, orderIds)),
+    holds:
+      ids.length === 0
+        ? []
+        : await tx
+            .select({
+              id: holds.id, settlementId: holds.settlementId, userId: holds.userId, reasonCode: holds.reasonCode,
+              note: holds.note, createdAt: holds.createdAt, expiresAt: holds.expiresAt,
+            })
+            .from(holds)
+            .where(inArray(holds.settlementId, ids))
+            .orderBy(desc(holds.createdAt), desc(holds.id)),
+    decisions:
+      ids.length === 0
+        ? []
+        : await tx
+            .select({
+              settlementId: decisions.settlementId, verdictId: decisions.verdictId, userId: decisions.userId, act: decisions.act,
+              reasonCode: decisions.reasonCode, note: decisions.note, decidedAt: decisions.decidedAt,
+            })
+            .from(decisions)
+            .where(inArray(decisions.settlementId, ids)),
+  }));
+  const names = await peopleNamed([
+    ...read.holds.map((row) => row.userId),
+    ...read.decisions.flatMap((row) => (row.userId ? [row.userId] : [])),
+  ]);
+  const named = (userId: string | null): string => {
+    const name = userId ? names.get(userId) : undefined;
+    // Unreachable while both tables keep their FKs to `users`: loud, never blank.
+    if (name === undefined) throw new Error("a hold or a decision names a person the identity table does not hold");
+    return name;
+  };
+  return {
+    referralOf: new Map(read.referrals.map((row) => [row.orderId, row])),
+    holdsOf: (settlementId: string) => read.holds.filter((row) => row.settlementId === settlementId),
+    decisionOf: new Map(read.decisions.map((row) => [row.settlementId, row])),
+    named,
+  };
+}
+
+/** Who has the case, from the desk's rows: a decision, else the newest hold — in force, or expired at the page's clock. */
+function holderOf(settlementId: string, facts: Awaited<ReturnType<typeof deskFacts>>, now: Date): CaseHolder {
+  const decided = facts.decisionOf.get(settlementId);
+  if (decided) return { kind: "decided", act: decided.act, by: facts.named(decided.userId), reasonCode: decided.reasonCode };
+  const [newest] = facts.holdsOf(settlementId);
+  if (!newest) return { kind: "not-held" };
+  return newest.expiresAt > now
+    ? { kind: "held", by: facts.named(newest.userId), until: newest.expiresAt, reasonCode: newest.reasonCode }
+    : { kind: "hold-expired", by: facts.named(newest.userId), expiredAt: newest.expiresAt };
+}
+
+/**
+ * THE GATES, IN THE ACT'S ORDER, over facts already read — the refusal that
+ * would meet the act, or null where it is admitted (SPEC-0005 W1). ONE
+ * DEFINITION: `decide` throws the refusal, and the case file shows it in the
+ * form's place, so the form appears exactly where the act would be admitted.
+ */
+function gateOf(facts: {
+  seated: boolean;
+  settlement: { origin: "platform" | "external"; orderId: string | null; domainState: SettlementState; verdictId: string | null } | null;
+  investorUserId: string | null;
+  actorUserId: string;
+  decided: boolean;
+  referral: "cleared" | "referred" | null;
+}): DecideRefusalKey | null {
+  if (!facts.seated) return "no-seat";
+  if (!facts.settlement) return "unknown";
+  if (facts.settlement.origin !== "platform" || facts.settlement.orderId === null) return "external";
+  // I-6 BEFORE "decided": a party is refused as a party, and never runs another person's heal.
+  if (facts.investorUserId === facts.actorUserId) return "party";
+  if (facts.decided) return "decided";
+  if (facts.referral === null) return "before-w1";
+  if (facts.referral !== "referred") return "cleared";
+  if (facts.settlement.domainState !== "pending") return "not-pending";
+  if (facts.settlement.verdictId !== null) return "carries-verdict";
+  return null;
 }
 
 /** A chain party as the platform names it. */
@@ -1470,10 +1637,12 @@ async function decidingVerdicts(
 export async function listMediationQueue(desk: Desk, assetId: string): Promise<MediationRow[]> {
   const scope = mediatedAsset(desk, assetId);
   const settlements = await new ChainSeam().settlementsOfAsset(scope);
-  const [names, verdicts] = await Promise.all([
+  const [names, verdicts, facts] = await Promise.all([
     caseNames(scope.tenantId, scope.assetId, settlements),
     decidingVerdicts(scope.tenantId, settlements),
+    deskFacts(scope.tenantId, settlements),
   ]);
+  const now = new Date();
 
   const rows = settlements.map((settlement): MediationRow => {
     const { at, clock } = raisedClock(settlement.raisedAt, settlement.createdAt);
@@ -1483,7 +1652,9 @@ export async function listMediationQueue(desk: Desk, assetId: string): Promise<M
       verdict: verdicts.get(settlement.id) ?? null,
       raisedAt: at,
       clock,
-      heldBy: null,
+      // THE REQUIREMENT AS IT SPOKE, read from its row rather than inferred (W1).
+      referral: settlement.orderId ? (facts.referralOf.get(settlement.orderId)?.outcome ?? null) : null,
+      holder: holderOf(settlement.id, facts, now),
     };
     if (settlement.origin === "platform") {
       // OURS, AS THE ORDER RECORDED IT: the issuer of record sends, the
@@ -1511,7 +1682,10 @@ export async function listMediationQueue(desk: Desk, assetId: string): Promise<M
       consideration: null,
     };
   });
-  return oldestFirst(rows);
+  // A HELD-AND-EXPIRED CASE RETURNS TO THE TOP (W1): nobody has it any more.
+  // Oldest first otherwise, and among the expired too.
+  const ordered = oldestFirst(rows);
+  return [...ordered.filter((row) => row.holder.kind === "hold-expired"), ...ordered.filter((row) => row.holder.kind !== "hold-expired")];
 }
 
 /** Whether two verdicts' reasons differ — as recorded, in order. */
@@ -1539,7 +1713,13 @@ function reasonsDiffer(a: readonly string[], b: readonly string[]): boolean {
  * far. No prior decision, no hold, no exception: those arrive with W1 and C3,
  * and the panel says so in words rather than in fields that are always empty.
  */
-export async function readCaseFile(desk: Desk, assetId: string, settlementId: string): Promise<CaseFile | null> {
+export async function readCaseFile(
+  desk: Desk,
+  assetId: string,
+  settlementId: string,
+  /** The person viewing (W1): the act is offered, or its gate said, for them — null names nobody, and offers nothing. */
+  viewerUserId: string | null = null,
+): Promise<CaseFile | null> {
   const scope = mediatedAsset(desk, assetId);
   const wanted = z.string().uuid().safeParse(settlementId);
   if (!wanted.success) return null;
@@ -1548,10 +1728,12 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
   const settlement = (await seam.settlementsOfAsset(scope)).find((s) => s.id === wanted.data);
   if (!settlement) return null;
 
-  const [names, verdicts, evidence] = await Promise.all([
+  const [names, verdicts, evidence, facts, judged] = await Promise.all([
     caseNames(scope.tenantId, scope.assetId, [settlement]),
     decidingVerdicts(scope.tenantId, [settlement]),
     seam.settlementEvidence({ tenantId: scope.tenantId, settlementId: settlement.id }),
+    deskFacts(scope.tenantId, [settlement]),
+    readVerdictsByReference(scope.tenantId, [settlementJudgmentReference(settlement.id)]),
   ]);
   const { at, clock } = raisedClock(settlement.raisedAt, settlement.createdAt);
   // THE DECISION AND THE SETTLEMENT-TIME VERDICT, TOLD APART (R-11): an
@@ -1559,9 +1741,21 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
   // order's INVEST, it has a decision and no settlement-time verdict. For a
   // settlement raised by others the decision is the operator's verdict, and
   // the case file has always shown it in that place.
+  //
+  // AND A PERSON'S DECISION DOES NOT HIDE THE SECOND RUN (W1): once the mediate
+  // job links the DECIDE_SETTLEMENT verdict, the SETTLE one is still the
+  // settlement-time verdict — read under its own reference, never inferred
+  // from what is linked.
   const decision = verdicts.get(settlement.id) ?? null;
+  const secondRun = judged.get(settlementJudgmentReference(settlement.id));
   const settlementVerdict =
-    settlement.origin === "platform" && decision !== null && decision.action !== "SETTLE" ? null : decision;
+    settlement.origin === "platform"
+      ? secondRun
+        ? caseVerdictOf(secondRun)
+        : decision !== null && decision.action === "SETTLE"
+          ? decision
+          : null
+      : decision;
   const legs = settlement.legs.map(
     (leg): CaseLeg => ({
       legId: leg.legId,
@@ -1573,6 +1767,43 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
       mediatorStatus: leg.mediatorStatus,
     }),
   );
+  // THE HOLDS, newest first, each as it stands: in force, expired, or renewed
+  // by a later hold taken up before it ran out.
+  const now = new Date();
+  const holdRows = facts.holdsOf(settlement.id);
+  const caseHolds = holdRows.map((row, i): CaseHold => {
+    const later = i > 0 ? holdRows[i - 1] : undefined;
+    const status = later && later.createdAt < row.expiresAt ? "renewed" : row.expiresAt > now ? "in force" : "expired";
+    return { by: facts.named(row.userId), reasonCode: row.reasonCode, note: row.note, from: row.createdAt, until: row.expiresAt, status };
+  });
+
+  // A PERSON'S DECISION, and what it still owes: its job by its reference,
+  // the block its signature landed in, a refusal's money.
+  const decidedRow = facts.decisionOf.get(settlement.id);
+  let personDecision: CaseDecision | null = null;
+  if (decidedRow && settlement.orderId) {
+    const job = await seam.mediateJobFor(
+      { tenantId: scope.tenantId, settlementId: settlement.id },
+      { tenantId: scope.tenantId, verdictId: decidedRow.verdictId },
+    );
+    const signed = evidence.find((row) => row.step === "mediator_affirmation");
+    const reference = orderRefusedReference(settlement.orderId);
+    personDecision = {
+      act: decidedRow.act,
+      by: facts.named(decidedRow.userId),
+      reasonCode: decidedRow.reasonCode,
+      note: decidedRow.note,
+      decidedAt: decidedRow.decidedAt,
+      verdictId: decidedRow.verdictId,
+      job,
+      signedAtBlock: signed ? signed.blockNumber : null,
+      money:
+        decidedRow.act === "refuse"
+          ? { state: (await readPostingGroup(scope.tenantId, reference)).length > 0 ? "posted" : "owed", reference }
+          : null,
+    };
+  }
+
   const common = {
     settlementId: settlement.id,
     state: settlement.domainState,
@@ -1584,6 +1815,8 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
     decision,
     legs,
     evidence,
+    holds: caseHolds,
+    personDecision,
   };
 
   if (settlement.origin === "platform") {
@@ -1591,9 +1824,51 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
     if (!order) throw new Error(`settlement ${settlement.id} names an order this tenant does not hold`);
     const invest = order.verdictId ? await readVerdict(scope.tenantId, order.verdictId) : null;
     const orderVerdict = invest ? caseVerdictOf(invest) : null;
+
+    // THE REFERRAL (W1): the row the order's evaluation wrote, and the
+    // offering it names with its requirement as published — or none, for an
+    // order accepted before W1.
+    const referralRow = settlement.orderId ? facts.referralOf.get(settlement.orderId) : undefined;
+    let referral: CaseReferral = { kind: "before-w1" };
+    if (referralRow) {
+      const [offered] = await withTenant(scope.tenantId, (tx) =>
+        tx
+          .select({
+            name: offerings.name,
+            mediatorRequired: offerings.mediatorRequired,
+            mediatorRequirementReason: offerings.mediatorRequirementReason,
+          })
+          .from(offerings)
+          .where(eq(offerings.id, referralRow.offeringId))
+          .limit(1),
+      );
+      if (!offered) throw new Error(`referral ${referralRow.id} names an offering this tenant does not hold`);
+      const pins = await requirementPins(scope.tenantId, offered.mediatorRequirementReason === null ? [] : [referralRow.offeringId]);
+      referral = { kind: referralRow.outcome, offering: offered.name, requirement: requirementOf(offered, pins.get(referralRow.offeringId) ?? null) };
+    }
+
+    // WHAT THE VIEWER MAY DO: the gates over these facts, and the ratchet over
+    // the second run where one has been recorded.
+    let act: CaseAct | null = null;
+    if (viewerUserId) {
+      const refusal = gateOf({
+        seated: true,
+        settlement,
+        investorUserId: order.userId,
+        actorUserId: viewerUserId,
+        decided: decidedRow !== undefined,
+        referral: referralRow?.outcome ?? null,
+      });
+      act =
+        refusal !== null
+          ? { kind: "closed", refusal }
+          : { kind: "open", acts: secondRun && !secondRun.allowed ? ["refuse", "hold"] : ["affirm", "refuse", "hold"] };
+    }
     return {
       ...common,
       kind: "issuance",
+      referral,
+      act,
       order: {
         tokens: order.tokens,
         consideration: { amountMinor: considerationOf(order), currency: order.currency },
@@ -1619,6 +1894,8 @@ export async function readCaseFile(desk: Desk, assetId: string, settlementId: st
   return {
     ...common,
     kind: "external",
+    referral: { kind: "external" },
+    act: viewerUserId ? { kind: "closed", refusal: "external" } : null,
     order: null,
     orderVerdict: null,
     drift: null,
@@ -1699,7 +1976,7 @@ export interface SupplyCheck extends SupplyFigures {
 }
 
 /** The decision a settled settlement carries, named for what it was (chain chore 1's decision 43). */
-export type CoverageKind = "settlement-time" | "level-1" | "other";
+export type CoverageKind = "settlement-time" | "level-1" | "person" | "other";
 
 /** One settled settlement under verdict coverage (charter A-4). */
 export interface AuditCoverageRow {
@@ -1712,6 +1989,10 @@ export interface AuditCoverageRow {
   kind: CoverageKind | null;
   /** A linked, allowed decision, and the mediator's leg reads affirmed. */
   covered: boolean;
+  /** For a PERSON's decision (W1): who decided, as the decisions row names them; null otherwise. */
+  decidedBy: string | null;
+  /** For a person's decision: the offering whose requirement referred it; null otherwise. */
+  offering: string | null;
 }
 
 /** The revert job as the outbox left it, when there is one. */
@@ -2012,17 +2293,50 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
   // under the settlement's reference has signed nothing yet.
   const settled = ordered.filter((s) => s.domainState === "settled");
   const deciding = await decidingVerdicts(scope.tenantId, settled);
+  // A PERSON'S DECISION NAMED FOR WHAT IT WAS (W1): who decided, from the
+  // decisions row, and the offering whose requirement referred it.
+  const personal = settled.filter((s) => {
+    const found = deciding.get(s.id);
+    return found !== undefined && found.id === s.verdictId && found.action === "DECIDE_SETTLEMENT";
+  });
+  const deciders = await deskFacts(scope.tenantId, personal);
+  const offeringOfOrder = new Map(
+    personal.length === 0
+      ? []
+      : (
+          await withTenant(scope.tenantId, (tx) =>
+            tx
+              .select({ orderId: orders.id, name: offerings.name })
+              .from(orders)
+              .innerJoin(offerings, and(eq(offerings.tenantId, orders.tenantId), eq(offerings.id, orders.offeringId)))
+              .where(inArray(orders.id, personal.flatMap((s) => (s.orderId ? [s.orderId] : [])))),
+          )
+        ).map((row) => [row.orderId, row.name]),
+  );
   const coverageRows: AuditCoverageRow[] = settled.map((s) => {
     const found = deciding.get(s.id);
     const decision = found && s.verdictId !== null && found.id === s.verdictId ? found : null;
     const mediatorAffirmed = s.legs.length > 0 && s.legs.every((leg) => leg.mediatorStatus === "affirmed");
+    const decided = deciders.decisionOf.get(s.id);
+    const kind: CoverageKind | null =
+      decision === null
+        ? null
+        : decision.action === "SETTLE"
+          ? "settlement-time"
+          : decision.action === "INVEST"
+            ? "level-1"
+            : decision.action === "DECIDE_SETTLEMENT" && decided
+              ? "person"
+              : "other";
     return {
       settlementId: s.id,
       settlementRef: s.settlementRef,
       tokens: tokensOf(s),
       decision,
-      kind: decision === null ? null : decision.action === "SETTLE" ? "settlement-time" : decision.action === "INVEST" ? "level-1" : "other",
+      kind,
       covered: mediatorAffirmed && (decision?.allowed ?? false),
+      decidedBy: kind === "person" && decided ? deciders.named(decided.userId) : null,
+      offering: kind === "person" && s.orderId ? (offeringOfOrder.get(s.orderId) ?? null) : null,
     };
   });
 
@@ -5823,7 +6137,9 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
   const asset = z.string().uuid().safeParse(assetId);
   if (!asset.success) throw new DecideRefusal("no-seat");
 
-  // THE SEAT, LIVE.
+  // THE FACTS THE GATES READ — the seat LIVE, the settlement among this
+  // asset's own (through the seam, by the asset), the order and its investor,
+  // the decision, the referral — then the gates, in one definition (`gateOf`).
   const [seat] = await withTenant(tenantId, (tx) =>
     tx
       .select({ id: seats.id })
@@ -5833,38 +6149,39 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
       )
       .limit(1),
   );
-  if (!seat) throw new DecideRefusal("no-seat");
-
-  // THE SETTLEMENT, AMONG THIS ASSET'S OWN — through the seam, by the asset.
   const wanted = z.string().uuid().safeParse(settlementId);
-  const settlement = wanted.success
-    ? (await new ChainSeam().settlementsOfAsset({ tenantId, assetId: asset.data })).find((row) => row.id === wanted.data)
-    : undefined;
-  if (!settlement) throw new DecideRefusal("unknown");
-  if (settlement.origin !== "platform" || settlement.orderId === null) throw new DecideRefusal("external");
-
-  const order = await orderBehind(tenantId, settlement.orderId);
-  if (order.investorUserId === input.actorUserId) throw new DecideRefusal("party");
-
-  const [decided] = await withTenant(tenantId, (tx) =>
-    tx
-      .select({ verdictId: decisions.verdictId, act: decisions.act })
-      .from(decisions)
-      .where(eq(decisions.settlementId, settlement.id))
-      .limit(1),
-  );
-  if (decided) {
-    await completeDecision(tenantId, settlement, decided, order);
-    throw new DecideRefusal("decided");
-  }
-
-  const [referral] = await withTenant(tenantId, (tx) =>
-    tx.select({ id: referrals.id, outcome: referrals.outcome }).from(referrals).where(eq(referrals.orderId, order.id)).limit(1),
-  );
-  if (!referral) throw new DecideRefusal("before-w1");
-  if (referral.outcome !== "referred") throw new DecideRefusal("cleared");
-  if (settlement.domainState !== "pending") throw new DecideRefusal("not-pending");
-  if (settlement.verdictId !== null) throw new DecideRefusal("carries-verdict");
+  const settlement =
+    seat && wanted.success
+      ? (await new ChainSeam().settlementsOfAsset({ tenantId, assetId: asset.data })).find((row) => row.id === wanted.data)
+      : undefined;
+  const order = settlement?.origin === "platform" && settlement.orderId ? await orderBehind(tenantId, settlement.orderId) : null;
+  const [decided] = settlement
+    ? await withTenant(tenantId, (tx) =>
+        tx
+          .select({ verdictId: decisions.verdictId, act: decisions.act })
+          .from(decisions)
+          .where(eq(decisions.settlementId, settlement.id))
+          .limit(1),
+      )
+    : [];
+  const [referral] = order
+    ? await withTenant(tenantId, (tx) =>
+        tx.select({ id: referrals.id, outcome: referrals.outcome }).from(referrals).where(eq(referrals.orderId, order.id)).limit(1),
+      )
+    : [];
+  const refusal = gateOf({
+    seated: seat !== undefined,
+    settlement: settlement ?? null,
+    investorUserId: order?.investorUserId ?? null,
+    actorUserId: input.actorUserId,
+    decided: decided !== undefined,
+    referral: referral?.outcome ?? null,
+  });
+  // A DECIDED CASE IS COMPLETED BEFORE IT IS REFUSED: whatever its decision
+  // still owes — the raise, a refusal's money — the next attempt finishes.
+  if (refusal === "decided" && settlement && decided && order) await completeDecision(tenantId, settlement, decided, order);
+  if (refusal !== null) throw new DecideRefusal(refusal);
+  if (!seat || !settlement || !order || !referral) throw new Error("the gates admitted an act whose facts are missing");
 
   // THE ACT'S OWN TERMS.
   if (!(ACT_REASONS[input.act] as readonly string[]).includes(input.reasonCode)) throw new DecideRefusal("reason");

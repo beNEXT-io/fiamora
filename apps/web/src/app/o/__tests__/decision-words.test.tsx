@@ -142,8 +142,13 @@ const rowOf = (html: string, piece: string) => {
   expect(found, `one row for "${piece}"`).toHaveLength(1);
   return found[0]!;
 };
-/** The act's submit buttons on the page, by their words. */
-const actButtons = (html: string) => [...html.matchAll(/<button\b[^>]*type="submit"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
+/**
+ * The act's submit buttons on the Mediate tab, by their words — the TAB's, the
+ * case file included: the desk header's own "Sign out" is a submit button too,
+ * and a scan of the whole page counted it (W1 commit 6, declared harness fix).
+ */
+const actButtons = (html: string) =>
+  [...(html.match(/<section aria-label="Mediate"[\s\S]*<\/section>/)?.[0] ?? "").matchAll(/<button\b[^>]*type="submit"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
 
 /** The investor page's own words for the four states — read from its source, never retyped (rule 30). */
 async function investorWords(): Promise<string[]> {

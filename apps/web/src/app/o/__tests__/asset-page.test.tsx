@@ -118,9 +118,11 @@ const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this a
  * (C2 commit 1: C1c's one sentence, "Mediation arrives in C2 — the queue and
  * the case file.", is what the tab replaces.)
  */
+// THE MEDIATE TAB'S LEAD AND ORDER AS W1 WORDS THEM (SPEC-0005 W1 commit 6 —
+// declared): the act arrived, and a case whose hold expired comes back to the top.
 const MEDIATE_TAB = [
-  "Read-only: the mediator's own act — affirm, refuse, hold — arrives next.",
-  "Every settlement in this asset, oldest first; nothing is hidden.",
+  "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.",
+  "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.",
   "No settlements in this asset yet.",
 ] as const;
 const MEDIATE = MEDIATE_TAB[0];

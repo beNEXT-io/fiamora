@@ -71,8 +71,15 @@ const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
  *
  * That fifth one is why the pattern allows a literal prefix before `${`: a
  * count that missed it would have been a count of the easy ones.
+ *
+ * THE SIXTH, AND THE DECISION FOR IT (SPEC-0005 W1): the asset page's act —
+ * `?msg=${message}` in `o/[slug]/assets/[assetId]/actions.ts`. The value is
+ * typed `ActMessage`, a key of `ACT_MESSAGES`, the very map the page reads
+ * with `actMessageOf`, so a code nothing can render does not compile; and
+ * `decision-words.test.tsx` renders every refusal's key through the page and
+ * finds its sentence.
  */
-const EXPECTED_INTERPOLATED = 5;
+const EXPECTED_INTERPOLATED = 6;
 
 /** Every source file under `src/app` — the only place banners live or travel. */
 async function appSources(): Promise<string[]> {

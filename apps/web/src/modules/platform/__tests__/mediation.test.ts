@@ -165,7 +165,9 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       verdict: null,
       raisedAt: S.sA1.createdAt,
       clock: "ours",
-      heldBy: null,
+      // W1 (commit 6, declared): a case born before W1 has no referral row, and nobody has it.
+      referral: null,
+      holder: { kind: "not-held" },
     });
 
     const b = new Map((await listMediationQueue(priya, W.assets.b.id)).map((row) => [row.settlementId, row]));
@@ -195,7 +197,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     });
     // NOT YET INGESTED: no legs, so no parties and no amount — said, not invented.
     expect(b.get(S.sB4.id)).toMatchObject({ kind: "external", state: "pending", parties: null, tokens: null, verdict: null });
-    for (const row of b.values()) expect(row.heldBy).toBeNull();
+    for (const row of b.values()) expect(row.holder).toEqual({ kind: "not-held" });
   });
 
   it("(c) the case file composes M-2 for one settlement — both verdicts, the drift, the legs and their affirmations, the evidence", async () => {
@@ -234,6 +236,12 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
         expect.objectContaining({ step: "mediator_affirmation", blockNumber: 7_000_011n, superseded: 0 }),
       ],
       chainAnswer: null,
+      // W1 (commit 6, declared): accepted before W1, so no referral; no hold, no
+      // person's decision; and no viewer was named, so no act is offered.
+      referral: { kind: "before-w1" },
+      holds: [],
+      personDecision: null,
+      act: null,
     });
 
     // RAISED BY OTHERS: one verdict, no order, and the chain's answer beside ours.
