@@ -90,6 +90,12 @@ const OWNED: Record<ModuleName, string[]> = {
     // with the table rather than with its first reader: the README lists what
     // EXISTS, and the agreement test below holds the two to each other.
     "seats",
+    // SPEC-0005 W1 (0058). The desk's first writes — what the requirement said
+    // at acceptance, a person's hold, a person's decision — are product facts,
+    // so `platform`'s; claimed with the tables, as `seats` was.
+    "referrals",
+    "decisions",
+    "holds",
   ],
   /**
    * SPEC-0003 step 5. `ledger_entries` joins `events` in the append-only

@@ -641,6 +641,17 @@ export const offerings = pgTable(
     /** compiled ruleset version this offering gates on (compliance module).
      *  Carried as a value, not an FK — `rulesets` belongs to another module. */
     rulesetVersion: text("ruleset_version"),
+    /**
+     * THE MEDIATOR REQUIREMENT — SPEC-0005 W1 (D-1, ruled 5 October 2026).
+     * Whether a mediator reviews every subscription under this offering, and
+     * why in its issuer's words: the regime is the offering's. Both are pinned
+     * at publication beside the ruleset and never change once it is live —
+     * 0058's trigger refuses the update — so a change of mind is a new
+     * offering. False and null for every offering published before W1, which
+     * is what "not required (before W1)" reads.
+     */
+    mediatorRequired: boolean("mediator_required").notNull().default(false),
+    mediatorRequirementReason: text("mediator_requirement_reason"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -900,6 +911,12 @@ export const seats = pgTable(
       name: "seats_tenant_asset_fk",
     }),
     check("seats_role_check", sql`${t.role} in ('issuer', 'mediator', 'auditor')`),
+    /**
+     * What a decision and a hold point at, same-tenant (SPEC-0005 W1, 0058): a
+     * composite FK needs a unique on exactly the columns it references, as
+     * `orders` needed one for SPEC-0004's settlements.
+     */
+    unique("seats_tenant_id_key").on(t.tenantId, t.id),
     /** One LIVE seat per role per asset per person; history is not counted. */
     uniqueIndex("seats_live_key")
       .on(t.tenantId, t.assetId, t.userId, t.role)
@@ -2656,5 +2673,150 @@ export const chainWatcherCursor = pgTable(
      */
     check("chain_watcher_cursor_named", sql`${t.id} in ('watcher', 'interpreter')`),
     check("chain_watcher_cursor_block_positive", sql`${t.lastFinalizedBlock} >= 0`),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
+/* platform module — the desk's writes (SPEC-0005 W1, migration 0058)  */
+/* ------------------------------------------------------------------ */
+/*
+ * `platform`'s, like `seats`, and written LAST because each names a chain
+ * settlement same-tenant — the table is declared above. Append-only by grant
+ * (I-4): the app holds SELECT and INSERT, so a correction is a new row — a
+ * renewed hold is a second hold, never an edited first. The chain role holds
+ * nothing on any of them: the gateway reads no table of the desk's (R-16).
+ */
+
+/**
+ * THE REQUIREMENT, AS IT SPOKE AT ACCEPTANCE — one row per evaluation, cleared
+ * or referred, so the queue reads the outcome rather than inferring it and
+ * M-8's report can count both. Keyed on the ORDER: the gateway births the
+ * settlement minutes after the requirement has spoken, so the row cannot name
+ * it (§10, amended for issuance by erratum 0.2.7).
+ */
+export const referrals = pgTable(
+  "referrals",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    orderId: uuid("order_id").notNull(),
+    offeringId: uuid("offering_id").notNull(),
+    outcome: text("outcome", { enum: ["cleared", "referred"] }).notNull(),
+    /** What the requirement read — the switch, the reason (null before W1) and the order's verdict. */
+    detail: jsonb("detail").$type<Record<string, unknown>>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("referrals_tenant_idx").on(t.tenantId),
+    /** One evaluation per order: a heal reads the row, it never writes a second. */
+    unique("referrals_tenant_order_key").on(t.tenantId, t.orderId),
+    foreignKey({
+      columns: [t.tenantId, t.orderId],
+      foreignColumns: [orders.tenantId, orders.id],
+      name: "referrals_tenant_order_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.offeringId],
+      foreignColumns: [offerings.tenantId, offerings.id],
+      name: "referrals_tenant_offering_fk",
+    }),
+    check("referrals_outcome_check", sql`${t.outcome} in ('cleared', 'referred')`),
+  ],
+);
+
+/**
+ * A PERSON'S DECISION ON A REFERRED SETTLEMENT — affirm or refuse, under a
+ * seat, against the DECIDE_SETTLEMENT verdict recorded the moment before.
+ *
+ * ONE PER SETTLEMENT IN W1, and the unique is the rule: the mediate job is
+ * raised in the same breath, so a superseding decision (M-3) has no window
+ * here and arrives with the agent (R2).
+ *
+ * NO JOB ID (addendum 2): the settlement and the verdict named here ARE the
+ * mediate job's reference, `<settlement>:<verdict>`, and the job is found by it
+ * (`ChainSeam.mediateJobFor`). The job is born after this row and nothing may
+ * update the row (I-4).
+ */
+export const decisions = pgTable(
+  "decisions",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    settlementId: uuid("settlement_id").notNull(),
+    verdictId: uuid("verdict_id").notNull(),
+    /** D-8's authorship: a person in W1; the rules engine and the agent hold their places (R2). */
+    authorKind: text("author_kind", { enum: ["person", "rule_engine", "agent"] }).notNull(),
+    /** The seat the person acted under, read live at the act. */
+    seatId: uuid("seat_id"),
+    userId: uuid("user_id").references(() => users.id),
+    act: text("act", { enum: ["affirm", "refuse"] }).notNull(),
+    /** A decision code, compliance's vocabulary (`DECISION_REASON_CODES`). */
+    reasonCode: text("reason_code").notNull(),
+    note: text("note"),
+    decidedAt: timestamp("decided_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("decisions_tenant_idx").on(t.tenantId),
+    unique("decisions_tenant_settlement_key").on(t.tenantId, t.settlementId),
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "decisions_tenant_settlement_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.verdictId],
+      foreignColumns: [verdicts.tenantId, verdicts.id],
+      name: "decisions_tenant_verdict_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.seatId],
+      foreignColumns: [seats.tenantId, seats.id],
+      name: "decisions_tenant_seat_fk",
+    }),
+    check("decisions_author_kind_check", sql`${t.authorKind} in ('person', 'rule_engine', 'agent')`),
+    check("decisions_act_check", sql`${t.act} in ('affirm', 'refuse')`),
+    /** A person's decision names the seat and the person; the other kinds' shape is R2's to rule. */
+    check("decisions_person_names_its_seat", sql`${t.authorKind} <> 'person' or (${t.seatId} is not null and ${t.userId} is not null)`),
+  ],
+);
+
+/**
+ * A HOLD — a note for people (brief 4.1): who has the case, why, until when,
+ * so that two mediators do not take up the same one. Never a lock on the chain:
+ * a referred settlement carries no verdict, so nothing can sign it held or not,
+ * and the interpreter never reads this table. An expiry is a marker, never an
+ * act; a renewal is a new row.
+ */
+export const holds = pgTable(
+  "holds",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    settlementId: uuid("settlement_id").notNull(),
+    seatId: uuid("seat_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    /** A hold code, the desk's vocabulary (`HOLD_REASON_CODES`) — a hold is not a verdict. */
+    reasonCode: text("reason_code").notNull(),
+    note: text("note"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("holds_tenant_idx").on(t.tenantId),
+    /** The queue's read: a settlement's holds, newest first. */
+    index("holds_settlement_idx").on(t.tenantId, t.settlementId),
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "holds_tenant_settlement_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.seatId],
+      foreignColumns: [seats.tenantId, seats.id],
+      name: "holds_tenant_seat_fk",
+    }),
+    check("holds_expiry_after_creation", sql`${t.expiresAt} > ${t.createdAt}`),
   ],
 );
