@@ -1317,8 +1317,13 @@ export interface CaseFile {
   act: CaseAct | null;
   /** The viewer is the investor behind the order (addendum 3, #8): no code, no note, no hold's reason reaches them. */
   party: boolean;
-  /** The latest "complete the decision" and why anything is still owed — what that control's answer reads (addendum 3, #3); null where none, or for a party. */
-  completion: { at: Date; owed: { raise: boolean; money: boolean }; why: string | null } | null;
+  /**
+   * The latest "complete the decision" and why anything is still owed (addendum
+   * 3, #3), with its clock — and `completedAt`, the clock of the FIRST attempt
+   * after which nothing was owed, which a later press finding nothing owed
+   * does not move (addendum 4, #5); null where none, or for a party.
+   */
+  completion: { at: Date; owed: { raise: boolean; money: boolean }; why: string | null; completedAt: Date | null } | null;
 }
 
 /**
@@ -1665,8 +1670,8 @@ async function decidingVerdicts(
 export async function listMediationQueue(
   desk: Desk,
   assetId: string,
-  /** The person viewing (addendum 3, #8): their own cases' rows carry no grounds. Null names nobody. */
-  viewerUserId: string | null = null,
+  /** The person viewing (addendum 3, #8): their own cases' rows carry no grounds. REQUIRED (addendum 4, #8) — null names nobody, said on purpose. */
+  viewerUserId: string | null,
 ): Promise<MediationRow[]> {
   const scope = mediatedAsset(desk, assetId);
   const settlements = await new ChainSeam().settlementsOfAsset(scope);
@@ -1753,8 +1758,8 @@ export async function readCaseFile(
   desk: Desk,
   assetId: string,
   settlementId: string,
-  /** The person viewing (W1): the act is offered, or its gate said, for them — null names nobody, and offers nothing. */
-  viewerUserId: string | null = null,
+  /** The person viewing (W1): the act is offered, or its gate said, for them. REQUIRED (addendum 4, #8) — null names nobody, offers nothing, and is said on purpose. */
+  viewerUserId: string | null,
 ): Promise<CaseFile | null> {
   const scope = mediatedAsset(desk, assetId);
   const wanted = z.string().uuid().safeParse(settlementId);
@@ -1930,10 +1935,10 @@ export async function readCaseFile(
         placedAt: order.createdAt,
       },
       orderVerdict: forParty(orderVerdict, party),
-      // THE DRIFT FROM THE VERDICTS AS RECORDED — whether the reasons changed is
-      // a fact about the rules, never the grounds themselves.
+      // THE DRIFT FROM THE VERDICTS AS RECORDED — and none for a party
+      // (addendum 4, #17): that the reasons changed is a fact about the grounds.
       drift:
-        orderVerdict && settlementVerdict
+        !party && orderVerdict && settlementVerdict
           ? {
               reasons: reasonsDiffer(orderVerdict.reasons, settlementVerdict.reasons),
               ruleset: orderVerdict.rulesetVersion !== settlementVerdict.rulesetVersion,
@@ -4877,7 +4882,12 @@ export class NoStandingError extends Error {
 
 export interface SubmitOrderResult {
   orderId: string;
-  status: "accepted" | "refused" | "unfilled";
+  /**
+   * `returned` only on a repeated key (B23) for an order a person's refusal
+   * returned after acceptance (SPEC-0005 W1, addendum 4 #3): it buys nothing,
+   * and its banner says so in a party's words.
+   */
+  status: "accepted" | "refused" | "unfilled" | "returned";
   /** `compliance`'s ordered reason codes. Empty when allowed and filled. */
   reasons: string[];
   /** True when this key had already been used, so nothing new was written. */
@@ -4932,8 +4942,8 @@ const submitOrderSchema = z.object({
   clientRef: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
 });
 
-/** The reference an accepted order's consideration is posted under — one definition, the writer and the refusal that mirrors it. */
-function orderAcceptedReference(orderId: string): string {
+/** The reference an accepted order's consideration is posted under — one definition: the writer, the refusal that mirrors it, the evidence page. */
+export function orderAcceptedReference(orderId: string): string {
   return `order.accepted:${orderId}`;
 }
 
@@ -5166,6 +5176,13 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
       )
     : multiplyMoney(unitPrice, tokens);
 
+  // A RETURNED ORDER IS FINISHED, NOT UNFINISHED (addendum 4, #3): a repeated
+  // key after a person's refusal returned it heals nothing, posts nothing and
+  // records nothing — `recordDecided` knows no `returned`, and a lost decided
+  // event would come back under the word for an outcome that never happened.
+  if (birth.existing && birth.existing.status === "returned") {
+    return { orderId: birth.id, status: "returned", reasons: [], deduplicated: true, chainRaise: null };
+  }
   if (birth.existing && birth.existing.status !== "submitted") {
     /*
      * TERMINAL, AND POSSIBLY UNFINISHED — so this heals rather than merely
@@ -5181,7 +5198,8 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
      * Both are idempotent on their references, so the common case — everything
      * already landed — costs two no-op round trips and writes nothing.
      */
-    const healed = birth.existing.status as SubmitOrderResult["status"];
+    // Accepted, refused or unfilled: `submitted` and `returned` are both decided above.
+    const healed = birth.existing.status as Exclude<SubmitOrderResult["status"], "returned">;
     let healedRaise: ChainRaiseOutcome | null = null;
     if (healed === "accepted") {
       await postConsideration(standing, offering.id, birth.id, consideration);
@@ -6209,12 +6227,16 @@ async function orderBehind(tenantId: string, orderId: string) {
  * on the chain — and it judges NOTHING (addendum 3, #4): no second run, so a
  * hold, however old, cannot stand in for the rules at the moment of decision.
  * (3) THE RULES' SECOND RUN, AT THE DECISION — affirm or refuse —
- * `judgeSettlement`, recorded once under `settlement.judged:<id>`, so the
- * person decides with both verdicts in view (M-2); and THE RATCHET (I-14)
- * judges the decision against it: a second run that refuses closes affirm,
- * refuse stays open. NOTED, NOT BUILT: an attempt that dies after its second
- * run leaves that run for the retry to reuse — the window is the minutes
- * between the two, and the run is the investor's standing as it was then.
+ * `judgeSettlement`, recorded once under `settlement.judged:<id>`, made INSIDE
+ * the deciding request; and THE RATCHET (I-14) judges the decision against it:
+ * a second run that refuses closes affirm, refuse stays open. So the person
+ * decides with the ORDER-TIME verdict in view, and sees the settlement-time
+ * one on the case file only after their first decision attempt — an affirm
+ * the ratchet refuses shows it; a recorded decision shows it (M-2 as erratum
+ * 0.2.9 words it). NOTED, NOT BUILT (R-21): an attempt that dies after its
+ * second run leaves that run for ANY later retry — unbounded, since nothing
+ * re-runs a run an earlier attempt left; W2 restores "both in view" with a
+ * provisional, unrecorded evaluation on the case file.
  * (4) AN AFFIRM OR A REFUSE mints its decision's id, then records
  * `DECIDE_SETTLEMENT` under THAT DECISION'S OWN REFERENCE —
  * `settlement.decided:<settlementId>:<decisionId>`, the id in the verdict's
@@ -6427,7 +6449,8 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
  *   THE MONEY, for a refusal: the ledger's mirror of the order's acceptance as
  *   posted (`postRefusal`), idempotent by its reference — posted once, however
  *   often this runs, and owed while there is nothing yet to mirror — and beside
- *   it the order `returned` (addendum 3, #5), so its tranche frees.
+ *   it the order `returned` (addendum 3, #5), so its tranche frees, with
+ *   `OrderReturned` on the order's stream (addendum 4, #2).
  *
  * A failure in any is returned — as owed, its cause among the faults and WHY
  * in a line — never thrown: the decision stands.
@@ -6496,6 +6519,24 @@ async function completeDecision(
       faults.push(cause);
       moneyWhy = firstLineOf(cause);
     }
+    // AND SAID ON THE ORDER'S OWN STREAM (addendum 4, #2): `OrderReturned`, in
+    // the decider's name, idempotent by its reference — so a lost one is
+    // written by the next attempt, and the operator's evidence page lists it.
+    // A fault here leaves the money returned: it is logged, never owed.
+    if (!moneyOwed) {
+      try {
+        await recordEvent({
+          tenantId,
+          stream: `order:${order.id}`,
+          type: "OrderReturned",
+          payload: { orderId: order.id, settlementId: settlement.id, decisionId: decision.id, posting: orderRefusedReference(order.id) },
+          ...(decision.userId ? { actorUserId: decision.userId } : {}),
+          reference: `order.returned:${order.id}`,
+        });
+      } catch (cause) {
+        faults.push(cause);
+      }
+    }
   }
   return { jobId, raiseOwed, moneyOwed, faults, why: raiseWhy ?? moneyWhy };
 }
@@ -6520,8 +6561,13 @@ async function markReturned(tenantId: string, orderId: string): Promise<void> {
   );
 }
 
-/** The reference a person's decision's verdict is recorded under — one per attempt (addendum 3, #1); one definition, writer and reader alike. */
-function decidedReference(settlementId: string, decisionId: string): string {
+/**
+ * The reference a person's decision's verdict is recorded under — one per
+ * attempt (addendum 3, #1); ONE definition, exported for the test world to
+ * plant by (addendum 4, #10). The desk's fixture, plain `.mjs` outside
+ * `typecheck`, carries the one literal with a rule-9 flag naming this source.
+ */
+export function decidedReference(settlementId: string, decisionId: string): string {
   return `settlement.decided:${settlementId}:${decisionId}`;
 }
 
@@ -6549,15 +6595,24 @@ async function owedBy(
 /** The event a "complete the decision" records — the person's act, like a hold's. */
 const COMPLETION_EVENT = "DecisionCompletionAttempted";
 
-/** The latest "complete the decision" on a case, as its event recorded it (addendum 3, #3). */
+/** The latest "complete the decision" on a case, as its event recorded it (addendum 3, #3), and when one first owed nothing (addendum 4, #5). */
 async function lastCompletion(tenantId: string, settlementId: string): Promise<CaseFile["completion"]> {
-  const last = (await readStream(tenantId, `settlement:${settlementId}`)).filter((event) => event.type === COMPLETION_EVENT).at(-1);
+  const attempts = (await readStream(tenantId, `settlement:${settlementId}`)).filter((event) => event.type === COMPLETION_EVENT);
+  const owedOf = (event: (typeof attempts)[number]) => {
+    const owed = (event.payload.owed ?? {}) as { raise?: unknown; money?: unknown };
+    return { raise: owed.raise === true, money: owed.money === true };
+  };
+  const last = attempts.at(-1);
   if (!last) return null;
-  const owed = (last.payload.owed ?? {}) as { raise?: unknown; money?: unknown };
+  const done = attempts.find((event) => {
+    const owed = owedOf(event);
+    return !owed.raise && !owed.money;
+  });
   return {
     at: last.createdAt,
-    owed: { raise: owed.raise === true, money: owed.money === true },
+    owed: owedOf(last),
     why: typeof last.payload.why === "string" ? last.payload.why : null,
+    completedAt: done?.createdAt ?? null,
   };
 }
 

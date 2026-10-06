@@ -32,6 +32,7 @@
  */
 import { existsSync } from "node:fs";
 import { Client } from "pg";
+import { closeDatabase } from "../src/db";
 import { recordVerdict } from "../src/modules/compliance";
 import { ChainSeam, isRefusal } from "../src/modules/chain";
 import { ReferredSettlementError, assertNotReferred } from "../src/modules/platform";
@@ -179,4 +180,9 @@ try {
   );
 } finally {
   await owner.end();
+  // THE SCRIPT ENDS WHEN ITS TICK PRINTS (F-C4's other half, SPEC-0005 W1
+  // addendum 4): `recordVerdict`, the referral guard and the seam query through
+  // the app-side pool, which nothing here used to close — the process then lived
+  // until the pool's idle timeout, as the affirm script did.
+  await closeDatabase();
 }

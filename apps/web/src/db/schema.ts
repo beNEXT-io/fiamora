@@ -932,15 +932,12 @@ export const seats = pgTable(
     }),
     check("seats_role_check", sql`${t.role} in ('issuer', 'mediator', 'auditor')`),
     /**
-     * What a decision and a hold point at, same-tenant (SPEC-0005 W1, 0058): a
+     * WHAT A DECISION'S AND A HOLD'S SEAT KEY POINTS AT (SPEC-0005 W1, 0058;
+     * addendum 3, #9): same-tenant AND the person, so a seat named on either is
+     * that row's person's — never another's seat beside one's own name. A
      * composite FK needs a unique on exactly the columns it references, as
-     * `orders` needed one for SPEC-0004's settlements.
-     */
-    unique("seats_tenant_id_key").on(t.tenantId, t.id),
-    /**
-     * AND THE PERSON (addendum 3, #9): what a decision's and a hold's seat key
-     * points at, so a seat named on either is that row's person's — never
-     * another's seat beside one's own name.
+     * `orders` needed one for SPEC-0004's settlements. `(tenant_id, id)` alone
+     * is unique by the primary key and referenced by nothing (addendum 4, #1).
      */
     unique("seats_tenant_id_user_key").on(t.tenantId, t.id, t.userId),
     /** One LIVE seat per role per asset per person; history is not counted. */
@@ -2813,6 +2810,13 @@ export const decisions = pgTable(
     check("decisions_act_matches_verdict", sql`(${t.act} = 'affirm') = ${t.verdictAllowed}`),
     /** A person's decision names the seat and the person; the other kinds' shape is R2's to rule. */
     check("decisions_person_names_its_seat", sql`${t.authorKind} <> 'person' or (${t.seatId} is not null and ${t.userId} is not null)`),
+    /**
+     * A SEAT ON A ROW IS ALWAYS THAT ROW'S PERSON'S (addendum 4, #1). The seat
+     * key above is MATCH SIMPLE: with `user_id` null it checks nothing, so an
+     * author that is no person could name another tenant's seat, or none. Such
+     * an author names neither, until R2 rules its shape and amends this.
+     */
+    check("decisions_seat_with_its_person", sql`(${t.seatId} is null) = (${t.userId} is null)`),
   ],
 );
 

@@ -1657,6 +1657,10 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
             author: { kind: "person", seatId: seat.id, userId: priya.id }, note: c.decision.note,
           },
           // ITS OWN DECISION'S REFERENCE, as `decide` records one (addendum 3, #1).
+          // RULE 9, FLAGGED (addendum 4, #10): this file runs under plain node, outside
+          // `typecheck`, and cannot import `platform`'s TypeScript — so it carries the one
+          // literal whose source is `decidedReference` (`src/modules/platform/index.ts`).
+          // `fixture-desk.test.mjs` pins every planted row against that definition.
           reference: `settlement.decided:${c.id}:${c.decision.id}`,
         },
         `verdict DECIDE_SETTLEMENT by ${priya.email} on the ${name} settlement — ${verdictAllowed ? "allowed" : "refused"}`,

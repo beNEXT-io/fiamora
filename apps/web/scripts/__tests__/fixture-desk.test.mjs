@@ -63,6 +63,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   DeskRefusal,
+  decidedReference,
   listDeskLines,
   listEligibleOfferings,
   listStanding,
@@ -1442,5 +1443,28 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     const reversed = await legsOf(`order.refused:${refused.order_id}`);
     expect(accepted).toHaveLength(2);
     expect(reversed.map((l) => [l.kind, l.direction === "debit" ? "credit" : "debit", l.amount])).toEqual(accepted.map((l) => [l.kind, l.direction, l.amount]));
+
+    // AS `decide` AND `completeDecision` LEAVE THEM (addendum 4, #10): each
+    // decision's verdict under its own decision's reference, with that id in its
+    // context; the row carrying its verdict's letter; the refused order returned.
+    const decided = (
+      await c1dOwner.query(
+        `select d.settlement_id, d.id as decision_id, d.act, d.verdict_allowed, v.allowed, v.reference, v.context->>'decisionId' as context_decision
+           from decisions d join verdicts v on v.id = d.verdict_id
+          where d.settlement_id = any($1::uuid[]) order by d.decided_at`,
+        [[affirmed.id, refused.id]],
+      )
+    ).rows;
+    expect(decided).toHaveLength(2);
+    for (const d of decided) {
+      // AGAINST `platform`'s ONE DEFINITION, never a second spelling (rule 15): the
+      // fixture, plain node, carries the literal under a rule-9 flag; this is its pin.
+      expect(d.reference, d.act).toBe(decidedReference(d.settlement_id, d.decision_id));
+      expect(d.context_decision, d.act).toBe(d.decision_id);
+      expect(d.verdict_allowed, `${d.act}: the row's letter is its verdict's`).toBe(d.allowed);
+      expect(d.verdict_allowed, d.act).toBe(d.act === "affirm");
+    }
+    const statuses = (await c1dOwner.query(`select id, status from orders where id = any($1::uuid[])`, [[affirmed.order_id, refused.order_id]])).rows;
+    expect(Object.fromEntries(statuses.map((o) => [o.id === refused.order_id ? "refused" : "affirmed", o.status]))).toEqual({ affirmed: "accepted", refused: "returned" });
   });
 });

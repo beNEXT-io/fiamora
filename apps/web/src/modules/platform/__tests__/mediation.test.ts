@@ -117,21 +117,21 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     // THE DECOY IS PLANTED TO WIN: B's oldest row predates A's only one.
     expect(S.sB2.createdAt.getTime()).toBeLessThan(S.sA1.createdAt.getTime());
 
-    const a = await listMediationQueue(martin, W.assets.a.id);
+    const a = await listMediationQueue(martin, W.assets.a.id, null);
     expect(a.map((row) => row.settlementId)).toEqual([S.sA1.id]);
 
     // Martin is B's issuer, not its mediator; Tom is A's auditor.
-    await expect(listMediationQueue(martin, W.assets.b.id)).rejects.toBeInstanceOf(DeskRefusal);
-    await expect(listMediationQueue(tom, W.assets.a.id)).rejects.toBeInstanceOf(DeskRefusal);
+    await expect(listMediationQueue(martin, W.assets.b.id, null)).rejects.toBeInstanceOf(DeskRefusal);
+    await expect(listMediationQueue(tom, W.assets.a.id, null)).rejects.toBeInstanceOf(DeskRefusal);
 
     // Priya mediates B at Halford and C at ABC: each queue is its own asset's.
-    const b = await listMediationQueue(priya, W.assets.b.id);
+    const b = await listMediationQueue(priya, W.assets.b.id, null);
     expect(b.map((row) => row.settlementId)).not.toContain(S.sA1.id);
     expect(b.map((row) => row.settlementId)).not.toContain(S.sC1.id);
-    const c = await listMediationQueue(priyaAtAbc, W.assets.c.id);
+    const c = await listMediationQueue(priyaAtAbc, W.assets.c.id, null);
     expect(c.map((row) => row.settlementId)).toEqual([S.sC1.id]);
     // Under ABC's desk, B is another operator's asset: no seat there, refused.
-    await expect(listMediationQueue(priyaAtAbc, W.assets.b.id)).rejects.toBeInstanceOf(DeskRefusal);
+    await expect(listMediationQueue(priyaAtAbc, W.assets.b.id, null)).rejects.toBeInstanceOf(DeskRefusal);
   });
 
   it("(e) the queue is ordered by age, nothing hidden — every state and both kinds, oldest first", async () => {
@@ -142,14 +142,14 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     expect(inserted).not.toEqual(byAge);
     expect(byId).not.toEqual(byAge);
 
-    const b = await listMediationQueue(priya, W.assets.b.id);
+    const b = await listMediationQueue(priya, W.assets.b.id, null);
     expect(b.map((row) => row.settlementId)).toEqual(byAge);
     expect(new Set(b.map((row) => row.state))).toEqual(new Set(["pending", "settled", "rejected", "reverted"]));
     expect(new Set(b.map((row) => row.kind))).toEqual(new Set(["issuance", "external"]));
   });
 
   it("M-1, row by row — the kind, the parties as the platform knows them, the amount, the verdict that decides, the clock, held by nobody", async () => {
-    const [a] = await listMediationQueue(martin, W.assets.a.id);
+    const [a] = await listMediationQueue(martin, W.assets.a.id, null);
     expect(a).toEqual({
       settlementId: S.sA1.id,
       kind: "issuance",
@@ -172,7 +172,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       party: false,
     });
 
-    const b = new Map((await listMediationQueue(priya, W.assets.b.id)).map((row) => [row.settlementId, row]));
+    const b = new Map((await listMediationQueue(priya, W.assets.b.id, null)).map((row) => [row.settlementId, row]));
     // IVY HAS NO DISPLAY NAME: her address stands in for it.
     expect(b.get(S.sB1.id)).toMatchObject({
       kind: "issuance",
@@ -203,7 +203,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
   });
 
   it("(c) the case file composes M-2 for one settlement — both verdicts, the drift, the legs and their affirmations, the evidence", async () => {
-    const settled = await readCaseFile(priya, W.assets.b.id, S.sB1.id);
+    const settled = await readCaseFile(priya, W.assets.b.id, S.sB1.id, null);
     expect(settled).toEqual({
       settlementId: S.sB1.id,
       kind: "issuance",
@@ -250,7 +250,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     });
 
     // RAISED BY OTHERS: one verdict, no order, and the chain's answer beside ours.
-    const rejected = await readCaseFile(priya, W.assets.b.id, S.sB2.id);
+    const rejected = await readCaseFile(priya, W.assets.b.id, S.sB2.id, null);
     expect(rejected).toMatchObject({
       kind: "external",
       state: "rejected",
@@ -275,7 +275,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     });
 
     // OURS RECORDED, THE CHAIN'S NOT YET: the refusal stands under its reference, nothing on chain.
-    const recorded = await readCaseFile(priya, W.assets.b.id, S.sB3.id);
+    const recorded = await readCaseFile(priya, W.assets.b.id, S.sB3.id, null);
     expect(recorded).toMatchObject({
       settlementVerdict: { id: W.verdicts.vRefuseB3.id, allowed: false },
       chainAnswer: { verdictAllowed: false, rejectedAt: null, reject: null },
@@ -283,7 +283,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     });
 
     // R-10'S CASE, AS IT STANDS: both parties affirmed, no settlement-time verdict, so no drift to assess.
-    const pending = await readCaseFile(martin, W.assets.a.id, S.sA1.id);
+    const pending = await readCaseFile(martin, W.assets.a.id, S.sA1.id, null);
     expect(pending).toMatchObject({
       kind: "issuance",
       state: "pending",
@@ -296,7 +296,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
 
   it("(g) R-11 — the decision is told apart from the settlement-time verdict: born under INVEST, a case has its decision and no settlement-time verdict, so no drift; under SETTLE, both", async () => {
     // BORN CARRYING THE ORDER'S OWN VERDICT (chain chore 1): that verdict is the decision, and nothing judged it at settlement time.
-    const invest = await readCaseFile(martin, W.assets.e.id, S.sE8.id);
+    const invest = await readCaseFile(martin, W.assets.e.id, S.sE8.id, null);
     expect(invest).toMatchObject({
       kind: "issuance",
       state: "pending",
@@ -306,23 +306,23 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       drift: null,
     });
     // JUDGED AT SETTLEMENT TIME: the decision IS the settlement-time verdict, and the drift is assessed against it.
-    const settle = await readCaseFile(martin, W.assets.e.id, S.sE3.id);
+    const settle = await readCaseFile(martin, W.assets.e.id, S.sE3.id, null);
     expect(settle).toMatchObject({
       decision: { id: W.verdicts.vSettleE3.id, action: "SETTLE", allowed: true },
       settlementVerdict: { id: W.verdicts.vSettleE3.id, action: "SETTLE", allowed: true },
       drift: { reasons: false, ruleset: true },
     });
     // THE QUEUE'S VERDICT IS THE DECISION, so its grounds can say which judgment it was.
-    const queue = new Map((await listMediationQueue(martin, W.assets.e.id)).map((row) => [row.settlementId, row]));
+    const queue = new Map((await listMediationQueue(martin, W.assets.e.id, null)).map((row) => [row.settlementId, row]));
     expect(queue.get(S.sE8.id)?.verdict).toMatchObject({ id: W.orders.oE8.verdict, action: "INVEST", allowed: true });
     expect(queue.get(S.sE3.id)?.verdict).toMatchObject({ id: W.verdicts.vSettleE3.id, action: "SETTLE", allowed: true });
   });
 
   it("(c) a case is opened only on its own asset, by its mediator — another asset's settlement, another operator's and an id that is not one open nothing", async () => {
-    expect(await readCaseFile(priya, W.assets.b.id, S.sA1.id)).toBeNull();
-    expect(await readCaseFile(martin, W.assets.a.id, S.sB1.id)).toBeNull();
-    expect(await readCaseFile(martin, W.assets.a.id, "not-a-uuid")).toBeNull();
-    expect(await readCaseFile(priyaAtAbc, W.assets.c.id, S.sB1.id)).toBeNull();
-    await expect(readCaseFile(martin, W.assets.b.id, S.sB1.id)).rejects.toBeInstanceOf(DeskRefusal);
+    expect(await readCaseFile(priya, W.assets.b.id, S.sA1.id, null)).toBeNull();
+    expect(await readCaseFile(martin, W.assets.a.id, S.sB1.id, null)).toBeNull();
+    expect(await readCaseFile(martin, W.assets.a.id, "not-a-uuid", null)).toBeNull();
+    expect(await readCaseFile(priyaAtAbc, W.assets.c.id, S.sB1.id, null)).toBeNull();
+    await expect(readCaseFile(martin, W.assets.b.id, S.sB1.id, null)).rejects.toBeInstanceOf(DeskRefusal);
   });
 });

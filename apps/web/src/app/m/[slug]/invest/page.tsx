@@ -10,7 +10,7 @@ import { getSession } from "@/auth";
 import { INVESTOR_CATEGORIES, verificationEnv } from "@/modules/compliance";
 import { ChainSeam } from "@/modules/chain";
 import type { SettlementState } from "@/modules/chain";
-import { HOLDINGS_WORDS, holdingLine } from "./_words";
+import { HOLDINGS_WORDS, ORDER_WORDS, holdingLine } from "./_words";
 import { InvalidAmountError, assertCurrency, formatMoney } from "@/modules/ledger";
 import {
   type VisibleOffering,
@@ -52,33 +52,6 @@ export const dynamic = "force-dynamic";
  * while looking like it had solved the problem.
  */
 const CATEGORIES = INVESTOR_CATEGORIES.map((value) => ({ value, label: humanise(value) }));
-
-/**
- * FOUR WORDS, and no fifth thing (SPEC-0003 step 6, founder ruling 1).
- *
- * An investor learns WHAT happened to their own order. WHY is the operator's
- * evidence, and it stays there: no reason codes, no ruleset version, no verdict.
- * The banner at submission already told them the outcome, and grounds on this
- * surface would let someone infer why an offering they cannot see was withheld —
- * ADR-0013's default-deny failing from the inside out.
- *
- * "Processing" exists because the policy has no status filter. A `submitted` row
- * IS visible to its owner by design: a decision that has not landed is still
- * their order, and an owner who sees nothing where they just pressed a button
- * presses it again. The happy path never leaves one for more than a moment,
- * which is exactly why smoke plants one rather than waiting for one.
- */
-const ORDER_WORDS: Record<OwnOrder["status"], string> = {
-  submitted: "Processing",
-  accepted: "Accepted",
-  refused: "Not eligible",
-  unfilled: "Fully subscribed",
-  // A PERSON'S REFUSAL AFTER ACCEPTANCE (SPEC-0005 W1, addendum 3 #5): the
-  // investor's words are unchanged — the order WAS accepted, and the settlement
-  // line beside it says "Returned" (I-8). Typed over every status, so a sixth
-  // cannot reach this page as its raw word.
-  returned: "Accepted",
-};
 
 /**
  * C52 — SETTLEMENT IN PLAIN WORDS, and only plain words.

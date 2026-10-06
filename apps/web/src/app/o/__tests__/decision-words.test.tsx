@@ -48,7 +48,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { truncate } from "@/app/signed-in/issuance/_components/shared";
 import { REASON_ORDER } from "@/modules/compliance";
-import { HOLD_REASON_CODES, decide, resolveDesk } from "@/modules/platform";
+import { HOLD_REASON_CODES, decide, readCaseFile, resolveDesk } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { code, SRC } from "@/test/source-scan";
@@ -76,6 +76,7 @@ vi.mock("next/navigation", () => ({
 import { SERVER_ERROR_SENTINEL } from "@/log";
 import { actOnCase } from "../[slug]/assets/[assetId]/actions";
 import AssetPage from "../[slug]/assets/[assetId]/page";
+import OrderEvidencePage from "../../signed-in/orders/detail/[orderId]/page";
 
 const W = mediationWorld(
   { prefix: "dec1de02", slug: "w1-words", domain: "w1-words.invalid", code: "W1WRDS", name: "W1 Words" },
@@ -396,7 +397,11 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     }
   });
 
-  /** Posts a case file's form as its button would: the act, and what the form carries. */
+  /**
+   * Posts the act to the case file's action with fields it BUILDS ITSELF — the
+   * case, the act and an empty reason — never read from the rendered form;
+   * `pnpm smoke` drives the real form (addendum 4, #16).
+   */
   async function post(person: Person, settlementId: string, act: string): Promise<string> {
     who.userId = W.people[person].id;
     who.email = W.people[person].email;
@@ -482,7 +487,10 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
 
     const raised = await post("priya", S.sAffirmedUnraised.id, "complete");
     expect(raised).toBe(`${caseUrl(S.sAffirmedUnraised.id)}&msg=completed-affirmation`);
-    expect(await banner(S.sAffirmedUnraised.id, "completed-affirmation")).toContain("completed: the mediator's affirmation raised");
+    const raisedFile = await banner(S.sAffirmedUnraised.id, "completed-affirmation");
+    expect(raisedFile).toContain("completed: the mediator's affirmation raised");
+    // THE ATTEMPT, DATED, IN THE DECISION'S LINES (addendum 4, #5): it owed nothing after.
+    expect(raisedFile.some((line) => /^completed \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/.test(line)), "completed ⟨stamp⟩ UTC").toBe(true);
 
     const posted = await post("priya", S.sRefusedOwed.id, "complete");
     expect(posted).toBe(`${caseUrl(S.sRefusedOwed.id)}&msg=completed-money`);
@@ -497,9 +505,73 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     } finally {
       errors.mockRestore();
     }
-    expect(await banner(S.sRefuseTarget.id, "still-owed")).toContain("still owed: Cannot combine GBP with EUR: amounts sum only within one currency.");
+    // THE BANNER QUOTES NOTHING (addendum 4, #5); the decision's lines say what and why, under the attempt's own clock.
+    const stuckFile = await banner(S.sRefuseTarget.id, "still-owed");
+    expect(stuckFile).toContain("still owed — the decision's lines below say what and why");
+    expect(stuckFile.join("\n")).not.toContain("still owed: ");
+    expect(
+      stuckFile.some((line) => /^last attempt \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — Cannot combine GBP with EUR: amounts sum only within one currency\.$/.test(line)),
+      "last attempt ⟨stamp⟩ UTC — ⟨why⟩",
+    ).toBe(true);
 
     // A PARTY'S PRESS IS REFUSED AS A PARTY'S ACT IS.
     expect(await post("tom", S.sAffirmedFailed.id, "complete")).toBe(`${caseUrl(S.sAffirmedFailed.id)}&msg=party`);
+  });
+
+  it("the raise's line follows what is owed: a settlement that left pending with no job names no control (addendum 4, #7)", async () => {
+    // STAGED as the owner: the refused case's mediate job removed — reverted, and no row under its reference.
+    await ready();
+    await owner.query(`delete from chain_jobs where settlement_id = $1 and kind = 'mediate'`, [S.sRefused.id]);
+    const lines = words(await open("priya", { tab: "mediate", case: S.sRefused.id }));
+    expect(lines).toContain("the mediator's refusal: not raised — the settlement left pending without it");
+    expect(lines.join("\n")).not.toContain('"complete the decision" raises it');
+    expect(actButtons(await open("priya", { tab: "mediate", case: S.sRefused.id })), "no control for what cannot be raised").toEqual([]);
+  });
+
+  it("a party's drift line is withheld — that the reasons changed is a fact about the grounds (addendum 4, #17)", async () => {
+    // The party test above staged a refusing second run on Tom's held case; the mediator reads the drift, Tom does not.
+    await ready();
+    const caseFileOf = (html: string) => html.match(/<section aria-label="Case file"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const mediator = words(caseFileOf(await open("priya", { tab: "mediate", case: S.sHeld.id })));
+    expect(mediator, "the decoy wins for the mediator").toContain("drift: the reasons changed");
+    const party = words(caseFileOf(await open("tom", { tab: "mediate", case: S.sHeld.id })));
+    expect(party).toContain("drift: not shown to a party");
+    expect(party.join("\n")).not.toContain("drift: the reasons changed");
+    // AND WITHHELD BEFORE THE WORDS: the party's case file carries no drift at all, so no
+    // surface that reads it later can say it — the mediator's still does.
+    const fileFor = async (person: "priya" | "tom") =>
+      readCaseFile(await resolveDesk(W.people[person].id, SLUG), W.assets.b.id, S.sHeld.id, W.people[person].id);
+    expect((await fileFor("priya"))?.drift, "the decoy wins for the mediator").toMatchObject({ reasons: true });
+    expect((await fileFor("tom"))?.drift, "nothing about the drift reaches a party's file").toBeNull();
+  });
+
+  it("the operator's order detail shows a returned order's reversal under its own heading, and the return on its stream (addendum 4, #2)", async () => {
+    await ready();
+    // THE OPERATOR'S SURFACE IS THE MEMBER'S: the legacy resolver reads a membership, which the world gives only Ade.
+    // Last in the file, so no earlier test reads Martin's desk with it; swept with the tenant.
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [W.tenants.halford.id, W.people.martin.id]);
+    who.userId = W.people.martin.id;
+    who.email = W.people.martin.email;
+    const html = renderToStaticMarkup(await OrderEvidencePage({ params: Promise.resolve({ orderId: D.orders.oRefused.id }) }));
+    const lines = words(html);
+    expect(lines).toContain("returned");
+    // BOTH GROUPS: the acceptance as posted, and its reversal — under its own heading.
+    expect(lines).toContain("Ledger");
+    expect(lines).toContain("returned — the acceptance reversed as posted");
+    // EACH LEG IN ITS COLUMN — the pair that diverges (rule 20): the acceptance
+    // debits the participant's commitment and credits the offering's
+    // subscription; the reversal, as posted, does the opposite.
+    const heading = html.indexOf("returned — the acceptance reversed as posted");
+    const acceptance = html.slice(0, heading);
+    const reversal = html.slice(heading);
+    const row = (account: string, debit: string, credit: string) =>
+      new RegExp(`<td[^>]*>${account}</td><td[^>]*>${debit}</td><td[^>]*>${credit}</td>`);
+    expect(acceptance, "taken: the commitment debited").toMatch(row("participant_commitment", "£150\\.00", ""));
+    expect(acceptance, "taken: the subscription credited").toMatch(row("offering_subscription", "", "£150\\.00"));
+    expect(reversal, "returned: the commitment credited").toMatch(row("participant_commitment", "", "£150\\.00"));
+    expect(reversal, "returned: the subscription debited").toMatch(row("offering_subscription", "£150\\.00", ""));
+    expect(html.match(/participant_commitment/g)?.length, "each account twice: taken, then returned").toBe(2);
+    // AND THE RETURN ON THE ORDER'S OWN STREAM, once.
+    expect(lines.filter((line) => line.includes("OrderReturned")), "the event, once").toHaveLength(1);
   });
 });

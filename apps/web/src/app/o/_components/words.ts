@@ -124,6 +124,8 @@ export const PARTY_WORDS = {
   grounds: "the grounds are not shown to a party",
   reason: "the reason is not shown to a party",
   reasons: "not shown to a party",
+  // THAT THE REASONS CHANGED IS A FACT ABOUT THE GROUNDS (addendum 4, #17).
+  drift: "drift: not shown to a party",
 } as const;
 
 /** A stored code in words — looked up as an own key, never through the prototype; an unknown code reads as itself. */
@@ -238,6 +240,8 @@ export const CASE_WORDS = {
   noHolds: "holds: none",
   // WHAT COMPLETES IT, BY NAME (addendum 3, #3): the one control a decided case that owes offers.
   raiseOwed: `not yet raised — "complete the decision" raises it`,
+  // NOTHING TO RAISE (addendum 4, #7): the settlement left pending first, so the control does not offer it.
+  raiseNotOwed: "not raised — the settlement left pending without it",
   moneyOwed: `the money's return: owed — "complete the decision" returns it`,
   complete: "complete the decision",
   legs: "legs",
@@ -277,30 +281,22 @@ export const ACT_MESSAGES = {
   "completed-refusal": "completed: the mediator's refusal raised",
   "completed-money": "completed: the money posted",
   "completed-refusal-money": "completed: the mediator's refusal raised · the money posted",
-  // THE FAULT'S FIRST LINE IS NOT IN THE ADDRESS: the page adds it from the attempt's own event (`actMessageFor`).
-  "still-owed": "still owed",
+  // QUOTING NOTHING (addendum 4, #5): the decision's lines say what is owed and
+  // why, under the latest attempt's own clock — so a reloaded stale link, or an
+  // attempt whose event failed, misleads no one.
+  "still-owed": "still owed — the decision's lines below say what and why",
   "nothing-owed": "nothing is owed — the decision is complete",
   invalid: "the act was not understood — choose a reason and try again",
   failed: "the act could not be recorded — nothing was decided; try again",
+  // A FAULT INSIDE "COMPLETE THE DECISION" (addendum 4, #6): the case IS decided,
+  // so `failed`'s "nothing was decided" would be false of it.
+  "complete-failed": "the completion could not be attempted — the decision stands; try again",
 } as const;
 export type ActMessage = keyof typeof ACT_MESSAGES;
 
 /** `?msg=` as one of the act's messages, or nothing — an own key, never one the prototype lends. */
 export function actMessageOf(value: string | undefined): string | null {
   return value !== undefined && Object.hasOwn(ACT_MESSAGES, value) ? ACT_MESSAGES[value as ActMessage] : null;
-}
-
-/**
- * THE BANNER, for the case it came back to (addendum 3, #3): the message by
- * its key — and for "still owed", why, read from the latest "complete the
- * decision" the case recorded, never from the address. A fault's first line
- * is quoted as the desk quotes one: bounded, and an ellipsis where cut.
- */
-export function actMessageFor(value: string | undefined, file: CaseFile | null): string | null {
-  const message = actMessageOf(value);
-  if (value !== "still-owed" || message === null) return message;
-  const why = file?.completion?.why;
-  return why ? `${message}: ${boundedLine(why)}` : message;
 }
 
 /** One act's form on the case file: the act, its button, the reasons it takes in words, and whether it asks for hours. */
@@ -354,6 +350,8 @@ function chainStatusWords(status: number | null): string {
 
 /** Whether the two verdicts drifted (charter §2): the reasons, the ruleset version, or both. */
 function driftWords(file: CaseFile): string {
+  // WITHHELD FROM A PARTY (addendum 4, #17): that the reasons changed is a fact about the grounds.
+  if (file.party) return PARTY_WORDS.drift;
   if (file.kind === "external") return "drift: not applicable — raised by others, one verdict";
   if (!file.orderVerdict) return "drift: not assessable — no order-time verdict";
   // BORN UNDER THE ORDER'S OWN VERDICT (R-11): nothing will judge it at settlement time.
@@ -391,7 +389,9 @@ function holdWords(hold: CaseHold): string {
 /**
  * THE MEDIATE JOB, BY ITS REFERENCE (addendum 2): the live row read as the job
  * — queued · running · signed at block N — with an earlier failure beside it;
- * no live row, the newest failure; no row at all, the raise owed.
+ * no live row, the newest failure; no row at all, the raise owed — or, where
+ * the settlement left pending without it, not raised (addendum 4, #7: these
+ * words follow `owedBy`, so the control is never named where it raises nothing).
  */
 function jobWords(decision: CaseDecision): string {
   const { job, history } = decision.job;
@@ -403,11 +403,23 @@ function jobWords(decision: CaseDecision): string {
   }
   const [last, ...rest] = history;
   if (last) return `failed after ${last.attempts} attempt${plural(last.attempts)}: ${quoteOf(last.lastError ?? "")}${earlier(rest[0])}`;
-  return CASE_WORDS.raiseOwed;
+  return decision.owes.raise ? CASE_WORDS.raiseOwed : CASE_WORDS.raiseNotOwed;
 }
 
-/** A person's decision, and what it still owes — the decision section's lines (W1). */
-function decisionLines(decision: CaseDecision): string[] {
+/**
+ * THE LATEST "COMPLETE THE DECISION", UNDER ITS OWN CLOCK (addendum 4, #5):
+ * while it owed something, when and why; once one owed nothing, when that
+ * first was — a later press finding nothing owed does not move it.
+ */
+function completionLine(completion: NonNullable<CaseFile["completion"]>): string {
+  if (completion.owed.raise || completion.owed.money) {
+    return `last attempt ${stamp(completion.at)} UTC — ${boundedLine(completion.why ?? "still owed")}`;
+  }
+  return `completed ${stamp(completion.completedAt ?? completion.at)} UTC`;
+}
+
+/** A person's decision, what it still owes, and the latest attempt to complete it — the decision section's lines (W1). */
+function decisionLines(decision: CaseDecision, completion: CaseFile["completion"]): string[] {
   const verb = decision.act === "affirm" ? "affirmed" : "refused";
   const note = decision.note ? ` · "${decision.note}"` : "";
   const lines = [
@@ -419,6 +431,7 @@ function decisionLines(decision: CaseDecision): string[] {
   if (decision.money) {
     lines.push(decision.money.state === "posted" ? `the money's return: posted — ${decision.money.reference}` : CASE_WORDS.moneyOwed);
   }
+  if (completion) lines.push(completionLine(completion));
   return lines;
 }
 
@@ -503,7 +516,7 @@ export function caseFileView(file: CaseFile): CaseFileView {
   // referred case not yet decided; else the engine's or the operator's, as C2
   // words it.
   const decision = file.personDecision
-    ? decisionLines(file.personDecision)
+    ? decisionLines(file.personDecision, file.completion)
     : file.referral.kind === "referred"
       ? [file.act?.kind === "open" ? CASE_WORDS.noneYetYours : CASE_WORDS.noneYet]
       : [

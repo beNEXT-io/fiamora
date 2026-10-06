@@ -557,6 +557,31 @@ describe("submitOrder", () => {
       const orders = await rowsOf(`select 1 from orders where tenant_id = $1`, [TENANT]);
       expect(orders).toHaveLength(2);
     });
+
+    it("a repeated key after a RETURN answers `returned` and buys nothing — no heal, no posting, no event (SPEC-0005 W1, addendum 4, #3)", async () => {
+      // THE RETURN, staged as the owner, as `completeDecision` leaves one: the
+      // stale form (the browser's back button, the same key) must neither
+      // resume an acceptance nor be told it was refused.
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      const first = await invest(offeringId, "10", "ref-then-returned-again");
+      expect(first.status).toBe("accepted");
+      await owner.query(`update orders set status = 'returned' where id = $1`, [first.orderId]);
+      // AND ITS DECIDED EVENT LOST, staged as the owner — the state a resume exists
+      // to heal, and where the old path re-recorded the order under a word
+      // for the wrong outcome (`recordDecided` knows no `returned`).
+      await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [TENANT, `order.decided:${first.orderId}`]);
+      const entriesBefore = (await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).length;
+      const eventsBefore = (await rowsOf(`select 1 from events where tenant_id = $1`, [TENANT])).length;
+
+      const again = await invest(offeringId, "10", "ref-then-returned-again");
+      expect(again).toMatchObject({ orderId: first.orderId, status: "returned", deduplicated: true });
+      const entriesAfter = (await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).length;
+      const eventsAfter = (await rowsOf(`select 1 from events where tenant_id = $1`, [TENANT])).length;
+      expect(entriesAfter, "no posting").toBe(entriesBefore);
+      expect(eventsAfter, "no event — least of all an OrderUnfilled").toBe(eventsBefore);
+      expect(await rowsOf(`select 1 from orders where tenant_id = $1`, [TENANT]), "no second order").toHaveLength(1);
+    });
   });
 
   /**

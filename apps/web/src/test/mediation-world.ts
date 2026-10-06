@@ -113,7 +113,8 @@
  *                 consideration posted at acceptance so the reversal mirrors it.
  *   sRefused      referred · reverted — refused by Priya: her verdict linked,
  *                 both sides' reverts done (both parties are ours, and both had
- *                 affirmed — I-7), the ledger's `order.refused` posted.
+ *                 affirmed — I-7), the ledger's `order.refused` posted, the
+ *                 order returned and `OrderReturned` on its stream (addendum 4, #2).
  *   sClearedPreW1 cleared · pending — accepted after W1 under B's tranche, which
  *                 was published before it: not required, and no reason pinned.
  *
@@ -136,6 +137,7 @@
  */
 import type { Pool } from "pg";
 import { moneyFromMinorUnits, multiplyMoney, post } from "@/modules/ledger";
+import { decidedReference, orderRefusedReference } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 
 /** One test file's marks (rule 27). */
@@ -1336,8 +1338,9 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
     });
     await plantVerdict(owner, H, desk.verdicts[decision.verdict], {
       subject, action: "DECIDE_SETTLEMENT", allowed: decision.act === "affirm", reasons: [decision.reason], ruleset: rulesets.order,
-      // ITS OWN DECISION'S REFERENCE, as `decide` records one (addendum 3, #1).
-      reference: `settlement.decided:${s.id}:${decision.id}`,
+      // ITS OWN DECISION'S REFERENCE, as `decide` records one (addendum 3, #1) — by
+      // `platform`'s one definition, never respelled (addendum 4, #10).
+      reference: decidedReference(s.id, decision.id),
       context: {
         settlementId: s.id, orderId: order.id, offeringId: offeringOf(order.offering).id,
         referralId: desk.referrals[s.order as keyof typeof desk.referrals].id, decisionId: decision.id,
@@ -1360,7 +1363,7 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
   const refused = desk.orders.oRefused;
   await post({
     tenantId: H,
-    reference: `order.refused:${refused.id}`,
+    reference: orderRefusedReference(refused.id),
     kind: "order.refused",
     legs: [
       { account: { kind: "participant_commitment", externalRef: participationOf[refused.participation].id }, direction: "credit", money: considerationOf(refused) },
@@ -1402,6 +1405,20 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
       ],
     );
   }
+  // AND THE RETURN ON THE ORDER'S OWN STREAM, as `completeDecision` records it
+  // beside the money and the status (addendum 4, #2) — in the decider's name.
+  await owner.query(
+    `insert into events (tenant_id, stream, type, payload, actor_user_id, reference, created_at)
+     values ($1, $2, 'OrderReturned', $3::jsonb, $4, $5, $6)`,
+    [
+      H, `order:${refused.id}`,
+      JSON.stringify({
+        orderId: refused.id, settlementId: desk.settlements.sRefused.id, decisionId: desk.decisions.sRefused.id,
+        posting: orderRefusedReference(refused.id),
+      }),
+      people.priya.id, `order.returned:${refused.id}`, desk.decisions.sRefused.decidedAt,
+    ],
+  );
 }
 
 /** A person's live seat, read from the table — the base world's seats carry no id of their own. */

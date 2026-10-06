@@ -26,7 +26,7 @@ import { DeskHeader } from "../../../_components/desk-header";
 import { MediateTab } from "../../../_components/mediate-tab";
 import {
   ASSET_WORDS,
-  actMessageFor,
+  actMessageOf,
   auditLines,
   cardLine,
   caseFileView,
@@ -169,9 +169,10 @@ export default async function AssetPage({
     open === "mediate" && requestedCase
       ? await readCaseFile(desk, asset.assetId, requestedCase, session.userId).catch(refusalToNull)
       : null;
-  // WHAT THE ACT CAME BACK TO, by its key — and for "still owed", why, read
-  // from the case's own latest attempt, never from the address (addendum 3, #3).
-  const message = actMessageFor(query.success ? query.data.msg : undefined, caseFile);
+  // WHAT THE ACT CAME BACK TO, by its key and nothing else: "still owed" quotes
+  // no attempt — the decision's lines say what and why, under the attempt's
+  // own clock (addendum 4, #5).
+  const message = actMessageOf(query.success ? query.data.msg : undefined);
 
   // THE AUDIT, read only when the Audit tab is open — the auditor seat on this
   // asset is what opens it, and `readAudit` asks for that seat again from the

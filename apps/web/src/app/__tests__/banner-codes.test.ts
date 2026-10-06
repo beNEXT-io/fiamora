@@ -54,20 +54,23 @@ const DECLARED = /^ {2}([a-z][a-z0-9_]*):\s*(?:\n\s*)?(?:"|\{)/gm;
  *
  * A literal-only scan silently skips `?msg=order_${outcome.status}` — which is
  * the ONLY producer of `order_accepted`, `order_refused` and `order_unfilled`,
- * the three most load-bearing codes on the investor surface. Skipping it while
+ * the three most load-bearing codes on the investor surface — and, since
+ * SPEC-0005 W1, of `order_returned` (addendum 4, #3). Skipping it while
  * forty trivial literals keep the check green is the vacuity this whole slice
  * exists to stop.
  *
  * They cannot be resolved by a regex, so the number is pinned instead: a new
  * interpolating emitter changes the count and forces a decision about it here.
- * The three `order_*` codes are covered end to end by `pnpm smoke` instead.
+ * The three `order_*` codes are covered end to end by `pnpm smoke` instead;
+ * the fourth, `order_returned`, by `order-words.test.tsx` (the key parses and
+ * says its sentence) and the returned-order resume in `orders.test.ts`.
  */
 const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
 
 /**
  * Four whole-value interpolations in the issuance sections, plus ONE partial —
  * `?msg=order_${outcome.status}` on the investor page, the sole producer of
- * `order_accepted`, `order_refused` and `order_unfilled`.
+ * `order_accepted`, `order_refused`, `order_unfilled` and `order_returned`.
  *
  * That fifth one is why the pattern allows a literal prefix before `${`: a
  * count that missed it would have been a count of the easy ones.

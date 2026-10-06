@@ -1,5 +1,5 @@
 {
-  "id": "21516b06-4ed6-411a-811d-6487c15097e1",
+  "id": "e0e83c14-97d1-47fd-83b1-db0b60afceef",
   "prevId": "c7bd1d65-28b8-4830-9598-6d9be6ebcce3",
   "version": "7",
   "dialect": "postgresql",
@@ -2446,6 +2446,10 @@
         "decisions_person_names_its_seat": {
           "name": "decisions_person_names_its_seat",
           "value": "\"decisions\".\"author_kind\" <> 'person' or (\"decisions\".\"seat_id\" is not null and \"decisions\".\"user_id\" is not null)"
+        },
+        "decisions_seat_with_its_person": {
+          "name": "decisions_seat_with_its_person",
+          "value": "(\"decisions\".\"seat_id\" is null) = (\"decisions\".\"user_id\" is null)"
         }
       },
       "isRLSEnabled": false
@@ -4807,14 +4811,6 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "seats_tenant_id_key": {
-          "name": "seats_tenant_id_key",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "id"
-          ]
-        },
         "seats_tenant_id_user_key": {
           "name": "seats_tenant_id_user_key",
           "nullsNotDistinct": false,

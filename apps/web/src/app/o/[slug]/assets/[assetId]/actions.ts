@@ -29,8 +29,9 @@ import type { ActMessage } from "../../../_components/words";
  *
  * "COMPLETE THE DECISION" (addendum 3, #3) posts here too, as the act
  * `complete`: `completeDecided` alone, and its answer by key — completed, and
- * what; still owed, its fault's line read on the page from the attempt's own
- * event; or nothing owed.
+ * what; still owed, said by the decision's lines under the attempt's own clock
+ * (addendum 4, #5); or nothing owed. A fault inside it reads `complete-failed`
+ * — the decision stands — never `failed`'s "nothing was decided" (#6).
  */
 const actFields = z.object({
   slug: z.string().min(1).max(200),
@@ -106,7 +107,10 @@ export async function actOnCase(formData: FormData): Promise<void> {
       message = cause.key;
     } else if (cause instanceof DeskRefusal) message = "no-seat";
     else if (cause instanceof InvalidRequestError) message = "invalid";
-    else {
+    else if (act === "complete") {
+      logDriverError("platform", "decide: completing the decision", cause);
+      message = "complete-failed";
+    } else {
       logDriverError("platform", "decide", cause);
       message = "failed";
     }

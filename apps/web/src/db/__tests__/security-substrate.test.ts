@@ -212,6 +212,32 @@ describe("security substrate", () => {
       );
       expect(rows).toEqual(DESK.map((relname) => ({ relname, enabled: true, forced: true })));
     });
+
+    /**
+     * THE DESK'S CHECKS, IN FULL, read from the catalogue (addendum 4, #1) — the
+     * census a dropped or loosened CHECK fails beside its own proof: the
+     * decision's act bound to its letter, a person's decision naming its seat
+     * and its person, a seat on a row always that row's person's, a hold's
+     * expiry after its creation, a referral's outcome.
+     */
+    it("pins every CHECK on the desk's tables, in full", async () => {
+      const { rows } = await owner.query<{ def: string }>(
+        `select c.relname || '.' || con.conname || ': ' || pg_get_constraintdef(con.oid) as def
+           from pg_constraint con join pg_class c on c.oid = con.conrelid
+          where con.contype = 'c' and c.relnamespace = 'public'::regnamespace and c.relname = any($1::text[])
+          order by 1`,
+        [[...DESK]],
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "decisions.decisions_act_check: CHECK ((act = ANY (ARRAY['affirm'::text, 'refuse'::text])))",
+        "decisions.decisions_act_matches_verdict: CHECK (((act = 'affirm'::text) = verdict_allowed))",
+        "decisions.decisions_author_kind_check: CHECK ((author_kind = ANY (ARRAY['person'::text, 'rule_engine'::text, 'agent'::text])))",
+        "decisions.decisions_person_names_its_seat: CHECK (((author_kind <> 'person'::text) OR ((seat_id IS NOT NULL) AND (user_id IS NOT NULL))))",
+        "decisions.decisions_seat_with_its_person: CHECK (((seat_id IS NULL) = (user_id IS NULL)))",
+        "holds.holds_expiry_after_creation: CHECK ((expires_at > created_at))",
+        "referrals.referrals_outcome_check: CHECK ((outcome = ANY (ARRAY['cleared'::text, 'referred'::text])))",
+      ]);
+    });
   });
 
   /**
@@ -285,6 +311,25 @@ describe("security substrate", () => {
          values ($1, $2, $3, $4, 'person', $5, $6, $7, 'DECISION_OTHER')`,
         [f.tenantId, f.settlementId, f.refusing, verdictAllowed, f.seatId, userId, act],
       );
+    /** A rule engine's refusal, naming the seat and the person given — R2's kind, written here only to prove the keys. */
+    const byTheEngine = (client: PoolClient, f: Desk, seatId: string | null, userId: string | null) =>
+      client.query(
+        `insert into decisions (tenant_id, settlement_id, verdict_id, verdict_allowed, author_kind, seat_id, user_id, act, reason_code)
+         values ($1, $2, $3, false, 'rule_engine', $4, $5, 'refuse', 'DECISION_OTHER')`,
+        [f.tenantId, f.settlementId, f.refusing, seatId, userId],
+      );
+
+    it("REFUSES an author that is no person naming a seat without its person — MATCH SIMPLE would skip the seat key, so the CHECK holds the line (addendum 4, #1)", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "engine-seat-no-person");
+        await expect(byTheEngine(client, f, f.seatId, null)).rejects.toThrow(/decisions_seat_with_its_person/);
+      });
+      // A SEAT THAT IS NOBODY'S, not merely another tenant's: the key would skip it too.
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "engine-seat-nowhere");
+        await expect(byTheEngine(client, f, "00000000-0000-4000-8000-0000000000aa", null)).rejects.toThrow(/decisions_seat_with_its_person/);
+      });
+    });
     const hold = (client: PoolClient, f: Desk, userId: string) =>
       client.query(
         `insert into holds (tenant_id, settlement_id, seat_id, user_id, reason_code, expires_at)
@@ -322,6 +367,11 @@ describe("security substrate", () => {
         const f = await seedDesk(client, "honest");
         await expect(decide(client, f, "refuse", false, f.mediator)).resolves.toBeDefined();
         await expect(hold(client, f, f.mediator)).resolves.toBeDefined();
+      });
+      // AN AUTHOR THAT IS NO PERSON NAMES NEITHER (addendum 4, #1) — admitted, until R2 rules its shape.
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "honest-engine");
+        await expect(byTheEngine(client, f, null, null)).resolves.toBeDefined();
       });
     });
 
