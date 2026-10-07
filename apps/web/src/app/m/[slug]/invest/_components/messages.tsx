@@ -80,6 +80,13 @@ export const MESSAGES = {
     tone: "plain",
     text: "That offering was fully subscribed before your order was placed.",
   },
+  // A STALE RESUBMISSION OF A RETURNED ORDER (SPEC-0005 W1, addendum 4 #3): the
+  // same key after a person's refusal returned it. PLAIN, and a party's words —
+  // what happened to their order, never why (addendum 3, #8); it bought nothing.
+  order_returned: {
+    tone: "plain",
+    text: "this order was accepted and then returned — see its settlement; place a new order if you wish",
+  },
   order_amount: {
     tone: "refusal",
     text: "That amount is too large to process. Try a smaller number of tokens.",

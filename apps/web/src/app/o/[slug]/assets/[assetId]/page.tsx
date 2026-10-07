@@ -20,11 +20,13 @@ import {
   resolveDesk,
   tabsFor,
 } from "@/modules/platform";
+import { actOnCase } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { DeskHeader } from "../../../_components/desk-header";
 import { MediateTab } from "../../../_components/mediate-tab";
 import {
   ASSET_WORDS,
+  actMessageOf,
   auditLines,
   cardLine,
   caseFileView,
@@ -100,6 +102,9 @@ const assetSearchParams = z.object({
   // THE CAP TABLE'S BLOCK (C3), a string for the same reason: digits are a
   // block, and anything else is ignored — the cursor, as if unasked.
   block: z.string().optional(),
+  // WHAT THE ACT'S FORM CAME BACK TO (W1): a string here, and one of the act's
+  // own keys or nothing at all where it is read (`actMessageOf`).
+  msg: z.string().optional(),
 });
 
 /** `?block=` as a block, or null for anything that is not one. */
@@ -152,14 +157,22 @@ export default async function AssetPage({
   // THE QUEUE, read only when the Mediate tab is open — the mediator seat on
   // this asset is what opens it, and `listMediationQueue` asks for that seat
   // again from the resolver's seats; a refusal there is the page's one 404.
-  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId).catch(refusalToNull) : [];
+  // FOR THIS PERSON (addendum 3, #8): their own cases' rows carry no grounds.
+  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : [];
   if (queue === null) notFound();
   const now = new Date();
   // THE CASE FILE, when `?case=` names one of THIS asset's settlements; any
   // other value opens nothing and is not refused — it is a view's state, and a
   // null cannot tell a settlement elsewhere from one nowhere.
+  // AND FOR THIS PERSON (W1): the act offered where the gates would admit it, the gate's sentence where not.
   const caseFile =
-    open === "mediate" && requestedCase ? await readCaseFile(desk, asset.assetId, requestedCase).catch(refusalToNull) : null;
+    open === "mediate" && requestedCase
+      ? await readCaseFile(desk, asset.assetId, requestedCase, session.userId).catch(refusalToNull)
+      : null;
+  // WHAT THE ACT CAME BACK TO, by its key and nothing else: "still owed" quotes
+  // no attempt — the decision's lines say what and why, under the attempt's
+  // own clock (addendum 4, #5).
+  const message = actMessageOf(query.success ? query.data.msg : undefined);
 
   // THE AUDIT, read only when the Audit tab is open — the auditor seat on this
   // asset is what opens it, and `readAudit` asks for that seat again from the
@@ -205,6 +218,13 @@ export default async function AssetPage({
         {` ${ASSET_WORDS.crumb} `}
         <span className="font-semibold text-neutral-900">{asset.name}</span>
       </nav>
+
+      {/* WHAT THE ACT CAME BACK TO (W1), on whichever tab opened: a seat elsewhere on the asset reads its refusal too. */}
+      {message ? (
+        <p role="status" className="rounded border border-neutral-300 bg-neutral-50 p-2 text-sm">
+          {message}
+        </p>
+      ) : null}
 
       <section aria-label="Seats" className="rounded border border-neutral-300 p-3 text-sm">
         <p>{yourSeatsLine(asset.roles)}</p>
@@ -276,6 +296,7 @@ export default async function AssetPage({
               ? { ...caseFileView(caseFile), closeHref: `${here}?tab=mediate${ghostsHidden ? "&ghosts=hidden" : ""}` }
               : null
           }
+          target={{ action: actOnCase, slug: operator.slug, assetId: asset.assetId }}
         />
       ) : audit ? (
         <AuditTab lines={auditLines(audit, now)} />

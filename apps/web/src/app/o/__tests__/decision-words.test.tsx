@@ -1,0 +1,577 @@
+/**
+ * SPEC-0005 W1 — THE WORDS, RENDERED: the brief's decoy (g).
+ *
+ * The page that shows W1's rows, rendered against the world's desk on B and
+ * read from its markup (RENDERED, NOT MAPPED — rule 15):
+ *
+ *   the Issue tab — the offering line in its three forms: required with its
+ *       reason, pinned by its issuer at its clock; not required with its
+ *       reason; not required (before W1);
+ *   the queue — the three ground shapes (referred · cleared · before W1), the
+ *       hold column's three states (not held · held by … until · hold
+ *       expired), the decided rows, and the expired hold at the top;
+ *   the case file — its three sections (referral · holds · decision), and the
+ *       act offered exactly where the gates would admit it: the full form on a
+ *       referred case, refuse and hold only once the second run has refused
+ *       (I-14), and none — the gate's own sentence instead — on a cleared,
+ *       pre-W1, external or decided case, or to a party (I-6);
+ *   the refusals — every gate's sentence is the one the page prints for its
+ *       `?msg=`, parsed and never indexed;
+ *   the decision's consequences (addendum 2) — the mediate job found by its
+ *       reference, the live row read as the job (queued · running · signed at
+ *       block N · failed after N attempts) with a failed earlier attempt beside
+ *       it, a raise still owed; and a refusal's money, posted or owed;
+ *   the Audit tab — a person's decision named for what it was, and their
+ *       refusal held to its revert.
+ *
+ * CODES FOR PROFESSIONALS, WORDS FOR INVESTORS (I-8): the investor page's own
+ * `SETTLEMENT_WORDS`, read from its source (rule 30), appear nowhere here.
+ *
+ * TWO THINGS ARE STOOD IN FOR, as in the C2 and C3 tab tests: the session and
+ * `next/navigation`. `@/modules/platform`, `@/modules/chain` and the database
+ * are the real ones. UNDER THE GATE ONLY: the world plants on-chain ids for
+ * the audit (R-6), and the ratchet's case runs the act.
+ *
+ * COMMITTED RED (W1 commit 1, the job's and the money's lines amended by
+ * commit 1b as addendum 2 words them): the desk's rows are migration 0058's
+ * and the words commit 6's; commits 2–6 turn it green and edit nothing here.
+ *
+ * This file's own namespace (rule 27): ids and key bytes `dec1de02-…`, slugs
+ * `w1-words-…`, addresses `…@w1-words.invalid`, chain codes `W1WRDS…`, names
+ * `W1 Words …`.
+ */
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type { Pool } from "pg";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ownerPool } from "@/db/__tests__/helpers";
+import { truncate } from "@/app/signed-in/issuance/_components/shared";
+import { REASON_ORDER } from "@/modules/compliance";
+import { HOLD_REASON_CODES, decide, readCaseFile, resolveDesk } from "@/modules/platform";
+import { UNDER_GATE } from "@/test/gate";
+import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
+import { code, SRC } from "@/test/source-scan";
+import { mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
+import { REASON_WORDS } from "../_components/words";
+
+const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
+
+vi.mock("@/auth", () => ({
+  getSession: async () =>
+    who.userId === null
+      ? null
+      : { userId: who.userId, subject: "decision-words", email: who.email, issuer: "urn:fiamora:test", absoluteExpiry: 0, issuedAt: 0 },
+}));
+
+vi.mock("next/navigation", () => ({
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
+  redirect: (to: string) => {
+    throw new Error(`NEXT_REDIRECT ${to}`);
+  },
+}));
+
+import { SERVER_ERROR_SENTINEL } from "@/log";
+import { actOnCase } from "../[slug]/assets/[assetId]/actions";
+import AssetPage from "../[slug]/assets/[assetId]/page";
+import OrderEvidencePage from "../../signed-in/orders/detail/[orderId]/page";
+
+const W = mediationWorld(
+  { prefix: "dec1de02", slug: "w1-words", domain: "w1-words.invalid", code: "W1WRDS", name: "W1 Words" },
+  Date.now() - 10 * 3_600_000,
+);
+const D = W.desk;
+const S = D.settlements;
+const SLUG = W.tenants.halford.slug;
+const B = W.assets.b.id;
+type Person = keyof typeof W.people;
+
+/** A person as the desk names them: the display name, else the address. */
+const nameOf = (person: Person) => W.people[person].display ?? W.people[person].email;
+/** `2026-09-08 21:04`, the panels' stamp, in UTC. */
+const stamp = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
+const hhmm = (d: Date) => stamp(d).slice(11);
+const REQUIRED_REASON = "this offering's regime requires a review of every subscription";
+const NO_REVIEW = "this offering's regime asks for no review of a subscription";
+const REFERRED = "referred: the offering requires a mediator";
+const CLEARED = "cleared — the offering does not require a mediator · allowed at order time (level 1)";
+const FROM = `from ${W.entities.riverside.name}`;
+
+/** Every gate's sentence, keyed as the page's `?msg=` carries it. */
+const REFUSALS = {
+  "no-seat": "no mediator seat on this asset",
+  party: "you are a party to this settlement",
+  decided: "decided already",
+  cleared: "cleared — the engine's to affirm",
+  "before-w1": "before W1 — the engine's",
+  external: "raised by others — the operator's to refuse",
+  unknown: "no such settlement on this asset",
+  ratchet: "the settlement-time verdict refused — affirm is closed; refuse or hold",
+} as const;
+
+let owner: Pool;
+let held: HeldCursor | undefined;
+let prepared: Promise<void> | undefined;
+const ready = () => (prepared ??= prepare());
+
+async function prepare(): Promise<void> {
+  await plantMediationWorld(owner, W, { onChainIds: true });
+  await plantDeskWorld(owner, W);
+  // THE AUDIT READS THE INTERPRETER'S CURSOR: held for the file, two and a half hours back.
+  held = await holdCursor({ interpreter: { block: 8_400_000n, at: new Date(Date.now() - 150 * 60_000) } });
+}
+
+async function open(person: Person, query: Record<string, string> = {}): Promise<string> {
+  who.userId = W.people[person].id;
+  who.email = W.people[person].email;
+  return renderToStaticMarkup(await AssetPage({ params: Promise.resolve({ slug: SLUG, assetId: B }), searchParams: Promise.resolve(query) }));
+}
+
+const words = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, "\n")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+/** The queue's rows, in the page's order. */
+const queueRows = (html: string) => words(html).filter((line) => /^(issuance|external) · /.test(line));
+/** The one queue row naming these parties and this amount. */
+const rowOf = (html: string, piece: string) => {
+  const found = queueRows(html).filter((line) => line.includes(piece));
+  expect(found, `one row for "${piece}"`).toHaveLength(1);
+  return found[0]!;
+};
+/**
+ * The act's submit buttons on the Mediate tab, by their words — the TAB's, the
+ * case file included: the desk header's own "Sign out" is a submit button too,
+ * and a scan of the whole page counted it (W1 commit 6, declared harness fix).
+ */
+const actButtons = (html: string) =>
+  [...(html.match(/<section aria-label="Mediate"[\s\S]*<\/section>/)?.[0] ?? "").matchAll(/<button\b[^>]*type="submit"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
+
+/** The investor page's own words for the four states — read from its source, never retyped (rule 30). */
+async function investorWords(): Promise<string[]> {
+  const src = code(await readFile(path.join(SRC, "app", "m", "[slug]", "invest", "page.tsx"), "utf8"));
+  const block = src.match(/const SETTLEMENT_WORDS: Record<SettlementState, string> = \{([\s\S]*?)\};/);
+  expect(block, "the investor page must hold SETTLEMENT_WORDS").not.toBeNull();
+  const said = [...block![1]!.matchAll(/:\s*"([^"]+)"/g)].map((m) => m[1]!);
+  expect(said.length, "a sweep over nothing agrees with everything").toBe(4);
+  return said;
+}
+
+describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requirement, the referral, the hold, the decision, the refusals, the coverage (SPEC-0005 W1, decoy g) — under the gate only", () => {
+  beforeAll(() => {
+    owner = ownerPool();
+  });
+
+  afterAll(async () => {
+    try {
+      await held?.release();
+      if (prepared) {
+        const left = await sweepDeskWorld(owner, W);
+        expect(Object.entries(left).filter(([, n]) => n !== 0), "this file leaves nothing behind, counted by its marks").toEqual([]);
+      }
+    } finally {
+      await owner.end();
+    }
+  });
+
+  it("the Issue tab: the offering line in its three forms — required, pinned by its issuer at its clock; not required, with its reason; before W1", async () => {
+    await ready();
+    const lines = words(await open("martin", { tab: "issue" }));
+    const venue = W.venue.name;
+    expect(lines).toContain(
+      `${D.offerings.required.name} · ${venue} · live · mediator: required — "${REQUIRED_REASON}" · pinned at publication by ${nameOf("martin")}, ${stamp(D.offerings.required.publishedAt)} UTC`,
+    );
+    expect(lines).toContain(`${D.offerings.notRequired.name} · ${venue} · live · mediator: not required — "${NO_REVIEW}"`);
+    expect(lines).toContain(`${W.offerings.b.name} · ${venue} · live · mediator: not required (before W1)`);
+  });
+
+  it("the queue: three ground shapes, the hold column's three states, the decided rows — and the expired hold at the top", async () => {
+    await ready();
+    const html = await open("priya", { tab: "mediate" });
+    const ivy = nameOf("ivy");
+    const age = String.raw` · age \d+ h · `;
+    const expect_ = (piece: string, tail: RegExp) => expect(rowOf(html, piece)).toMatch(tail);
+    const esc = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    expect_(`${FROM} to Tom T. · 100 tokens · £250.00`, new RegExp(`^issuance · pending · .* · ${esc(REFERRED)}${age}not held$`));
+    expect_(
+      `${FROM} to Tom T. · 20 tokens · £50.00`,
+      new RegExp(`${esc(REFERRED)}${age}${esc(`held by Priya P. until ${hhmm(D.holds.live.expiresAt)} UTC — awaiting documents`)}$`),
+    );
+    expect_(`${FROM} to ${ivy} · 30 tokens · £75.00`, new RegExp(`${esc(REFERRED)}${age}${esc(`hold expired ${hhmm(D.holds.expired.expiresAt)} UTC — Priya P.`)}$`));
+    expect_(`${FROM} to Tom T. · 40 tokens · £100.00`, new RegExp(`^issuance · settled · .*${esc(REFERRED)}${age}decided: affirmed by Priya P\\. · reviewed — no concern$`));
+    expect_(`${FROM} to ${ivy} · 60 tokens · £150.00`, new RegExp(`^issuance · reverted · .*${esc(REFERRED)}${age}decided: refused by Priya P\\. · source of funds unclear$`));
+    expect_(`${FROM} to Tom T. · 10 tokens · £25.00`, new RegExp(`${esc(CLEARED)}${age}not held$`));
+    expect_(`${FROM} to Tom T. · 12 tokens · £30.00`, new RegExp(`${esc(CLEARED)}${age}not held$`));
+    expect_(`${FROM} to Tom T. · 15 tokens · £37.50`, new RegExp(`${esc("before W1 · allowed at order time (level 1)")}${age}not held$`));
+
+    // A HELD-AND-EXPIRED CASE COMES BACK TO THE TOP: nobody has it any more.
+    expect(queueRows(html)[0], "the expired hold leads the queue").toContain(`to ${ivy} · 30 tokens`);
+  });
+
+  it("the case file: referral, holds and decision — and the act offered where, and only where, the gates admit it", async () => {
+    await ready();
+    const martin = nameOf("martin");
+    const pinned = `pinned at publication by ${martin} (issuer), ${stamp(D.offerings.required.publishedAt)} UTC`;
+
+    const referred = await open("priya", { tab: "mediate", case: S.sReferred.id });
+    expect(words(referred)).toEqual(
+      expect.arrayContaining([
+        `referred: ${D.offerings.required.name} requires a mediator — "${REQUIRED_REASON}" — ${pinned}`,
+        // THE SECOND RUN IS THE DECISION'S (addendum 3, #4): a hold judges nothing.
+        "settlement-time verdict: not yet judged — runs when a decision is made",
+        "holds: none",
+        "decision: none yet — yours to make",
+      ]),
+    );
+    expect(actButtons(referred), "the act, offered").toEqual(["Affirm", "Refuse", "Hold"]);
+
+    const live = D.holds.live;
+    const heldFile = words(await open("priya", { tab: "mediate", case: S.sHeld.id }));
+    expect(heldFile).toContain(`hold by Priya P. (mediator) · awaiting documents · "${live.note}" · ${stamp(live.createdAt)} – ${stamp(live.expiresAt)} UTC · in force`);
+    const gone = D.holds.expired;
+    const expiredFile = words(await open("priya", { tab: "mediate", case: S.sHoldExpired.id }));
+    expect(expiredFile).toContain(`hold by Priya P. (mediator) · awaiting counterparty · "${gone.note}" · ${stamp(gone.createdAt)} – ${stamp(gone.expiresAt)} UTC · expired`);
+
+    const affirmed = await open("priya", { tab: "mediate", case: S.sAffirmed.id });
+    expect(words(affirmed)).toEqual(
+      expect.arrayContaining([
+        `decision recorded: affirmed by Priya P. (mediator) · reviewed — no concern · "${D.decisions.sAffirmed.note}" · ${stamp(D.decisions.sAffirmed.decidedAt)} UTC · verdict ${D.verdicts.vDecideAffirmed.id}`,
+        // ITS MEDIATOR STEP'S BLOCK (the six steps from 8,300,040: the fourth).
+        "the mediator's affirmation: signed at block 8300043",
+      ]),
+    );
+    expect(actButtons(affirmed), "decided: no act").toEqual([]);
+
+    const refused = await open("priya", { tab: "mediate", case: S.sRefused.id });
+    expect(words(refused)).toEqual(
+      expect.arrayContaining([
+        `decision recorded: refused by Priya P. (mediator) · source of funds unclear · "${D.decisions.sRefused.note}" · ${stamp(D.decisions.sRefused.decidedAt)} UTC · verdict ${D.verdicts.vDecideRefused.id}`,
+        "the mediator's refusal: signed at block 8300103",
+        `the money's return: posted — order.refused:${D.orders.oRefused.id}`,
+      ]),
+    );
+
+    // THE ENGINE'S CASES AND THE OPERATOR'S: no act, and the gate's own sentence where it would be.
+    for (const [key, referral, sentence] of [
+      [
+        "sCleared",
+        `cleared: ${D.offerings.notRequired.name} does not require a mediator — "${NO_REVIEW}" — pinned at publication by ${martin} (issuer), ${stamp(D.offerings.notRequired.publishedAt)} UTC`,
+        REFUSALS.cleared,
+      ],
+      ["sClearedPreW1", `cleared: ${W.offerings.b.name} does not require a mediator (before W1)`, REFUSALS.cleared],
+      ["sBeforeW1", "referral: none — the order was accepted before W1", REFUSALS["before-w1"]],
+      ["sExternal", "referral: none — raised by others", REFUSALS.external],
+    ] as const) {
+      const html = await open("priya", { tab: "mediate", case: S[key].id });
+      expect(words(html), key).toEqual(expect.arrayContaining([referral, sentence]));
+      expect(actButtons(html), `${key}: no act`).toEqual([]);
+    }
+
+    // A PARTY SEES THE CASE AND NOT THE ACT (I-6).
+    const party = await open("tom", { tab: "mediate", case: S.sReferred.id });
+    expect(words(party)).toContain(REFUSALS.party);
+    expect(actButtons(party), "Tom's own order: no act").toEqual([]);
+
+    // THE RETIRED LINES ARE GONE.
+    for (const html of [referred, affirmed, refused]) {
+      const lines = words(html);
+      for (const retired of [
+        "referral: none — the referral policy is not built yet",
+        "prior decisions and holds: none",
+        "the mediator's own act — affirm, refuse, hold — arrives next.",
+      ]) {
+        expect(lines, retired).not.toContain(retired);
+      }
+    }
+    // CODES FOR PROFESSIONALS, WORDS FOR INVESTORS (I-8).
+    const theirs = await investorWords();
+    for (const html of [referred, affirmed, refused]) {
+      for (const word of theirs) expect(words(html), word).not.toContain(word);
+    }
+  });
+
+  it("what a decision still owes, in words: its mediate job found by its reference — the live row the job, a failed one its history — and a refusal's money, posted or owed (addendum 2)", async () => {
+    await ready();
+    const file = async (key: keyof typeof S) => words(await open("priya", { tab: "mediate", case: S[key].id }));
+
+    // THE LIVE ROW IS THE JOB, whichever row a pick by heap or by newest would reach.
+    expect(await file("sAffirmedQueued")).toContain(`the mediator's affirmation: queued (an earlier attempt failed: "${D.errors.notReady}")`);
+    // NO LIVE ROW: the newest failed one is what the chain answered.
+    expect(await file("sAffirmedFailed")).toContain(`the mediator's affirmation: failed after 3 attempts: "${D.errors.noSeat}"`);
+    // NO ROW AT ALL: the decision stands and the raise is owed.
+    expect(await file("sAffirmedUnraised")).toContain(`the mediator's affirmation: not yet raised — "complete the decision" raises it`);
+
+    // THE MONEY'S RETURN, while it is owed — and once posted (above, on the refused case).
+    const owed = await file("sRefusedOwed");
+    expect(owed).toEqual(
+      expect.arrayContaining([
+        `decision recorded: refused by Priya P. (mediator) · sanctions concern · "${D.decisions.sRefusedOwed.note}" · ${stamp(D.decisions.sRefusedOwed.decidedAt)} UTC · verdict ${D.verdicts.vDecideRefusedOwed.id}`,
+        "the mediator's refusal: signed at block 8300133",
+        `the money's return: owed — "complete the decision" returns it`,
+      ]),
+    );
+
+    // AND THE QUEUE NAMES EACH DECISION FOR WHAT IT WAS.
+    const html = await open("priya", { tab: "mediate" });
+    for (const [piece, tail] of [
+      [`${FROM} to Tom T. · 6 tokens · £15.00`, "decided: affirmed by Priya P. · counterparty known"],
+      [`${FROM} to Tom T. · 7 tokens · £17.50`, "decided: affirmed by Priya P. · amount justified"],
+      [`${FROM} to Tom T. · 8 tokens · £20.00`, "decided: affirmed by Priya P. · reviewed — no concern"],
+      [`${FROM} to ${nameOf("ivy")} · 9 tokens · £22.50`, "decided: refused by Priya P. · sanctions concern"],
+    ] as const) {
+      expect(rowOf(html, piece).endsWith(` · ${tail}`), `${piece} → ${tail}`).toBe(true);
+    }
+  });
+
+  it("the ratchet on the page: once the second run has refused, the form offers refuse and hold — never affirm (I-14)", async () => {
+    await ready();
+    const before = await open("priya", { tab: "mediate", case: S.sLapsed.id });
+    expect(actButtons(before), "not yet judged: the full act").toEqual(["Affirm", "Refuse", "Hold"]);
+    const desk = await resolveDesk(W.people.priya.id, SLUG);
+    await expect(
+      decide(desk, B, S.sLapsed.id, { actorUserId: W.people.priya.id, act: "affirm", reasonCode: "DECISION_REVIEWED_NO_CONCERN", note: "" }),
+    ).rejects.toMatchObject({ name: "DecideRefusal" });
+    const after = await open("priya", { tab: "mediate", case: S.sLapsed.id });
+    expect(words(after)).toContain(
+      `settlement-time verdict: SETTLE · refused · reasons: SUBJECT_JURISDICTION_UNDECLARED, SUBJECT_NOT_VERIFIED · ruleset ${W.rulesets.order}`,
+    );
+    expect(actButtons(after), "affirm closed").toEqual(["Refuse", "Hold"]);
+  });
+
+  it("every refusal is the page's sentence — `?msg=` parsed, never indexed", async () => {
+    await ready();
+    for (const [key, sentence] of Object.entries(REFUSALS)) {
+      expect(words(await open("priya", { tab: "mediate", msg: key })), key).toContain(sentence);
+    }
+    // THE ISSUER, WHO HOLDS NO MEDIATOR SEAT, READS HIS REFUSAL ON THE PAGE HIS SEATS OPEN.
+    expect(words(await open("martin", { tab: "mediate", msg: "no-seat" }))).toContain(REFUSALS["no-seat"]);
+    // NOT A KEY, NOT A SENTENCE — an object's own names included.
+    for (const key of ["toString", "__proto__", "constructor", "nonsense"]) {
+      const lines = words(await open("priya", { tab: "mediate", msg: key }));
+      for (const sentence of Object.values(REFUSALS)) expect(lines, `${key} → ${sentence}`).not.toContain(sentence);
+    }
+  });
+
+  it("the Audit tab: a person's decision named for what it was, and their refusal held to its revert", async () => {
+    await ready();
+    const lines = words(await open("priya", { tab: "audit" }));
+    expect(lines).toContain(
+      `40 tokens · ${truncate(S.sAffirmed.ref)} · decided by Priya P. (DECIDE_SETTLEMENT · allowed) — ${D.offerings.required.name} requires a mediator`,
+    );
+    expect(lines).toContain(`60 tokens · ${truncate(S.sRefused.ref)} · sender: revert completed · receiver: revert completed`);
+  });
+
+  it("a fault in what a decision owes is LOGGED by the act's action, as a fault — the page reads the owed sentence, and the cause is not swallowed between the module and the page (the W1 review's #3 and #6)", async () => {
+    // AN ACCEPTANCE THE LEDGER ITSELF WOULD REFUSE, staged as the owner, so the
+    // refusal's mirror cannot balance. Last in the file: it decides a case.
+    await ready();
+    await owner.query(`update ledger_entries set currency = 'EUR' where tenant_id = $1 and reference = $2`, [
+      W.tenants.halford.id,
+      `order.accepted:${D.orders.oRefuseTarget.id}#credit`,
+    ]);
+    who.userId = W.people.priya.id;
+    who.email = W.people.priya.email;
+    const form = new FormData();
+    for (const [field, value] of Object.entries({
+      slug: SLUG, assetId: B, settlementId: S.sRefuseTarget.id, act: "refuse", reasonCode: "DECISION_SANCTIONS_CONCERN", note: "", holdHours: "",
+    })) {
+      form.set(field, value);
+    }
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(actOnCase(form)).rejects.toThrow(`NEXT_REDIRECT /o/${SLUG}/assets/${B}?tab=mediate&case=${S.sRefuseTarget.id}&msg=money-owed`);
+      expect(errors.mock.calls).toEqual([
+        [`${SERVER_ERROR_SENTINEL} [platform] decide: completing the decision failed`, { name: "MixedCurrencyError", code: undefined, constraint: undefined }],
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  /**
+   * Posts the act to the case file's action with fields it BUILDS ITSELF — the
+   * case, the act and an empty reason — never read from the rendered form;
+   * `pnpm smoke` drives the real form (addendum 4, #16).
+   */
+  async function post(person: Person, settlementId: string, act: string): Promise<string> {
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    const form = new FormData();
+    for (const [field, value] of Object.entries({ slug: SLUG, assetId: B, settlementId, act, reasonCode: "", note: "", holdHours: "" })) {
+      form.set(field, value);
+    }
+    const thrown = await actOnCase(form).then(
+      () => null,
+      (cause: Error) => cause.message,
+    );
+    const to = thrown?.match(/^NEXT_REDIRECT (.*)$/)?.[1];
+    if (!to) throw new Error(`the act did not redirect: ${thrown}`);
+    return to;
+  }
+
+  it("complete the decision: one control, on a decided case that still owes a raise or the money — and only there (addendum 3, #3)", async () => {
+    await ready();
+    expect(actButtons(await open("priya", { tab: "mediate", case: S.sAffirmedUnraised.id })), "a raise owed").toEqual(["complete the decision"]);
+    expect(actButtons(await open("priya", { tab: "mediate", case: S.sRefusedOwed.id })), "the money owed").toEqual(["complete the decision"]);
+    expect(actButtons(await open("priya", { tab: "mediate", case: S.sAffirmed.id })), "nothing owed").toEqual([]);
+    expect(actButtons(await open("priya", { tab: "mediate", case: S.sAffirmedFailed.id })), "a failed job is the chain's answer, not a raise owed").toEqual([]);
+    // TOM'S OWN ORDER: the party gate closes the control as it closes the act.
+    const party = await open("tom", { tab: "mediate", case: S.sAffirmedUnraised.id });
+    expect(actButtons(party)).toEqual([]);
+    expect(words(party)).toContain(REFUSALS.party);
+  });
+
+  it("a party sees the case and its state, never its grounds — no reason code, no note, no hold's reason (addendum 3, #8; tipping-off, POCA s.333A)", async () => {
+    await ready();
+    // A SETTLEMENT-TIME REFUSAL ON TOM'S HELD CASE, staged so there are codes to
+    // withhold — and the mediator reads them, so the sweep below is not vacuous.
+    await owner.query(
+      `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+       values ($1, $2, 'SETTLE', false, '["SUBJECT_NOT_VERIFIED"]'::jsonb, $3, '{}'::jsonb, $4)`,
+      [W.tenants.halford.id, W.people.tom.id, W.rulesets.order, `settlement.judged:${S.sHeld.id}`],
+    );
+    const mediator = words(await open("priya", { tab: "mediate", case: S.sHeld.id })).join("\n");
+    for (const shown of ["SUBJECT_NOT_VERIFIED", "awaiting documents", D.holds.live.note]) expect(mediator, shown).toContain(shown);
+
+    // TOM'S OWN CASES, each case file whole — the panel, not the page: the page
+    // also carries the queue, whose other rows are other people's cases — and
+    // his own rows of the queue.
+    const caseFileOf = (html: string) => html.match(/<section aria-label="Case file"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const files = await Promise.all(
+      (["sHeld", "sAffirmedQueued", "sAffirmedFailed", "sAffirmedUnraised", "sAffirmed"] as const).map(async (key) => {
+        const panel = caseFileOf(await open("tom", { tab: "mediate", case: S[key].id }));
+        expect(panel, `${key}: Tom opens his own case`).not.toBe("");
+        return [key, words(panel).join("\n")] as const;
+      }),
+    );
+    const queue = await open("tom", { tab: "mediate" });
+    const ownRows = queueRows(queue).filter((line) => line.includes(" to Tom T. · "));
+    expect(ownRows.length, "Tom's own rows").toBeGreaterThan(4);
+
+    // THE SWEEP READS ITS VOCABULARY FROM ITS HOMES (rule 30): every code compliance
+    // and the desk can write, every code's words, and every note the world wrote on
+    // Tom's cases.
+    const codes = [...REASON_ORDER, ...HOLD_REASON_CODES];
+    const reasonWords = Object.values(REASON_WORDS).map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`));
+    const notes = [D.holds.live.note, ...(["sAffirmedQueued", "sAffirmedFailed", "sAffirmedUnraised", "sAffirmed"] as const).map((k) => D.decisions[k].note)];
+    for (const [where, text] of [...files, ...ownRows.map((row, i) => [`row ${i}`, row] as const)]) {
+      for (const code of codes) expect(text, `${where}: ${code}`).not.toContain(code);
+      for (const word of reasonWords) expect(text, `${where}: ${word}`).not.toMatch(word);
+      for (const note of notes) expect(text, `${where}: a note`).not.toContain(note);
+    }
+    // WHAT THE PARTY IS TOLD INSTEAD, in the ruling's words — and the state stays.
+    const held = files.find(([key]) => key === "sHeld")![1];
+    expect(held).toContain("— the reason is not shown to a party");
+    expect(held).toContain("reasons: not shown to a party");
+    const decided = files.find(([key]) => key === "sAffirmedQueued")![1];
+    expect(decided).toContain("decision: recorded — the grounds are not shown to a party");
+    expect(decided).toContain("the mediator's affirmation: queued");
+    expect(ownRows.some((row) => row.endsWith("— the reason is not shown to a party")), "a held row").toBe(true);
+    expect(ownRows.some((row) => row.includes("decided: affirmed by Priya P. — the grounds are not shown to a party")), "a decided row").toBe(true);
+  });
+
+  it("the control answers in its own sentence — completed, or still owed with the fault's first line; nothing travels in the address but a key (addendum 3, #3)", async () => {
+    await ready();
+    const caseUrl = (settlementId: string) => `/o/${SLUG}/assets/${B}?tab=mediate&case=${settlementId}`;
+    const banner = async (settlementId: string, msg: string) =>
+      words(await open("priya", { tab: "mediate", case: settlementId, msg }));
+
+    const raised = await post("priya", S.sAffirmedUnraised.id, "complete");
+    expect(raised).toBe(`${caseUrl(S.sAffirmedUnraised.id)}&msg=completed-affirmation`);
+    const raisedFile = await banner(S.sAffirmedUnraised.id, "completed-affirmation");
+    expect(raisedFile).toContain("completed: the mediator's affirmation raised");
+    // THE ATTEMPT, DATED, IN THE DECISION'S LINES (addendum 4, #5): it owed nothing after.
+    expect(raisedFile.some((line) => /^completed \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/.test(line)), "completed ⟨stamp⟩ UTC").toBe(true);
+
+    const posted = await post("priya", S.sRefusedOwed.id, "complete");
+    expect(posted).toBe(`${caseUrl(S.sRefusedOwed.id)}&msg=completed-money`);
+    expect(await banner(S.sRefusedOwed.id, "completed-money")).toContain("completed: the money posted");
+    expect(actButtons(await open("priya", { tab: "mediate", case: S.sRefusedOwed.id })), "nothing owed now").toEqual([]);
+
+    // STILL OWED: the case the action test above left owing — its acceptance in two currencies.
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const stuck = await post("priya", S.sRefuseTarget.id, "complete");
+      expect(stuck).toBe(`${caseUrl(S.sRefuseTarget.id)}&msg=still-owed`);
+    } finally {
+      errors.mockRestore();
+    }
+    // THE BANNER QUOTES NOTHING (addendum 4, #5); the decision's lines say what and why, under the attempt's own clock.
+    const stuckFile = await banner(S.sRefuseTarget.id, "still-owed");
+    expect(stuckFile).toContain("still owed — the decision's lines below say what and why");
+    expect(stuckFile.join("\n")).not.toContain("still owed: ");
+    expect(
+      stuckFile.some((line) => /^last attempt \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — Cannot combine GBP with EUR: amounts sum only within one currency\.$/.test(line)),
+      "last attempt ⟨stamp⟩ UTC — ⟨why⟩",
+    ).toBe(true);
+
+    // A PARTY'S PRESS IS REFUSED AS A PARTY'S ACT IS.
+    expect(await post("tom", S.sAffirmedFailed.id, "complete")).toBe(`${caseUrl(S.sAffirmedFailed.id)}&msg=party`);
+  });
+
+  it("the raise's line follows what is owed: a settlement that left pending with no job names no control (addendum 4, #7)", async () => {
+    // STAGED as the owner: the refused case's mediate job removed — reverted, and no row under its reference.
+    await ready();
+    await owner.query(`delete from chain_jobs where settlement_id = $1 and kind = 'mediate'`, [S.sRefused.id]);
+    const lines = words(await open("priya", { tab: "mediate", case: S.sRefused.id }));
+    expect(lines).toContain("the mediator's refusal: not raised — the settlement left pending without it");
+    expect(lines.join("\n")).not.toContain('"complete the decision" raises it');
+    expect(actButtons(await open("priya", { tab: "mediate", case: S.sRefused.id })), "no control for what cannot be raised").toEqual([]);
+  });
+
+  it("a party's drift line is withheld — that the reasons changed is a fact about the grounds (addendum 4, #17)", async () => {
+    // The party test above staged a refusing second run on Tom's held case; the mediator reads the drift, Tom does not.
+    await ready();
+    const caseFileOf = (html: string) => html.match(/<section aria-label="Case file"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const mediator = words(caseFileOf(await open("priya", { tab: "mediate", case: S.sHeld.id })));
+    expect(mediator, "the decoy wins for the mediator").toContain("drift: the reasons changed");
+    const party = words(caseFileOf(await open("tom", { tab: "mediate", case: S.sHeld.id })));
+    expect(party).toContain("drift: not shown to a party");
+    expect(party.join("\n")).not.toContain("drift: the reasons changed");
+    // AND WITHHELD BEFORE THE WORDS: the party's case file carries no drift at all, so no
+    // surface that reads it later can say it — the mediator's still does.
+    const fileFor = async (person: "priya" | "tom") =>
+      readCaseFile(await resolveDesk(W.people[person].id, SLUG), W.assets.b.id, S.sHeld.id, W.people[person].id);
+    expect((await fileFor("priya"))?.drift, "the decoy wins for the mediator").toMatchObject({ reasons: true });
+    expect((await fileFor("tom"))?.drift, "nothing about the drift reaches a party's file").toBeNull();
+  });
+
+  it("the operator's order detail shows a returned order's reversal under its own heading, and the return on its stream (addendum 4, #2)", async () => {
+    await ready();
+    // THE OPERATOR'S SURFACE IS THE MEMBER'S: the legacy resolver reads a membership, which the world gives only Ade.
+    // Last in the file, so no earlier test reads Martin's desk with it; swept with the tenant.
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [W.tenants.halford.id, W.people.martin.id]);
+    who.userId = W.people.martin.id;
+    who.email = W.people.martin.email;
+    const html = renderToStaticMarkup(await OrderEvidencePage({ params: Promise.resolve({ orderId: D.orders.oRefused.id }) }));
+    const lines = words(html);
+    expect(lines).toContain("returned");
+    // BOTH GROUPS: the acceptance as posted, and its reversal — under its own heading.
+    expect(lines).toContain("Ledger");
+    expect(lines).toContain("returned — the acceptance reversed as posted");
+    // EACH LEG IN ITS COLUMN — the pair that diverges (rule 20): the acceptance
+    // debits the participant's commitment and credits the offering's
+    // subscription; the reversal, as posted, does the opposite.
+    const heading = html.indexOf("returned — the acceptance reversed as posted");
+    const acceptance = html.slice(0, heading);
+    const reversal = html.slice(heading);
+    const row = (account: string, debit: string, credit: string) =>
+      new RegExp(`<td[^>]*>${account}</td><td[^>]*>${debit}</td><td[^>]*>${credit}</td>`);
+    expect(acceptance, "taken: the commitment debited").toMatch(row("participant_commitment", "£150\\.00", ""));
+    expect(acceptance, "taken: the subscription credited").toMatch(row("offering_subscription", "", "£150\\.00"));
+    expect(reversal, "returned: the commitment credited").toMatch(row("participant_commitment", "", "£150\\.00"));
+    expect(reversal, "returned: the subscription debited").toMatch(row("offering_subscription", "£150\\.00", ""));
+    expect(html.match(/participant_commitment/g)?.length, "each account twice: taken, then returned").toBe(2);
+    // AND THE RETURN ON THE ORDER'S OWN STREAM, once.
+    expect(lines.filter((line) => line.includes("OrderReturned")), "the event, once").toHaveLength(1);
+  });
+});

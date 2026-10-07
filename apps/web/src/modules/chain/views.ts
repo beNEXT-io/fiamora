@@ -313,8 +313,15 @@ export interface SettlementIntent {
    * reference travels in the job and is written on the row there — where the
    * composite FK `(tenant_id, verdict_id, verdict_allowed)` judges it at the
    * insert. This module carries it and never reads it (C28).
+   *
+   * ABSENT FOR A REFERRED ORDER (SPEC-0005 W1): an order under an offering that
+   * requires a mediator rides WITHOUT a verdict, so its settlement is born
+   * carrying none and the interpreter's `mediation_due` — both affirmed, a
+   * verdict present and allowed — can never fire for it. The first verdict it
+   * will carry is a person's (`DECIDE_SETTLEMENT`), linked when the mediate job
+   * that person's decision raised runs.
    */
-  readonly verdict: { readonly verdictId: string; readonly outcome: VerdictOutcome };
+  readonly verdict?: { readonly verdictId: string; readonly outcome: VerdictOutcome };
 }
 
 /**
@@ -463,6 +470,31 @@ export interface AssetRevertJobView {
   readonly state: "queued" | "running" | "done" | "failed";
   readonly attempts: number;
   readonly lastError: string | null;
+}
+
+/** One `mediate` job row as the outbox holds it — a decision's (SPEC-0005 W1, addendum 2). */
+export interface MediateJobView {
+  readonly id: string;
+  readonly state: "queued" | "running" | "done" | "failed";
+  readonly attempts: number;
+  readonly lastError: string | null;
+  readonly createdAt: Date;
+  readonly lastAttemptAt: Date | null;
+  readonly nextAttemptAt: Date | null;
+}
+
+/**
+ * A DECISION'S MEDIATE JOB, FOUND BY ITS REFERENCE — SPEC-0005 W1, addendum 2.
+ *
+ * `chain_jobs_idempotency_key` is PARTIAL — `(kind, domain_ref) WHERE state <>
+ * 'failed'` (0032) — so one reference can name a failed row and a live one:
+ * the live row is the job, and the failed rows are its history.
+ */
+export interface MediateJobRead {
+  /** The live row (`state <> 'failed'`, one at most by the key), or null where none is. */
+  readonly job: MediateJobView | null;
+  /** The failed rows under the same reference, newest first. */
+  readonly history: readonly MediateJobView[];
 }
 
 /**

@@ -407,6 +407,13 @@
       "when": 1791124259684,
       "tag": "0057_the_interpreters_cursor_is_readable",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1791249270055,
+      "tag": "0058_the_mediator_requirement_and_the_desks_first_writes",
+      "breakpoints": true
     }
   ]
 }

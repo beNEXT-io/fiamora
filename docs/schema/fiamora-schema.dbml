@@ -1,14 +1,14 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0057 (58 files), branch spec-0005/c3 at commit 2c (SPEC-0005 C3), snapshot 0057_snapshot.json sha256 b68f7eb2a8cc83d10b7b886c96fc13b428237b318c01805cd7016ca012b6e7ef
-// Snapshot id c7bd1d65-28b8-4830-9598-6d9be6ebcce3 (prev 728eba5d-5aea-487e-b6eb-4d269388b9b8); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0058 (59 files), branch spec-0005/w1 at commit 10 (SPEC-0005 W1, addendum 4), snapshot 0058_snapshot.json sha256 c1d4dd49e0505297204e17d42cb0336b0826487c8227cf959a366daf57d7b7aa
+// Snapshot id e0e83c14-97d1-47fd-83b1-db0b60afceef (prev c7bd1d65-28b8-4830-9598-6d9be6ebcce3); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0057 (58 files), branch spec-0005/c3 at commit 2c (SPEC-0005 C3), snapshot 0057_snapshot.json sha256 b68f7eb2a8cc83d10b7b886c96fc13b428237b318c01805cd7016ca012b6e7ef.
-  30 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0058 (59 files), branch spec-0005/w1 at commit 10 (SPEC-0005 W1, addendum 4), snapshot 0058_snapshot.json sha256 c1d4dd49e0505297204e17d42cb0336b0826487c8227cf959a366daf57d7b7aa.
+  33 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
@@ -45,6 +45,39 @@ Table assets {
   '''
 }
 
+Table decisions {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  settlement_id uuid [not null]
+  verdict_id uuid [not null]
+  verdict_allowed boolean [not null]
+  author_kind text [not null]
+  seat_id uuid
+  user_id uuid
+  act text [not null]
+  reason_code text [not null]
+  note text
+  decided_at "timestamp with time zone" [not null, default: `now()`]
+
+  Indexes {
+    (tenant_id, settlement_id) [unique, name: 'decisions_tenant_settlement_key']
+    tenant_id [name: 'decisions_tenant_idx']
+  }
+
+  Note: '''
+  Created: migration 0058.
+  CHECK constraints:
+    - decisions_author_kind_check: "decisions"."author_kind" in ('person', 'rule_engine', 'agent')
+    - decisions_act_check: "decisions"."act" in ('affirm', 'refuse')
+    - decisions_act_matches_verdict: ("decisions"."act" = 'affirm') = "decisions"."verdict_allowed"
+    - decisions_person_names_its_seat: "decisions"."author_kind" <> 'person' or ("decisions"."seat_id" is not null and "decisions"."user_id" is not null)
+    - decisions_seat_with_its_person: ("decisions"."seat_id" is null) = ("decisions"."user_id" is null)
+  RLS: E+F (0058).
+  Policies: decisions_tenant_isolation.
+  Grants — fiamora_app: S I (0058) — append-only by grant; one per settlement; names no job (addendum 2); its verdict's letter and its seat's person ride its keys (addendum 3); fiamora_chain: — (R-16).
+  '''
+}
+
 Table events {
   id uuid [pk, default: `gen_random_uuid()`]
   tenant_id uuid [not null]
@@ -65,6 +98,32 @@ Table events {
   RLS: E+F (0001).
   Policies: events_tenant_isolation.
   Grants — fiamora_app: S I (0001) — append-only by grant; fiamora_chain: —.
+  '''
+}
+
+Table holds {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  settlement_id uuid [not null]
+  seat_id uuid [not null]
+  user_id uuid [not null]
+  reason_code text [not null]
+  note text
+  expires_at "timestamp with time zone" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  Indexes {
+    tenant_id [name: 'holds_tenant_idx']
+    (tenant_id, settlement_id) [name: 'holds_settlement_idx']
+  }
+
+  Note: '''
+  Created: migration 0058.
+  CHECK constraints:
+    - holds_expiry_after_creation: "holds"."expires_at" > "holds"."created_at"
+  RLS: E+F (0058).
+  Policies: holds_tenant_isolation.
+  Grants — fiamora_app: S I (0058) — append-only by grant: a renewal is a new row; fiamora_chain: — (R-16).
   '''
 }
 
@@ -259,6 +318,8 @@ Table offerings {
   currency char(3) [not null, default: 'GBP']
   tokens_offered bigint [not null]
   ruleset_version text
+  mediator_required boolean [not null, default: false]
+  mediator_requirement_reason text
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   Indexes {
@@ -274,9 +335,10 @@ Table offerings {
     - offerings_tokens_offered_positive: "offerings"."tokens_offered" > 0
     - offerings_currency_shape: "offerings"."currency" ~ '^[A-Z]{3}$'
     - offerings_status_check: "offerings"."status" in ('draft','live','paused','completed')
+    - offerings_requirement_has_reason: "offerings"."mediator_required" = false or ("offerings"."mediator_requirement_reason" is not null and btrim("offerings"."mediator_requirement_reason") <> '')
   RLS: E+F (0001).
   Policies: offerings_tenant_isolation; offerings_participant_read (0019).
-  Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
+  Grants — fiamora_app: S I U D (0001) — the mediator requirement's two columns frozen once published, and a published offering never back to draft, by trigger (0058); fiamora_chain: —.
   '''
 }
 
@@ -305,14 +367,14 @@ Table orders {
   Created: migration 0020.
   CHECK constraints:
     - orders_verdict_iff_decided: ("orders"."status" = 'submitted') = ("orders"."verdict_id" is null)
-    - orders_status_check: "orders"."status" in ('submitted', 'accepted', 'refused', 'unfilled')
+    - orders_status_check: "orders"."status" in ('submitted', 'accepted', 'refused', 'unfilled', 'returned')
     - orders_tokens_positive: "orders"."tokens" > 0
     - orders_price_positive: "orders"."price_per_token_minor" > 0
     - orders_currency_shape: "orders"."currency" ~ '^[A-Z]{3}$'
     - orders_client_ref_shape: "orders"."client_ref" ~ '^[A-Za-z0-9_-]{1,64}$'
   RLS: E+F (0020).
   Policies: orders_tenant_isolation; orders_participant_read (0021).
-  Grants — fiamora_app: S I U (0020); fiamora_chain: —.
+  Grants — fiamora_app: S I U (0020) — `returned` written beside a person's refusal's posting (0058); fiamora_chain: —.
   '''
 }
 
@@ -342,6 +404,30 @@ Table participations {
   RLS: E+F (0016).
   Policies: participations_tenant_isolation; participations_self_read (0016).
   Grants — fiamora_app: S I U D (0016); fiamora_chain: —.
+  '''
+}
+
+Table referrals {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  order_id uuid [not null]
+  offering_id uuid [not null]
+  outcome text [not null]
+  detail jsonb [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  Indexes {
+    (tenant_id, order_id) [unique, name: 'referrals_tenant_order_key']
+    tenant_id [name: 'referrals_tenant_idx']
+  }
+
+  Note: '''
+  Created: migration 0058.
+  CHECK constraints:
+    - referrals_outcome_check: "referrals"."outcome" in ('cleared', 'referred')
+  RLS: E+F (0058).
+  Policies: referrals_tenant_isolation.
+  Grants — fiamora_app: S I (0058) — append-only by grant: what the requirement said at acceptance; fiamora_chain: — (R-16: the gateway reads no table of the desk's).
   '''
 }
 
@@ -382,6 +468,7 @@ Table seats {
   note text
 
   Indexes {
+    (tenant_id, id, user_id) [unique, name: 'seats_tenant_id_user_key']
     tenant_id [name: 'seats_tenant_idx']
     user_id [name: 'seats_user_idx']
     (tenant_id, asset_id, user_id, role) [unique, name: 'seats_live_key', note: 'WHERE "seats"."revoked_at" is null']
@@ -844,7 +931,16 @@ Table chain_watcher_cursor {
 // ---- foreign keys (composite where the target is (tenant_id, id): same-tenant by key, ADR-0015) ----
 Ref assets_tenant_id_tenants_id_fk: assets.tenant_id > tenants.id
 Ref assets_tenant_legal_entity_fk: assets.(tenant_id, legal_entity_id) > legal_entities.(tenant_id, id)
+Ref decisions_tenant_id_tenants_id_fk: decisions.tenant_id > tenants.id
+Ref decisions_user_id_users_id_fk: decisions.user_id > users.id
+Ref decisions_tenant_settlement_fk: decisions.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
+Ref decisions_tenant_verdict_fk: decisions.(tenant_id, verdict_id, verdict_allowed) > verdicts.(tenant_id, id, allowed)
+Ref decisions_tenant_seat_fk: decisions.(tenant_id, seat_id, user_id) > seats.(tenant_id, id, user_id)
 Ref events_tenant_id_tenants_id_fk: events.tenant_id > tenants.id
+Ref holds_tenant_id_tenants_id_fk: holds.tenant_id > tenants.id
+Ref holds_user_id_users_id_fk: holds.user_id > users.id
+Ref holds_tenant_settlement_fk: holds.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
+Ref holds_tenant_seat_fk: holds.(tenant_id, seat_id, user_id) > seats.(tenant_id, id, user_id)
 Ref invitations_tenant_id_tenants_id_fk: invitations.tenant_id > tenants.id
 Ref invitations_invited_by_users_id_fk: invitations.invited_by > users.id
 Ref invitations_redeemed_by_users_id_fk: invitations.redeemed_by > users.id
@@ -872,6 +968,9 @@ Ref participations_tenant_id_tenants_id_fk: participations.tenant_id > tenants.i
 Ref participations_user_id_users_id_fk: participations.user_id > users.id
 Ref participations_tenant_marketplace_fk: participations.(tenant_id, marketplace_id) > marketplaces.(tenant_id, id)
 Ref participations_tenant_invitation_fk: participations.(tenant_id, invitation_id) > invitations.(tenant_id, id)
+Ref referrals_tenant_id_tenants_id_fk: referrals.tenant_id > tenants.id
+Ref referrals_tenant_order_fk: referrals.(tenant_id, order_id) > orders.(tenant_id, id)
+Ref referrals_tenant_offering_fk: referrals.(tenant_id, offering_id) > offerings.(tenant_id, id)
 Ref rulesets_tenant_id_tenants_id_fk: rulesets.tenant_id > tenants.id
 Ref seats_tenant_id_tenants_id_fk: seats.tenant_id > tenants.id
 Ref seats_user_id_users_id_fk: seats.user_id > users.id

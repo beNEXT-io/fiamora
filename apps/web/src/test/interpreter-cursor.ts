@@ -12,4 +12,4 @@
  * value, whatever failed part-way; its lock orders the web suite's own holds
  * and nothing else.
  */
-export { type CursorRow, type CursorRows, type HeldCursor, heartbeatRefusal, holdCursor } from "../../scripts/_gateway-live.mjs";
+export { type CursorRow, type CursorRows, type HeldCursor, HEARTBEAT_SQL, heartbeatRefusal, holdCursor } from "../../scripts/_gateway-live.mjs";

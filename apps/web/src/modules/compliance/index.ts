@@ -109,7 +109,32 @@ export type RulesetJudgedAction = (typeof RULESET_JUDGED_ACTIONS)[number];
 export const SETTLEMENT_ACTIONS = ["REFUSE_SETTLEMENT"] as const;
 export type SettlementAction = (typeof SETTLEMENT_ACTIONS)[number];
 
-export type Action = RulesetJudgedAction | GrantAction | SettlementAction;
+/**
+ * A PERSON'S DECISION ON A SETTLEMENT — its own family (SPEC-0005 W1).
+ *
+ * `DECIDE_SETTLEMENT` is a mediator's affirm or refuse of a settlement the
+ * offering's requirement referred to a person, recorded the moment before the
+ * decision row and the mediate job that cites it. A NEW MEANING GETS ITS OWN
+ * WORD: the trail must never read as if the rules' second run (`SETTLE`) said
+ * what a person said, nor as if the operator's default-refuse
+ * (`REFUSE_SETTLEMENT`) had spoken.
+ *
+ * Three properties, every one of them held by DDL that already exists — 0043's
+ * biconditionals bind any action that is neither `GRANT\_%` nor
+ * `REFUSE_SETTLEMENT`:
+ *
+ *   - a SUBJECT — the investor behind the order, as the second run names one;
+ *   - a RULESET VERSION — the offering's pinned one, the rules the person
+ *     decided under;
+ *   - `allowed` per the act: affirm allows, refuse does not.
+ *
+ * The reason is one decision code (`DECISION_REASON_CODES`); the author — kind,
+ * seat, person — and the note ride in the context. No new DDL.
+ */
+export const DECIDED_ACTIONS = ["DECIDE_SETTLEMENT"] as const;
+export type DecidedAction = (typeof DECIDED_ACTIONS)[number];
+
+export type Action = RulesetJudgedAction | GrantAction | SettlementAction | DecidedAction;
 
 /** True for actions judged by platform gating rules rather than by a ruleset. */
 export function isGrantAction(action: string): action is GrantAction {
@@ -859,7 +884,8 @@ export type ReasonCode =
   | "AMOUNT_BELOW_MINIMUM"
   | "AMOUNT_ABOVE_MAXIMUM"
   | "SUBJECT_NOT_VERIFIED"
-  | GrantReasonCode;
+  | GrantReasonCode
+  | DecisionReasonCode;
 
 /**
  * Grounds on which a GRANT is withheld.
@@ -889,6 +915,21 @@ export const GRANT_REASON_CODES = [
 ] as const;
 
 /**
+ * Grounds a PERSON gives for a decision (SPEC-0005 W1) — codes for
+ * professionals; the investor's words are untouched (I-8). Three affirm, four
+ * refuse, in the brief's order; `DECISION_OTHER` asks for a note.
+ */
+export const AFFIRM_REASON_CODES = ["DECISION_REVIEWED_NO_CONCERN", "DECISION_COUNTERPARTY_KNOWN", "DECISION_AMOUNT_JUSTIFIED"] as const;
+export const REFUSE_REASON_CODES = [
+  "DECISION_SOURCE_OF_FUNDS_UNCLEAR",
+  "DECISION_SANCTIONS_CONCERN",
+  "DECISION_DOCUMENTS_MISSING",
+  "DECISION_OTHER",
+] as const;
+export const DECISION_REASON_CODES = [...AFFIRM_REASON_CODES, ...REFUSE_REASON_CODES] as const;
+export type DecisionReasonCode = (typeof DECISION_REASON_CODES)[number];
+
+/**
  * The order reasons are reported in, fixed here rather than emerging from the
  * order the checks happen to run in.
  *
@@ -904,8 +945,12 @@ export const GRANT_REASON_CODES = [
  * re-order every historical refusal that carries a later code. Appending cannot.
  * The discipline starts before it strictly binds — adopting it only once the
  * first verdict is stored would mean remembering to start.
+ *
+ * EXPORTED, READ-ONLY, as every code compliance can write (SPEC-0005 W1,
+ * addendum 3 #8): a party's view is swept for all of them, and a sweep reads
+ * its vocabulary from its home rather than a copy (rule 30).
  */
-const REASON_ORDER: readonly ReasonCode[] = [
+export const REASON_ORDER: readonly ReasonCode[] = [
   "SUBJECT_CATEGORY_UNDECLARED",
   "SUBJECT_CATEGORY_NOT_PERMITTED",
   "SUBJECT_CATEGORY_UNKNOWN_TO_RULESET",
@@ -922,6 +967,9 @@ const REASON_ORDER: readonly ReasonCode[] = [
   // that carries a later code, and a replayed verdict must report what it
   // originally reported. Aesthetics lose to the contract.
   "SUBJECT_NOT_VERIFIED",
+  // SPEC-0005 W1 — a person's grounds, APPENDED, never interleaved, as the
+  // grant codes were.
+  ...DECISION_REASON_CODES,
 ];
 
 /** What is known about the subject at the moment of evaluation. */
@@ -1480,7 +1528,7 @@ const recordVerdictSchema = z
     // NULLABLE FOR ONE LETTER ONLY — ruling 31, and the refinement below is
     // what keeps that "one letter only" rather than "sometimes optional".
     subjectId: z.string().uuid().nullable(),
-    action: z.enum([...RULESET_JUDGED_ACTIONS, ...GRANT_ACTIONS, ...SETTLEMENT_ACTIONS]),
+    action: z.enum([...RULESET_JUDGED_ACTIONS, ...GRANT_ACTIONS, ...SETTLEMENT_ACTIONS, ...DECIDED_ACTIONS]),
     allowed: z.boolean(),
     reasons: z.array(z.string()),
     rulesetVersion: z.string().min(1).nullable(),

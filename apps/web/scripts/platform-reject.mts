@@ -32,8 +32,10 @@
  */
 import { existsSync } from "node:fs";
 import { Client } from "pg";
+import { closeDatabase } from "../src/db";
 import { recordVerdict } from "../src/modules/compliance";
 import { ChainSeam, isRefusal } from "../src/modules/chain";
+import { ReferredSettlementError, assertNotReferred } from "../src/modules/platform";
 
 // The app loads `.env` for itself; a script does not. Same mechanism the smoke
 // uses — a Node built-in, no dotenv.
@@ -59,7 +61,7 @@ try {
   // with FORCE RLS and the tenant is what we are trying to learn, so this one
   // read crosses tenants deliberately — exactly as `sweepFixtures` does.
   const { rows } = await owner.query(
-    `select cs.tenant_id, cs.origin, cs.domain_state, cs.verdict_id,
+    `select cs.tenant_id, cs.origin, cs.order_id, cs.domain_state, cs.verdict_id,
             cs.settlement_ref, ca.asset_id
        from chain_settlements cs
        join chain_assets ca on ca.tenant_id = cs.tenant_id and ca.id = cs.chain_asset_id
@@ -88,6 +90,15 @@ try {
       `settlement ${settlementId} already carries verdict ${settlement.verdict_id} — it has ` +
         `been judged, and a second judgment is not this act's to make`,
     );
+    process.exit(1);
+  }
+  // A CASE REFERRED TO A PERSON IS THE MEDIATE TAB'S (SPEC-0005 W1, addendum 3
+  // #2): asked of `platform`'s one guard before anything is recorded or raised.
+  try {
+    await assertNotReferred(settlement.tenant_id as string, settlement.order_id as string | null);
+  } catch (cause) {
+    if (!(cause instanceof ReferredSettlementError)) throw cause;
+    console.error(`settlement ${settlementId}: ${cause.message}`);
     process.exit(1);
   }
 
@@ -169,4 +180,9 @@ try {
   );
 } finally {
   await owner.end();
+  // THE SCRIPT ENDS WHEN ITS TICK PRINTS (F-C4's other half, SPEC-0005 W1
+  // addendum 4): `recordVerdict`, the referral guard and the seam query through
+  // the app-side pool, which nothing here used to close — the process then lived
+  // until the pool's idle timeout, as the affirm script did.
+  await closeDatabase();
 }

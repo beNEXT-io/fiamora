@@ -1,6 +1,6 @@
 /**
  * THE DESKS AND THE ASSET PAGES, PER PERSONA, AS PICTURES — and as a check
- * (SPEC-0005 C1a, C1b, C1c, C1d, C2, C3).
+ * (SPEC-0005 C1a, C1b, C1c, C1d, C2, C3, W1).
  *
  *   FIXTURE_DATABASE=<name> pnpm fixture:desk   # first — plants, and unseats
  *   pnpm shots
@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/c3/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/w1/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -33,6 +33,22 @@
  * file with the chain's answer beside ours. Written under
  * `docs/gates/c3/chain/`, each file named first by the database it was taken
  * on, so nobody mistakes them for the demo.
+ *
+ * FROM W1, CUMULATIVE INTO `docs/gates/w1/` (the order's commit 7): C3's
+ * pictures re-taken in W1's words — the Mediate tab's lead and order, a case
+ * accepted before W1 reading "before W1", the gate's sentence where the act is
+ * not — and W1's own, on the chain run, where B carries the fixture's W1
+ * cases: the queue with a referred, an expired-hold and two decided rows; the
+ * referred case's file with the act offered; that case HELD THROUGH ITS FORM
+ * — the reason chosen, the hour typed, Hold clicked, as a person does; the
+ * queue saying who holds it; the affirmed case's decision with its signature's
+ * block; the refused case's with the money's return posted; and B's audit
+ * naming a person's decision for what it was. A hold raises nothing, so the
+ * run needs no gateway (addendum 1). B holds no issuer seat in the fixture
+ * (C1a's seats), so B's Issue tab is nobody's: the offering line's
+ * "(before W1)" form is A's Issue tab's, and its other two forms are pinned
+ * by the words decoy (g). The fixture writes no event, so B's required
+ * offering reads "pinned at publication" without the name and clock.
  *
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
@@ -120,7 +136,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "c3", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "w1", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -132,13 +148,18 @@ const REFUSAL = ["You hold no seat here."];
 const EMPTY_DESK = "You belong to this operator but hold no seat on any of its assets.";
 const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this asset.";
 const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
-/** The Mediate tab (C2): the read-only line, the order, and an empty queue's line. */
-const READ_ONLY = "Read-only: the mediator's own act — affirm, refuse, hold — arrives next.";
-const QUEUE = "Every settlement in this asset, oldest first; nothing is hidden.";
+/** The Mediate tab (C2, as W1 words it): the lead, the order, and an empty queue's line. */
+const LEAD =
+  "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.";
+const QUEUE = "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.";
 const EMPTY_QUEUE = "No settlements in this asset yet.";
-const ACT_NEXT = "the mediator's own act — affirm, refuse, hold — arrives next.";
 /** An age is the page's own clock against the row's: matched, never typed. */
-const AGE = "age \\d+ (?:min|h|d) · not held";
+const AGE_ONLY = "age \\d+ (?:min|h|d)";
+const AGE = `${AGE_ONLY} · not held`;
+/** W1's grounds and holders, as the queue prints them. */
+const REFERRED = "referred: the offering requires a mediator";
+const W1_OFFERING = "Riverside Loan Notes — Series 2";
+const W1_REASON = "this offering's regime requires a review of every subscription";
 /** The Audit tab (C3): its read-only line, its first heading, and an untokenised asset's one sentence. */
 const AUDIT = "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.";
 const CAP_TABLE = "Cap table";
@@ -149,7 +170,8 @@ const CURSOR = "2000";
 const REF = "0x[0-9a-f]{8}…[0-9a-f]{6}";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 const TRANCHE = "Walkthrough Ordinaries — Tranche 1";
-const TRANCHE_LINE = `${TRANCHE} · Halford Demo · live`;
+// LIVE SINCE BEFORE W1: the offering line's third form.
+const TRANCHE_LINE = `${TRANCHE} · Halford Demo · live · mediator: not required (before W1)`;
 const SIGN_OUT = "Sign out";
 
 const A = "Walkthrough Ordinaries";
@@ -174,7 +196,7 @@ const STRANGER = `stranger-${randomUUID().slice(0, 6)}@halford.demo`;
  * them, so a run that failed to learn an id fails naming the card, not the
  * route.
  */
-const ID = { A: null, B: null, C: null, caseRejected: null };
+const ID = { A: null, B: null, C: null, caseRejected: null, caseReferred: null, caseAffirmed: null, caseRefused: null };
 const at = (slug, which) => () => {
   assert(ID[which] !== null, `the id of ${which} was not learned from a desk's card before its page was opened`);
   return `/o/${slug}/assets/${ID[which]}`;
@@ -267,7 +289,7 @@ const PEOPLE = [
           "Mediate",
           "Audit",
           "hide ghosts",
-          READ_ONLY,
+          LEAD,
           QUEUE,
           EMPTY_QUEUE,
         ],
@@ -344,7 +366,7 @@ const PEOPLE = [
           "Mediate",
           "Audit · no seat",
           "hide ghosts",
-          READ_ONLY,
+          LEAD,
           QUEUE,
           EMPTY_QUEUE,
         ],
@@ -385,7 +407,7 @@ const PEOPLE = [
           "Mediate",
           "Audit · no seat",
           "hide ghosts",
-          READ_ONLY,
+          LEAD,
           QUEUE,
           EMPTY_QUEUE,
         ],
@@ -434,7 +456,7 @@ const PEOPLE = [
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
         contains: [`Desk › ${A}`, "Mediate · no seat", AUDIT, CAP_TABLE, NOT_TOKENISED],
-        never: [...ABC_ONLY, "Riverside", READ_ONLY, QUEUE, "not held", "Case file"],
+        never: [...ABC_ONLY, "Riverside", LEAD, QUEUE, "not held", "Case file"],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
       {
@@ -506,12 +528,39 @@ const PEOPLE = [
  * whatever the fixture chose below the largest on that database.
  */
 const B_CHAIN_LINE = /^Riverside Developments Ltd · loan notes · supply 1,000 · chain asset #\d+ · RIVERB$/;
-/** The fixture's four settlements on B, oldest first, as the queue prints them; the ages are read, not typed. */
-const B_ROWS = [
-  new RegExp(`^issuance · pending · from Riverside Developments Ltd to Tom R\\. · 100 tokens · £100\\.00 · no referral · not yet judged at settlement time · ${AGE}$`),
-  new RegExp(`^issuance · settled · from Riverside Developments Ltd to Tom R\\. · 200 tokens · £200\\.00 · no referral · allowed at settlement time · ${AGE}$`),
-  new RegExp(`^external · rejected · from Tom R\\. to someone not on your books · 50 tokens · refused · UNKNOWN_COUNTERPARTY · ${AGE}$`),
-  new RegExp(`^external · reverted · from Tom R\\. to someone not on your books · 30 tokens · refused · UNKNOWN_COUNTERPARTY · ${AGE}$`),
+/**
+ * The fixture's eight settlements on B as the queue prints them — the case
+ * whose hold expired at the top (W1), then oldest first: C1d's four, accepted
+ * before W1, and W1's under the required offering. The ages are read, not
+ * typed; the expired hold's clock is the fixture's own.
+ */
+const ISSUE = (state, tokens, money) => `^issuance · ${state} · from Riverside Developments Ltd to Tom R\\. · ${tokens} tokens · £${money}\\.00 · `;
+const B_ROW = {
+  holdExpired: new RegExp(`${ISSUE("pending", 30, 30)}${REFERRED} · ${AGE_ONLY} · hold expired 12:30 UTC — Priya S\\.$`),
+  pending: new RegExp(`${ISSUE("pending", 100, 100)}before W1 · not yet judged at settlement time · ${AGE}$`),
+  settled: new RegExp(`${ISSUE("settled", 200, 200)}before W1 · allowed at settlement time · ${AGE}$`),
+  rejected: new RegExp(`^external · rejected · from Tom R\\. to someone not on your books · 50 tokens · refused · UNKNOWN_COUNTERPARTY · ${AGE}$`),
+  reverted: new RegExp(`^external · reverted · from Tom R\\. to someone not on your books · 30 tokens · refused · UNKNOWN_COUNTERPARTY · ${AGE}$`),
+  affirmed: new RegExp(`${ISSUE("settled", 100, 100)}${REFERRED} · ${AGE_ONLY} · decided: affirmed by Priya S\\. · reviewed — no concern$`),
+  refused: new RegExp(`${ISSUE("reverted", 60, 60)}${REFERRED} · ${AGE_ONLY} · decided: refused by Priya S\\. · source of funds unclear$`),
+  referred: new RegExp(`${ISSUE("pending", 20, 20)}${REFERRED} · ${AGE}$`),
+  // …and once Priya has held it through its form: who has it, and until when.
+  held: new RegExp(`${ISSUE("pending", 20, 20)}${REFERRED} · ${AGE_ONLY} · held by Priya S\\. until \\d{2}:\\d{2} UTC — awaiting documents$`),
+};
+const B_ROWS = [B_ROW.holdExpired, B_ROW.pending, B_ROW.settled, B_ROW.rejected, B_ROW.reverted, B_ROW.affirmed, B_ROW.refused, B_ROW.referred];
+const B_ROWS_HELD = [B_ROW.holdExpired, B_ROW.pending, B_ROW.settled, B_ROW.rejected, B_ROW.reverted, B_ROW.affirmed, B_ROW.refused, B_ROW.held];
+/** B's Mediate tab, as Priya opens it: the strip, the tabs, the lead, the order. */
+const PRIYA_ON_B = [
+  "Halford Demo Ltd",
+  "Priya S.",
+  SIGN_OUT,
+  `Desk › ${B}`,
+  "Your seats: mediator · auditor",
+  "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+  "Issue · no seat",
+  "Mediate",
+  "Audit",
+  "hide ghosts",
 ];
 const CHAIN_PEOPLE = [
   {
@@ -551,25 +600,14 @@ const CHAIN_PEOPLE = [
         name: "02-priya-asset-b-no-panel",
         path: at("halford-demo", "B"),
         status: 200,
-        says: [
-          "Halford Demo Ltd",
-          "Priya S.",
-          SIGN_OUT,
-          `Desk › ${B}`,
-          "Your seats: mediator · auditor",
-          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-          "Issue · no seat",
-          "Mediate",
-          "Audit",
-          "hide ghosts",
-          READ_ONLY,
-          QUEUE,
-          ...B_ROWS,
-        ],
+        says: [...PRIYA_ON_B, LEAD, QUEUE, ...B_ROWS],
         // No Issue tab of hers, so no chain panel.
         never: [...ABC_ONLY, "Chain asset id"],
         learn: (html, where) => {
-          ID.caseRejected = learnCase(html, B_ROWS[2], where);
+          ID.caseRejected = learnCase(html, B_ROW.rejected, where);
+          ID.caseReferred = learnCase(html, B_ROW.referred, where);
+          ID.caseAffirmed = learnCase(html, B_ROW.affirmed, where);
+          ID.caseRefused = learnCase(html, B_ROW.refused, where);
         },
       },
       // C2 click 5 — the stranger's case: the operator's refusal, one verdict,
@@ -590,9 +628,92 @@ const CHAIN_PEOPLE = [
           "ours: unauthorized settlement attempted — refused",
           "rejected on chain",
           "decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal",
-          ACT_NEXT,
+          "referral: none — raised by others",
+          "holds: none",
+          // W1: the stranger's stays the operator's queue, refuse-only — the gate's sentence where the act is not.
+          "raised by others — the operator's to refuse",
         ],
         never: [...ABC_ONLY, "Chain asset id", "Returned"],
+      },
+      // W1 — THE REFERRED CASE, its act offered: the requirement and its
+      // reason (no event, so no name and clock), the second run not yet judged,
+      // no hold, no decision yet — and Affirm · Refuse · Hold beneath.
+      {
+        name: "08-priya-asset-b-case-referred-act-offered",
+        path: atCase("halford-demo", "B", "caseReferred"),
+        status: 200,
+        contains: [
+          "Case file · issuance · pending",
+          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}"`,
+          // THE SECOND RUN IS THE DECISION'S (addendum 3, #4).
+          "settlement-time verdict: not yet judged — runs when a decision is made",
+          "holds: none",
+          "decision: none yet — yours to make",
+          "Affirm",
+          "Refuse",
+          "Hold",
+        ],
+        htmlIncludes: ['name="reasonCode"', 'name="note"', 'name="holdHours"'],
+        never: [...ABC_ONLY, "Settling", "Returned"],
+      },
+      // …HELD THROUGH ITS FORM, as a person holds it: the reason, a note, one
+      // hour — and the page comes back to the case saying so. A hold judges
+      // nothing (addendum 3, #4): the rules' second run waits for the decision,
+      // so the line still says so; nothing is raised, nothing signs.
+      {
+        name: "09-priya-asset-b-case-referred-held",
+        path: atCase("halford-demo", "B", "caseReferred"),
+        status: 200,
+        act: { button: "Hold", reason: "HOLD_AWAITING_DOCUMENTS", note: "asked for the source of funds", hours: "1", lands: "held" },
+        contains: [
+          "held — a note for people: nothing moves on chain, and a second mediator sees who has it",
+          "settlement-time verdict: not yet judged — runs when a decision is made",
+          "drift: not assessable — no settlement-time verdict yet",
+          'hold by Priya S. (mediator) · awaiting documents · "asked for the source of funds" · ',
+          " UTC · in force",
+          "decision: none yet — yours to make",
+        ],
+        never: [...ABC_ONLY, "Settling", "Returned"],
+      },
+      // …and the queue says who has it, and until when.
+      {
+        name: "10-priya-asset-b-queue-held",
+        path: () => `${at("halford-demo", "B")()}?tab=mediate`,
+        status: 200,
+        says: [...PRIYA_ON_B, LEAD, QUEUE, ...B_ROWS_HELD],
+        never: [...ABC_ONLY, "Chain asset id"],
+      },
+      // W1 — A DECISION RECORDED: Priya's affirmation, the verdict the key signed
+      // against, and the block the signature landed in.
+      {
+        name: "11-priya-asset-b-case-affirmed-decision",
+        path: atCase("halford-demo", "B", "caseAffirmed"),
+        status: 200,
+        contains: [
+          "Case file · issuance · settled",
+          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}"`,
+          "settlement-time verdict: SETTLE · allowed · reasons: none · ruleset ",
+          'decision recorded: affirmed by Priya S. (mediator) · reviewed — no concern · "checked against the register" · 2026-09-29 10:45 UTC · verdict ',
+          "the mediator's affirmation: signed at block 1010",
+          "holds: none",
+        ],
+        never: [...ABC_ONLY, "Settling", "Returned", "decision: none yet"],
+      },
+      // W1 — A REFUSAL AND ITS MONEY: the mediator's refusal signed, both reverts,
+      // and the ledger's mirror of the order's consideration posted (R-18).
+      {
+        name: "12-priya-asset-b-case-refused-reversal",
+        path: atCase("halford-demo", "B", "caseRefused"),
+        status: 200,
+        contains: [
+          "Case file · issuance · reverted",
+          'decision recorded: refused by Priya S. (mediator) · source of funds unclear · "the source of funds was not shown" · 2026-09-29 11:04 UTC · verdict ',
+          "the mediator's refusal: signed at block 1016",
+          "the money's return: posted — order.refused:",
+          "sender_revert_affirmation · block 1017",
+          "receiver_revert_affirmation · block 1018",
+        ],
+        never: [...ABC_ONLY, "Settling", "decision: none yet"],
       },
       // C3 click 5's picture, on the scratch — B's Audit tab, as its auditor reads it:
       // the register short of the settlements by 200, the five steps the fixture
@@ -620,15 +741,19 @@ const CHAIN_PEOPLE = [
           "no holders yet — 1,000 unissued",
           "no prior attestation — the diff arrives with W2",
           "Supply check",
-          "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 200 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
+          "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 300 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
           "Verdict coverage",
-          "1 settled · 1 carries the decision that signed it",
+          "2 settled · 2 carry the decision that signed them",
           new RegExp(`^200 tokens · ${REF} · judged at settlement time \\(SETTLE · allowed, the operator's recovery\\)$`),
-          "refusals: 2 — 1 revert completed, 1 not",
+          // W1 — A PERSON'S DECISION, NAMED FOR WHAT IT WAS.
+          new RegExp(`^100 tokens · ${REF} · decided by Priya S\\. \\(DECIDE_SETTLEMENT · allowed\\) — ${W1_OFFERING} requires a mediator$`),
+          "refusals: 3 — 2 reverts completed, 1 not",
           new RegExp(`^50 tokens · ${REF} · sender: revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"$`),
           new RegExp(`^30 tokens · ${REF} · sender: revert completed$`),
+          // …and their refusal, held to its reverts as any refusal is.
+          new RegExp(`^60 tokens · ${REF} · sender: revert completed · receiver: revert completed$`),
           "Evidence completeness",
-          "4 settlements · 11 steps expected · 6 present with block hashes",
+          "8 settlements · 29 steps expected · 24 present with block hashes",
           "the six steps: create · sender · receiver · mediator · claim · counter",
           new RegExp(`^${REF} · missing sender_affirmation$`),
           new RegExp(`^${REF} · missing sender_affirmation$`),
@@ -637,7 +762,7 @@ const CHAIN_PEOPLE = [
           new RegExp(`^${REF} · missing sender_affirmation$`),
           "Exceptions",
           "kind · settlement or holder · block · detail · status (every status open until W2)",
-          `supply · the asset · block ${CURSOR} · settled 200 · in positions 0 — the register is short of the settlements by 200 · open`,
+          `supply · the asset · block ${CURSOR} · settled 300 · in positions 0 — the register is short of the settlements by 300 · open`,
           new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
           new RegExp(`^revert · ${REF} · block ${CURSOR} · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · open$`),
           new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
@@ -656,7 +781,7 @@ const CHAIN_PEOPLE = [
           "as at block 1003 — chosen",
           `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
           "no holders yet — 1,000 unissued",
-          "settled 200 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
+          "settled 300 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
         ],
         never: [...ABC_ONLY, "Chain asset id"],
       },
@@ -746,6 +871,25 @@ const words = (text) =>
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
+/**
+ * ONE ACT, DRIVEN THROUGH ITS FORM ON THE OPEN CASE FILE, as a person drives
+ * it (W1): the form whose button reads the act, its reason chosen, its note
+ * typed, a hold's hours; then the button — and the page comes back to the case
+ * with the act's own `?msg=`.
+ */
+async function act(page, { button, reason, note, hours, lands }, where) {
+  const form = page.locator("form", { has: page.locator(`button[type="submit"]:text-is("${button}")`) });
+  assert((await form.count()) === 1, `${where}: no single form whose button reads ${button}`);
+  await form.locator('select[name="reasonCode"]').selectOption(reason);
+  await form.locator('input[name="note"]').fill(note);
+  if (hours !== undefined) await form.locator('input[name="holdHours"]').fill(hours);
+  await Promise.all([
+    page.waitForURL((url) => url.searchParams.get("msg") === lands, { timeout: 15_000 }),
+    form.locator('button[type="submit"]').click(),
+  ]);
+  await page.waitForLoadState("networkidle");
+}
+
 /** The checks every picture passes before it is taken, and the picture. */
 async function check(page, shot, where, status) {
   const said = words(await page.locator("main").innerText());
@@ -825,7 +969,11 @@ try {
       const response = await page.goto(`${ORIGIN}${route}`, { waitUntil: "networkidle" });
       const status = response?.status();
       const at = `${person.who} at ${route}`;
-      const lines = await check(page, shot, at, status);
+      if (shot.act) {
+        assert(status === shot.status, `${at}: status ${status} before the act, expected ${shot.status}`);
+        await act(page, shot.act, at);
+      }
+      const lines = await check(page, shot, at, shot.act ? undefined : status);
       const file = `${PREFIX}${shot.name}.png`;
       await page.screenshot({ path: path.join(OUT, file), fullPage: true });
       await page.close();

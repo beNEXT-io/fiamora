@@ -40,6 +40,7 @@ import type {
   InterpreterCursor,
   JudgedExternalView,
   JudgedLegView,
+  MediateJobRead,
   RegisterPosition,
   ServiceHealth,
   SettlementState,
@@ -440,8 +441,19 @@ export class ChainSeam {
         // THE ORDER'S VERDICT (chain chore 1, R-10), by reference and by its
         // named letter — ruling 26: never a bare boolean. The worker writes
         // both onto the settlement as it is born, where the FK judges them.
-        verdictId: intent.verdict.verdictId,
-        outcome: intent.verdict.outcome,
+        //
+        // BOTH KEYS OR NEITHER (SPEC-0005 W1) — the gateway's own rule, in
+        // `settle_verdict` (services/chain/gateway/src/chain.rs):
+        //
+        //     match (has("verdictId"), has("outcome")) {
+        //         (false, false) => Ok(None),
+        //         (true, true) => { … Ok(Some((verdict, outcome.allowed()))) }
+        //         _ => anyhow::bail!("a settle job's params carry half a verdict — …"),
+        //     }
+        //
+        // A REFERRED order carries neither, so its settlement is born with no
+        // verdict and nothing can sign it until a person decides.
+        ...(intent.verdict ? { verdictId: intent.verdict.verdictId, outcome: intent.verdict.outcome } : {}),
       });
     });
   }
@@ -1295,6 +1307,43 @@ export class ChainSeam {
         .where(eq(chainEvidence.settlementId, ref.settlementId))
         .orderBy(asc(chainEvidence.blockNumber), asc(chainEvidence.observedAt));
       return latestPerStep(rows);
+    });
+  }
+
+  /**
+   * A DECISION'S MEDIATE JOB, FOUND BY ITS REFERENCE — SPEC-0005 W1, addendum 2.
+   *
+   * The decision names no job: the settlement and the verdict it names ARE
+   * the job's reference, composed exactly as `mediate` composes it above (C24:
+   * the reference is the key). `chain_jobs_idempotency_key` is PARTIAL —
+   * `(kind, domain_ref) WHERE state <> 'failed'` (0032) — so one reference can
+   * name a failed row and a live one, and `enqueue` says the same: the live
+   * job, not whichever row comes back. So the live row is the job, and the
+   * failed rows beside it are its history, newest first — never a pick by
+   * heap or by clock, either of which can land on a failure.
+   *
+   * Read-only, Postgres only, under the settlement's tenant: another tenant's
+   * reference reads nothing (the policy, not a filter).
+   */
+  async mediateJobFor(ref: SettlementRef, verdict: VerdictRef): Promise<MediateJobRead> {
+    return withTenant(ref.tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: chainJobs.id,
+          state: chainJobs.state,
+          attempts: chainJobs.attempts,
+          lastError: chainJobs.lastError,
+          createdAt: chainJobs.createdAt,
+          lastAttemptAt: chainJobs.lastAttemptAt,
+          nextAttemptAt: chainJobs.nextAttemptAt,
+        })
+        .from(chainJobs)
+        .where(and(eq(chainJobs.kind, "mediate"), eq(chainJobs.domainRef, `${domainRefOf(ref)}:${verdict.verdictId}`)))
+        .orderBy(desc(chainJobs.createdAt), desc(chainJobs.id));
+      return {
+        job: rows.find((row) => row.state !== "failed") ?? null,
+        history: rows.filter((row) => row.state === "failed"),
+      };
     });
   }
 

@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { readVerdict } from "@/modules/compliance";
 import { assertCurrency, formatMoney, readPostingGroup, readStream } from "@/modules/ledger";
-import { getTenantForUser, readOrderForOperator } from "@/modules/platform";
+import { getTenantForUser, orderAcceptedReference, orderRefusedReference, readOrderForOperator } from "@/modules/platform";
 
 /**
  * THE EVIDENCE CHAIN, on one screen (SPEC-0003 step 6).
@@ -22,7 +22,39 @@ import { getTenantForUser, readOrderForOperator } from "@/modules/platform";
  *
  * Tenant from the session, never from the path: a foreign `orderId` reads empty
  * under tenant isolation and lands on `notFound()`.
+ *
+ * A RETURNED ORDER SHOWS BOTH GROUPS (SPEC-0005 W1, addendum 4 #2): a person's
+ * refusal after acceptance posts the acceptance's mirror under
+ * `order.refused:<id>`, and the page reads it beside `order.accepted:<id>` —
+ * the reversal under its own heading, its legs as the ledger holds them. The
+ * references are `platform`'s, one definition each, never respelled here.
  */
+type Legs = Awaited<ReturnType<typeof readPostingGroup>>;
+
+/** A posting group's legs as the ledger holds them — account, then the debit or the credit. */
+function LegsTable({ legs }: { legs: Legs }) {
+  return (
+    <table className="w-full text-left text-sm">
+      <thead className="text-xs text-neutral-500">
+        <tr>
+          <th className="py-1">Account</th>
+          <th className="py-1">Debit</th>
+          <th className="py-1">Credit</th>
+        </tr>
+      </thead>
+      <tbody>
+        {legs.map((leg) => (
+          <tr key={`${leg.direction}-${leg.externalRef}`} className="border-t border-neutral-200">
+            <td className="py-1">{leg.accountKind}</td>
+            <td className="py-1 font-mono">{leg.direction === "debit" ? formatMoney(leg.money) : ""}</td>
+            <td className="py-1 font-mono">{leg.direction === "credit" ? formatMoney(leg.money) : ""}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export default async function OrderEvidencePage({
   params,
 }: {
@@ -41,7 +73,8 @@ export default async function OrderEvidencePage({
   // Each of these is keyed on something the ORDER holds, so nothing here has to
   // be guessed from the URL.
   const verdict = order.verdictId ? await readVerdict(tenant.id, order.verdictId) : null;
-  const legs = await readPostingGroup(tenant.id, `order.accepted:${order.id}`);
+  const legs = await readPostingGroup(tenant.id, orderAcceptedReference(order.id));
+  const reversal = await readPostingGroup(tenant.id, orderRefusedReference(order.id));
   const stream = await readStream(tenant.id, `order:${order.id}`);
 
   const money = (amount: bigint) =>
@@ -102,33 +135,18 @@ export default async function OrderEvidencePage({
       <section className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold tracking-tight">Ledger</h2>
         {legs.length > 0 ? (
-          <table className="w-full text-left text-sm">
-            <thead className="text-xs text-neutral-500">
-              <tr>
-                <th className="py-1">Account</th>
-                <th className="py-1">Debit</th>
-                <th className="py-1">Credit</th>
-              </tr>
-            </thead>
-            <tbody>
-              {legs.map((leg) => (
-                <tr key={`${leg.direction}-${leg.externalRef}`} className="border-t border-neutral-200">
-                  <td className="py-1">{leg.accountKind}</td>
-                  <td className="py-1 font-mono">
-                    {leg.direction === "debit" ? formatMoney(leg.money) : ""}
-                  </td>
-                  <td className="py-1 font-mono">
-                    {leg.direction === "credit" ? formatMoney(leg.money) : ""}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <LegsTable legs={legs} />
         ) : (
           /* Refused and unfilled orders move no money, and saying so is better
              than an empty table that reads like a missing posting. */
           <p className="text-sm text-neutral-600">No money moved for this order.</p>
         )}
+        {reversal.length > 0 ? (
+          <>
+            <h3 className="mt-3 text-sm font-semibold">returned — the acceptance reversed as posted</h3>
+            <LegsTable legs={reversal} />
+          </>
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-1">

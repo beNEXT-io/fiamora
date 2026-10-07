@@ -63,6 +63,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   DeskRefusal,
+  decidedReference,
   listDeskLines,
   listEligibleOfferings,
   listStanding,
@@ -595,6 +596,11 @@ async function c1dSweep() {
     await c1dOwner.query(`select id from tenants where slug like 'fixture-c1d-%' or id::text like 'de5cc1d0-%'`)
   ).rows.map((row) => row.id);
   for (const table of [
+    // W1 (0058): the desk's rows name settlements, verdicts, seats, orders and
+    // offerings, so they go first — passed over until the migration makes them.
+    "decisions",
+    "holds",
+    "referrals",
     "chain_evidence",
     "chain_asset_seats",
     "chain_holdings_events",
@@ -620,6 +626,8 @@ async function c1dSweep() {
     "marketplaces",
     "memberships",
   ]) {
+    const present = (await c1dOwner.query(`select to_regclass($1) is not null as present`, [`public.${table}`])).rows[0].present;
+    if (!present) continue;
     await c1dOwner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
   }
   await c1dOwner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
@@ -1079,11 +1087,15 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     );
     expect(accounts.rows).toEqual([{ issuer: 1, investor: 1 }]);
 
-    // THE DRAFT TRANCHE ON B, which exists only in this layer.
+    // THE DRAFT TRANCHE ON B, which exists only in this layer — and, since W1
+    // (commit 7, declared), the live offering at required beside it (test 10).
     const tranche = (
-      await c1dOwner.query(`select id, status, ruleset_version from offerings where asset_id = $1`, [C1D_ASSET.B])
+      await c1dOwner.query(`select id, status, ruleset_version from offerings where asset_id = $1 order by created_at`, [C1D_ASSET.B])
     ).rows;
-    expect(tranche).toEqual([{ id: c1dId("0013", "01"), status: "draft", ruleset_version: VERSION }]);
+    expect(tranche).toEqual([
+      { id: c1dId("0013", "01"), status: "draft", ruleset_version: VERSION },
+      { id: c1dId("0019", "01"), status: "live", ruleset_version: VERSION },
+    ]);
 
     const settlements = (
       await c1dOwner.query(
@@ -1094,9 +1106,10 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
            left join orders o on o.id = s.order_id
            left join participations p on p.user_id = $2 and p.id = o.participation_id
            left join verdicts v on v.id = s.verdict_id
-          where s.chain_asset_id = $1
+          where s.chain_asset_id = $1 and s.id = any($3::uuid[])
           order by s.created_at`,
-        [asset.id, tom],
+        // C1D's FOUR — W1's four cases on B are test 10's (W1 commit 7, declared).
+        [asset.id, tom, ["01", "02", "03", "04"].map((n) => c1dId("0015", n))],
       )
     ).rows;
     expect(settlements.map((s) => [s.origin, s.domain_state, s.ingest_disposition, s.verdict_action, s.verdict_allowed])).toEqual([
@@ -1205,7 +1218,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(second.report.chain.planted).toEqual([]);
   });
 
-  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 200 · in positions 0, five evidence steps missing, one side's revert not completed — seven exceptions, every one open (addendum 1's numbers, and addendum 2's fifth step)", async () => {
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed — seven exceptions, every one open (addendum 1's numbers, addendum 2's fifth step, and W1's four cases, which owe none)", async () => {
     await setUp();
     await c1dRun("plant");
     const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
@@ -1215,17 +1228,29 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       const audit = await readAudit(desk, C1D_ASSET.B);
       expect(audit.tokenised).toBe(true);
       // THE CASE THE FOURTH FIGURE EXISTS FOR: the register carries none of the 200 settled.
+      // W1 (commit 7, declared): its affirmed 100 is settled too, and covered —
+      // by a person's decision, named for what it was.
       expect(audit.supply).toEqual({
-        declared: 1000n, chainReported: 1000n, settled: 200n, inPositions: 0n, agree: false, disagreements: ["positions-vs-settled"],
+        declared: 1000n, chainReported: 1000n, settled: 300n, inPositions: 0n, agree: false, disagreements: ["positions-vs-settled"],
       });
-      expect(audit.coverage).toMatchObject({ settled: 1, covered: 1, rows: [{ tokens: 200n, kind: "settlement-time", covered: true }] });
+      expect(audit.coverage).toMatchObject({
+        settled: 2,
+        covered: 2,
+        rows: [
+          { tokens: 200n, kind: "settlement-time", covered: true },
+          { tokens: 100n, kind: "person", covered: true, decidedBy: "Priya S.", offering: "Riverside Loan Notes — Series 2" },
+        ],
+      });
       // BY SIDE (addendum 2, ruling 3): Tom's account is ours, so his sender side owes the revert — its own job, `:sender`.
       expect(audit.refusals.map((r) => [r.tokens, r.revert, r.sides.map((x) => [x.side, x.revert, x.job?.lastError ?? null])])).toEqual([
         [50n, "not-completed", [["sender", "not-completed", "no recorded mediator seat"]]],
         [30n, "completed", [["sender", "completed", null]]],
+        // W1's REFUSAL: both sides ours and affirmed, both reverted (I-7).
+        [60n, "completed", [["sender", "completed", null], ["receiver", "completed", null]]],
       ]);
       // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6): the reverted external expects Tom's affirmation too.
-      expect(audit.evidence).toMatchObject({ settlements: 4, expected: 11, present: 6 });
+      // W1's four cases carry every step they imply: 18 of 18.
+      expect(audit.evidence).toMatchObject({ settlements: 8, expected: 29, present: 24 });
       const [pending, settled, rejected, reverted] = ["01", "02", "03", "04"].map((n) => c1dId("0015", n));
       expect(
         audit.exceptions.map((x) => [
@@ -1265,14 +1290,26 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     } finally {
       client.release();
     }
+    // C1D's ROWS AND W1's (commit 7, declared): W1's four cases bring 18
+    // evidence rows, 8 jobs, 4 legs and settlements, 4 orders, 8 verdicts (four
+    // INVEST, two SETTLE, two DECIDE_SETTLEMENT), its offering and the offering's
+    // ledger account, 10 ledger legs (four `order.accepted`, one `order.refused`),
+    // 4 referrals, 2 decisions and a hold.
     expect(swept.removed).toEqual({
-      chain_evidence: 6,
-      chain_jobs: 9,
-      chain_settlement_legs: 4,
-      chain_settlements: 4,
-      orders: 2,
-      verdicts: 5,
-      offerings: 1,
+      decisions: 2,
+      holds: 1,
+      referrals: 4,
+      ledger_entries: 10,
+      ledger_accounts: 1,
+      chain_evidence: 24,
+      chain_jobs: 17,
+      chain_settlement_legs: 8,
+      chain_settlements: 8,
+      orders: 6,
+      verdicts: 13,
+      offerings: 2,
+      // NONE HERE: no person acted on this namespace's cases (a person's act writes the act's events).
+      events: 0,
       chain_investor_accounts: 1,
       chain_issuer_accounts: 1,
       chain_asset_seats: 1,
@@ -1287,16 +1324,16 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // NOT ZERO, BY DIFFERENCE: test 3's real order — click 8's — raised a
     // `provision_investor_account` job for Tom, as every accepted order does.
     // It is not the layer's, and the sweep leaves it.
-    expect(after.chain_jobs).toBe(before.chain_jobs - 9);
+    expect(after.chain_jobs).toBe(before.chain_jobs - 17);
     // Only B's row goes: the table holds nothing else of this namespace.
     expect(after.chain_assets).toBe(before.chain_assets - 1);
     // The platform layer and the people: exactly as they were.
     for (const table of ["kyc_cases", "participations", "invitations", "rulesets", "marketplaces", "users", "events"]) {
       expect(after[table], table).toBe(before[table]);
     }
-    expect(after.offerings).toBe(before.offerings - 1);
-    expect(after.verdicts).toBe(before.verdicts - 5);
-    expect(after.orders).toBe(before.orders - 2);
+    expect(after.offerings).toBe(before.offerings - 2);
+    expect(after.verdicts).toBe(before.verdicts - 13);
+    expect(after.orders).toBe(before.orders - 6);
 
     // And it plants again.
     const again = await c1dRun("plant");
@@ -1324,5 +1361,110 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       await noHeartbeat();
       client.release();
     }
+  });
+
+  it("10 · W1 — B gains a second offering at REQUIRED with its reason, and its cases: decided by Priya (affirmed), refused with both reverts and the reversal, a hold expired, one referred and pending (decoy i)", async () => {
+    // THE GATE'S PICTURES SHOW EVERY STATE WITHOUT THE FOUNDER'S ROWS: the
+    // desk's cases on B, in the layer, from the fixture's clock — read back
+    // from the rows as planted.
+    await setUp();
+    await c1dRun("plant");
+    const priya = await c1dPersonId(C1D_PRIYA);
+
+    const required = (
+      await c1dOwner.query(
+        `select id, status, ruleset_version, mediator_required, mediator_requirement_reason as reason
+           from offerings where asset_id = $1 and mediator_required order by created_at`,
+        [C1D_ASSET.B],
+      )
+    ).rows;
+    expect(required.map(({ status, ruleset_version, reason }) => ({ status, ruleset_version, reason }))).toEqual([
+      { status: "live", ruleset_version: VERSION, reason: "this offering's regime requires a review of every subscription" },
+    ]);
+
+    // ITS CASES, OLDEST FIRST: each with its referral, its linked verdict, its decision.
+    const cases = (
+      await c1dOwner.query(
+        `select s.id, s.order_id, s.domain_state, v.action, v.allowed, r.outcome, d.act, d.user_id = $2 as by_priya
+           from chain_settlements s
+           join orders o on o.id = s.order_id
+           left join verdicts v on v.id = s.verdict_id
+           left join referrals r on r.order_id = o.id
+           left join decisions d on d.settlement_id = s.id
+          where o.offering_id = $1
+          order by s.created_at`,
+        [required[0].id, priya],
+      )
+    ).rows;
+    expect(cases.map((c) => [c.domain_state, c.outcome, c.action, c.allowed, c.act, c.by_priya])).toEqual([
+      ["settled", "referred", "DECIDE_SETTLEMENT", true, "affirm", true],
+      ["reverted", "referred", "DECIDE_SETTLEMENT", false, "refuse", true],
+      ["pending", "referred", null, null, null, null],
+      ["pending", "referred", null, null, null, null],
+    ]);
+    const [affirmed, refused, expired, waiting] = cases;
+    for (const c of cases) {
+      const ref = (await c1dOwner.query(`select encode(substring(settlement_ref from 1 for 4), 'hex') as head from chain_settlements where id = $1`, [c.id])).rows[0];
+      expect(ref.head, "the fixture's namespace, which no chain will ever emit").toBe(C1D.idPrefix);
+    }
+
+    const jobs = (
+      await c1dOwner.query(`select settlement_id, kind, domain_ref, state from chain_jobs where settlement_id = any($1::uuid[]) order by created_at, kind`, [
+        cases.map((c) => c.id),
+      ])
+    ).rows;
+    const jobsOf = (id) => jobs.filter((job) => job.settlement_id === id).map((job) => `${job.kind} ${job.state}`);
+    const verdictOf = async (id) => (await c1dOwner.query(`select verdict_id from chain_settlements where id = $1`, [id])).rows[0].verdict_id;
+    expect(jobsOf(affirmed.id)).toEqual(["settle done", "mediate done"]);
+    expect(jobs.find((job) => job.settlement_id === affirmed.id && job.kind === "mediate").domain_ref).toBe(`${affirmed.id}:${await verdictOf(affirmed.id)}`);
+    expect(jobsOf(refused.id)).toEqual(["settle done", "mediate done", "revert done", "revert done"]);
+    expect(jobsOf(expired.id)).toEqual(["settle done"]);
+    expect(jobsOf(waiting.id)).toEqual(["settle done"]);
+
+    // THE HOLD, EXPIRED BY THE FIXTURE'S OWN CLOCK — and none on the case still waiting.
+    const holds = (
+      await c1dOwner.query(`select settlement_id, user_id = $2 as by_priya, expires_at < now() as expired from holds where settlement_id = any($1::uuid[])`, [
+        cases.map((c) => c.id),
+        priya,
+      ])
+    ).rows;
+    expect(holds).toEqual([{ settlement_id: expired.id, by_priya: true, expired: true }]);
+
+    // THE REFUSAL'S MONEY: the ledger's `order.refused` mirroring `order.accepted`, leg for leg.
+    const legsOf = async (reference) =>
+      (
+        await c1dOwner.query(
+          `select a.kind, e.direction, e.amount_minor::text as amount from ledger_entries e join ledger_accounts a on a.id = e.account_id
+            where e.reference in ($1 || '#debit', $1 || '#credit') order by a.kind`,
+          [reference],
+        )
+      ).rows;
+    const accepted = await legsOf(`order.accepted:${refused.order_id}`);
+    const reversed = await legsOf(`order.refused:${refused.order_id}`);
+    expect(accepted).toHaveLength(2);
+    expect(reversed.map((l) => [l.kind, l.direction === "debit" ? "credit" : "debit", l.amount])).toEqual(accepted.map((l) => [l.kind, l.direction, l.amount]));
+
+    // AS `decide` AND `completeDecision` LEAVE THEM (addendum 4, #10): each
+    // decision's verdict under its own decision's reference, with that id in its
+    // context; the row carrying its verdict's letter; the refused order returned.
+    const decided = (
+      await c1dOwner.query(
+        `select d.settlement_id, d.id as decision_id, d.act, d.verdict_allowed, v.allowed, v.reference, v.context->>'decisionId' as context_decision
+           from decisions d join verdicts v on v.id = d.verdict_id
+          where d.settlement_id = any($1::uuid[]) order by d.decided_at`,
+        [[affirmed.id, refused.id]],
+      )
+    ).rows;
+    expect(decided).toHaveLength(2);
+    for (const d of decided) {
+      // AGAINST `platform`'s ONE DEFINITION, never a second spelling (rule 15): the
+      // fixture, plain node, carries the literal under a rule-9 flag; this is its pin.
+      expect(d.reference, d.act).toBe(decidedReference(d.settlement_id, d.decision_id));
+      expect(d.context_decision, d.act).toBe(d.decision_id);
+      expect(d.verdict_allowed, `${d.act}: the row's letter is its verdict's`).toBe(d.allowed);
+      expect(d.verdict_allowed, d.act).toBe(d.act === "affirm");
+    }
+    const statuses = (await c1dOwner.query(`select id, status from orders where id = any($1::uuid[])`, [[affirmed.order_id, refused.order_id]])).rows;
+    expect(Object.fromEntries(statuses.map((o) => [o.id === refused.order_id ? "refused" : "affirmed", o.status]))).toEqual({ affirmed: "accepted", refused: "returned" });
   });
 });

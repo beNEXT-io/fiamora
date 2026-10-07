@@ -696,6 +696,9 @@ try {
       offeringId: offeringIdFrom(issuance),
       // Explicit, because publishing selects rather than inherits.
       rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", `Professional only ${runId}`),
+      // And the requirement beside it (SPEC-0005 W1): stated, as a person states it.
+      mediatorRequired: "false",
+      mediatorRequirementReason: "this tranche's regime asks for no review of a subscription",
     },
     issuanceUrl,
     { near: 'name="offeringId"' },
@@ -767,6 +770,8 @@ try {
       // The OTHER ruleset. The whole point: two live offerings of one asset,
       // each pinned to different rules.
       rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", widerLabel),
+      mediatorRequired: "false",
+      mediatorRequirementReason: "this tranche's regime asks for no review of a subscription",
     },
     issuanceUrl,
     { near: 'name="offeringId"' },
@@ -2032,6 +2037,167 @@ try {
   log("the public route stays brand-only under a verified session, and carries the door");
 
   assertNoServerErrors(inviteCursor, "driving the invitation, verification and read path");
+
+  // ─── SPEC-0005 W1 — a referred case, and the act's form under the guard ───
+  //
+  // THE FORM RENDERS ONLY WHERE THE ACT WOULD BE ADMITTED (rule 18; the W1
+  // review's #7): on a referred case's file, for a mediator on its asset who is
+  // no party to it, while the case waits undecided. Without that state the file
+  // never renders `actOnCase`'s form and `assertActionsUnbound` never sees it —
+  // and it is the action most exposed to the bound-action trap, since it posts
+  // the operator, the asset and the case. So the state is made the app's way
+  // wherever a journey can make it: a third tranche published REQUIRED through
+  // the real form, and the investor's order placed through the real form, so
+  // the referral is `submitOrder`'s own row. What no journey here produces is
+  // planted, as the stranger's settlement above is: the platform settlement the
+  // gateway's `settle` would write (no gateway runs in a deterministic smoke),
+  // and the mediator seat (no form grants one yet).
+  if (smokeChainAsset) {
+    const w1Cursor = output.length;
+    const reviewedName = `${offeringName} reviewed tranche`;
+    const reviewReason = "every subscription to this tranche is reviewed by its mediator";
+
+    issuance = await readIssuance();
+    // THE ASSET THIS RUN TOKENIZED, chosen by its id: two assets carry its name
+    // as a prefix by now, and a label lookup matches by substring.
+    assert(
+      (selectMarkup(issuance, "assetId") ?? "").includes(`value="${assetId}"`),
+      "the draft form does not offer the asset this run tokenized",
+    );
+    const drafted = await submitForm(
+      issuance,
+      cookie,
+      {
+        assetId,
+        marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+        name: reviewedName,
+        pricePerToken: "12.50",
+        tokensOffered: "1000",
+      },
+      issuanceUrl,
+      { near: "Draft offering" },
+    );
+    assert(drafted.location.includes("msg=offering_created"), `drafting the reviewed tranche redirected to ${drafted.location}`);
+    const [reviewed] = await sql(`select id from offerings where name = $1`, [reviewedName]);
+    assert(reviewed, "the reviewed tranche's draft is not in the database");
+
+    issuance = await readIssuance();
+    const published = await submitForm(
+      issuance,
+      cookie,
+      {
+        rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", `Professional only ${runId}`),
+        mediatorRequired: "true",
+        mediatorRequirementReason: reviewReason,
+      },
+      issuanceUrl,
+      // THE DRAFT'S OWN FORM, by its own id: the never-published draft above
+      // carries a publish form too.
+      { near: `name="offeringId" value="${reviewed.id}"` },
+    );
+    assert(published.location.includes("msg=offering_published"), `publishing the reviewed tranche redirected to ${published.location}`);
+    const [pinned] = await sql(`select mediator_required, mediator_requirement_reason from offerings where id = $1`, [reviewed.id]);
+    assert(
+      pinned?.mediator_required === true && pinned.mediator_requirement_reason === reviewReason,
+      `the requirement was not pinned as published: ${JSON.stringify(pinned)}`,
+    );
+
+    // THE INVESTOR'S ORDER, through the real form — the referral is `submitOrder`'s own.
+    const investPage = await (
+      await fetch(`${ORIGIN}/m/${venueSlug}/invest`, { headers: { cookie: inviteSession } })
+    ).text();
+    assert(investPage.includes(reviewedName), "the reviewed tranche did not reach the professional investor");
+    assertActionsUnbound(investPage, `/m/${venueSlug}/invest`);
+    const ordered = await submitForm(investPage, inviteSession, { tokens: "40" }, `/m/${venueSlug}/invest`, {
+      near: `name="offeringId" value="${reviewed.id}"`,
+    });
+    assert(
+      ordered.location === `/m/${venueSlug}/invest?msg=order_accepted`,
+      `the order on the reviewed tranche did not land on the accepted banner: ${ordered.location}`,
+    );
+    const [referred] = await sql(
+      `select o.id, o.tenant_id, r.outcome
+         from orders o join referrals r on r.order_id = o.id
+        where o.offering_id = $1 and o.status = 'accepted'`,
+      [reviewed.id],
+    );
+    assert(referred?.outcome === "referred", `the order on a tranche that requires a mediator was not referred: ${JSON.stringify(referred)}`);
+    log("a tranche published as requiring a mediator refers the order placed on it");
+
+    // WHAT THE GATEWAY WOULD WRITE, planted: the settlement `settle` raises,
+    // pending and carrying no verdict. And the seat: this run's issuer, made the
+    // asset's mediator — no party to the investor's order.
+    const [planted] = await sql(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, chain_asset_id)
+       values ($1, 'platform', $2, 'pending', $3)
+       returning id`,
+      [referred.tenant_id, referred.id, smokeChainAsset.id],
+    );
+    await sql(
+      `insert into seats (tenant_id, asset_id, user_id, role, granted_by)
+       select a.tenant_id, a.id, u.id, 'mediator', u.id from assets a, users u where a.id = $1 and u.email = $2`,
+      [assetId, email],
+    );
+    const [operator] = await sql(`select t.slug from tenants t join assets a on a.tenant_id = t.id where a.id = $1`, [assetId]);
+    const caseUrl = `/o/${operator.slug}/assets/${assetId}?tab=mediate&case=${planted.id}`;
+    const caseResponse = await fetch(`${ORIGIN}${caseUrl}`, { headers: { cookie } });
+    assert(caseResponse.status === 200, `the case file returned ${caseResponse.status}`);
+    const caseHtml = await caseResponse.text();
+    // THE FORM ITSELF, not merely the file: a file that rendered and offered no
+    // act would keep the action out of the guard's reach — the plant's reason.
+    assert(caseHtml.includes('name="act" value="hold"'), "the referred case's file offered no hold");
+    assertActionsUnbound(caseHtml, caseUrl);
+    log("✓ a referred case's file offers the act, and its forms carry their action id");
+
+    // A HOLD, DRIVEN as a browser drives it: the operator, the asset, the case
+    // and the act travel from the markup; the reason and the hours are chosen.
+    const heldDone = await submitForm(caseHtml, cookie, { reasonCode: "HOLD_ESCALATED", holdHours: "2" }, caseUrl, {
+      near: 'name="act" value="hold"',
+    });
+    assert(heldDone.location === `${caseUrl}&msg=held`, `holding the case redirected to ${heldDone.location}`);
+    const holds = await sql(
+      `select h.reason_code, h.user_id = u.id as by_issuer
+         from holds h, users u where h.settlement_id = $1 and u.email = $2`,
+      [planted.id, email],
+    );
+    assert(
+      holds.length === 1 && holds[0].reason_code === "HOLD_ESCALATED" && holds[0].by_issuer,
+      `the hold recorded is not the one driven: ${JSON.stringify(holds)}`,
+    );
+    const [{ n: mediateJobs }] = await sql(
+      `select count(*)::int as n from chain_jobs where kind = 'mediate' and settlement_id = $1`,
+      [planted.id],
+    );
+    assert(mediateJobs === 0, `a hold raised ${mediateJobs} mediate jobs — a hold raises nothing`);
+    const afterHold = await (await fetch(`${ORIGIN}${heldDone.location}`, { headers: { cookie } })).text();
+    assert(afterHold.includes("held — a note for people"), "the page did not answer the hold in its own sentence");
+    assert(afterHold.includes("held by "), "the case file does not say who holds the case");
+    log("✓ a hold is recorded under the mediator's seat, raises nothing, and the file says who has it");
+
+    // THE DECISION, through the real form — and then "complete the decision"
+    // (addendum 3, #3), the control that renders only where a decision still
+    // owes something: so the raise is made owed here, as the owner, and the
+    // control is put inside the guard's reach the same way (rule 18).
+    const affirmed = await submitForm(afterHold, cookie, { reasonCode: "DECISION_REVIEWED_NO_CONCERN" }, caseUrl, {
+      near: 'name="act" value="affirm"',
+    });
+    assert(affirmed.location === `${caseUrl}&msg=affirmed`, `affirming the case redirected to ${affirmed.location}`);
+    await sql(`delete from chain_jobs where kind = 'mediate' and settlement_id = $1`, [planted.id]);
+    const owing = await (await fetch(`${ORIGIN}${caseUrl}`, { headers: { cookie } })).text();
+    assert(owing.includes('name="act" value="complete"'), "a decision that still owes its raise offered no way to complete it");
+    assertActionsUnbound(owing, caseUrl);
+    const completed = await submitForm(owing, cookie, {}, caseUrl, { near: 'name="act" value="complete"' });
+    assert(completed.location === `${caseUrl}&msg=completed-affirmation`, `completing the decision redirected to ${completed.location}`);
+    const [{ n: raisedAgain }] = await sql(
+      `select count(*)::int as n from chain_jobs where kind = 'mediate' and settlement_id = $1 and state = 'queued'`,
+      [planted.id],
+    );
+    assert(raisedAgain === 1, `completing the decision raised ${raisedAgain} mediate jobs — it raises the one it owed`);
+    const answered = await (await fetch(`${ORIGIN}${completed.location}`, { headers: { cookie } })).text();
+    assert(answered.includes("completed: the mediator&#x27;s affirmation raised"), "the control did not answer in its own sentence");
+    assertNoServerErrors(w1Cursor, "publishing a reviewed tranche, ordering on it, holding, deciding and completing its case");
+    log("✓ a decision that still owes is completed by its one control — unbound, and answered in its own sentence");
+  }
 
   // THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3): a
   // GRANT_VERIFICATION verdict a stranger could have left — another person

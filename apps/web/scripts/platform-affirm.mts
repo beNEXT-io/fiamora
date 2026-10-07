@@ -48,7 +48,7 @@
 import { existsSync } from "node:fs";
 import { Client } from "pg";
 import { closeDatabase } from "../src/db";
-import { judgeSettlement } from "../src/modules/platform";
+import { ReferredSettlementError, assertNotReferred, judgeSettlement } from "../src/modules/platform";
 import { ChainSeam, isRefusal } from "../src/modules/chain";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
@@ -93,6 +93,16 @@ try {
         `settlement has none of ours; it is judged through the operator's queue, which is ` +
         `where ruling 31 put that decision.`,
     );
+    process.exit(1);
+  }
+
+  // A CASE REFERRED TO A PERSON IS THE MEDIATE TAB'S (SPEC-0005 W1, addendum 3
+  // #2): asked of `platform`'s one guard before anything is judged or raised.
+  try {
+    await assertNotReferred(s.tenant_id as string, s.order_id as string);
+  } catch (cause) {
+    if (!(cause instanceof ReferredSettlementError)) throw cause;
+    console.error(`settlement ${settlementId}: ${cause.message}`);
     process.exit(1);
   }
 

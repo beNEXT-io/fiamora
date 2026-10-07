@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { sweepFixtures } from "../sweep-fixtures.mjs";
+import { SWEPT_TABLES, sweepFixtures } from "../sweep-fixtures.mjs";
 
 /**
  * The guard for BOTH smoke scripts' cleanup.
@@ -114,5 +114,68 @@ describe("sweepFixtures", () => {
     } finally {
       await owner.query(`delete from users where email = 'unrelated@example.com'`);
     }
+  });
+});
+
+/**
+ * THE LIST THE SWEEP DELETES FROM, HELD TO THE CATALOGUE (rule 15) — not to a
+ * second list. `SWEPT_TABLES` was a mirror somebody had to remember to extend,
+ * and it was forgotten three times: `orders` (#71), the chain tables (PR 7a),
+ * and SPEC-0005 W1's `referrals`, which every accepted order writes and which
+ * names its order — so `delete from orders` would have failed at the first
+ * `pnpm chain`, and the report would have blamed a table it never named.
+ *
+ * Two properties, each read from the live database:
+ *
+ *   EVERY TENANT'S TABLE IS SWEPT: every `public` table with a `tenant_id`
+ *   column is on the list — except `memberships`, which the sweep deletes by
+ *   USER after the list, because whether a tenant goes depends on who else
+ *   still belongs to it.
+ *   CHILDREN FIRST: for every foreign key between two listed tables, the table
+ *   that holds the key comes before the table it names — the order a delete
+ *   can actually run in.
+ */
+describe("SWEPT_TABLES — held to the catalogue", () => {
+  let owner;
+  beforeAll(() => {
+    owner = ownerPool();
+  });
+  afterAll(async () => {
+    await owner.end();
+  });
+
+  it("names every table with a tenant_id — memberships aside, which the sweep deletes by user", async () => {
+    const { rows } = await owner.query(
+      `select c.relname as name
+         from pg_attribute a
+         join pg_class c on c.oid = a.attrelid
+         join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relkind in ('r', 'p')
+          and a.attname = 'tenant_id' and not a.attisdropped
+        order by 1`,
+    );
+    const tenants = rows.map((r) => r.name).filter((name) => name !== "memberships");
+    expect(tenants.length, "a catalogue that answers nothing agrees with everything").toBeGreaterThan(20);
+    expect(tenants.filter((name) => !SWEPT_TABLES.includes(name)), "tenant tables the sweep never deletes from").toEqual([]);
+    expect(SWEPT_TABLES.filter((name) => !tenants.includes(name)), "listed names that are no tenant table").toEqual([]);
+  });
+
+  it("deletes children before the tables they name — every foreign key between two listed tables", async () => {
+    const { rows } = await owner.query(
+      `select con.conname as fk, child.relname as child, parent.relname as parent
+         from pg_constraint con
+         join pg_class child on child.oid = con.conrelid
+         join pg_class parent on parent.oid = con.confrelid
+         join pg_namespace n on n.oid = child.relnamespace
+        where con.contype = 'f' and n.nspname = 'public'
+        order by 1`,
+    );
+    const between = rows.filter((r) => r.child !== r.parent && SWEPT_TABLES.includes(r.child) && SWEPT_TABLES.includes(r.parent));
+    expect(between.length, "a catalogue that answers nothing agrees with everything").toBeGreaterThan(20);
+    expect(
+      between
+        .filter((r) => SWEPT_TABLES.indexOf(r.child) > SWEPT_TABLES.indexOf(r.parent))
+        .map((r) => `${r.fk}: ${r.child} is deleted after ${r.parent}`),
+    ).toEqual([]);
   });
 });

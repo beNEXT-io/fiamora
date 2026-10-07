@@ -498,6 +498,8 @@ export interface EventView {
   id: string;
   type: string;
   payload: Record<string, unknown>;
+  /** Who did it, where a person did (SPEC-0005 W1: who pinned an offering's requirement). */
+  actorUserId: string | null;
   createdAt: Date;
 }
 
@@ -521,6 +523,7 @@ export async function readStream(tenantId: string, stream: string): Promise<Even
         id: events.id,
         type: events.type,
         payload: events.payload,
+        actorUserId: events.actorUserId,
         createdAt: events.createdAt,
       })
       .from(events)
@@ -531,6 +534,7 @@ export async function readStream(tenantId: string, stream: string): Promise<Even
       id: row.id,
       type: row.type,
       payload: row.payload as Record<string, unknown>,
+      actorUserId: row.actorUserId,
       createdAt: row.createdAt,
     }));
   });

@@ -30,6 +30,11 @@ const INVITATION = "7777eeee-7777-4777-8777-777777777777";
 const PARTICIPATION = "7777ffff-7777-4777-8777-777777777777";
 const SLUG = "orders-venue";
 
+/** The issuer's mediator requirement, as the publish form sends it (W1): a switch, and the regime in the issuer's words either way. */
+type Requirement = { mediatorRequired: boolean; mediatorRequirementReason: string };
+const NOT_REQUIRED: Requirement = { mediatorRequired: false, mediatorRequirementReason: "this offering's regime asks for no review of a subscription" };
+const REQUIRED: Requirement = { mediatorRequired: true, mediatorRequirementReason: "this offering's regime requires a review of every subscription" };
+
 /**
  * THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3): a stranger's
  * operator with one SUBMITTED order of its own — a verdict not yet reached, so
@@ -143,6 +148,9 @@ describe("submitOrder", () => {
       "chain_assets",
       "ledger_entries",
       "ledger_accounts",
+      // W1: a referral names its order and its offering. Passed over until
+      // migration 0058 creates the table (below).
+      "referrals",
       "orders",
       "verdicts",
       "events",
@@ -154,6 +162,8 @@ describe("submitOrder", () => {
       "rulesets",
       "marketplaces",
     ]) {
+      const { rows } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
+      if (!rows[0]?.present) continue;
       await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, t);
     }
     await owner.query(`delete from memberships where user_id = any($1::uuid[])`, [
@@ -235,7 +245,47 @@ describe("submitOrder", () => {
     );
   }
 
-  async function aLiveOffering(tokens: bigint, rulesetVersion: string): Promise<string> {
+  /** A live offering of `tokens` tokens at £1.00 each, under the issuer's requirement (W1) — not required unless told. */
+  async function aLiveOffering(tokens: bigint, rulesetVersion: string, requirement: Requirement = NOT_REQUIRED): Promise<string> {
+    const offeringId = await aDraftOffering(tokens);
+    await publishOffering({
+      tenantId: TENANT,
+      actorUserId: ACTOR,
+      offeringId,
+      rulesetVersion,
+      ...requirement,
+    });
+    return offeringId;
+  }
+
+  /**
+   * AN OFFERING LIVE SINCE BEFORE W1 — as migration 0058 found every one: its
+   * ruleset pinned and its two new columns at their defaults, because the code
+   * that published it wrote neither. Put live by the owner's hand, the way the
+   * past did it, rather than through a publish that now requires both.
+   */
+  async function aPreW1Offering(tokens: bigint, rulesetVersion: string): Promise<string> {
+    const offeringId = await aDraftOffering(tokens);
+    await owner.query(`update offerings set status = 'live', ruleset_version = $2 where id = $1`, [offeringId, rulesetVersion]);
+    return offeringId;
+  }
+
+  /** A second offering of the asset `offeringId` was cut from, under its own requirement — one asset, two regimes (W1). */
+  async function anotherOffering(offeringId: string, tokens: bigint, rulesetVersion: string, requirement: Requirement): Promise<string> {
+    const { offeringId: second } = await createOffering({
+      tenantId: TENANT,
+      actorUserId: ACTOR,
+      marketplaceId: MARKET,
+      assetId: await assetOf(offeringId),
+      name: "Tranche B",
+      tokensOffered: tokens,
+      pricePerToken: "1.00",
+    });
+    await publishOffering({ tenantId: TENANT, actorUserId: ACTOR, offeringId: second, rulesetVersion, ...requirement });
+    return second;
+  }
+
+  async function aDraftOffering(tokens: bigint): Promise<string> {
     const { legalEntityId } = await createLegalEntity({
       tenantId: TENANT,
       actorUserId: ACTOR,
@@ -260,12 +310,6 @@ describe("submitOrder", () => {
       name: "Tranche A",
       tokensOffered: tokens,
       pricePerToken: "1.00",
-    });
-    await publishOffering({
-      tenantId: TENANT,
-      actorUserId: ACTOR,
-      offeringId,
-      rulesetVersion,
     });
     return offeringId;
   }
@@ -469,6 +513,21 @@ describe("submitOrder", () => {
       await aParticipant();
       expect((await invest(offeringId, "100", "ref-exact")).status).toBe("accepted");
     });
+
+    it("counts a RETURNED order for nothing — a person's refusal frees its tokens for the next investor (SPEC-0005 W1, addendum 3, #5)", async () => {
+      // THE RETURN, staged as the owner: `completeDecision` writes it beside a
+      // refusal's posting (decide.test.ts proves that writer). The sum stays on
+      // `accepted`, so a tranche a refusal emptied is a tranche that sells.
+      const offeringId = await aLiveOffering(10n, await aRuleset());
+      await aParticipant();
+      const first = await invest(offeringId, "10", "ref-then-returned");
+      expect(first.status).toBe("accepted");
+      await owner.query(`update orders set status = 'returned' where id = $1`, [first.orderId]);
+      const second = await invest(offeringId, "10", "ref-after-the-return");
+      expect(second.status, "the book the return emptied").toBe("accepted");
+      const [row] = await rowsOf<{ status: string; verdict_id: string | null }>(`select status, verdict_id from orders where id = $1`, [first.orderId]);
+      expect(row, "the returned order keeps its verdict").toEqual({ status: "returned", verdict_id: expect.any(String) });
+    });
   });
 
   describe("B23: idempotent on the caller's key", () => {
@@ -497,6 +556,31 @@ describe("submitOrder", () => {
       await invest(offeringId, "10", "ref-two");
       const orders = await rowsOf(`select 1 from orders where tenant_id = $1`, [TENANT]);
       expect(orders).toHaveLength(2);
+    });
+
+    it("a repeated key after a RETURN answers `returned` and buys nothing — no heal, no posting, no event (SPEC-0005 W1, addendum 4, #3)", async () => {
+      // THE RETURN, staged as the owner, as `completeDecision` leaves one: the
+      // stale form (the browser's back button, the same key) must neither
+      // resume an acceptance nor be told it was refused.
+      const offeringId = await aLiveOffering(100n, await aRuleset());
+      await aParticipant();
+      const first = await invest(offeringId, "10", "ref-then-returned-again");
+      expect(first.status).toBe("accepted");
+      await owner.query(`update orders set status = 'returned' where id = $1`, [first.orderId]);
+      // AND ITS DECIDED EVENT LOST, staged as the owner — the state a resume exists
+      // to heal, and where the old path re-recorded the order under a word
+      // for the wrong outcome (`recordDecided` knows no `returned`).
+      await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [TENANT, `order.decided:${first.orderId}`]);
+      const entriesBefore = (await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).length;
+      const eventsBefore = (await rowsOf(`select 1 from events where tenant_id = $1`, [TENANT])).length;
+
+      const again = await invest(offeringId, "10", "ref-then-returned-again");
+      expect(again).toMatchObject({ orderId: first.orderId, status: "returned", deduplicated: true });
+      const entriesAfter = (await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).length;
+      const eventsAfter = (await rowsOf(`select 1 from events where tenant_id = $1`, [TENANT])).length;
+      expect(entriesAfter, "no posting").toBe(entriesBefore);
+      expect(eventsAfter, "no event — least of all an OrderUnfilled").toBe(eventsBefore);
+      expect(await rowsOf(`select 1 from orders where tenant_id = $1`, [TENANT]), "no second order").toHaveLength(1);
     });
   });
 
@@ -885,6 +969,127 @@ describe("submitOrder", () => {
 
       expect(replayed.allowed).toBe(stored!.allowed);
       expect(replayed.reasons).toEqual(stored!.reasons);
+    });
+  });
+
+  /**
+   * SPEC-0005 W1 — THE REQUIREMENT AT ACCEPTANCE: the brief's decoys (a) and (c).
+   *
+   * An order under an offering that requires a mediator is REFERRED: its settle
+   * intent carries no verdict, so the gateway births the settlement without one
+   * and nothing can sign it until a person decides (`settle_verdict` takes both
+   * keys or neither). Under an offering that does not — or one published before
+   * W1, its columns at their defaults — the order is CLEARED and its own verdict
+   * rides, exactly as chain chore 1 left it. A referral row is written for every
+   * evaluation, naming the order and the offering. All of it read from the
+   * outbox and the rows.
+   *
+   * COMMITTED RED (W1 commit 1): migration 0058 makes the table and the columns
+   * (commit 2), `publishOffering` pins the requirement (commit 3), and
+   * `submitOrder` reads it (commit 4).
+   */
+  describe("W1: the offering's requirement at acceptance — referred or cleared, a referral per evaluation (decoys a, c)", () => {
+    const settleParams = async (orderId: string) =>
+      (
+        await rowsOf<{ params: Record<string, unknown> }>(
+          `select params from chain_jobs where kind = 'settle' and domain_ref = $1`,
+          [orderId],
+        )
+      )[0]?.params;
+    const referralsOf = (orderId: string) =>
+      rowsOf<{ order_id: string; offering_id: string; outcome: string; detail: Record<string, unknown> }>(
+        `select order_id, offering_id, outcome, detail from referrals where tenant_id = $1 and order_id = $2`,
+        [TENANT, orderId],
+      );
+    const verdictOf = async (orderId: string) =>
+      (await rowsOf<{ verdict_id: string }>(`select verdict_id from orders where id = $1`, [orderId]))[0]!.verdict_id;
+    const referredEvents = (orderId: string) =>
+      rowsOf<{ payload: Record<string, unknown> }>(
+        `select payload from events where tenant_id = $1 and stream = $2 and type = 'SettlementReferred'`,
+        [TENANT, `order:${orderId}`],
+      );
+
+    it("(c) a referred order's settle intent carries NO verdict — neither key — its referral names the order and the offering, and its money is posted as ever", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset(), REQUIRED);
+      await aParticipant();
+      await completeChainHalf(await assetOf(offeringId));
+
+      const order = await invest(offeringId, "10", "ref-referred");
+      expect(order.status, "a referred order is still an accepted order").toBe("accepted");
+      const params = await settleParams(order.orderId);
+      expect(params, "the settle job is raised as for any accepted order").toBeDefined();
+      expect(Object.keys(params!), "both keys or neither (`settle_verdict`) — neither").not.toContain("verdictId");
+      expect(Object.keys(params!)).not.toContain("outcome");
+
+      expect(await referralsOf(order.orderId)).toEqual([
+        { order_id: order.orderId, offering_id: offeringId, outcome: "referred", detail: expect.any(Object) },
+      ]);
+      expect(await referredEvents(order.orderId), "SettlementReferred, once, on the order's stream").toHaveLength(1);
+      // THE REFERRAL CHANGES WHO SIGNS, NOT WHAT WAS AGREED: the order-time verdict and the posting stand.
+      expect(await verdictOf(order.orderId)).not.toBeNull();
+      expect(await rowsOf(`select 1 from ledger_entries where tenant_id = $1`, [TENANT])).toHaveLength(2);
+    });
+
+    it("(c) a cleared order's settle intent carries its verdict and its outcome, and its referral says cleared", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset(), NOT_REQUIRED);
+      await aParticipant();
+      await completeChainHalf(await assetOf(offeringId));
+
+      const order = await invest(offeringId, "10", "ref-cleared");
+      expect(await settleParams(order.orderId)).toMatchObject({ verdictId: await verdictOf(order.orderId), outcome: "approved" });
+      expect(await referralsOf(order.orderId)).toEqual([
+        { order_id: order.orderId, offering_id: offeringId, outcome: "cleared", detail: expect.any(Object) },
+      ]);
+      expect(await referredEvents(order.orderId), "no SettlementReferred for a cleared order").toHaveLength(0);
+    });
+
+    it("(a) an offering published before W1 — its columns at their defaults — clears its order, and the referral records why: no reason was ever pinned", async () => {
+      const offeringId = await aPreW1Offering(100n, await aRuleset());
+      await aParticipant();
+      await completeChainHalf(await assetOf(offeringId));
+
+      const order = await invest(offeringId, "10", "ref-pre-w1");
+      expect(await settleParams(order.orderId)).toMatchObject({ verdictId: await verdictOf(order.orderId), outcome: "approved" });
+      const [referral] = await referralsOf(order.orderId);
+      expect(referral?.outcome).toBe("cleared");
+      // THE WORDS' SOURCE: not required, and no reason — "(before W1)" on every surface that reads it.
+      expect(referral?.detail).toMatchObject({ mediatorRequired: false, mediatorRequirementReason: null });
+    });
+
+    it("(a) two offerings of ONE asset with opposite settings refer and clear their OWN orders — whichever the asset lists first", async () => {
+      const ruleset = await aRuleset();
+      const required = await aLiveOffering(100n, ruleset, REQUIRED);
+      const notRequired = await anotherOffering(required, 100n, ruleset, NOT_REQUIRED);
+      await aParticipant();
+      await completeChainHalf(await assetOf(required));
+
+      // BOTH DIRECTIONS, so an asset-wide pick — either offering, by any order — is wrong for one of them.
+      const referred = await invest(required, "10", "ref-two-regimes-1");
+      const cleared = await invest(notRequired, "10", "ref-two-regimes-2");
+      expect((await referralsOf(referred.orderId)).map((r) => [r.offering_id, r.outcome])).toEqual([[required, "referred"]]);
+      expect((await referralsOf(cleared.orderId)).map((r) => [r.offering_id, r.outcome])).toEqual([[notRequired, "cleared"]]);
+      expect(Object.keys((await settleParams(referred.orderId))!)).not.toContain("verdictId");
+      expect(await settleParams(cleared.orderId)).toMatchObject({ verdictId: await verdictOf(cleared.orderId), outcome: "approved" });
+    });
+
+    it("(c) the heal re-raises a referred order WITHOUT its verdict, and evaluates once — one referral however many retries", async () => {
+      // THE SECOND RAISE SITE (chain chore 1, R-10): the heal reads the order's own
+      // row and re-raises. It must read the referral too, or a retry would hand
+      // the gateway the INVEST verdict a person was meant to replace.
+      const offeringId = await aLiveOffering(100n, await aRuleset(), REQUIRED);
+      await aParticipant();
+      await completeChainHalf(await assetOf(offeringId));
+
+      const first = await invest(offeringId, "10", "ref-referred-heal");
+      await owner.query(`delete from chain_jobs where kind = 'settle' and tenant_id = $1`, [TENANT]);
+      const healed = await invest(offeringId, "10", "ref-referred-heal");
+      expect(healed.deduplicated).toBe(true);
+      const params = await settleParams(first.orderId);
+      expect(params, "the heal raised the settle job again").toBeDefined();
+      expect(Object.keys(params!), "and without the verdict").not.toContain("verdictId");
+      expect(Object.keys(params!)).not.toContain("outcome");
+      expect(await referralsOf(first.orderId), "one evaluation, one row").toHaveLength(1);
+      expect(await referredEvents(first.orderId), "one SettlementReferred").toHaveLength(1);
     });
   });
 });

@@ -97,6 +97,8 @@ export type {
   InterpreterCursor,
   JudgedExternalView,
   JudgedLegView,
+  MediateJobRead,
+  MediateJobView,
   RegisterPosition,
   RejectEvidence,
   SeatView,
