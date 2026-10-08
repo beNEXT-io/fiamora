@@ -2014,9 +2014,39 @@ export type AuditCapTable =
       inPositions: bigint;
       /** Declared − Σ positions: the remainder with the issuer. */
       unissued: bigint;
+      /**
+       * THE DIFF (A-2, W2 §4.9) against the last attestation's OWN cap table —
+       * the statement the auditor signed, never the projection's memory of
+       * that block. On the cursor's view only (W2 addendum 1, ruling 14): a
+       * chosen block is a historical read, not a comparison. Null with no
+       * attestation yet. (If the projection's memory of the attested block
+       * ever disagrees with what was signed, that is a kind of exception for a
+       * later increment; nothing here looks.)
+       */
+      since: CapTableDiff | null;
     }
   | { kind: "refused"; reason: "above-cursor"; requested: bigint }
   | { kind: "refused"; reason: "no-cursor" };
+
+/** One holder in the diff: what the last attestation recorded, and what the register holds now; null where absent. */
+export interface CapTableDiffRow {
+  accountKey: string;
+  /** The holder's name — the register's now, the attestation's for one now gone; null for a key no account of ours holds. */
+  name: string | null;
+  before: bigint | null;
+  after: bigint | null;
+}
+
+/** The cap table against the last attestation: its id, block and clock, every holder's movement, and the unissued's. */
+export interface CapTableDiff {
+  attestationId: string;
+  block: bigint;
+  at: Date;
+  /** The current holders in the cap table's order, then those gone. */
+  rows: CapTableDiffRow[];
+  /** The unissued now, less the unissued attested. */
+  unissued: bigint;
+}
 
 /** The four figures of the supply check (charter A-3, the order's fourth: settled). */
 export interface SupplyFigures {
@@ -2637,10 +2667,13 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
       ? choice.refused === "above-cursor"
         ? { kind: "refused", reason: "above-cursor", requested: choice.requested }
         : { kind: "refused", reason: "no-cursor" }
-      : (() => {
+      : await (async () => {
           const holders = holdersOf(atBlock);
           const inPositions = sum(holders);
-          return { kind: "read", block: choice.block, basis: choice.basis, holders, inPositions, unissued: asset.declared - inPositions };
+          const unissued = asset.declared - inPositions;
+          // THE DIFF, AT THE CURSOR'S VIEW ONLY (ruling 14).
+          const since = choice.basis === "cursor" ? await diffSince(scope.tenantId, scope.assetId, holders, unissued) : null;
+          return { kind: "read" as const, block: choice.block, basis: choice.basis, holders, inPositions, unissued, since };
         })();
 
   // THE FOUR CHECKS, AT THE CURSOR.
@@ -2839,6 +2872,8 @@ export interface AttestedException {
 /** What the renderer is handed (W2 addendum 1, ruling 3): the read, the auditor's words, and the row's own clock and id. */
 export interface AttestationFacts {
   view: TokenisedAudit;
+  /** The asset's name — the document's heading; the read itself does not carry it (declared, W2 commit 5). */
+  assetName: string;
   periodFrom: string;
   periodTo: string;
   finding: string;
@@ -3182,15 +3217,87 @@ export function attestationRefusal(facts: {
   finding: string;
   cursor: bigint | null;
 }): AuditRefusalKey | null {
-  void facts;
-  throw new Error("attestationRefusal is not built yet — W2 commit 5");
+  // UTC DATES, `YYYY-MM-DD`: their order is their strings' order.
+  if (facts.periodFrom > facts.periodTo || facts.periodTo > facts.today) return "period";
+  // "NO FINDINGS" IS A FINDING; SILENCE IS NOT.
+  if (facts.finding.trim().length === 0) return "finding-required";
+  // NO BLOCK, NO ATTESTATION: the statement is made at the projection's cursor.
+  if (facts.cursor === null) return "no-cursor";
+  return null;
 }
 
 /** The checks' results as an attestation records them, from the tab's read at the cursor (W2 §4.5). */
 export function attestationResults(view: TokenisedAudit): AttestationResults {
-  void view;
-  throw new Error("attestationResults is not built yet — W2 commit 5");
+  const supply = view.supply;
+  return {
+    block: (view.cursor?.block ?? 0n).toString(),
+    supply: {
+      declared: supply.declared.toString(), chainReported: supply.chainReported === null ? null : supply.chainReported.toString(),
+      settled: supply.settled.toString(), inPositions: supply.inPositions.toString(), agree: supply.agree, disagreements: supply.disagreements,
+    },
+    coverage: {
+      settled: view.coverage.settled,
+      covered: view.coverage.covered,
+      rows: view.coverage.rows.map((row) => ({
+        settlementRef: row.settlementRef, tokens: row.tokens.toString(), kind: row.kind, covered: row.covered, decidedBy: row.decidedBy,
+      })),
+    },
+    refusals: view.refusals.map((row) => ({
+      settlementRef: row.settlementRef, tokens: row.tokens.toString(), revert: row.revert, sides: row.sides.map((x) => ({ side: x.side, revert: x.revert })),
+    })),
+    evidence: {
+      settlements: view.evidence.settlements,
+      expected: view.evidence.expected,
+      present: view.evidence.present,
+      missing: view.evidence.rows.filter((row) => row.missing.length > 0).map((row) => ({ settlementRef: row.settlementRef, steps: row.missing })),
+    },
+    capTable:
+      view.capTable.kind === "read"
+        ? {
+            block: view.capTable.block.toString(),
+            holders: view.capTable.holders.map((h) => ({ accountKey: h.accountKey, name: h.party.kind === "unknown" ? null : h.party.name, tokens: h.tokens.toString() })),
+            inPositions: view.capTable.inPositions.toString(),
+            unissued: view.capTable.unissued.toString(),
+          }
+        : null,
+  };
 }
+
+/** The diff against the last attestation's own cap table (W2 §4.9) — read by `readAudit` at the cursor's view. */
+async function diffSince(tenantId: string, assetId: string, holders: readonly AuditHolder[], unissued: bigint): Promise<CapTableDiff | null> {
+  const [last] = await withTenant(tenantId, (tx) =>
+    tx
+      .select({ id: attestationRows.id, block: attestationRows.block, at: attestationRows.createdAt, results: attestationRows.results })
+      .from(attestationRows)
+      .where(eq(attestationRows.assetId, assetId))
+      .orderBy(desc(attestationRows.createdAt), desc(attestationRows.id))
+      .limit(1),
+  );
+  const signed = last ? (last.results as AttestationResults).capTable : null;
+  if (!last || !signed) return null;
+  const before = new Map(signed.holders.map((h) => [h.accountKey, h]));
+  const now = new Set(holders.map((h) => h.accountKey));
+  return {
+    attestationId: last.id,
+    block: last.block,
+    at: last.at,
+    rows: [
+      ...holders.map((h) => {
+        const was = before.get(h.accountKey);
+        return { accountKey: h.accountKey, name: h.party.kind === "unknown" ? null : h.party.name, before: was ? BigInt(was.tokens) : null, after: h.tokens };
+      }),
+      ...signed.holders.filter((h) => !now.has(h.accountKey)).map((h) => ({ accountKey: h.accountKey, name: h.name, before: BigInt(h.tokens), after: null })),
+    ],
+    unissued: unissued - BigInt(signed.unissued),
+  };
+}
+
+const attestInputSchema = z.object({
+  actorUserId: z.string().uuid(),
+  periodFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  periodTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  finding: z.string().max(4000),
+});
 
 /** The attestation (A-7, D-6): the asset at the cursor's block, over a period, frozen — rendered once, summed, stored. */
 export async function attest(
@@ -3199,18 +3306,80 @@ export async function attest(
   input: { actorUserId: string; periodFrom: string; periodTo: string; finding: string },
   render: (facts: AttestationFacts) => string,
 ): Promise<AttestResult> {
-  void desk;
-  void assetId;
-  void input;
-  void render;
-  throw new Error("attest is not built yet — W2 commit 5");
+  const request = parse(attestInputSchema, input);
+  const scope = await auditorScope(desk, assetId, request.actorUserId);
+  // THE READ THE TAB MAKES, AT THE CURSOR — never `?block=`.
+  const view = await readAudit(desk, scope.assetId);
+  const refusal = attestationRefusal({
+    periodFrom: request.periodFrom,
+    periodTo: request.periodTo,
+    today: new Date().toISOString().slice(0, 10),
+    finding: request.finding,
+    cursor: view.tokenised ? (view.cursor?.block ?? null) : null,
+  });
+  if (refusal !== null) throw new AuditRefusal(refusal);
+  if (!view.tokenised || view.cursor === null) throw new AuditRefusal("no-cursor");
+  const block = view.cursor.block;
+  const faults = await healAuditEvents(scope.tenantId, scope.assetId);
+  const [named] = await withTenant(scope.tenantId, (tx) => tx.select({ name: assets.name }).from(assets).where(eq(assets.id, scope.assetId)));
+  const attestedBy = (await peopleNamed([request.actorUserId])).get(request.actorUserId) ?? request.actorUserId;
+  const finding = request.finding.trim();
+  const results = attestationResults(view);
+  const inScope: AttestedException[] = view.exceptions.map((x) => ({
+    key: x.key, kind: x.kind, settlementRef: x.settlementRef, status: x.status,
+    latest: x.latest ? { by: x.latest.by, at: x.latest.at.toISOString(), note: x.latest.note } : null,
+  }));
+  const id = randomUUID();
+  // ONE TRANSACTION (W2 addendum 1, ruling 5): the database's clock read first,
+  // the document rendered ONCE from it and the id minted before, its sum, and
+  // the row inserted with that clock set explicitly — so the row and its
+  // document agree by construction.
+  const written = await withTenant(scope.tenantId, async (tx) => {
+    // AS AN ISO STRING, TO THE MILLISECOND: the raw read returns text, and a JS Date holds milliseconds —
+    // the instant the document prints is the instant the row stores.
+    const clock = await tx.execute(sql`select to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`);
+    const at = new Date(String((clock.rows[0] as { at: unknown }).at));
+    const document = render({ view, assetName: named?.name ?? scope.assetId, periodFrom: request.periodFrom, periodTo: request.periodTo, finding, attestedBy, at, attestationId: id });
+    const documentSha256 = createHash("sha256").update(document, "utf8").digest("hex");
+    await tx.insert(attestationRows).values({
+      id, tenantId: scope.tenantId, assetId: scope.assetId, block, periodFrom: request.periodFrom, periodTo: request.periodTo, finding,
+      results, exceptions: inScope, document, documentSha256, seatId: scope.seatId, userId: request.actorUserId, createdAt: at,
+    });
+    return { at, documentSha256 };
+  });
+  try {
+    await recordEvent({
+      tenantId: scope.tenantId,
+      ...attestationEvent({
+        id, assetId: scope.assetId, block, periodFrom: request.periodFrom, periodTo: request.periodTo,
+        documentSha256: written.documentSha256, userId: request.actorUserId, createdAt: written.at,
+      }),
+    });
+  } catch (cause) {
+    faults.push(cause);
+  }
+  return { attestationId: id, block, at: written.at, documentSha256: written.documentSha256, faults };
 }
 
 /** The asset's attestations, newest first. */
 export async function listAttestations(desk: Desk, assetId: string): Promise<AttestationLine[]> {
-  void desk;
-  void assetId;
-  throw new Error("listAttestations is not built yet — W2 commit 5");
+  const scope = seatedOn(desk, assetId, "auditor");
+  const rows = await withTenant(scope.tenantId, (tx) =>
+    tx
+      .select({
+        id: attestationRows.id, block: attestationRows.block, periodFrom: attestationRows.periodFrom, periodTo: attestationRows.periodTo,
+        at: attestationRows.createdAt, userId: attestationRows.userId, finding: attestationRows.finding,
+        documentSha256: attestationRows.documentSha256, results: attestationRows.results, exceptions: attestationRows.exceptions,
+      })
+      .from(attestationRows)
+      .where(eq(attestationRows.assetId, scope.assetId))
+      .orderBy(desc(attestationRows.createdAt), desc(attestationRows.id)),
+  );
+  const names = await peopleNamed(rows.map((row) => row.userId));
+  return rows.map((row) => ({
+    id: row.id, block: row.block, periodFrom: row.periodFrom, periodTo: row.periodTo, at: row.at, by: names.get(row.userId) ?? row.userId,
+    finding: row.finding, documentSha256: row.documentSha256, results: row.results as AttestationResults, exceptions: row.exceptions as AttestedException[],
+  }));
 }
 
 /** One attestation's file — its stored bytes, their sum, its name — for the auditor seat on this asset; null where none. */

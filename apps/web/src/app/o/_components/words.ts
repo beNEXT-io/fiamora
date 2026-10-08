@@ -656,6 +656,21 @@ const plural = (n: number | bigint) => (n === 1 || n === 1n ? "" : "s");
  * figure that can fall below zero signed rather than refused.
  */
 export function auditLines(view: AuditView, now: Date): AuditLines {
+  return auditLinesFor(view, now, true);
+}
+
+/**
+ * THE ATTESTATION FILE'S SECTIONS (SPEC-0005 W2 §4.8): the cap table and the
+ * four checks, as the tab prints them — WITHOUT the diff's line, which is a
+ * comparison and no part of the statement, and without the tab's exception
+ * list, which the file prints as the exceptions in scope. The same function
+ * the tab's words come from, so the file says what the tab said.
+ */
+export function auditFileSections(view: AuditView, now: Date): AuditSection[] {
+  return auditLinesFor(view, now, false).sections.filter((section) => section.heading !== AUDIT_WORDS.exceptions);
+}
+
+function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLines {
   if (!view.tokenised) return { readOnly: AUDIT_WORDS.readOnly, sections: [{ heading: AUDIT_WORDS.capTable, lines: [AUDIT_WORDS.notTokenised] }] };
 
   const fmt = (amount: bigint) => (amount < 0n ? `−${formatTokenAmount(-amount, view.decimals)}` : formatTokenAmount(amount, view.decimals));
@@ -692,7 +707,7 @@ export function auditLines(view: AuditView, now: Date): AuditLines {
       else cap.push(`${table.holders.length} holders`, ...table.holders.map(holder));
       cap.push(`unissued ${fmt(table.unissued)} of ${fmt(view.supply.declared)} — with ${view.issuer}`);
     }
-    cap.push(AUDIT_WORDS.noAttestation);
+    if (withDiff) cap.push(AUDIT_WORDS.noAttestation);
   }
 
   // THE SUPPLY CHECK, four ways.

@@ -285,6 +285,8 @@ describe.runIf(UNDER_GATE)("the Audit tab's read — readAudit, by the auditor s
       inPositions: 30n,
       // DECLARED 1,000, READ BACK 900 — the remainder is the declared supply's.
       unissued: 970n,
+      // W2: no attestation yet, so no diff.
+      since: null,
     });
     expect(f.supply).toMatchObject({ declared: 1000n, chainReported: 900n, inPositions: 30n, agree: false });
     expect(f.supply.disagreements).toContain("declared-vs-chain");
