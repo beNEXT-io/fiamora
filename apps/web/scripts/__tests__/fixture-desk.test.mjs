@@ -599,6 +599,10 @@ async function c1dSweep() {
     await c1dOwner.query(`select id from tenants where slug like 'fixture-c1d-%' or id::text like 'de5cc1d0-%'`)
   ).rows.map((row) => row.id);
   for (const table of [
+    // W2 (0059): the auditor's rows name settlements, seats and the asset, so
+    // they go before everything — passed over until the migration makes them.
+    "exceptions",
+    "attestations",
     // W1 (0058): the desk's rows name settlements, verdicts, seats, orders and
     // offerings, so they go first — passed over until the migration makes them.
     "decisions",
@@ -1055,7 +1059,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     }
   });
 
-  it("7 · the four settlements — pending·platform, settled·platform, rejected·external, reverted·external — with their orders, verdicts, legs, jobs and evidence, from the fixture's clock, the events table untouched", async () => {
+  it("7 · the four settlements — pending·platform, settled·platform, rejected·external, reverted·external — with their orders, verdicts, legs, jobs and evidence, from the fixture's clock; and of events, only W2's five (§7), from the same clock", async () => {
     await setUp();
     const eventsBefore = (await c1dCounts()).events;
     await c1dRun("plant");
@@ -1207,8 +1211,17 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     );
     expect(late.rows[0].n, "every row of the layer is dated from the fixture's clock").toBe(0);
 
-    // THE EVENTS TABLE UNTOUCHED: the fixture is not history.
-    expect((await c1dCounts()).events).toBe(eventsBefore);
+    // THE EVENTS: C1d's rows write none — the fixture is not history — and W2's
+    // (§7, commit 9, declared) the five the app would have written for the
+    // layer: the pin's, the refused decision's, the returned order's, Priya's
+    // row's and her attestation's (test 11 names them by reference). Each the
+    // layer's own id, each from the fixture's clock; and no other.
+    const w2Events = (
+      await c1dOwner.query(`select created_at from events where id = any($1::uuid[])`, [["01", "02", "03", "04", "05"].map((n) => c1dId("0024", n))])
+    ).rows;
+    expect(w2Events).toHaveLength(5);
+    expect(w2Events.every((e) => e.created_at.getTime() < C1D_T0 + 24 * 3_600_000), "every event dated from the fixture's clock").toBe(true);
+    expect((await c1dCounts()).events - eventsBefore, "and no other").toBe(5);
 
     // AND A SECOND RUN, the layer's own function in a transaction that rolls back: already there.
     const again = await c1dRolledBack((client) => plantChainLayer(client, deskFixture(C1D)));
@@ -1221,7 +1234,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(second.report.chain.planted).toEqual([]);
   });
 
-  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed, and the three events the fixture does not yet write (W2's fifth kind) — ten exceptions, every one open (addendum 1's numbers, addendum 2's fifth step, and W1's four cases, which owe none)", async () => {
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed, and the one event the fixture leaves out on purpose (W2's fifth kind) — eight exceptions, every one open but the revert, which Priya explained (addendum 1's numbers, addendum 2's fifth step, W1's four cases, which owe none, and W2's §7)", async () => {
     await setUp();
     await c1dRun("plant");
     const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
@@ -1263,12 +1276,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         ]),
       ).toEqual([
         ["supply", null, "positions-vs-settled"],
-        // W2's FIFTH KIND (R-22) FINDS WHAT W1 NOTICED: the fixture writes no events yet, so B's two
-        // decisions lack their `SettlementDecided` and its returned order its `OrderReturned` — the
-        // refused case's two first (one clock, the key's order), then the affirmed one's. W2 commit 9
-        // writes them, all but one.
-        ["event", c1dId("001b", "02"), null],
-        ["event", c1dId("001b", "02"), null],
+        // W2's FIFTH KIND (R-22) FINDS WHAT W1 NOTICED — and W2 commit 9 writes it (§7), all but the
+        // affirmed case's `SettlementDecided`, LEFT OUT ON PURPOSE: B's one `event` exception.
         ["event", c1dId("001b", "01"), null],
         ["evidence", reverted, "sender_affirmation"],
         ["revert", rejected, null],
@@ -1278,7 +1287,17 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         ["evidence", settled, "receiver_affirmation"],
         ["evidence", pending, "sender_affirmation"],
       ]);
-      for (const x of audit.exceptions) expect(x.status).toBe("open");
+      // EVERY ONE OPEN BUT THE STRANGER'S REVERT, WHICH PRIYA EXPLAINED (W2 §7).
+      expect(audit.exceptions.map((x) => [x.kind, x.status])).toEqual([
+        ["supply", "open"],
+        ["event", "open"],
+        ["evidence", "open"],
+        ["revert", "explained"],
+        ["evidence", "open"],
+        ["evidence", "open"],
+        ["evidence", "open"],
+        ["evidence", "open"],
+      ]);
     } finally {
       await held.release();
     }
@@ -1305,7 +1324,12 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // INVEST, two SETTLE, two DECIDE_SETTLEMENT), its offering and the offering's
     // ledger account, 10 ledger legs (four `order.accepted`, one `order.refused`),
     // 4 referrals, 2 decisions and a hold.
+    // AND W2's (commit 9, declared, §7): Priya's row and her attestation, and
+    // the five events the layer writes — on its settlements', its order's, its
+    // offering's and B's streams.
     expect(swept.removed).toEqual({
+      exceptions: 1,
+      attestations: 1,
       decisions: 2,
       holds: 1,
       referrals: 4,
@@ -1318,8 +1342,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       orders: 6,
       verdicts: 13,
       offerings: 2,
-      // NONE HERE: no person acted on this namespace's cases (a person's act writes the act's events).
-      events: 0,
+      // W2's FIVE, AND NO MORE: no person acted on this namespace's cases (a person's act writes the act's events).
+      events: 5,
       chain_investor_accounts: 1,
       chain_issuer_accounts: 1,
       chain_asset_seats: 1,
@@ -1338,9 +1362,11 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // Only B's row goes: the table holds nothing else of this namespace.
     expect(after.chain_assets).toBe(before.chain_assets - 1);
     // The platform layer and the people: exactly as they were.
-    for (const table of ["kyc_cases", "participations", "invitations", "rulesets", "marketplaces", "users", "events"]) {
+    for (const table of ["kyc_cases", "participations", "invitations", "rulesets", "marketplaces", "users"]) {
       expect(after[table], table).toBe(before[table]);
     }
+    // THE LAYER'S FIVE EVENTS GO WITH IT (W2 §7), and only they.
+    expect(after.events).toBe(before.events - 5);
     expect(after.offerings).toBe(before.offerings - 2);
     expect(after.verdicts).toBe(before.verdicts - 13);
     expect(after.orders).toBe(before.orders - 6);
