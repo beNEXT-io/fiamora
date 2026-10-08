@@ -163,24 +163,24 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       await setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "explained", note: "the INVEST verdict covers it — level 1" });
       let e = await readAudit(tom, W.assets.e.id);
       if (!e.tokenised) throw new Error("E is tokenised");
-      expect(e.exceptions.find((x) => x.settlementId === S.sE2.id)).toMatchObject({
+      expect(e.exceptions.find((x) => x.key === key)).toMatchObject({
         key, status: "explained", latest: { by: "Tom T.", note: "the INVEST verdict covers it — level 1" },
       });
       // EXACTLY ITS KEY: every other exception still open, with no row.
-      for (const other of e.exceptions.filter((x) => x.settlementId !== S.sE2.id)) expect(other).toMatchObject({ status: "open", latest: null });
+      for (const other of e.exceptions.filter((x) => x.key !== key)) expect(other).toMatchObject({ status: "open", latest: null });
 
       await setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "closed", note: "accepted as level 1" });
       e = await readAudit(tom, W.assets.e.id);
       if (!e.tokenised) throw new Error("E is tokenised");
       // THE LATEST RULES, AND NOTHING IS HIDDEN: still listed, as closed, both rows its history.
-      const closed = e.exceptions.find((x) => x.settlementId === S.sE2.id);
+      const closed = e.exceptions.find((x) => x.key === key);
       expect(closed).toMatchObject({ key, status: "closed", latest: { note: "accepted as level 1" } });
       expect(closed).toMatchObject({ history: [{ status: "explained" }, { status: "closed" }] });
 
       await setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "open", note: "reopened — the level-1 reading is in question" });
       e = await readAudit(tom, W.assets.e.id);
       if (!e.tokenised) throw new Error("E is tokenised");
-      expect(e.exceptions.find((x) => x.settlementId === S.sE2.id)).toMatchObject({
+      expect(e.exceptions.find((x) => x.key === key)).toMatchObject({
         status: "open", history: [{ status: "explained" }, { status: "closed" }, { status: "open" }],
       });
     });
@@ -199,7 +199,8 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       }
       const e = await readAudit(await deskOf("tom"), W.assets.e.id);
       if (!e.tokenised) throw new Error("E is tokenised");
-      expect(e.exceptions.find((x) => x.settlementId === S.sE4.id)).toMatchObject({ key, status: "closed" });
+      // BY ITS KEY: the two staged rows carry no events, so each also raises its own `event:row:` (ruling 11) on sE4.
+      expect(e.exceptions.find((x) => x.key === key)).toMatchObject({ key, status: "closed" });
     });
 
     it("a row on a key the checks no longer raise is history, with its own clock — never dropped", async () => {

@@ -96,6 +96,12 @@ const OWNED: Record<ModuleName, string[]> = {
     "referrals",
     "decisions",
     "holds",
+    // SPEC-0005 W2 (0059). The auditor's two writes — a status set on an
+    // exception's key, a finding, an attestation — are product facts, so
+    // `platform`'s; claimed with their first reader, one commit after the
+    // migration that made them (declared in W2 commit 3).
+    "exceptions",
+    "attestations",
   ],
   /**
    * SPEC-0003 step 5. `ledger_entries` joins `events` in the append-only

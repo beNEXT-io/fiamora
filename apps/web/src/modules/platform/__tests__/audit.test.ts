@@ -231,27 +231,27 @@ describe.runIf(UNDER_GATE)("the Audit tab's read — readAudit, by the auditor s
     if (!e.tokenised) throw new Error("E is tokenised");
     expect(e.exceptions).toEqual([
       {
-        kind: "supply", settlementId: null, settlementRef: null, accountKey: null, block: CURSOR, status: "open", at: W.at(7),
+        kind: "supply", key: "supply:positions-vs-settled", settlementId: null, settlementRef: null, accountKey: null, block: CURSOR, status: "open", latest: null, history: [], at: W.at(7),
         detail: { kind: "supply", disagreement: "positions-vs-settled", figures: { declared: 500n, chainReported: 500n, settled: 47n, inPositions: 0n } },
       },
       {
-        kind: "evidence", settlementId: S.sE5.id, settlementRef: S.sE5.ref, accountKey: null, block: CURSOR, status: "open", at: S.sE5.createdAt,
+        kind: "evidence", key: `evidence:${S.sE5.id}:sender_affirmation`, settlementId: S.sE5.id, settlementRef: S.sE5.ref, accountKey: null, block: CURSOR, status: "open", latest: null, history: [], at: S.sE5.createdAt,
         detail: { kind: "evidence", step: "sender_affirmation" },
       },
       {
-        kind: "revert", settlementId: S.sE4.id, settlementRef: S.sE4.ref, accountKey: null, block: CURSOR, status: "open", at: S.sE4.rejectedAt,
+        kind: "revert", key: `revert:${S.sE4.id}:sender`, settlementId: S.sE4.id, settlementRef: S.sE4.ref, accountKey: null, block: CURSOR, status: "open", latest: null, history: [], at: S.sE4.rejectedAt,
         detail: { kind: "revert", side: "sender", job: { state: "failed", attempts: 3, lastError: "no recorded mediator seat" } },
       },
       {
-        kind: "evidence", settlementId: S.sE3.id, settlementRef: S.sE3.ref, accountKey: null, block: CURSOR, status: "open", at: S.sE3.createdAt,
+        kind: "evidence", key: `evidence:${S.sE3.id}:mediator_affirmation`, settlementId: S.sE3.id, settlementRef: S.sE3.ref, accountKey: null, block: CURSOR, status: "open", latest: null, history: [], at: S.sE3.createdAt,
         detail: { kind: "evidence", step: "mediator_affirmation" },
       },
       {
-        kind: "coverage", settlementId: S.sE2.id, settlementRef: S.sE2.ref, accountKey: null, block: CURSOR, status: "open", at: S.sE2.settledAt,
+        kind: "coverage", key: `coverage:${S.sE2.id}`, settlementId: S.sE2.id, settlementRef: S.sE2.ref, accountKey: null, block: CURSOR, status: "open", latest: null, history: [], at: S.sE2.settledAt,
         detail: { kind: "coverage" },
       },
       {
-        kind: "evidence", settlementId: S.sE1.id, settlementRef: S.sE1.ref, accountKey: null, block: CURSOR, status: "open", at: S.sE1.createdAt,
+        kind: "evidence", key: `evidence:${S.sE1.id}:receiver_claim`, settlementId: S.sE1.id, settlementRef: S.sE1.ref, accountKey: null, block: CURSOR, status: "open", latest: null, history: [], at: S.sE1.createdAt,
         detail: { kind: "evidence", step: "receiver_claim" },
       },
     ]);

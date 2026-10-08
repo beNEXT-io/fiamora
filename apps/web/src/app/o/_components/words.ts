@@ -790,6 +790,11 @@ export function auditLines(view: AuditView, now: Date): AuditLines {
         return `refusal without a completed revert — ${d.side}: ${failedJob(d.job)}`;
       case "evidence":
         return `evidence missing: ${d.step}`;
+      // W2 §4.14: a lost event says what was not recorded, for what; a finding's words are its recording row's.
+      case "event":
+        return `${d.eventType} not recorded for ${d.of} ${d.id}`;
+      case "finding":
+        return `"${x.history[0]?.note ?? ""}"`;
     }
   };
   const subject = (x: AuditException) =>

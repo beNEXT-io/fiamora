@@ -521,13 +521,20 @@ export interface EventView {
  * W2, addendum 1 ruling 7). Every event the desk checks for carries a
  * reference unique in its tenant (`events_tenant_reference_key`), so whether
  * it was recorded is one query by reference, never a stream read per subject.
- *
- * COMMITTED RED (W2 commit 1): built in W2 commit 3.
+ * Under the tenant's own scope, so another tenant's reference is never seen,
+ * whatever the caller asks; an empty list asks nothing.
  */
 export async function recordedReferences(tenantId: string, references: readonly string[]): Promise<Set<string>> {
-  void tenantId;
-  void references;
-  throw new Error("recordedReferences is not built yet — W2 commit 3");
+  const tenant = z.string().uuid().parse(tenantId);
+  const wanted = [...new Set(z.array(z.string().min(1)).parse(references))];
+  if (wanted.length === 0) return new Set();
+  const rows = await withTenant(tenant, (tx) =>
+    tx
+      .select({ reference: events.reference })
+      .from(events)
+      .where(and(eq(events.tenantId, tenant), inArray(events.reference, wanted))),
+  );
+  return new Set(rows.flatMap((row) => (row.reference === null ? [] : [row.reference])));
 }
 
 export async function readStream(tenantId: string, stream: string): Promise<EventView[]> {

@@ -1221,7 +1221,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(second.report.chain.planted).toEqual([]);
   });
 
-  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed — seven exceptions, every one open (addendum 1's numbers, addendum 2's fifth step, and W1's four cases, which owe none)", async () => {
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed, and the three events the fixture does not yet write (W2's fifth kind) — ten exceptions, every one open (addendum 1's numbers, addendum 2's fifth step, and W1's four cases, which owe none)", async () => {
     await setUp();
     await c1dRun("plant");
     const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
@@ -1263,6 +1263,13 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         ]),
       ).toEqual([
         ["supply", null, "positions-vs-settled"],
+        // W2's FIFTH KIND (R-22) FINDS WHAT W1 NOTICED: the fixture writes no events yet, so B's two
+        // decisions lack their `SettlementDecided` and its returned order its `OrderReturned` — the
+        // refused case's two first (one clock, the key's order), then the affirmed one's. W2 commit 9
+        // writes them, all but one.
+        ["event", c1dId("001b", "02"), null],
+        ["event", c1dId("001b", "02"), null],
+        ["event", c1dId("001b", "01"), null],
         ["evidence", reverted, "sender_affirmation"],
         ["revert", rejected, null],
         // TOM'S AFFIRMATION OF A STRANGER'S SETTLEMENT WAS THE PLATFORM'S ACT — his account is ours.
