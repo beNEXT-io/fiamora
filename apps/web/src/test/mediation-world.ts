@@ -137,7 +137,7 @@
  */
 import type { Pool } from "pg";
 import { moneyFromMinorUnits, multiplyMoney, post } from "@/modules/ledger";
-import { decidedReference, orderRefusedReference } from "@/modules/platform";
+import { decidedEventReference, decidedReference, orderRefusedReference, returnedEventReference } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 
 /** One test file's marks (rule 27). */
@@ -1404,7 +1404,7 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
           settlementId: desk.settlements[key].id, decisionId: decision.id, verdictId: desk.verdicts[decision.verdict].id, act: decision.act,
           reasonCode: decision.reason, seatId: priyaSeat, note: decision.note,
         }),
-        people.priya.id, `settlement.decided:${desk.settlements[key].id}`, decision.decidedAt,
+        people.priya.id, decidedEventReference(desk.settlements[key].id), decision.decidedAt,
       ],
     );
   }
@@ -1419,7 +1419,7 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
         orderId: refused.id, settlementId: desk.settlements.sRefused.id, decisionId: desk.decisions.sRefused.id,
         posting: orderRefusedReference(refused.id),
       }),
-      people.priya.id, `order.returned:${refused.id}`, desk.decisions.sRefused.decidedAt,
+      people.priya.id, returnedEventReference(refused.id), desk.decisions.sRefused.decidedAt,
     ],
   );
 }

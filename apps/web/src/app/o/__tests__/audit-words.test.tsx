@@ -39,7 +39,7 @@ import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { AUDIT_REFUSALS, type AuditView, readAudit, recordFinding, resolveDesk, settlementJudgmentReference } from "@/modules/platform";
+import { AUDIT_REFUSALS, type AuditView, decidedEventReference, readAudit, recordFinding, resolveDesk, settlementJudgmentReference } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { SRC, code, filesMatching } from "@/test/source-scan";
@@ -222,11 +222,16 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     const party = words(sectionOf(await open("tom", W.assets.b.id, { tab: "mediate", case: DS.sHeld.id }), "Case file"));
     expect(party).toContain("exceptions: not shown to a party");
     expect(party.join("\n")).not.toContain("the counterparty is new");
+    // ADDENDUM 2, #7: TOM'S ACCOUNT SENDS THE STRANGER'S sB2 — a party by his key on its legs, no order of his.
+    const onTheLeg = words(sectionOf(await open("tom", W.assets.b.id, { tab: "mediate", case: W.settlements.sB2.id }), "Case file"));
+    expect(onTheLeg).toContain("exceptions: not shown to a party");
+    expect(onTheLeg.join("\n")).not.toContain("UNKNOWN_COUNTERPARTY");
+    expect(onTheLeg.join("\n")).not.toContain("refusal without a completed revert");
   });
 
   it("(k) a decided case whose event was lost offers \"complete the decision\" — the control R-22 lacked", async () => {
     await ready();
-    await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, `settlement.decided:${DS.sAffirmed.id}`]);
+    await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, decidedEventReference(DS.sAffirmed.id)]);
     const html = await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sAffirmed.id });
     expect(buttonsIn(sectionOf(html, "Mediate"))).toContain("complete the decision");
     expect(words(sectionOf(html, "Case file")).some((l) => l.startsWith("event · ") && l.includes("SettlementDecided not recorded for decision"))).toBe(true);

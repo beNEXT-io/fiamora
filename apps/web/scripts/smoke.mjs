@@ -31,10 +31,10 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
-import { databaseName } from "./_gate-target.mjs";
+import { shellGateDatabaseThenEnv, verdict } from "./_gate-target.mjs";
 import { holdCursor } from "./_gateway-live.mjs";
 // MOVED, NOT COPIED (#PR6). `walkthrough.mjs` drives the same forms and the same
 // two-step sign-in; a second implementation of either would be two harnesses
@@ -58,7 +58,12 @@ import serverError from "../src/server-error.json" with { type: "json" };
 // this its cleanup silently found no MIGRATION_DATABASE_URL and skipped —
 // which is how nineteen "Smoke Market" rows accumulated in a dev database.
 // Same mechanism vitest.setup.ts uses: a Node built-in, no dotenv.
-if (existsSync(".env")) process.loadEnvFile(".env");
+//
+// AND THE SHELL'S NAME FOR THE GATE'S DATABASE IS TAKEN FIRST (W2 addendum 2,
+// #4; 5(g)): `loadEnvFile` sets only absent keys, so the value read before it
+// is the shell's — a line in a `.env` must never name a database for W2's
+// section to plant on. One definition of the order, with its own test.
+const SHELL_GATE_DATABASE = (shellGateDatabaseThenEnv() ?? "").trim();
 
 const PORT = Number(process.env.SMOKE_PORT ?? 3210);
 const MODE = process.argv.includes("--start") ? "start" : "dev";
@@ -2213,11 +2218,14 @@ try {
     // span no world or fixture uses (rule 27), and taken back before the
     // section ends. Every row the forms write goes with the run's tenant
     // (`sweepFixtures` — the owner's DELETE, which W2's ruling 1 keeps).
-    const gateNamed = (process.env.CHAIN_GATE_DATABASE ?? "").trim();
-    if (gateNamed === "" || gateNamed !== databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")) {
+    const gate =
+      SHELL_GATE_DATABASE === ""
+        ? { ok: false, reason: "the shell names no gate database" }
+        : verdict(SHELL_GATE_DATABASE, process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset", "from the shell or .env", false);
+    if (!gate.ok) {
       log(
-        "W2's auditor forms NOT driven: their asset needs an on-chain id, which smoke plants only on the database " +
-          "the shell names as the gate's (CHAIN_GATE_DATABASE) — `pnpm chain` and CI name it",
+        `W2's auditor forms NOT driven — ${gate.reason}. Their asset needs an on-chain id, which smoke plants only on ` +
+          "the database the shell names as the gate's — `pnpm chain` and CI name it",
       );
     } else {
       const w2Cursor = output.length;

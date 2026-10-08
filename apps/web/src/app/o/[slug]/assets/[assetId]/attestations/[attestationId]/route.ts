@@ -36,6 +36,8 @@ export async function GET(
         "Content-Type": "text/markdown; charset=utf-8",
         "Content-Disposition": `attachment; filename="${file.filename}"`,
         "Cache-Control": "private, no-store",
+        // THE AUDITOR'S WORDS, SERVED AS THE TYPE THEY ARE (W2 addendum 2, nit d) — never sniffed into another.
+        "X-Content-Type-Options": "nosniff",
       },
     });
   } catch (cause) {

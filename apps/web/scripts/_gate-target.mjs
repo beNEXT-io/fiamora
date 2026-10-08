@@ -23,6 +23,8 @@
  * Refusing the fall-through (rather than saying it) is PR 10's.
  */
 
+import { existsSync } from "node:fs";
+
 /** The database a URL points at — its path segment, and nothing else. */
 export function databaseName(url) {
   const pathname = new URL(url).pathname.replace(/^\//, "");
@@ -76,4 +78,19 @@ export function verdict(expected, url, source, underGate) {
       `Nothing was touched. Set the URLs to ${name} (services/chain/README.md, the scratch-database ` +
       `recipe) or name the database you mean.`,
   };
+}
+
+/**
+ * THE SHELL'S NAME FOR THE GATE'S DATABASE, TAKEN BEFORE `.env` LOADS (5(g);
+ * W2 addendum 2, #4). `process.loadEnvFile` sets only absent keys, so what
+ * `CHAIN_GATE_DATABASE` holds before the load is the shell's — and a line in
+ * a file must never be able to name a database for a sweep or a plant. Reads
+ * the shell's value, THEN loads the file, and returns the shell's value or
+ * undefined. `db-replay.mjs` and the fixture take it this way inline; smoke
+ * takes it through here, so the order is one definition a test can run.
+ */
+export function shellGateDatabaseThenEnv(file = ".env") {
+  const named = process.env.CHAIN_GATE_DATABASE;
+  if (existsSync(file)) process.loadEnvFile(file);
+  return named;
 }

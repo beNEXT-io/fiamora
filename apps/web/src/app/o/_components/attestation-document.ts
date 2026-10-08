@@ -26,8 +26,19 @@ export function renderAttestation(facts: AttestationFacts): string {
   const block = view.cursor === null ? "not recorded" : view.cursor.block.toString();
   const subject = (x: AuditException) =>
     x.settlementRef ? truncate(x.settlementRef) : x.accountKey ? `holder ${truncate(x.accountKey)}` : "the asset";
-  const inScope = (x: AuditException) =>
-    [x.kind, subject(x), x.status, ...(x.latest ? [`${x.latest.by} · ${stamp(x.latest.at)} UTC — "${x.latest.note}"`] : [])].join(" · ");
+  // THE AUDITOR'S OWN WORDS, FENCED (W2 addendum 2, nit b): a note or the
+  // finding goes inside a ```text block, its fence longer than any run of
+  // backticks within, so a blank line or a `##` inside can forge no structure.
+  // The sum is still of the bytes.
+  const fenced = (text: string): string[] => {
+    const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
+    const fence = "`".repeat(Math.max(3, longest + 1));
+    return [`${fence}text`, ...text.split("\n"), fence];
+  };
+  const inScope = (x: AuditException): string[] => [
+    [x.kind, subject(x), x.status, ...(x.latest ? [`${x.latest.by} · ${stamp(x.latest.at)} UTC — note:`] : [])].join(" · "),
+    ...(x.latest ? fenced(x.latest.note) : []),
+  ];
   const lines = [
     `# Attestation — ${facts.assetName}`,
     "",
@@ -36,11 +47,11 @@ export function renderAttestation(facts: AttestationFacts): string {
     ...auditFileSections(view, facts.at).flatMap((section) => [`## ${section.heading}`, "", ...section.lines, ""]),
     "## Exceptions in scope",
     "",
-    ...(view.exceptions.length === 0 ? ["none in scope"] : view.exceptions.map(inScope)),
+    ...(view.exceptions.length === 0 ? ["none in scope"] : view.exceptions.flatMap(inScope)),
     "",
     "## Finding",
     "",
-    facts.finding,
+    ...fenced(facts.finding),
     "",
     `rendered from the record at ${clock}; the Audit tab prints this file's SHA-256`,
   ];

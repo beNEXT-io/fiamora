@@ -49,16 +49,20 @@ import {
   AuditRefusal,
   type Desk,
   attest,
+  attestationEventReference,
   attestationRefusal,
   attestationResults,
+  decidedEventReference,
+  exceptionEventReference,
   exceptionKey,
   listAttestations,
   listMediationQueue,
   readAudit,
   readCaseFile,
-  readMediatorExceptions,
+  readMediatorExceptionsForTests,
   recordFinding,
   resolveDesk,
+  returnedEventReference,
   setExceptionStatus,
 } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
@@ -185,12 +189,13 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       });
     });
 
-    it("a tie on the clock is broken by id — the larger rules", async () => {
-      // STAGED AS THE OWNER: two rows on one key at one instant, the larger id the closing one.
+    it("a tie on the clock is broken by id — the larger rules, and the history reads in that order (addendum 2, #6: planted to lose without it)", async () => {
+      // STAGED AS THE OWNER: two rows on one key at one instant, the larger id the closing one — and
+      // INSERTED FIRST, so the read's own plan returns them backwards unless the tie-break is applied.
       const seat = await liveSeat(owner, W, "e", "tom", "auditor");
       const key = `revert:${S.sE4.id}:sender`;
       const at = new Date();
-      for (const [id, status] of [["a7e57a02-00ee-4000-8000-000000000001", "explained"], ["a7e57a02-00ee-4000-8000-000000000002", "closed"]] as const) {
+      for (const [id, status] of [["a7e57a02-00ee-4000-8000-000000000002", "closed"], ["a7e57a02-00ee-4000-8000-000000000001", "explained"]] as const) {
         await owner.query(
           `insert into exceptions (id, tenant_id, asset_id, key, kind, settlement_id, status, note, seat_id, user_id, created_at)
            values ($1, $2, $3, $4, 'revert', $5, $6, 'staged at one instant', $7, $8, $9)`,
@@ -200,7 +205,11 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       const e = await readAudit(await deskOf("tom"), W.assets.e.id);
       if (!e.tokenised) throw new Error("E is tokenised");
       // BY ITS KEY: the two staged rows carry no events, so each also raises its own `event:row:` (ruling 11) on sE4.
-      expect(e.exceptions.find((x) => x.key === key)).toMatchObject({ key, status: "closed" });
+      expect(e.exceptions.find((x) => x.key === key)).toMatchObject({
+        key,
+        status: "closed",
+        history: [{ id: "a7e57a02-00ee-4000-8000-000000000001", status: "explained" }, { id: "a7e57a02-00ee-4000-8000-000000000002", status: "closed" }],
+      });
     });
 
     it("a row on a key the checks no longer raise is history, with its own clock — never dropped", async () => {
@@ -218,6 +227,30 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       if (!e.tokenised) throw new Error("E is tokenised");
       expect(e.exceptions.map((x) => x.settlementId)).not.toContain(S.sE5.id);
       expect(e).toMatchObject({ exceptionHistory: [{ key, status: "explained", note: "the harvest is behind", by: "Tom T." }] });
+    });
+
+    it("addendum 2, #2 — on a key the checks no longer raise, the NEWEST row rules: explained then closed, a second close is refused, a reopen admitted", async () => {
+      const tom = await deskOf("tom");
+      const actor = { actorUserId: W.people.tom.id };
+      // A real key, explained and then closed — then the fact ceases: sE3's missing mediator step arrives, staged as the owner.
+      const key = `evidence:${S.sE3.id}:mediator_affirmation`;
+      await setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "explained", note: "the mediator's leg is late" });
+      await setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "closed", note: "accepted as late" });
+      const hash = Buffer.from("cd".repeat(32), "hex");
+      await owner.query(
+        `insert into chain_evidence (tenant_id, settlement_id, step, extrinsic_hash, block_number, block_hash, events, observed_at, created_at)
+         values ($1, $2, 'mediator_affirmation', $3, 8000391, $3, 'MediatorAffirmed', now(), now())`,
+        [W.tenants.halford.id, S.sE3.id, hash],
+      );
+      const e = await readAudit(tom, W.assets.e.id);
+      if (!e.tokenised) throw new Error("E is tokenised");
+      expect(e.exceptions.map((x) => x.key)).not.toContain(key);
+      // HISTORY, NEWEST FIRST: the decoy is the order a gate reading the wrong end would trip on.
+      expect(e.exceptionHistory.filter((row) => row.key === key).map((row) => row.status)).toEqual(["closed", "explained"]);
+      const before = await footprint();
+      expect(await refusalOf(setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "closed", note: "again" }))).toBe("already");
+      expect(await footprint()).toEqual(before);
+      await expect(setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "open", note: "the late leg needs a look" })).resolves.toMatchObject({ key, status: "open" });
     });
 
     it("refuses a status equal to the latest, and a key nobody raised that no recording row carries (ruling 2) — nothing written", async () => {
@@ -256,13 +289,15 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       const tom = await deskOf("tom");
       const before = await footprint();
       const actor = { actorUserId: W.people.tom.id };
+      // ADDENDUM 2, NIT (f): G has nothing on chain — the tab says "Not tokenised", and the act says so too.
+      expect(await refusalOf(recordFinding(tom, W.assets.g.id, { ...actor, subject: { kind: "asset" }, note: "x" }))).toBe("not-tokenised");
       expect(await refusalOf(recordFinding(tom, W.assets.d.id, { ...actor, subject: { kind: "settlement", settlementId: S.sE1.id }, note: "x" }))).toBe("not-this-asset");
       expect(await refusalOf(recordFinding(tom, W.assets.d.id, { ...actor, subject: { kind: "holder", accountKey: hex(W.keys.riverside) }, note: "x" }))).toBe("not-a-holder");
       expect(await footprint()).toEqual(before);
     });
 
-    it("ruling 13 — the mediator's count leaves out the exceptions on the viewer's own settlements", async () => {
-      // STAGED: Tom a mediator on D too — the party to sD1, whose one open finding is about his own settlement.
+    it("ruling 13 and addendum 2, #1 — the mediator's count leaves out the exceptions on the viewer's own settlements AND on the viewer's own holder key, a lost event's shadow with them", async () => {
+      // STAGED: Tom a mediator on D too — the party to sD1, and the holder whose key the finding above names.
       await owner.query(
         `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $4) on conflict do nothing`,
         [W.tenants.halford.id, W.assets.d.id, W.people.tom.id, W.people.martin.id],
@@ -270,10 +305,17 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       desks.delete("tom");
       const d = await readAudit(await deskOf("tom"), W.assets.d.id);
       if (!d.tokenised) throw new Error("D is tokenised");
+      const tomsKey = hex(W.keys.tom);
       const openOnD = d.exceptions.filter((x) => x.status !== "closed").length;
-      const onTomsOwn = d.exceptions.filter((x) => x.status !== "closed" && x.settlementId === S.sD1.id).length;
-      expect(onTomsOwn, "the decoy: an open exception on Tom's own settlement").toBeGreaterThan(0);
+      const onTomsOwn = d.exceptions.filter((x) => x.status !== "closed" && (x.settlementId === S.sD1.id || x.accountKey === tomsKey)).length;
+      expect(d.exceptions.some((x) => x.status !== "closed" && x.settlementId === S.sD1.id), "the decoy: an open exception on Tom's own settlement").toBe(true);
+      const onTomsKey = d.exceptions.find((x) => x.status !== "closed" && x.kind === "finding" && x.accountKey === tomsKey);
+      expect(onTomsKey, "the decoy: an open finding on Tom's own holder key").toBeDefined();
       expect(await listMediationQueue(await deskOf("martin"), W.assets.d.id, W.people.martin.id)).toMatchObject({ openExceptions: openOnD });
+      expect(await listMediationQueue(await deskOf("tom"), W.assets.d.id, W.people.tom.id)).toMatchObject({ openExceptions: openOnD - onTomsOwn });
+      // ITS LOST EVENT'S SHADOW IS HIS TOO: the finding's event taken back as the owner — Martin counts the shadow, Tom does not.
+      await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, exceptionEventReference(onTomsKey!.key.slice("finding:".length))]);
+      expect(await listMediationQueue(await deskOf("martin"), W.assets.d.id, W.people.martin.id)).toMatchObject({ openExceptions: openOnD + 1 });
       expect(await listMediationQueue(await deskOf("tom"), W.assets.d.id, W.people.tom.id)).toMatchObject({ openExceptions: openOnD - onTomsOwn });
       // OPEN AND EXPLAINED COUNT; CLOSED DOES NOT (§4.10): the asset's own finding closed, the count one less.
       const onAsset = d.exceptions.find((x) => x.kind === "finding" && x.settlementId === null && x.accountKey === null);
@@ -288,7 +330,7 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       for (const asset of ["d", "e"] as const) {
         const audit = await readAudit(await deskOf("tom"), W.assets[asset].id);
         if (!audit.tokenised) throw new Error(`${asset} is tokenised`);
-        const mediated = await readMediatorExceptions(await deskOf("martin"), W.assets[asset].id);
+        const mediated = await readMediatorExceptionsForTests(await deskOf("martin"), W.assets[asset].id);
         expect(mediated.map((x) => [exceptionKey(x), x.status]), asset).toEqual(audit.exceptions.map((x) => [exceptionKey(x), x.status]));
       }
     });
@@ -299,7 +341,7 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       const priya = await deskOf("priya");
       const events = async () =>
         (await owner.query<{ reference: string }>(`select reference from events where tenant_id = $1 and reference = any($2::text[])`, [
-          W.tenants.halford.id, [`settlement.decided:${DS.sAffirmed.id}`, `order.returned:${W.desk.orders.oRefused.id}`],
+          W.tenants.halford.id, [decidedEventReference(DS.sAffirmed.id), returnedEventReference(W.desk.orders.oRefused.id)],
         ])).rows.length;
       expect(await events(), "the world records both").toBe(2);
       const keysOnB = async () => {
@@ -311,7 +353,7 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       // STAGED AS THE OWNER: both lost.
       const saved = (
         await owner.query(`delete from events where tenant_id = $1 and reference = any($2::text[]) returning *`, [
-          W.tenants.halford.id, [`settlement.decided:${DS.sAffirmed.id}`, `order.returned:${W.desk.orders.oRefused.id}`],
+          W.tenants.halford.id, [decidedEventReference(DS.sAffirmed.id), returnedEventReference(W.desk.orders.oRefused.id)],
         ])
       ).rows;
       try {
@@ -332,7 +374,7 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       const attested = await attest(priya, W.assets.b.id, { ...actor, periodFrom: "2026-10-01", periodTo: today(), finding: "one finding, open" }, stub([]));
       // STAGED: both events lost.
       await owner.query(`delete from events where tenant_id = $1 and reference = any($2::text[])`, [
-        W.tenants.halford.id, [`exception:${finding.rowId}`, `attestation:${attested.attestationId}`],
+        W.tenants.halford.id, [exceptionEventReference(finding.rowId), attestationEventReference(attested.attestationId)],
       ]);
       const b = await readAudit(priya, W.assets.b.id);
       if (!b.tokenised) throw new Error("B is tokenised");
@@ -340,10 +382,10 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
         [`event:row:${finding.rowId}`, `event:attestation:${attested.attestationId}`].sort(),
       );
       // A READ HEALS NOTHING (A-1); THE NEXT ACT HEALS BOTH, in each row's author's name.
-      expect(await eventsOf(`exception:${finding.rowId}`)).toEqual([]);
+      expect(await eventsOf(exceptionEventReference(finding.rowId))).toEqual([]);
       await setExceptionStatus(priya, W.assets.b.id, { ...actor, key: finding.key, status: "explained", note: "the investor was known to the registrar" });
-      expect(await eventsOf(`exception:${finding.rowId}`)).toMatchObject([{ type: "ExceptionRecorded", stream: `settlement:${DS.sAffirmed.id}`, actor_user_id: W.people.priya.id }]);
-      expect(await eventsOf(`attestation:${attested.attestationId}`)).toMatchObject([{ type: "AssetAttested", stream: `asset:${W.assets.b.id}` }]);
+      expect(await eventsOf(exceptionEventReference(finding.rowId))).toMatchObject([{ type: "ExceptionRecorded", stream: `settlement:${DS.sAffirmed.id}`, actor_user_id: W.people.priya.id }]);
+      expect(await eventsOf(attestationEventReference(attested.attestationId))).toMatchObject([{ type: "AssetAttested", stream: `asset:${W.assets.b.id}` }]);
       const after = await readAudit(priya, W.assets.b.id);
       if (!after.tokenised) throw new Error("B is tokenised");
       expect(after.exceptions.filter((x) => x.kind === "event")).toEqual([]);
@@ -389,6 +431,10 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       expect(attestationRefusal({ ...ok, periodFrom: "2026-10-07", periodTo: "2026-10-07" })).toBeNull();
       expect(attestationRefusal({ ...ok, periodFrom: "2026-10-08", periodTo: "2026-10-07" })).toBe("period");
       expect(attestationRefusal({ ...ok, periodTo: "2026-10-09" })).toBe("period");
+      // ADDENDUM 2, NIT (c): a real calendar date, or the period's sentence — never a fault at the insert.
+      expect(attestationRefusal({ ...ok, periodFrom: "2026-02-30", periodTo: "2026-03-01" })).toBe("period");
+      expect(attestationRefusal({ ...ok, periodFrom: "2026-09-01", periodTo: "2026-09-31" })).toBe("period");
+      expect(attestationRefusal({ ...ok, periodFrom: "2026-13-01", periodTo: "2026-10-07" })).toBe("period");
       expect(attestationRefusal({ ...ok, finding: "   " })).toBe("finding-required");
       expect(attestationRefusal({ ...ok, cursor: null })).toBe("no-cursor");
     });
@@ -413,11 +459,23 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       expect(row.exceptions).toEqual(
         expect.arrayContaining([expect.objectContaining({ kind: "finding", status: "open", settlementRef: S.sD1.ref })]),
       );
-      expect(await eventsOf(`attestation:${done.attestationId}`)).toMatchObject([
+      expect(await eventsOf(attestationEventReference(done.attestationId))).toMatchObject([
         { type: "AssetAttested", stream: `asset:${W.assets.d.id}`, actor_user_id: W.people.tom.id, payload: { attestationId: done.attestationId, block: CURSOR.toString(), documentSha256: done.documentSha256 } },
       ]);
       const listed = await listAttestations(tom, W.assets.d.id);
       expect(listed[0]).toMatchObject({ id: done.attestationId, block: CURSOR, by: "Tom T.", documentSha256: done.documentSha256 });
+    });
+
+    it("addendum 2, #3 — heal, then read: an attestation made while an auditor row's event is lost freezes no event exception for it, and the event stands before the attestation's clock", async () => {
+      const tom = await deskOf("tom");
+      const found = await recordFinding(tom, W.assets.d.id, { actorUserId: W.people.tom.id, subject: { kind: "asset" }, note: "the heal comes first" });
+      await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, exceptionEventReference(found.rowId)]);
+      const done = await attest(tom, W.assets.d.id, { actorUserId: W.people.tom.id, periodFrom: "2026-10-01", periodTo: today(), finding: "healed first" }, stub([]));
+      const { rows } = await owner.query<{ exceptions: { key: string }[]; created_at: Date }>(`select exceptions, created_at from attestations where id = $1`, [done.attestationId]);
+      expect(rows[0]!.exceptions.map((x) => x.key)).not.toContain(`event:row:${found.rowId}`);
+      const healed = await owner.query<{ created_at: Date }>(`select created_at from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, exceptionEventReference(found.rowId)]);
+      expect(healed.rows).toHaveLength(1);
+      expect(healed.rows[0]!.created_at.getTime()).toBeLessThanOrEqual(rows[0]!.created_at.getTime());
     });
 
     it("a blank finding is refused at the act — nothing written", async () => {
@@ -480,13 +538,13 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
   });
 
   describe("(n) a read writes nothing", () => {
-    it("readAudit, readMediatorExceptions, readCaseFile and listMediationQueue leave every count as it was", async () => {
+    it("readAudit, the mediator's exceptions (the test seam), readCaseFile and listMediationQueue leave every count as it was", async () => {
       const before = await footprint();
       const verdicts = async () => (await owner.query<{ n: number }>(`select count(*)::int as n from verdicts where tenant_id = $1`, [W.tenants.halford.id])).rows[0]?.n;
       const verdictsBefore = await verdicts();
       await readAudit(await deskOf("tom"), W.assets.d.id);
       await readAudit(await deskOf("priya"), W.assets.b.id);
-      await readMediatorExceptions(await deskOf("martin"), W.assets.e.id);
+      await readMediatorExceptionsForTests(await deskOf("martin"), W.assets.e.id);
       await readCaseFile(await deskOf("priya"), W.assets.b.id, DS.sReferred.id, W.people.priya.id);
       await listMediationQueue(await deskOf("priya"), W.assets.b.id, W.people.priya.id);
       expect(await footprint()).toEqual(before);

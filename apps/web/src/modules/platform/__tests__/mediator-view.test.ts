@@ -30,7 +30,16 @@
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { type Desk, completeDecided, readCaseFile, recordFinding, resolveDesk, settlementJudgmentReference } from "@/modules/platform";
+import {
+  type Desk,
+  completeDecided,
+  decidedEventReference,
+  listMediationQueue,
+  readCaseFile,
+  recordFinding,
+  resolveDesk,
+  settlementJudgmentReference,
+} from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
@@ -154,8 +163,22 @@ describe.runIf(UNDER_GATE)("the mediator's side of W2 (SPEC-0005 W2) — under t
       expect(await fileFor("tom", DS.sHeld.id)).toMatchObject({ exceptions: "withheld" });
     });
 
+    it("addendum 2, #7 — a party is also a viewer whose own account is on the settlement's legs: Tom, on the stranger's settlement he sent from, reads its exceptions withheld and no grounds", async () => {
+      // TOM MEDIATES B, AND HIS ACCOUNT SENDS sB2's ONE LEG — an external settlement, no order of his.
+      const tom = await fileFor("tom", W.settlements.sB2.id);
+      expect(tom).toMatchObject({ party: true, exceptions: "withheld" });
+      expect(tom?.settlementVerdict).toMatchObject({ reasons: [], withheld: true });
+      // AND THE QUEUE SAYS THE SAME OF HIS ROW: a party's, its grounds withheld — one rule in both reads.
+      const row = (await listMediationQueue(await deskOf("tom"), B, W.people.tom.id)).rows.find((r) => r.settlementId === W.settlements.sB2.id);
+      expect(row).toMatchObject({ party: true, verdict: { reasons: [], withheld: true } });
+      // THE CONTROL: Priya, no party, reads them — so their absence for Tom is an absence of something that renders.
+      const priya = await fileFor("priya", W.settlements.sB2.id);
+      expect(priya).toMatchObject({ party: false });
+      expect(Array.isArray(priya?.exceptions) && priya.exceptions.length > 0, "the stranger's settlement carries exceptions").toBe(true);
+    });
+
     it("a decided case whose SettlementDecided was lost offers the control; its press writes the event once, and the control goes", async () => {
-      const reference = `settlement.decided:${DS.sAffirmed.id}`;
+      const reference = decidedEventReference(DS.sAffirmed.id);
       // STAGED AS THE OWNER: the decision's event lost. Nothing else is owed on sAffirmed.
       await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, reference]);
       expect(await fileFor("priya", DS.sAffirmed.id)).toMatchObject({ act: { kind: "complete" } });

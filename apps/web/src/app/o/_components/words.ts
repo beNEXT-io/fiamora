@@ -11,7 +11,7 @@ import { judgedPhrase, raisedLine, stamp } from "@/app/signed-in/issuance/_compo
 import { CHAIN_STATUS_WORDS, truncate } from "@/app/signed-in/issuance/_components/shared";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
-import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount } from "@/modules/platform";
+import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, latestOf } from "@/modules/platform";
 import type {
   CaseException,
   AssetOffering,
@@ -125,6 +125,8 @@ export const REASON_WORDS: Record<DecisionReasonCode | HoldReasonCode, string> =
  */
 export const PARTY_WORDS = {
   decision: "decision: recorded — the grounds are not shown to a party",
+  // W2 ADDENDUM 2, NIT (a): a dead attempt's run, to a party — that it is recorded, and nothing of it.
+  settlementVerdict: "settlement-time verdict: recorded — the grounds are not shown to a party",
   grounds: "the grounds are not shown to a party",
   reason: "the reason is not shown to a party",
   reasons: "not shown to a party",
@@ -521,7 +523,10 @@ export function caseFileView(file: CaseFile): CaseFileView {
       file.settlementVerdict
         ? file.recordedRunBinds
           ? // RULING 8: a second run an attempt that did not complete left recorded — the run any decision converges on.
-            `settlement-time verdict: ${verdictWords(file.settlementVerdict)} · recorded ${stamp(file.settlementVerdict.recordedAt)} UTC by an attempt that did not complete — this run binds any decision (R-21)`
+            // To a party, that it is recorded and nothing of it (W2 addendum 2, nit a) — as their decision line is.
+            file.party
+            ? PARTY_WORDS.settlementVerdict
+            : `settlement-time verdict: ${verdictWords(file.settlementVerdict)} · recorded ${stamp(file.settlementVerdict.recordedAt)} UTC by an attempt that did not complete — this run binds any decision (R-21)`
           : `settlement-time verdict: ${verdictWords(file.settlementVerdict)}`
         : file.referral.kind === "referred"
           ? CASE_WORDS.notJudgedReferred
@@ -962,7 +967,7 @@ function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLine
   };
   // WHO ACTED LAST, AND WHY — a finding's recording carries no note of its own: its note is its detail.
   const latestWords = (x: AuditException): string[] => {
-    const last = x.history.at(-1);
+    const last = latestOf(x.history);
     if (!x.latest || !last) return [];
     const act = exceptionActOf(last);
     return [`${act} by ${x.latest.by} (auditor) · ${stamp(x.latest.at)} UTC${act === "recorded" ? "" : ` — "${x.latest.note}"`}`];

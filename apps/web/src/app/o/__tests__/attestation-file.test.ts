@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { type AttestationFacts, attest, readAudit, resolveDesk } from "@/modules/platform";
+import { type AttestationFacts, attest, readAudit, recordFinding, resolveDesk } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { mediationWorld, plantMediationWorld, sweepMediationWorld } from "@/test/mediation-world";
@@ -112,7 +112,8 @@ describe.runIf(UNDER_GATE)("the attestation's file (SPEC-0005 W2, decoy g) — u
     expect(row.document.startsWith(`# Attestation — ${W.assets.d.name}\n`)).toBe(true);
     expect(row.document).toContain(`attestation ${first.attestationId}`);
     expect(row.document).toContain(`block ${CURSOR.toString()}`);
-    expect(row.document).toContain("## Finding\n\nfirst attestation of D: two settled, both covered; nothing missing\n");
+    // THE FINDING FENCED (W2 addendum 2, nit b — declared): the auditor's words inside a ```text block.
+    expect(row.document).toContain("## Finding\n\n```text\nfirst attestation of D: two settled, both covered; nothing missing\n```\n");
     expect(row.document.endsWith(`rendered from the record at ${row.created_at.toISOString().slice(0, 16).replace("T", " ")} UTC; the Audit tab prints this file's SHA-256\n`)).toBe(true);
   });
 
@@ -142,6 +143,8 @@ describe.runIf(UNDER_GATE)("the attestation's file (SPEC-0005 W2, decoy g) — u
     expect(response.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
     expect(response.headers.get("content-disposition")).toBe(`attachment; filename="attestation-w2-file-audit-ordinaries-${row.block}.md"`);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
+    // ADDENDUM 2, NIT (d): the auditor's words are served as the type they are, never sniffed into another.
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
   it("ruling 4 — refused without a word: no session 401; no auditor seat 404; another asset's attestation 404; an id that is not one 404", async () => {
@@ -151,6 +154,46 @@ describe.runIf(UNDER_GATE)("the attestation's file (SPEC-0005 W2, decoy g) — u
     // TOM AUDITS E TOO — but this attestation is D's.
     expect((await get("tom", W.assets.e.id, first.attestationId)).status).toBe(404);
     expect((await get("tom", W.assets.d.id, "not-a-uuid")).status).toBe(404);
+  });
+
+  it("addendum 2, nit (b) — the auditor's words are fenced: a note or a finding carrying a heading forges none", async () => {
+    await setUp();
+    const tom = await resolveDesk(W.people.tom.id, SLUG);
+    await recordFinding(tom, W.assets.d.id, { actorUserId: W.people.tom.id, subject: { kind: "asset" }, note: "a note\n\n## forged\n\nwith a heading inside" });
+    const done = await attest(
+      tom,
+      W.assets.d.id,
+      { actorUserId: W.people.tom.id, periodFrom: "2026-10-01", periodTo: today(), finding: "a finding\n\n## forged too\n```\n## and out of a fence" },
+      renderAttestation,
+    );
+    const row = await rowOf(done.attestationId);
+    // THE DOCUMENT'S HEADINGS, read as Markdown reads them: outside any fence, and only the renderer's own.
+    const headings: string[] = [];
+    let fence: string | null = null;
+    for (const line of row.document.split("\n")) {
+      if (fence !== null) {
+        if (line.trim().startsWith(fence) && /^`+$/.test(line.trim())) fence = null;
+        continue;
+      }
+      const opens = line.match(/^(`{3,})/);
+      if (opens) {
+        fence = opens[1]!;
+        continue;
+      }
+      if (line.startsWith("#")) headings.push(line);
+    }
+    expect(headings).toEqual([
+      `# Attestation — ${W.assets.d.name}`,
+      "## Cap table",
+      "## Supply check",
+      "## Verdict coverage",
+      "## Evidence completeness",
+      "## Exceptions in scope",
+      "## Finding",
+    ]);
+    // THE WORDS ARE KEPT — inside their fences — and the sum is still of the bytes.
+    expect(row.document).toContain("## forged too");
+    expect(row.document_sha256).toBe(sha256(row.document));
   });
 
   it("(n) a read of the file writes nothing", async () => {

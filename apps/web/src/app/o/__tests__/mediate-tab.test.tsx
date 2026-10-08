@@ -342,6 +342,26 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     expect(JSON.stringify(view), "the cause is the log's, not the reader's").not.toContain("c2a5e002 probe");
   });
 
+  it("addendum 2, nit (a) — a dead attempt's binding run, to a party: that it is recorded, and nothing of it; to a mediator, ruling 8's line", () => {
+    const run: CaseVerdict = {
+      id: "c2a5e002-00ee-4000-8000-000000000004",
+      action: "SETTLE",
+      allowed: false,
+      reasons: [],
+      withheld: true,
+      rulesetVersion: "c2.1",
+      recordedAt: new Date(0),
+    };
+    const dead = { ...handFile(run), recordedRunBinds: true, decision: null };
+    const party = caseFileView({ ...dead, party: true }).facts;
+    expect(party).toContain("settlement-time verdict: recorded — the grounds are not shown to a party");
+    expect(party.join("\n"), "no word of the attempt, its run or its outcome").not.toMatch(/binds any decision|did not complete|refused|SETTLE/);
+    // THE CONTROL: the mediator who is no party reads ruling 8's line — so its absence for the party is an absence of something that renders.
+    const seen: CaseVerdict = { id: run.id, action: run.action, allowed: run.allowed, reasons: ["SUBJECT_NOT_VERIFIED"], rulesetVersion: run.rulesetVersion, recordedAt: run.recordedAt };
+    const mediator = caseFileView({ ...dead, party: false, settlementVerdict: seen }).facts;
+    expect(mediator.some((line) => line.endsWith("by an attempt that did not complete — this run binds any decision (R-21)"))).toBe(true);
+  });
+
   it("(c) a settlement raised by others — one verdict, no order, and the chain's answer beside ours; the refused one still reads as the operator's panel says it", async () => {
     const html = await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate", case: S.sB2.id });
     const said = words(html);

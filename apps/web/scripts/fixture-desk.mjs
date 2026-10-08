@@ -1796,6 +1796,20 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
   }
 }
 
+/*
+ * THE EVENT CHECK'S FOUR REFERENCES — RULE 9, FLAGGED (W2 addendum 2, #5): this
+ * file runs under plain node, outside `typecheck`, and cannot import
+ * `platform`'s TypeScript — so it carries ONE literal of each, whose sources are
+ * `decidedEventReference`, `returnedEventReference`, `exceptionEventReference`
+ * and `attestationEventReference` (`src/modules/platform/index.ts`), used by the
+ * plant and the sweep alike. `fixture-desk.test.mjs` pins every planted event
+ * against those definitions (W1's #10 pattern).
+ */
+const decidedEventReference = (settlementId) => `settlement.decided:${settlementId}`;
+const returnedEventReference = (orderId) => `order.returned:${orderId}`;
+const exceptionEventReference = (rowId) => `exception:${rowId}`;
+const attestationEventReference = (attestationId) => `attestation:${attestationId}`;
+
 /**
  * W2 — B'S AUDITOR'S TWO WRITES AND THE EVENTS THE FIXTURE NEVER WROTE (SPEC-0005
  * W2 §7, decoy (m)), planted inside the chain layer's own transaction, found
@@ -1862,7 +1876,7 @@ async function plantW2Rows(client, fixture, { report, one, settle, ours }) {
           settlementId: c.id, decisionId: decided.id, verdictId: decided.verdict_id, act: c.decision.act,
           reasonCode: c.decision.reasonCode, seatId: decided.seat_id, note: c.decision.note,
         },
-        actorUserId: decided.user_id, reference: `settlement.decided:${c.id}`, createdAt: c.decision.decidedAt,
+        actorUserId: decided.user_id, reference: decidedEventReference(c.id), createdAt: c.decision.decidedAt,
       },
       `event SettlementDecided for the ${c.key} · W1 settlement`,
     );
@@ -1871,7 +1885,7 @@ async function plantW2Rows(client, fixture, { report, one, settle, ours }) {
         {
           id: w2.returned[c.key], stream: `order:${c.order.id}`, type: "OrderReturned",
           payload: { orderId: c.order.id, settlementId: c.id, decisionId: decided.id, posting: `order.refused:${c.order.id}` },
-          actorUserId: decided.user_id, reference: `order.returned:${c.order.id}`, createdAt: c.revertedAt,
+          actorUserId: decided.user_id, reference: returnedEventReference(c.order.id), createdAt: c.revertedAt,
         },
         `event OrderReturned for the ${c.key} · W1 order`,
       );
@@ -1903,7 +1917,7 @@ async function plantW2Rows(client, fixture, { report, one, settle, ours }) {
         exceptionId: row.id, key, kind: "revert", status: "explained", note: row.note,
         assetId: asset.id, accountKey: null, seatId: seat.id, recordedAt: row.createdAt,
       },
-      actorUserId: priya.id, reference: `exception:${row.id}`, createdAt: row.createdAt,
+      actorUserId: priya.id, reference: exceptionEventReference(row.id), createdAt: row.createdAt,
     },
     `event ExceptionStatusSet for ${key}`,
   );
@@ -1930,7 +1944,7 @@ async function plantW2Rows(client, fixture, { report, one, settle, ours }) {
         attestationId: attested.id, block: attested.block, periodFrom: attested.periodFrom, periodTo: attested.periodTo,
         documentSha256, attestedAt: attested.createdAt,
       },
-      actorUserId: priya.id, reference: `attestation:${attested.id}`, createdAt: attested.createdAt,
+      actorUserId: priya.id, reference: attestationEventReference(attested.id), createdAt: attested.createdAt,
     },
     `event AssetAttested for the attestation of ${asset.name}`,
   );
@@ -2120,14 +2134,12 @@ export async function sweepChainLayer(client, fixture) {
   // history — B is audited only while this layer tokenises it — so its rows
   // go by the asset, and their events by their references below.
   const w2 = chain.w2;
-  const auditorReferences = (
-    await client.query(
-      `select 'exception:' || id::text as reference from exceptions where asset_id = $1 or settlement_id = any($2::uuid[])
-       union all
-       select 'attestation:' || id::text from attestations where asset_id = $1`,
-      [asset.id, settlementIds],
-    )
-  ).rows.map((row) => row.reference);
+  const auditorReferences = [
+    ...(await client.query(`select id from exceptions where asset_id = $1 or settlement_id = any($2::uuid[])`, [asset.id, settlementIds])).rows.map((row) =>
+      exceptionEventReference(row.id),
+    ),
+    ...(await client.query(`select id from attestations where asset_id = $1`, [asset.id])).rows.map((row) => attestationEventReference(row.id)),
+  ];
   await remove("exceptions", `delete from exceptions where asset_id = $1 or settlement_id = any($2::uuid[])`, [asset.id, settlementIds]);
   await remove("attestations", `delete from attestations where asset_id = $1`, [asset.id]);
   // W1's DESK ROWS NEXT: a decision names a verdict and a seat, a hold a seat,
@@ -2157,6 +2169,10 @@ export async function sweepChainLayer(client, fixture) {
   // AND W2's (§7): the events the layer now writes — the pin's, the decisions',
   // the returned order's, the auditor's rows' — on the layer's streams or by
   // their references, and whatever a person's act wrote on those streams.
+  // `asset:<B>` GOES WHOLE (W2 addendum 2, nit i): the attestation's event and
+  // an asset-level finding's stream there — and so would an app-created B's
+  // `AssetCreated`, were the fixture ever to adopt one. Confined, as the whole
+  // layer is, by its refusals: never where a gateway watches or has written.
   const layerStreams = [
     ...layerSettlements.map((id) => `settlement:${id}`),
     ...orderIds.map((id) => `order:${id}`),
@@ -2165,9 +2181,9 @@ export async function sweepChainLayer(client, fixture) {
   ];
   const layerReferences = [
     `offering.published:${w1.offering.id}`,
-    ...w1.cases.flatMap((c) => [`settlement.decided:${c.id}`, `order.returned:${c.order.id}`]),
-    `exception:${w2.explained.id}`,
-    `attestation:${w2.attestation.id}`,
+    ...w1.cases.flatMap((c) => [decidedEventReference(c.id), returnedEventReference(c.order.id)]),
+    exceptionEventReference(w2.explained.id),
+    attestationEventReference(w2.attestation.id),
     ...auditorReferences,
   ];
   await remove("events", `delete from events where tenant_id = $1 and (stream = any($2::text[]) or reference = any($3::text[]))`, [

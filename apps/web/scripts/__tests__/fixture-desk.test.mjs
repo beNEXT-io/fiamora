@@ -64,8 +64,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   DeskRefusal,
+  attestationEventReference,
   attestationResults,
+  decidedEventReference,
   decidedReference,
+  exceptionEventReference,
   exceptionKey,
   listDeskLines,
   listEligibleOfferings,
@@ -73,6 +76,7 @@ import {
   readAudit,
   readParticipantStanding,
   resolveDesk,
+  returnedEventReference,
   submitOrder,
 } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
@@ -1570,18 +1574,21 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       const [returnedOrder] = (await c1dOwner.query(`select order_id from chain_settlements where id = $1`, [refused.settlement_id])).rows;
       const exceptionRow = (await c1dOwner.query(`select id from exceptions where asset_id = $1`, [C1D_ASSET.B])).rows;
       expect(exceptionRow).toHaveLength(1);
+      // BY PLATFORM'S ONE SPELLING OF EACH (addendum 2, #5): the fixture, plain node, carries its
+      // literals under a rule-9 flag, and this is their pin — a planted event spelled any other way
+      // is not found here, as the event check would not find it.
       expect(await referencesOf([
-        `settlement.decided:${refused.settlement_id}`,
-        `settlement.decided:${affirmedCase.settlement_id}`,
-        `order.returned:${returnedOrder.order_id}`,
-        `exception:${exceptionRow[0].id}`,
-        `attestation:${attested.id}`,
+        decidedEventReference(refused.settlement_id),
+        decidedEventReference(affirmedCase.settlement_id),
+        returnedEventReference(returnedOrder.order_id),
+        exceptionEventReference(exceptionRow[0].id),
+        attestationEventReference(attested.id),
       ])).toEqual(
         [
-          { reference: `attestation:${attested.id}`, type: "AssetAttested" },
-          { reference: `exception:${exceptionRow[0].id}`, type: "ExceptionStatusSet" },
-          { reference: `order.returned:${returnedOrder.order_id}`, type: "OrderReturned" },
-          { reference: `settlement.decided:${refused.settlement_id}`, type: "SettlementDecided" },
+          { reference: attestationEventReference(attested.id), type: "AssetAttested" },
+          { reference: exceptionEventReference(exceptionRow[0].id), type: "ExceptionStatusSet" },
+          { reference: returnedEventReference(returnedOrder.order_id), type: "OrderReturned" },
+          { reference: decidedEventReference(refused.settlement_id), type: "SettlementDecided" },
         ].sort((a, b) => (a.reference < b.reference ? -1 : 1)),
       );
       const published = (
