@@ -1,14 +1,14 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0058 (59 files), branch spec-0005/w1 at commit 10 (SPEC-0005 W1, addendum 4), snapshot 0058_snapshot.json sha256 c1d4dd49e0505297204e17d42cb0336b0826487c8227cf959a366daf57d7b7aa
-// Snapshot id e0e83c14-97d1-47fd-83b1-db0b60afceef (prev c7bd1d65-28b8-4830-9598-6d9be6ebcce3); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0059 (60 files), branch spec-0005/w2 at commit 2 (SPEC-0005 W2), snapshot 0059_snapshot.json sha256 a7baacaca5a90b1f6512499b087ae63479a4b38983986e6d6be99cfb5b74fe0f
+// Snapshot id 878d32f9-d783-44e0-a7f3-e319d80cd55b (prev e0e83c14-97d1-47fd-83b1-db0b60afceef); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0058 (59 files), branch spec-0005/w1 at commit 10 (SPEC-0005 W1, addendum 4), snapshot 0058_snapshot.json sha256 c1d4dd49e0505297204e17d42cb0336b0826487c8227cf959a366daf57d7b7aa.
-  33 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0059 (60 files), branch spec-0005/w2 at commit 2 (SPEC-0005 W2), snapshot 0059_snapshot.json sha256 a7baacaca5a90b1f6512499b087ae63479a4b38983986e6d6be99cfb5b74fe0f.
+  35 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
@@ -42,6 +42,38 @@ Table assets {
   RLS: E+F (0007).
   Policies: assets_tenant_isolation; assets_participant_read (0019).
   Grants — fiamora_app: S I U D (0007); fiamora_chain: —.
+  '''
+}
+
+Table attestations {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  asset_id uuid [not null]
+  block bigint [not null]
+  period_from date [not null]
+  period_to date [not null]
+  finding text [not null]
+  results jsonb [not null]
+  exceptions jsonb [not null]
+  document text [not null]
+  document_sha256 text [not null]
+  seat_id uuid [not null]
+  user_id uuid [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  Indexes {
+    (tenant_id, asset_id, created_at) [name: 'attestations_asset_idx']
+  }
+
+  Note: '''
+  Created: migration 0059.
+  CHECK constraints:
+    - attestations_period_order: "attestations"."period_from" <= "attestations"."period_to"
+    - attestations_finding_present: btrim("attestations"."finding") <> ''
+    - attestations_sha256_shape: "attestations"."document_sha256" ~ '^[0-9a-f]{64}$'
+  RLS: E+F (0059).
+  Policies: attestations_tenant_isolation.
+  Grants — fiamora_app: S I (0059) — append-only by grant, and never UPDATEd by any role, by trigger (ruling 1): a new attestation never edits an old one; the owner's DELETE kept for the sweeps; fiamora_chain: — (the gateway reads no table of the desk's).
   '''
 }
 
@@ -98,6 +130,38 @@ Table events {
   RLS: E+F (0001).
   Policies: events_tenant_isolation.
   Grants — fiamora_app: S I (0001) — append-only by grant; fiamora_chain: —.
+  '''
+}
+
+Table exceptions {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  asset_id uuid [not null]
+  key text [not null]
+  kind text [not null]
+  settlement_id uuid
+  account_key text
+  status text [not null]
+  note text [not null]
+  seat_id uuid [not null]
+  user_id uuid [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  Indexes {
+    (tenant_id, asset_id, key, created_at) [name: 'exceptions_asset_key_idx']
+  }
+
+  Note: '''
+  Created: migration 0059.
+  CHECK constraints:
+    - exceptions_kind_check: "exceptions"."kind" in ('supply', 'coverage', 'revert', 'evidence', 'event', 'finding')
+    - exceptions_status_check: "exceptions"."status" in ('open', 'explained', 'closed')
+    - exceptions_note_present: btrim("exceptions"."note") <> ''
+    - exceptions_finding_key: ("exceptions"."kind" = 'finding') = ("exceptions"."key" like 'finding:%')
+    - exceptions_one_subject: not ("exceptions"."settlement_id" is not null and "exceptions"."account_key" is not null)
+  RLS: E+F (0059).
+  Policies: exceptions_tenant_isolation.
+  Grants — fiamora_app: S I (0059) — append-only by grant, and never UPDATEd by any role, the owner included, by trigger (W2 addendum 1, ruling 1): a change of status is a new row; the owner's DELETE kept for the sweeps; fiamora_chain: — (the gateway reads no table of the desk's).
   '''
 }
 
@@ -931,12 +995,21 @@ Table chain_watcher_cursor {
 // ---- foreign keys (composite where the target is (tenant_id, id): same-tenant by key, ADR-0015) ----
 Ref assets_tenant_id_tenants_id_fk: assets.tenant_id > tenants.id
 Ref assets_tenant_legal_entity_fk: assets.(tenant_id, legal_entity_id) > legal_entities.(tenant_id, id)
+Ref attestations_tenant_id_tenants_id_fk: attestations.tenant_id > tenants.id
+Ref attestations_user_id_users_id_fk: attestations.user_id > users.id
+Ref attestations_tenant_asset_fk: attestations.(tenant_id, asset_id) > assets.(tenant_id, id)
+Ref attestations_tenant_seat_fk: attestations.(tenant_id, seat_id, user_id) > seats.(tenant_id, id, user_id)
 Ref decisions_tenant_id_tenants_id_fk: decisions.tenant_id > tenants.id
 Ref decisions_user_id_users_id_fk: decisions.user_id > users.id
 Ref decisions_tenant_settlement_fk: decisions.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
 Ref decisions_tenant_verdict_fk: decisions.(tenant_id, verdict_id, verdict_allowed) > verdicts.(tenant_id, id, allowed)
 Ref decisions_tenant_seat_fk: decisions.(tenant_id, seat_id, user_id) > seats.(tenant_id, id, user_id)
 Ref events_tenant_id_tenants_id_fk: events.tenant_id > tenants.id
+Ref exceptions_tenant_id_tenants_id_fk: exceptions.tenant_id > tenants.id
+Ref exceptions_user_id_users_id_fk: exceptions.user_id > users.id
+Ref exceptions_tenant_asset_fk: exceptions.(tenant_id, asset_id) > assets.(tenant_id, id)
+Ref exceptions_tenant_settlement_fk: exceptions.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
+Ref exceptions_tenant_seat_fk: exceptions.(tenant_id, seat_id, user_id) > seats.(tenant_id, id, user_id)
 Ref holds_tenant_id_tenants_id_fk: holds.tenant_id > tenants.id
 Ref holds_user_id_users_id_fk: holds.user_id > users.id
 Ref holds_tenant_settlement_fk: holds.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)

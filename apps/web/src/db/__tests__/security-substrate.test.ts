@@ -733,6 +733,16 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 W2 (0059) — the house's tenant policy, as 0058 writes it.
+        tbl: "attestations",
+        polname: "attestations_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         tbl: "chain_account_states",
         polname: "chain_account_states_tenant_isolation",
         cmd: "*",
@@ -978,16 +988,6 @@ describe("security substrate", () => {
         checkExpr: "true",
       },
       {
-        // SPEC-0005 W2 (0059) — the house's tenant policy, as 0058 writes it.
-        tbl: "attestations",
-        polname: "attestations_tenant_isolation",
-        cmd: "*",
-        permissive: true,
-        roles: "PUBLIC",
-        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
-        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
-      },
-      {
         // SPEC-0005 W1 (0058) — the house's tenant policy, as 0031 writes it.
         tbl: "decisions",
         polname: "decisions_tenant_isolation",
@@ -998,9 +998,8 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
-        // SPEC-0005 W2 (0059) — the house's tenant policy, as 0058 writes it.
-        tbl: "exceptions",
-        polname: "exceptions_tenant_isolation",
+        tbl: "events",
+        polname: "events_tenant_isolation",
         cmd: "*",
         permissive: true,
         roles: "PUBLIC",
@@ -1008,8 +1007,9 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
-        tbl: "events",
-        polname: "events_tenant_isolation",
+        // SPEC-0005 W2 (0059) — the house's tenant policy, as 0058 writes it.
+        tbl: "exceptions",
+        polname: "exceptions_tenant_isolation",
         cmd: "*",
         permissive: true,
         roles: "PUBLIC",
