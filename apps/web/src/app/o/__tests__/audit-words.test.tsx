@@ -20,6 +20,12 @@
  *       file's section; the party's sentence; the control a lost event offers;
  *   (l) the four C2/C3 placeholders — gone from the words and from every page.
  *
+ * And W2 commit 8's own: the auditor's forms posted through the asset page's
+ * one action — each act a row and its sentence, each refusal its key and
+ * nothing written; every Audit message by its key through the page, on the
+ * Audit tab only (ruling 15(b)); an attestation's banner, line, file and sum,
+ * and the diff since it; a key the checks no longer raise, as history.
+ *
  * COMMITTED RED (W2 commit 1): the words are W2 commits 7 and 8's; the acts
  * the decoys run are commits 4 and 5's.
  *
@@ -33,7 +39,7 @@ import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { recordFinding, resolveDesk, settlementJudgmentReference } from "@/modules/platform";
+import { AUDIT_REFUSALS, type AuditView, readAudit, recordFinding, resolveDesk, settlementJudgmentReference } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { SRC, code, filesMatching } from "@/test/source-scan";
@@ -59,6 +65,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 import AssetPage from "../[slug]/assets/[assetId]/page";
+import { actOnAudit } from "../[slug]/assets/[assetId]/actions";
+import { ACT_MESSAGES, AUDIT_MESSAGES, auditAttestations } from "../_components/words";
 
 const W = mediationWorld(
   { prefix: "a7e57a04", slug: "w2-words", domain: "w2-words.invalid", code: "W2WRD", name: "W2 Words" },
@@ -254,5 +262,131 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     );
     const lines = words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sRefused.id }), "Case file"));
     expect(lines.some((l) => l.startsWith(`hold by ${nameOf("priya")} (mediator) · awaiting documents`) && l.endsWith(`· ended by the decision, ${hhmm(decidedAt)} UTC`))).toBe(true);
+  });
+
+  /**
+   * Posts an auditor's form to the asset page's action with fields it BUILDS
+   * ITSELF, never read from the rendered form — `pnpm smoke` drives the real
+   * forms under the unbound-action guard (W1's rule, addendum 4 #16).
+   */
+  async function postAudit(person: Person, assetId: string, fields: Record<string, string>): Promise<string> {
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    const form = new FormData();
+    for (const [field, value] of Object.entries({ slug: SLUG, assetId, act: "", key: "", subject: "", note: "", periodFrom: "", periodTo: "", finding: "", ...fields })) {
+      form.set(field, value);
+    }
+    const thrown = await actOnAudit(form).then(
+      () => null,
+      (cause: Error) => cause.message,
+    );
+    const to = thrown?.match(/^NEXT_REDIRECT (.*)$/)?.[1];
+    if (!to) throw new Error(`the act did not redirect: ${thrown}`);
+    return to;
+  }
+  const answered = (assetId: string, msg: string) => `/o/${SLUG}/assets/${assetId}?tab=audit&msg=${msg}`;
+  const rowsOn = async (assetId: string) =>
+    (
+      await owner.query<{ key: string; status: string; note: string }>(
+        `select key, status, note from exceptions where tenant_id = $1 and asset_id = $2 order by created_at, id`,
+        [W.tenants.halford.id, assetId],
+      )
+    ).rows;
+
+  it("the auditor's forms, posted (§4.13): a finding on the asset recorded, explained, closed and reopened — each a row and its sentence, its history beneath it; each refusal its key, nothing written", async () => {
+    await ready();
+    const D = W.assets.d.id;
+    const before = (await rowsOn(D)).length;
+    expect(await postAudit("tom", D, { act: "record", subject: "asset", note: "the register is thin — two holders" })).toBe(answered(D, "recorded"));
+    const [recorded] = (await rowsOn(D)).slice(before);
+    expect(recorded).toMatchObject({ status: "open", note: "the register is thin — two holders" });
+    const key = recorded!.key;
+    expect(await postAudit("tom", D, { act: "explain", key, note: "two holders is this tranche's design" })).toBe(answered(D, "explained"));
+    expect(await postAudit("tom", D, { act: "explain", key, note: "again" })).toBe(answered(D, "already"));
+    expect(await postAudit("tom", D, { act: "close", key, note: "nothing further" })).toBe(answered(D, "closed"));
+    expect(await postAudit("tom", D, { act: "reopen", key, note: "a third holder appeared" })).toBe(answered(D, "reopened"));
+    expect((await rowsOn(D)).slice(before).map((row) => row.status)).toEqual(["open", "explained", "closed", "open"]);
+    // EVERY ROW IN ITS OWN WORD, beneath the line — and the line ends on the latest.
+    const lines = words(sectionOf(await open("tom", D, { tab: "audit" }), "Audit"));
+    const line = lines.find((l) => l.startsWith("finding · the asset · "));
+    expect(line).toMatch(/^finding · the asset · block 8000400 · "the register is thin — two holders" · open · reopened by .+ \(auditor\) · \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — "a third holder appeared"$/);
+    expect(lines[lines.indexOf(line!) + 1]).toMatch(/^recorded \S+ \S+ UTC · explained \S+ \S+ UTC · closed \S+ \S+ UTC · reopened \S+ \S+ UTC$/);
+
+    // REFUSED BY KEY, NOTHING WRITTEN.
+    const written = (await rowsOn(D)).length;
+    expect(await postAudit("tom", D, { act: "record", subject: `holder:${hex(W.keys.riverside)}`, note: "x" })).toBe(answered(D, "not-a-holder"));
+    expect(await postAudit("tom", D, { act: "record", subject: `settlement:${W.settlements.sB1.id}`, note: "x" })).toBe(answered(D, "not-this-asset"));
+    expect(await postAudit("tom", D, { act: "record", subject: "the asset", note: "x" })).toBe(answered(D, "invalid"));
+    expect(await postAudit("tom", D, { act: "record", subject: "asset", note: "   " })).toBe(answered(D, "invalid"));
+    expect(await postAudit("tom", D, { act: "explain", key: "coverage:00000000-0000-4000-8000-000000000000", note: "x" })).toBe(answered(D, "no-such-exception"));
+    // MARTIN AUDITS NOTHING.
+    expect(await postAudit("martin", D, { act: "record", subject: "asset", note: "x" })).toBe(answered(D, "no-seat"));
+    expect((await rowsOn(D)).length).toBe(written);
+  });
+
+  it("every Audit message by its key, through the page — on the Audit tab, and only there (ruling 15(b))", async () => {
+    await ready();
+    const D = W.assets.d.id;
+    for (const [key, sentence] of Object.entries(AUDIT_MESSAGES)) {
+      expect(words(await open("tom", D, { tab: "audit", msg: key })), key).toContain(sentence);
+    }
+    // PARSED AGAINST THE MAP OF THE TAB THE ADDRESS NAMES: another tab's key reads nothing, as an unknown one does.
+    const banner = (html: string) => html.match(/<p role="status"[^>]*>([^<]*)<\/p>/)?.[1] ?? null;
+    expect(banner(await open("tom", D, { tab: "audit", msg: "held" }))).toBeNull();
+    expect(banner(await open("priya", W.assets.b.id, { tab: "mediate", msg: "recorded" }))).toBeNull();
+    expect(banner(await open("tom", D, { tab: "audit", msg: "__proto__" }))).toBeNull();
+    // ONE KEY, TWO TABS, EACH ITS OWN SENTENCE.
+    expect(banner(await open("priya", W.assets.b.id, { tab: "audit", msg: "no-seat" }))).toBe(AUDIT_MESSAGES["no-seat"]);
+    expect(banner(await open("priya", W.assets.b.id, { tab: "mediate", msg: "no-seat" }))).toBe(ACT_MESSAGES["no-seat"]);
+  });
+
+  it("an attestation, posted: the banner says the record's block; its line as click 5 has it, with its file and its sum; the diff since it — and an attestation the address names that is not this asset's says no block", async () => {
+    await ready();
+    const D = W.assets.d.id;
+    const today = new Date().toISOString().slice(0, 10);
+    expect(await postAudit("tom", D, { act: "attest", periodFrom: today, periodTo: "2026-01-01", finding: "x" })).toBe(answered(D, "period"));
+    expect(await postAudit("tom", D, { act: "attest", periodFrom: "2026-10-01", periodTo: today, finding: "  " })).toBe(answered(D, "finding-required"));
+    const to = await postAudit("tom", D, { act: "attest", periodFrom: "2026-10-01", periodTo: today, finding: "first attestation of D: two settled, both covered" });
+    const id = to.match(/&attestation=([0-9a-f-]{36})$/)?.[1];
+    expect(to).toBe(`${answered(D, "attested")}&attestation=${id}`);
+    const { rows } = await owner.query<{ created_at: Date; document_sha256: string }>(`select created_at, document_sha256 from attestations where id = $1`, [id]);
+    const row = rows[0]!;
+
+    const html = await open("tom", D, { tab: "audit", msg: "attested", attestation: id! });
+    expect(words(html)).toContain(`attested at block ${CURSOR} — a new attestation never edits an old one`);
+    const tab = sectionOf(html, "Audit");
+    const items = [...tab.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g)].map((m) => words(m[1]!).join(" "));
+    expect(items.filter((item) => item.startsWith("attested by "))).toEqual([
+      `attested by ${nameOf("tom")} (auditor) · block ${CURSOR} · period 2026-10-01 – ${today} · ${stamp(row.created_at)} UTC · supply: the four agree at 65 · coverage: 2 settled · 2 carry the decision that signed them · refusals: none · evidence: 2 settlements · 12 steps expected · 12 present · exceptions in scope: 2 (open) · "first attestation of D: two settled, both covered" · file · sha256 ${row.document_sha256}`,
+    ]);
+    expect(tab).toContain(`href="/o/${SLUG}/assets/${D}/attestations/${id}"`);
+    // NOTHING MOVED SINCE: every holder unchanged, and so said.
+    expect(words(tab)).toContain(
+      `since the attestation at block ${CURSOR} (${stamp(row.created_at)} UTC): ${nameOf("tom")} unchanged · a holder known only by key ${truncate(hex(W.keys.stranger))} unchanged · unissued unchanged · no holder gone, none new`,
+    );
+    // THE BLOCK IS THE RECORD'S: an id that is no attestation of this asset's says none.
+    expect(words(await open("tom", D, { tab: "audit", msg: "attested", attestation: W.settlements.sD1.id }))).toContain(AUDIT_MESSAGES.attested);
+    // NO CURSOR, NO BLOCK TO ATTEST AT: the form is not offered, and the gate's sentence stands in its place —
+    // on the real read with its cursor taken off, a cursor being a row no test can delete.
+    const view = await readAudit(await resolveDesk(W.people.tom.id, SLUG), D);
+    expect(auditAttestations({ ...view, cursor: null } as AuditView, [], new Date(), () => "")).toMatchObject({ form: { refusal: AUDIT_REFUSALS["no-cursor"] } });
+    expect(auditAttestations(view, [], new Date(), () => "")?.form).toHaveProperty("cursor");
+  });
+
+  it("a row on a key the checks no longer raise is history — under its own heading, in §4.14's line", async () => {
+    await ready();
+    const D = W.assets.d.id;
+    const seat = await liveSeat(owner, W, "d", "tom", "auditor");
+    const key = `evidence:${W.settlements.sD1.id}:receiver_claim`;
+    // STAGED AS THE OWNER: an explanation on a gap D's evidence no longer shows.
+    const { rows } = await owner.query<{ created_at: Date }>(
+      `insert into exceptions (tenant_id, asset_id, key, kind, settlement_id, status, note, seat_id, user_id)
+       values ($1, $2, $3, 'evidence', $4, 'explained', 'the claim landed late', $5, $6)
+       returning created_at`,
+      [W.tenants.halford.id, D, key, W.settlements.sD1.id, seat, W.people.tom.id],
+    );
+    const lines = words(sectionOf(await open("tom", D, { tab: "audit" }), "Audit"));
+    expect(lines).toContain("no longer raised by the checks");
+    expect(lines).toContain(`${key} · explained by ${nameOf("tom")} · ${stamp(rows[0]!.created_at)} UTC — "the claim landed late" · no longer raised by the checks`);
   });
 });

@@ -30,10 +30,12 @@
  */
 
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
+import { databaseName } from "./_gate-target.mjs";
+import { holdCursor } from "./_gateway-live.mjs";
 // MOVED, NOT COPIED (#PR6). `walkthrough.mjs` drives the same forms and the same
 // two-step sign-in; a second implementation of either would be two harnesses
 // agreeing with each other forever about an app neither had re-checked.
@@ -2197,6 +2199,113 @@ try {
     assert(answered.includes("completed: the mediator&#x27;s affirmation raised"), "the control did not answer in its own sentence");
     assertNoServerErrors(w1Cursor, "publishing a reviewed tranche, ordering on it, holding, deciding and completing its case");
     log("✓ a decision that still owes is completed by its one control — unbound, and answered in its own sentence");
+
+    // ─── SPEC-0005 W2 — the auditor's forms, under the guard ───
+    //
+    // THE FORMS RENDER ONLY WHERE THE GATES WOULD ADMIT THEM (rule 18): for the
+    // auditor seat on a TOKENISED asset — and the attest form only with a
+    // cursor to attest at. The seat is planted as the mediator seat above was
+    // (no form grants one yet). The tokenisation is an on-chain id, and an
+    // invented one is a hazard to any database a gateway uses (the fixture's
+    // C1d guard; R-6) — so it is planted only on the database the shell NAMED
+    // as the gate's (`CHAIN_GATE_DATABASE`, 5(g)), which `pnpm chain` and CI
+    // both name, after the cursor's hold has refused any live gateway, from a
+    // span no world or fixture uses (rule 27), and taken back before the
+    // section ends. Every row the forms write goes with the run's tenant
+    // (`sweepFixtures` — the owner's DELETE, which W2's ruling 1 keeps).
+    const gateNamed = (process.env.CHAIN_GATE_DATABASE ?? "").trim();
+    if (gateNamed === "" || gateNamed !== databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")) {
+      log(
+        "W2's auditor forms NOT driven: their asset needs an on-chain id, which smoke plants only on the database " +
+          "the shell names as the gate's (CHAIN_GATE_DATABASE) — `pnpm chain` and CI name it",
+      );
+    } else {
+      const w2Cursor = output.length;
+      const heldCursor = await holdCursor({ interpreter: { block: 4_200_000n, at: new Date() } });
+      // THE SPAN: 4,200,000,000 and up — above the worlds' (4,100,000,000 + 8 × their last four hex digits) and the fixture's (below the largest it finds).
+      const onChainId = (4_200_000_000n + (BigInt(`0x${runId.slice(0, 6)}`) % 10_000_000n)).toString();
+      try {
+        await sql(`update chain_assets set on_chain_asset_id = $2 where id = $1`, [smokeChainAsset.id, onChainId]);
+        await sql(
+          `insert into seats (tenant_id, asset_id, user_id, role, granted_by)
+           select a.tenant_id, a.id, u.id, 'auditor', u.id from assets a, users u where a.id = $1 and u.email = $2`,
+          [assetId, email],
+        );
+        const auditUrl = `/o/${operator.slug}/assets/${assetId}?tab=audit`;
+        /** The page at an address, read as the auditor — and every form on it under the guard. */
+        const readAudit = async (url) => {
+          const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie } });
+          assert(response.status === 200, `${url} returned ${response.status}`);
+          const html = await response.text();
+          assertActionsUnbound(html, url);
+          return html;
+        };
+        let audit = await readAudit(auditUrl);
+        assert(audit.includes('name="act" value="record"'), "the Audit tab offered no form to record a finding");
+        assert(audit.includes('name="act" value="attest"'), "the Audit tab offered no form to attest, with a cursor to attest at");
+        log("✓ the Audit tab offers the auditor's forms, and they carry their action id");
+
+        // A FINDING ON THE REFERRED CASE, recorded as a person records one: the subject chosen, the detail typed.
+        const recorded = await submitForm(
+          audit,
+          cookie,
+          { subject: `settlement:${planted.id}`, note: "smoke: the counterparty is new to this asset" },
+          auditUrl,
+          { near: 'name="act" value="record"' },
+        );
+        assert(recorded.location === `${auditUrl}&msg=recorded`, `recording a finding redirected to ${recorded.location}`);
+        const [finding] = await sql(`select id, key from exceptions where settlement_id = $1 and kind = 'finding'`, [planted.id]);
+        assert(finding && finding.key === `finding:${finding.id}`, `the finding recorded is not keyed by its own row: ${JSON.stringify(finding)}`);
+        audit = await readAudit(recorded.location);
+        assert(audit.includes("exception recorded — open until you explain or close it"), "the page did not answer the finding in its own sentence");
+
+        // EXPLAINED, CLOSED, REOPENED — each through the form its status renders,
+        // chosen by its act AND its key: the tab carries every exception's forms.
+        for (const [act, lands, status] of [
+          ["explain", "explained", "explained"],
+          ["close", "closed", "closed"],
+          ["reopen", "reopened", "open"],
+        ]) {
+          const done = await submitForm(audit, cookie, { note: `smoke: ${lands}` }, auditUrl, {
+            near: `name="act" value="${act}"/><input type="hidden" name="key" value="${finding.key}"`,
+          });
+          assert(done.location === `${auditUrl}&msg=${lands}`, `${act} on the finding redirected to ${done.location}`);
+          const [latest] = await sql(`select status from exceptions where key = $1 order by created_at desc, id desc limit 1`, [finding.key]);
+          assert(latest?.status === status, `${act} left the finding ${latest?.status}, not ${status}`);
+          audit = await readAudit(done.location);
+        }
+        const [{ n: findingRows }] = await sql(`select count(*)::int as n from exceptions where key = $1`, [finding.key]);
+        assert(findingRows === 4, `the finding carries ${findingRows} rows — four acts are four rows, never an edit`);
+        log("✓ a finding is recorded, explained, closed and reopened through its forms — a row each, never an edit");
+
+        // THE ATTESTATION, through its form: the page says its block, and its file is the stored bytes.
+        const today = new Date().toISOString().slice(0, 10);
+        const attested = await submitForm(audit, cookie, { periodFrom: today, periodTo: today, finding: "smoke: one finding, reopened" }, auditUrl, {
+          near: 'name="act" value="attest"',
+        });
+        const attestationId = attested.location.match(/&attestation=([0-9a-f-]{36})$/)?.[1];
+        assert(
+          attestationId && attested.location === `${auditUrl}&msg=attested&attestation=${attestationId}`,
+          `attesting redirected to ${attested.location}`,
+        );
+        const [row] = await sql(`select block::text as block, document, document_sha256 from attestations where id = $1`, [attestationId]);
+        assert(row && createHash("sha256").update(row.document, "utf8").digest("hex") === row.document_sha256, "the stored sum is not the sum of the stored document");
+        audit = await readAudit(attested.location);
+        assert(audit.includes(`attested at block ${row.block} — a new attestation never edits an old one`), "the page did not say the attestation's block");
+        const file = await fetch(`${ORIGIN}/o/${operator.slug}/assets/${assetId}/attestations/${attestationId}`, { headers: { cookie } });
+        assert(file.status === 200, `the attestation's file returned ${file.status}`);
+        assert((await file.text()) === row.document, "the attestation's file is not its stored document, byte for byte");
+        assert(
+          (file.headers.get("content-disposition") ?? "").startsWith('attachment; filename="attestation-'),
+          `the attestation's file is not an attachment: ${file.headers.get("content-disposition")}`,
+        );
+        assertNoServerErrors(w2Cursor, "recording, explaining, closing and reopening a finding, and attesting");
+        log("✓ an attestation is made through its form — the page says its block, and its file is its stored bytes");
+      } finally {
+        await sql(`update chain_assets set on_chain_asset_id = null where id = $1`, [smokeChainAsset.id]);
+        await heldCursor.release();
+      }
+    }
   }
 
   // THE LIVED-IN-DATABASE DECOY (SPEC-0005 C1c, register item R-3): a

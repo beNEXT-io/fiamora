@@ -1908,13 +1908,7 @@ export async function readCaseFile(
     .filter((x) => x.settlementId === settlement.id)
     .map((x) => {
       const last = x.history.at(-1);
-      const act = !last
-        ? null
-        : last.kind === "finding" && last.key === `finding:${last.id}`
-          ? ("recorded" as const)
-          : last.status === "open"
-            ? ("reopened" as const)
-            : last.status;
+      const act = last ? exceptionActOf(last) : null;
       return { key: x.key, kind: x.kind, status: x.status, detail: x.detail, act, by: x.latest?.by ?? null, at: x.latest?.at ?? null, note: x.latest?.note ?? null };
     });
   const lostEvent = caseExceptions.some(
@@ -2292,6 +2286,8 @@ export type AuditView =
       issuer: string;
       /** The interpreter's cursor; the four checks are always at it. */
       cursor: { block: bigint; at: Date } | null;
+      /** When the asset's burst completed — the attest form's default period begins there (W2 §4.13); null where not recorded. */
+      tokenisedAt: Date | null;
       /** The register at the block asked for — the only thing that follows `?block=`. */
       capTable: AuditCapTable;
       supply: SupplyCheck;
@@ -2302,7 +2298,22 @@ export type AuditView =
       exceptions: AuditException[];
       /** The auditor's rows on keys this read no longer raises — history, with their own clocks, newest first (W2 §4.4). */
       exceptionHistory: ExceptionRow[];
+      /**
+       * WHAT A FINDING MAY BE RECORDED ON (W2 §4.13, addendum 1 ruling 12):
+       * this asset's settlements, oldest first, by reference with their
+       * tokens; and its holders TODAY — the register at the cursor, whatever
+       * block the cap table follows — by key with their names. A key that
+       * holds nothing today is not offered, as `recordFinding` refuses it.
+       */
+      subjects: { settlements: AuditSubjectSettlement[]; holders: AuditHolder[] };
     };
+
+/** One settlement the record form offers (W2 §4.13): its id, its reference where recorded, and its tokens. */
+export interface AuditSubjectSettlement {
+  id: string;
+  settlementRef: string | null;
+  tokens: bigint;
+}
 
 /**
  * THE SUPPLY CHECK (charter A-3, four ways — the order's addition: settled).
@@ -2874,6 +2885,7 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     decimals: chain.decimals,
     issuer: asset.issuer,
     cursor,
+    tokenisedAt: chain.completedAt ?? null,
     capTable,
     supply,
     coverage: { settled: settled.length, covered: coverageRows.filter((row) => row.covered).length, rows: coverageRows },
@@ -2881,6 +2893,10 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     evidence: { settlements: ordered.length, expected: expectedCount, present: expectedCount - missingCount, rows: evidenceRows },
     exceptions,
     exceptionHistory: history,
+    subjects: {
+      settlements: ordered.map((s) => ({ id: s.id, settlementRef: s.settlementRef, tokens: tokensOf(s) })),
+      holders: holdersOf(atCursor),
+    },
   };
 }
 
@@ -2945,6 +2961,16 @@ export class AuditRefusal extends Error {
     super(AUDIT_REFUSALS[key]);
     this.key = key;
   }
+}
+
+/**
+ * A ROW'S ACT, IN A WORD (W2 §4.14) — one definition for the Audit tab and the
+ * case file: a finding's first row is its recording; a row that sets `open`
+ * after another is a reopening; every other row is its status.
+ */
+export function exceptionActOf(row: Pick<ExceptionRow, "id" | "key" | "kind" | "status">): "recorded" | "explained" | "closed" | "reopened" {
+  if (row.kind === "finding" && row.key === `finding:${row.id}`) return "recorded";
+  return row.status === "open" ? "reopened" : row.status;
 }
 
 /** What an auditor's act wrote: its row, its key and the status it set — and every fault caught after the row landed. */

@@ -81,8 +81,15 @@ const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
  * with `actMessageOf`, so a code nothing can render does not compile; and
  * `decision-words.test.tsx` renders every refusal's key through the page and
  * finds its sentence.
+ *
+ * THE SEVENTH, AND THE DECISION FOR IT (SPEC-0005 W2; addendum 1, ruling
+ * 15(b)): the auditor's forms — `?tab=audit&msg=${message}` in the same
+ * `actions.ts`. The value is typed `AuditMessage`, a key of `AUDIT_MESSAGES`,
+ * the map the page reads with `auditMessageOf` on the Audit tab; and
+ * `audit-words.test.tsx` renders every key through the page and finds its
+ * sentence.
  */
-const EXPECTED_INTERPOLATED = 6;
+const EXPECTED_INTERPOLATED = 7;
 
 /** Every source file under `src/app` — the only place banners live or travel. */
 async function appSources(): Promise<string[]> {

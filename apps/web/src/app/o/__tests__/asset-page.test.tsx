@@ -130,9 +130,10 @@ const MEDIATE_TAB = [
 ] as const;
 const MEDIATE = MEDIATE_TAB[0];
 // THE AUDIT TAB'S OWN FIRST LINE (SPEC-0005 C3, commit 5 — declared): C1c
-// pinned the placeholder sentence C3 replaces; the tab's read-only line is
-// what renders whenever the tab is open, tokenised or not.
-const AUDIT = "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.";
+// pinned the placeholder sentence C3 replaces. W2 (commit 8, declared) retires
+// C3's read-only line: what renders whenever the tab is open, tokenised or
+// not, is now its cap table's heading.
+const AUDIT = "Cap table";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 const SIGN_OUT = "Sign out";
 
