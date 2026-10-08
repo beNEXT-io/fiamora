@@ -120,8 +120,11 @@ const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this a
  */
 // THE MEDIATE TAB'S LEAD AND ORDER AS W1 WORDS THEM (SPEC-0005 W1 commit 6 —
 // declared): the act arrived, and a case whose hold expired comes back to the top.
+// AND W2's COUNT BESIDE THE QUEUE (W2 commit 7 — declared; ruling 13): on B the
+// supply check's one — the chain's figure not yet read back, on the asset.
 const MEDIATE_TAB = [
   "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.",
+  "open exceptions on this asset: 1",
   "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.",
   "No settlements in this asset yet.",
 ] as const;
@@ -374,7 +377,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
 
     // A ghost asked for by name opens the first live tab instead.
     const ghostAsked = await open("priya", SLUG.halford, ASSET.b, { tab: "issue" });
-    expect(words(ghostAsked).slice(-3)).toEqual([...MEDIATE_TAB]);
+    expect(words(ghostAsked).slice(-MEDIATE_TAB.length)).toEqual([...MEDIATE_TAB]);
     expect(ghostAsked).not.toContain(ISSUANCE_LINK);
 
     // Martin on A: the first live tab is Issue.

@@ -275,6 +275,11 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       expect(onTomsOwn, "the decoy: an open exception on Tom's own settlement").toBeGreaterThan(0);
       expect(await listMediationQueue(await deskOf("martin"), W.assets.d.id, W.people.martin.id)).toMatchObject({ openExceptions: openOnD });
       expect(await listMediationQueue(await deskOf("tom"), W.assets.d.id, W.people.tom.id)).toMatchObject({ openExceptions: openOnD - onTomsOwn });
+      // OPEN AND EXPLAINED COUNT; CLOSED DOES NOT (§4.10): the asset's own finding closed, the count one less.
+      const onAsset = d.exceptions.find((x) => x.kind === "finding" && x.settlementId === null && x.accountKey === null);
+      expect(onAsset, "the decoy: the asset's own finding, open").toMatchObject({ status: "open" });
+      await setExceptionStatus(await deskOf("tom"), W.assets.d.id, { actorUserId: W.people.tom.id, key: onAsset!.key, status: "closed", note: "nothing further on the asset" });
+      expect(await listMediationQueue(await deskOf("martin"), W.assets.d.id, W.people.martin.id)).toMatchObject({ openExceptions: openOnD - 1 });
     });
   });
 

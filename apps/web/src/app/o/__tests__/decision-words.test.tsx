@@ -341,9 +341,13 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
       decide(desk, B, S.sLapsed.id, { actorUserId: W.people.priya.id, act: "affirm", reasonCode: "DECISION_REVIEWED_NO_CONCERN", note: "" }),
     ).rejects.toMatchObject({ name: "DecideRefusal" });
     const after = await open("priya", { tab: "mediate", case: S.sLapsed.id });
-    expect(words(after)).toContain(
-      `settlement-time verdict: SETTLE · refused · reasons: SUBJECT_JURISDICTION_UNDECLARED, SUBJECT_NOT_VERIFIED · ruleset ${W.rulesets.order}`,
-    );
+    // W2, ADDENDUM 1 RULING 8 (declared): the run the refused affirm left recorded is the one any decision
+    // converges on — so the line says so, under its own clock.
+    const line = `settlement-time verdict: SETTLE · refused · reasons: SUBJECT_JURISDICTION_UNDECLARED, SUBJECT_NOT_VERIFIED · ruleset ${W.rulesets.order} · recorded `;
+    expect(
+      words(after).some((l) => l.startsWith(line) && l.endsWith(" UTC by an attempt that did not complete — this run binds any decision (R-21)")),
+      line,
+    ).toBe(true);
     expect(actButtons(after), "affirm closed").toEqual(["Refuse", "Hold"]);
   });
 

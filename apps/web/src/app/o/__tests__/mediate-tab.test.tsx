@@ -147,6 +147,37 @@ async function investorWords(): Promise<string[]> {
   return said;
 }
 
+/** A case file built by hand for the mapping's pure checks — no world plants a hand's refusal (chain chore 1 commit 3). */
+const handFile = (verdict: CaseVerdict): CaseFile => ({
+  settlementId: "c2a5e002-00ee-4000-8000-000000000002",
+  kind: "issuance",
+  state: "rejected",
+  settlementRef: null,
+  raisedAt: new Date(0),
+  clock: "ours",
+  chainStatus: null,
+  order: null,
+  orderVerdict: null,
+  settlementVerdict: verdict,
+  decision: verdict,
+  drift: null,
+  legs: [],
+  evidence: [],
+  chainAnswer: null,
+  // W1 (commit 6, declared): the hand's refusal predates the requirement; no hold, no person, no viewer.
+  referral: { kind: "before-w1" },
+  holds: [],
+  personDecision: null,
+  act: null,
+  // ADDENDUM 3 (declared): no viewer, so no party; nothing decided, so nothing to complete.
+  party: false,
+  completion: null,
+  // W2 (commit 7, declared): no exception on it, no provisional reading — it is no referred case.
+  exceptions: [],
+  provisional: null,
+  recordedRunBinds: false,
+});
+
 describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and the case file (M-2), read-only (SPEC-0005 C2)", () => {
   beforeAll(async () => {
     owner = ownerPool();
@@ -168,7 +199,9 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     const html = await open("martin", W.tenants.halford.slug, W.assets.a.id, { tab: "mediate" });
     const said = words(html);
     expect(html).toMatch(/<a [^>]*aria-current="page"[^>]*>Mediate<\/a>/);
-    expect(said.slice(-3)).toEqual([LEAD, QUEUE, ROW.sA1]);
+    // W2 (commit 7, declared): the asset's open exceptions, counted, follow the lead — none on this world's A,
+    // which carries no on-chain id here, so nothing is audited on it.
+    expect(said.slice(-4)).toEqual([LEAD, "open exceptions on this asset: none", QUEUE, ROW.sA1]);
     expect(anchors(html)).toContainEqual([caseHref(W.tenants.halford.slug, W.assets.a.id, S.sA1.id), ROW.sA1]);
   });
 
@@ -249,7 +282,8 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       "open on subscan",
       "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
       "holds: none",
-      "open exceptions on this asset: listed on the Audit tab — the mediator's view of them arrives with W2",
+      // W2 (commit 7, declared): the placeholder retires; the case file's own section stands in its place.
+      "exceptions on this settlement: none",
       // W1: no act here — the gate's own sentence in its place.
       "before W1 — the engine's",
       "close the case file",
@@ -281,31 +315,7 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       rulesetVersion: null,
       recordedAt: new Date(0),
     };
-    const file: CaseFile = {
-      settlementId: "c2a5e002-00ee-4000-8000-000000000002",
-      kind: "issuance",
-      state: "rejected",
-      settlementRef: null,
-      raisedAt: new Date(0),
-      clock: "ours",
-      chainStatus: null,
-      order: null,
-      orderVerdict: null,
-      settlementVerdict: refusal,
-      decision: refusal,
-      drift: null,
-      legs: [],
-      evidence: [],
-      chainAnswer: null,
-      // W1 (commit 6, declared): the hand's refusal predates the requirement; no hold, no person, no viewer.
-      referral: { kind: "before-w1" },
-      holds: [],
-      personDecision: null,
-      act: null,
-      // ADDENDUM 3 (declared): no viewer, so no party; nothing decided, so nothing to complete.
-      party: false,
-      completion: null,
-    };
+    const file = handFile(refusal);
     expect(caseFileView(file).closing[0]).toBe("decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal");
     // The control: the same file, allowed, is level 1's — under SETTLE, which
     // nothing gates; an INVEST decision waits for the mediator's leg (R-11, C3
@@ -314,6 +324,22 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     expect(caseFileView({ ...file, settlementVerdict: settle, decision: settle }).closing[0]).toBe(
       "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
     );
+  });
+
+  it("R-21's reading, unavailable: the page's own line, and the cause never crosses — the page logs it (W2 addendum 1, ruling 15(a))", () => {
+    const refusal: CaseVerdict = {
+      id: "c2a5e002-00ee-4000-8000-000000000003",
+      action: "REFUSE_SETTLEMENT",
+      allowed: false,
+      reasons: ["GATE_HARNESS_PLATFORM_REJECTION"],
+      rulesetVersion: null,
+      recordedAt: new Date(0),
+    };
+    const cause = "the ruleset could not be read: c2a5e002 probe";
+    const view = caseFileView({ ...handFile(refusal), provisional: { unavailable: true, cause } });
+    const said = [...view.facts, ...view.closing];
+    expect(said).toContain("provisional reading unavailable — the rules could not be read; the decision is unaffected");
+    expect(JSON.stringify(view), "the cause is the log's, not the reader's").not.toContain("c2a5e002 probe");
   });
 
   it("(c) a settlement raised by others — one verdict, no order, and the chain's answer beside ours; the refused one still reads as the operator's panel says it", async () => {

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { ChainPanel } from "@/app/signed-in/issuance/_components/chain-panel";
+import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import { ChainSeam, type ChainPanelView } from "@/modules/chain";
 import {
@@ -28,6 +29,7 @@ import {
   ASSET_WORDS,
   actMessageOf,
   auditLines,
+  openExceptionsLine,
   cardLine,
   caseFileView,
   ghostLabel,
@@ -158,7 +160,7 @@ export default async function AssetPage({
   // this asset is what opens it, and `listMediationQueue` asks for that seat
   // again from the resolver's seats; a refusal there is the page's one 404.
   // FOR THIS PERSON (addendum 3, #8): their own cases' rows carry no grounds.
-  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : [];
+  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : { rows: [], openExceptions: 0 };
   if (queue === null) notFound();
   const now = new Date();
   // THE CASE FILE, when `?case=` names one of THIS asset's settlements; any
@@ -169,6 +171,12 @@ export default async function AssetPage({
     open === "mediate" && requestedCase
       ? await readCaseFile(desk, asset.assetId, requestedCase, session.userId).catch(refusalToNull)
       : null;
+  // R-21's PROVISIONAL READING, UNAVAILABLE: the cause platform returned, logged
+  // here as platform's other causes are (W2 addendum 1, ruling 15(a)); the
+  // page says so in its own line, and the act is still offered.
+  if (caseFile?.provisional && "unavailable" in caseFile.provisional) {
+    logDriverError("platform", "the provisional reading", new Error(caseFile.provisional.cause));
+  }
   // WHAT THE ACT CAME BACK TO, by its key and nothing else: "still owed" quotes
   // no attempt — the decision's lines say what and why, under the attempt's
   // own clock (addendum 4, #5).
@@ -290,7 +298,8 @@ export default async function AssetPage({
         </section>
       ) : open === "mediate" ? (
         <MediateTab
-          rows={queue.map((row) => ({ href: caseHref(row.settlementId), text: queueRowLine(row, now) }))}
+          rows={queue.rows.map((row) => ({ href: caseHref(row.settlementId), text: queueRowLine(row, now) }))}
+          exceptionsLine={openExceptionsLine(queue.openExceptions)}
           casePanel={
             caseFile
               ? { ...caseFileView(caseFile), closeHref: `${here}?tab=mediate${ghostsHidden ? "&ghosts=hidden" : ""}` }

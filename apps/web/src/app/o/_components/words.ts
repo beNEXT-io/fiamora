@@ -13,6 +13,7 @@ import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, DECIDE_REFUSALS, HOLD_HOURS, formatTokenAmount } from "@/modules/platform";
 import type {
+  CaseException,
   AssetOffering,
   AssetSeat,
   AssetTabId,
@@ -251,9 +252,13 @@ export const CASE_WORDS = {
   subscan: "open on subscan",
   chainAnswer: "the chain's answer beside ours",
   noDecision: "no decision recorded yet",
-  // TRUE WHATEVER THE ASSET HOLDS (C3 addendum 2, ruling 2): no count, no list, no referral ground on the
-  // mediator's surface — M-4 is W2's.
-  exception: "open exceptions on this asset: listed on the Audit tab — the mediator's view of them arrives with W2",
+  // THE MEDIATOR'S VIEW OF THE ASSET'S EXCEPTIONS (A-6, W2 §4.10): this settlement's, every status — never a
+  // party's (addendum 3 #8's rule: an exception's words carry job errors and the auditor's own).
+  exceptions: "exceptions on this settlement",
+  noExceptions: "exceptions on this settlement: none",
+  exceptionsWithheld: "exceptions: not shown to a party",
+  // R-21 (W2 §4.11): where the rules could not be read for the provisional line; the act is still offered.
+  provisionalUnavailable: "provisional reading unavailable — the rules could not be read; the decision is unaffected",
   close: "close the case file",
   // THE ACT'S FORM (W1): one form per act, its submit button's words.
   acts: { affirm: "Affirm", refuse: "Refuse", hold: "Hold" } satisfies Record<DecideInput["act"], string>,
@@ -383,7 +388,60 @@ function holdWords(hold: CaseHold): string {
     return `hold by ${hold.by} (mediator) · ${stamp(hold.from)} – ${stamp(hold.until)} UTC · ${hold.status} — ${PARTY_WORDS.reason}`;
   }
   const note = hold.note ? ` · "${hold.note}"` : "";
-  return `hold by ${hold.by} (mediator) · ${reasonWords(hold.reasonCode)}${note} · ${stamp(hold.from)} – ${stamp(hold.until)} UTC · ${hold.status}`;
+  return `hold by ${hold.by} (mediator) · ${reasonWords(hold.reasonCode)}${note} · ${stamp(hold.from)} – ${stamp(hold.until)} UTC · ${holdStatusWords(hold)}`;
+}
+
+/** A hold's status in words — the fourth, W2's, with the decision's clock (§4.12). */
+function holdStatusWords(hold: CaseHold): string {
+  return hold.status === "ended" && hold.endedAt ? `ended by the decision, ${hhmm(hold.endedAt)} UTC` : hold.status;
+}
+
+/** The queue's lead line (W2 §4.10): the asset's open and explained exceptions, the viewer's own settlements aside (ruling 13). */
+export function openExceptionsLine(count: number): string {
+  return `open exceptions on this asset: ${count === 0 ? "none" : count.toString()}`;
+}
+
+/** What an exception on a case says, as facts: the derived kinds' detail, a lost event's; a finding's is its note. */
+function caseExceptionDetail(x: CaseException): string | null {
+  switch (x.detail.kind) {
+    case "coverage":
+      return "settled without a recorded decision";
+    case "revert":
+      return `refusal without a completed revert — ${x.detail.side}`;
+    case "evidence":
+      return `evidence missing: ${x.detail.step}`;
+    case "event":
+      return `${x.detail.eventType} not recorded for ${x.detail.of} ${x.detail.id}`;
+    case "supply":
+    case "finding":
+      return null;
+  }
+}
+
+/**
+ * ONE EXCEPTION ON A CASE (W2 §4.10; the brief's click 3): kind · status ·
+ * its detail · and, where the auditor has acted, the latest act by whom and
+ * when — "recorded" for a finding's own first row, else the status it set,
+ * an open after another being a reopening — and why.
+ */
+function caseExceptionLine(x: CaseException): string {
+  const detail = caseExceptionDetail(x);
+  const acted = x.act && x.by && x.at ? ` · ${x.act} by ${x.by} (auditor), ${stamp(x.at)} UTC — "${x.note ?? ""}"` : "";
+  return `${x.kind} · ${x.status}${detail ? ` · ${detail}` : ""}${acted}`;
+}
+
+/** The case file's exceptions section, as lines: the party's sentence, none, or the heading and one line each. */
+function caseExceptionLines(file: CaseFile): string[] {
+  if (file.exceptions === "withheld") return [CASE_WORDS.exceptionsWithheld];
+  if (file.exceptions.length === 0) return [CASE_WORDS.noExceptions];
+  return [CASE_WORDS.exceptions, ...file.exceptions.map(caseExceptionLine)];
+}
+
+/** R-21's provisional line (W2 §4.11) — the rules' answer now, said as recorded nowhere; or why there is none. */
+function provisionalLine(provisional: NonNullable<CaseFile["provisional"]>): string {
+  if ("unavailable" in provisional) return CASE_WORDS.provisionalUnavailable;
+  const reasons = provisional.reasons.length > 0 ? provisional.reasons.join(", ") : "none";
+  return `if decided now, the rules would say: SETTLE · ${provisional.allowed ? "allowed" : "refused"} · reasons: ${reasons} · ruleset ${provisional.rulesetVersion} — provisional: recorded nowhere; the run that binds is made at the decision`;
 }
 
 /**
@@ -458,7 +516,10 @@ export function caseFileView(file: CaseFile): CaseFileView {
         : "order: not recorded",
       file.orderVerdict ? `order-time verdict: ${verdictWords(file.orderVerdict)}` : "order-time verdict: not recorded",
       file.settlementVerdict
-        ? `settlement-time verdict: ${verdictWords(file.settlementVerdict)}`
+        ? file.recordedRunBinds
+          ? // RULING 8: a second run an attempt that did not complete left recorded — the run any decision converges on.
+            `settlement-time verdict: ${verdictWords(file.settlementVerdict)} · recorded ${stamp(file.settlementVerdict.recordedAt)} UTC by an attempt that did not complete — this run binds any decision (R-21)`
+          : `settlement-time verdict: ${verdictWords(file.settlementVerdict)}`
         : file.referral.kind === "referred"
           ? CASE_WORDS.notJudgedReferred
           : file.decision?.action === "INVEST"
@@ -473,6 +534,8 @@ export function caseFileView(file: CaseFile): CaseFileView {
     );
   }
   facts.push(driftWords(file), referralWords(file.referral));
+  // R-21: BENEATH THE REFERRAL, the rules' answer now — on a referred, undecided case, never a party's.
+  if (file.provisional) facts.push(provisionalLine(file.provisional));
 
   const legs = file.legs.map(
     (leg) =>
@@ -539,7 +602,7 @@ export function caseFileView(file: CaseFile): CaseFileView {
     legs,
     evidence,
     answer,
-    closing: [...decision, ...(file.holds.length === 0 ? [CASE_WORDS.noHolds] : file.holds.map(holdWords)), CASE_WORDS.exception, ...closedBy],
+    closing: [...decision, ...(file.holds.length === 0 ? [CASE_WORDS.noHolds] : file.holds.map(holdWords)), ...caseExceptionLines(file), ...closedBy],
     act: file.act?.kind === "open" ? { settlementId: file.settlementId, forms: actForms(file.act.acts) } : null,
     complete: file.act?.kind === "complete" ? { settlementId: file.settlementId, label: CASE_WORDS.complete } : null,
   };

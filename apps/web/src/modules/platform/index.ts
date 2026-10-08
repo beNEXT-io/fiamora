@@ -1227,7 +1227,11 @@ export type CaseReferral =
   | { kind: "before-w1" }
   | { kind: "external" };
 
-/** One hold on a case, and how it stands: in force, expired, or renewed by a later one before it ran out. */
+/**
+ * One hold on a case, and how it stands: in force, expired, renewed by a later
+ * one before it ran out — or, from W2 (§4.12), ended by the decision that fell
+ * inside its window. Derived; no row changes.
+ */
 export interface CaseHold {
   by: string;
   /** Null, with the note, where withheld from a party (addendum 3, #8). */
@@ -1235,8 +1239,38 @@ export interface CaseHold {
   note: string | null;
   from: Date;
   until: Date;
-  status: "in force" | "expired" | "renewed";
+  status: "in force" | "expired" | "renewed" | "ended";
+  /** For a hold the decision ended: the decision's clock; null otherwise. */
+  endedAt: Date | null;
 }
+
+/**
+ * An exception on a case's settlement, as the case file shows it to a seated
+ * mediator (A-6, W2 §4.10(b)): its kind and status, and who last acted on it,
+ * when and why — with the act's own word (a finding's first row is its
+ * recording; an open after another is a reopening) and the facts its detail
+ * is worded from. Null where no row names its key.
+ */
+export interface CaseException {
+  key: string;
+  kind: ExceptionKind;
+  status: ExceptionStatus;
+  detail: AuditExceptionDetail;
+  act: "recorded" | "explained" | "closed" | "reopened" | null;
+  by: string | null;
+  at: Date | null;
+  note: string | null;
+}
+
+/**
+ * THE PROVISIONAL READING (R-21, W2 §4.11): what the rules would say if the
+ * case were decided now — the same facts and the same pure `evaluate` as the
+ * run at the decision, recorded nowhere. Unavailable where the rules could
+ * not be read, with the cause for the page to log; the decision is unaffected.
+ */
+export type CaseProvisional =
+  | { allowed: boolean; reasons: readonly string[]; rulesetVersion: string }
+  | { unavailable: true; cause: string };
 
 /** A person's decision on a case, and what it still owes (W1, addendum 2). */
 export interface CaseDecision {
@@ -1327,6 +1361,16 @@ export interface CaseFile {
    * does not move (addendum 4, #5); null where none, or for a party.
    */
   completion: { at: Date; owed: { raise: boolean; money: boolean }; why: string | null; completedAt: Date | null } | null;
+  /** The exceptions on this settlement, every status (W2 §4.10); withheld from a party — an exception's words carry job errors and the auditor's own. */
+  exceptions: CaseException[] | "withheld";
+  /** R-21's provisional reading: on a referred, undecided case, for a seated mediator who is no party; null elsewhere. */
+  provisional: CaseProvisional | null;
+  /**
+   * A second run recorded by an attempt that did not complete, with no decision
+   * yet (W2 addendum 1, ruling 8): that run binds any decision — `decide`
+   * converges on it — so the case file says so, and prints no provisional line.
+   */
+  recordedRunBinds: boolean;
 }
 
 /**
@@ -1675,7 +1719,7 @@ export async function listMediationQueue(
   assetId: string,
   /** The person viewing (addendum 3, #8): their own cases' rows carry no grounds. REQUIRED (addendum 4, #8) — null names nobody, said on purpose. */
   viewerUserId: string | null,
-): Promise<MediationRow[]> {
+): Promise<MediationQueue> {
   const scope = mediatedAsset(desk, assetId);
   const settlements = await new ChainSeam().settlementsOfAsset(scope);
   const [names, verdicts, facts] = await Promise.all([
@@ -1729,7 +1773,24 @@ export async function listMediationQueue(
   // A HELD-AND-EXPIRED CASE RETURNS TO THE TOP (W1): nobody has it any more.
   // Oldest first otherwise, and among the expired too.
   const ordered = oldestFirst(rows);
-  return [...ordered.filter((row) => row.holder.kind === "hold-expired"), ...ordered.filter((row) => row.holder.kind !== "hold-expired")];
+  // THE ASSET'S OPEN EXCEPTIONS (A-6, W2 §4.10): open and explained count,
+  // closed does not — and none on a settlement the viewer is a party to
+  // (addendum 1, ruling 13), so the number is true for its reader and says
+  // nothing about their own case.
+  const own = new Set(rows.filter((row) => row.party).map((row) => row.settlementId));
+  const openExceptions = (await assetFacts(scope)).exceptions.filter(
+    (x) => x.status !== "closed" && !(x.settlementId !== null && own.has(x.settlementId)),
+  ).length;
+  return {
+    rows: [...ordered.filter((row) => row.holder.kind === "hold-expired"), ...ordered.filter((row) => row.holder.kind !== "hold-expired")],
+    openExceptions,
+  };
+}
+
+/** The Mediate tab's read (M-1): the queue's rows, and the count of the asset's open exceptions for this viewer (W2 §4.10). */
+export interface MediationQueue {
+  rows: MediationRow[];
+  openExceptions: number;
 }
 
 /** Whether two verdicts' reasons differ — as recorded, in order. */
@@ -1817,13 +1878,18 @@ export async function readCaseFile(
       mediatorStatus: leg.mediatorStatus,
     }),
   );
-  // THE HOLDS, newest first, each as it stands: in force, expired, or renewed
-  // by a later hold taken up before it ran out.
+  // A PERSON'S DECISION, read first: a hold its clock fell inside is one it ended.
+  const decidedRow = facts.decisionOf.get(settlement.id);
+  const decidedAt = decidedRow?.decidedAt ?? null;
+  // THE HOLDS, newest first, each as it stands — judged in this order:
+  // renewed by a later hold taken up before it ran out; ENDED BY THE DECISION
+  // that fell inside its window (W2 §4.12); expired; in force.
   const now = new Date();
   const holdRows = facts.holdsOf(settlement.id);
   const caseHolds = holdRows.map((row, i): CaseHold => {
     const later = i > 0 ? holdRows[i - 1] : undefined;
-    const status = later && later.createdAt < row.expiresAt ? "renewed" : row.expiresAt > now ? "in force" : "expired";
+    const ended = decidedAt !== null && decidedAt < row.expiresAt && decidedAt > row.createdAt;
+    const status = later && later.createdAt < row.expiresAt ? "renewed" : ended ? "ended" : row.expiresAt > now ? "in force" : "expired";
     return {
       by: facts.named(row.userId),
       reasonCode: party ? null : row.reasonCode,
@@ -1831,14 +1897,34 @@ export async function readCaseFile(
       from: row.createdAt,
       until: row.expiresAt,
       status,
+      endedAt: status === "ended" ? decidedAt : null,
     };
   });
+
+  // THE EXCEPTIONS ON THIS SETTLEMENT (A-6, W2 §4.10): the asset's, through
+  // the one derivation (ruling 6), every status — and a lost event among them
+  // is what the one control below may complete (R-22, §4.3).
+  const caseExceptions: CaseException[] = (await assetFacts(scope)).exceptions
+    .filter((x) => x.settlementId === settlement.id)
+    .map((x) => {
+      const last = x.history.at(-1);
+      const act = !last
+        ? null
+        : last.kind === "finding" && last.key === `finding:${last.id}`
+          ? ("recorded" as const)
+          : last.status === "open"
+            ? ("reopened" as const)
+            : last.status;
+      return { key: x.key, kind: x.kind, status: x.status, detail: x.detail, act, by: x.latest?.by ?? null, at: x.latest?.at ?? null, note: x.latest?.note ?? null };
+    });
+  const lostEvent = caseExceptions.some(
+    (x) => x.detail.kind === "event" && (x.detail.eventType === "SettlementDecided" || x.detail.eventType === "OrderReturned") && x.status !== "closed",
+  );
 
   // A PERSON'S DECISION, and what it still owes, read rather than attempted
   // (`owedBy`): its job by its reference, the block its signature landed in,
   // a refusal's money — returned only once its reversal is posted AND its
   // order reads `returned` (addendum 3, #5).
-  const decidedRow = facts.decisionOf.get(settlement.id);
   let personDecision: CaseDecision | null = null;
   if (decidedRow && settlement.orderId) {
     const order = names.orders.get(settlement.orderId);
@@ -1875,6 +1961,8 @@ export async function readCaseFile(
     party,
     // WHAT "COMPLETE THE DECISION" LAST ANSWERED — never a party's to read.
     completion: personDecision && !party ? await lastCompletion(scope.tenantId, settlement.id) : null,
+    // NEVER A PARTY'S (W2 §4.10; addendum 3 #8's rule): an exception's words carry job errors and the auditor's own.
+    exceptions: party ? ("withheld" as const) : caseExceptions,
   };
 
   if (settlement.origin === "platform") {
@@ -1905,10 +1993,31 @@ export async function readCaseFile(
       referral = { kind: referralRow.outcome, offering: offered.name, requirement: requirementOf(offered, pins.get(referralRow.offeringId) ?? null) };
     }
 
+    // R-21 — THE PROVISIONAL READING (W2 §4.11): on a referred case with no
+    // decision, for a seated mediator who is no party, the rules' answer now —
+    // the same facts and the same pure `evaluate` as the run at the decision,
+    // recorded nowhere. NOT where an attempt that did not complete left its
+    // second run recorded: that run binds any decision (`decide` converges on
+    // it), so the case file says so and prints no fresh reading beside it
+    // (addendum 1, ruling 8).
+    const undecidedReferred = referralRow?.outcome === "referred" && decidedRow === undefined;
+    const recordedRunBinds = undecidedReferred && secondRun !== undefined;
+    let provisional: CaseProvisional | null = null;
+    if (undecidedReferred && !recordedRunBinds && !party && settlement.orderId) {
+      try {
+        const reading = await evaluateSettlement(scope.tenantId, settlement.orderId);
+        provisional = { allowed: reading.outcome.allowed, reasons: reading.outcome.reasons, rulesetVersion: reading.rulesetVersion };
+      } catch (cause) {
+        // THE CAUSE RETURNED FOR THE PAGE TO LOG — no module logs (ruling 15(a)).
+        provisional = { unavailable: true, cause: firstLineOf(cause) };
+      }
+    }
+
     // WHAT THE VIEWER MAY DO: the gates over these facts, and the ratchet over
     // the second run where one has been recorded — and on a decided case that
-    // still owes a raise or the money, the one control that completes it
-    // (addendum 3, #3), behind the same seat and party gates.
+    // still owes a raise or the money, or whose event was lost (R-22, W2
+    // §4.3), the one control that completes it (addendum 3, #3), behind the
+    // same seat and party gates. `owedBy` learns nothing of events.
     let act: CaseAct | null = null;
     if (viewerUserId) {
       const refusal = gateOf({
@@ -1920,7 +2029,7 @@ export async function readCaseFile(
         referral: referralRow?.outcome ?? null,
       });
       act =
-        refusal === "decided" && personDecision && (personDecision.owes.raise || personDecision.owes.money)
+        refusal === "decided" && personDecision && (personDecision.owes.raise || personDecision.owes.money || lostEvent)
           ? { kind: "complete" }
           : refusal !== null
             ? { kind: "closed", refusal }
@@ -1931,6 +2040,8 @@ export async function readCaseFile(
       kind: "issuance",
       referral,
       act,
+      provisional,
+      recordedRunBinds,
       order: {
         tokens: order.tokens,
         consideration: { amountMinor: considerationOf(order), currency: order.currency },
@@ -1960,6 +2071,8 @@ export async function readCaseFile(
     kind: "external",
     referral: { kind: "external" },
     act: viewerUserId ? { kind: "closed", refusal: "external" } : null,
+    provisional: null,
+    recordedRunBinds: false,
     order: null,
     orderVerdict: null,
     drift: null,
@@ -6812,10 +6925,25 @@ export function settlementJudgmentReference(settlementId: string): string {
  * establishing one is an authority question and this composition is not the
  * place that answers it (invariant 1).
  */
-export async function judgeSettlement(
-  tenantId: string,
-  orderId: string,
-): Promise<SettlementJudgment> {
+/** The rules' answer for a platform settlement, unrecorded — what `judgeSettlement` records and the provisional reading prints. */
+export interface SettlementEvaluation {
+  settlementId: string;
+  outcome: { allowed: boolean; reasons: readonly string[] };
+  rulesetVersion: string;
+  offeringId: string;
+  tokens: bigint;
+  subjectId: string;
+}
+
+/**
+ * THE READING, EXTRACTED (R-21; W2 §4.11, addendum 1 ruling 9): the seam's
+ * settlement, the two refusals, the order's facts, the pinned definition and
+ * `compliance`'s pure `evaluate` — `judgeSettlement`'s reads, in its order,
+ * and NOTHING recorded. `judgeSettlement` calls it and then records exactly
+ * as before; the case file calls it for the provisional reading, which is
+ * recomputed on every view and never a verdict row.
+ */
+async function evaluateSettlement(tenantId: string, orderId: string): Promise<SettlementEvaluation> {
   // THE SETTLEMENT THROUGH THE SEAM, never through its tables. Iron rule 5:
   // `platform` orchestrates and `chain` decides; a join across that line here
   // would be the boundary quietly gone. The seam answers by ORDER, which is
@@ -6902,20 +7030,37 @@ export async function judgeSettlement(
     rulesetVersion: facts.rulesetVersion,
   });
 
+  return {
+    settlementId: settlement.id,
+    outcome,
+    rulesetVersion: facts.rulesetVersion,
+    offeringId: facts.offeringId,
+    tokens: facts.tokens,
+    subjectId,
+  };
+}
+
+export async function judgeSettlement(
+  tenantId: string,
+  orderId: string,
+): Promise<SettlementJudgment> {
+  // THE READING — `evaluateSettlement`, a pure extraction: the same reads in the same order (W2 §4.11).
+  const { settlementId, outcome, rulesetVersion, offeringId, tokens, subjectId } = await evaluateSettlement(tenantId, orderId);
+
   const { verdictId, deduplicated } = await recordVerdict({
     tenantId,
     subjectId,
     action: "SETTLE",
     allowed: outcome.allowed,
     reasons: outcome.reasons,
-    rulesetVersion: facts.rulesetVersion,
+    rulesetVersion,
     context: {
-      settlementId: settlement.id,
+      settlementId,
       orderId,
-      offeringId: facts.offeringId,
-      tokens: facts.tokens.toString(),
+      offeringId,
+      tokens: tokens.toString(),
     },
-    reference: settlementJudgmentReference(settlement.id),
+    reference: settlementJudgmentReference(settlementId),
   });
 
   // THE ROW IT NAMES, NOT THE EVALUATION IT RAN (F1, the PR 9 review). On a
@@ -6933,13 +7078,13 @@ export async function judgeSettlement(
 
   return {
     verdictId,
-    settlementId: settlement.id,
+    settlementId,
     allowed: decision.allowed,
     reasons: decision.reasons,
-    // THE OFFERING'S PINNED VERSION, which this function proved non-null
-    // above. `EvaluationResult.rulesetVersion` is nullable because a GRANT_
-    // carries none, and a settlement-time judgment is never one.
-    rulesetVersion: facts.rulesetVersion,
+    // THE OFFERING'S PINNED VERSION, which the reading proved non-null.
+    // `EvaluationResult.rulesetVersion` is nullable because a GRANT_ carries
+    // none, and a settlement-time judgment is never one.
+    rulesetVersion,
     subjectId,
     deduplicated,
   };

@@ -37,16 +37,20 @@ export interface ActTarget {
  */
 export function MediateTab({
   rows,
+  exceptionsLine,
   casePanel,
   target,
 }: {
   rows: readonly QueueRowLink[];
+  /** The asset's open exceptions, counted for this viewer (W2 §4.10) — a finished line, made on the server. */
+  exceptionsLine: string;
   casePanel: CasePanel | null;
   target: ActTarget;
 }) {
   return (
     <section aria-label="Mediate" className="flex flex-col gap-3 text-sm">
       <p className="text-neutral-600">{MEDIATE_WORDS.lead}</p>
+      <p>{exceptionsLine}</p>
       <p>{MEDIATE_WORDS.queue}</p>
       {rows.length === 0 ? (
         <p>{MEDIATE_WORDS.empty}</p>
