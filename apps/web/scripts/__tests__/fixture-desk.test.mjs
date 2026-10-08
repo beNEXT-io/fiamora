@@ -54,6 +54,7 @@
  * these tests.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -63,7 +64,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   DeskRefusal,
+  attestationResults,
   decidedReference,
+  exceptionKey,
   listDeskLines,
   listEligibleOfferings,
   listStanding,
@@ -1466,5 +1469,103 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     }
     const statuses = (await c1dOwner.query(`select id, status from orders where id = any($1::uuid[])`, [[affirmed.order_id, refused.order_id]])).rows;
     expect(Object.fromEntries(statuses.map((o) => [o.id === refused.order_id ? "refused" : "affirmed", o.status]))).toEqual({ affirmed: "accepted", refused: "returned" });
+  });
+
+  /**
+   * SPEC-0005 W2, DECOY (m) — §12's "one open exception, one prior attestation",
+   * true on B without the founder's rows: Priya, B's auditor, has explained the
+   * revert exception on the rejected external settlement and attested B once
+   * at the fixture's cursor; and the fixture writes the events it was missing
+   * — the pin's `OfferingPublished`, a `SettlementDecided` per decision, the
+   * returned order's `OrderReturned` — ALL BUT ONE: the affirmed case's
+   * decision is left without its event on purpose, so B shows one `event`
+   * exception, open. The attestation's `results` are literals pinned here
+   * against the read's facts; its document is pinned only by its own sum — a
+   * stored attestation keeps its words when `auditLines`' change (ruling
+   * 15(c)). A is untouched.
+   */
+  it("11 · W2 — B's auditor explained the revert exception and attested B once; the fixture's events are written, one decision's left out on purpose — B's one open exception and one prior attestation (decoy m)", async () => {
+    await setUp();
+    await c1dRun("plant");
+    const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
+    const held = await holdCursor({ interpreter: { block: 2000n, at: new Date() } });
+    try {
+      const audit = await readAudit(desk, C1D_ASSET.B);
+      expect(audit.tokenised).toBe(true);
+      const rejected = c1dId("0015", "03");
+      expect(audit.exceptions.find((x) => x.kind === "revert")).toMatchObject({
+        key: `revert:${rejected}:sender`,
+        status: "explained",
+        latest: {
+          by: "Priya S.",
+          note: "the revert job failed three times on \"no recorded mediator seat\"; the stranger's settlement carries no seat of ours — left open for the platform's answer",
+        },
+      });
+
+      // THE ONE DECISION LEFT WITHOUT ITS EVENT: the affirmed case's.
+      const [affirmedCase] = (
+        await c1dOwner.query(
+          `select d.settlement_id from decisions d join chain_settlements s on s.id = d.settlement_id
+            where s.chain_asset_id = (select id from chain_assets where asset_id = $1) and d.act = 'affirm'`,
+          [C1D_ASSET.B],
+        )
+      ).rows;
+      const open = audit.exceptions.filter((x) => x.status !== "closed");
+      expect(audit.exceptions.filter((x) => x.kind === "event").map(exceptionKey)).toEqual([`event:${affirmedCase.settlement_id}:SettlementDecided`]);
+      expect(audit.exceptions.find((x) => x.kind === "event")).toMatchObject({ status: "open" });
+      expect(open.length, "every other exception the checks raise on B stands as before").toBeGreaterThan(1);
+
+      // ONE PRIOR ATTESTATION: at the fixture's cursor, its sum the sum of its bytes, its results the read's facts.
+      const attestations = (await c1dOwner.query(`select * from attestations where asset_id = $1`, [C1D_ASSET.B])).rows;
+      expect(attestations).toHaveLength(1);
+      const [attested] = attestations;
+      expect(attested).toMatchObject({ block: "2000", finding: "first attestation of Riverside Loan Notes: one exception, explained" });
+      expect(attested.document_sha256).toBe(createHash("sha256").update(attested.document, "utf8").digest("hex"));
+      expect(attested.results).toEqual(JSON.parse(JSON.stringify(attestationResults(audit))));
+
+      // THE EVENTS THE FIXTURE NOW WRITES, each by its reference, once.
+      const referencesOf = async (refs) =>
+        (await c1dOwner.query(`select reference, type from events where reference = any($1::text[]) order by reference`, [refs])).rows;
+      const decided = (
+        await c1dOwner.query(
+          `select d.id, d.settlement_id, d.act from decisions d join chain_settlements s on s.id = d.settlement_id
+            where s.chain_asset_id = (select id from chain_assets where asset_id = $1)`,
+          [C1D_ASSET.B],
+        )
+      ).rows;
+      const refused = decided.find((d) => d.act === "refuse");
+      const [returnedOrder] = (await c1dOwner.query(`select order_id from chain_settlements where id = $1`, [refused.settlement_id])).rows;
+      const exceptionRow = (await c1dOwner.query(`select id from exceptions where asset_id = $1`, [C1D_ASSET.B])).rows;
+      expect(exceptionRow).toHaveLength(1);
+      expect(await referencesOf([
+        `settlement.decided:${refused.settlement_id}`,
+        `settlement.decided:${affirmedCase.settlement_id}`,
+        `order.returned:${returnedOrder.order_id}`,
+        `exception:${exceptionRow[0].id}`,
+        `attestation:${attested.id}`,
+      ])).toEqual(
+        [
+          { reference: `attestation:${attested.id}`, type: "AssetAttested" },
+          { reference: `exception:${exceptionRow[0].id}`, type: "ExceptionStatusSet" },
+          { reference: `order.returned:${returnedOrder.order_id}`, type: "OrderReturned" },
+          { reference: `settlement.decided:${refused.settlement_id}`, type: "SettlementDecided" },
+        ].sort((a, b) => (a.reference < b.reference ? -1 : 1)),
+      );
+      const published = (
+        await c1dOwner.query(
+          `select e.type from events e join offerings o on e.stream = 'offering:' || o.id::text
+            where o.asset_id = $1 and o.mediator_required and e.type = 'OfferingPublished'`,
+          [C1D_ASSET.B],
+        )
+      ).rows;
+      expect(published, "the pin's event, with its actor and clock").toHaveLength(1);
+
+      // A UNTOUCHED.
+      for (const table of ["exceptions", "attestations"]) {
+        expect((await c1dOwner.query(`select count(*)::int as n from ${table} where asset_id = $1`, [C1D_ASSET.A])).rows[0].n, table).toBe(0);
+      }
+    } finally {
+      await held.release();
+    }
   });
 });

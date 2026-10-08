@@ -2102,7 +2102,8 @@ export type AuditExceptionDetail =
 
 /** One exception (charter A-6): typed, dated, derived — and open, every one, until W2. */
 export interface AuditException {
-  kind: "supply" | "coverage" | "revert" | "evidence";
+  /** C3's four, and W2's two: `event` (R-22) and `finding` (I-5). */
+  kind: ExceptionKind;
   /** The settlement it is about; null for the asset's supply. */
   settlementId: string | null;
   settlementRef: string | null;
@@ -2111,7 +2112,8 @@ export interface AuditException {
   /** The block it is judged at: the projection's cursor. */
   block: bigint | null;
   detail: AuditExceptionDetail;
-  status: "open";
+  /** The auditor's latest row on its key rules (W2); with no row, open. */
+  status: ExceptionStatus;
   /** The clock the list is ordered by, newest first: the subject's own. */
   at: Date | null;
 }
@@ -2523,6 +2525,227 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     evidence: { settlements: ordered.length, expected: expectedCount, present: expectedCount - missingCount, rows: evidenceRows },
     exceptions,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* SPEC-0005 W2 — the auditor's two writes, and the mediator's view    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * COMMITTED RED (W2 commit 1): every function below is a throwing stub, so
+ * the decoys that call them compile and fail on their own assertions; each
+ * stub's sentence names the commit that builds it (the order's §5).
+ */
+
+/** An exception's status (A-6): the auditor's latest row on its key rules; with no row, open. */
+export type ExceptionStatus = "open" | "explained" | "closed";
+
+/** The kinds an exception can be: C3's four, the `event` W2 derives (R-22), and a finding recorded by hand (I-5). */
+export type ExceptionKind = "supply" | "coverage" | "revert" | "evidence" | "event" | "finding";
+
+/** One row in `exceptions` — the auditor's act on a key, as recorded; never changed (W2 addendum 1, ruling 1). */
+export interface ExceptionRow {
+  id: string;
+  key: string;
+  kind: ExceptionKind;
+  status: ExceptionStatus;
+  /** Why — a finding's first row carries the finding itself. */
+  note: string;
+  /** The auditor, named as the desk names people. */
+  by: string;
+  userId: string;
+  /** The database's clock at the insert. */
+  at: Date;
+  settlementId: string | null;
+  accountKey: string | null;
+}
+
+/** What a finding recorded by hand is about (I-5): a settlement of this asset, a holder by key, or the asset itself. */
+export type FindingSubject = { kind: "settlement"; settlementId: string } | { kind: "holder"; accountKey: string } | { kind: "asset" };
+
+/**
+ * THE AUDITOR'S REFUSALS — every gate's sentence, one definition; the page's
+ * `?msg=` is parsed against the Audit tab's map, never indexed (W2 addendum 1,
+ * ruling 15(b)). `invalid` and `failed` are the page's messages, not refusals.
+ */
+export const AUDIT_REFUSALS = {
+  "no-seat": "no auditor seat on this asset",
+  "not-this-asset": "not this asset's settlement",
+  "not-a-holder": "not a holder of this asset at the cursor",
+  "no-such-exception": "no such exception on this asset",
+  already: "already in that status — nothing was recorded",
+  "no-cursor": "no cursor is recorded — there is no block to attest at",
+  period: "the period must end today or before, and begin before it ends",
+  "finding-required": "a finding is required — \"no findings\" is one",
+} as const;
+export type AuditRefusalKey = keyof typeof AUDIT_REFUSALS;
+
+/** An auditor's act refused at a gate — nothing written; the key is what the page says. */
+export class AuditRefusal extends Error {
+  readonly name = "AuditRefusal";
+  readonly key: AuditRefusalKey;
+  constructor(key: AuditRefusalKey) {
+    super(AUDIT_REFUSALS[key]);
+    this.key = key;
+  }
+}
+
+/** What an auditor's act wrote: its row, its key and the status it set — and every fault caught after the row landed. */
+export interface AuditActResult {
+  rowId: string;
+  key: string;
+  status: ExceptionStatus;
+  /** The event or the heal that failed after the row stood — returned for the caller to log; no module logs. */
+  faults: readonly unknown[];
+}
+
+/** The tab's read where the asset is tokenised — what an attestation freezes. */
+export type TokenisedAudit = Extract<AuditView, { tokenised: true }>;
+
+/** The checks' results as an attestation records them — JSON, every bigint a decimal string (W2 §4.5). */
+export interface AttestationResults {
+  block: string;
+  supply: { declared: string; chainReported: string | null; settled: string; inPositions: string; agree: boolean; disagreements: SupplyDisagreement[] };
+  coverage: {
+    settled: number;
+    covered: number;
+    rows: { settlementRef: string | null; tokens: string; kind: CoverageKind | null; covered: boolean; decidedBy: string | null }[];
+  };
+  refusals: { settlementRef: string | null; tokens: string; revert: AuditRefusalRow["revert"]; sides: { side: RevertSide; revert: AuditRevertSide["revert"] }[] }[];
+  evidence: { settlements: number; expected: number; present: number; missing: { settlementRef: string | null; steps: string[] }[] };
+  capTable: { block: string; holders: { accountKey: string; name: string | null; tokens: string }[]; inPositions: string; unissued: string } | null;
+}
+
+/** One exception in an attestation's scope, as it stood when the auditor attested. */
+export interface AttestedException {
+  key: string;
+  kind: ExceptionKind;
+  settlementRef: string | null;
+  status: ExceptionStatus;
+  latest: { by: string; at: string; note: string } | null;
+}
+
+/** What the renderer is handed (W2 addendum 1, ruling 3): the read, the auditor's words, and the row's own clock and id. */
+export interface AttestationFacts {
+  view: TokenisedAudit;
+  periodFrom: string;
+  periodTo: string;
+  finding: string;
+  attestedBy: string;
+  at: Date;
+  attestationId: string;
+}
+
+/** An attestation as the tab lists it, newest first — the line of the brief's click 5, and its sum. */
+export interface AttestationLine {
+  id: string;
+  block: bigint;
+  periodFrom: string;
+  periodTo: string;
+  at: Date;
+  by: string;
+  finding: string;
+  documentSha256: string;
+  results: AttestationResults;
+  exceptions: AttestedException[];
+}
+
+/** What `attest` wrote. */
+export interface AttestResult {
+  attestationId: string;
+  block: bigint;
+  at: Date;
+  documentSha256: string;
+  /** The event that failed after the row stood — returned for the caller to log. */
+  faults: readonly unknown[];
+}
+
+/** The exception's key — one function, one spelling, the same on every read (W2 §4.2, addendum 1 ruling 11). */
+export function exceptionKey(exception: AuditException): string {
+  void exception;
+  throw new Error("exceptionKey is not built yet — W2 commit 3");
+}
+
+/** The asset's exceptions for its MEDIATOR — the same facts and the same derivation as `readAudit` (W2 addendum 1, ruling 6). */
+export async function readMediatorExceptions(desk: Desk, assetId: string): Promise<AuditException[]> {
+  void desk;
+  void assetId;
+  throw new Error("readMediatorExceptions is not built yet — W2 commit 3");
+}
+
+/** A finding recorded by hand (I-5) — on a settlement of this asset, a holder by key, or the asset. */
+export async function recordFinding(
+  desk: Desk,
+  assetId: string,
+  input: { actorUserId: string; subject: FindingSubject; note: string },
+): Promise<AuditActResult> {
+  void desk;
+  void assetId;
+  void input;
+  throw new Error("recordFinding is not built yet — W2 commit 4");
+}
+
+/** An exception explained, closed or reopened — a new row on its key, never an edit (I-4, A-6). */
+export async function setExceptionStatus(
+  desk: Desk,
+  assetId: string,
+  input: { actorUserId: string; key: string; status: ExceptionStatus; note: string },
+): Promise<AuditActResult> {
+  void desk;
+  void assetId;
+  void input;
+  throw new Error("setExceptionStatus is not built yet — W2 commit 4");
+}
+
+/** The attestation's gates over facts — pure (W2 §4.5): the period, the finding, a cursor recorded. Null admits. */
+export function attestationRefusal(facts: {
+  periodFrom: string;
+  periodTo: string;
+  today: string;
+  finding: string;
+  cursor: bigint | null;
+}): AuditRefusalKey | null {
+  void facts;
+  throw new Error("attestationRefusal is not built yet — W2 commit 5");
+}
+
+/** The checks' results as an attestation records them, from the tab's read at the cursor (W2 §4.5). */
+export function attestationResults(view: TokenisedAudit): AttestationResults {
+  void view;
+  throw new Error("attestationResults is not built yet — W2 commit 5");
+}
+
+/** The attestation (A-7, D-6): the asset at the cursor's block, over a period, frozen — rendered once, summed, stored. */
+export async function attest(
+  desk: Desk,
+  assetId: string,
+  input: { actorUserId: string; periodFrom: string; periodTo: string; finding: string },
+  render: (facts: AttestationFacts) => string,
+): Promise<AttestResult> {
+  void desk;
+  void assetId;
+  void input;
+  void render;
+  throw new Error("attest is not built yet — W2 commit 5");
+}
+
+/** The asset's attestations, newest first. */
+export async function listAttestations(desk: Desk, assetId: string): Promise<AttestationLine[]> {
+  void desk;
+  void assetId;
+  throw new Error("listAttestations is not built yet — W2 commit 5");
+}
+
+/** One attestation's file — its stored bytes, their sum, its name — for the auditor seat on this asset; null where none. */
+export async function readAttestationFile(
+  desk: Desk,
+  assetId: string,
+  attestationId: string,
+): Promise<{ document: string; sha256: string; filename: string; block: bigint } | null> {
+  void desk;
+  void assetId;
+  void attestationId;
+  throw new Error("readAttestationFile is not built yet — W2 commit 6");
 }
 
 /* ------------------------------------------------------------------ */

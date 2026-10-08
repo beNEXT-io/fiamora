@@ -903,7 +903,10 @@ function deskWorld(w: {
 export type MediationWorld = ReturnType<typeof mediationWorld>;
 
 const TENANT_TABLES = [
-  // W1's DESK ROWS FIRST: a decision names its verdict and its seat, a hold its seat, a referral its order.
+  // W2's AUDITOR ROWS FIRST: each names its seat, its asset and, for an exception, its settlement.
+  "exceptions",
+  "attestations",
+  // W1's DESK ROWS: a decision names its verdict and its seat, a hold its seat, a referral its order.
   "decisions",
   "holds",
   "referrals",
@@ -1447,7 +1450,7 @@ export async function sweepDeskWorld(owner: Pool, w: MediationWorld): Promise<Re
   const base = await sweepMediationWorld(owner, w);
   const like = `${w.ns.prefix}-%`;
   const desk: Record<string, number> = {};
-  for (const table of ["referrals", "decisions", "holds", "events", "ledger_entries", "ledger_accounts", "rulesets", "seats"] as const) {
+  for (const table of ["exceptions", "attestations", "referrals", "decisions", "holds", "events", "ledger_entries", "ledger_accounts", "rulesets", "seats"] as const) {
     const { rows: present } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
     if (!present[0]?.present) {
       desk[table] = 0;

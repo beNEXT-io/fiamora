@@ -149,6 +149,12 @@ describe("security substrate", () => {
     "referrals",
     "holds",
     "decisions",
+    // SPEC-0005 W2 (0059): the auditor's two writes. A status set on an
+    // exception, a finding, an attestation — each is what was said at its
+    // moment; a change of status is a new row, and a new attestation never
+    // edits an old one (A-7).
+    "exceptions",
+    "attestations",
   ] as const;
 
   describe("A11: append-only is enforced by grant, not convention", () => {
@@ -237,6 +243,223 @@ describe("security substrate", () => {
         "holds.holds_expiry_after_creation: CHECK ((expires_at > created_at))",
         "referrals.referrals_outcome_check: CHECK ((outcome = ANY (ARRAY['cleared'::text, 'referred'::text])))",
       ]);
+    });
+  });
+
+  /**
+   * SPEC-0005 W2 — THE AUDITOR'S TWO TABLES (migration 0059): decoy (a).
+   *
+   * Asked of the catalogue, never attempted (rule 3): the app holds SELECT and
+   * INSERT and nothing else; the chain role holds NOTHING. Each is forced under
+   * RLS with the house's tenant policy (the census below pins it), and each
+   * carries a trigger that refuses an UPDATE for EVERY role, the owner
+   * included — nobody edits an attestation or an auditor's row, ever. DELETE is
+   * the grant's alone (W2 addendum 1, ruling 1): refused to the app, and the
+   * owner's kept, because a sweep that resets a world is not an edit of history.
+   */
+  describe("W2 (0059): exceptions and attestations — the app SELECT and INSERT alone, the chain role nothing, RLS forced, never updated", () => {
+    const AUDITOR = ["attestations", "exceptions"] as const;
+
+    it("the grant matrix on the auditor's tables, both roles", async () => {
+      const { rows } = await owner.query<{ table_name: string; grantee: string; privs: string }>(
+        `select table_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = any($1::text[]) and grantee in ('fiamora_app', 'fiamora_chain')
+          group by table_name, grantee
+          order by table_name, grantee`,
+        [[...AUDITOR]],
+      );
+      expect(rows).toEqual(AUDITOR.map((table_name) => ({ table_name, grantee: "fiamora_app", privs: "INSERT,SELECT" })));
+    });
+
+    it("each exists, under RLS enabled AND forced — the owner's bypass closed", async () => {
+      const { rows } = await owner.query<{ relname: string; enabled: boolean; forced: boolean }>(
+        `select relname, relrowsecurity as enabled, relforcerowsecurity as forced
+           from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname = any($1::text[])
+          order by relname`,
+        [[...AUDITOR]],
+      );
+      expect(rows).toEqual(AUDITOR.map((relname) => ({ relname, enabled: true, forced: true })));
+    });
+
+    it("pins every CHECK on the auditor's tables, in full — the finding's key a SHAPE (ruling 2)", async () => {
+      const { rows } = await owner.query<{ def: string }>(
+        `select c.relname || '.' || con.conname || ': ' || pg_get_constraintdef(con.oid) as def
+           from pg_constraint con join pg_class c on c.oid = con.conrelid
+          where con.contype = 'c' and c.relnamespace = 'public'::regnamespace and c.relname = any($1::text[])
+          order by 1`,
+        [[...AUDITOR]],
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "attestations.attestations_finding_present: CHECK ((btrim(finding) <> ''::text))",
+        "attestations.attestations_period_order: CHECK ((period_from <= period_to))",
+        "attestations.attestations_sha256_shape: CHECK ((document_sha256 ~ '^[0-9a-f]{64}$'::text))",
+        "exceptions.exceptions_finding_key: CHECK (((kind = 'finding'::text) = (key ~~ 'finding:%'::text)))",
+        "exceptions.exceptions_kind_check: CHECK ((kind = ANY (ARRAY['supply'::text, 'coverage'::text, 'revert'::text, 'evidence'::text, 'event'::text, 'finding'::text])))",
+        "exceptions.exceptions_note_present: CHECK ((btrim(note) <> ''::text))",
+        "exceptions.exceptions_one_subject: CHECK ((NOT ((settlement_id IS NOT NULL) AND (account_key IS NOT NULL))))",
+        "exceptions.exceptions_status_check: CHECK ((status = ANY (ARRAY['open'::text, 'explained'::text, 'closed'::text])))",
+      ]);
+    });
+
+    /**
+     * THE TRIGGERS, IN FULL, read from the catalogue: one per table, BEFORE
+     * UPDATE, for every row — and no DELETE among them (ruling 1). The census a
+     * dropped trigger fails beside the owner's refused UPDATE below.
+     */
+    it("pins the triggers on the auditor's tables: UPDATE refused, DELETE left to the grant", async () => {
+      const { rows } = await owner.query<{ def: string }>(
+        `select pg_get_triggerdef(t.oid) as def
+           from pg_trigger t join pg_class c on c.oid = t.tgrelid
+          where not t.tgisinternal and c.relnamespace = 'public'::regnamespace and c.relname = any($1::text[])
+          order by 1`,
+        [[...AUDITOR]],
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "CREATE TRIGGER attestations_never_changed BEFORE UPDATE ON public.attestations FOR EACH ROW EXECUTE FUNCTION attestations_are_never_changed()",
+        "CREATE TRIGGER exceptions_never_changed BEFORE UPDATE ON public.exceptions FOR EACH ROW EXECUTE FUNCTION exceptions_are_never_changed()",
+      ]);
+    });
+  });
+
+  /**
+   * SPEC-0005 W2 — THE SCHEMA SAYS WHAT AN AUDITOR'S ROW IS. Constraint proofs,
+   * so the attempt is made — inside a transaction that always rolls back (rule
+   * 10), and the last proof re-runs them all and counts what is left: zero.
+   * The owner's UPDATE is refused by the trigger (ruling 1), the owner's DELETE
+   * is NOT (a sweep resets a world; the grant keeps the app out), and every
+   * CHECK and key refuses its own case, whoever writes the row.
+   */
+  describe("W2 (0059): an auditor's row and an attestation — never updated by anyone, each CHECK and key its own refusal", () => {
+    const one = (result: { rows: unknown[] }) => (result.rows[0] as { id: string }).id;
+
+    /** An asset, its auditor seated, another person beside — and a second tenant's asset. */
+    async function seedAudit(client: PoolClient, tag: string) {
+      const base = await seedOffering(client, `w2-${tag}`);
+      const seatId = one(
+        await client.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'auditor', $3) returning id`, [
+          base.tenantId, base.assetId, base.userId,
+        ]),
+      );
+      const otherId = one(await client.query(`insert into users (email) values ($1) returning id`, [`w2-${tag}-other@example.invalid`]));
+      const otherSeatId = one(
+        await client.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'auditor', $4) returning id`, [
+          base.tenantId, base.assetId, otherId, base.userId,
+        ]),
+      );
+      const elsewhere = await seedOffering(client, `w2-${tag}-elsewhere`);
+      return { ...base, seatId, otherId, otherSeatId, foreignAssetId: elsewhere.assetId };
+    }
+
+    type Audit = Awaited<ReturnType<typeof seedAudit>>;
+    const anException = (client: PoolClient, f: Audit, over: Record<string, unknown> = {}) => {
+      const row = {
+        tenant_id: f.tenantId, asset_id: f.assetId, key: "supply:readback-missing", kind: "supply", settlement_id: null, account_key: null,
+        status: "explained", note: "read back since — the figures agree", seat_id: f.seatId, user_id: f.userId, ...over,
+      };
+      const cols = Object.keys(row);
+      return client.query(
+        `insert into exceptions (${cols.join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) returning id`,
+        Object.values(row),
+      );
+    };
+    const anAttestation = (client: PoolClient, f: Audit, over: Record<string, unknown> = {}) => {
+      const row = {
+        tenant_id: f.tenantId, asset_id: f.assetId, block: "8000400", period_from: "2026-10-01", period_to: "2026-10-07",
+        finding: "no findings", results: "{}", exceptions: "[]", document: "# Attestation", document_sha256: "a".repeat(64),
+        seat_id: f.seatId, user_id: f.userId, ...over,
+      };
+      const cols = Object.keys(row);
+      return client.query(
+        `insert into attestations (${cols.join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) returning id`,
+        Object.values(row),
+      );
+    };
+
+    it("ADMITS the honest rows — an explained exception, a finding by its own key, an attestation", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedAudit(client, "honest");
+        await expect(anException(client, f)).resolves.toBeDefined();
+        await expect(anException(client, f, { key: "finding:any-shape", kind: "finding", status: "open", note: "screen the next one" })).resolves.toBeDefined();
+        await expect(anAttestation(client, f)).resolves.toBeDefined();
+      });
+    });
+
+    it("REFUSES an UPDATE of either, AS THE OWNER — the trigger, not the grant (ruling 1)", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedAudit(client, "update");
+        const exceptionId = one(await anException(client, f));
+        await client.query("savepoint s");
+        await expect(client.query(`update exceptions set status = 'closed' where id = $1`, [exceptionId])).rejects.toThrow(/never changed/);
+        await client.query("rollback to savepoint s");
+        const attestationId = one(await anAttestation(client, f));
+        await expect(client.query(`update attestations set finding = 'edited' where id = $1`, [attestationId])).rejects.toThrow(/never/);
+      });
+    });
+
+    it("KEEPS the owner's DELETE — a sweep resets a world; the app's is refused by the grant alone (ruling 1)", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedAudit(client, "delete");
+        const exceptionId = one(await anException(client, f));
+        const attestationId = one(await anAttestation(client, f));
+        expect((await client.query(`delete from exceptions where id = $1`, [exceptionId])).rowCount).toBe(1);
+        expect((await client.query(`delete from attestations where id = $1`, [attestationId])).rowCount).toBe(1);
+      });
+      const { rows } = await owner.query<{ table: string; del: boolean }>(
+        `select t as table, has_table_privilege('fiamora_app', t, 'DELETE') as del from unnest(array['exceptions', 'attestations']) as t order by t`,
+      );
+      expect(rows).toEqual([{ table: "attestations", del: false }, { table: "exceptions", del: false }]);
+    });
+
+    for (const [name, over, pattern] of [
+      ["a kind outside the six", { kind: "rumour" }, /exceptions_kind_check/],
+      ["a status outside the three", { status: "resolved" }, /exceptions_status_check/],
+      ["a blank note — every row says why", { note: "  " }, /exceptions_note_present/],
+      ["a finding whose key is not a finding's", { kind: "finding", key: "coverage:x", status: "open" }, /exceptions_finding_key/],
+      ["a finding's key on another kind", { kind: "coverage", key: "finding:x" }, /exceptions_finding_key/],
+      ["two subjects at once", { settlement_id: "00000000-0000-4000-8000-000000000001", account_key: "0xabc" }, /exceptions_one_subject/],
+    ] as const) {
+      it(`REFUSES an exception row with ${name}`, async () => {
+        await rolledBack(async (client) => {
+          const f = await seedAudit(client, `x-${name.length}`);
+          await expect(anException(client, f, over)).rejects.toThrow(pattern);
+        });
+      });
+    }
+
+    for (const [name, over, pattern] of [
+      ["a period running backwards", { period_from: "2026-10-07", period_to: "2026-10-01" }, /attestations_period_order/],
+      ["a blank finding — \"no findings\" is one; silence is not", { finding: " " }, /attestations_finding_present/],
+      ["a sum that is not a sum", { document_sha256: "A".repeat(64) }, /attestations_sha256_shape/],
+    ] as const) {
+      it(`REFUSES an attestation with ${name}`, async () => {
+        await rolledBack(async (client) => {
+          const f = await seedAudit(client, `a-${name.length}`);
+          await expect(anAttestation(client, f, over)).rejects.toThrow(pattern);
+        });
+      });
+    }
+
+    it("REFUSES a row naming another person's seat, or another tenant's asset — the person rides the seat's key", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedAudit(client, "keys");
+        await client.query("savepoint s");
+        await expect(anException(client, f, { seat_id: f.otherSeatId })).rejects.toThrow(/exceptions_tenant_seat_fk/);
+        await client.query("rollback to savepoint s");
+        await expect(anAttestation(client, f, { seat_id: f.otherSeatId })).rejects.toThrow(/attestations_tenant_seat_fk/);
+        await client.query("rollback to savepoint s");
+        await expect(anException(client, f, { asset_id: f.foreignAssetId })).rejects.toThrow(/exceptions_tenant_asset_fk/);
+        await client.query("rollback to savepoint s");
+        await expect(anAttestation(client, f, { asset_id: f.foreignAssetId })).rejects.toThrow(/attestations_tenant_asset_fk/);
+      });
+    });
+
+    it("leaves NOTHING behind — the rule-10 assertion, not a hope", async () => {
+      const { rows } = await owner.query<{ n: number }>(
+        `select (select count(*) from exceptions where note = 'read back since — the figures agree' or note = 'screen the next one')::int
+              + (select count(*) from attestations where document = '# Attestation')::int as n`,
+      );
+      expect(rows[0]?.n).toBe(0);
     });
   });
 
@@ -755,9 +978,29 @@ describe("security substrate", () => {
         checkExpr: "true",
       },
       {
+        // SPEC-0005 W2 (0059) — the house's tenant policy, as 0058 writes it.
+        tbl: "attestations",
+        polname: "attestations_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         // SPEC-0005 W1 (0058) — the house's tenant policy, as 0031 writes it.
         tbl: "decisions",
         polname: "decisions_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 W2 (0059) — the house's tenant policy, as 0058 writes it.
+        tbl: "exceptions",
+        polname: "exceptions_tenant_isolation",
         cmd: "*",
         permissive: true,
         roles: "PUBLIC",
@@ -1386,6 +1629,11 @@ describe("security substrate", () => {
       );
       expect(rows.map((r) => r.def)).toEqual([
         "assets: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
+        // SPEC-0005 W2 (0059): the auditor's rows name this tenant's asset and
+        // their seat WITH ITS PERSON, as W1's do; an exception's settlement is
+        // this tenant's.
+        "attestations: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
+        "attestations: FOREIGN KEY (tenant_id, seat_id, user_id) REFERENCES seats(tenant_id, id, user_id)",
         // SPEC-0004 PR 1 adds eight, and every tenant-scoped edge the chain
         // slice draws is composite — there is no single-column parent reference
         // among them. The `orders` edge is the reason this PR also added
@@ -1447,6 +1695,9 @@ describe("security substrate", () => {
         "decisions: FOREIGN KEY (tenant_id, seat_id, user_id) REFERENCES seats(tenant_id, id, user_id)",
         "decisions: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "decisions: FOREIGN KEY (tenant_id, verdict_id, verdict_allowed) REFERENCES verdicts(tenant_id, id, allowed)",
+        "exceptions: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
+        "exceptions: FOREIGN KEY (tenant_id, seat_id, user_id) REFERENCES seats(tenant_id, id, user_id)",
+        "exceptions: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "holds: FOREIGN KEY (tenant_id, seat_id, user_id) REFERENCES seats(tenant_id, id, user_id)",
         "holds: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         "invitations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",

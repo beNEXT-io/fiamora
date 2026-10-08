@@ -516,6 +516,20 @@ export interface EventView {
  * second telling of the truth that has to be maintained beside the first, and an
  * order's stream is three rows — the curation would be more code than content.
  */
+/**
+ * WHICH OF THESE REFERENCES ARE RECORDED — one read, under the tenant (SPEC-0005
+ * W2, addendum 1 ruling 7). Every event the desk checks for carries a
+ * reference unique in its tenant (`events_tenant_reference_key`), so whether
+ * it was recorded is one query by reference, never a stream read per subject.
+ *
+ * COMMITTED RED (W2 commit 1): built in W2 commit 3.
+ */
+export async function recordedReferences(tenantId: string, references: readonly string[]): Promise<Set<string>> {
+  void tenantId;
+  void references;
+  throw new Error("recordedReferences is not built yet — W2 commit 3");
+}
+
 export async function readStream(tenantId: string, stream: string): Promise<EventView[]> {
   return withTenant(tenantId, async (tx) => {
     const rows = await tx
