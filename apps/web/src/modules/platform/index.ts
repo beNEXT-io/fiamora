@@ -2909,10 +2909,26 @@ export function exceptionKey(exception: Pick<AuditException, "settlementId" | "d
  * nothing on chain to audit, and raises nothing.
  */
 export async function readMediatorExceptions(desk: Desk, assetId: string): Promise<AuditException[]> {
-  return (await mediatorExceptions(mediatedAsset(desk, assetId))).exceptions;
+  return (await assetFacts(mediatedAsset(desk, assetId))).exceptions;
 }
 
-async function mediatorExceptions(scope: { tenantId: string; assetId: string }): Promise<{ exceptions: AuditException[]; history: ExceptionRow[] }> {
+/**
+ * WHAT THE AUDITOR'S ACTS AND THE MEDIATOR'S READ STAND ON — the asset's
+ * exceptions and its rows' history, through the one derivation, and the
+ * register's current holders at the cursor by key (the asset's own issuer
+ * never one). Gathered without names; no gate inside — each caller asks its
+ * own first.
+ */
+interface AssetFacts {
+  exceptions: AuditException[];
+  history: ExceptionRow[];
+  /** The register's holders at the cursor — a position above zero, the asset's own issuer aside. */
+  holders: ReadonlySet<string>;
+  /** The asset's settlements, by id. */
+  settlementIds: ReadonlySet<string>;
+}
+
+async function assetFacts(scope: { tenantId: string; assetId: string }): Promise<AssetFacts> {
   const seam = new ChainSeam();
   const [asset, chain, cursor] = await Promise.all([
     withTenant(scope.tenantId, async (tx) => {
@@ -2926,20 +2942,19 @@ async function mediatorExceptions(scope: { tenantId: string; assetId: string }):
     seam.interpreterCursor(),
   ]);
   if (!asset) throw new DeskRefusal();
-  if (!isTokenised(chain)) return { exceptions: [], history: [] };
+  if (!isTokenised(chain)) return { exceptions: [], history: [], holders: new Set(), settlementIds: new Set() };
   const [atCursor, settlements, evidence] = await Promise.all([
     seam.holdingsAt(scope, cursor?.block ?? WHOLE_REGISTER),
     seam.settlementsOfAsset(scope),
     seam.evidenceOfAsset(scope),
   ]);
   const ordered = [...settlements].sort(byCreated);
-  const inPositions = atCursor
-    .filter((position) => !(position.party.kind === "issuer" && position.party.legalEntityId === asset.entityId))
-    .reduce((total, position) => total + position.tokens, 0n);
+  const positions = atCursor.filter((position) => !(position.party.kind === "issuer" && position.party.legalEntityId === asset.entityId));
+  const inPositions = positions.reduce((total, position) => total + position.tokens, 0n);
   const settled = ordered.filter((s) => s.domainState === "settled");
   const deciding = await decidingVerdicts(scope.tenantId, settled);
   const rows = await auditorRowsOf(scope.tenantId, scope.assetId);
-  return exceptionsOf({
+  const derived = exceptionsOf({
     judgedAt: cursor?.block ?? null,
     cursorAt: cursor?.at ?? null,
     supply: supplyCheck({ declared: asset.declared, chainReported: chain.chainTotalSupply, settled: settledTokens(ordered), inPositions }),
@@ -2950,6 +2965,154 @@ async function mediatorExceptions(scope: { tenantId: string; assetId: string }):
     missingEvents: await missingEvents(scope.tenantId, scope.assetId, ordered, rows),
     rows,
   });
+  return {
+    ...derived,
+    holders: new Set(positions.filter((position) => position.tokens > 0n).map((position) => position.accountKey)),
+    settlementIds: new Set(ordered.map((s) => s.id)),
+  };
+}
+
+/** The auditor seat on this asset, LIVE — looked up, never trusted from the desk (W2 §3, §4.7): its id, or null. */
+async function liveAuditorSeat(tenantId: string, assetId: string, actorUserId: string): Promise<string | null> {
+  const [seat] = await withTenant(tenantId, (tx) =>
+    tx
+      .select({ id: seats.id })
+      .from(seats)
+      .where(and(eq(seats.assetId, assetId), eq(seats.userId, actorUserId), eq(seats.role, "auditor"), isNull(seats.revokedAt)))
+      .limit(1),
+  );
+  return seat?.id ?? null;
+}
+
+/** An auditor's row, as its event carries it — the row's columns less the ids its stream names, and its own clock (W2 §4.6). */
+function exceptionRowEvent(row: {
+  id: string; assetId: string; key: string; kind: string; settlementId: string | null; accountKey: string | null;
+  status: string; note: string; seatId: string; userId: string; createdAt: Date;
+}) {
+  return {
+    stream: row.settlementId ? `settlement:${row.settlementId}` : `asset:${row.assetId}`,
+    type: eventTypeOfRow(row),
+    payload: {
+      exceptionId: row.id, key: row.key, kind: row.kind, status: row.status, note: row.note,
+      // THE IDS THE STREAM CARRIES ARE NOT REPEATED: a settlement's stream names the settlement, the asset's the asset.
+      ...(row.settlementId ? { assetId: row.assetId } : {}),
+      accountKey: row.accountKey, seatId: row.seatId, recordedAt: row.createdAt.toISOString(),
+    },
+    actorUserId: row.userId,
+    reference: `exception:${row.id}`,
+  };
+}
+
+/** An attestation, as its event carries it (W2 §4.5). */
+function attestationEvent(row: {
+  id: string; assetId: string; block: bigint; periodFrom: string; periodTo: string; documentSha256: string; userId: string; createdAt: Date;
+}) {
+  return {
+    stream: `asset:${row.assetId}`,
+    type: "AssetAttested",
+    payload: {
+      attestationId: row.id, block: row.block.toString(), periodFrom: row.periodFrom, periodTo: row.periodTo,
+      documentSha256: row.documentSha256, attestedAt: row.createdAt.toISOString(),
+    },
+    actorUserId: row.userId,
+    reference: `attestation:${row.id}`,
+  };
+}
+
+/**
+ * THE HEAL, BEFORE EVERY ACT WRITES ITS ROW (W2 §4.6, addendum 1 ruling 7):
+ * one read by reference finds which of the asset's auditor rows and
+ * attestations lack their events, and only those are written — each in its
+ * row's own author's name, its row's clock in its payload. An act that died
+ * between its row and its event is mended by the next act on the asset; a
+ * read heals nothing (A-1). What fails here is returned, never thrown.
+ */
+async function healAuditEvents(tenantId: string, assetId: string): Promise<unknown[]> {
+  const read = await withTenant(tenantId, async (tx) => ({
+    rows: await tx
+      .select({
+        id: auditorRows.id, assetId: auditorRows.assetId, key: auditorRows.key, kind: auditorRows.kind, settlementId: auditorRows.settlementId,
+        accountKey: auditorRows.accountKey, status: auditorRows.status, note: auditorRows.note, seatId: auditorRows.seatId,
+        userId: auditorRows.userId, createdAt: auditorRows.createdAt,
+      })
+      .from(auditorRows)
+      .where(eq(auditorRows.assetId, assetId)),
+    attested: await tx
+      .select({
+        id: attestationRows.id, assetId: attestationRows.assetId, block: attestationRows.block, periodFrom: attestationRows.periodFrom,
+        periodTo: attestationRows.periodTo, documentSha256: attestationRows.documentSha256, userId: attestationRows.userId,
+        createdAt: attestationRows.createdAt,
+      })
+      .from(attestationRows)
+      .where(eq(attestationRows.assetId, assetId)),
+  }));
+  const owed = [...read.rows.map(exceptionRowEvent), ...read.attested.map(attestationEvent)];
+  if (owed.length === 0) return [];
+  const recorded = await recordedReferences(tenantId, owed.map((event) => event.reference));
+  const faults: unknown[] = [];
+  for (const event of owed.filter((e) => !recorded.has(e.reference))) {
+    try {
+      await recordEvent({ tenantId, ...event });
+    } catch (cause) {
+      faults.push(cause);
+    }
+  }
+  return faults;
+}
+
+const noteSchema = z
+  .string()
+  .max(2000)
+  .refine((note) => note.trim().length > 0, "a note is required — every row says why");
+
+const findingInputSchema = z.object({
+  actorUserId: z.string().uuid(),
+  subject: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("settlement"), settlementId: z.string().uuid() }),
+    z.object({ kind: z.literal("holder"), accountKey: z.string().regex(/^0x[0-9a-f]{64}$/) }),
+    z.object({ kind: z.literal("asset") }),
+  ]),
+  note: noteSchema,
+});
+
+const statusInputSchema = z.object({
+  actorUserId: z.string().uuid(),
+  key: z.string().min(1).max(200),
+  status: z.enum(["open", "explained", "closed"]),
+  note: noteSchema,
+});
+
+/** The tenant, the asset and the auditor's live seat — every act's first gate; refused before anything is read further. */
+async function auditorScope(desk: Desk, assetId: string, actorUserId: string): Promise<{ tenantId: string; assetId: string; seatId: string }> {
+  const { tenantId } = parse(deskSchema, desk);
+  const asset = z.string().uuid().safeParse(assetId);
+  if (!asset.success) throw new AuditRefusal("no-seat");
+  const seatId = await liveAuditorSeat(tenantId, asset.data, actorUserId);
+  if (seatId === null) throw new AuditRefusal("no-seat");
+  return { tenantId, assetId: asset.data, seatId };
+}
+
+/** Writes an auditor's row, then its event — the row first, the event a copy the heal mends if lost. */
+async function writeAuditorRow(
+  scope: { tenantId: string; assetId: string; seatId: string },
+  actorUserId: string,
+  row: { id: string; key: string; kind: ExceptionKind; settlementId: string | null; accountKey: string | null; status: ExceptionStatus; note: string },
+  faults: unknown[],
+): Promise<void> {
+  const [written] = await withTenant(scope.tenantId, (tx) =>
+    tx
+      .insert(auditorRows)
+      .values({ ...row, tenantId: scope.tenantId, assetId: scope.assetId, seatId: scope.seatId, userId: actorUserId })
+      .returning({ createdAt: auditorRows.createdAt }),
+  );
+  try {
+    await recordEvent({
+      tenantId: scope.tenantId,
+      ...exceptionRowEvent({ ...row, assetId: scope.assetId, seatId: scope.seatId, userId: actorUserId, createdAt: written!.createdAt }),
+    });
+  } catch (cause) {
+    faults.push(cause);
+  }
 }
 
 /** A finding recorded by hand (I-5) — on a settlement of this asset, a holder by key, or the asset. */
@@ -2958,10 +3121,27 @@ export async function recordFinding(
   assetId: string,
   input: { actorUserId: string; subject: FindingSubject; note: string },
 ): Promise<AuditActResult> {
-  void desk;
-  void assetId;
-  void input;
-  throw new Error("recordFinding is not built yet — W2 commit 4");
+  const request = parse(findingInputSchema, input);
+  const scope = await auditorScope(desk, assetId, request.actorUserId);
+  const facts = await assetFacts(scope);
+  const subject = request.subject;
+  if (subject.kind === "settlement" && !facts.settlementIds.has(subject.settlementId)) throw new AuditRefusal("not-this-asset");
+  if (subject.kind === "holder" && !facts.holders.has(subject.accountKey)) throw new AuditRefusal("not-a-holder");
+  const faults = await healAuditEvents(scope.tenantId, scope.assetId);
+  // THE ID FIRST, SO THE KEY IS ITS OWN (§4.4); every later row on it carries the key and its own id.
+  const id = randomUUID();
+  const key = `finding:${id}`;
+  await writeAuditorRow(
+    scope,
+    request.actorUserId,
+    {
+      id, key, kind: "finding", status: "open", note: request.note.trim(),
+      settlementId: subject.kind === "settlement" ? subject.settlementId : null,
+      accountKey: subject.kind === "holder" ? subject.accountKey : null,
+    },
+    faults,
+  );
+  return { rowId: id, key, status: "open", faults };
 }
 
 /** An exception explained, closed or reopened — a new row on its key, never an edit (I-4, A-6). */
@@ -2970,10 +3150,28 @@ export async function setExceptionStatus(
   assetId: string,
   input: { actorUserId: string; key: string; status: ExceptionStatus; note: string },
 ): Promise<AuditActResult> {
-  void desk;
-  void assetId;
-  void input;
-  throw new Error("setExceptionStatus is not built yet — W2 commit 4");
+  const request = parse(statusInputSchema, input);
+  const scope = await auditorScope(desk, assetId, request.actorUserId);
+  const facts = await assetFacts(scope);
+  // A KEY THIS READ RAISES, OR ONE WITH ROWS (ruling 2): a key nobody ever raised is no exception on this asset.
+  const raised = facts.exceptions.find((x) => x.key === request.key);
+  const rows = facts.history.filter((row) => row.key === request.key);
+  const subject = raised
+    ? { kind: raised.kind, settlementId: raised.settlementId, accountKey: raised.accountKey, status: raised.status }
+    : rows.length > 0
+      ? { kind: rows[0]!.kind, settlementId: rows[0]!.settlementId, accountKey: rows[0]!.accountKey, status: rows.at(-1)!.status }
+      : null;
+  if (subject === null) throw new AuditRefusal("no-such-exception");
+  if (subject.status === request.status) throw new AuditRefusal("already");
+  const faults = await healAuditEvents(scope.tenantId, scope.assetId);
+  const id = randomUUID();
+  await writeAuditorRow(
+    scope,
+    request.actorUserId,
+    { id, key: request.key, kind: subject.kind, status: request.status, note: request.note.trim(), settlementId: subject.settlementId, accountKey: subject.accountKey },
+    faults,
+  );
+  return { rowId: id, key: request.key, status: request.status, faults };
 }
 
 /** The attestation's gates over facts — pure (W2 §4.5): the period, the finding, a cursor recorded. Null admits. */
