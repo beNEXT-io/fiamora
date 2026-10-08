@@ -3388,10 +3388,22 @@ export async function readAttestationFile(
   assetId: string,
   attestationId: string,
 ): Promise<{ document: string; sha256: string; filename: string; block: bigint } | null> {
-  void desk;
-  void assetId;
-  void attestationId;
-  throw new Error("readAttestationFile is not built yet — W2 commit 6");
+  // THE TAB'S OWN GATE (W2 addendum 1, ruling 4): the auditor seat on this asset — a refusal is the route's 404.
+  const scope = seatedOn(desk, assetId, "auditor");
+  const wanted = z.string().uuid().safeParse(attestationId);
+  if (!wanted.success) return null;
+  const [row] = await withTenant(scope.tenantId, (tx) =>
+    tx
+      .select({ document: attestationRows.document, sha256: attestationRows.documentSha256, block: attestationRows.block, assetName: assets.name })
+      .from(attestationRows)
+      .innerJoin(assets, and(eq(assets.tenantId, attestationRows.tenantId), eq(assets.id, attestationRows.assetId)))
+      // ANOTHER ASSET'S ATTESTATION IS NONE OF THIS ONE'S.
+      .where(and(eq(attestationRows.id, wanted.data), eq(attestationRows.assetId, scope.assetId)))
+      .limit(1),
+  );
+  if (!row) return null;
+  // THE FILE'S NAME FROM THE ASSET'S (ruling 10): `assets` carries no slug, so the private `slugify` makes one, `asset` where nothing is left.
+  return { document: row.document, sha256: row.sha256, filename: `attestation-${slugify(row.assetName, "asset")}-${row.block.toString()}.md`, block: row.block };
 }
 
 /* ------------------------------------------------------------------ */
@@ -4317,13 +4329,13 @@ function isUniqueViolation(error: unknown, constraint: string): boolean {
   return false;
 }
 
-function slugify(value: string): string {
+function slugify(value: string, fallback = "tenant"): string {
   const cleaned = value
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
-  return cleaned.length > 0 ? cleaned : "tenant";
+  return cleaned.length > 0 ? cleaned : fallback;
 }
 
 /* ------------------------------------------------------------------ */
