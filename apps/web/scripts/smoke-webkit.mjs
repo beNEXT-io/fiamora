@@ -183,13 +183,14 @@ async function signIn() {
 
   await submitForm(page, 'input[name="code"]', await waitForCode(cursor));
   await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"), { timeout: 15_000 });
-  // Settle before navigating away: sign-in lands on /signed-in via a redirect,
-  // and a `goto` issued while that is still in flight is cancelled by it.
+  // Settle before navigating away: sign-in lands on the provisioned
+  // operator's desk via a redirect (desk chore 1), and a `goto` issued while
+  // that is still in flight is cancelled by it.
   await page.waitForLoadState("networkidle");
 
   assert(
-    page.url().includes("/signed-in"),
-    `after the code, WebKit was at ${page.url()} rather than /signed-in — ` +
+    /^\/o\/[^/]+\/desk$/.test(new URL(page.url()).pathname),
+    `after the code, WebKit was at ${page.url()} rather than its desk — ` +
       "the session cookie was almost certainly dropped",
   );
   log("signed in end to end, in WebKit, over https");

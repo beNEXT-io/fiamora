@@ -106,6 +106,23 @@ const ERROR_MARKERS = new RegExp(
 // top-level code far above that definition, and a `const` is in its temporal
 // dead zone until its own line runs.
 
+/**
+ * A SENTENCE READ FROM ITS ONE HOME, never retyped here (rule 30): what the
+ * smoke asserts is present — or absent — is the app's own words. A pattern
+ * that finds nothing throws at load, so a renamed constant fails the run
+ * rather than leaving a negative that can no longer match anything.
+ */
+function sentenceFrom(relative, pattern) {
+  const found = pattern.exec(readFileSync(new URL(relative, import.meta.url), "utf8"));
+  if (!found) throw new Error(`smoke: no sentence matching ${pattern} in ${relative}`);
+  return found[1];
+}
+/** As React writes it into markup: the apostrophe escaped. */
+const asMarkup = (text) => text.replaceAll("&", "&amp;").replaceAll("'", "&#x27;");
+/** The chooser's empty state, and the operator pages' one refusal (desk chore 1). */
+const chooserNothing = sentenceFrom("../src/app/o/_components/words.ts", /^ {2}nothing: "([^"]+)",$/m);
+const ownerOrAdminOnly = sentenceFrom("../src/modules/platform/index.ts", /^export const OWNER_OR_ADMIN_ONLY = "([^"]+)";$/m);
+
 const log = (message) => console.log(`  ${message}`);
 const fail = (message) => {
   console.error(`\n✗ SMOKE FAILED: ${message}\n`);
@@ -212,10 +229,14 @@ try {
   const location = submitted.location;
   const setCookie = cookieNamed(submitted.cookies, "fiamora_session");
 
-  assert(
-    location.endsWith("/signed-in"),
-    `submitting the code redirected to ${location || "(nothing)"} instead of /signed-in`,
-  );
+  // THE LANDING (desk chore 1): a stranger is provisioned an operator, as
+  // ever, and lands on that operator's desk. The Location is where this run
+  // learns the slug — the address's local part and a random suffix — and every
+  // later step that names the operator's pages names it.
+  const landedOn = /^(?:https?:\/\/[^/]+)?\/o\/([^/?#]+)\/desk$/.exec(location);
+  assert(landedOn !== null, `submitting the code redirected to ${location || "(nothing)"} instead of a desk`);
+  const tenantSlug = decodeURIComponent(landedOn[1]);
+  assert(/^smoke-[0-9a-f]{6}$/.test(tenantSlug), `the landing's operator is ${tenantSlug}, not one provisioned for this address`);
   assert(setCookie !== undefined, "submitting the code set no session cookie");
 
   // The pending cookie must be cleared in the same response: a spent
@@ -225,7 +246,7 @@ try {
     clearedPending !== undefined && /Max-Age=0/i.test(clearedPending),
     "the pending sign-in cookie was not cleared once it had been spent",
   );
-  log("code accepted, redirects to /signed-in, sets a session and clears the attempt");
+  log(`code accepted, redirects to the provisioned operator's desk (/o/${tenantSlug}/desk), sets a session and clears the attempt`);
 
   // 5. The cookie's security attributes, asserted rather than assumed.
   assertCookieShape(setCookie, "fiamora_session");
@@ -238,20 +259,21 @@ try {
   // carve-out. The VALUES the sweeps look for are per response — see
   // `sessionValuesOf`, and the mutation that made it so.
   const sessionName = cookie.slice(0, cookie.indexOf("="));
-  const signedIn = await fetch(`${ORIGIN}/signed-in`, {
+  const deskUrl = `/o/${encodeURIComponent(tenantSlug)}/desk`;
+  const desk = await fetch(`${ORIGIN}${deskUrl}`, {
     headers: { cookie },
     redirect: "manual",
   });
-  assert(signedIn.status === 200, `/signed-in returned ${signedIn.status} with a session`);
+  assert(desk.status === 200, `${deskUrl} returned ${desk.status} with a session`);
+  const deskHtml = await desk.text();
+  assertActionsUnbound(deskHtml, deskUrl);
+  assert(deskHtml.includes(email), `${deskUrl} did not render the signed-in identity`);
+  // The provisioned operator's name is the address's local part: the desk is its.
+  assert(deskHtml.includes(">smoke<"), `${deskUrl} did not name the provisioned operator`);
+  log("the desk renders the identity under the provisioned operator");
+  const signedIn = await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } });
   const signedInHtml = await signedIn.text();
   assertActionsUnbound(signedInHtml, "/signed-in");
-  assert(signedInHtml.includes(email), "/signed-in did not render the signed-in identity");
-  // The provisioned tenant slug is the email local-part plus a random suffix.
-  assert(
-    /smoke-[0-9a-f]{6}/.test(signedInHtml),
-    "/signed-in rendered no tenant slug — provisioning did not run",
-  );
-  log("/signed-in renders the identity and a provisioned tenant");
 
   // 7. Create a marketplace through the form, exactly as a browser with no
   //    JavaScript would (SPEC-0001 step 6). The server action is reachable no
@@ -1338,23 +1360,31 @@ try {
   );
   log("an invitee lands back at their venue, not on the issuer's surface");
 
-  // AND THE ISSUER'S SURFACE OFFERS THEM NOTHING. A tenant-less visitor used to
-  // be shown the marketplace-creation form, whose submission can only refuse —
-  // an invitation to become an operator, which is invariant 1's failure mode as
-  // UX copy. Reached directly, because that is how a stranded person reaches it.
+  // AND THE CHOOSER OFFERS THEM NOTHING OF AN OPERATOR'S. A tenant-less visitor
+  // used to be shown the marketplace-creation form, whose submission can only
+  // refuse — an invitation to become an operator, which is invariant 1's
+  // failure mode as UX copy. Since desk chore 1 a person with no standing is
+  // landed on the chooser's empty state, a page and not a redirect; reached
+  // directly, because that is how a stranded person reaches it.
   {
     const inviteSessionCookie = cookieNamed(joined.cookies, "fiamora_session").split(";")[0];
-    const stranded = await fetch(`${ORIGIN}/signed-in`, {
+    const stranded = await fetch(`${ORIGIN}/o`, {
       headers: { cookie: `${inviteSessionCookie}; ${inviteJar}` },
+      redirect: "manual",
     });
     const strandedBody = await stranded.text();
-    assertNoServerErrors(strandedBody, "/signed-in for a tenant-less visitor");
+    assertNoServerErrors(strandedBody, "/o for a tenant-less visitor");
+    assert(stranded.status === 200, `/o answered a tenant-less visitor ${stranded.status}, not its empty state`);
+    assert(
+      strandedBody.includes(chooserNothing),
+      "the chooser did not say there is nothing to open for a tenant-less visitor",
+    );
     assert(
       !strandedBody.includes("New marketplace"),
       "a tenant-less visitor was offered the operator's marketplace form",
     );
     assert(
-      !strandedBody.includes('name="slug"'),
+      !strandedBody.includes('name="slug"') && !strandedBody.includes('name="venue"'),
       "the marketplace form's fields rendered for a tenant-less visitor",
     );
     // AND THE WAY BACK IS OFFERED. The two assertions above are both negative —
@@ -1367,7 +1397,7 @@ try {
       "a stranded visitor holding a hop cookie was offered no way back to the venue",
     );
   }
-  log("a tenant-less visitor is offered no issuer affordances");
+  log("a tenant-less visitor is landed on the chooser's empty state, offered the way back and no issuer affordances");
 
   // THE PLANTED VIOLATION, same doctrine as the crafted invite-link cookie
   // above. The venue half of this cookie now STEERS A REDIRECT, and `HttpOnly`
@@ -2535,16 +2565,23 @@ try {
       })
     ).text();
     assertNoServerErrors(refusalCursor, "the refused-invitation page");
-    // ON THE CONTENT. "Not /signed-in" would be satisfied by a mutation that
-    // redirected to /sign-in while still swallowing the message.
+    // ON THE CONTENT. "Not the legacy issuer page" would be satisfied by a
+    // mutation that redirected to /sign-in while still swallowing the message.
     assert(
       refusalBody.includes("That invitation was sent to a different address"),
       "a refused invitee was told nothing about the invitation",
     );
-    assert(
-      !refusalBody.includes("does not operate a marketplace"),
-      "a refused invitee was sent to the issuer's surface instead of being told why",
-    );
+    // RE-KEYED (desk chore 1; addendum 1, item 3): the words of the pages a
+    // refused invitee could have been sent to instead of being told why — the
+    // chooser's empty state, and the operator pages' refusal — read from their
+    // homes. The words this asserted before left with the page that said them,
+    // and a negative that reads retired words passes vacuously (rule 30).
+    for (const elsewhere of [chooserNothing, ownerOrAdminOnly]) {
+      assert(
+        !refusalBody.includes(elsewhere) && !refusalBody.includes(asMarkup(elsewhere)),
+        `a refused invitee was sent elsewhere ("${elsewhere}") instead of being told why`,
+      );
+    }
   }
   log("a refused invitation says which refusal it was, on the page the invitee lands on");
 

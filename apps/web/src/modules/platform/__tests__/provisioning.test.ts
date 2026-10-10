@@ -263,13 +263,16 @@ describe("tenant provisioning", () => {
       expect(rows[0].n).toBe(1);
     });
 
-    it("REPAIRS a missing event on the next sign-in", async () => {
-      // The reason recordTenantCreated is called unconditionally rather than
-      // only when `created` is true. recordEvent commits separately, so a crash
-      // between the two leaves a tenant with no creation record — and gating
-      // the call on `created` would mean the retry finds the membership,
-      // returns early, and never repairs it. Permanently, in an append-only
-      // table.
+    it("the parts a repair would call — provisioning no-ops on a retry, and recordTenantCreated writes a lost event again, once (not the sign-in: R-1)", async () => {
+      // WHAT THIS TESTS IS THE PARTS, NOT A SIGN-IN (desk chore 1; the
+      // charter's R-1). recordEvent commits separately, so a crash between the
+      // two leaves a tenant with no creation record; these two calls, made
+      // again, would write it once. But sign-in's fork no longer makes them for
+      // this person: holding the membership, they land on its desk, and
+      // nothing repairs the event. This test supplies the calls itself, so it
+      // stays green while that repair does not run — which is why its name
+      // says "the parts". The real fix is the event in the provisioning
+      // transaction; its vehicle is R1.
       const { userId } = await getOrCreateUserFromOidc(identity("prov-a11c"));
       const { tenantId } = await provisionTenantForUser({
         userId,
@@ -280,7 +283,7 @@ describe("tenant provisioning", () => {
       // Simulate the crash: the tenant committed, the event did not.
       await owner.query(`delete from events where tenant_id = $1`, [tenantId]);
 
-      // Second sign-in: provisioning no-ops, the event is written again.
+      // The parts again: provisioning no-ops, the event is written again.
       const repeat = await provisionTenantForUser({ userId, email: "prov-a11c@example.com" });
       expect(repeat.created).toBe(false);
       await recordTenantCreated({ tenantId: repeat.tenantId, userId, name: "prov-a11c" });

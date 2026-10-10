@@ -535,8 +535,10 @@ const PEOPLE = [
   {
     who: "stranger",
     email: STRANGER,
-    // Nothing at all: the legacy page, and a tenant of their own, as today.
-    landing: { path: "/signed-in", contains: [STRANGER], never: EVERY_NAME },
+    // Nothing at all: a tenant of their own, as before, and its desk (desk
+    // chore 1) — whose slug is the address's local part and a random suffix,
+    // decided at provisioning, so the landing is a pattern for this one person.
+    landing: { path: new RegExp(`^/o/${STRANGER.split("@")[0]}-[0-9a-f]{6}/desk$`), contains: [STRANGER], never: EVERY_NAME },
     shots: [],
   },
 ];
@@ -1045,9 +1047,12 @@ try {
     // how each persona gets the session the pictures below are taken under.
     const landed = await signIn(context, person.email);
     const landedPath = new URL(landed.url()).pathname;
+    // A path, or — for the stranger, whose operator's slug is decided at
+    // provisioning (desk chore 1) — a pattern.
+    const expected = person.landing.path;
     assert(
-      landedPath === person.landing.path,
-      `${person.who}: sign-in landed on ${landedPath}, expected ${person.landing.path}`,
+      expected instanceof RegExp ? expected.test(landedPath) : landedPath === expected,
+      `${person.who}: sign-in landed on ${landedPath}, expected ${expected}`,
     );
     await check(landed, person.landing, `${person.who} landing on ${landedPath}`);
     await landed.close();

@@ -18,6 +18,8 @@ import {
   type Landing,
   getOrCreateUserFromOidc,
   landingFor,
+  landingOf,
+  listStanding,
   provisionTenantForUser,
   recordTenantCreated,
 } from "@/modules/platform";
@@ -50,8 +52,8 @@ const searchParamsSchema = z.object({
   /*
    * DERIVED FROM THE MAP, never listed again. Parsed rather than indexed,
    * because an unvalidated query param reaching an object lookup reaches
-   * `Object.prototype` — that is what made `/signed-in` 500 on
-   * `?error=__proto__`, and the enum is what stops it.
+   * `Object.prototype` — that is what made the legacy issuer page (retired in
+   * desk chore 1) 500 on `?error=__proto__`, and the enum is what stops it.
    *
    * Written out by hand it was a second list of the same codes twelve lines
    * from the first, which is how the investor page lost `declaration_failed`:
@@ -231,9 +233,10 @@ export default async function SignInPage({
      *                       redeems once this returns", which described the
      *                       SMOKE rather than a person: smoke drives the next
      *                       hop with an explicit fetch, so it never noticed that
-     *                       a browser was being sent to `/signed-in` — the
-     *                       issuer's surface — with no route onward. Invariant 1
-     *                       held throughout; the journey simply ended.
+     *                       a browser was being sent to the legacy issuer page
+     *                       (retired in desk chore 1) with no route onward.
+     *                       Invariant 1 held throughout; the journey simply
+     *                       ended.
      *   marker, NO cookie → REFUSED. The cookie expired or was dropped, and we
      *                       cannot tell which venue this person was joining.
      *                       Falling through to the issuer path would silently
@@ -247,11 +250,14 @@ export default async function SignInPage({
      *                       without a membership, which is right for a
      *                       stranger and was wrong for Priya and Tom, each
      *                       given an empty operator of their own by the C1a
-     *                       walkthrough (M3 log row 31). `landingFor` is asked
-     *                       first; provisioning runs only when it answers
-     *                       `/signed-in`.
-     *   no marker, nothing → the issuer path, exactly as before: a tenant of
-     *                       their own, and the legacy page.
+     *                       walkthrough (M3 log row 31). The standing is read
+     *                       first, once (`landingOf`); provisioning runs only
+     *                       when it is none at all.
+     *   no marker, nothing → the issuer path: a tenant of their own, exactly as
+     *                       before, and then the desk of that tenant — the
+     *                       standing asked again, now one owner membership at
+     *                       one operator (desk chore 1; the legacy page this
+     *                       used to land on is retired).
      *
      * The marker is not a secret and does not need to be: it carries no
      * authority. It says which situation this is, so the ambiguous one can fail
@@ -277,26 +283,34 @@ export default async function SignInPage({
 
     // Decided inside the `try` because it reads the database, and carried out
     // of it because `redirect()` throws: the one redirect is below the catch.
-    let landing: Landing = "/signed-in";
+    // The invite path never reads it — the hop decides — so its first value is
+    // only ever a default.
+    let landing: Landing = "/o";
     try {
       // Identical to what the old callback route did, and still unconditional:
       // the user row is idempotent whatever their standing.
       const { userId } = await getOrCreateUserFromOidc(identity);
 
       if (!wantsInvite) {
-        landing = await landingFor(userId);
-        if (landing === "/signed-in") {
-          // Nothing at all: a tenant of their own, as before. Idempotent, and
-          // calling recordTenantCreated here is what repairs an event lost
-          // between the two transactions — for as long as this person's only
-          // standing is the tenant it just made, which is exactly the case
-          // in which a crash could have lost it.
+        // READ ONCE, DECIDED FROM THAT READ (desk chore 1, addendum 1 item 13):
+        // `landingOf` is null for none at all, and only then is anything made.
+        const first = landingOf(await listStanding(userId));
+        if (first !== null) {
+          landing = first;
+        } else {
+          // Nothing at all: a tenant of their own, as before. Both calls are
+          // idempotent. The event is recorded here and nowhere else — a person
+          // whose event a crash lost holds the membership next time and lands
+          // on the desk, unrepaired (the charter's R-1; vehicle R1).
           const { tenantId } = await provisionTenantForUser({ userId, email: identity.email });
           await recordTenantCreated({
             tenantId,
             userId,
             name: identity.email.split("@")[0] ?? "tenant",
           });
+          // ASKED AGAIN: the person now holds an owner membership at exactly
+          // one operator, so this is that operator's desk.
+          landing = await landingFor(userId);
         }
       }
 
@@ -312,12 +326,12 @@ export default async function SignInPage({
     }
 
     // An invitee goes back to their venue; everyone else where their standing
-    // says — their desk, the chooser, their venue, or the issuer surface with
-    // a tenant of their own.
+    // says — their desk, the chooser, their venue, or the desk of the tenant
+    // just made for them.
     //
-    // `/signed-in` for BOTH is what stranded the invitee: it is the operator's
-    // page, it shows an invitee nothing they can use, and there is no link
-    // from it to the venue they were joining. The invest route redeems the
+    // One landing for BOTH is what once stranded the invitee: the legacy issuer
+    // page (retired in desk chore 1) showed an invitee nothing they could use,
+    // and had no link to the venue they were joining. The invest route redeems the
     // token on arrival, so this hands the journey straight back to where it
     // was.
     //

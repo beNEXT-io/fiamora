@@ -319,8 +319,8 @@ export async function provisionTenantForUser(request: unknown): Promise<Provisio
 }
 
 /**
- * Records `TenantCreated`, and is safe — required, in fact — to call on EVERY
- * sign-in rather than only when the tenant was just created.
+ * Records `TenantCreated`, idempotently: a deterministic reference, so a second
+ * call for the same tenant writes nothing.
  *
  * `recordEvent` commits in its own transaction (modules/README rule 3), so a
  * crash between provisioning and the event is possible. The tempting repair is
@@ -329,8 +329,13 @@ export async function provisionTenantForUser(request: unknown): Promise<Provisio
  * The tenant would then exist forever with no creation record, which is exactly
  * the audit gap ADR-0005 exists to close.
  *
- * Calling it unconditionally with a deterministic reference means a normal
- * sign-in de-duplicates and a missed event is repaired by the next one.
+ * NOTHING REPAIRS THAT GAP TODAY (the charter's R-1). Sign-in's fork calls this
+ * only for a person with no standing at all — the one it has just provisioned
+ * — so a person whose event was lost holds the owner membership on their next
+ * sign-in, lands on that desk, and never reaches this call. The real fix is
+ * the event written inside the provisioning transaction; its vehicle is R1,
+ * the console that owns tenant creation (desk chore 1 withdrew this docblock's
+ * old "repaired by the next one").
  */
 export async function recordTenantCreated(input: {
   tenantId: string;
@@ -798,16 +803,35 @@ export async function listStanding(userId: string): Promise<Standing> {
   };
 }
 
-/** Where sign-in lands a person: a desk, the chooser, a venue, or the legacy page. */
-export type Landing = "/o" | "/signed-in" | `/o/${string}/desk` | `/m/${string}`;
+/** Where sign-in lands a person: a desk, the chooser, or a venue (desk chore 1: there is no fourth). */
+export type Landing = "/o" | `/o/${string}/desk` | `/m/${string}`;
+
+/**
+ * Where a standing already read lands its person — or NULL FOR NONE AT ALL
+ * (desk chore 1, addendum 1 item 13). Pure: the caller read the standing, so
+ * sign-in's fork can read it once and decide from it — provision on null,
+ * land on anything else — and the two answers cannot come from two reads.
+ */
+export function landingOf(standing: Standing): Landing | null {
+  const { operators, venues } = standing;
+  const [operator] = operators;
+  if (operator && operators.length === 1) return `/o/${encodeURIComponent(operator.slug)}/desk`;
+  if (operators.length > 1) return "/o";
+  const [venue] = venues;
+  if (venue && venues.length === 1) return `/m/${encodeURIComponent(venue.slug)}`;
+  if (venues.length > 1) return "/o";
+  return null;
+}
 
 /**
  * Where sign-in lands a person (SPEC-0005 C1b, the brief's rule): any seat or
  * membership at exactly one operator → that desk; at several → the chooser;
  * none, but a participation on exactly one venue → that venue; on several →
- * the chooser; nothing at all → the legacy page, where sign-in provisions a
- * tenant as it always has. One function, used by sign-in's completion and by
- * `/sign-in`'s "already signed in" redirect, so the two cannot disagree.
+ * the chooser; nothing at all → the chooser too, whose empty state says so
+ * (desk chore 1 — the legacy issuer page it once answered is retired). One
+ * function, used by sign-in's completion, by `/sign-in`'s "already signed in"
+ * redirect and by `/`, so none of them can disagree; the fork reads the
+ * standing once through `landingOf` and provisions on its null.
  *
  * The invite flow is not here: an invitee's landing is the venue the hop
  * cookie names, decided before this is asked (`sign-in/page.tsx`, THE FORK).
@@ -815,25 +839,8 @@ export type Landing = "/o" | "/signed-in" | `/o/${string}/desk` | `/m/${string}`
  * The slug is encoded as the join route encodes the one it writes — a belt;
  * slugs are validated on write and compared, never parsed, on the way back.
  */
-/**
- * Where a standing already read lands its person, or null for none at all
- * (desk chore 1, addendum 1 item 13). A STUB until commit 2: it throws, so
- * the decoys that ask it are red by name and `typecheck` is green.
- */
-export function landingOf(standing: Standing): Landing | null {
-  void standing;
-  throw new Error("desk chore 1: landingOf is not built");
-}
-
 export async function landingFor(userId: string): Promise<Landing> {
-  const { operators, venues } = await listStanding(userId);
-  const [operator] = operators;
-  if (operator && operators.length === 1) return `/o/${encodeURIComponent(operator.slug)}/desk`;
-  if (operators.length > 1) return "/o";
-  const [venue] = venues;
-  if (venue && venues.length === 1) return `/m/${encodeURIComponent(venue.slug)}`;
-  if (venues.length > 1) return "/o";
-  return "/signed-in";
+  return landingOf(await listStanding(userId)) ?? "/o";
 }
 
 /** The operator a desk belongs to — its name for the header, its slug for the address. */
