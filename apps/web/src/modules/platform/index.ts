@@ -381,6 +381,14 @@ export interface Desk {
 export const NO_SEAT_HERE = "You hold no seat here.";
 
 /**
+ * The operator's own pages' refusal (desk chore 1, §4.3): the issuance and
+ * marketplaces pages, an offering's orders and an order's evidence. One
+ * sentence for every reason — no standing at the slug, the wrong role, the
+ * wrong seat, nothing there — so it is true in each case and names nothing.
+ */
+export const OWNER_OR_ADMIN_ONLY = "This page belongs to the operator's owner or an admin.";
+
+/**
  * Thrown when a person has no seat and no membership at the operator a route
  * names — or when the route names no operator at all.
  *
@@ -807,6 +815,16 @@ export type Landing = "/o" | "/signed-in" | `/o/${string}/desk` | `/m/${string}`
  * The slug is encoded as the join route encodes the one it writes — a belt;
  * slugs are validated on write and compared, never parsed, on the way back.
  */
+/**
+ * Where a standing already read lands its person, or null for none at all
+ * (desk chore 1, addendum 1 item 13). A STUB until commit 2: it throws, so
+ * the decoys that ask it are red by name and `typecheck` is green.
+ */
+export function landingOf(standing: Standing): Landing | null {
+  void standing;
+  throw new Error("desk chore 1: landingOf is not built");
+}
+
 export async function landingFor(userId: string): Promise<Landing> {
   const { operators, venues } = await listStanding(userId);
   const [operator] = operators;

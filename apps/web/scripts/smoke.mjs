@@ -301,7 +301,7 @@ try {
   // 9. A9 proper — a slug held by ANOTHER tenant. This needs a second signed-in
   //    user, because one sign-in yields one tenant and the cross-tenant path is
   //    the one that goes through the unique constraint.
-  const other = await signInAs("smoke-other@example.com");
+  const { cookie: other } = await signInAs("smoke-other@example.com");
   const otherHtml = await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie: other } })).text();
   const taken = await submitForm(
     otherHtml,

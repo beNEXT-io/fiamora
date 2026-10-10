@@ -48,6 +48,7 @@ import {
   DeskRefusal,
   formatTokenAmount,
   landingFor,
+  landingOf,
   listDeskCards,
   listStanding,
   resolveDesk,
@@ -314,7 +315,7 @@ const seats = (issuer: number, mediator: number, auditor: number) => ({ issuer, 
 describe("the landing — where a person's standing sends them after sign-in (SPEC-0005 C1b)", () => {
   beforeEach(plantSeats);
 
-  it("4 · the landings — one operator is its desk, several the chooser, a venue alone the venue, nothing the legacy page", async () => {
+  it("4 · the landings — one operator is its desk, several the chooser, a venue alone the venue, nothing the chooser too (desk chore 1)", async () => {
     // THE DECOY IS WITHIN REACH: Rex's revoked seat is a row of his own, and a
     // read under his context that forgets `revoked_at` finds it — and would
     // send him to a desk he has no seat at.
@@ -339,9 +340,22 @@ describe("the landing — where a person's standing sends them after sign-in (SP
     expect(await landingFor(PERSON.ivy)).toBe(`/m/${VENUE.abc.slug}`);
     // Participations on two venues: the chooser.
     expect(await landingFor(PERSON.uma)).toBe("/o");
-    // A revoked seat is not standing; a person with no rows has none.
-    expect(await landingFor(PERSON.rex)).toBe("/signed-in");
-    expect(await landingFor(PERSON.nobody)).toBe("/signed-in");
+    // A revoked seat is not standing; a person with no rows has none — and the
+    // chooser, which renders its empty state, is where nothing lands (desk chore 1).
+    expect(await landingFor(PERSON.rex)).toBe("/o");
+    expect(await landingFor(PERSON.nobody)).toBe("/o");
+  });
+
+  it("4b · landingOf is the landing of a standing already read — null for none at all, landingFor's answer for everyone else (desk chore 1, addendum 1 item 13)", async () => {
+    // Pure: no read, and the empty standing is the one null.
+    expect(landingOf({ operators: [], venues: [] })).toBeNull();
+    expect(landingOf(await listStanding(PERSON.rex))).toBeNull();
+    expect(landingOf(await listStanding(PERSON.nobody))).toBeNull();
+    for (const person of ["priya", "tom", "ade", "martin", "dee", "ivy", "uma"] as const) {
+      const standing = await listStanding(PERSON[person]);
+      expect(landingOf(standing), person).not.toBeNull();
+      expect(landingOf(standing), person).toBe(await landingFor(PERSON[person]));
+    }
   });
 });
 

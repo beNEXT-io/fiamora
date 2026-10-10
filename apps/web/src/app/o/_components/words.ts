@@ -56,6 +56,22 @@ export const CHOOSER_WORDS = {
   invest: "Where you invest",
   none: "None.",
   noSeat: "no seat",
+  /** A person with nothing in either list (desk chore 1, §2): one sentence, never a redirect. */
+  nothing: "Nothing to open: you hold no seat and no membership anywhere.",
+  /** …and, for an invitee holding the hop cookie, the way back to the venue (addendum 1, item 3). */
+  continueTo: "Continue to",
+} as const;
+
+/**
+ * THE OPERATOR'S OWN PAGES' WORDS (desk chore 1): the desk's two links, the
+ * crumbs of the issuance, marketplaces, offering and order pages, and an
+ * admitted reader's empty list of orders.
+ */
+export const ISSUER_WORDS = {
+  issuance: "Issuance",
+  marketplaces: "Marketplaces",
+  noOrders: "No orders yet.",
+  tokens: "tokens",
 } as const;
 
 /** The asset page's words (SPEC-0005 C1c): the crumbs, the strip, the tabs, their bodies. */

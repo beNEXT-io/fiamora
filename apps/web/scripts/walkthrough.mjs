@@ -273,7 +273,7 @@ try {
     );
   }
   const runIdOf = resumed ? resumed.name.slice(-8) : runId;
-  const cookie = await signInAs(`walkthrough-${runIdOf.toLowerCase()}@fiamora.test`);
+  const { cookie } = await signInAs(`walkthrough-${runIdOf.toLowerCase()}@fiamora.test`);
   let issuance;
   let asset;
   let mark3;

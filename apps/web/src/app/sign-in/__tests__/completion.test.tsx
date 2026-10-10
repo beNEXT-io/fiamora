@@ -22,8 +22,13 @@
  *
  * COMMITTED RED (commit 1): `landingFor` throws until commit 3 and the page
  * does not call it until commit 4, so 1, 2 and the redirect are red for the
- * page's reason — today's fork lands everyone on `/signed-in` with a tenant.
- * 3 and the invitee are green today and stay green.
+ * page's reason — the fork of the day landed everyone on the legacy issuer
+ * page with a tenant. 3 and the invitee were green then and stayed green.
+ *
+ * DESK CHORE 1 (the order §2 and §4.4; addendum 1, items 1 and 13): the
+ * legacy issuer page is retired. A stranger is provisioned exactly as before
+ * and then lands on the desk of the tenant just made — the fork reads the
+ * standing once, provisions on none at all, and asks `landingFor` again.
  *
  * This file's own namespace (rule 27): ids `c1b51641-…`, slugs
  * `c1b-signin-…`, addresses `…@c1b-signin.invalid`.
@@ -326,17 +331,16 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
     expect(rows).toEqual([{ memberships: 0 }]);
   });
 
-  it("3 · a stranger completes sign-in and is provisioned exactly as before — a tenant, an owner membership, one TenantCreated", async () => {
+  it("3 · a stranger completes sign-in and is provisioned exactly as before — a tenant, an owner membership, one TenantCreated — and lands on that tenant's desk", async () => {
     const before = await census();
     const { landed } = await complete(EMAIL.stranger);
-    expect(landed).toBe("/signed-in");
     expect(await census()).toEqual({
       tenants: before.tenants + 1,
       memberships: before.memberships + 1,
       created: before.created + 1,
     });
     const { rows } = await owner.query(
-      `select m.role, t.name, (e.payload->>'name') as event_name
+      `select m.role, t.name, t.slug, (e.payload->>'name') as event_name
          from users u
          join memberships m on m.user_id = u.id
          join tenants t on t.id = m.tenant_id
@@ -344,7 +348,11 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
         where u.email = $1`,
       [EMAIL.stranger],
     );
-    expect(rows).toEqual([{ role: "owner", name: "stranger", event_name: "stranger" }]);
+    expect(rows).toEqual([
+      { role: "owner", name: "stranger", slug: expect.stringMatching(/^stranger-[0-9a-f]{6}$/), event_name: "stranger" },
+    ]);
+    // THE LANDING (desk chore 1): the desk of the tenant just made, by its own slug.
+    expect(landed).toBe(`/o/${(rows[0] as { slug: string }).slug}/desk`);
     expect(stand.cookiesSet).toEqual(["fiamora_session"]);
   });
 
