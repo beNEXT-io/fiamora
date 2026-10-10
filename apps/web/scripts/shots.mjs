@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/w2/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-1/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -61,6 +61,16 @@
  * brief's click 6); the one decision left without its event, open, and
  * "complete the decision" offered on its case; and the referred case's
  * provisional reading (R-21).
+ *
+ * FROM DESK CHORE 1, CUMULATIVE INTO `docs/gates/desk-chore-1/` (the order's
+ * commit 4): every picture re-taken where the desk's pages moved — the
+ * operator's two links on Martin's desk, the issuance link inside the desk,
+ * a live offering's line a link to its orders — and the chore's own: the
+ * issuance and marketplaces pages under the desk, Tranche 1's orders page
+ * saying it has none (the platform layer plants no orders on A), and Tom
+ * refused the issuance page in the one sentence; on the chain run, B's
+ * tranche's orders and one order's evidence. The stranger lands on the desk
+ * of the operator sign-in just made them — a pattern, its slug decided then.
  *
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
@@ -148,7 +158,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "w2", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-1", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -157,6 +167,10 @@ const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."),
 const REFUSAL_SUM_C1A = "c1e48592b2736cc65c9b403defa3361f547053bb3bc737abcef35cb024ffb1bc";
 
 const REFUSAL = ["You hold no seat here."];
+/** The operator's own pages' one refusal (desk chore 1, §4.3), as the order has it. */
+const OWNER_OR_ADMIN_ONLY = ["This page belongs to the operator's owner or an admin."];
+/** The desk's two links, as the page's text reads them on one line (desk chore 1). */
+const OPERATOR_LINKS = "Issuance · Marketplaces";
 const EMPTY_DESK = "You belong to this operator but hold no seat on any of its assets.";
 const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this asset.";
 const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
@@ -215,7 +229,19 @@ const STRANGER = `stranger-${randomUUID().slice(0, 6)}@halford.demo`;
  * them, so a run that failed to learn an id fails naming the card, not the
  * route.
  */
-const ID = { A: null, B: null, C: null, caseRejected: null, caseReferred: null, caseAffirmed: null, caseRefused: null };
+const ID = {
+  A: null,
+  B: null,
+  C: null,
+  caseRejected: null,
+  caseReferred: null,
+  caseAffirmed: null,
+  caseRefused: null,
+  // Desk chore 1: an offering's orders page and one order's, learned from their links.
+  offeringA: null,
+  offeringB: null,
+  orderB: null,
+};
 const at = (slug, which) => () => {
   assert(ID[which] !== null, `the id of ${which} was not learned from a desk's card before its page was opened`);
   return `/o/${slug}/assets/${ID[which]}`;
@@ -243,7 +269,10 @@ const anchorsOf = (html) =>
  * the card's title as the text. Returns the ids by title.
  */
 function learnCards(html, slug, titles, where) {
-  const found = anchorsOf(html);
+  // THE OPERATOR'S TWO LINKS (desk chore 1) are the desk's, after the cards,
+  // and an owner's or an admin's only: not a card's, so set aside here.
+  const operatorLinks = [`/o/${slug}/issuance`, `/o/${slug}/marketplaces`];
+  const found = anchorsOf(html).filter(([href]) => !operatorLinks.includes(href));
   const route = new RegExp(`^/o/${slug}/assets/([0-9a-f-]{36})$`);
   assert(
     found.length === titles.length && found.every(([href]) => route.test(href)),
@@ -408,6 +437,13 @@ const PEOPLE = [
         never: [...ABC_ONLY, "Riverside", "Chain asset id"],
         // Inside the desk, and Martin's as the owner (desk chore 1, addendum 1 item 9).
         anchorsInclude: [["/o/halford-demo/issuance", ISSUANCE_LINK]],
+        // …and Tranche 1, live, a link to its orders (item 9): its id learned here, never typed.
+        learn: (html, where) => {
+          const link = anchorsOf(html).find(([, text]) => text === TRANCHE_LINE);
+          assert(link, `${where}: Tranche 1's line is not a link to its orders`);
+          ID.offeringA = link[0].match(/^\/o\/halford-demo\/offerings\/([0-9a-f-]{36})$/)?.[1] ?? null;
+          assert(ID.offeringA !== null, `${where}: Tranche 1's link is ${link[0]}, not its orders page`);
+        },
       },
       // C2 click 2 — A's Mediate tab: the read-only line, the order, and an
       // empty queue on the platform layer (the case files are the chain run's,
@@ -438,6 +474,54 @@ const PEOPLE = [
       { name: "05a-martin-halford-address-abc-asset", path: at("halford-demo", "C"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
       { name: "05b-martin-halford-not-an-id", path: () => "/o/halford-demo/assets/not-an-id", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
       { name: "05c-martin-abc-address-halford-asset", path: at("abc-fintech", "A"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      // DESK CHORE 1, click 1 — the landing, and beneath the cards the owner's two links.
+      {
+        name: "dc1-01-martin-desk-two-links",
+        path: () => "/o/halford-demo/desk",
+        status: 200,
+        contains: [SENTENCE, A, OPERATOR_LINKS],
+        never: ABC_ONLY,
+        anchorsInclude: [
+          ["/o/halford-demo/issuance", "Issuance"],
+          ["/o/halford-demo/marketplaces", "Marketplaces"],
+        ],
+      },
+      // Click 2 — the issuance page under the desk's header, the crumb Desk › Issuance.
+      {
+        name: "dc1-02-martin-issuance",
+        path: () => "/o/halford-demo/issuance",
+        status: 200,
+        contains: ["Halford Demo Ltd", "Martin H.", "Desk › Issuance", "Legal entities", "Walkthrough Holdings Ltd", TRANCHE],
+        never: ABC_ONLY,
+        anchorsInclude: [
+          ["/o/halford-demo/desk", "Desk"],
+          ["/o/halford-demo/marketplaces", "Marketplaces"],
+        ],
+      },
+      // Click 6 — the marketplaces page: the venue, and the form that creates one.
+      {
+        name: "dc1-03-martin-marketplaces",
+        path: () => "/o/halford-demo/marketplaces",
+        status: 200,
+        contains: ["Halford Demo Ltd", "Desk › Marketplaces", "Halford Demo", "New marketplace"],
+        never: ABC_ONLY,
+        anchorsInclude: [
+          ["/o/halford-demo/desk", "Desk"],
+          ["/o/halford-demo/issuance", "Issuance"],
+        ],
+      },
+      // Click 4's page on the platform layer, which plants no orders on A: an
+      // admitted reader's empty list is a page that says so (addendum 1, item 8).
+      {
+        name: "dc1-04-martin-tranche-1-no-orders",
+        path: () => {
+          assert(ID.offeringA !== null, "Tranche 1's id was not learned from A's Issue tab before its orders were opened");
+          return `/o/halford-demo/offerings/${ID.offeringA}`;
+        },
+        status: 200,
+        contains: [`Desk › Issuance › ${TRANCHE}`, "Orders", "No orders yet."],
+        never: ABC_ONLY,
+      },
     ],
   },
   {
@@ -503,6 +587,15 @@ const PEOPLE = [
         contains: ["Halford Demo", TRANCHE, "Walkthrough Ordinaries", "£1.50 per token · 1000 offered", "Tokens", "Invest", "Your holdings"],
         htmlIncludes: ['name="offeringId"', 'name="tokens"'],
         never: ["Riverside", "Cinecity", "Start verification", "Verification is in progress"],
+      },
+      // DESK CHORE 1, click 7 — Tom, an auditor's seat and no membership, at the
+      // issuance page: the one sentence, status 404, and nothing else.
+      {
+        name: "dc1-05-tom-issuance-refused",
+        path: () => "/o/halford-demo/issuance",
+        status: 404,
+        says: OWNER_OR_ADMIN_ONLY,
+        never: [...EVERY_NAME, "Legal entities"],
       },
     ],
   },
@@ -609,7 +702,8 @@ const CHAIN_PEOPLE = [
         name: "01-martin-halford-desk-b-tokenised",
         path: () => "/o/halford-demo/desk",
         status: 200,
-        says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, SENTENCE, A, A_LINE, "issuer · mediator", B, B_CHAIN_LINE, "mediator"],
+        // …and, after the cards, the owner's two links (desk chore 1).
+        says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, SENTENCE, A, A_LINE, "issuer · mediator", B, B_CHAIN_LINE, "mediator", OPERATOR_LINKS],
         never: ABC_ONLY,
         learn: (html, where) => {
           const ids = learnCards(html, "halford-demo", [A, B], where);
@@ -625,6 +719,52 @@ const CHAIN_PEOPLE = [
         status: 200,
         contains: [`Desk › ${A}`, "Your seats: issuer · mediator", "Issue", "Mediate", "Audit · no seat"],
         never: [...ABC_ONLY, "Riverside", CAP_TABLE, "Supply check"],
+      },
+      // DESK CHORE 1, clicks 4 and 5 on the chain layer, where W1's live
+      // offering on B carries Tom's orders (B's tranche is a draft, and a draft
+      // has no orders link): the issuance page's row for it, its orders page
+      // under the crumb, and one order's evidence — each id learned from the
+      // link before it, never typed.
+      {
+        name: "dc1-06-martin-issuance-chain",
+        path: () => "/o/halford-demo/issuance",
+        status: 200,
+        contains: ["Desk › Issuance", "Legal entities", W1_OFFERING],
+        never: ABC_ONLY,
+        learn: (html, where) => {
+          // The orders link inside the offering's own row: the nearest row start
+          // (`<li ` — never `<link`) before the link must carry the offering's name.
+          const link = [...html.matchAll(/href="\/o\/halford-demo\/offerings\/([0-9a-f-]{36})"/g)].find((m) =>
+            html.slice(html.lastIndexOf("<li ", m.index), m.index).includes(`>${W1_OFFERING}<`),
+          );
+          assert(link, `${where}: ${W1_OFFERING}'s row carries no link to its orders`);
+          ID.offeringB = link[1];
+        },
+      },
+      {
+        name: "dc1-07-martin-tranche-b-orders",
+        path: () => {
+          assert(ID.offeringB !== null, `${W1_OFFERING}'s id was not learned from the issuance page before its orders were opened`);
+          return `/o/halford-demo/offerings/${ID.offeringB}`;
+        },
+        status: 200,
+        contains: [`Desk › Issuance › ${W1_OFFERING}`, "Orders", "tom@halford.demo"],
+        never: ABC_ONLY,
+        learn: (html, where) => {
+          const evidence = anchorsOf(html).find(([href, text]) => text === "Evidence" && href.startsWith("/o/halford-demo/orders/"));
+          assert(evidence, `${where}: no order's Evidence link on the orders page`);
+          ID.orderB = evidence[0].split("/").pop();
+        },
+      },
+      {
+        name: "dc1-08-martin-order-evidence",
+        path: () => {
+          assert(ID.orderB !== null, "no order's id was learned from the orders page before its evidence was opened");
+          return `/o/halford-demo/orders/${ID.orderB}`;
+        },
+        status: 200,
+        contains: [W1_OFFERING, "Verdict", "Ledger", "Events"],
+        never: ABC_ONLY,
       },
     ],
   },
