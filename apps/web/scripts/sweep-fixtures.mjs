@@ -60,8 +60,13 @@
  * holds this list to both.
  */
 export const SWEPT_TABLES = [
-  // THE DESK'S ROWS FIRST (W1): a decision and a hold name a settlement, a
-  // seat and a verdict.
+  // THE AUDITOR'S ROWS FIRST (W2): an exception names a settlement, an asset
+  // and a seat; an attestation an asset and a seat. Never UPDATEd by anyone,
+  // and deleted here by the owner — a sweep resets a world; it does not edit
+  // history (W2 addendum 1, ruling 1).
+  "exceptions", "attestations",
+  // THE DESK'S ROWS (W1): a decision and a hold name a settlement, a seat and
+  // a verdict.
   "decisions", "holds",
   "chain_evidence", "chain_asset_seats", "chain_holdings_events",
   // JOBS BEFORE SETTLEMENTS — reversed by ruling 38's `chain_jobs.settlement_id`

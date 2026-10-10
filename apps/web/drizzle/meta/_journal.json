@@ -414,6 +414,13 @@
       "when": 1791249270055,
       "tag": "0058_the_mediator_requirement_and_the_desks_first_writes",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1791454652468,
+      "tag": "0059_the_auditors_two_writes",
+      "breakpoints": true
     }
   ]
 }

@@ -117,7 +117,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     // THE DECOY IS PLANTED TO WIN: B's oldest row predates A's only one.
     expect(S.sB2.createdAt.getTime()).toBeLessThan(S.sA1.createdAt.getTime());
 
-    const a = await listMediationQueue(martin, W.assets.a.id, null);
+    const a = (await listMediationQueue(martin, W.assets.a.id, null)).rows;
     expect(a.map((row) => row.settlementId)).toEqual([S.sA1.id]);
 
     // Martin is B's issuer, not its mediator; Tom is A's auditor.
@@ -125,10 +125,10 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     await expect(listMediationQueue(tom, W.assets.a.id, null)).rejects.toBeInstanceOf(DeskRefusal);
 
     // Priya mediates B at Halford and C at ABC: each queue is its own asset's.
-    const b = await listMediationQueue(priya, W.assets.b.id, null);
+    const b = (await listMediationQueue(priya, W.assets.b.id, null)).rows;
     expect(b.map((row) => row.settlementId)).not.toContain(S.sA1.id);
     expect(b.map((row) => row.settlementId)).not.toContain(S.sC1.id);
-    const c = await listMediationQueue(priyaAtAbc, W.assets.c.id, null);
+    const c = (await listMediationQueue(priyaAtAbc, W.assets.c.id, null)).rows;
     expect(c.map((row) => row.settlementId)).toEqual([S.sC1.id]);
     // Under ABC's desk, B is another operator's asset: no seat there, refused.
     await expect(listMediationQueue(priyaAtAbc, W.assets.b.id, null)).rejects.toBeInstanceOf(DeskRefusal);
@@ -142,14 +142,14 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     expect(inserted).not.toEqual(byAge);
     expect(byId).not.toEqual(byAge);
 
-    const b = await listMediationQueue(priya, W.assets.b.id, null);
+    const b = (await listMediationQueue(priya, W.assets.b.id, null)).rows;
     expect(b.map((row) => row.settlementId)).toEqual(byAge);
     expect(new Set(b.map((row) => row.state))).toEqual(new Set(["pending", "settled", "rejected", "reverted"]));
     expect(new Set(b.map((row) => row.kind))).toEqual(new Set(["issuance", "external"]));
   });
 
   it("M-1, row by row — the kind, the parties as the platform knows them, the amount, the verdict that decides, the clock, held by nobody", async () => {
-    const [a] = await listMediationQueue(martin, W.assets.a.id, null);
+    const [a] = (await listMediationQueue(martin, W.assets.a.id, null)).rows;
     expect(a).toEqual({
       settlementId: S.sA1.id,
       kind: "issuance",
@@ -172,7 +172,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       party: false,
     });
 
-    const b = new Map((await listMediationQueue(priya, W.assets.b.id, null)).map((row) => [row.settlementId, row]));
+    const b = new Map(((await listMediationQueue(priya, W.assets.b.id, null)).rows).map((row) => [row.settlementId, row]));
     // IVY HAS NO DISPLAY NAME: her address stands in for it.
     expect(b.get(S.sB1.id)).toMatchObject({
       kind: "issuance",
@@ -247,6 +247,10 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       // ADDENDUM 3 (declared): no viewer, so no party (#8); no decision, so nothing completed (#3).
       party: false,
       completion: null,
+      // W2 (commit 7, declared): no exception on sB1, and no provisional reading — it is no referred case.
+      exceptions: [],
+      provisional: null,
+      recordedRunBinds: false,
     });
 
     // RAISED BY OTHERS: one verdict, no order, and the chain's answer beside ours.
@@ -313,7 +317,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       drift: { reasons: false, ruleset: true },
     });
     // THE QUEUE'S VERDICT IS THE DECISION, so its grounds can say which judgment it was.
-    const queue = new Map((await listMediationQueue(martin, W.assets.e.id, null)).map((row) => [row.settlementId, row]));
+    const queue = new Map(((await listMediationQueue(martin, W.assets.e.id, null)).rows).map((row) => [row.settlementId, row]));
     expect(queue.get(S.sE8.id)?.verdict).toMatchObject({ id: W.orders.oE8.verdict, action: "INVEST", allowed: true });
     expect(queue.get(S.sE3.id)?.verdict).toMatchObject({ id: W.verdicts.vSettleE3.id, action: "SETTLE", allowed: true });
   });

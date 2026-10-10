@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/w1/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/w2/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -47,8 +47,20 @@
  * run needs no gateway (addendum 1). B holds no issuer seat in the fixture
  * (C1a's seats), so B's Issue tab is nobody's: the offering line's
  * "(before W1)" form is A's Issue tab's, and its other two forms are pinned
- * by the words decoy (g). The fixture writes no event, so B's required
- * offering reads "pinned at publication" without the name and clock.
+ * by the words decoy (g). Until W2 the fixture wrote no event, so B's
+ * required offering read "pinned at publication" without the name and
+ * clock; from W2 it writes the pin's (§7), and the case files name both.
+ *
+ * FROM W2, CUMULATIVE INTO `docs/gates/w2/` (the order's commit 9): every
+ * picture re-taken in W2's words — the Audit tab with hands, the queue
+ * counting the asset's open exceptions — and W2's own, on the chain run,
+ * where B carries the fixture's W2 rows (§7): Priya's explanation of the
+ * stranger's revert, on the tab and in the case file; B's one attestation
+ * at block 2000 and the cap table's diff since it — its file FETCHED in the
+ * run and its bytes' SHA-256 checked against the sum the page prints (the
+ * brief's click 6); the one decision left without its event, open, and
+ * "complete the decision" offered on its case; and the referred case's
+ * provisional reading (R-21).
  *
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
@@ -136,7 +148,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "w1", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "w2", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -153,6 +165,10 @@ const LEAD =
   "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.";
 const QUEUE = "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.";
 const EMPTY_QUEUE = "No settlements in this asset yet.";
+/** W2 (commit 7): the asset's open exceptions beside the queue — none on an asset with nothing on chain. */
+const OPEN_NONE = "open exceptions on this asset: none";
+/** The four sentences C2 and C3 left for W2, retired (W2 decoy (l)): never in a page's source. */
+const RETIRED = ["arrives with W2", "open until W2"];
 /** An age is the page's own clock against the row's: matched, never typed. */
 const AGE_ONLY = "age \\d+ (?:min|h|d)";
 const AGE = `${AGE_ONLY} · not held`;
@@ -160,12 +176,15 @@ const AGE = `${AGE_ONLY} · not held`;
 const REFERRED = "referred: the offering requires a mediator";
 const W1_OFFERING = "Riverside Loan Notes — Series 2";
 const W1_REASON = "this offering's regime requires a review of every subscription";
-/** The Audit tab (C3): its read-only line, its first heading, and an untokenised asset's one sentence. */
-const AUDIT = "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.";
+/** The Audit tab: its first heading — C3's read-only line retired with W2's hands — and an untokenised asset's one sentence. */
 const CAP_TABLE = "Cap table";
 const NOT_TOKENISED = "Not tokenised — nothing on chain to audit.";
 /** The chain run's interpreter cursor, held on the scratch for the run — above every block the fixture's evidence names. */
 const CURSOR = "2000";
+/** An exception's acts while it is open (W2 §4.13) — its two buttons, in their order. */
+const OPEN_ACTS = ["explain", "close"];
+/** A row's id as an exception's detail names it — the fixture's, matched, never typed. */
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** A settlement's reference as the panels truncate it — the fixture's, matched, never typed. */
 const REF = "0x[0-9a-f]{8}…[0-9a-f]{6}";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
@@ -290,10 +309,11 @@ const PEOPLE = [
           "Audit",
           "hide ghosts",
           LEAD,
+          OPEN_NONE,
           QUEUE,
           EMPTY_QUEUE,
         ],
-        never: ABC_ONLY,
+        never: [...ABC_ONLY, ...RETIRED],
       },
       // Click 2 — Audit by its link; the ghosts hidden; shown again.
       {
@@ -311,11 +331,10 @@ const PEOPLE = [
           "Mediate",
           "Audit",
           "hide ghosts",
-          AUDIT,
           CAP_TABLE,
           NOT_TOKENISED,
         ],
-        never: ABC_ONLY,
+        never: [...ABC_ONLY, ...RETIRED],
       },
       {
         name: "02b-priya-asset-b-audit-ghosts-hidden",
@@ -331,7 +350,6 @@ const PEOPLE = [
           "Mediate",
           "Audit",
           "show ghosts",
-          AUDIT,
           CAP_TABLE,
           NOT_TOKENISED,
         ],
@@ -345,7 +363,7 @@ const PEOPLE = [
         name: "02c-priya-asset-b-audit-ghosts-shown",
         path: () => `${at("halford-demo", "B")()}?tab=audit`,
         status: 200,
-        contains: ["Issue · no seat", "hide ghosts", AUDIT],
+        contains: ["Issue · no seat", "hide ghosts", CAP_TABLE],
         never: ABC_ONLY,
       },
       // Click 3 — A: mediator only; Issue and Audit ghosts. From C2 the tab is
@@ -367,6 +385,7 @@ const PEOPLE = [
           "Audit · no seat",
           "hide ghosts",
           LEAD,
+          OPEN_NONE,
           QUEUE,
           EMPTY_QUEUE,
         ],
@@ -408,6 +427,7 @@ const PEOPLE = [
           "Audit · no seat",
           "hide ghosts",
           LEAD,
+          OPEN_NONE,
           QUEUE,
           EMPTY_QUEUE,
         ],
@@ -443,7 +463,6 @@ const PEOPLE = [
           "Mediate · no seat",
           "Audit",
           "hide ghosts",
-          AUDIT,
           CAP_TABLE,
           NOT_TOKENISED,
         ],
@@ -455,7 +474,7 @@ const PEOPLE = [
         name: "13-tom-asset-a-mediate-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
-        contains: [`Desk › ${A}`, "Mediate · no seat", AUDIT, CAP_TABLE, NOT_TOKENISED],
+        contains: [`Desk › ${A}`, "Mediate · no seat", CAP_TABLE, NOT_TOKENISED],
         never: [...ABC_ONLY, "Riverside", LEAD, QUEUE, "not held", "Case file"],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
@@ -549,6 +568,21 @@ const B_ROW = {
 };
 const B_ROWS = [B_ROW.holdExpired, B_ROW.pending, B_ROW.settled, B_ROW.rejected, B_ROW.reverted, B_ROW.affirmed, B_ROW.refused, B_ROW.referred];
 const B_ROWS_HELD = [B_ROW.holdExpired, B_ROW.pending, B_ROW.settled, B_ROW.rejected, B_ROW.reverted, B_ROW.affirmed, B_ROW.refused, B_ROW.held];
+/**
+ * B's open exceptions beside its queue (W2 commit 7): C3's seven — the
+ * register short, five steps missing, the stranger's revert, which Priya has
+ * explained and which still counts (explained is not closed) — and the one
+ * event the fixture leaves out on purpose (W2 §7): the affirmed case's
+ * `SettlementDecided`. Priya is a party to none of them.
+ */
+const B_OPEN = "open exceptions on this asset: 8";
+/** An exception's acts once explained (W2 §4.13). */
+const EXPLAINED_ACTS = ["close", "reopen"];
+/** Priya's explanation of the stranger's revert (W2 §7), as the fixture plants it. */
+const REVERT_NOTE =
+  'the revert job failed three times on "no recorded mediator seat"; the stranger\'s settlement carries no seat of ours — left open for the platform\'s answer';
+/** A text to match exactly inside a RegExp beside the fixture's matched values. */
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** B's Mediate tab, as Priya opens it: the strip, the tabs, the lead, the order. */
 const PRIYA_ON_B = [
   "Halford Demo Ltd",
@@ -587,7 +621,7 @@ const CHAIN_PEOPLE = [
         path: () => `${at("halford-demo", "A")()}?tab=audit`,
         status: 200,
         contains: [`Desk › ${A}`, "Your seats: issuer · mediator", "Issue", "Mediate", "Audit · no seat"],
-        never: [...ABC_ONLY, "Riverside", AUDIT, CAP_TABLE, "Supply check"],
+        never: [...ABC_ONLY, "Riverside", CAP_TABLE, "Supply check"],
       },
     ],
   },
@@ -600,7 +634,7 @@ const CHAIN_PEOPLE = [
         name: "02-priya-asset-b-no-panel",
         path: at("halford-demo", "B"),
         status: 200,
-        says: [...PRIYA_ON_B, LEAD, QUEUE, ...B_ROWS],
+        says: [...PRIYA_ON_B, LEAD, B_OPEN, QUEUE, ...B_ROWS],
         // No Issue tab of hers, so no chain panel.
         never: [...ABC_ONLY, "Chain asset id"],
         learn: (html, where) => {
@@ -632,19 +666,24 @@ const CHAIN_PEOPLE = [
           "holds: none",
           // W1: the stranger's stays the operator's queue, refuse-only — the gate's sentence where the act is not.
           "raised by others — the operator's to refuse",
+          // W2 §4.10: the exceptions on this settlement — the revert Priya explained (§7), and the step never notarised.
+          "exceptions on this settlement",
+          `revert · explained · refusal without a completed revert — sender · explained by Priya S. (auditor), 2026-09-29 12:40 UTC — "${REVERT_NOTE}"`,
+          "evidence · open · evidence missing: sender_affirmation",
         ],
         never: [...ABC_ONLY, "Chain asset id", "Returned"],
       },
       // W1 — THE REFERRED CASE, its act offered: the requirement and its
-      // reason (no event, so no name and clock), the second run not yet judged,
-      // no hold, no decision yet — and Affirm · Refuse · Hold beneath.
+      // reason — and from W2 who pinned it and when, the fixture writing the
+      // pin's event (§7) — the second run not yet judged, no hold, no decision
+      // yet, and Affirm · Refuse · Hold beneath.
       {
         name: "08-priya-asset-b-case-referred-act-offered",
         path: atCase("halford-demo", "B", "caseReferred"),
         status: 200,
         contains: [
           "Case file · issuance · pending",
-          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}"`,
+          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}" — pinned at publication by Martin H. (issuer), 2026-09-29 10:39 UTC`,
           // THE SECOND RUN IS THE DECISION'S (addendum 3, #4).
           "settlement-time verdict: not yet judged — runs when a decision is made",
           "holds: none",
@@ -652,6 +691,9 @@ const CHAIN_PEOPLE = [
           "Affirm",
           "Refuse",
           "Hold",
+          // W2 — R-21: the rules' answer now, recorded nowhere; and nothing raised on it.
+          "provisional: recorded nowhere; the run that binds is made at the decision",
+          "exceptions on this settlement: none",
         ],
         htmlIncludes: ['name="reasonCode"', 'name="note"', 'name="holdHours"'],
         never: [...ABC_ONLY, "Settling", "Returned"],
@@ -680,7 +722,7 @@ const CHAIN_PEOPLE = [
         name: "10-priya-asset-b-queue-held",
         path: () => `${at("halford-demo", "B")()}?tab=mediate`,
         status: 200,
-        says: [...PRIYA_ON_B, LEAD, QUEUE, ...B_ROWS_HELD],
+        says: [...PRIYA_ON_B, LEAD, B_OPEN, QUEUE, ...B_ROWS_HELD],
         never: [...ABC_ONLY, "Chain asset id"],
       },
       // W1 — A DECISION RECORDED: Priya's affirmation, the verdict the key signed
@@ -691,11 +733,15 @@ const CHAIN_PEOPLE = [
         status: 200,
         contains: [
           "Case file · issuance · settled",
-          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}"`,
+          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}" — pinned at publication by Martin H. (issuer), 2026-09-29 10:39 UTC`,
           "settlement-time verdict: SETTLE · allowed · reasons: none · ruleset ",
           'decision recorded: affirmed by Priya S. (mediator) · reviewed — no concern · "checked against the register" · 2026-09-29 10:45 UTC · verdict ',
           "the mediator's affirmation: signed at block 1010",
           "holds: none",
+          // W2 §7 — ITS `SettlementDecided` LEFT UNWRITTEN ON PURPOSE: the exception, and the one control that completes it (R-22).
+          "exceptions on this settlement",
+          "event · open · SettlementDecided not recorded for decision ",
+          "complete the decision",
         ],
         never: [...ABC_ONLY, "Settling", "Returned", "decision: none yet"],
       },
@@ -712,13 +758,18 @@ const CHAIN_PEOPLE = [
           "the money's return: posted — order.refused:",
           "sender_revert_affirmation · block 1017",
           "receiver_revert_affirmation · block 1018",
+          // W2 §7: its events written — nothing raised on it.
+          "exceptions on this settlement: none",
         ],
         never: [...ABC_ONLY, "Settling", "decision: none yet"],
       },
       // C3 click 5's picture, on the scratch — B's Audit tab, as its auditor reads it:
       // the register short of the settlements by 200, the five steps the fixture
       // never notarised (a reverted side was an affirmed one, addendum 2), the
-      // sender's revert that never landed. Seven exceptions.
+      // sender's revert that never landed. W2 (commit 8): with HANDS — ten
+      // exceptions, C3's seven and the three events the fixture never wrote
+      // (R-22), each with the acts its status admits; the form that records a
+      // finding; the attestations, none yet, above the form that attests.
       {
         name: "04-priya-asset-b-audit-exceptions",
         path: () => `${at("halford-demo", "B")()}?tab=audit`,
@@ -734,12 +785,12 @@ const CHAIN_PEOPLE = [
           "Mediate",
           "Audit",
           "hide ghosts",
-          AUDIT,
           CAP_TABLE,
           new RegExp(`^as at block ${CURSOR} — the projection's cursor, .+ ago$`),
           `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
           "no holders yet — 1,000 unissued",
-          "no prior attestation — the diff arrives with W2",
+          // W2 §4.9: against what Priya attested at block 2000 — nobody came or went, and the unissued stood.
+          "since the attestation at block 2000 (2026-09-29 13:00 UTC): unissued unchanged · no holder gone, none new",
           "Supply check",
           "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 300 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
           "Verdict coverage",
@@ -761,16 +812,49 @@ const CHAIN_PEOPLE = [
           new RegExp(`^${REF} · missing sender_affirmation$`),
           new RegExp(`^${REF} · missing sender_affirmation$`),
           "Exceptions",
-          "kind · settlement or holder · block · detail · status (every status open until W2)",
+          "7 open · 1 explained",
           `supply · the asset · block ${CURSOR} · settled 300 · in positions 0 — the register is short of the settlements by 300 · open`,
-          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
-          new RegExp(`^revert · ${REF} · block ${CURSOR} · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · open$`),
-          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
-          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
-          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: receiver_affirmation · open$`),
-          new RegExp(`^evidence · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+          ...OPEN_ACTS,
+          // W2 §7 — THE ONE DECISION LEFT WITHOUT ITS EVENT, ON PURPOSE: the affirmed case's (R-22).
+          new RegExp(`^event · 100 tokens · ${REF} · block ${CURSOR} · SettlementDecided not recorded for decision ${UUID} · open$`),
+          ...OPEN_ACTS,
+          // C3'S SEVEN, EACH SETTLEMENT BY ITS TOKENS AND ITS REFERENCE (§4.14)…
+          new RegExp(`^evidence · 30 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+          ...OPEN_ACTS,
+          // …THE STRANGER'S REVERT EXPLAINED BY PRIYA (§7): who, when and why, and close and reopen beside it.
+          new RegExp(
+            `^revert · 50 tokens · ${REF} · ${literal(
+              `block ${CURSOR} · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · explained · explained by Priya S. (auditor) · 2026-09-29 12:40 UTC — "${REVERT_NOTE}"`,
+            )}$`,
+          ),
+          ...EXPLAINED_ACTS,
+          new RegExp(`^evidence · 50 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+          ...OPEN_ACTS,
+          new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+          ...OPEN_ACTS,
+          new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: receiver_affirmation · open$`),
+          ...OPEN_ACTS,
+          new RegExp(`^evidence · 100 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
+          ...OPEN_ACTS,
+          // THE RECORD FORM: its button — a select's options are no part of WebKit's page text, so its fields are read from the markup.
+          "record an exception",
+          "Attestations",
+          // PRIYA'S ONE ATTESTATION (§7), in click 5's line, with its file and its sum — the sum checked against the file below.
+          new RegExp(
+            `^${literal(
+              'attested by Priya S. (auditor) · block 2000 · period 2026-09-01 – 2026-09-29 · 2026-09-29 13:00 UTC · supply: the four do not agree · coverage: 2 settled · 2 carry the decision that signed them · refusals: 3 — 2 reverts completed, 1 not · evidence: 8 settlements · 29 steps expected · 24 present · exceptions in scope: 8 (7 open, 1 explained) · "first attestation of Riverside Loan Notes: one exception, explained" · file · sha256 ',
+            )}[0-9a-f]{64}$`,
+          ),
+          "from",
+          "to",
+          new RegExp(`^at block ${CURSOR} — the projection's cursor, .+ ago$`),
+          "attest",
         ],
-        never: [...ABC_ONLY, "Chain asset id", "Returned", "Settling"],
+        htmlIncludes: ['name="act" value="record"', 'name="subject"', 'value="asset"', 'name="act" value="attest"', 'name="periodFrom"', 'name="periodTo"', 'name="finding"'],
+        // CLICK 6: the one attestation's file, fetched in this session — its bytes' sum the one the page prints.
+        attestationFiles: 1,
+        // THE INVESTOR'S "Returned", AS A WORD: the auditor's code `OrderReturned` (R-22) is no investor's word.
+        never: [...ABC_ONLY, "Chain asset id", /\bReturned\b/, "Settling", ...RETIRED],
       },
       // …at a chosen block below the cursor: the cap table follows it, the checks stay at the cursor.
       {
@@ -781,6 +865,8 @@ const CHAIN_PEOPLE = [
           "as at block 1003 — chosen",
           `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
           "no holders yet — 1,000 unissued",
+          // W2, RULING 14: a historical read is no comparison.
+          "diff: shown at the cursor only",
           "settled 300 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
         ],
         never: [...ABC_ONLY, "Chain asset id"],
@@ -808,7 +894,6 @@ const CHAIN_PEOPLE = [
           "Mediate · no seat",
           "Audit",
           "hide ghosts",
-          AUDIT,
           CAP_TABLE,
           NOT_TOKENISED,
         ],
@@ -919,7 +1004,12 @@ async function check(page, shot, where, status) {
     assert(said.some((line) => line.includes(phrase)), `${where}: "${phrase}" is not on the page`);
   }
   for (const phrase of shot.never) {
-    assert(!source.includes(phrase), `${where}: "${phrase}" is in the page's source, and must not be`);
+    // A phrase is a string to find, or a RegExp where a word must be caught AS A
+    // WORD and not inside a code (W2: the auditor's `OrderReturned`, R-22,
+    // carries the investor's "Returned" as a substring) — no `g` flag, so
+    // `test` keeps no state between pictures.
+    const found = phrase instanceof RegExp ? phrase.test(source) : source.includes(phrase);
+    assert(!found, `${where}: "${phrase}" is in the page's source, and must not be`);
   }
   for (const [href, text] of shot.anchorsInclude ?? []) {
     assert(
@@ -974,6 +1064,24 @@ try {
         await act(page, shot.act, at);
       }
       const lines = await check(page, shot, at, shot.act ? undefined : status);
+      // THE FILE IS ITS SUM (W2, the brief's click 6): every attestation's file
+      // on the page, fetched in this session, its bytes' SHA-256 the one the
+      // page prints beside it.
+      if (shot.attestationFiles !== undefined) {
+        const files = [
+          ...(await page.content()).matchAll(
+            /<a href="([^"]*\/attestations\/[0-9a-f-]{36})"[^>]*>file<\/a>(?:<!-- -->)? · sha256 (?:<!-- -->)?<span[^>]*>([0-9a-f]{64})<\/span>/g,
+          ),
+        ];
+        assert(files.length === shot.attestationFiles, `${at}: ${files.length} attestation files on the page, expected ${shot.attestationFiles}`);
+        for (const [, href, printed] of files) {
+          const fetched = await page.request.get(`${ORIGIN}${href}`);
+          assert(fetched.status() === 200, `${at}: the file at ${href} answered ${fetched.status()}`);
+          const sum = createHash("sha256").update(await fetched.body()).digest("hex");
+          assert(sum === printed, `${at}: the file at ${href} sums to ${sum}, and the page prints ${printed}`);
+          log(`✓ the attestation's file is the sum the page prints — sha256 ${sum}`);
+        }
+      }
       const file = `${PREFIX}${shot.name}.png`;
       await page.screenshot({ path: path.join(OUT, file), fullPage: true });
       await page.close();

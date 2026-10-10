@@ -43,7 +43,16 @@ import { UNDER_GATE } from "@/test/gate";
 import { HEARTBEAT_SQL, heartbeatRefusal } from "@/test/interpreter-cursor";
 import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { post } from "@/modules/ledger";
-import { REFERRED_BY_HAND, assertNotReferred, completeDecided, decide, readCaseFile, resolveDesk } from "../index";
+import {
+  REFERRED_BY_HAND,
+  assertNotReferred,
+  completeDecided,
+  decide,
+  decidedEventReference,
+  readCaseFile,
+  resolveDesk,
+  returnedEventReference,
+} from "../index";
 
 const W = mediationWorld(
   { prefix: "dec1de01", slug: "w1-decide", domain: "w1-decide.invalid", code: "W1DCDE", name: "W1 Decide" },
@@ -385,7 +394,7 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       // …AND SAYS SO ON ITS OWN STREAM (addendum 4, #2): `OrderReturned`, once, in the decider's name.
       expect(await returnedEvents(order.id)).toEqual([
         {
-          reference: `order.returned:${order.id}`,
+          reference: returnedEventReference(order.id),
           actor_user_id: W.people.priya.id,
           payload: { orderId: order.id, settlementId: S.sRefuseTarget.id, decisionId: result.decisionId, posting: `order.refused:${order.id}` },
         },
@@ -505,7 +514,7 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       await ready();
       const s = S.sRefusedOwed;
       const decision = D.decisions.sRefusedOwed;
-      const reference = `settlement.decided:${s.id}`;
+      const reference = decidedEventReference(s.id);
       await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, reference]);
       for (const attempt of [1, 2]) {
         await expect(act("tom", s.id, { act: "hold", reasonCode: "HOLD_ESCALATED" }), `attempt ${attempt}`).rejects.toMatchObject({
@@ -800,7 +809,7 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       expect(file?.completion?.completedAt?.getTime(), "earlier than the second press").toBeLessThan(file?.completion?.at.getTime() ?? 0);
       // HEALED BY THE NEXT ATTEMPT IF LOST (addendum 4, #2): the return's event removed,
       // staged as the owner; the next press writes it again — once, and nothing else.
-      await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [H, `order.returned:${order.id}`]);
+      await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [H, returnedEventReference(order.id)]);
       expect(await returnedEvents(order.id), "staged: lost").toHaveLength(0);
       await complete("priya", s.id);
       expect(await returnedEvents(order.id), "healed, once").toHaveLength(1);

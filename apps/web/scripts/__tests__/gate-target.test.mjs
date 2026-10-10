@@ -13,9 +13,10 @@
  * The guard against the fall-through itself (refusing, not just saying) is PR
  * 10's; this commit is the print line, and this file proves its shape.
  */
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { spawnSync } from "node:child_process";
@@ -24,6 +25,8 @@ import { databaseName, sourceOf, targetLine, verdict } from "../_gate-target.mjs
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPLAY = path.join(here, "..", "db-replay.mjs");
+const SMOKE = path.join(here, "..", "smoke.mjs");
+const GATE_TARGET = pathToFileURL(path.join(here, "..", "_gate-target.mjs")).href;
 
 const URL_WITH_SECRET = "postgres://fiamora:hunter2@localhost:5432/fiamora_scratch?sslmode=disable";
 
@@ -124,5 +127,50 @@ describe("the gate's database print line", () => {
     expect(r.stderr).toContain("gate database : fiamora_scratch (from the shell)");
     expect(r.stdout + r.stderr).toMatch(/dry run/);
     expect(r.stderr).not.toMatch(/DROPPING/);
+  });
+
+  /**
+   * W2 ADDENDUM 2, #4 — THE SHELL NAMES THE GATE'S DATABASE, READ BEFORE `.env`.
+   * Smoke plants an on-chain id and holds the cursor only on the database the
+   * shell names as the gate's; a `CHAIN_GATE_DATABASE=` line in a `.env` must
+   * never stand in for the shell (`services/chain/README.md`: "set on the shell
+   * and nowhere else"). The helper is run as smoke runs it, in a directory
+   * whose `.env` names a database — and the shell's value, or none, decides.
+   */
+  it("shellGateDatabaseThenEnv: a .env naming CHAIN_GATE_DATABASE is loaded, and ignored — the shell's value, or none, decides", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "w2-gate-target-"));
+    try {
+      writeFileSync(path.join(dir, ".env"), "CHAIN_GATE_DATABASE=fiamora\n");
+      const run = (env) => {
+        const r = spawnSync(
+          "node",
+          [
+            "--input-type=module",
+            "-e",
+            `import { shellGateDatabaseThenEnv } from ${JSON.stringify(GATE_TARGET)}; const named = shellGateDatabaseThenEnv(); console.log(JSON.stringify({ named: named ?? null, loaded: process.env.CHAIN_GATE_DATABASE ?? null }));`,
+          ],
+          { cwd: dir, encoding: "utf8", env },
+        );
+        expect(r.status, r.stderr).toBe(0);
+        return JSON.parse(r.stdout);
+      };
+      const bare = { PATH: process.env.PATH };
+      // THE FILE IS LOADED — and names nothing for the gate.
+      expect(run(bare)).toEqual({ named: null, loaded: "fiamora" });
+      // THE SHELL'S NAME WINS, as `loadEnvFile` leaves a present key alone.
+      expect(run({ ...bare, CHAIN_GATE_DATABASE: "fiamora_scratch" })).toEqual({ named: "fiamora_scratch", loaded: "fiamora_scratch" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("smoke takes CHAIN_GATE_DATABASE only through shellGateDatabaseThenEnv — no read of its own, no .env load of its own (addendum 2, #4)", () => {
+    // READ FROM THE LIVE SCRIPT (rule 15), comments stripped first: smoke's own prose names the variable.
+    const code = readFileSync(SMOKE, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    expect(code, "smoke takes the shell's name through the helper").toMatch(/shellGateDatabaseThenEnv\(\)/);
+    expect(code, "no read of the variable after .env could have set it").not.toMatch(/process\.env\.CHAIN_GATE_DATABASE/);
+    expect(code, "no .env load but the helper's").not.toMatch(/process\.loadEnvFile/);
+    // AND THE HELPER IS CALLED BEFORE SMOKE READS ANY DATABASE URL — the order the shell's reading depends on.
+    expect(code.search(/shellGateDatabaseThenEnv\(\)/)).toBeLessThan(code.search(/process\.env\.MIGRATION_DATABASE_URL/));
   });
 });

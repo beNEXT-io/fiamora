@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { ChainPanel } from "@/app/signed-in/issuance/_components/chain-panel";
+import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import { ChainSeam, type ChainPanelView } from "@/modules/chain";
 import {
@@ -11,6 +12,7 @@ import {
   displayNameOf,
   listAssetOfferings,
   listAssetSeats,
+  listAttestations,
   listMediationQueue,
   listOrdersForOffering,
   readAudit,
@@ -20,14 +22,17 @@ import {
   resolveDesk,
   tabsFor,
 } from "@/modules/platform";
-import { actOnCase } from "./actions";
+import { actOnAudit, actOnCase } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { DeskHeader } from "../../../_components/desk-header";
 import { MediateTab } from "../../../_components/mediate-tab";
 import {
   ASSET_WORDS,
   actMessageOf,
+  auditAttestations,
   auditLines,
+  auditMessageOf,
+  openExceptionsLine,
   cardLine,
   caseFileView,
   ghostLabel,
@@ -103,8 +108,11 @@ const assetSearchParams = z.object({
   // block, and anything else is ignored — the cursor, as if unasked.
   block: z.string().optional(),
   // WHAT THE ACT'S FORM CAME BACK TO (W1): a string here, and one of the act's
-  // own keys or nothing at all where it is read (`actMessageOf`).
+  // own keys or nothing at all where it is read (`actMessageOf`) — or, on the
+  // Audit tab, one of the auditor's (`auditMessageOf`, W2).
   msg: z.string().optional(),
+  // THE ATTESTATION AN `attested` NAMES (W2): a string, found among this asset's or nothing.
+  attestation: z.string().optional(),
 });
 
 /** `?block=` as a block, or null for anything that is not one. */
@@ -158,7 +166,7 @@ export default async function AssetPage({
   // this asset is what opens it, and `listMediationQueue` asks for that seat
   // again from the resolver's seats; a refusal there is the page's one 404.
   // FOR THIS PERSON (addendum 3, #8): their own cases' rows carry no grounds.
-  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : [];
+  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : { rows: [], openExceptions: 0 };
   if (queue === null) notFound();
   const now = new Date();
   // THE CASE FILE, when `?case=` names one of THIS asset's settlements; any
@@ -169,16 +177,33 @@ export default async function AssetPage({
     open === "mediate" && requestedCase
       ? await readCaseFile(desk, asset.assetId, requestedCase, session.userId).catch(refusalToNull)
       : null;
-  // WHAT THE ACT CAME BACK TO, by its key and nothing else: "still owed" quotes
-  // no attempt — the decision's lines say what and why, under the attempt's
-  // own clock (addendum 4, #5).
-  const message = actMessageOf(query.success ? query.data.msg : undefined);
-
+  // R-21's PROVISIONAL READING, UNAVAILABLE: the cause platform returned, logged
+  // here as platform's other causes are (W2 addendum 1, ruling 15(a)); the
+  // page says so in its own line, and the act is still offered.
+  if (caseFile?.provisional && "unavailable" in caseFile.provisional) {
+    logDriverError("platform", "the provisional reading", new Error(caseFile.provisional.cause));
+  }
   // THE AUDIT, read only when the Audit tab is open — the auditor seat on this
   // asset is what opens it, and `readAudit` asks for that seat again from the
-  // resolver's seats; a refusal there is the page's one 404.
+  // resolver's seats; a refusal there is the page's one 404. The attestations
+  // beside it (W2), behind the same seat.
   const audit = open === "audit" ? await readAudit(desk, asset.assetId, requestedBlock).catch(refusalToNull) : undefined;
   if (audit === null) notFound();
+  const attestations = audit ? await listAttestations(desk, asset.assetId) : [];
+
+  // WHAT THE ACT CAME BACK TO, by its key and nothing else: "still owed" quotes
+  // no attempt — the decision's lines say what and why, under the attempt's
+  // own clock (addendum 4, #5). PARSED AGAINST THE MAP OF THE TAB THE REDIRECT
+  // NAMES (W2 addendum 1, ruling 15(b)) — the open one, unless it is a ghost:
+  // a refusal still reaches a person whose seats open another tab (W1).
+  const msg = query.success ? query.data.msg : undefined;
+  const msgTab = requested ?? open;
+  const message =
+    msgTab === "audit"
+      ? auditMessageOf(msg, attestations.find((a) => query.success && a.id === query.data.attestation) ?? null)
+      : msgTab === "mediate"
+        ? actMessageOf(msg)
+        : null;
 
   let panel: ChainPanelView | null = null;
   if (open === "issue" && asset.chain) {
@@ -290,7 +315,8 @@ export default async function AssetPage({
         </section>
       ) : open === "mediate" ? (
         <MediateTab
-          rows={queue.map((row) => ({ href: caseHref(row.settlementId), text: queueRowLine(row, now) }))}
+          rows={queue.rows.map((row) => ({ href: caseHref(row.settlementId), text: queueRowLine(row, now) }))}
+          exceptionsLine={openExceptionsLine(queue.openExceptions)}
           casePanel={
             caseFile
               ? { ...caseFileView(caseFile), closeHref: `${here}?tab=mediate${ghostsHidden ? "&ghosts=hidden" : ""}` }
@@ -299,7 +325,11 @@ export default async function AssetPage({
           target={{ action: actOnCase, slug: operator.slug, assetId: asset.assetId }}
         />
       ) : audit ? (
-        <AuditTab lines={auditLines(audit, now)} />
+        <AuditTab
+          lines={auditLines(audit, now)}
+          attestations={auditAttestations(audit, attestations, now, (id) => `${here}/attestations/${id}`)}
+          target={{ action: actOnAudit, slug: operator.slug, assetId: asset.assetId }}
+        />
       ) : null}
     </main>
   );

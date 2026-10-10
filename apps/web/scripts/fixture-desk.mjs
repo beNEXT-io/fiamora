@@ -126,14 +126,16 @@
  *
  * # What it does not plant, and says so
  *
- * No event: the fixture is not history (the brief's rule), so the
- * `VerificationStarted`, `VerificationApproved`, `CategorisationDeclared`,
- * `RulesetCreated`, `OfferingCreated` and `OfferingPublished` events the
- * modules would have appended are absent, and nothing that reads them reads
- * the demo — W1's required offering included, so its line reads "pinned at
- * publication" without the name and the clock the event would have carried.
- * No ledger row in the platform layer, and none in the chain layer but W1's
- * (below). No prior attestation: that arrives with W2. In the chain layer: no
+ * No event in the platform layer: the fixture is not history (the brief's
+ * rule), so the `VerificationStarted`, `VerificationApproved`,
+ * `CategorisationDeclared`, `RulesetCreated`, `OfferingCreated` and
+ * `OfferingPublished` events the modules would have appended are absent, and
+ * nothing that reads them reads the demo. THE CHAIN LAYER WRITES THE FEW ITS
+ * READERS NEED (W2 §7, below): W1's required offering's `OfferingPublished`
+ * — so its line names who pinned it and when — the decisions'
+ * `SettlementDecided` but one, left out on purpose, the returned order's
+ * `OrderReturned`, and the events of B's auditor's two rows. No ledger row in
+ * the platform layer, and none in the chain layer but W1's (below). In the chain layer: no
  * `chain_events` (the watcher's harvest), no `chain_holdings_events` (the
  * projection's), no asset-anchored burst evidence, no claim or counter update
  * after the C1d settled settlement.
@@ -532,6 +534,40 @@ export function deskFixture({
         evidence: affirmedSteps(4, 1022, at(162)),
       },
     ],
+  };
+  // W2 — B'S AUDITOR'S TWO WRITES, AND THE EVENTS THE FIXTURE NEVER WROTE
+  // (SPEC-0005 W2 §7, decoy (m)). Priya — B's auditor, seat 0009-06 — has
+  // explained the stranger's revert exception and attested B once, at the
+  // shots' cursor, over the fixture's month. And the events W1 noticed
+  // missing are written as the app writes them, each by its reference — all
+  // but the affirmed case's `SettlementDecided`, LEFT OUT ON PURPOSE, so B
+  // shows one `event` exception, open: §12's one open exception beside one
+  // prior attestation.
+  chain.w2 = {
+    explained: {
+      id: id("0022", "01"),
+      settlement: "rejected",
+      side: "sender",
+      note: 'the revert job failed three times on "no recorded mediator seat"; the stranger\'s settlement carries no seat of ours — left open for the platform\'s answer',
+      createdAt: at(220),
+      event: { id: id("0024", "04"), type: "ExceptionStatusSet" },
+    },
+    attestation: {
+      id: id("0023", "01"),
+      block: "2000",
+      // The cursor as the read found it — a minute before the auditor attested.
+      cursorAt: at(239),
+      periodFrom: "2026-09-01",
+      periodTo: "2026-09-29",
+      finding: "first attestation of Riverside Loan Notes: one exception, explained",
+      createdAt: at(240),
+      event: { id: id("0024", "05"), type: "AssetAttested" },
+    },
+    // THE PIN'S EVENT: B's required offering published by the operator's owner, at its own clock.
+    published: { id: id("0024", "01"), by: "martin" },
+    decided: { refused: id("0024", "02") },
+    returned: { refused: id("0024", "03") },
+    withoutEvent: "affirmed",
   };
   return {
     operators,
@@ -1508,6 +1544,7 @@ export async function plantChainLayer(client, fixture) {
   }
 
   await plantW1Cases(client, fixture, { report, one, settle, ours, verdictRow, issuerKey, tomKey });
+  await plantW2Rows(client, fixture, { report, one, settle, ours });
   return report;
 }
 
@@ -1516,7 +1553,7 @@ export async function plantChainLayer(client, fixture) {
  * decoy (i)), planted inside the chain layer's own transaction and found or
  * planted row by row like the rest of it. The rows are the ones the platform
  * and the gateway would have written: the offering live with its requirement
- * (no event — the fixture is not history); per case Tom's order with its
+ * (its `OfferingPublished` written with W2's rows, §7); per case Tom's order with its
  * INVEST verdict, its referral, its consideration posted; the settlement born
  * without a verdict, its legs, jobs and evidence; for the decided ones the
  * rules' second run, Priya's DECIDE_SETTLEMENT verdict linked on the row, her
@@ -1759,6 +1796,299 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
   }
 }
 
+/*
+ * THE EVENT CHECK'S FOUR REFERENCES — RULE 9, FLAGGED (W2 addendum 2, #5): this
+ * file runs under plain node, outside `typecheck`, and cannot import
+ * `platform`'s TypeScript — so it carries ONE literal of each, whose sources are
+ * `decidedEventReference`, `returnedEventReference`, `exceptionEventReference`
+ * and `attestationEventReference` (`src/modules/platform/index.ts`), used by the
+ * plant and the sweep alike. `fixture-desk.test.mjs` pins every planted event
+ * against those definitions (W1's #10 pattern).
+ */
+const decidedEventReference = (settlementId) => `settlement.decided:${settlementId}`;
+const returnedEventReference = (orderId) => `order.returned:${orderId}`;
+const exceptionEventReference = (rowId) => `exception:${rowId}`;
+const attestationEventReference = (attestationId) => `attestation:${attestationId}`;
+
+/**
+ * W2 — B'S AUDITOR'S TWO WRITES AND THE EVENTS THE FIXTURE NEVER WROTE (SPEC-0005
+ * W2 §7, decoy (m)), planted inside the chain layer's own transaction, found
+ * or planted row by row, each in the app's own shape:
+ *
+ *   - THE EVENTS (W1's "Noticed, not touched"): `OfferingPublished` for B's
+ *     required offering, in its owner's name at the offering's clock;
+ *     `SettlementDecided` for each decision but the affirmed case's, which is
+ *     left out ON PURPOSE (B's one open `event` exception, R-22);
+ *     `OrderReturned` for the refused case's returned order. Each found by its
+ *     reference and refused if it is not the layer's own (`ours`).
+ *   - PRIYA'S ROW: the stranger's sender-side revert exception, explained
+ *     under her auditor seat at the fixture's clock — and its
+ *     `ExceptionStatusSet`.
+ *   - THE ATTESTATION: B at the shots' cursor over the fixture's month,
+ *     its results, its exceptions in scope and its document planted as
+ *     LITERALS (addendum 1, ruling 15(c); `attestationRecord`), its sum
+ *     computed here from the document — and its `AssetAttested`.
+ */
+async function plantW2Rows(client, fixture, { report, one, settle, ours }) {
+  const { operators, people, assets, chain, ruleset } = fixture;
+  const { w1, w2 } = chain;
+  const asset = assets[chain.asset.asset];
+  const halford = operators[asset.operator];
+  const priya = people.priya;
+
+  /** One event, found by its reference or planted — the layer's own id, the app's shape, the fixture's clock. */
+  const event = async (row, label) => {
+    const seen = ours(await one(`select id from events where tenant_id = $1 and reference = $2`, [halford.id, row.reference]), row, `the event ${row.reference}`);
+    if (settle(row, seen, label)) {
+      await client.query(
+        `insert into events (id, tenant_id, stream, type, payload, actor_user_id, reference, created_at)
+         values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
+        [row.id, halford.id, row.stream, row.type, JSON.stringify(row.payload), row.actorUserId, row.reference, row.createdAt],
+      );
+    }
+  };
+
+  // THE PIN'S EVENT: what `publishOffering` writes beside the requirement it pins.
+  const offering = w1.offering;
+  await event(
+    {
+      id: w2.published.id, stream: `offering:${offering.id}`, type: "OfferingPublished",
+      payload: { offeringId: offering.id, rulesetVersion: ruleset.version, mediatorRequired: true, mediatorRequirementReason: offering.reason },
+      actorUserId: people[w2.published.by].id, reference: `offering.published:${offering.id}`, createdAt: offering.createdAt,
+    },
+    `event OfferingPublished for ${offering.name}, by ${people[w2.published.by].email}`,
+  );
+
+  // THE DECISIONS' EVENTS, AS `completeDecision` WRITES THEM — all but one.
+  for (const c of w1.cases.filter((c) => c.decision)) {
+    if (c.key === w2.withoutEvent) {
+      // LEFT OUT ON PURPOSE: the affirmed case's `SettlementDecided` is the one
+      // event this fixture does not write, so B's audit raises one `event`
+      // exception, open, and its case file offers "complete the decision".
+      continue;
+    }
+    const decided = await one(`select id, verdict_id, seat_id, user_id from decisions where settlement_id = $1`, [c.id]);
+    if (!decided) throw new Error(`the ${c.key} · W1 settlement carries no decision — W1's cases are planted first`);
+    await event(
+      {
+        id: w2.decided[c.key], stream: `settlement:${c.id}`, type: "SettlementDecided",
+        payload: {
+          settlementId: c.id, decisionId: decided.id, verdictId: decided.verdict_id, act: c.decision.act,
+          reasonCode: c.decision.reasonCode, seatId: decided.seat_id, note: c.decision.note,
+        },
+        actorUserId: decided.user_id, reference: decidedEventReference(c.id), createdAt: c.decision.decidedAt,
+      },
+      `event SettlementDecided for the ${c.key} · W1 settlement`,
+    );
+    if (c.refusedPosting) {
+      await event(
+        {
+          id: w2.returned[c.key], stream: `order:${c.order.id}`, type: "OrderReturned",
+          payload: { orderId: c.order.id, settlementId: c.id, decisionId: decided.id, posting: `order.refused:${c.order.id}` },
+          actorUserId: decided.user_id, reference: returnedEventReference(c.order.id), createdAt: c.revertedAt,
+        },
+        `event OrderReturned for the ${c.key} · W1 order`,
+      );
+    }
+  }
+
+  // PRIYA'S AUDITOR SEAT ON B, AS THE TABLE HOLDS IT — what her row and her attestation name.
+  const seat = await one(
+    `select id from seats where tenant_id = $1 and asset_id = $2 and user_id = $3 and role = 'auditor' and revoked_at is null`,
+    [halford.id, asset.id, priya.id],
+  );
+  if (!seat) throw new Error(`${priya.email} holds no live auditor seat on ${asset.name} — the platform layer plants it first`);
+
+  // HER ROW: the stranger's sender-side revert, explained (the key is `exceptionKey`'s spelling).
+  const row = w2.explained;
+  const settlement = chain.settlements.find((s) => s.key === row.settlement);
+  const key = `revert:${settlement.id}:${row.side}`;
+  if (settle(row, await one(`select id from exceptions where id = $1`, [row.id]), `exception ${key} — explained by ${priya.email}`)) {
+    await client.query(
+      `insert into exceptions (id, tenant_id, asset_id, key, kind, settlement_id, account_key, status, note, seat_id, user_id, created_at)
+       values ($1, $2, $3, $4, 'revert', $5, null, 'explained', $6, $7, $8, $9)`,
+      [row.id, halford.id, asset.id, key, settlement.id, row.note, seat.id, priya.id, row.createdAt],
+    );
+  }
+  await event(
+    {
+      id: row.event.id, stream: `settlement:${settlement.id}`, type: row.event.type,
+      payload: {
+        exceptionId: row.id, key, kind: "revert", status: "explained", note: row.note,
+        assetId: asset.id, accountKey: null, seatId: seat.id, recordedAt: row.createdAt,
+      },
+      actorUserId: priya.id, reference: exceptionEventReference(row.id), createdAt: row.createdAt,
+    },
+    `event ExceptionStatusSet for ${key}`,
+  );
+
+  // HER ATTESTATION: literals, and the sum of the document computed here.
+  const attested = w2.attestation;
+  const record = attestationRecord(fixture);
+  const documentSha256 = createHash("sha256").update(record.document, "utf8").digest("hex");
+  if (settle(attested, await one(`select id from attestations where id = $1`, [attested.id]), `attestation of ${asset.name} at block ${attested.block} by ${priya.email} — sha256 ${documentSha256}`)) {
+    await client.query(
+      `insert into attestations
+         (id, tenant_id, asset_id, block, period_from, period_to, finding, results, exceptions, document, document_sha256, seat_id, user_id, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14)`,
+      [
+        attested.id, halford.id, asset.id, attested.block, attested.periodFrom, attested.periodTo, attested.finding,
+        JSON.stringify(record.results), JSON.stringify(record.exceptions), record.document, documentSha256, seat.id, priya.id, attested.createdAt,
+      ],
+    );
+  }
+  await event(
+    {
+      id: attested.event.id, stream: `asset:${asset.id}`, type: attested.event.type,
+      payload: {
+        attestationId: attested.id, block: attested.block, periodFrom: attested.periodFrom, periodTo: attested.periodTo,
+        documentSha256, attestedAt: attested.createdAt,
+      },
+      actorUserId: priya.id, reference: attestationEventReference(attested.id), createdAt: attested.createdAt,
+    },
+    `event AssetAttested for the attestation of ${asset.name}`,
+  );
+}
+
+/**
+ * B'S ATTESTATION AS IT WAS MADE — W2 addendum 1, ruling 15(c): LITERALS,
+ * nothing rendered at plant time, no `tsx` step. The results and the
+ * exceptions in scope as `readAudit` returned them on the layer's state at the
+ * shots' cursor (block 2000, read a minute before Priya attested), and the
+ * document the real renderer made of that read — generated once by a script
+ * that is not committed, and written here in the fixture's own terms (its
+ * references, its ids, its names and clocks), so every namespace plants its
+ * own record. The literal is the record: a stored attestation keeps its words
+ * when the tab's change. `fixture-desk.test.mjs` pins the results against
+ * `readAudit` on the planted state, and the sum is computed from the document
+ * at plant time — `sha256(document) === document_sha256` by construction.
+ */
+function attestationRecord(fixture) {
+  const { assets, chain, people } = fixture;
+  const { w1, w2 } = chain;
+  const asset = assets[chain.asset.asset];
+  const priya = people.priya.displayName;
+  const s = Object.fromEntries(chain.settlements.map((x) => [x.key, x]));
+  const c = Object.fromEntries(w1.cases.map((x) => [x.key, x]));
+  const hex = (ref) => `0x${ref.toString("hex")}`;
+  /** A reference as the panels truncate it. */
+  const short = (ref) => `${hex(ref).slice(0, 10)}…${hex(ref).slice(-6)}`;
+  /** A clock as the panels stamp it. */
+  const stamped = (iso) => iso.slice(0, 16).replace("T", " ");
+  const explained = w2.explained;
+  const attested = w2.attestation;
+
+  const results = {
+    block: attested.block,
+    supply: { declared: "1000", chainReported: "1000", settled: "300", inPositions: "0", agree: false, disagreements: ["positions-vs-settled"] },
+    coverage: {
+      settled: 2,
+      covered: 2,
+      rows: [
+        { settlementRef: hex(s.settled.ref), tokens: "200", kind: "settlement-time", covered: true, decidedBy: null },
+        { settlementRef: hex(c.affirmed.ref), tokens: "100", kind: "person", covered: true, decidedBy: priya },
+      ],
+    },
+    refusals: [
+      { settlementRef: hex(s.rejected.ref), tokens: "50", revert: "not-completed", sides: [{ side: "sender", revert: "not-completed" }] },
+      { settlementRef: hex(s.reverted.ref), tokens: "30", revert: "completed", sides: [{ side: "sender", revert: "completed" }] },
+      {
+        settlementRef: hex(c.refused.ref),
+        tokens: "60",
+        revert: "completed",
+        sides: [{ side: "sender", revert: "completed" }, { side: "receiver", revert: "completed" }],
+      },
+    ],
+    evidence: {
+      settlements: 8,
+      expected: 29,
+      present: 24,
+      missing: [
+        { settlementRef: hex(s.pending.ref), steps: ["sender_affirmation"] },
+        { settlementRef: hex(s.settled.ref), steps: ["sender_affirmation", "receiver_affirmation"] },
+        { settlementRef: hex(s.rejected.ref), steps: ["sender_affirmation"] },
+        { settlementRef: hex(s.reverted.ref), steps: ["sender_affirmation"] },
+      ],
+    },
+    capTable: { block: attested.block, holders: [], inPositions: "0", unissued: "1000" },
+  };
+
+  // NEWEST FIRST, as the read listed them: the supply's at the cursor, the
+  // lost event at its decision's clock, then each settlement's by its own.
+  const open = (key, kind, ref) => ({ key, kind, settlementRef: ref === null ? null : hex(ref), status: "open", latest: null });
+  const exceptions = [
+    open("supply:positions-vs-settled", "supply", null),
+    open(`event:${c.affirmed.id}:SettlementDecided`, "event", c.affirmed.ref),
+    open(`evidence:${s.reverted.id}:sender_affirmation`, "evidence", s.reverted.ref),
+    {
+      key: `revert:${s.rejected.id}:${explained.side}`,
+      kind: "revert",
+      settlementRef: hex(s.rejected.ref),
+      status: "explained",
+      latest: { by: priya, at: explained.createdAt, note: explained.note },
+    },
+    open(`evidence:${s.rejected.id}:sender_affirmation`, "evidence", s.rejected.ref),
+    open(`evidence:${s.settled.id}:sender_affirmation`, "evidence", s.settled.ref),
+    open(`evidence:${s.settled.id}:receiver_affirmation`, "evidence", s.settled.ref),
+    open(`evidence:${s.pending.id}:sender_affirmation`, "evidence", s.pending.ref),
+  ];
+
+  const document = `${[
+    `# Attestation — ${asset.name}`,
+    "",
+    `${asset.name} · block ${attested.block} (the projection's cursor at the read) · period ${attested.periodFrom} – ${attested.periodTo} · attested by ${priya} (auditor) · ${stamped(attested.createdAt)} UTC · attestation ${attested.id}`,
+    "",
+    "## Cap table",
+    "",
+    `as at block ${attested.block} — the projection's cursor, 1 min ago`,
+    `the checks below are at the cursor, block ${attested.block} — a settlement's state is current, not historical`,
+    "no holders yet — 1,000 unissued",
+    "",
+    "## Supply check",
+    "",
+    "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 300 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
+    "",
+    "## Verdict coverage",
+    "",
+    "2 settled · 2 carry the decision that signed them",
+    `200 tokens · ${short(s.settled.ref)} · judged at settlement time (SETTLE · allowed, the operator's recovery)`,
+    `100 tokens · ${short(c.affirmed.ref)} · decided by ${priya} (DECIDE_SETTLEMENT · allowed) — ${w1.offering.name} requires a mediator`,
+    "refusals: 3 — 2 reverts completed, 1 not",
+    `50 tokens · ${short(s.rejected.ref)} · sender: revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`,
+    `30 tokens · ${short(s.reverted.ref)} · sender: revert completed`,
+    `60 tokens · ${short(c.refused.ref)} · sender: revert completed · receiver: revert completed`,
+    "",
+    "## Evidence completeness",
+    "",
+    "8 settlements · 29 steps expected · 24 present with block hashes",
+    "the six steps: create · sender · receiver · mediator · claim · counter",
+    `${short(s.pending.ref)} · missing sender_affirmation`,
+    `${short(s.settled.ref)} · missing sender_affirmation`,
+    `${short(s.settled.ref)} · missing receiver_affirmation`,
+    `${short(s.rejected.ref)} · missing sender_affirmation`,
+    `${short(s.reverted.ref)} · missing sender_affirmation`,
+    "",
+    "## Exceptions in scope",
+    "",
+    "supply · the asset · open",
+    `event · ${short(c.affirmed.ref)} · open`,
+    `evidence · ${short(s.reverted.ref)} · open`,
+    `revert · ${short(s.rejected.ref)} · explained · ${priya} · ${stamped(explained.createdAt)} UTC — "${explained.note}"`,
+    `evidence · ${short(s.rejected.ref)} · open`,
+    `evidence · ${short(s.settled.ref)} · open`,
+    `evidence · ${short(s.settled.ref)} · open`,
+    `evidence · ${short(s.pending.ref)} · open`,
+    "",
+    "## Finding",
+    "",
+    attested.finding,
+    "",
+    `rendered from the record at ${stamped(attested.createdAt)} UTC; the Audit tab prints this file's SHA-256`,
+  ].join("\n")}\n`;
+
+  return { results, exceptions, document };
+}
+
 /**
  * The chain layer's own sweep, inside the caller's transaction: the layer's
  * rows and nothing else — never the platform layer, never the people —
@@ -1799,7 +2129,20 @@ export async function sweepChainLayer(client, fixture) {
   const remove = async (table, text, values) => {
     removed[table] = (await client.query(text, values)).rowCount ?? 0;
   };
-  // W1's DESK ROWS FIRST: a decision names a verdict and a seat, a hold a seat,
+  // W2's ROWS FIRST: an exception names a settlement and a seat, an
+  // attestation the asset and a seat. Every auditor's row on B is the layer's
+  // history — B is audited only while this layer tokenises it — so its rows
+  // go by the asset, and their events by their references below.
+  const w2 = chain.w2;
+  const auditorReferences = [
+    ...(await client.query(`select id from exceptions where asset_id = $1 or settlement_id = any($2::uuid[])`, [asset.id, settlementIds])).rows.map((row) =>
+      exceptionEventReference(row.id),
+    ),
+    ...(await client.query(`select id from attestations where asset_id = $1`, [asset.id])).rows.map((row) => attestationEventReference(row.id)),
+  ];
+  await remove("exceptions", `delete from exceptions where asset_id = $1 or settlement_id = any($2::uuid[])`, [asset.id, settlementIds]);
+  await remove("attestations", `delete from attestations where asset_id = $1`, [asset.id]);
+  // W1's DESK ROWS NEXT: a decision names a verdict and a seat, a hold a seat,
   // a referral an order and the offering.
   await remove("decisions", `delete from decisions where settlement_id = any($1::uuid[])`, [settlementIds]);
   await remove("holds", `delete from holds where settlement_id = any($1::uuid[])`, [settlementIds]);
@@ -1823,7 +2166,31 @@ export async function sweepChainLayer(client, fixture) {
     `delete from verdicts where id = any($1::uuid[]) or (tenant_id = $2 and (context->>'settlementId') = any($3::text[]))`,
     [verdictIds, halford.id, layerSettlements],
   );
-  await remove("events", `delete from events where tenant_id = $1 and stream = any($2::text[])`, [halford.id, layerSettlements.map((id) => `settlement:${id}`)]);
+  // AND W2's (§7): the events the layer now writes — the pin's, the decisions',
+  // the returned order's, the auditor's rows' — on the layer's streams or by
+  // their references, and whatever a person's act wrote on those streams.
+  // `asset:<B>` GOES WHOLE (W2 addendum 2, nit i): the attestation's event and
+  // an asset-level finding's stream there — and so would an app-created B's
+  // `AssetCreated`, were the fixture ever to adopt one. Confined, as the whole
+  // layer is, by its refusals: never where a gateway watches or has written.
+  const layerStreams = [
+    ...layerSettlements.map((id) => `settlement:${id}`),
+    ...orderIds.map((id) => `order:${id}`),
+    `offering:${w1.offering.id}`,
+    `asset:${asset.id}`,
+  ];
+  const layerReferences = [
+    `offering.published:${w1.offering.id}`,
+    ...w1.cases.flatMap((c) => [decidedEventReference(c.id), returnedEventReference(c.order.id)]),
+    exceptionEventReference(w2.explained.id),
+    attestationEventReference(w2.attestation.id),
+    ...auditorReferences,
+  ];
+  await remove("events", `delete from events where tenant_id = $1 and (stream = any($2::text[]) or reference = any($3::text[]))`, [
+    halford.id,
+    layerStreams,
+    layerReferences,
+  ]);
   await remove("offerings", `delete from offerings where id = any($1::uuid[])`, [[chain.tranche.id, w1.offering.id]]);
   await remove("chain_investor_accounts", `delete from chain_investor_accounts where id = $1`, [chain.investorAccount.id]);
   await remove("chain_issuer_accounts", `delete from chain_issuer_accounts where id = $1`, [chain.issuerAccount.id]);
@@ -1853,7 +2220,10 @@ export async function sweepChainLayer(client, fixture) {
          (select count(*) from referrals where tenant_id = $12 and order_id::text = any($17::text[]))::int as referrals,
          (select count(*) from decisions where tenant_id = $12 and settlement_id::text = any($15::text[]))::int as decisions,
          (select count(*) from holds where tenant_id = $12 and settlement_id::text = any($15::text[]))::int as holds,
-         (select count(*) from ledger_entries where tenant_id = $12 and reference like any($18::text[]))::int as ledger_entries`,
+         (select count(*) from ledger_entries where tenant_id = $12 and reference like any($18::text[]))::int as ledger_entries,
+         (select count(*) from exceptions where asset_id = $10 or settlement_id::text = any($15::text[]))::int as exceptions,
+         (select count(*) from attestations where asset_id = $10)::int as attestations,
+         (select count(*) from events where tenant_id = $12 and (stream = any($19::text[]) or reference like any($20::text[])))::int as events`,
       [
         chain.asset.code,
         chain.asset.id,
@@ -1873,6 +2243,9 @@ export async function sweepChainLayer(client, fixture) {
         w1.offering.name,
         orderIds,
         orderIds.flatMap((id) => [`order.accepted:${id}%`, `order.refused:${id}%`]),
+        layerStreams,
+        // ANY REFERENCE NAMING ONE OF THE LAYER'S IDS, wherever it streams — broader than the delete's exact references.
+        [...layerSettlements, ...orderIds, w1.offering.id, w2.explained.id, w2.attestation.id].map((id) => `%${id}%`),
       ],
     )
   ).rows[0];

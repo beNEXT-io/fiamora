@@ -32,6 +32,7 @@ import {
   primaryKey,
   char,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -2859,5 +2860,129 @@ export const holds = pgTable(
       name: "holds_tenant_seat_fk",
     }),
     check("holds_expiry_after_creation", sql`${t.expiresAt} > ${t.createdAt}`),
+  ],
+);
+
+/**
+ * AN AUDITOR'S ROW (SPEC-0005 W2, migration 0059) — the auditor's act on an
+ * exception's KEY: explained with a note, closed with a reason, open again
+ * with a reason; or, of kind `finding`, a finding recorded by hand (I-5). The
+ * exception itself is never stored — the checks derive it at read time (C3),
+ * and a stored copy would go stale the moment its fact ceased — so this table
+ * holds acts, and the LATEST row on a key rules its status (W2 §4.2). Never
+ * changed: the app holds SELECT and INSERT, and a trigger refuses an UPDATE
+ * for every role, the owner included (W2 addendum 1, ruling 1); a change of
+ * status is a new row (I-4).
+ */
+export const exceptions = pgTable(
+  "exceptions",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    assetId: uuid("asset_id").notNull(),
+    /** The exception's key, one spelling per kind (`exceptionKey`); a finding's is `finding:` and its first row's id. */
+    key: text("key").notNull(),
+    kind: text("kind").notNull(),
+    /** The settlement it is about; null for a holder's or the asset's. */
+    settlementId: uuid("settlement_id"),
+    /** The holder it is about, by account key; null for a settlement's or the asset's. */
+    accountKey: text("account_key"),
+    status: text("status").notNull(),
+    /** Why — and a finding's first row carries the finding itself. */
+    note: text("note").notNull(),
+    seatId: uuid("seat_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    /** The latest row by key, cheaply (W2 §3). */
+    index("exceptions_asset_key_idx").on(t.tenantId, t.assetId, t.key, t.createdAt),
+    foreignKey({
+      columns: [t.tenantId, t.assetId],
+      foreignColumns: [assets.tenantId, assets.id],
+      name: "exceptions_tenant_asset_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "exceptions_tenant_settlement_fk",
+    }),
+    // THE PERSON RIDES THE SEAT'S KEY, as W1's rows do: a row's seat is its person's.
+    foreignKey({
+      columns: [t.tenantId, t.seatId, t.userId],
+      foreignColumns: [seats.tenantId, seats.id, seats.userId],
+      name: "exceptions_tenant_seat_fk",
+    }),
+    check("exceptions_kind_check", sql`${t.kind} in ('supply', 'coverage', 'revert', 'evidence', 'event', 'finding')`),
+    check("exceptions_status_check", sql`${t.status} in ('open', 'explained', 'closed')`),
+    /** Every row says why. */
+    check("exceptions_note_present", sql`btrim(${t.note}) <> ''`),
+    /**
+     * A FINDING'S KEY IS A FINDING'S — A SHAPE (W2 addendum 1, ruling 2). The
+     * recording row's key is its own id; every later row on that key carries
+     * the same key and its own id, so the identity is the act's to hold (its
+     * gate refuses a key no read raises and no recording row carries), and the
+     * schema holds the shape both ways.
+     */
+    check("exceptions_finding_key", sql`(${t.kind} = 'finding') = (${t.key} like 'finding:%')`),
+    /** On a settlement, on a holder, or on the asset — never two. */
+    check("exceptions_one_subject", sql`not (${t.settlementId} is not null and ${t.accountKey} is not null)`),
+  ],
+);
+
+/**
+ * AN ATTESTATION (SPEC-0005 W2, migration 0059; charter A-7, D-6) — the
+ * auditor's statement, frozen at the moment it is made: the asset at the
+ * cursor's block, over a period the auditor states, the checks' results as
+ * the tab read them, the exceptions in scope with their statuses, a finding
+ * in their words, the seat and the measured clock — and the document rendered
+ * from them with the SHA-256 of its bytes, so the file served is the bytes
+ * stored. Never changed: the app holds SELECT and INSERT, and a trigger
+ * refuses an UPDATE for every role (W2 addendum 1, ruling 1); a new
+ * attestation never edits an old one.
+ */
+export const attestations = pgTable(
+  "attestations",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    assetId: uuid("asset_id").notNull(),
+    /** The projection's cursor at the read — the block the statement is made at. */
+    block: bigint("block", { mode: "bigint" }).notNull(),
+    periodFrom: date("period_from", { mode: "string" }).notNull(),
+    periodTo: date("period_to", { mode: "string" }).notNull(),
+    finding: text("finding").notNull(),
+    /** The checks' results as the tab read them — every bigint a decimal string. */
+    results: jsonb("results").notNull(),
+    /** The exceptions in scope, each with its status and its latest row. */
+    exceptions: jsonb("exceptions").notNull(),
+    /** The rendering, stored — the file served is these bytes, never a later rendering. */
+    document: text("document").notNull(),
+    documentSha256: text("document_sha256").notNull(),
+    seatId: uuid("seat_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    /** Newest first, and the last one for the diff (W2 §3). */
+    index("attestations_asset_idx").on(t.tenantId, t.assetId, t.createdAt),
+    foreignKey({
+      columns: [t.tenantId, t.assetId],
+      foreignColumns: [assets.tenantId, assets.id],
+      name: "attestations_tenant_asset_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.seatId, t.userId],
+      foreignColumns: [seats.tenantId, seats.id, seats.userId],
+      name: "attestations_tenant_seat_fk",
+    }),
+    check("attestations_period_order", sql`${t.periodFrom} <= ${t.periodTo}`),
+    /** "No findings" is a finding; silence is not. */
+    check("attestations_finding_present", sql`btrim(${t.finding}) <> ''`),
+    check("attestations_sha256_shape", sql`${t.documentSha256} ~ '^[0-9a-f]{64}$'`),
   ],
 );

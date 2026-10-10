@@ -54,6 +54,7 @@
  * these tests.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -63,13 +64,19 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   DeskRefusal,
+  attestationEventReference,
+  attestationResults,
+  decidedEventReference,
   decidedReference,
+  exceptionEventReference,
+  exceptionKey,
   listDeskLines,
   listEligibleOfferings,
   listStanding,
   readAudit,
   readParticipantStanding,
   resolveDesk,
+  returnedEventReference,
   submitOrder,
 } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
@@ -596,6 +603,10 @@ async function c1dSweep() {
     await c1dOwner.query(`select id from tenants where slug like 'fixture-c1d-%' or id::text like 'de5cc1d0-%'`)
   ).rows.map((row) => row.id);
   for (const table of [
+    // W2 (0059): the auditor's rows name settlements, seats and the asset, so
+    // they go before everything — passed over until the migration makes them.
+    "exceptions",
+    "attestations",
     // W1 (0058): the desk's rows name settlements, verdicts, seats, orders and
     // offerings, so they go first — passed over until the migration makes them.
     "decisions",
@@ -1052,7 +1063,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     }
   });
 
-  it("7 · the four settlements — pending·platform, settled·platform, rejected·external, reverted·external — with their orders, verdicts, legs, jobs and evidence, from the fixture's clock, the events table untouched", async () => {
+  it("7 · the four settlements — pending·platform, settled·platform, rejected·external, reverted·external — with their orders, verdicts, legs, jobs and evidence, from the fixture's clock; and of events, only W2's five (§7), from the same clock", async () => {
     await setUp();
     const eventsBefore = (await c1dCounts()).events;
     await c1dRun("plant");
@@ -1204,8 +1215,17 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     );
     expect(late.rows[0].n, "every row of the layer is dated from the fixture's clock").toBe(0);
 
-    // THE EVENTS TABLE UNTOUCHED: the fixture is not history.
-    expect((await c1dCounts()).events).toBe(eventsBefore);
+    // THE EVENTS: C1d's rows write none — the fixture is not history — and W2's
+    // (§7, commit 9, declared) the five the app would have written for the
+    // layer: the pin's, the refused decision's, the returned order's, Priya's
+    // row's and her attestation's (test 11 names them by reference). Each the
+    // layer's own id, each from the fixture's clock; and no other.
+    const w2Events = (
+      await c1dOwner.query(`select created_at from events where id = any($1::uuid[])`, [["01", "02", "03", "04", "05"].map((n) => c1dId("0024", n))])
+    ).rows;
+    expect(w2Events).toHaveLength(5);
+    expect(w2Events.every((e) => e.created_at.getTime() < C1D_T0 + 24 * 3_600_000), "every event dated from the fixture's clock").toBe(true);
+    expect((await c1dCounts()).events - eventsBefore, "and no other").toBe(5);
 
     // AND A SECOND RUN, the layer's own function in a transaction that rolls back: already there.
     const again = await c1dRolledBack((client) => plantChainLayer(client, deskFixture(C1D)));
@@ -1218,7 +1238,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(second.report.chain.planted).toEqual([]);
   });
 
-  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed — seven exceptions, every one open (addendum 1's numbers, addendum 2's fifth step, and W1's four cases, which owe none)", async () => {
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed, and the one event the fixture leaves out on purpose (W2's fifth kind) — eight exceptions, every one open but the revert, which Priya explained (addendum 1's numbers, addendum 2's fifth step, W1's four cases, which owe none, and W2's §7)", async () => {
     await setUp();
     await c1dRun("plant");
     const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
@@ -1260,6 +1280,9 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         ]),
       ).toEqual([
         ["supply", null, "positions-vs-settled"],
+        // W2's FIFTH KIND (R-22) FINDS WHAT W1 NOTICED — and W2 commit 9 writes it (§7), all but the
+        // affirmed case's `SettlementDecided`, LEFT OUT ON PURPOSE: B's one `event` exception.
+        ["event", c1dId("001b", "01"), null],
         ["evidence", reverted, "sender_affirmation"],
         ["revert", rejected, null],
         // TOM'S AFFIRMATION OF A STRANGER'S SETTLEMENT WAS THE PLATFORM'S ACT — his account is ours.
@@ -1268,7 +1291,17 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         ["evidence", settled, "receiver_affirmation"],
         ["evidence", pending, "sender_affirmation"],
       ]);
-      for (const x of audit.exceptions) expect(x.status).toBe("open");
+      // EVERY ONE OPEN BUT THE STRANGER'S REVERT, WHICH PRIYA EXPLAINED (W2 §7).
+      expect(audit.exceptions.map((x) => [x.kind, x.status])).toEqual([
+        ["supply", "open"],
+        ["event", "open"],
+        ["evidence", "open"],
+        ["revert", "explained"],
+        ["evidence", "open"],
+        ["evidence", "open"],
+        ["evidence", "open"],
+        ["evidence", "open"],
+      ]);
     } finally {
       await held.release();
     }
@@ -1295,7 +1328,12 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // INVEST, two SETTLE, two DECIDE_SETTLEMENT), its offering and the offering's
     // ledger account, 10 ledger legs (four `order.accepted`, one `order.refused`),
     // 4 referrals, 2 decisions and a hold.
+    // AND W2's (commit 9, declared, §7): Priya's row and her attestation, and
+    // the five events the layer writes — on its settlements', its order's, its
+    // offering's and B's streams.
     expect(swept.removed).toEqual({
+      exceptions: 1,
+      attestations: 1,
       decisions: 2,
       holds: 1,
       referrals: 4,
@@ -1308,8 +1346,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       orders: 6,
       verdicts: 13,
       offerings: 2,
-      // NONE HERE: no person acted on this namespace's cases (a person's act writes the act's events).
-      events: 0,
+      // W2's FIVE, AND NO MORE: no person acted on this namespace's cases (a person's act writes the act's events).
+      events: 5,
       chain_investor_accounts: 1,
       chain_issuer_accounts: 1,
       chain_asset_seats: 1,
@@ -1328,9 +1366,11 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // Only B's row goes: the table holds nothing else of this namespace.
     expect(after.chain_assets).toBe(before.chain_assets - 1);
     // The platform layer and the people: exactly as they were.
-    for (const table of ["kyc_cases", "participations", "invitations", "rulesets", "marketplaces", "users", "events"]) {
+    for (const table of ["kyc_cases", "participations", "invitations", "rulesets", "marketplaces", "users"]) {
       expect(after[table], table).toBe(before[table]);
     }
+    // THE LAYER'S FIVE EVENTS GO WITH IT (W2 §7), and only they.
+    expect(after.events).toBe(before.events - 5);
     expect(after.offerings).toBe(before.offerings - 2);
     expect(after.verdicts).toBe(before.verdicts - 13);
     expect(after.orders).toBe(before.orders - 6);
@@ -1466,5 +1506,106 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     }
     const statuses = (await c1dOwner.query(`select id, status from orders where id = any($1::uuid[])`, [[affirmed.order_id, refused.order_id]])).rows;
     expect(Object.fromEntries(statuses.map((o) => [o.id === refused.order_id ? "refused" : "affirmed", o.status]))).toEqual({ affirmed: "accepted", refused: "returned" });
+  });
+
+  /**
+   * SPEC-0005 W2, DECOY (m) — §12's "one open exception, one prior attestation",
+   * true on B without the founder's rows: Priya, B's auditor, has explained the
+   * revert exception on the rejected external settlement and attested B once
+   * at the fixture's cursor; and the fixture writes the events it was missing
+   * — the pin's `OfferingPublished`, a `SettlementDecided` per decision, the
+   * returned order's `OrderReturned` — ALL BUT ONE: the affirmed case's
+   * decision is left without its event on purpose, so B shows one `event`
+   * exception, open. The attestation's `results` are literals pinned here
+   * against the read's facts; its document is pinned only by its own sum — a
+   * stored attestation keeps its words when `auditLines`' change (ruling
+   * 15(c)). A is untouched.
+   */
+  it("11 · W2 — B's auditor explained the revert exception and attested B once; the fixture's events are written, one decision's left out on purpose — B's one open exception and one prior attestation (decoy m)", async () => {
+    await setUp();
+    await c1dRun("plant");
+    const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
+    const held = await holdCursor({ interpreter: { block: 2000n, at: new Date() } });
+    try {
+      const audit = await readAudit(desk, C1D_ASSET.B);
+      expect(audit.tokenised).toBe(true);
+      const rejected = c1dId("0015", "03");
+      expect(audit.exceptions.find((x) => x.kind === "revert")).toMatchObject({
+        key: `revert:${rejected}:sender`,
+        status: "explained",
+        latest: {
+          by: "Priya S.",
+          note: "the revert job failed three times on \"no recorded mediator seat\"; the stranger's settlement carries no seat of ours — left open for the platform's answer",
+        },
+      });
+
+      // THE ONE DECISION LEFT WITHOUT ITS EVENT: the affirmed case's.
+      const [affirmedCase] = (
+        await c1dOwner.query(
+          `select d.settlement_id from decisions d join chain_settlements s on s.id = d.settlement_id
+            where s.chain_asset_id = (select id from chain_assets where asset_id = $1) and d.act = 'affirm'`,
+          [C1D_ASSET.B],
+        )
+      ).rows;
+      const open = audit.exceptions.filter((x) => x.status !== "closed");
+      expect(audit.exceptions.filter((x) => x.kind === "event").map(exceptionKey)).toEqual([`event:${affirmedCase.settlement_id}:SettlementDecided`]);
+      expect(audit.exceptions.find((x) => x.kind === "event")).toMatchObject({ status: "open" });
+      expect(open.length, "every other exception the checks raise on B stands as before").toBeGreaterThan(1);
+
+      // ONE PRIOR ATTESTATION: at the fixture's cursor, its sum the sum of its bytes, its results the read's facts.
+      const attestations = (await c1dOwner.query(`select * from attestations where asset_id = $1`, [C1D_ASSET.B])).rows;
+      expect(attestations).toHaveLength(1);
+      const [attested] = attestations;
+      expect(attested).toMatchObject({ block: "2000", finding: "first attestation of Riverside Loan Notes: one exception, explained" });
+      expect(attested.document_sha256).toBe(createHash("sha256").update(attested.document, "utf8").digest("hex"));
+      expect(attested.results).toEqual(JSON.parse(JSON.stringify(attestationResults(audit))));
+
+      // THE EVENTS THE FIXTURE NOW WRITES, each by its reference, once.
+      const referencesOf = async (refs) =>
+        (await c1dOwner.query(`select reference, type from events where reference = any($1::text[]) order by reference`, [refs])).rows;
+      const decided = (
+        await c1dOwner.query(
+          `select d.id, d.settlement_id, d.act from decisions d join chain_settlements s on s.id = d.settlement_id
+            where s.chain_asset_id = (select id from chain_assets where asset_id = $1)`,
+          [C1D_ASSET.B],
+        )
+      ).rows;
+      const refused = decided.find((d) => d.act === "refuse");
+      const [returnedOrder] = (await c1dOwner.query(`select order_id from chain_settlements where id = $1`, [refused.settlement_id])).rows;
+      const exceptionRow = (await c1dOwner.query(`select id from exceptions where asset_id = $1`, [C1D_ASSET.B])).rows;
+      expect(exceptionRow).toHaveLength(1);
+      // BY PLATFORM'S ONE SPELLING OF EACH (addendum 2, #5): the fixture, plain node, carries its
+      // literals under a rule-9 flag, and this is their pin — a planted event spelled any other way
+      // is not found here, as the event check would not find it.
+      expect(await referencesOf([
+        decidedEventReference(refused.settlement_id),
+        decidedEventReference(affirmedCase.settlement_id),
+        returnedEventReference(returnedOrder.order_id),
+        exceptionEventReference(exceptionRow[0].id),
+        attestationEventReference(attested.id),
+      ])).toEqual(
+        [
+          { reference: attestationEventReference(attested.id), type: "AssetAttested" },
+          { reference: exceptionEventReference(exceptionRow[0].id), type: "ExceptionStatusSet" },
+          { reference: returnedEventReference(returnedOrder.order_id), type: "OrderReturned" },
+          { reference: decidedEventReference(refused.settlement_id), type: "SettlementDecided" },
+        ].sort((a, b) => (a.reference < b.reference ? -1 : 1)),
+      );
+      const published = (
+        await c1dOwner.query(
+          `select e.type from events e join offerings o on e.stream = 'offering:' || o.id::text
+            where o.asset_id = $1 and o.mediator_required and e.type = 'OfferingPublished'`,
+          [C1D_ASSET.B],
+        )
+      ).rows;
+      expect(published, "the pin's event, with its actor and clock").toHaveLength(1);
+
+      // A UNTOUCHED.
+      for (const table of ["exceptions", "attestations"]) {
+        expect((await c1dOwner.query(`select count(*)::int as n from ${table} where asset_id = $1`, [C1D_ASSET.A])).rows[0].n, table).toBe(0);
+      }
+    } finally {
+      await held.release();
+    }
   });
 });

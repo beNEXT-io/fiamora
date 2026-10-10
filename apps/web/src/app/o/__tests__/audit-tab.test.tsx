@@ -14,8 +14,17 @@
  *       coverage named for the decision; the refusals; the evidence counts
  *       and the six steps named once; the exceptions, newest first, with the
  *       list's shape;
- *   read-only — no form and no button on the tab, and none of the investor's
- *       words (I-8).
+ *   in codes — none of the investor's words (I-8); and, from W2, the tab's
+ *       forms each posting the asset page's one action with an act it knows.
+ *
+ * W2 (commit 8, declared): the tab has hands. Its forms are W2's and pinned
+ * by `audit-words.test.tsx`; this file reads the tab WITHOUT them and keeps
+ * pinning C3's words — with W2's where they replaced C3's: no read-only line;
+ * the diff's two words (none before the first attestation; at a chosen block,
+ * shown at the cursor only — ruling 14); the empty list "none raised by the
+ * checks · none recorded" and the count by status above a list; a
+ * settlement's subject by its tokens and reference (§4.14); and the
+ * attestations' section.
  *
  * TWO THINGS ARE STOOD IN FOR, as in the Mediate tab's test: the session and
  * `next/navigation`. `@/modules/platform`, `@/modules/chain` and the database
@@ -71,13 +80,14 @@ type Person = keyof typeof W.people;
 const hex = (bytes: Buffer) => `0x${bytes.toString("hex")}`;
 
 /** The tab's fixed lines, as the brief words them where it does. */
-const READ_ONLY = "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.";
 // TWO AND A HALF HOURS BACK, read as "2 h": half an hour of slack before a slow run reads "3 h" (the C3 review, nit 11).
 const AT_CURSOR = "as at block 8000400 — the projection's cursor, 2 h ago";
 const CHECKS_AT_CURSOR = "the checks below are at the cursor, block 8000400 — a settlement's state is current, not historical";
-const NO_ATTESTATION = "no prior attestation — the diff arrives with W2";
+const NO_ATTESTATION = "no attestation yet — the diff begins with the first";
+const DIFF_AT_CURSOR_ONLY = "diff: shown at the cursor only";
 const SIX_STEPS = "the six steps: create · sender · receiver · mediator · claim · counter";
-const SHAPE = "kind · settlement or holder · block · detail · status (every status open until W2)";
+const NO_EXCEPTIONS = "none raised by the checks · none recorded";
+const NO_ATTESTATIONS = ["Attestations", "attestations: none yet"] as const;
 /** F's long gateway error as the tab quotes it: its first line, cut at 160 characters (addendum 2, ruling 6) — written out, not derived. */
 const QUOTE_160 = "submit sender_revert_affirmation: the node answered 1010 (Invalid Transaction): the transaction is outdated — its mortal era passed before it was included, and ";
 
@@ -100,8 +110,9 @@ const words = (html: string) =>
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-/** The Audit tab's own lines — the section, not the page around it. */
-const auditOf = (html: string) => words(html.match(/<section aria-label="Audit"[\s\S]*<\/section>/)?.[0] ?? "");
+/** The Audit tab's own lines — the section, not the page around it — without its forms, which are W2's (audit-words.test.tsx). */
+const auditOf = (html: string) =>
+  words((html.match(/<section aria-label="Audit"[\s\S]*<\/section>/)?.[0] ?? "").replace(/<form\b[\s\S]*?<\/form>/g, "\n"));
 
 /** The investor page's own words for the four states — read from its source, never retyped (rule 30). */
 async function investorWords(): Promise<string[]> {
@@ -139,7 +150,6 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
     const html = await open("tom", slug(), W.assets.d.id, { tab: "audit" });
     expect(html).toMatch(/<a [^>]*aria-current="page"[^>]*>Audit<\/a>/);
     expect(auditOf(html)).toEqual([
-      READ_ONLY,
       "Cap table",
       AT_CURSOR,
       CHECKS_AT_CURSOR,
@@ -160,26 +170,26 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
       SIX_STEPS,
       "Nothing missing.",
       "Exceptions",
-      "None on this asset.",
-      SHAPE,
+      NO_EXCEPTIONS,
+      ...NO_ATTESTATIONS,
     ]);
   });
 
   it("the cap table at a block — chosen below the cursor, before the first claim, and refused above the cursor; the checks stay at the cursor", async () => {
     const middle = auditOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8000200" }));
-    expect(middle.slice(1, 8)).toEqual([
+    expect(middle.slice(0, 7)).toEqual([
       "Cap table",
       "as at block 8000200 — chosen",
       CHECKS_AT_CURSOR,
       "one holder — Tom T. · 65",
       `unissued 935 of 1,000 — with ${W.entities.walkthrough.name}`,
-      NO_ATTESTATION,
+      DIFF_AT_CURSOR_ONLY,
       "Supply check",
     ]);
 
     const before = auditOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8000099" }));
-    expect(before.slice(1, 7)).toEqual([
-      "Cap table", "as at block 8000099 — chosen", CHECKS_AT_CURSOR, "no holders yet — 1,000 unissued", NO_ATTESTATION, "Supply check",
+    expect(before.slice(0, 6)).toEqual([
+      "Cap table", "as at block 8000099 — chosen", CHECKS_AT_CURSOR, "no holders yet — 1,000 unissued", DIFF_AT_CURSOR_ONLY, "Supply check",
     ]);
     // THE CHECKS DO NOT FOLLOW THE BLOCK: still 65 in positions, at the cursor.
     expect(before).toContain(
@@ -187,7 +197,7 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
     );
 
     const above = auditOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "9000000" }));
-    expect(above.slice(1, 5)).toEqual([
+    expect(above.slice(0, 4)).toEqual([
       "Cap table",
       "block 9000000 is above the projection's cursor, block 8000400 — the projection cannot answer past what it has read",
       CHECKS_AT_CURSOR,
@@ -196,12 +206,11 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
 
     // NOT A BLOCK: ignored like any view state the page cannot use — the cursor, as if unasked.
     const junk = auditOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8,000,200" }));
-    expect(junk[2]).toBe(AT_CURSOR);
+    expect(junk[1]).toBe(AT_CURSOR);
   });
 
   it("(f) the exceptions — Tom on E: the register short, coverage's gap, the failed revert, the missing steps; newest first, each open", async () => {
     expect(auditOf(await open("tom", slug(), W.assets.e.id, { tab: "audit" }))).toEqual([
-      READ_ONLY,
       "Cap table",
       AT_CURSOR,
       CHECKS_AT_CURSOR,
@@ -226,13 +235,14 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
       // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6).
       `${truncate(S.sE5.ref)} · missing sender_affirmation`,
       "Exceptions",
-      SHAPE,
+      "6 open",
       "supply · the asset · block 8000400 · settled 47 · in positions 0 — the register is short of the settlements by 47 · open",
-      `evidence · ${truncate(S.sE5.ref)} · block 8000400 · evidence missing: sender_affirmation · open`,
-      `revert · ${truncate(S.sE4.ref)} · block 8000400 · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · open`,
-      `evidence · ${truncate(S.sE3.ref)} · block 8000400 · evidence missing: mediator_affirmation · open`,
-      `coverage · ${truncate(S.sE2.ref)} · block 8000400 · settled without a recorded decision · open`,
-      `evidence · ${truncate(S.sE1.ref)} · block 8000400 · evidence missing: receiver_claim · open`,
+      `evidence · 6 tokens · ${truncate(S.sE5.ref)} · block 8000400 · evidence missing: sender_affirmation · open`,
+      `revert · 7 tokens · ${truncate(S.sE4.ref)} · block 8000400 · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · open`,
+      `evidence · 12 tokens · ${truncate(S.sE3.ref)} · block 8000400 · evidence missing: mediator_affirmation · open`,
+      `coverage · 15 tokens · ${truncate(S.sE2.ref)} · block 8000400 · settled without a recorded decision · open`,
+      `evidence · 20 tokens · ${truncate(S.sE1.ref)} · block 8000400 · evidence missing: receiver_claim · open`,
+      ...NO_ATTESTATIONS,
     ]);
   });
 
@@ -267,25 +277,26 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
       `21 tokens · ${truncate(S.sF9.ref)} · sender: revert completed`,
     ]);
     expect(lines).toContain(
-      `revert · ${truncate(S.sF4.ref)} · block 8000400 · refusal without a completed revert — sender: the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"… · open`,
+      `revert · 14 tokens · ${truncate(S.sF4.ref)} · block 8000400 · refusal without a completed revert — sender: the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"… · open`,
     );
     // QUOTED, NEVER REWORDED — AND BOUNDED: the error's second line is nowhere on the page.
     expect(await open("tom", slug(), W.assets.f.id, { tab: "audit" })).not.toContain("Caused by");
     // G: a chain row whose burst never gave it an id — "Not tokenised", as its card says "not yet tokenised".
-    expect(auditOf(await open("tom", slug(), W.assets.g.id, { tab: "audit" }))).toEqual([READ_ONLY, "Cap table", "Not tokenised — nothing on chain to audit."]);
+    expect(auditOf(await open("tom", slug(), W.assets.g.id, { tab: "audit" }))).toEqual(["Cap table", "Not tokenised — nothing on chain to audit."]);
   });
 
   it("(f) by seat — Tom reads A's audit and nothing of B's; Martin on A sees the ghost; the forged route is refused as C1c's decoy 1 refuses it", async () => {
     // THE POSITIVE CONTROL: B's auditor reads B's own refusal — so its absence on A is an absence of something that renders.
     const b = auditOf(await open("priya", slug(), W.assets.b.id, { tab: "audit" }));
-    expect(b).toContain(`revert · ${truncate(S.sB2.ref)} · block 8000400 · refusal without a completed revert — sender: no revert job · open`);
+    expect(b).toContain(`revert · 25 tokens · ${truncate(S.sB2.ref)} · block 8000400 · refusal without a completed revert — sender: no revert job · open`);
 
     // A'S EXCEPTIONS, PINNED TO THE LINE: its own supply readback and nothing else.
     const a = auditOf(await open("tom", slug(), W.assets.a.id));
     expect(a.slice(a.indexOf("Exceptions"))).toEqual([
       "Exceptions",
-      SHAPE,
+      "1 open",
       "supply · the asset · block 8000400 · chain-reported not yet read back · open",
+      ...NO_ATTESTATIONS,
     ]);
     expect(a).toContain(
       "declared 5,000 (the platform) · chain-reported not yet read back · settled 0 (the asset's settled platform settlements) · in positions 0 · not agreed — the chain's figure is not yet read back",
@@ -308,15 +319,17 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
     await expect(open("tom", slug(), W.assets.b.id, { tab: "audit" })).rejects.toThrow("NEXT_NOT_FOUND");
   });
 
-  it("read-only, and in codes — no form and no button on the tab, and none of the investor's words", async () => {
+  it("in codes — none of the investor's words; and from W2, every form an act the one action knows", async () => {
     const forbidden = await investorWords();
     for (const asset of [W.assets.d.id, W.assets.e.id]) {
       const page = await open("tom", slug(), asset, { tab: "audit" });
       const tab = page.match(/<section aria-label="Audit"[\s\S]*<\/section>/)?.[0] ?? "";
       expect(tab, "the Audit tab renders").toContain("Cap table");
-      expect(tab).not.toMatch(/<form\b/);
-      expect(tab).not.toMatch(/<button\b/);
       for (const word of forbidden) expect(tab, `the investor's "${word}"`).not.toContain(word);
+      // W2 (commit 8, declared): the tab has hands — each form one of the auditor's acts, and nothing else.
+      const acts = [...tab.matchAll(/<input[^>]*name="act"[^>]*value="([^"]*)"/g)].map((m) => m[1]);
+      expect(acts.length, "a form for each act the tab offers").toBe([...tab.matchAll(/<form\b/g)].length);
+      expect(new Set(acts)).toEqual(new Set(asset === W.assets.d.id ? ["record", "attest"] : ["explain", "close", "record", "attest"]));
     }
   });
 });

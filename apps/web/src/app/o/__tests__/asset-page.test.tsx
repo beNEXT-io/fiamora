@@ -120,16 +120,20 @@ const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this a
  */
 // THE MEDIATE TAB'S LEAD AND ORDER AS W1 WORDS THEM (SPEC-0005 W1 commit 6 —
 // declared): the act arrived, and a case whose hold expired comes back to the top.
+// AND W2's COUNT BESIDE THE QUEUE (W2 commit 7 — declared; ruling 13): on B the
+// supply check's one — the chain's figure not yet read back, on the asset.
 const MEDIATE_TAB = [
   "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.",
+  "open exceptions on this asset: 1",
   "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.",
   "No settlements in this asset yet.",
 ] as const;
 const MEDIATE = MEDIATE_TAB[0];
 // THE AUDIT TAB'S OWN FIRST LINE (SPEC-0005 C3, commit 5 — declared): C1c
-// pinned the placeholder sentence C3 replaces; the tab's read-only line is
-// what renders whenever the tab is open, tokenised or not.
-const AUDIT = "Read-only: composed at read time from what is recorded; nothing is stored, nothing is written — the attestation arrives with W2.";
+// pinned the placeholder sentence C3 replaces. W2 (commit 8, declared) retires
+// C3's read-only line: what renders whenever the tab is open, tokenised or
+// not, is now its cap table's heading.
+const AUDIT = "Cap table";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 const SIGN_OUT = "Sign out";
 
@@ -374,7 +378,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
 
     // A ghost asked for by name opens the first live tab instead.
     const ghostAsked = await open("priya", SLUG.halford, ASSET.b, { tab: "issue" });
-    expect(words(ghostAsked).slice(-3)).toEqual([...MEDIATE_TAB]);
+    expect(words(ghostAsked).slice(-MEDIATE_TAB.length)).toEqual([...MEDIATE_TAB]);
     expect(ghostAsked).not.toContain(ISSUANCE_LINK);
 
     // Martin on A: the first live tab is Issue.
