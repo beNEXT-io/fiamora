@@ -44,7 +44,7 @@ import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { truncate } from "@/app/signed-in/issuance/_components/shared";
+import { truncate } from "../_components/shared";
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { code, SRC } from "@/test/source-scan";

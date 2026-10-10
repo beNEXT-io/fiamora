@@ -406,7 +406,8 @@ const PEOPLE = [
         status: 200,
         contains: [`Desk › ${A}`, "Your seats: issuer · mediator", A_LINE, "Offerings", TRANCHE_LINE, ISSUANCE_LINK],
         never: [...ABC_ONLY, "Riverside", "Chain asset id"],
-        anchorsInclude: [["/signed-in/issuance", ISSUANCE_LINK]],
+        // Inside the desk, and Martin's as the owner (desk chore 1, addendum 1 item 9).
+        anchorsInclude: [["/o/halford-demo/issuance", ISSUANCE_LINK]],
       },
       // C2 click 2 — A's Mediate tab: the read-only line, the order, and an
       // empty queue on the platform layer (the case files are the chain run's,

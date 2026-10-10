@@ -1,44 +1,59 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
-import { getTenantForUser, listOrdersForOffering } from "@/modules/platform";
+import { listOrdersForOffering } from "@/modules/platform";
+import { DeskHeader } from "../../../_components/desk-header";
+import { OfferingCrumbs, deskAt, offeringAt } from "../../../_components/offering-desk";
+import { issuanceAt } from "../../../_components/operator-form";
+import { ISSUER_WORDS } from "../../../_components/words";
 
 /**
  * An offering's orders, for its operator (SPEC-0003 step 6).
  *
- * THE TENANT COMES FROM THE SESSION, NEVER FROM THE PATH, exactly as
- * `/signed-in/issuance` derives it. The `offeringId` in the URL is a lookup key
- * with no authority attached: an id belonging to another tenant reads empty
- * under `orders_tenant_isolation` and lands on `notFound()`. There is no extra
- * check to write here because there is no way to express the attack — the policy
- * answered it before this file ran.
+ * THE TENANT IS THE DESK'S (desk chore 1): `deskAt` binds the operator the URL
+ * names against the person's own standing, and `offeringAt` reads the offering
+ * under it and admits the owner, an admin, or the issuer seat on its asset.
+ * The `offeringId` in the URL is a lookup key
+ * with no authority attached: an id belonging to another tenant reads nothing
+ * under the desk and lands on `notFound()`, as every refusal does. An admitted
+ * reader's offering with no orders is a page that says so (addendum 1, item 8).
  *
  * A route rather than a section on the issuance page: this is a list per
  * offering, and the issuance page is already five sections about creating
  * things. Reading what happened is a different job from making more of it.
  */
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { robots: { index: false, follow: false } };
+
 export default async function OfferingOrdersPage({
   params,
 }: {
-  params: Promise<{ offeringId: string }>;
+  params: Promise<{ slug: string; offeringId: string }>;
 }) {
   const session = await getSession();
   if (!session) redirect("/sign-in");
 
-  const tenant = await getTenantForUser(session.userId);
-  if (!tenant) redirect("/signed-in?error=no_tenant");
-
-  const { offeringId } = await params;
-  const page = await listOrdersForOffering(tenant.id, offeringId);
-  if (page.rows.length === 0) notFound();
+  // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
+  const { slug, offeringId } = await params;
+  const desk = await deskAt(session.userId, slug);
+  const at = desk ? await offeringAt(desk, session.userId, offeringId) : null;
+  if (!at) notFound();
+  const page = await listOrdersForOffering(at.desk.tenantId, offeringId);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-4 p-8">
-      <Link href="/signed-in/issuance" className="text-sm underline underline-offset-4">
-        ← Issuance
-      </Link>
+      <DeskHeader title={at.operator.name} person={at.displayName ?? session.email} />
+      <OfferingCrumbs at={at} offeringId={offeringId} />
+      {at.holdsOperator ? (
+        <Link href={issuanceAt(at.operator.slug)} className="text-sm underline underline-offset-4">
+          ← Issuance
+        </Link>
+      ) : null}
       <h1 className="text-2xl font-semibold tracking-tight">Orders</h1>
+      {page.rows.length === 0 ? <p className="text-sm text-neutral-600">{ISSUER_WORDS.noOrders}</p> : null}
 
       <ul className="flex flex-col gap-2 text-sm">
         {page.rows.map((order) => (
@@ -56,7 +71,7 @@ export default async function OfferingOrdersPage({
               })}
             </span>
             <Link
-              href={`/signed-in/orders/detail/${order.id}`}
+              href={`${at.operatorAt}/orders/${order.id}`}
               className="underline underline-offset-4"
             >
               Evidence

@@ -6,7 +6,7 @@ import { useEffect } from "react";
 /**
  * THE FLASH IS SHOWN ONCE — SPEC-0004 P41.
  *
- * Every issuance action ends in `redirect("/signed-in/issuance?msg=…")`, and
+ * Every issuance action ends in a redirect to its page with `?msg=…`, and
  * the code then sits in the URL: reload, and the banner re-shows; bookmark, and
  * "Offering is live." greets you every morning. A cookie flash would be the
  * classic fix, but the page is a Server Component and a render may not clear a

@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 import {
+  DeskRefusal,
   InvalidRequestError,
   getOrCreateUserFromOidc,
-  getTenantForUser,
+  listStanding,
   provisionTenantForUser,
   recordTenantCreated,
+  resolveDesk,
 } from "../index";
 import { appPool, ownerPool } from "@/db/__tests__/helpers";
 
@@ -189,43 +191,53 @@ describe("tenant provisioning", () => {
     });
   });
 
-  describe("A3 — tenant context comes from membership", () => {
-    it("resolves the tenant from the user's membership", async () => {
+  describe("A3 — tenant context comes from membership, proven at the slug (desk chore 1: through resolveDesk)", () => {
+    // A3's property, asked of the one way a desk binds its tenant now: the
+    // legacy resolver it was first asked of is gone with the pages it served.
+    async function slugOf(tenantId: string): Promise<string> {
+      const { rows } = await owner.query(`select slug from tenants where id = $1`, [tenantId]);
+      return (rows[0] as { slug: string }).slug;
+    }
+
+    it("resolves the provisioned owner at their own operator's slug", async () => {
       const { userId } = await getOrCreateUserFromOidc(identity("prov-a3"));
       const { tenantId } = await provisionTenantForUser({
         userId,
         email: "prov-a3@example.com",
       });
 
-      const tenant = await getTenantForUser(userId);
-      expect(tenant?.id).toBe(tenantId);
+      const desk = await resolveDesk(userId, await slugOf(tenantId));
+      expect(desk.tenantId).toBe(tenantId);
+      expect(desk.membership).toBe("owner");
     });
 
-    it("has no parameter through which a tenant id could be forged", async () => {
-      // The strongest form of "a forged tenant id is ignored" is that there is
-      // nowhere to put one: getTenantForUser takes a user id and derives the
-      // rest. Passing another tenant's id where the user id goes resolves to
-      // nothing rather than to that tenant.
+    it("has no parameter through which a tenant id could be forged — another person's slug, or a tenant id where the user id goes, is the one refusal", async () => {
+      // The slug is the request's to name and never the tenant's proof: it is
+      // compared with the slugs of the person's own standing. Passing another
+      // tenant's id where the user id goes resolves to nothing rather than to
+      // that tenant.
       const victim = await getOrCreateUserFromOidc(identity("prov-a3-victim"));
       const attacker = await getOrCreateUserFromOidc(identity("prov-a3-attacker"));
       const victimTenant = await provisionTenantForUser({
         userId: victim.userId,
         email: "prov-a3-victim@example.com",
       });
-      await provisionTenantForUser({
+      const attackerTenant = await provisionTenantForUser({
         userId: attacker.userId,
         email: "prov-a3-attacker@example.com",
       });
+      const victimSlug = await slugOf(victimTenant.tenantId);
 
-      expect(await getTenantForUser(victimTenant.tenantId)).toBeNull();
+      await expect(resolveDesk(attacker.userId, victimSlug)).rejects.toBeInstanceOf(DeskRefusal);
+      await expect(resolveDesk(victimTenant.tenantId, victimSlug)).rejects.toBeInstanceOf(DeskRefusal);
 
-      const attackerTenant = await getTenantForUser(attacker.userId);
-      expect(attackerTenant?.id).not.toBe(victimTenant.tenantId);
+      const own = await resolveDesk(attacker.userId, await slugOf(attackerTenant.tenantId));
+      expect(own.tenantId).not.toBe(victimTenant.tenantId);
     });
 
-    it("returns null for a user with no membership", async () => {
+    it("gives a user with no membership no standing at all", async () => {
       const { userId } = await getOrCreateUserFromOidc(identity("prov-a3-none"));
-      expect(await getTenantForUser(userId)).toBeNull();
+      expect(await listStanding(userId)).toEqual({ operators: [], venues: [] });
     });
   });
 

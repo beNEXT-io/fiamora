@@ -19,8 +19,9 @@
  *     The unit tests passed because each held a single instance.
  *  4. The session cookie was unconditionally `Secure`, which some clients
  *     discard over http, so sign-in bounced back to /sign-in.
- *  5. `/signed-in?error=__proto__` reached `Object.prototype` through an
- *     unvalidated query param and crashed the render with a 500.
+ *  5. `?error=__proto__` on the legacy issuer page (retired in desk chore 1)
+ *     reached `Object.prototype` through an unvalidated query param and
+ *     crashed the render with a 500.
  *
  * Every one of those is invisible to a test that never starts a server and
  * never follows a redirect. This script starts the server the same way a
@@ -271,40 +272,43 @@ try {
   // The provisioned operator's name is the address's local part: the desk is its.
   assert(deskHtml.includes(">smoke<"), `${deskUrl} did not name the provisioned operator`);
   log("the desk renders the identity under the provisioned operator");
-  const signedIn = await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } });
-  const signedInHtml = await signedIn.text();
-  assertActionsUnbound(signedInHtml, "/signed-in");
-
   // 7. Create a marketplace through the form, exactly as a browser with no
-  //    JavaScript would (SPEC-0001 step 6). The server action is reachable no
-  //    other way, so nothing else in the suite covers it.
+  //    JavaScript would (SPEC-0001 step 6) — on the operator's marketplaces
+  //    page, under the desk since desk chore 1. The server action is reachable
+  //    no other way, so nothing else in the suite covers it. THE VENUE'S
+  //    ADDRESS IS ITS `venue` FIELD (addendum 1, item 4); the operator rides in
+  //    the form's own hidden `slug`, which `submitForm` carries as a browser
+  //    does — never supplied here.
+  const marketplacesUrl = `/o/${encodeURIComponent(tenantSlug)}/marketplaces`;
+  const marketplacesHtml = await (await fetch(`${ORIGIN}${marketplacesUrl}`, { headers: { cookie } })).text();
+  assertActionsUnbound(marketplacesHtml, marketplacesUrl);
   const slug = `smoke-market-${randomUUID().slice(0, 8)}`;
   const branding = { logoUrl: "https://cdn.example.com/logo.svg", primaryColor: "#0b6e4f" };
   const created = await submitForm(
-    signedInHtml,
+    marketplacesHtml,
     cookie,
-    { name: "Smoke Market", slug, ...branding },
-    "/signed-in",
+    { name: "Smoke Market", venue: slug, ...branding },
+    marketplacesUrl,
   );
   assert(
-    created.location.endsWith("/signed-in?created=1"),
+    created.location.endsWith(`${marketplacesUrl}?created=1`),
     `creating a marketplace redirected to ${created.location || "(nothing)"} instead of ?created=1`,
   );
 
-  const listed = await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } });
+  const listed = await fetch(`${ORIGIN}${marketplacesUrl}`, { headers: { cookie } });
   const listedHtml = await listed.text();
-  assert(listedHtml.includes(slug), "the created marketplace is not listed on /signed-in");
+  assert(listedHtml.includes(slug), `the created marketplace is not listed on ${marketplacesUrl}`);
   log(`marketplace created and listed: /m/${slug}`);
 
   // 8. A10 at the surface: a clean redirect with a banner, not a 500.
   const invalid = await submitForm(
     listedHtml,
     cookie,
-    { name: "Bad", slug: "Not A Slug!", ...branding },
-    "/signed-in",
+    { name: "Bad", venue: "Not A Slug!", ...branding },
+    marketplacesUrl,
   );
   assert(
-    invalid.location.endsWith("/signed-in?error=invalid"),
+    invalid.location.endsWith(`${marketplacesUrl}?error=invalid`),
     `an invalid slug redirected to ${invalid.location || "(nothing)"} instead of ?error=invalid`,
   );
 
@@ -312,27 +316,31 @@ try {
   const ownDuplicate = await submitForm(
     listedHtml,
     cookie,
-    { name: "Smoke Market Again", slug, ...branding },
-    "/signed-in",
+    { name: "Smoke Market Again", venue: slug, ...branding },
+    marketplacesUrl,
   );
   assert(
-    ownDuplicate.location.endsWith("/signed-in?error=slug_exists"),
+    ownDuplicate.location.endsWith(`${marketplacesUrl}?error=slug_exists`),
     `re-submitting an own slug redirected to ${ownDuplicate.location} instead of ?error=slug_exists`,
   );
 
   // 9. A9 proper — a slug held by ANOTHER tenant. This needs a second signed-in
   //    user, because one sign-in yields one tenant and the cross-tenant path is
-  //    the one that goes through the unique constraint.
-  const { cookie: other } = await signInAs("smoke-other@example.com");
-  const otherHtml = await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie: other } })).text();
+  //    the one that goes through the unique constraint. Their operator's slug
+  //    is learned from where their sign-in landed them (addendum 1, item 2).
+  const { cookie: other, location: otherLanding } = await signInAs("smoke-other@example.com");
+  const otherSlug = /\/o\/([^/?#]+)\/desk$/.exec(otherLanding)?.[1];
+  assert(otherSlug !== undefined, `the second sign-in landed on ${otherLanding || "(nothing)"}, not a desk`);
+  const otherMarketplacesUrl = `/o/${otherSlug}/marketplaces`;
+  const otherHtml = await (await fetch(`${ORIGIN}${otherMarketplacesUrl}`, { headers: { cookie: other } })).text();
   const taken = await submitForm(
     otherHtml,
     other,
-    { name: "Squatter", slug, ...branding },
-    "/signed-in",
+    { name: "Squatter", venue: slug, ...branding },
+    otherMarketplacesUrl,
   );
   assert(
-    taken.location.endsWith("/signed-in?error=slug_taken"),
+    taken.location.endsWith(`${otherMarketplacesUrl}?error=slug_taken`),
     `another tenant's slug redirected to ${taken.location || "(nothing)"} instead of ?error=slug_taken`,
   );
   assert(taken.status < 500, `a taken slug returned ${taken.status} — A9 forbids a 500`);
@@ -351,8 +359,8 @@ try {
   // 10. Unvalidated query params must not reach an object index — `__proto__`
   //     and `toString` both 500'd the page before they were parsed.
   for (const hostile of ["__proto__", "toString", "constructor", "nope"]) {
-    const response = await fetch(`${ORIGIN}/signed-in?error=${hostile}`, { headers: { cookie } });
-    assert(response.status === 200, `/signed-in?error=${hostile} returned ${response.status}`);
+    const response = await fetch(`${ORIGIN}${marketplacesUrl}?error=${hostile}`, { headers: { cookie } });
+    assert(response.status === 200, `${marketplacesUrl}?error=${hostile} returned ${response.status}`);
   }
   log("hostile ?error values render rather than crash");
 
@@ -380,7 +388,8 @@ try {
   // 12. Demo beat 3: entity -> asset -> ruleset -> offering, driven through the
   //     real forms with no browser and no JavaScript. This is the demo script
   //     executing itself; if it passes, beat 3 can be performed live.
-  const issuanceUrl = "/signed-in/issuance";
+  // The operator's issuance page, under its desk since desk chore 1.
+  const issuanceUrl = `/o/${encodeURIComponent(tenantSlug)}/issuance`;
   // Every fixture below is unique to this run. Shared names made the <select>
   // lookups ambiguous across runs — the asset attached to a previous run's
   // entity, and B17 then correctly refused it as a duplicate.
@@ -890,7 +899,7 @@ try {
   //      anyway: it has to just work.
   const secondMarket = `smoke-market-2-${randomUUID().slice(0, 8)}`;
   await submitForm(
-    await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } })).text(),
+    await (await fetch(`${ORIGIN}${marketplacesUrl}`, { headers: { cookie } })).text(),
     cookie,
     // NOT "Smoke Market Two". `optionValueByLabel` matches by SUBSTRING, and
     // "Smoke Market Two" contains "Smoke Market" — so a lookup meaning the
@@ -898,8 +907,8 @@ try {
     // newest-first so it won. Every invitation was silently issued to the venue
     // with no offerings in it, and nothing noticed because the invite flow
     // works fine at an empty venue.
-    { name: "Overflow Venue", slug: secondMarket, ...branding },
-    "/signed-in",
+    { name: "Overflow Venue", venue: secondMarket, ...branding },
+    marketplacesUrl,
   );
 
   issuance = await readIssuance();
@@ -1041,12 +1050,26 @@ try {
 
   // 13. Without the cookie the private page must bounce. Proves it is genuinely
   //     gated rather than rendering for anyone.
-  const anonymous = await fetch(`${ORIGIN}/signed-in`, { redirect: "manual" });
+  const anonymous = await fetch(`${ORIGIN}${marketplacesUrl}`, { redirect: "manual" });
   assert(
     anonymous.status >= 300 && anonymous.status < 400,
-    `/signed-in returned ${anonymous.status} without a session instead of redirecting`,
+    `${marketplacesUrl} returned ${anonymous.status} without a session instead of redirecting`,
   );
-  log("/signed-in redirects when signed out");
+  log("the operator's marketplaces page redirects when signed out");
+
+  // 13a. THE RETIRED ROOT IS GONE, NOT REDIRECTED (desk chore 1; the brief's
+  //      click 7): its address and two below it answer the app's 404 to a
+  //      signed-in owner, and send them nowhere. Built from parts, so this file
+  //      does not spell the root the repo test keeps out of it.
+  {
+    const retired = `/${["signed", "in"].join("-")}`;
+    for (const door of [retired, `${retired}/issuance`, `${retired}/orders/${randomUUID()}`]) {
+      const answered = await fetch(`${ORIGIN}${door}`, { headers: { cookie }, redirect: "manual" });
+      assert(answered.status === 404, `the retired ${door} answered ${answered.status}, not the app's 404`);
+      assert(!answered.headers.get("location"), `the retired ${door} redirected to ${answered.headers.get("location")}`);
+    }
+  }
+  log("the retired root and the doors below it answer 404, with no redirect");
 
   // 13b. The root is a signpost, not a page. It used to render a scaffold
   //      placeholder naming docs/specs/, CLAUDE.md and docs/adr/ to the open
@@ -1254,7 +1277,8 @@ try {
   // THE ROUTE THE COPY CONTROL FETCHES: the full link, absolute on this origin,
   // for the browser holding the cookie; 404 without the cookie; 401 without a
   // session. `no-store`, because a cached credential has a second home.
-  const linkRoute = `${ORIGIN}/signed-in/issuance/invite-link`;
+  // At the desk's root, not under the slug: it reads only this browser's cookie (desk chore 1, addendum 1 item 6).
+  const linkRoute = `${ORIGIN}/o/invite-link`;
   const handed = await fetch(linkRoute, { headers: { cookie: `${cookie}; ${linkJar}` } });
   assert(handed.status === 200, `the link route answered ${handed.status} to the browser holding the cookie`);
   assert(/no-store/i.test(handed.headers.get("cache-control") ?? ""), "the link route's answer is cacheable");
@@ -1348,8 +1372,8 @@ try {
 
   // THE JOURNEY, NOT ONLY THE FORK. Invariant 1 above proves no tenant was
   // handed out; it says nothing about where the person ends up, and for a while
-  // the answer was `/signed-in` — the issuer's surface, with no route back to
-  // the venue. This script never noticed because the next hop below is driven by
+  // the answer was the legacy issuer page (retired in desk chore 1), with no
+  // route back to the venue. This script never noticed because the next hop below is driven by
   // an explicit fetch, so the gap only ever existed for someone using a browser.
   //
   // Compared against `slug`, which this run created, rather than against
@@ -1911,7 +1935,7 @@ try {
     // investor's word for `settled` and must stay allowed, while a lowercase
     // `settled` in the source is the column's value showing through.
     const chainWords = wordsOf(
-      readFileSync(new URL("../src/app/signed-in/issuance/_components/shared.tsx", import.meta.url), "utf8"),
+      readFileSync(new URL("../src/app/o/_components/shared.tsx", import.meta.url), "utf8"),
       /export const CHAIN_STATUS_WORDS[^{]*\{([^}]*)\}/,
       /:\s*"([^"]+)"/g,
     );
@@ -1965,7 +1989,7 @@ try {
 
   // The OPERATOR's half: from the offering to its orders to the evidence chain.
   const operatorOrders = await (
-    await fetch(`${ORIGIN}/signed-in/orders/${orderRow.offering_id}`, { headers: { cookie } })
+    await fetch(`${ORIGIN}/o/${encodeURIComponent(tenantSlug)}/offerings/${orderRow.offering_id}`, { headers: { cookie } })
   ).text();
   assertNoServerErrors(operatorOrders, "the operator's order list");
   // Lowercased, because that is what the page renders: `getOrCreateUserFromOidc`
@@ -1978,7 +2002,7 @@ try {
   );
 
   const evidence = await (
-    await fetch(`${ORIGIN}/signed-in/orders/detail/${orderRow.id}`, { headers: { cookie } })
+    await fetch(`${ORIGIN}/o/${encodeURIComponent(tenantSlug)}/orders/${orderRow.id}`, { headers: { cookie } })
   ).text();
   assertNoServerErrors(evidence, "the operator's evidence screen");
   assert(evidence.includes("Verdict"), "the evidence screen showed no verdict block");
@@ -2031,7 +2055,7 @@ try {
   assert(refusedRow, "a refused investment left no order");
 
   const refusedEvidence = await (
-    await fetch(`${ORIGIN}/signed-in/orders/detail/${refusedRow.id}`, { headers: { cookie } })
+    await fetch(`${ORIGIN}/o/${encodeURIComponent(tenantSlug)}/orders/${refusedRow.id}`, { headers: { cookie } })
   ).text();
   assertNoServerErrors(refusedEvidence, "the refused order's evidence screen");
   assert(refusedEvidence.includes("Refused"), "the refused order's verdict did not read as refused");
@@ -2440,7 +2464,7 @@ try {
   //      AUTH_SESSION_RENEW_AFTER_SECONDS=0 so a run lasting seconds can see it;
   //      WHERE the threshold sits is the unit tests' claim, not this one.
   {
-    const beforeRenewal = await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } });
+    const beforeRenewal = await fetch(`${ORIGIN}${deskUrl}`, { headers: { cookie } });
     const renewedCookie = cookieNamed(beforeRenewal.headers.getSetCookie(), "fiamora_session");
     assert(
       renewedCookie !== undefined,
@@ -2460,7 +2484,7 @@ try {
       "the re-issued session cookie is byte-identical — nothing was actually renewed",
     );
     // The renewed one still works, which is the point of renewing it.
-    const withRenewed = await fetch(`${ORIGIN}/signed-in`, {
+    const withRenewed = await fetch(`${ORIGIN}${deskUrl}`, {
       headers: { cookie: renewedCookie.split(";")[0] },
     });
     assert(withRenewed.status === 200, `the renewed session cookie was refused: ${withRenewed.status}`);
@@ -2786,7 +2810,7 @@ async function cleanUp() {
  * A page can return 200 while its render throws: React catches the failure,
  * serves what it has, and writes the error to the server console. Every
  * assertion in this file reads the HTTP response, so all of them stayed green
- * while `/signed-in/issuance` logged "Functions cannot be passed directly to
+ * while the issuance page logged "Functions cannot be passed directly to
  * Client Components" on every load — a broken archive button that no status
  * code and no string match could see.
  *

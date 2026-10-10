@@ -1,13 +1,15 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { readIssuedInviteLink } from "@/app/_lib/invite-link-cookie";
 import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { authEnv } from "@/auth/env";
 import { listRulesets } from "@/modules/compliance";
 import {
-  getTenantForUser,
+  DeskRefusal,
+  displayNameOf,
   listAssets,
   listLegalEntities,
   listMarketplaces,
@@ -15,21 +17,34 @@ import {
   listIngestedForRefusal,
   listJudgedExternal,
   listOrdersForOffering,
+  ownerOrAdminDesk,
+  readDeskOperator,
   refuseIngestedSettlement,
   SettlementNotRefusableError,
 } from "@/modules/platform";
+import { Crumbs } from "../../_components/crumbs";
+import { DeskHeader } from "../../_components/desk-header";
+import { IngestedSection } from "../../_components/ingested-section";
+import { issuanceAt, issuanceRefused, marketplacesAt, operatorFrom } from "../../_components/operator-form";
+import { Banner, issuanceSearchParams } from "../../_components/shared";
+import { ASSET_WORDS, ISSUER_WORDS } from "../../_components/words";
 import { AssetSection } from "./_components/asset-section";
 import { ClearFlash } from "./_components/clear-flash";
-import { IngestedSection } from "./_components/ingested-section";
 import { ChainSeam } from "@/modules/chain";
 import { LegalEntitySection } from "./_components/legal-entity-section";
 import { InvitationSection } from "./_components/invitation-section";
 import { OfferingSection } from "./_components/offering-section";
 import { RulesetSection } from "./_components/ruleset-section";
-import { Banner, issuanceSearchParams } from "./_components/shared";
 
 /**
  * The issuer's issuance surface — demo beat 3, end to end on one page.
+ *
+ * UNDER THE DESK SINCE DESK CHORE 1: `/o/[slug]/issuance`, the operator the
+ * URL names, for its owner or an admin (`ownerOrAdminDesk`), under the desk's
+ * header and the crumb *Desk › Issuance*. Every section is handed the
+ * operator's slug for its forms' hidden field; every action reads it back
+ * from the form and proves it again (`operator-form.ts`). The sections' reads
+ * and words did not change.
  *
  * Composition only: a session guard, five reads, four sections. Each section
  * owns its own form, server action and error banners, which is what keeps this
@@ -42,13 +57,31 @@ import { Banner, issuanceSearchParams } from "./_components/shared";
  * invitation link on click. Each is named in that guard with what this page
  * does without it, and neither owns a form.
  */
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { robots: { index: false, follow: false } };
+
 export default async function IssuancePage({
+  params,
   searchParams,
 }: {
+  params: Promise<{ slug: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const session = await getSession();
   if (!session) redirect("/sign-in");
+
+  // THE OPERATOR THE URL NAMES, FOR ITS OWNER OR AN ADMIN (desk chore 1): the
+  // slug proven against the person's own standing and role before anything
+  // else is read — the cookie included. Every refusal is the one `notFound()`,
+  // and the segment says the one sentence. DECIDED OUTSIDE ANY `try`:
+  // `notFound()` works by throwing (Framework traps).
+  const { slug } = await params;
+  const desk = await ownerOrAdminDesk(session.userId, slug).catch((cause: unknown) => {
+    if (cause instanceof DeskRefusal) return null;
+    throw cause;
+  });
+  if (!desk) notFound();
 
   // Parsed, not indexed: `?msg=__proto__` reached Object.prototype and 500'd the
   // sibling page before its params were validated. Same boundary, same rule.
@@ -68,24 +101,16 @@ export default async function IssuancePage({
   const issuedLink = await readIssuedInviteLink();
   const maskedInviteLink = issuedLink ? maskIssuedInviteLink(issuedLink, authEnv().AUTH_URL) : null;
 
-  const tenant = await getTenantForUser(session.userId);
-  if (!tenant) {
-    return (
-      <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center gap-4 p-8">
-        <h1 className="text-2xl font-semibold tracking-tight">Issuance</h1>
-        <Banner code="no_tenant" />
-      </main>
-    );
-  }
+  const [operator, displayName] = await Promise.all([readDeskOperator(desk), displayNameOf(session.userId)]);
 
   // Read in parallel: four independent tenant-scoped queries, and the page
   // cannot render until it has all of them.
   const [entities, assets, offerings, marketplaces, rulesets] = await Promise.all([
-    listLegalEntities(tenant.id),
-    listAssets(tenant.id),
-    listOfferings(tenant.id),
-    listMarketplaces(tenant.id),
-    listRulesets(tenant.id),
+    listLegalEntities(desk.tenantId),
+    listAssets(desk.tenantId),
+    listOfferings(desk.tenantId),
+    listMarketplaces(desk.tenantId),
+    listRulesets(desk.tenantId),
   ]);
 
   // Only selectable versions reach the publish picker. The library section
@@ -97,7 +122,7 @@ export default async function IssuancePage({
   // only — the page never dials the chain service, so a stopped sidecar makes
   // this screen show stale progress rather than fail to render.
   const seam = new ChainSeam();
-  const chainAssets = await seam.chainAssetsByAsset(tenant.id);
+  const chainAssets = await seam.chainAssetsByAsset(desk.tenantId);
 
   // ONE PANEL PER TOKENIZED ASSET, assembled here rather than per row: the
   // panel's reads are tenant-scoped and a component cannot open a transaction.
@@ -110,7 +135,7 @@ export default async function IssuancePage({
   const ordersByAsset = new Map<string, string[]>();
   await Promise.all(
     offerings.map(async (o) => {
-      const orders = await listOrdersForOffering(tenant.id, o.id);
+      const orders = await listOrdersForOffering(desk.tenantId, o.id);
       const known = ordersByAsset.get(o.assetId) ?? [];
       ordersByAsset.set(o.assetId, [...known, ...orders.rows.map((r) => r.id)]);
     }),
@@ -123,10 +148,10 @@ export default async function IssuancePage({
   //
   // Tenant-scoped rather than per-asset: they arrive from outside, so they hang
   // off the venue rather than off any one asset's panel.
-  const ingested = await listIngestedForRefusal(tenant.id);
+  const ingested = await listIngestedForRefusal(desk.tenantId);
   // And the ones already judged — the history beside the queue (PR 9a, item
   // 1), with the grounds read through `compliance`'s door by `platform`.
-  const judged = await listJudgedExternal(tenant.id);
+  const judged = await listJudgedExternal(desk.tenantId);
 
   /**
    * THE REFUSAL — ruling 31, and the only act this queue offers.
@@ -146,15 +171,16 @@ export default async function IssuancePage({
 
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+    // THE OPERATOR FROM THE FORM, never this page's `desk` or `slug`: these
+    // names shadow the page's on purpose, so nothing here can reach them.
+    const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
     const settlementId = String(formData.get("refuseSettlementId") ?? "");
-    if (!settlementId) redirect("/signed-in/issuance?msg=settlement_refuse_invalid");
+    if (!settlementId) redirect(`${issuanceAt(slug)}?msg=settlement_refuse_invalid`);
 
     let outcome: "refused" | "already" | "not_refusable" | "failed";
     try {
-      const result = await refuseIngestedSettlement({ tenantId: owned.id, settlementId });
+      const result = await refuseIngestedSettlement({ tenantId: desk.tenantId, settlementId });
       // A STALE FORM — painted in another tab before the first click landed —
       // is the one window the listing's mark cannot reach, because that markup
       // predates the fact. Reporting a second success line there would tell an
@@ -166,12 +192,12 @@ export default async function IssuancePage({
       outcome = cause instanceof SettlementNotRefusableError ? "not_refusable" : "failed";
     }
 
-    if (outcome === "refused") redirect("/signed-in/issuance?msg=settlement_refused");
-    if (outcome === "already") redirect("/signed-in/issuance?msg=settlement_already_refused");
+    if (outcome === "refused") redirect(`${issuanceAt(slug)}?msg=settlement_refused`);
+    if (outcome === "already") redirect(`${issuanceAt(slug)}?msg=settlement_already_refused`);
     if (outcome === "not_refusable") {
-      redirect("/signed-in/issuance?msg=settlement_not_refusable");
+      redirect(`${issuanceAt(slug)}?msg=settlement_not_refusable`);
     }
-    redirect("/signed-in/issuance?msg=failed");
+    redirect(`${issuanceAt(slug)}?msg=failed`);
   }
 
   const chainPanels = new Map(
@@ -183,7 +209,7 @@ export default async function IssuancePage({
             [
               a.id,
               await seam.chainPanelFor(
-                { tenantId: tenant.id, assetId: a.id },
+                { tenantId: desk.tenantId, assetId: a.id },
                 a.totalSupply,
                 a.legalEntityId,
                 ordersByAsset.get(a.id) ?? [],
@@ -195,18 +221,17 @@ export default async function IssuancePage({
 
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-8">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Issuance</h1>
-          <p className="text-sm text-neutral-600">
-            {tenant.name}
-            <span className="font-mono text-xs"> · {tenant.slug}</span>
-          </p>
-        </div>
-        <Link href="/signed-in" className="text-sm underline underline-offset-4">
-          Marketplaces
+      {/* THE DESK'S HEADER AND THE CRUMB, in place of the page's own (desk
+          chore 1, addendum 1 item 12); the way to the marketplaces kept. */}
+      <DeskHeader title={operator.name} person={displayName ?? session.email} />
+      <Crumbs
+        trail={[{ text: ASSET_WORDS.desk, href: `/o/${encodeURIComponent(operator.slug)}/desk` }, { text: ISSUER_WORDS.issuance }]}
+      />
+      <p className="text-sm">
+        <Link href={marketplacesAt(operator.slug)} className="underline underline-offset-4">
+          {ISSUER_WORDS.marketplaces}
         </Link>
-      </div>
+      </p>
 
       {msg === "no_tenant" || msg === "failed" ? <Banner code={msg} /> : null}
       {/* SHOWN ONCE (P41): the banner has rendered from `msg` by the time this
@@ -218,23 +243,25 @@ export default async function IssuancePage({
         <ClearFlash />
       </Suspense>
 
-      <LegalEntitySection entities={entities} msg={msg} />
+      <LegalEntitySection entities={entities} msg={msg} slug={operator.slug} />
       <AssetSection
           assets={assets}
           entities={entities}
           chainAssets={chainAssets}
           chainPanels={chainPanels}
           msg={msg}
+          slug={operator.slug}
         />
-      <IngestedSection settlements={ingested} judged={judged} refuse={refuse} msg={msg} />
-      <RulesetSection rulesets={rulesets} msg={msg} />
-      <InvitationSection marketplaces={marketplaces} msg={msg} maskedInviteLink={maskedInviteLink} />
+      <IngestedSection settlements={ingested} judged={judged} refuse={refuse} msg={msg} slug={operator.slug} />
+      <RulesetSection rulesets={rulesets} msg={msg} slug={operator.slug} />
+      <InvitationSection marketplaces={marketplaces} msg={msg} maskedInviteLink={maskedInviteLink} slug={operator.slug} />
       <OfferingSection
         offerings={offerings}
         assets={assets}
         marketplaces={marketplaces}
         selectableRulesets={selectableRulesets}
         msg={msg}
+        slug={operator.slug}
       />
     </main>
   );

@@ -4,10 +4,16 @@ import { type MouseEvent, useState } from "react";
 
 /**
  * Where the full link is fetched from. The route handler lives at this path by
- * construction (`../invite-link/route.ts`), and `invite-link-surface.test.ts`
+ * construction (`app/o/invite-link/route.ts`), and `invite-link-surface.test.ts`
  * checks that the file is there rather than trusting this string.
+ *
+ * AT THE DESK'S ROOT, NOT UNDER THE SLUG (desk chore 1, addendum 1 item 6):
+ * the route binds no tenant — it reads only the browser's own cookie — so a
+ * slug would add a gate for a thing the cookie, not the operator, owns, and
+ * hand this prop-less control a prop. The cookie's scope is the register's
+ * (R-26).
  */
-export const INVITE_LINK_ROUTE = "/signed-in/issuance/invite-link";
+export const INVITE_LINK_ROUTE = "/o/invite-link";
 
 type State = "idle" | "copied" | "failed";
 

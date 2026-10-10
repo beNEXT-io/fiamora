@@ -48,7 +48,7 @@ describe("the issuance panel says what the ingest concluded", () => {
 
   function render(r: IngestedForRefusal): string {
     return renderToStaticMarkup(
-      <IngestedSection settlements={[r]} judged={[]} refuse={NOOP} msg={undefined} />,
+      <IngestedSection settlements={[r]} judged={[]} refuse={NOOP} msg={undefined} slug="words-test" />,
     );
   }
 
@@ -142,6 +142,7 @@ describe("the panel shows the chain's own status", () => {
         judged={[]}
         refuse={NOOP}
         msg={undefined}
+        slug="words-test"
       />,
     );
   }

@@ -7,8 +7,8 @@
  * render. The asset page's sentences are the brief's, verbatim, and its page
  * test asserts them as the brief has them.
  */
-import { judgedPhrase, raisedLine, stamp } from "@/app/signed-in/issuance/_components/ingested-section";
-import { CHAIN_STATUS_WORDS, truncate } from "@/app/signed-in/issuance/_components/shared";
+import { judgedPhrase, raisedLine, stamp } from "./ingested-section";
+import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, latestOf } from "@/modules/platform";

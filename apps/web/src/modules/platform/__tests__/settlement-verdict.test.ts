@@ -151,7 +151,7 @@ describe("the investor's settlement words (C52)", () => {
   // that finds nothing.
   const PAGE = path.join(SRC, "app", "m", "[slug]", "invest", "page.tsx");
   const VIEWS = path.join(SRC, "modules", "chain", "views.ts");
-  const SHARED = path.join(SRC, "app", "signed-in", "issuance", "_components", "shared.tsx");
+  const SHARED = path.join(SRC, "app", "o", "_components", "shared.tsx");
 
   /** The page's own map, parsed from its source with the comments stripped. */
   async function investorWords(): Promise<Record<string, string>> {

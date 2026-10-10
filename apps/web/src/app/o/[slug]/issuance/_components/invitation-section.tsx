@@ -8,7 +8,6 @@ import {
   type MarketplaceSummary,
   UnknownMarketplaceError,
   createInvitation,
-  getTenantForUser,
   listMarketplaces,
 } from "@/modules/platform";
 import {
@@ -21,7 +20,8 @@ import {
   inputClass,
   labelClass,
   submitClass,
-} from "./shared";
+} from "../../../_components/shared";
+import { issuanceAt, issuanceRefused, operatorFrom } from "../../../_components/operator-form";
 
 /**
  * The operator's half of the door (SPEC-0003 step 2).
@@ -46,6 +46,7 @@ export function InvitationSection({
   marketplaces,
   msg,
   maskedInviteLink,
+  slug,
 }: {
   marketplaces: MarketplaceSummary[];
   msg: BannerCode | undefined;
@@ -56,14 +57,16 @@ export function InvitationSection({
    * page reads the cookie, masks, and hands down only what is shown.
    */
   maskedInviteLink: string | null;
+  /** The operator this page is for: rendered into every form's hidden field, and read back by each action from the form — never from this prop, which would bind the action (desk chore 1). */
+  slug: string;
 }) {
   async function invite(formData: FormData) {
     "use server";
 
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+    // The operator, named apart from the VENUE's slug this action also reads below.
+    const { desk, slug: operatorSlug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
     /*
      * TWO TRIES AROUND ONE DECISION, and the shape is the fix.
@@ -96,22 +99,22 @@ export function InvitationSection({
       // unbound form carries. Invisible in a browser; fatal to anything that
       // selects a form by that field, which is how `pnpm smoke` drives every
       // form in this app. It cost three debugging rounds here.
-      venues = await listMarketplaces(owned.id);
+      venues = await listMarketplaces(desk.tenantId);
     } catch (cause) {
       logDriverError("platform", "listMarketplaces", cause);
-      redirect("/signed-in/issuance?msg=failed");
+      redirect(`${issuanceAt(operatorSlug)}?msg=failed`);
     }
 
     const marketplaceId = String(formData.get("marketplaceId") ?? "");
     const venue = venues.find((m) => m.id === marketplaceId);
     // THE REFUSAL, decided where nothing can catch it.
-    if (!venue) redirect("/signed-in/issuance?msg=invite_unknown_marketplace");
+    if (!venue) redirect(`${issuanceAt(operatorSlug)}?msg=invite_unknown_marketplace`);
     const slug = venue.slug;
 
     let token: string;
     try {
       const created = await createInvitation({
-        tenantId: owned.id,
+        tenantId: desk.tenantId,
         actorUserId: actor.userId,
         marketplaceId,
         email: String(formData.get("email") ?? ""),
@@ -123,11 +126,11 @@ export function InvitationSection({
       // between the list and the create — and a race handler is not dead code
       // just because the happy path stopped reaching it.
       if (cause instanceof UnknownMarketplaceError) {
-        redirect("/signed-in/issuance?msg=invite_unknown_marketplace");
+        redirect(`${issuanceAt(operatorSlug)}?msg=invite_unknown_marketplace`);
       }
-      if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=invite_invalid");
+      if (cause instanceof InvalidRequestError) redirect(`${issuanceAt(operatorSlug)}?msg=invite_invalid`);
       logDriverError("platform", "createInvitation", cause);
-      redirect("/signed-in/issuance?msg=failed");
+      redirect(`${issuanceAt(operatorSlug)}?msg=failed`);
     }
 
     // The link goes back in a cookie, and the redirect carries no trace of it.
@@ -146,7 +149,7 @@ export function InvitationSection({
     // still going by URL. The newer pattern named the rule and the older site
     // was never swept against it.
     await setIssuedInviteLink(`/m/${slug}/join?invite=${token}`);
-    redirect("/signed-in/issuance?msg=invite_created");
+    redirect(`${issuanceAt(operatorSlug)}?msg=invite_created`);
   }
 
   const venue = choiceOf(marketplaces.length, "Select a marketplace…");
@@ -179,6 +182,7 @@ export function InvitationSection({
         <Blocked>Create a marketplace first — an invitation is to one venue.</Blocked>
       ) : (
         <form action={invite} className="flex flex-col gap-3">
+          <input type="hidden" name="slug" value={slug} />
           <label htmlFor="inviteEmail" className={labelClass}>
             Investor email
           </label>

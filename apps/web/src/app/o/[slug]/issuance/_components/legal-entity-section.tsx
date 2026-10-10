@@ -7,7 +7,6 @@ import {
   LegalEntityConflictError,
   type LegalEntitySummary,
   createLegalEntity,
-  getTenantForUser,
 } from "@/modules/platform";
 import {
   Banner,
@@ -18,7 +17,8 @@ import {
   inputClass,
   labelClass,
   submitClass,
-} from "./shared";
+} from "../../../_components/shared";
+import { issuanceAt, issuanceRefused, operatorFrom } from "../../../_components/operator-form";
 
 /**
  * The issuer of record (ADR-0012). First link in beat 3's chain.
@@ -31,9 +31,12 @@ import {
 export function LegalEntitySection({
   entities,
   msg,
+  slug,
 }: {
   entities: LegalEntitySummary[];
   msg: BannerCode | undefined;
+  /** The operator this page is for: rendered into every form's hidden field, and read back by each action from the form — never from this prop, which would bind the action (desk chore 1). */
+  slug: string;
 }) {
   async function create(formData: FormData) {
     "use server";
@@ -41,16 +44,16 @@ export function LegalEntitySection({
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
 
-    // Derived from the session's membership, never read from the form (A3).
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+    // The operator the form names, proven against the person's own standing
+    // and role — never trusted, and never closed over (desk chore 1).
+    const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
     const ref = String(formData.get("registrationRef") ?? "").trim();
 
     let created: boolean;
     try {
       const result = await createLegalEntity({
-        tenantId: owned.id,
+        tenantId: desk.tenantId,
         actorUserId: actor.userId,
         legalName: String(formData.get("legalName") ?? ""),
         entityKind: String(formData.get("entityKind") ?? ""),
@@ -62,14 +65,14 @@ export function LegalEntitySection({
       created = result.created;
     } catch (cause) {
       if (cause instanceof LegalEntityConflictError) {
-        redirect("/signed-in/issuance?msg=entity_conflict");
+        redirect(`${issuanceAt(slug)}?msg=entity_conflict`);
       }
-      if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=entity_invalid");
+      if (cause instanceof InvalidRequestError) redirect(`${issuanceAt(slug)}?msg=entity_invalid`);
       logDriverError("platform", "createLegalEntity", cause);
-      redirect("/signed-in/issuance?msg=failed");
+      redirect(`${issuanceAt(slug)}?msg=failed`);
     }
 
-    redirect(`/signed-in/issuance?msg=${created ? "entity_created" : "entity_exists"}`);
+    redirect(`${issuanceAt(slug)}?msg=${created ? "entity_created" : "entity_exists"}`);
   }
 
   return (
@@ -103,6 +106,7 @@ export function LegalEntitySection({
       )}
 
       <form action={create} className="flex flex-col gap-3">
+        <input type="hidden" name="slug" value={slug} />
         <label htmlFor="legalName" className={labelClass}>
           Legal name
         </label>

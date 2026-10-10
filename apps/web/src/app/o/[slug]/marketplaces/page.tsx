@@ -1,20 +1,35 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
-import { readInviteHop } from "@/app/_lib/invite-cookie";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
+  DeskRefusal,
   InvalidRequestError,
   SlugTakenError,
   createMarketplace,
-  getTenantForUser,
+  displayNameOf,
   listMarketplaces,
+  ownerOrAdminDesk,
+  readDeskOperator,
 } from "@/modules/platform";
+import { Crumbs } from "../../_components/crumbs";
+import { DeskHeader } from "../../_components/desk-header";
+import { issuanceAt, marketplacesAt, operatorFrom } from "../../_components/operator-form";
+import { ASSET_WORDS, ISSUER_WORDS } from "../../_components/words";
 
 /**
- * The issuer's surface: the tenant's marketplaces, and the form that creates
- * one (SPEC-0001 step 6, demo beat 2).
+ * The operator's marketplaces, and the form that creates one (SPEC-0001 step
+ * 6, demo beat 2) — under the desk since desk chore 1: `/o/[slug]/marketplaces`,
+ * for the operator's owner or an admin, under the desk's header and the crumb
+ * *Desk › Marketplaces*. Its old root, and the tenant-less visitor's state it
+ * kept for a stranded invitee, are gone: the gate admits no tenant-less
+ * visitor, and the chooser's empty state is where such a person lands now.
+ *
+ * ONE NAME, ONE MEANING (addendum 1, item 4): the operator travels in the
+ * hidden `slug`, as on every desk form; the new venue's public address is the
+ * form's `venue` field.
  *
  * Deliberately a server action rather than a JSON route handler — the form
  * works without client JavaScript, and there is no API surface here without a
@@ -27,9 +42,9 @@ const BANNERS = {
   slug_exists: "You already have a marketplace at that address.",
   invalid:
     "Check the form: the address must be 1–63 lowercase letters, digits or hyphens; the logo must be an https:// URL; the colour must be a hex value such as #1a2b3c.",
-  // Still reachable, and still worth its own words: the form that produced it is
-  // now hidden without a tenant, but the action behind it refuses regardless —
-  // and a refusal nobody can see is a refusal nobody can act on.
+  // What the creation form's action answers when the operator it names is
+  // refused (desk chore 1): the page's own gate answers that address first, so
+  // this is seldom seen — but a refusal is emitted, so it has its words.
   no_tenant: "No tenant found for this user — provisioning did not complete.",
   // Says "the same address" deliberately: resubmitting the same slug is what
   // repairs a MarketplaceCreated event lost to a crash. See createMarketplace.
@@ -54,28 +69,39 @@ const searchParamsSchema = z.object({
   created: z.literal("1").optional(),
 });
 
-export default async function SignedInPage({
+/** Where the creation form sends a refused post: this page, whose gate answers. */
+const marketplacesRefused = (slug: string): string => `${marketplacesAt(slug)}?error=no_tenant`;
+
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { robots: { index: false, follow: false } };
+
+export default async function MarketplacesPage({
+  params,
   searchParams,
 }: {
+  params: Promise<{ slug: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const session = await getSession();
   if (!session) redirect("/sign-in");
 
+  // THE OPERATOR THE URL NAMES, FOR ITS OWNER OR AN ADMIN (desk chore 1),
+  // decided outside any `try`: `notFound()` works by throwing.
+  const { slug } = await params;
+  const desk = await ownerOrAdminDesk(session.userId, slug).catch((cause: unknown) => {
+    if (cause instanceof DeskRefusal) return null;
+    throw cause;
+  });
+  if (!desk) notFound();
+
   const parsed = searchParamsSchema.safeParse(await searchParams);
   const { error, created } = parsed.success ? parsed.data : {};
-  const tenant = await getTenantForUser(session.userId);
-  const marketplaces = tenant ? await listMarketplaces(tenant.id) : [];
-
-  // Only asked when there is no tenant, because that is the only case that can
-  // use the answer — and it keeps a cookie read off the issuer's every render.
-  //
-  // #61 is open (the flight payload appears to serialise request cookies), so
-  // this was weighed rather than waved through: the page already reads the
-  // session cookie through `getSession`, the slug is a public path segment, and
-  // the token that shares this cookie never reaches a prop. What crosses to the
-  // client is a venue name that is in the URL bar two hops later anyway.
-  const hop = tenant ? null : await readInviteHop();
+  const [operator, displayName, marketplaces] = await Promise.all([
+    readDeskOperator(desk),
+    displayNameOf(session.userId),
+    listMarketplaces(desk.tenantId),
+  ]);
   // Shown next to the slug field so the whole URL reads as one line. Host only:
   // the scheme is noise in a form field.
   const publicOrigin = new URL(process.env.AUTH_URL ?? "http://localhost:3000").host;
@@ -86,57 +112,49 @@ export default async function SignedInPage({
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
 
-    // Derived from the session's membership, never read from the form (A3).
-    // A `tenantId` field in the submission is simply not looked at.
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in?error=no_tenant");
+    // The operator the form names, proven against the person's own standing
+    // and role (desk chore 1) — never trusted, never closed over: these names
+    // shadow the page's on purpose. A `tenantId` field is simply not looked at.
+    const { desk, slug } = await operatorFrom(formData, actor.userId, marketplacesRefused);
 
     let outcome: { created: boolean };
     try {
       outcome = await createMarketplace({
-        tenantId: owned.id,
+        tenantId: desk.tenantId,
         actorUserId: actor.userId,
         name: String(formData.get("name") ?? ""),
-        slug: String(formData.get("slug") ?? ""),
+        // The venue's address, from its own field (addendum 1, item 4).
+        slug: String(formData.get("venue") ?? ""),
         logoUrl: String(formData.get("logoUrl") ?? ""),
         primaryColor: String(formData.get("primaryColor") ?? ""),
       });
     } catch (cause) {
-      if (cause instanceof SlugTakenError) redirect("/signed-in?error=slug_taken");
-      if (cause instanceof InvalidRequestError) redirect("/signed-in?error=invalid");
+      if (cause instanceof SlugTakenError) redirect(`${marketplacesAt(slug)}?error=slug_taken`);
+      if (cause instanceof InvalidRequestError) redirect(`${marketplacesAt(slug)}?error=invalid`);
       // Narrowed rather than logged whole — see `logDriverError` for what the
       // narrowing keeps out of the log, and why it is one function now.
       logDriverError("platform", "createMarketplace", cause);
-      redirect("/signed-in?error=failed");
+      redirect(`${marketplacesAt(slug)}?error=failed`);
     }
 
     // The module is idempotent for the caller's own slug so a crashed attempt
     // can repair its event; at the UI that is still a duplicate, and says so.
-    redirect(outcome.created ? "/signed-in?created=1" : "/signed-in?error=slug_exists");
+    redirect(outcome.created ? `${marketplacesAt(slug)}?created=1` : `${marketplacesAt(slug)}?error=slug_exists`);
   }
 
   return (
     <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 p-8">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {tenant ? tenant.name : "Signed in"}
-          </h1>
-          <p className="text-sm text-neutral-600">
-            {session.email}
-            {tenant ? <span className="font-mono text-xs"> · {tenant.slug}</span> : null}
-          </p>
-        </div>
-        {/* The way in to beat 3. Without it the issuance page is reachable only
-            by typing the URL, which is not a thing to discover on stage.
-            Hidden without a tenant, because every read behind it is
-            tenant-scoped and there would be nothing to show. */}
-        {tenant ? (
-          <Link href="/signed-in/issuance" className="text-sm underline underline-offset-4">
-            Issuance
-          </Link>
-        ) : null}
-      </div>
+      {/* THE DESK'S HEADER AND THE CRUMB, in place of the page's own (desk chore
+          1, addendum 1 item 12); the way to the issuance page kept. */}
+      <DeskHeader title={operator.name} person={displayName ?? session.email} />
+      <Crumbs
+        trail={[{ text: ASSET_WORDS.desk, href: `/o/${encodeURIComponent(operator.slug)}/desk` }, { text: ISSUER_WORDS.marketplaces }]}
+      />
+      <p className="text-sm">
+        <Link href={issuanceAt(operator.slug)} className="underline underline-offset-4">
+          {ISSUER_WORDS.issuance}
+        </Link>
+      </p>
 
       {created ? (
         <p className="rounded border border-neutral-300 p-3 text-sm">Marketplace created.</p>
@@ -148,22 +166,10 @@ export default async function SignedInPage({
         </p>
       ) : null}
 
-      {/* THE ISSUER'S HALF, and it renders only for an issuer.
-
-          It used to render for anyone signed in. A tenant-less visitor — which
-          in practice means an invitee who landed here — was shown a
-          marketplace-creation form whose submission could only ever refuse with
-          `no_tenant`. Offering a stranded investor the operator's form reads as
-          an invitation to become one, which is invariant 1's failure mode
-          written as UX copy rather than as a bug.
-
-          The `create` action keeps its own `no_tenant` refusal regardless.
-          Hiding a form is presentation; the refusal is the control. #63 made
-          the same argument the other way round — s21 does not care whether a
-          button was disabled — and it cuts both ways. */}
-      {!tenant ? (
-        <NoTenantState slug={hop?.slug ?? null} />
-      ) : (
+      {/* THE OPERATOR'S HALF — the whole page now: the gate admits nobody else
+          (desk chore 1). Kept at the nesting it had under the branch that used to
+          choose it, so the file's history follows it (addendum 1, item 15). */}
+      {
         <>
           <h2 className="mt-4 text-lg font-semibold tracking-tight">Marketplaces</h2>
           {marketplaces.length > 0 ? (
@@ -194,6 +200,7 @@ export default async function SignedInPage({
 
           <h2 className="mt-4 text-lg font-semibold tracking-tight">New marketplace</h2>
           <form action={create} className="flex flex-col gap-3">
+            <input type="hidden" name="slug" value={operator.slug} />
             <label htmlFor="name" className="text-sm text-neutral-600">
               Name
             </label>
@@ -205,7 +212,7 @@ export default async function SignedInPage({
               className="rounded border border-neutral-300 p-2"
             />
 
-            <label htmlFor="slug" className="text-sm text-neutral-600">
+            <label htmlFor="venue" className="text-sm text-neutral-600">
               Public address
             </label>
             {/* The prefix is shown rather than described. "Address /m/…" assumed
@@ -216,8 +223,8 @@ export default async function SignedInPage({
                 {publicOrigin}/m/
               </span>
               <input
-                id="slug"
-                name="slug"
+                id="venue"
+                name="venue"
                 required
                 maxLength={63}
                 pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
@@ -258,55 +265,8 @@ export default async function SignedInPage({
             </button>
           </form>
         </>
-      )}
-
-      <form action="/api/auth/sign-out" method="post" className="mt-4">
-        <button type="submit" className="rounded border border-neutral-300 p-2 text-sm">
-          Sign out
-        </button>
-      </form>
+      }
     </main>
   );
 }
 
-/**
- * What a signed-in visitor with no tenant sees.
- *
- * Reachable two ways, and it must serve both without telling either of them
- * anything about the other. An invitee whose sign-in predates the venue
- * redirect, or who navigated here afterwards, still holds the hop cookie — so
- * they get the way back. Anyone else gets an honest statement that there is
- * nothing here for them, which is the truth and not a hint.
- *
- * NO OFFER TO BECOME AN OPERATOR. There is no "create a tenant" affordance and
- * there should not be: provisioning happens at sign-in, on the fork, and a
- * second route into it is a second place invariant 1 could be got wrong.
- *
- * IT TAKES THE SLUG, NOT THE HOP, and the difference is not tidiness. The hop
- * carries the invitation token, which `invite-cookie.ts` says plainly must never
- * reach a prop. Declaring the parameter as `{ slug: string }` did not prevent
- * that: excess-property checking fires only on object LITERALS, so passing the
- * whole hop through a structurally-compatible type compiles silently. Nothing
- * serialises while both ends are server components — and the day one of these
- * grows a `"use client"` for a spinner or a hover state, the token enters the
- * flight payload (#61's channel) with no compiler complaint anywhere. What is
- * not passed cannot leak, which is a guarantee rather than a habit.
- */
-function NoTenantState({ slug }: { slug: string | null }) {
-  return (
-    <>
-      <p className="mt-4 text-sm text-neutral-600">
-        You are signed in. This account does not operate a marketplace, so there is nothing to
-        administer here.
-      </p>
-      {slug ? (
-        <Link
-          href={`/m/${slug}/invest`}
-          className="rounded border border-neutral-300 p-3 text-sm underline underline-offset-4"
-        >
-          Continue to /m/{slug}
-        </Link>
-      ) : null}
-    </>
-  );
-}

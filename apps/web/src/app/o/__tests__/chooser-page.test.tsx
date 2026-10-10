@@ -3,7 +3,7 @@
  *
  * `desk.test.ts` proves `listStanding`. This proves the page that renders it:
  * session → `listStanding` → the two lists, each row a link, under the header
- * and Sign out; a person with nothing in either list sent to the legacy page.
+ * and Sign out; a person with nothing in either list given the empty state.
  * The page is called as the function it is and its markup read (RENDERED,
  * NOT MAPPED — rule 15), against rows planted for it; the words are read from
  * `_components/words.ts`, their one home, never retyped.

@@ -1,9 +1,14 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { z } from "zod";
 import { getSession } from "@/auth";
 import { readVerdict } from "@/modules/compliance";
 import { assertCurrency, formatMoney, readPostingGroup, readStream } from "@/modules/ledger";
-import { getTenantForUser, orderAcceptedReference, orderRefusedReference, readOrderForOperator } from "@/modules/platform";
+import { orderAcceptedReference, orderRefusedReference, readOrderForOperator } from "@/modules/platform";
+import { DeskHeader } from "../../../_components/desk-header";
+import { OfferingCrumbs, deskAt, offeringAt } from "../../../_components/offering-desk";
+import { ISSUER_WORDS } from "../../../_components/words";
 
 /**
  * THE EVIDENCE CHAIN, on one screen (SPEC-0003 step 6).
@@ -20,8 +25,13 @@ import { getTenantForUser, orderAcceptedReference, orderRefusedReference, readOr
  * reading a table it does not own (iron rule 5). A page is allowed to call three
  * modules; a module is not allowed to read another's tables.
  *
- * Tenant from the session, never from the path: a foreign `orderId` reads empty
- * under tenant isolation and lands on `notFound()`.
+ * THE TENANT IS THE DESK'S, AND THE READER ADMITTED FIRST (desk chore 1): the
+ * operator the URL names, bound by `resolveDesk`; the order read under it; its
+ * offering's asset read under it too (`readOffering`); and the reader the
+ * owner, an admin, or the issuer seat on that asset (`admitted`). A foreign,
+ * missing or ill-formed `orderId`, and every refusal, is the one
+ * `notFound()`. Its crumb by what the reader holds, as the offering's page:
+ * *Desk › Issuance* or *Desk › the asset*, then the offering, then the order.
  *
  * A RETURNED ORDER SHOWS BOTH GROUPS (SPEC-0005 W1, addendum 4 #2): a person's
  * refusal after acceptance posts the acceptance's mirror under
@@ -55,35 +65,49 @@ function LegsTable({ legs }: { legs: Legs }) {
   );
 }
 
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { robots: { index: false, follow: false } };
+
 export default async function OrderEvidencePage({
   params,
 }: {
-  params: Promise<{ orderId: string }>;
+  params: Promise<{ slug: string; orderId: string }>;
 }) {
   const session = await getSession();
   if (!session) redirect("/sign-in");
 
-  const tenant = await getTenantForUser(session.userId);
-  if (!tenant) redirect("/signed-in?error=no_tenant");
-
-  const { orderId } = await params;
-  const order = await readOrderForOperator(tenant.id, orderId);
+  // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
+  const { slug, orderId } = await params;
+  const desk = await deskAt(session.userId, slug);
+  if (!desk) notFound();
+  // An id that is not one is the same refusal, and never reaches the database.
+  if (!z.string().uuid().safeParse(orderId).success) notFound();
+  const order = await readOrderForOperator(desk.tenantId, orderId);
   if (!order) notFound();
+  const at = await offeringAt(desk, session.userId, order.offeringId);
+  if (!at) notFound();
 
   // Each of these is keyed on something the ORDER holds, so nothing here has to
   // be guessed from the URL.
-  const verdict = order.verdictId ? await readVerdict(tenant.id, order.verdictId) : null;
-  const legs = await readPostingGroup(tenant.id, orderAcceptedReference(order.id));
-  const reversal = await readPostingGroup(tenant.id, orderRefusedReference(order.id));
-  const stream = await readStream(tenant.id, `order:${order.id}`);
+  const verdict = order.verdictId ? await readVerdict(desk.tenantId, order.verdictId) : null;
+  const legs = await readPostingGroup(desk.tenantId, orderAcceptedReference(order.id));
+  const reversal = await readPostingGroup(desk.tenantId, orderRefusedReference(order.id));
+  const stream = await readStream(desk.tenantId, `order:${order.id}`);
 
   const money = (amount: bigint) =>
     formatMoney({ amount, currency: assertCurrency(order.currency) });
 
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-8">
+      <DeskHeader title={at.operator.name} person={at.displayName ?? session.email} />
+      <OfferingCrumbs
+        at={at}
+        offeringId={order.offeringId}
+        order={`${order.tokens.toString()} ${ISSUER_WORDS.tokens} · ${order.createdAt.toISOString().slice(0, 10)}`}
+      />
       <Link
-        href={`/signed-in/orders/${order.offeringId}`}
+        href={`${at.operatorAt}/offerings/${order.offeringId}`}
         className="text-sm underline underline-offset-4"
       >
         ← Orders

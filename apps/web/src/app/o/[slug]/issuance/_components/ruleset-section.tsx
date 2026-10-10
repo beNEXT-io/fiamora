@@ -22,7 +22,6 @@ import {
   moneyFromMinorUnits,
   parseMoney,
 } from "@/modules/ledger";
-import { getTenantForUser } from "@/modules/platform";
 import {
   Banner,
   type BannerCode,
@@ -32,7 +31,8 @@ import {
   inputClass,
   labelClass,
   submitClass,
-} from "./shared";
+} from "../../../_components/shared";
+import { issuanceAt, issuanceRefused, operatorFrom } from "../../../_components/operator-form";
 
 /** Limits are GBP because that is what the platform settles; named once so it
  *  reads as a default rather than an assumption (ADR-0011). */
@@ -126,17 +126,19 @@ const CATEGORIES = INVESTOR_CATEGORIES.map((value) => ({
 export function RulesetSection({
   rulesets,
   msg,
+  slug,
 }: {
   rulesets: RulesetSummary[];
   msg: BannerCode | undefined;
+  /** The operator this page is for: rendered into every form's hidden field, and read back by each action from the form — never from this prop, which would bind the action (desk chore 1). */
+  slug: string;
 }) {
   async function compile(formData: FormData) {
     "use server";
 
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+    const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
     // Checkbox groups arrive as repeated fields; getAll is the whole reason the
     // form works without JavaScript.
@@ -147,7 +149,7 @@ export function RulesetSection({
     let created: boolean;
     try {
       const compiled = await compileRuleset({
-        tenantId: owned.id,
+        tenantId: desk.tenantId,
         actorUserId: actor.userId,
         allowedJurisdictions: jurisdictions,
         investorCategories: categories,
@@ -161,13 +163,13 @@ export function RulesetSection({
       created = compiled.created;
     } catch (cause) {
       if (cause instanceof CurrencyMismatchError || cause instanceof CurrencyNotOfferableError) {
-        redirect("/signed-in/issuance?msg=ruleset_currency");
+        redirect(`${issuanceAt(slug)}?msg=ruleset_currency`);
       }
       if (cause instanceof InvalidRulesetError || cause instanceof InvalidAmountError) {
-        redirect("/signed-in/issuance?msg=ruleset_invalid");
+        redirect(`${issuanceAt(slug)}?msg=ruleset_invalid`);
       }
       logDriverError("compliance", "compileRuleset", cause);
-      redirect("/signed-in/issuance?msg=failed");
+      redirect(`${issuanceAt(slug)}?msg=failed`);
     }
 
     // Told apart, because they are different outcomes: a new version joined the
@@ -175,7 +177,7 @@ export function RulesetSection({
     // failure and must not read like an error, but a compile that silently
     // looked like a create would leave someone hunting for a version that was
     // never minted.
-    redirect(`/signed-in/issuance?msg=${created ? "ruleset_compiled" : "ruleset_exists"}`);
+    redirect(`${issuanceAt(slug)}?msg=${created ? "ruleset_compiled" : "ruleset_exists"}`);
   }
 
   /**
@@ -242,6 +244,7 @@ export function RulesetSection({
                 <span className="font-mono text-xs text-neutral-600">{ruleset.version}</span>
 
                 <form action={ruleset.status === "available" ? archive : unarchive}>
+                  <input type="hidden" name="slug" value={slug} />
                   <input type="hidden" name="version" value={ruleset.version} />
                   <button type="submit" className="text-xs underline underline-offset-4">
                     {ruleset.status === "available" ? "Archive" : "Unarchive"}
@@ -283,6 +286,7 @@ export function RulesetSection({
       )}
 
       <form action={compile} className="flex flex-col gap-3">
+        <input type="hidden" name="slug" value={slug} />
         <label htmlFor="rulesetLabel" className={labelClass}>
           Label (optional)
         </label>
@@ -382,25 +386,24 @@ async function shelve(
 ): Promise<never> {
   const actor = await getSession();
   if (!actor) redirect("/sign-in");
-  const owned = await getTenantForUser(actor.userId);
-  if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+  const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
   try {
     await move({
-      tenantId: owned.id,
+      tenantId: desk.tenantId,
       actorUserId: actor.userId,
       version: String(formData.get("version") ?? ""),
     });
   } catch (cause) {
     if (cause instanceof UnknownRulesetError) {
-      redirect("/signed-in/issuance?msg=ruleset_unknown");
+      redirect(`${issuanceAt(slug)}?msg=ruleset_unknown`);
     }
-    if (cause instanceof InvalidRulesetError) redirect("/signed-in/issuance?msg=ruleset_invalid");
+    if (cause instanceof InvalidRulesetError) redirect(`${issuanceAt(slug)}?msg=ruleset_invalid`);
     logDriverError("compliance", operation, cause);
-    redirect("/signed-in/issuance?msg=failed");
+    redirect(`${issuanceAt(slug)}?msg=failed`);
   }
 
-  redirect(`/signed-in/issuance?msg=${banner}`);
+  redirect(`${issuanceAt(slug)}?msg=${banner}`);
 }
 
 /**

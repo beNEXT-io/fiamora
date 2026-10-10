@@ -1,5 +1,5 @@
-import { stamp } from "@/app/signed-in/issuance/_components/ingested-section";
-import { truncate } from "@/app/signed-in/issuance/_components/shared";
+import { stamp } from "./ingested-section";
+import { truncate } from "./shared";
 import type { AttestationFacts, AuditException } from "@/modules/platform";
 import { auditFileSections } from "./words";
 

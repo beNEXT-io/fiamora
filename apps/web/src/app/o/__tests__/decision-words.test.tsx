@@ -46,7 +46,7 @@ import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { truncate } from "@/app/signed-in/issuance/_components/shared";
+import { truncate } from "../_components/shared";
 import { REASON_ORDER } from "@/modules/compliance";
 import { HOLD_REASON_CODES, decide, readCaseFile, resolveDesk } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
@@ -76,7 +76,7 @@ vi.mock("next/navigation", () => ({
 import { SERVER_ERROR_SENTINEL } from "@/log";
 import { actOnCase } from "../[slug]/assets/[assetId]/actions";
 import AssetPage from "../[slug]/assets/[assetId]/page";
-import OrderEvidencePage from "../../signed-in/orders/detail/[orderId]/page";
+import OrderEvidencePage from "../[slug]/orders/[orderId]/page";
 
 const W = mediationWorld(
   { prefix: "dec1de02", slug: "w1-words", domain: "w1-words.invalid", code: "W1WRDS", name: "W1 Words" },
@@ -551,12 +551,12 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
 
   it("the operator's order detail shows a returned order's reversal under its own heading, and the return on its stream (addendum 4, #2)", async () => {
     await ready();
-    // THE OPERATOR'S SURFACE IS THE MEMBER'S: the legacy resolver reads a membership, which the world gives only Ade.
+    // THE OPERATOR'S SURFACE IS THE OWNER'S OR AN ADMIN'S (desk chore 1): the world gives that membership only to Ade.
     // Last in the file, so no earlier test reads Martin's desk with it; swept with the tenant.
     await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [W.tenants.halford.id, W.people.martin.id]);
     who.userId = W.people.martin.id;
     who.email = W.people.martin.email;
-    const html = renderToStaticMarkup(await OrderEvidencePage({ params: Promise.resolve({ orderId: D.orders.oRefused.id }) }));
+    const html = renderToStaticMarkup(await OrderEvidencePage({ params: Promise.resolve({ slug: SLUG, orderId: D.orders.oRefused.id }) }));
     const lines = words(html);
     expect(lines).toContain("returned");
     // BOTH GROUPS: the acceptance as posted, and its reversal — under its own heading.

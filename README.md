@@ -63,11 +63,14 @@ you see it. The certificate is generated on first run into
 
 1. **Sign in.** With `AUTH_PROVIDER=stub` the code is printed to the `pnpm dev`
    console as `[auth:stub] sign-in code for <email>` — no email is sent. Paste
-   it in. The stub is refused in production by `createIdentityProvider`.
-2. **Create a marketplace.** Name and a URL slug. It appears as
+   it in. The stub is refused in production by `createIdentityProvider`. A
+   first sign-in provisions an operator of your own and lands on its desk,
+   `/o/<operator>/desk`.
+2. **Create a marketplace** — the desk's *Marketplaces* link,
+   `/o/<operator>/marketplaces`. Name and a URL slug. It appears as
    `/m/<slug>`, the issuer's own branded public page.
-3. **Build an offering** at **`/signed-in/issuance`** (linked from the signed-in
-   page). Four sections, in order — each unlocks the next:
+3. **Build an offering** on the issuance page, **`/o/<operator>/issuance`** (the
+   desk's *Issuance* link). Four sections, in order — each unlocks the next:
    - a **legal entity** (the issuer),
    - an **asset** it has issued, with a total supply,
    - an eligibility **ruleset**, compiled and activated,

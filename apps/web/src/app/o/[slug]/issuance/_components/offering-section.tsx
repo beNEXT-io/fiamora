@@ -26,7 +26,6 @@ import {
   UnknownAssetError,
   UnknownMarketplaceError,
   createOffering,
-  getTenantForUser,
   publishOffering,
 } from "@/modules/platform";
 import {
@@ -41,7 +40,8 @@ import {
   inputClass,
   labelClass,
   submitClass,
-} from "./shared";
+} from "../../../_components/shared";
+import { issuanceAt, issuanceRefused, marketplacesAt, operatorFrom } from "../../../_components/operator-form";
 
 /**
  * The currency a price is entered in. GBP because that is what the platform
@@ -75,27 +75,29 @@ export function OfferingSection({
   marketplaces,
   selectableRulesets,
   msg,
+  slug,
 }: {
   offerings: OfferingSummary[];
   assets: AssetSummary[];
   marketplaces: MarketplaceSummary[];
   selectableRulesets: RulesetSummary[];
   msg: BannerCode | undefined;
+  /** The operator this page is for: rendered into every form's hidden field, and read back by each action from the form — never from this prop, which would bind the action (desk chore 1). */
+  slug: string;
 }) {
   async function create(formData: FormData) {
     "use server";
 
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+    const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
     const tokens = String(formData.get("tokensOffered") ?? "");
-    if (!isStorableTokenCount(tokens)) redirect("/signed-in/issuance?msg=offering_invalid");
+    if (!isStorableTokenCount(tokens)) redirect(`${issuanceAt(slug)}?msg=offering_invalid`);
 
     try {
       await createOffering({
-        tenantId: owned.id,
+        tenantId: desk.tenantId,
         actorUserId: actor.userId,
         assetId: String(formData.get("assetId") ?? ""),
         marketplaceId: String(formData.get("marketplaceId") ?? ""),
@@ -107,19 +109,19 @@ export function OfferingSection({
       });
     } catch (cause) {
       if (cause instanceof UnknownAssetError) {
-        redirect("/signed-in/issuance?msg=offering_unknown_asset");
+        redirect(`${issuanceAt(slug)}?msg=offering_unknown_asset`);
       }
       if (cause instanceof UnknownMarketplaceError) {
-        redirect("/signed-in/issuance?msg=offering_unknown_marketplace");
+        redirect(`${issuanceAt(slug)}?msg=offering_unknown_marketplace`);
       }
       if (cause instanceof InvalidRequestError || cause instanceof InvalidAmountError) {
-        redirect("/signed-in/issuance?msg=offering_invalid");
+        redirect(`${issuanceAt(slug)}?msg=offering_invalid`);
       }
       logDriverError("platform", "createOffering", cause);
-      redirect("/signed-in/issuance?msg=failed");
+      redirect(`${issuanceAt(slug)}?msg=failed`);
     }
 
-    redirect("/signed-in/issuance?msg=offering_created");
+    redirect(`${issuanceAt(slug)}?msg=offering_created`);
   }
 
   async function publish(formData: FormData) {
@@ -127,8 +129,7 @@ export function OfferingSection({
 
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+    const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
     // THE REQUIREMENT, STATED (SPEC-0005 W1): the issuer's switch and the
     // regime in words, both required. A post without either is told so in its
@@ -137,12 +138,12 @@ export function OfferingSection({
     const switched = formData.get("mediatorRequired");
     const reason = String(formData.get("mediatorRequirementReason") ?? "").trim();
     if ((switched !== "true" && switched !== "false") || reason === "") {
-      redirect("/signed-in/issuance?msg=offering_no_requirement");
+      redirect(`${issuanceAt(slug)}?msg=offering_no_requirement`);
     }
 
     try {
       await publishOffering({
-        tenantId: owned.id,
+        tenantId: desk.tenantId,
         actorUserId: actor.userId,
         offeringId: String(formData.get("offeringId") ?? ""),
         rulesetVersion: String(formData.get("rulesetVersion") ?? ""),
@@ -156,21 +157,21 @@ export function OfferingSection({
       // race the gate exists for — someone archived it between this page
       // rendering and this submit.
       if (cause instanceof RulesetNotSelectedError) {
-        redirect("/signed-in/issuance?msg=offering_no_ruleset");
+        redirect(`${issuanceAt(slug)}?msg=offering_no_ruleset`);
       }
       if (cause instanceof UnknownRulesetError) {
-        redirect("/signed-in/issuance?msg=offering_unknown_ruleset");
+        redirect(`${issuanceAt(slug)}?msg=offering_unknown_ruleset`);
       }
       if (cause instanceof RulesetNotSelectableError) {
-        redirect("/signed-in/issuance?msg=offering_ruleset_archived");
+        redirect(`${issuanceAt(slug)}?msg=offering_ruleset_archived`);
       }
-      if (cause instanceof SupplyExceededError) redirect("/signed-in/issuance?msg=offering_supply");
+      if (cause instanceof SupplyExceededError) redirect(`${issuanceAt(slug)}?msg=offering_supply`);
       // P42 — its own banner: a decision about a name, not a supply problem
       // and not a fault.
       if (cause instanceof OfferingNameTakenError) {
-        redirect("/signed-in/issuance?msg=offering_name_taken");
+        redirect(`${issuanceAt(slug)}?msg=offering_name_taken`);
       }
-      if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=offering_invalid");
+      if (cause instanceof InvalidRequestError) redirect(`${issuanceAt(slug)}?msg=offering_invalid`);
       // ADR-0012 invariant 4. Caught by name so it is logged as itself rather
       // than as an unrecognised driver error, but mapped to the generic banner
       // rather than its own: this page has no denomination picker, so every
@@ -203,13 +204,13 @@ export function OfferingSection({
         // a fault: pointing a refusal at it renders a decision as a system
         // wobble, which is the same conflation in the opposite direction.
         // Unreachable-and-correctly-classified beats reachable-and-miscast.
-        redirect("/signed-in/issuance?msg=offering_currency_mismatch");
+        redirect(`${issuanceAt(slug)}?msg=offering_currency_mismatch`);
       }
       logDriverError("platform", "publishOffering", cause);
-      redirect("/signed-in/issuance?msg=failed");
+      redirect(`${issuanceAt(slug)}?msg=failed`);
     }
 
-    redirect("/signed-in/issuance?msg=offering_published");
+    redirect(`${issuanceAt(slug)}?msg=offering_published`);
   }
 
   const assetName = (id: string) => assets.find((a) => a.id === id)?.name ?? "unknown asset";
@@ -270,11 +271,11 @@ export function OfferingSection({
               {/* THE WAY IN TO THE AUDIT SURFACE (SPEC-0003 step 6), and only
                   for a live offering: a draft has no orders, so a link there
                   leads to a not-found and teaches the operator that the feature
-                  is broken. The way in to beat 3 is on the signed-in page for
-                  the same reason — a screen nobody can reach is not a screen. */}
+                  is broken. The way in to beat 3 is on the desk for the same
+                  reason — a screen nobody can reach is not a screen. */}
               {offering.status !== "draft" ? (
                 <Link
-                  href={`/signed-in/orders/${offering.id}`}
+                  href={`/o/${encodeURIComponent(slug)}/offerings/${offering.id}`}
                   className="text-xs underline underline-offset-4"
                 >
                   Orders
@@ -282,6 +283,7 @@ export function OfferingSection({
               ) : null}
               {offering.status === "draft" ? (
                 <form action={publish} className="ml-auto flex items-center gap-2">
+                  <input type="hidden" name="slug" value={slug} />
                   <input type="hidden" name="offeringId" value={offering.id} />
                   {/* Per draft, not once for the section: two drafts may
                       legitimately publish under different rulesets, which is
@@ -350,13 +352,14 @@ export function OfferingSection({
       ) : marketplaces.length === 0 ? (
         <Blocked>
           Create a marketplace first — an offering is made somewhere.{" "}
-          <a href="/signed-in" className="underline underline-offset-4">
+          <a href={marketplacesAt(slug)} className="underline underline-offset-4">
             Back to marketplaces
           </a>
           .
         </Blocked>
       ) : (
         <form action={create} className="flex flex-col gap-3">
+          <input type="hidden" name="slug" value={slug} />
           <label htmlFor="assetId" className={labelClass}>
             Asset
           </label>

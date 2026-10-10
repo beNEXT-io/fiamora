@@ -35,7 +35,7 @@ import { z } from "zod";
  * of what a class IS, shared by both surfaces, so the investor page and the
  * issuance page cannot drift into disagreeing about what `fault` means.
  */
-import type { Tone } from "@/app/signed-in/issuance/_components/shared";
+import type { Tone } from "@/app/o/_components/shared";
 
 // EXPORTED so the error-vocabulary guard can read the live map rather than a
 // copy of it (issue #92). The zod enum below is already derived from it; the

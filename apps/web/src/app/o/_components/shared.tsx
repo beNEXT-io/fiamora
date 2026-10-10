@@ -11,7 +11,7 @@ import { z } from "zod";
 /**
  * Query params are request input, parsed like any other boundary.
  *
- * The same lesson as `signed-in/page.tsx`: indexing a plain object with an
+ * The same lesson as the marketplaces page's: indexing a plain object with an
  * unvalidated key reaches `Object.prototype`, so `?error=__proto__` returned a
  * non-string, React refused to render it, and the page 500'd.
  */

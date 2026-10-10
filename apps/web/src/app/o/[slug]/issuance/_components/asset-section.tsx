@@ -10,11 +10,10 @@ import {
   type LegalEntitySummary,
   UnknownLegalEntityError,
   createAsset,
-  getTenantForUser,
   listAssets,
 } from "@/modules/platform";
 import { ChainSeam, isRefusal, type ChainPanelView } from "@/modules/chain";
-import { ChainPanel } from "./chain-panel";
+import { ChainPanel } from "../../../_components/chain-panel";
 import {
   Banner,
   type BannerCode,
@@ -27,7 +26,8 @@ import {
   inputClass,
   labelClass,
   submitClass,
-} from "./shared";
+} from "../../../_components/shared";
+import { issuanceAt, issuanceRefused, operatorFrom } from "../../../_components/operator-form";
 
 /**
  * The chain's side of one asset row.
@@ -46,11 +46,14 @@ function ChainColumn({
   supply,
   chain,
   tokenize,
+  slug,
 }: {
   assetId: string;
   supply: bigint;
   chain: { code: string; onChainAssetId: number | null; burstState: string } | undefined;
   tokenize: (formData: FormData) => Promise<void>;
+  /** The operator, for the form's hidden field — the action reads it back from the form (desk chore 1). */
+  slug: string;
 }) {
   if (chain?.onChainAssetId != null) {
     return (
@@ -73,6 +76,7 @@ function ChainColumn({
 
   return (
     <form action={tokenize} className="flex w-full items-baseline gap-2">
+      <input type="hidden" name="slug" value={slug} />
       {/* EVERY VALUE FROM THE FORM, never closed over. A captured render value
           BINDS the action and Next then omits the `$ACTION_ID_…` field that
           `pnpm smoke` selects forms by — three occurrences in this repo.
@@ -135,6 +139,7 @@ export function AssetSection({
   chainAssets,
   chainPanels,
   msg,
+  slug,
 }: {
   assets: AssetSummary[];
   entities: LegalEntitySummary[];
@@ -143,22 +148,23 @@ export function AssetSection({
   /** The panel's read, per tokenized asset (C48). Postgres only. */
   chainPanels: Map<string, ChainPanelView | null>;
   msg: BannerCode | undefined;
+  /** The operator this page is for: rendered into every form's hidden field, and read back by each action from the form — never from this prop, which would bind the action (desk chore 1). */
+  slug: string;
 }) {
   async function create(formData: FormData) {
     "use server";
 
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+    const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
     const supply = String(formData.get("totalSupply") ?? "");
-    if (!isStorableTokenCount(supply)) redirect("/signed-in/issuance?msg=asset_invalid");
+    if (!isStorableTokenCount(supply)) redirect(`${issuanceAt(slug)}?msg=asset_invalid`);
 
     let created: boolean;
     try {
       const result = await createAsset({
-        tenantId: owned.id,
+        tenantId: desk.tenantId,
         actorUserId: actor.userId,
         legalEntityId: String(formData.get("legalEntityId") ?? ""),
         name: String(formData.get("name") ?? ""),
@@ -169,20 +175,20 @@ export function AssetSection({
       });
       created = result.created;
     } catch (cause) {
-      if (cause instanceof AssetNameTaken) redirect("/signed-in/issuance?msg=asset_name_taken");
+      if (cause instanceof AssetNameTaken) redirect(`${issuanceAt(slug)}?msg=asset_name_taken`);
       // Ruling 21: refused at declaration, and the banner names the ceiling.
       if (cause instanceof AssetSupplyAboveCeilingError) {
-        redirect("/signed-in/issuance?msg=asset_supply_ceiling");
+        redirect(`${issuanceAt(slug)}?msg=asset_supply_ceiling`);
       }
       if (cause instanceof UnknownLegalEntityError) {
-        redirect("/signed-in/issuance?msg=asset_unknown_entity");
+        redirect(`${issuanceAt(slug)}?msg=asset_unknown_entity`);
       }
-      if (cause instanceof InvalidRequestError) redirect("/signed-in/issuance?msg=asset_invalid");
+      if (cause instanceof InvalidRequestError) redirect(`${issuanceAt(slug)}?msg=asset_invalid`);
       logDriverError("platform", "createAsset", cause);
-      redirect("/signed-in/issuance?msg=failed");
+      redirect(`${issuanceAt(slug)}?msg=failed`);
     }
 
-    redirect(`/signed-in/issuance?msg=${created ? "asset_created" : "asset_exists"}`);
+    redirect(`${issuanceAt(slug)}?msg=${created ? "asset_created" : "asset_exists"}`);
   }
 
   /**
@@ -209,8 +215,7 @@ export function AssetSection({
 
     const actor = await getSession();
     if (!actor) redirect("/sign-in");
-    const owned = await getTenantForUser(actor.userId);
-    if (!owned) redirect("/signed-in/issuance?msg=no_tenant");
+    const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
 
     const assetId = String(formData.get("tokenizeAssetId") ?? "");
 
@@ -235,15 +240,15 @@ export function AssetSection({
     //
     // So it comes from the asset, inside this tenant's own RLS scope. Iron rule
     // 2's shape exactly — derive it, do not accept it.
-    const asset = (await listAssets(owned.id)).find((a) => a.id === assetId);
-    if (!asset) redirect("/signed-in/issuance?msg=asset_tokenize_unknown");
+    const asset = (await listAssets(desk.tenantId)).find((a) => a.id === assetId);
+    if (!asset) redirect(`${issuanceAt(slug)}?msg=asset_tokenize_unknown`);
 
     // THE WHOLE SUPPLY, from the row (ruling 21). The chain mints exactly what
     // the domain declares — offerings allocate from this same number, so a
     // partial mint would create offering capacity that cannot settle.
     const seam = new ChainSeam();
     const outcome = await seam.tokenize(
-      { tenantId: owned.id, assetId },
+      { tenantId: desk.tenantId, assetId },
       asset.totalSupply,
       asset.legalEntityId,
     );
@@ -260,15 +265,15 @@ export function AssetSection({
       // are visible to the scan, so the orphan check covers them and a code
       // renamed in one place fails rather than 404-ing a banner.
       if (outcome.code === "SupplyAboveCeiling") {
-        redirect("/signed-in/issuance?msg=asset_tokenize_ceiling");
+        redirect(`${issuanceAt(slug)}?msg=asset_tokenize_ceiling`);
       }
       if (outcome.code === "AlreadyTokenized") {
-        redirect("/signed-in/issuance?msg=asset_tokenize_already");
+        redirect(`${issuanceAt(slug)}?msg=asset_tokenize_already`);
       }
-      redirect("/signed-in/issuance?msg=asset_tokenize_supply");
+      redirect(`${issuanceAt(slug)}?msg=asset_tokenize_supply`);
     }
 
-    redirect("/signed-in/issuance?msg=asset_tokenize_queued");
+    redirect(`${issuanceAt(slug)}?msg=asset_tokenize_queued`);
   }
 
   // One issuer means no choice to make; two or more means the form must not
@@ -333,6 +338,7 @@ export function AssetSection({
                         supply={asset.totalSupply}
                         chain={chainAssets.get(asset.id)}
                         tokenize={tokenize}
+                        slug={slug}
                       />
 
                       {/* THE PANEL (C48), on the asset it describes. Operator
@@ -355,6 +361,7 @@ export function AssetSection({
         <Blocked>Record a legal entity first — an asset is issued by someone.</Blocked>
       ) : (
         <form action={create} className="flex flex-col gap-3">
+          <input type="hidden" name="slug" value={slug} />
           <label htmlFor="legalEntityId" className={labelClass}>
             Issued by
           </label>

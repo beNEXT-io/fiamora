@@ -4,7 +4,7 @@
  * A seat is (person, asset, role), granted and revocable, inside one tenant.
  * The desk's route names the tenant, the session proves the person, and
  * `resolveDesk` proves a seat or a membership THERE before `withTenant` runs.
- * The assumption being retired is `getTenantForUser`'s `.limit(1)` — "the
+ * The assumption being retired is the legacy resolver's `.limit(1)` — "the
  * person's tenant is the first one a membership names" — so every test here
  * plants the row that assumption would reach, and asserts the answer it must
  * not give.
@@ -15,6 +15,11 @@
  * seats are planted per test (`beforeEach`) rather than once: before 0056 each
  * test fails BY NAME on the missing relation, instead of the whole file
  * failing once in a hook and reporting its tests as skipped.
+ *
+ * EDITED ONCE, BY THE ARCHITECT'S WORD (desk chore 1, its order's addendum 1,
+ * item 10): the legacy resolver is gone with the pages it served, so decoy 10
+ * no longer asks it to answer as it did — it asks that it is gone: exported by
+ * nothing, called by no tracked source. Nothing else here changed.
  *
  * THIS FILE'S OWN NAMESPACE (rule 27): every id begins `5ea75ea7-`, every slug
  * `seats-test-`, every address ends `@seats-test.invalid`. It is the design
@@ -45,7 +50,6 @@ import {
   type Desk,
   DeskRefusal,
   deskSentence,
-  getTenantForUser,
   listDeskLines,
   resolveDesk,
 } from "../index";
@@ -741,37 +745,24 @@ describe("the desk's lines — what /o/[slug]/desk renders by", () => {
 });
 
 describe("the legacy path", () => {
-  it("10 · the legacy path is untouched — the old resolver answers as it did, and nothing new calls it", async () => {
-    expect(await getTenantForUser(PERSON.founder)).toEqual({
-      id: TENANT.legacy,
-      name: "Seats Test Legacy Ltd",
-      slug: SLUG.legacy,
-    });
-    expect(await getTenantForUser(PERSON.nobody)).toBeNull();
+  it("10 · the legacy path is gone — the old resolver is exported by nothing and called by no tracked source (desk chore 1)", async () => {
+    // Its name, built from parts so this file does not name it.
+    const legacy = ["get", "Tenant", "For", "User"].join("");
 
-    // NO NEW CODE CALLS IT. Asked of the tracked tree, comments stripped: the
-    // callers are the legacy pages C1c re-homes, by name, and `platform` names
-    // it once — where it is defined.
-    const mentions = new Map<string, number>();
+    // NOT EXPORTED: asked of the module itself, not of a list of its exports.
+    const platform = await import("../index");
+    expect(legacy in platform, "platform exports the legacy resolver").toBe(false);
+
+    // CALLED BY NOTHING. Asked of the tracked tree, comments stripped, tests
+    // set aside as before: a mention in a history comment is not a caller.
+    const pattern = new RegExp(`\\b${legacy}\\b`);
+    const callers: string[] = [];
     for (const file of trackedSourceFiles()) {
       const relative = path.relative(REPO_ROOT, file);
       if (relative.includes("__tests__")) continue;
-      const found = code(readFileSync(file, "utf8")).match(/\bgetTenantForUser\b/g)?.length ?? 0;
-      if (found > 0) mentions.set(relative, found);
+      if (pattern.test(code(readFileSync(file, "utf8")))) callers.push(relative);
     }
-    const platform = "apps/web/src/modules/platform/index.ts";
-    expect(mentions.get(platform), "defined once in platform, and called from nowhere inside it").toBe(1);
-    expect([...mentions.keys()].filter((file) => file !== platform).sort()).toEqual([
-      "apps/web/src/app/signed-in/issuance/_components/asset-section.tsx",
-      "apps/web/src/app/signed-in/issuance/_components/invitation-section.tsx",
-      "apps/web/src/app/signed-in/issuance/_components/legal-entity-section.tsx",
-      "apps/web/src/app/signed-in/issuance/_components/offering-section.tsx",
-      "apps/web/src/app/signed-in/issuance/_components/ruleset-section.tsx",
-      "apps/web/src/app/signed-in/issuance/page.tsx",
-      "apps/web/src/app/signed-in/orders/[offeringId]/page.tsx",
-      "apps/web/src/app/signed-in/orders/detail/[orderId]/page.tsx",
-      "apps/web/src/app/signed-in/page.tsx",
-    ]);
+    expect(callers, "tracked sources naming the legacy resolver").toEqual([]);
   });
 });
 

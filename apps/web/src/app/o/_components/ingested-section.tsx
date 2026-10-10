@@ -178,12 +178,15 @@ export function IngestedSection({
   judged,
   refuse,
   msg,
+  slug,
 }: {
   settlements: readonly IngestedForRefusal[];
   /** The history beside the queue — judged, with the grounds (PR 9a, item 1). */
   judged: readonly JudgedExternal[];
   refuse: (formData: FormData) => Promise<void>;
   msg: BannerCode | undefined;
+  /** The operator, for the refusal form's hidden field — the action reads it back from the form (desk chore 1). */
+  slug: string;
 }) {
   return (
     <section className="flex flex-col gap-3">
@@ -294,6 +297,7 @@ export function IngestedSection({
                     is part of the PAGE's namespace, not just its form's, and a
                     generic name is how the tokenize field collided with the
                     offering select. */}
+                <input type="hidden" name="slug" value={slug} />
                 <input type="hidden" name="refuseSettlementId" value={s.id} />
                 <button
                   type="submit"
