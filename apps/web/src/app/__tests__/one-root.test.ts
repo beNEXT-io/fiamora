@@ -25,7 +25,11 @@ import { REPO_ROOT, SRC } from "@/test/source-scan";
  * THE NEEDLES ARE BUILT FROM PARTS, so this file does not match itself. Three:
  * the path, and the bare segment quoted either way — `path.join(SRC, "app",
  * …)` spells the old directory with no slash at all, and two files did
- * (addendum 1, items 11 and 14).
+ * (addendum 1, items 11 and 14). ONE WAY IT CANNOT SEE: the segment spelled
+ * inside a regular expression, beside regex punctuation rather than a slash
+ * or a quote — the harness's inline-redirect pattern was such a line until
+ * desk chore 1's commit 5, found in the architect's audit; the bare word is
+ * not a needle, because it reads eleven lines of prose.
  *
  * THE WALK IS PINNED TO BOTH SCOPES. A walk narrowed to one of them would find
  * nothing in the other and pass; so each scope's own sentinel must be in the

@@ -276,7 +276,8 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
     if (header) return { status: response.status, location: header, cookies };
 
     const text = await response.text();
-    const inline = text.match(/\/(?:signed-in(?:\/issuance)?|sign-in)\?[a-z_0-9=&]+/);
+    // The addresses the actions redirect to: an operator's issuance or marketplaces page, or sign-in (desk chore 1).
+    const inline = text.match(/\/(?:o\/[a-z0-9-]+\/(?:issuance|marketplaces)|sign-in)\?[a-z_0-9=&]+/);
     if (inline) return { status: response.status, location: inline[0], cookies };
     throw new Error(`the form at ${formUrl} returned ${response.status} with no redirect`);
   }
