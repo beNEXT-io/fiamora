@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { readInviteHop } from "@/app/_lib/invite-cookie";
 import { getSession } from "@/auth";
 import { displayNameOf, listStanding } from "@/modules/platform";
 import { DeskHeader } from "./_components/desk-header";
@@ -17,8 +18,16 @@ import { CHOOSER_WORDS, standingLine } from "./_components/words";
  * READ FROM THE PERSON'S OWN ROWS and nothing else (`listStanding`): every
  * tenant under its own context, all of them whatever this page then shows,
  * so what is asked of the database is a function of the person and never of
- * the request. A person with nothing in either list is sent to the legacy
- * page, where sign-in would have provisioned them a tenant.
+ * the request.
+ *
+ * NOTHING IN EITHER LIST is a page, not a redirect (desk chore 1): one
+ * sentence, status 200, so no two pages can send a person to each other. The
+ * common case is an invitee whose sign-in finished before their redemption
+ * did, or whose redemption was refused — they hold a session and nothing
+ * else — so when the hop cookie names a venue, the page offers the way back
+ * to it (addendum 1, item 3). The SLUG, never the hop: the token beside it
+ * admits its holder to a venue and goes into no markup and no prop. The hop
+ * is read only here, so a person with standing never pays for the cookie read.
  *
  * PLAIN ANCHORS rather than `next/link`: a chooser is a full navigation to
  * another surface, and a page with no client JavaScript renders as a function
@@ -35,8 +44,25 @@ export default async function ChooserPage() {
   if (!session) redirect("/sign-in");
 
   const standing = await listStanding(session.userId);
-  if (standing.operators.length === 0 && standing.venues.length === 0) redirect("/signed-in");
   const displayName = await displayNameOf(session.userId);
+
+  if (standing.operators.length === 0 && standing.venues.length === 0) {
+    const venue = (await readInviteHop())?.slug ?? null;
+    return (
+      <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-4 p-8">
+        <DeskHeader title={displayName ?? session.email} person={displayName ? session.email : null} />
+        <p className="mt-4 text-sm text-neutral-600">{CHOOSER_WORDS.nothing}</p>
+        {venue ? (
+          <a
+            href={`/m/${encodeURIComponent(venue)}/invest`}
+            className="rounded border border-neutral-300 p-3 text-sm underline underline-offset-4"
+          >
+            {`${CHOOSER_WORDS.continueTo} /m/${venue}`}
+          </a>
+        ) : null}
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-4 p-8">

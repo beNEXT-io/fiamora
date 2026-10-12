@@ -43,7 +43,7 @@ import { AUDIT_REFUSALS, type AuditView, decidedEventReference, readAudit, recor
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { SRC, code, filesMatching } from "@/test/source-scan";
-import { truncate } from "@/app/signed-in/issuance/_components/shared";
+import { truncate } from "../_components/shared";
 import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));

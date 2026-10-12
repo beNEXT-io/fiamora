@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SRC, code, sourceFiles } from "@/test/source-scan";
 import { SERVER_ERROR_SENTINEL, logRefusal, logServerError } from "@/log";
-import { BANNERS } from "@/app/signed-in/issuance/_components/shared";
+import { BANNERS } from "@/app/o/_components/shared";
 import { MESSAGES } from "@/app/m/[slug]/invest/_components/messages";
 
 /*
@@ -216,7 +216,7 @@ describe("issue #92: the platform's two error voices", () => {
   describe("every class renders as itself", () => {
     it("gives the three tones three distinct renderings, on both surfaces", async () => {
       for (const file of [
-        path.join(SRC, "app", "signed-in", "issuance", "_components", "shared.tsx"),
+        path.join(SRC, "app", "o", "_components", "shared.tsx"),
         path.join(SRC, "app", "m", "[slug]", "invest", "_components", "messages.tsx"),
       ]) {
         const contents = code(await readFile(file, "utf8"));

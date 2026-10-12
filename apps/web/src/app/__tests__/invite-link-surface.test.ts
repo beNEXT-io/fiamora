@@ -6,7 +6,7 @@ import {
   absoluteIssuedInviteLink,
   maskIssuedInviteLink,
 } from "@/app/_lib/invite-link-display";
-import { INVITE_LINK_ROUTE } from "@/app/signed-in/issuance/_components/copy-invite-link";
+import { INVITE_LINK_ROUTE } from "@/app/o/[slug]/issuance/_components/copy-invite-link";
 
 /**
  * P43 — THE INVITE LINK IS NOT A BARE SECRET ON THE PAGE.
@@ -69,7 +69,7 @@ describe("the issued invitation link's display (P43)", () => {
   it("gives the copy control no props to leak through", () => {
     const source = code(
       readFileSync(
-        path.join(SRC, "app", "signed-in", "issuance", "_components", "copy-invite-link.tsx"),
+        path.join(SRC, "app", "o", "[slug]", "issuance", "_components", "copy-invite-link.tsx"),
         "utf8",
       ),
     );
@@ -77,7 +77,7 @@ describe("the issued invitation link's display (P43)", () => {
     // And the section that renders it passes it nothing: the element is bare.
     const section = code(
       readFileSync(
-        path.join(SRC, "app", "signed-in", "issuance", "_components", "invitation-section.tsx"),
+        path.join(SRC, "app", "o", "[slug]", "issuance", "_components", "invitation-section.tsx"),
         "utf8",
       ),
     );

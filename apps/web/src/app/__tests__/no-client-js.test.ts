@@ -41,10 +41,10 @@ import { SRC, code, filesMatching } from "@/test/source-scan";
  * later slice takes more of it, deliberately, one entry at a time.
  */
 const ENHANCEMENTS: Record<string, string> = {
-  "app/signed-in/issuance/_components/clear-flash.tsx":
+  "app/o/[slug]/issuance/_components/clear-flash.tsx":
     "takes a shown ?msg= back out of the URL after the banner renders; without it " +
     "the flash re-shows on reload, which is the pre-P41 behaviour and nothing more",
-  "app/signed-in/issuance/_components/copy-invite-link.tsx":
+  "app/o/[slug]/issuance/_components/copy-invite-link.tsx":
     "fetches the issued invitation link on click and copies it; without it the " +
     "control is a plain link to the route that answers with the link",
 };

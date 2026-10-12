@@ -28,8 +28,9 @@ import { hardenedCookie } from "@/auth/cookie";
  * journey it belongs to ended.
  *
  * IT CARRIES THE VENUE TOO, and that is what lets sign-in send the invitee back
- * where they were going. Without it the invite branch redirected to `/signed-in`
- * — the issuer's surface — and the journey dead-ended there with no route back.
+ * where they were going. Without it the invite branch redirected to the legacy
+ * issuer page (retired in desk chore 1) and the journey dead-ended there with no
+ * route back.
  * Smoke never saw it, because smoke drives the next hop by hand.
  *
  * THE VENUE IS NOT DERIVED FROM THE TOKEN, and the reason is the design's own.

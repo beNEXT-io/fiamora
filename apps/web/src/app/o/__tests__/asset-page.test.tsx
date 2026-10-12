@@ -29,6 +29,13 @@
  * panel's presence and absence are both proven; A's offering is live and B's
  * a draft, so a list that read the sibling's row would say so.
  *
+ * DESK CHORE 1 (its order's addendum 1, item 9): the issuance link renders
+ * only for the operator's owner or an admin — Martin owns Halford Demo here,
+ * as the fixture has him, and holds only his issuer seat at ABC, so C's Issue
+ * tab is the seat-only reader's, with no link to a page that refuses him —
+ * and points inside the desk; a live offering on the Issue tab is a link to
+ * its orders, a draft is not.
+ *
  * This file's own namespace (rule 27): ids `a55e7a9e-…`, slugs
  * `c1c-asset-page-…`, addresses `…@c1c-asset-page.invalid`, the chain code
  * `C1CPAGE`, asset names with a `C1c Page ` prefix.
@@ -201,7 +208,13 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     for (const [name, userId] of Object.entries(PERSON) as [keyof typeof PERSON, string][]) {
       await owner.query(`insert into users (id, email, display_name) values ($1, $2, $3)`, [userId, EMAIL[name], DISPLAY[name]]);
     }
-    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [TENANT.abc, PERSON.ade]);
+    // Ade owns ABC; Martin owns Halford Demo (desk chore 1 — the fixture's shape) and is only a seat at ABC.
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner'), ($3, $4, 'owner')`, [
+      TENANT.abc,
+      PERSON.ade,
+      TENANT.halford,
+      PERSON.martin,
+    ]);
     await owner.query(
       `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
        values ($1, $2, 'C1c Page Walkthrough Holdings Ltd', 'company', 'GB', 'C1CP0001'),
@@ -446,7 +459,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     expect(a).toContain(`Seats on this asset: ${EMAIL.martin} · issuer, mediator · Tom T. · auditor`);
   });
 
-  it("7 · the Issue tab reads the facts, the chain panel only when tokenised, the offerings of this asset only, and the one link to the issuance page", async () => {
+  it("7 · the Issue tab reads the facts, the chain panel only when tokenised, the offerings of this asset only — a live one a link to its orders — and, for the owner, the one link to the issuance page inside the desk", async () => {
     // B, tokenised: the facts line, the panel, B's offering and not A's.
     const b = await open("martin", SLUG.halford, ASSET.b);
     const saidB = words(b);
@@ -459,7 +472,9 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     expect(saidB).toContain(`C1c Page B Tranche · ${VENUE.name} · draft`);
     expect(b).not.toContain("C1c Page A Tranche");
     expect(saidB).toContain(ISSUANCE_LINK);
-    expect(anchors(b)).toContainEqual(["/signed-in/issuance", ISSUANCE_LINK]);
+    expect(anchors(b)).toContainEqual([`/o/${SLUG.halford}/issuance`, ISSUANCE_LINK]);
+    // A draft has no orders: its line is not a link.
+    expect(anchors(b).filter(([, text]) => text.startsWith("C1c Page B Tranche"))).toEqual([]);
 
     // A, not tokenised: no panel; A's offering and not B's.
     const a = await open("martin", SLUG.halford, ASSET.a);
@@ -469,6 +484,11 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     // PLANTED WITHOUT W1's COLUMNS, as every offering stood when 0058 ran: "not required (before W1)".
     expect(saidA).toContain(`C1c Page A Tranche · ${VENUE.name} · live · mediator: not required (before W1)`);
     expect(a).not.toContain("C1c Page B Tranche");
+    // A LIVE OFFERING IS A LINK TO ITS ORDERS (addendum 1, item 9): the issuer seat's way to the page that admits it.
+    expect(anchors(a)).toContainEqual([
+      `/o/${SLUG.halford}/offerings/${OFFERING.a}`,
+      `C1c Page A Tranche · ${VENUE.name} · live · mediator: not required (before W1)`,
+    ]);
 
     // C, under ABC's desk: no offerings yet, said so; no panel.
     const c = await open("martin", SLUG.abc, ASSET.c);
@@ -477,16 +497,20 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     expect(saidC).toContain("Offerings: none yet");
     expect(c).not.toContain("Chain asset id");
     expect(c).not.toContain("Tranche");
+    // Martin holds only his issuer seat at ABC: no link to an issuance page that would refuse him.
+    expect(saidC).not.toContain(ISSUANCE_LINK);
+    expect(anchors(c).filter(([href]) => href.includes("/issuance"))).toEqual([]);
 
     // THE NEGATIVE SWEEP: nothing of the other operator, and no id this file
     // planted but the page's own asset in its own address.
+    // A's own live offering is in its own link (desk chore 1).
     for (const [html, own] of [
-      [b, ASSET.b],
-      [a, ASSET.a],
+      [b, [ASSET.b]],
+      [a, [ASSET.a, OFFERING.a]],
     ] as const) {
       expect(html).not.toContain("Cinecity");
       expect(html).not.toContain(NAME.abc);
-      expect(html.replaceAll(own, "")).not.toContain("a55e7a9e-");
+      expect(own.reduce((rest, ownId) => rest.replaceAll(ownId, ""), html)).not.toContain("a55e7a9e-");
     }
     expect(c).not.toContain("Walkthrough");
     expect(c).not.toContain("Riverside");

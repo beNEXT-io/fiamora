@@ -162,6 +162,12 @@ async function submitForm(page, field, value) {
   await page.locator(`form:has(${field}) button[type="submit"]`).first().click();
 }
 
+/**
+ * The provisioned operator's issuance page, learned from where sign-in landed
+ * (desk chore 1): the landing is `/o/<slug>/desk`, and the page is beside it.
+ */
+let issuancePath = "";
+
 async function signIn() {
   const page = await browser.newPage({ ignoreHTTPSErrors: true });
 
@@ -183,15 +189,17 @@ async function signIn() {
 
   await submitForm(page, 'input[name="code"]', await waitForCode(cursor));
   await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"), { timeout: 15_000 });
-  // Settle before navigating away: sign-in lands on /signed-in via a redirect,
-  // and a `goto` issued while that is still in flight is cancelled by it.
+  // Settle before navigating away: sign-in lands on the provisioned
+  // operator's desk via a redirect (desk chore 1), and a `goto` issued while
+  // that is still in flight is cancelled by it.
   await page.waitForLoadState("networkidle");
 
   assert(
-    page.url().includes("/signed-in"),
-    `after the code, WebKit was at ${page.url()} rather than /signed-in — ` +
+    /^\/o\/[^/]+\/desk$/.test(new URL(page.url()).pathname),
+    `after the code, WebKit was at ${page.url()} rather than its desk — ` +
       "the session cookie was almost certainly dropped",
   );
+  issuancePath = new URL(page.url()).pathname.replace(/\/desk$/, "/issuance");
   log("signed in end to end, in WebKit, over https");
   return page;
 }
@@ -221,7 +229,7 @@ async function assertSignedInSurface(page) {
   // One retry is enough — this is a race with a redirect, not a flaky server.
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await page.goto(`${ORIGIN}/signed-in/issuance`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${ORIGIN}${issuancePath}`, { waitUntil: "domcontentloaded" });
       break;
     } catch (error) {
       if (attempt >= 3) throw error;
@@ -257,7 +265,7 @@ async function assertFlashClears(page) {
   const banner = "Offering drafted. Publish it when the terms are right.";
   const cleared = () => page.waitForFunction(() => !window.location.search.includes("msg="), null, { timeout: 15_000 });
 
-  await page.goto(`${ORIGIN}/signed-in/issuance?msg=offering_created`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${ORIGIN}${issuancePath}?msg=offering_created`, { waitUntil: "domcontentloaded" });
   await page.getByText(banner).waitFor({ timeout: 15_000 });
   await cleared();
   assert(!page.url().includes("msg="), `the flash code stayed in the URL: ${page.url()}`);

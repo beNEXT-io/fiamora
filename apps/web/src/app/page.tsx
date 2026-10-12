@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { getSession } from "@/auth";
+import { landingFor } from "@/modules/platform";
 
 /**
  * The root is a signpost, not a page.
@@ -16,7 +17,9 @@ import { getSession } from "@/auth";
  * — and offerings are never anonymously viewable at all (ADR-0013: showing
  * deals to anonymous visitors is a financial promotion under s21 FSMA). So the
  * root has nothing of its own to say yet, and the honest thing for it to do is
- * send people where they were going.
+ * send people where they were going: a session where its standing lands it —
+ * its desk, the chooser, its venue — through the one function sign-in uses
+ * (desk chore 1), and no session to sign in.
  *
  * IT DOES NOT RENEW, and no longer needs a sentence explaining which helper it
  * declined to call. Renewal moved to middleware, which is the only context that
@@ -26,5 +29,5 @@ import { getSession } from "@/auth";
  */
 export default async function Home() {
   const session = await getSession();
-  redirect(session ? "/signed-in" : "/sign-in");
+  redirect(session ? await landingFor(session.userId) : "/sign-in");
 }

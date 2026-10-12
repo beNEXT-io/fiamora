@@ -276,7 +276,8 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
     if (header) return { status: response.status, location: header, cookies };
 
     const text = await response.text();
-    const inline = text.match(/\/(?:signed-in(?:\/issuance)?|sign-in)\?[a-z_0-9=&]+/);
+    // The addresses the actions redirect to: an operator's issuance or marketplaces page, or sign-in (desk chore 1).
+    const inline = text.match(/\/(?:o\/[a-z0-9-]+\/(?:issuance|marketplaces)|sign-in)\?[a-z_0-9=&]+/);
     if (inline) return { status: response.status, location: inline[0], cookies };
     throw new Error(`the form at ${formUrl} returned ${response.status} with no redirect`);
   }
@@ -305,7 +306,11 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
     throw new Error("no sign-in code appeared in the server output within 30s");
   }
 
-  /** Drives both sign-in steps for `address` and returns its session cookie. */
+  /**
+   * Drives both sign-in steps for `address` and returns its session cookie and
+   * where the completion sent it — the `Location` is how a caller learns the
+   * slug of a desk sign-in just provisioned (desk chore 1, addendum 1 item 2).
+   */
   async function signInAs(address) {
     const from = readOutput().length;
     const form = await (await fetch(`${origin}/sign-in`)).text();
@@ -323,7 +328,7 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
     const completed = await submitForm(codeForm, pendingValue, { code });
     const session = cookieNamed(completed.cookies, "fiamora_session");
     assert(session !== undefined, `no session cookie issued for ${address}`);
-    return session.split(";")[0];
+    return { cookie: session.split(";")[0], location: completed.location };
   }
   return { waitForBoot, submitForm, cookieNamed, waitForCode, signInAs };
 }

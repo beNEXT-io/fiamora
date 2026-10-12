@@ -229,49 +229,6 @@ export interface ProvisionTenantResult {
   created: boolean;
 }
 
-export interface TenantSummary {
-  id: string;
-  name: string;
-  slug: string;
-}
-
-/**
- * The tenant a user belongs to, derived from their membership.
- *
- * This is the ONLY way tenant context is established for a request (A3, iron
- * rule #2). Nothing accepts a tenant id from a header, body or query param —
- * there is deliberately no parameter here to forge.
- */
-export async function getTenantForUser(userId: string): Promise<TenantSummary | null> {
-  const input = parse(z.string().uuid(), userId);
-
-  // withUser, not db: `memberships` is RLS-scoped by tenant_id, so a user's own
-  // membership is invisible until tenant context exists — and that context is
-  // precisely what this function is trying to establish (migration 0004).
-  const rows = await withUser(input, (tx) =>
-    tx
-      .select({ tenantId: memberships.tenantId })
-      .from(memberships)
-      .where(eq(memberships.userId, input))
-      .limit(1),
-  );
-
-  const membership = rows[0];
-  if (!membership) return null;
-
-  // Reading the tenant row itself needs tenant context: `tenants` is policied
-  // on its own id (see the 0001 migration), so without this the row is
-  // invisible even to its owner.
-  return withTenant(membership.tenantId, async (tx) => {
-    const found = await tx
-      .select({ id: tenants.id, name: tenants.name, slug: tenants.slug })
-      .from(tenants)
-      .where(eq(tenants.id, membership.tenantId))
-      .limit(1);
-    return found[0] ?? null;
-  });
-}
-
 /**
  * Provisions a tenant and owner membership on first sign-in, idempotently (A2).
  *
@@ -289,9 +246,9 @@ export async function getTenantForUser(userId: string): Promise<TenantSummary | 
 export async function provisionTenantForUser(request: unknown): Promise<ProvisionTenantResult> {
   const input = parse(provisionSchema, request);
 
-  // Same self-read as getTenantForUser: without app.user_id this returns zero
-  // rows even when a membership exists, and provisioning would create a second
-  // tenant on every sign-in.
+  // The self-read under the person's own context (migration 0004): without
+  // app.user_id this returns zero rows even when a membership exists, and
+  // provisioning would create a second tenant on every sign-in.
   const existing = await withUser(input.userId, (tx) =>
     tx
       .select({ tenantId: memberships.tenantId })
@@ -319,8 +276,8 @@ export async function provisionTenantForUser(request: unknown): Promise<Provisio
 }
 
 /**
- * Records `TenantCreated`, and is safe — required, in fact — to call on EVERY
- * sign-in rather than only when the tenant was just created.
+ * Records `TenantCreated`, idempotently: a deterministic reference, so a second
+ * call for the same tenant writes nothing.
  *
  * `recordEvent` commits in its own transaction (modules/README rule 3), so a
  * crash between provisioning and the event is possible. The tempting repair is
@@ -329,8 +286,13 @@ export async function provisionTenantForUser(request: unknown): Promise<Provisio
  * The tenant would then exist forever with no creation record, which is exactly
  * the audit gap ADR-0005 exists to close.
  *
- * Calling it unconditionally with a deterministic reference means a normal
- * sign-in de-duplicates and a missed event is repaired by the next one.
+ * NOTHING REPAIRS THAT GAP TODAY (the charter's R-1). Sign-in's fork calls this
+ * only for a person with no standing at all — the one it has just provisioned
+ * — so a person whose event was lost holds the owner membership on their next
+ * sign-in, lands on that desk, and never reaches this call. The real fix is
+ * the event written inside the provisioning transaction; its vehicle is R1,
+ * the console that owns tenant creation (desk chore 1 withdrew this docblock's
+ * old "repaired by the next one").
  */
 export async function recordTenantCreated(input: {
   tenantId: string;
@@ -381,6 +343,14 @@ export interface Desk {
 export const NO_SEAT_HERE = "You hold no seat here.";
 
 /**
+ * The operator's own pages' refusal (desk chore 1, §4.3): the issuance and
+ * marketplaces pages, an offering's orders and an order's evidence. One
+ * sentence for every reason — no standing at the slug, the wrong role, the
+ * wrong seat, nothing there — so it is true in each case and names nothing.
+ */
+export const OWNER_OR_ADMIN_ONLY = "This page belongs to the operator's owner or an admin.";
+
+/**
  * Thrown when a person has no seat and no membership at the operator a route
  * names — or when the route names no operator at all.
  *
@@ -405,11 +375,18 @@ const strongest = (roles: MembershipRole[]): MembershipRole | null =>
  * (SPEC-0005 C1a; `docs/specs/SPEC-0005-seat-model.md` §3).
  *
  * THE ROUTE NAMES THE TENANT; THE SESSION PROVES THE PERSON; THIS PROVES THE
- * SEAT OR THE MEMBERSHIP — and only then may `withTenant` run. It replaces
- * "the person's tenant is the first one a membership names" (the legacy
- * resolver above, which stays for the legacy pages and is called by nothing
- * new): a person may hold seats in several tenants, and the request says
- * which.
+ * SEAT OR THE MEMBERSHIP — and only then may `withTenant` run. It replaced
+ * "the person's tenant is the first one a membership names" — the legacy
+ * resolver, gone with the pages it served in desk chore 1: a person may hold
+ * seats in several tenants, and the request says which.
+ *
+ * THIS IS HOW TENANT CONTEXT IS ESTABLISHED FOR A REQUEST ON THE DESK (A3,
+ * iron rule #2; the sentence the legacy resolver carried, moved here in desk
+ * chore 1). Nothing accepts a tenant id from a header, a body or a query
+ * parameter: the slug the URL or a form carries is compared with the slugs of
+ * the person's own standing, never trusted, and the tenant is found among
+ * their rows. Every page and action on the desk binds its tenant this way —
+ * through this, or `ownerOrAdminDesk` and `admitIssuerOrAdmin` over it.
  *
  *   1. Under `withUser` ALONE, the person's live seats and their memberships.
  *      The self-read policies (0056, 0006) are what make that lawful before
@@ -790,16 +767,35 @@ export async function listStanding(userId: string): Promise<Standing> {
   };
 }
 
-/** Where sign-in lands a person: a desk, the chooser, a venue, or the legacy page. */
-export type Landing = "/o" | "/signed-in" | `/o/${string}/desk` | `/m/${string}`;
+/** Where sign-in lands a person: a desk, the chooser, or a venue (desk chore 1: there is no fourth). */
+export type Landing = "/o" | `/o/${string}/desk` | `/m/${string}`;
+
+/**
+ * Where a standing already read lands its person — or NULL FOR NONE AT ALL
+ * (desk chore 1, addendum 1 item 13). Pure: the caller read the standing, so
+ * sign-in's fork can read it once and decide from it — provision on null,
+ * land on anything else — and the two answers cannot come from two reads.
+ */
+export function landingOf(standing: Standing): Landing | null {
+  const { operators, venues } = standing;
+  const [operator] = operators;
+  if (operator && operators.length === 1) return `/o/${encodeURIComponent(operator.slug)}/desk`;
+  if (operators.length > 1) return "/o";
+  const [venue] = venues;
+  if (venue && venues.length === 1) return `/m/${encodeURIComponent(venue.slug)}`;
+  if (venues.length > 1) return "/o";
+  return null;
+}
 
 /**
  * Where sign-in lands a person (SPEC-0005 C1b, the brief's rule): any seat or
  * membership at exactly one operator → that desk; at several → the chooser;
  * none, but a participation on exactly one venue → that venue; on several →
- * the chooser; nothing at all → the legacy page, where sign-in provisions a
- * tenant as it always has. One function, used by sign-in's completion and by
- * `/sign-in`'s "already signed in" redirect, so the two cannot disagree.
+ * the chooser; nothing at all → the chooser too, whose empty state says so
+ * (desk chore 1 — the legacy issuer page it once answered is retired). One
+ * function, used by sign-in's completion, by `/sign-in`'s "already signed in"
+ * redirect and by `/`, so none of them can disagree; the fork reads the
+ * standing once through `landingOf` and provisions on its null.
  *
  * The invite flow is not here: an invitee's landing is the venue the hop
  * cookie names, decided before this is asked (`sign-in/page.tsx`, THE FORK).
@@ -808,14 +804,7 @@ export type Landing = "/o" | "/signed-in" | `/o/${string}/desk` | `/m/${string}`
  * slugs are validated on write and compared, never parsed, on the way back.
  */
 export async function landingFor(userId: string): Promise<Landing> {
-  const { operators, venues } = await listStanding(userId);
-  const [operator] = operators;
-  if (operator && operators.length === 1) return `/o/${encodeURIComponent(operator.slug)}/desk`;
-  if (operators.length > 1) return "/o";
-  const [venue] = venues;
-  if (venue && venues.length === 1) return `/m/${encodeURIComponent(venue.slug)}`;
-  if (venues.length > 1) return "/o";
-  return "/signed-in";
+  return landingOf(await listStanding(userId)) ?? "/o";
 }
 
 /** The operator a desk belongs to — its name for the header, its slug for the address. */
@@ -837,6 +826,76 @@ export async function readDeskOperator(desk: Desk): Promise<DeskOperator> {
   );
   if (!row) throw new DeskRefusal();
   return row;
+}
+
+/**
+ * Is the person the operator's OWNER or an ADMIN (desk chore 1)? The one
+ * definition the gates below ask, and the one the desk's pages ask before
+ * they render a link to a page that would otherwise refuse the reader. A
+ * `member`, and any role the column holds that is not one of these two, is
+ * not — an admit-list, so a role nothing checks for admits nothing (R-25).
+ */
+export function ownsOrAdministers(desk: Desk): boolean {
+  const input = parse(deskSchema, desk);
+  return input.membership === "owner" || input.membership === "admin";
+}
+
+/**
+ * The desk at `slug`, if the person is its owner or an admin — the issuance
+ * and marketplaces pages and every one of their actions (desk chore 1, §4.2;
+ * addendum 1, item 16). `resolveDesk` first, so a slug the person has no
+ * standing at, a slug that is nobody's and a slug that is not one refuse
+ * exactly as the desk does; then the role, read here and never from a form.
+ * Every refusal is the one `DeskRefusal`, with no field.
+ */
+export async function ownerOrAdminDesk(userId: string, slug: string): Promise<Desk> {
+  const desk = await resolveDesk(userId, slug);
+  if (!ownsOrAdministers(desk)) throw new DeskRefusal();
+  return desk;
+}
+
+/**
+ * The second step for an offering's orders and an order's evidence (desk
+ * chore 1, addendum 1 item 7): the operator's owner or an admin, or a LIVE
+ * ISSUER SEAT ON THIS ASSET — the issuer reading the evidence of its own
+ * offering. A seat on another asset, a mediator's or an auditor's seat on this
+ * one, and a plain member are the one `DeskRefusal`. `desk.seats` are live by
+ * construction: `resolveDesk` never reads a revoked one.
+ */
+export function admitIssuerOrAdmin(desk: Desk, assetId: string): void {
+  if (ownsOrAdministers(desk)) return;
+  const input = parse(deskSchema, desk);
+  if (input.seats.some((seat) => seat.assetId === assetId && seat.role === "issuer")) return;
+  throw new DeskRefusal();
+}
+
+/** An offering as the desk's orders pages name it: its name, and its asset by id and name. */
+export interface DeskOffering {
+  name: string;
+  assetId: string;
+  assetName: string;
+}
+
+/**
+ * One offering, READ UNDER THE DESK'S TENANT (desk chore 1, addendum 1 item
+ * 7): what the orders pages need before they can admit an issuer seat — the
+ * offering's asset — and the names their crumbs say. Null for an offering
+ * that is another operator's, nobody's, or not an id at all: the caller
+ * refuses all three alike. The asset's name rides along for the seat-only
+ * reader's crumb, which runs through the asset (item 9).
+ */
+export async function readOffering(desk: Desk, offeringId: string): Promise<DeskOffering | null> {
+  const input = parse(deskSchema, desk);
+  const id = z.string().uuid().safeParse(offeringId);
+  if (!id.success) return null;
+  const [row] = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({ name: offerings.name, assetId: offerings.assetId, assetName: assets.name })
+      .from(offerings)
+      .innerJoin(assets, eq(assets.id, offerings.assetId))
+      .where(and(eq(offerings.tenantId, input.tenantId), eq(offerings.id, id.data))),
+  );
+  return row ?? null;
 }
 
 /**
@@ -883,7 +942,7 @@ export interface AssetDesk extends DeskCard {
   tenantId: string;
   /** The operator's membership, if the person holds one — what opens the page with no seat. */
   membership: MembershipRole | null;
-  /** For `chainPanelFor`, as `signed-in/issuance/page.tsx` feeds it. */
+  /** For `chainPanelFor`, as the issuance page (`o/[slug]/issuance/page.tsx`) feeds it. */
   legalEntityId: string;
   totalSupply: bigint;
 }
@@ -1082,7 +1141,8 @@ async function requirementPins(tenantId: string, offeringIds: readonly string[])
  * applied after; another operator's asset has none here (the policy). The
  * marketplace is joined by id under the same context — its same-tenant edge
  * (ADR-0015) is what makes the join find it. Read-only: Tokenize and the
- * offering forms stay on `/signed-in/issuance` until their own bite.
+ * offering forms stay on the issuance page (`/o/[slug]/issuance` since desk
+ * chore 1) until their own bite — the per-asset split, R3's.
  */
 export async function listAssetOfferings(desk: Desk, assetId: string): Promise<AssetOffering[]> {
   const input = parse(deskSchema, desk);
@@ -1739,9 +1799,9 @@ function onTheirLegs(settlement: { legs: readonly { sender: ChainPartyRef; recei
  * orders, the people and the issuer of record from `platform`'s own tables,
  * under the asset's tenant; the verdicts through `compliance`.
  *
- * NOT THE OPERATOR'S QUEUE. `/signed-in/issuance`'s "Settlements raised by
- * others" is the tenant's strangers awaiting a verdict, for anyone at the
- * operator, with the one act it offers; this is one asset's every settlement,
+ * NOT THE OPERATOR'S QUEUE. The issuance page's "Settlements raised by others"
+ * is the tenant's strangers awaiting a verdict, for the operator's owner or an
+ * admin, with the one act it offers; this is one asset's every settlement,
  * for that asset's mediator, with no act at all.
  */
 export async function listMediationQueue(
@@ -6889,12 +6949,13 @@ export interface OperatorOrder extends OwnOrder {
 /**
  * One offering's orders, for its operator (SPEC-0003 step 6).
  *
- * TENANT FROM THE SESSION, NEVER FROM THE PATH. The caller passes a tenant it
- * derived from `getTenantForUser`, and the offering id in the URL is a lookup
- * key with no authority: an id belonging to another tenant simply reads empty
- * under `orders_tenant_isolation`, and the page renders a not-found. There is
- * no extra check to write because there is no way to express the attack — the
- * policy already answered it.
+ * THE TENANT IS THE DESK'S, PROVEN BEFORE THIS RUNS (desk chore 1). The caller
+ * passes the tenant `resolveDesk` bound from the URL's slug against the
+ * person's own standing, and admitted by `admitIssuerOrAdmin` — never a tenant
+ * id the request carried. The offering id in the URL is a lookup key with no
+ * authority: an id belonging to another tenant simply reads empty under
+ * `orders_tenant_isolation`, and the caller has already refused it, because
+ * `readOffering` under the same desk found nothing.
  */
 export async function listOrdersForOffering(
   tenantId: string,
@@ -6942,7 +7003,10 @@ export interface OrderDetail extends OperatorOrder {
   offeringName: string;
 }
 
-/** One order and the offering it belongs to. Null when it is not this tenant's. */
+/**
+ * One order and the offering it belongs to. Null when it is not this tenant's.
+ * The tenant is the desk's, as `listOrdersForOffering`'s is (desk chore 1).
+ */
 export async function readOrderForOperator(
   tenantId: string,
   orderId: string,

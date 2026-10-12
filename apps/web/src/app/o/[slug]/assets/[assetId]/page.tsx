@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
-import { ChainPanel } from "@/app/signed-in/issuance/_components/chain-panel";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import { ChainSeam, type ChainPanelView } from "@/modules/chain";
@@ -15,6 +14,7 @@ import {
   listAttestations,
   listMediationQueue,
   listOrdersForOffering,
+  ownsOrAdministers,
   readAudit,
   readCaseFile,
   readDeskOperator,
@@ -24,8 +24,10 @@ import {
 } from "@/modules/platform";
 import { actOnAudit, actOnCase } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
+import { ChainPanel } from "../../../_components/chain-panel";
 import { DeskHeader } from "../../../_components/desk-header";
 import { MediateTab } from "../../../_components/mediate-tab";
+import { issuanceAt } from "../../../_components/operator-form";
 import {
   ASSET_WORDS,
   actMessageOf,
@@ -299,19 +301,38 @@ export default async function AssetPage({
               <h2 className="text-lg font-semibold tracking-tight">{ASSET_WORDS.offerings}</h2>
               <ul className="flex flex-col gap-1">
                 {offerings.map((offering) => (
-                  <li key={offering.id}>{offeringLine(offering)}</li>
+                  <li key={offering.id}>
+                    {/* A LIVE OFFERING IS A LINK TO ITS ORDERS (desk chore 1, addendum 1
+                        item 9): the issuer seat's way to the page that admits it. A
+                        draft has none, so its line is not a link to an empty page. */}
+                    {offering.status === "draft" ? (
+                      offeringLine(offering)
+                    ) : (
+                      <a
+                        href={`/o/${encodeURIComponent(operator.slug)}/offerings/${offering.id}`}
+                        className="underline underline-offset-4"
+                      >
+                        {offeringLine(offering)}
+                      </a>
+                    )}
+                  </li>
                 ))}
               </ul>
             </>
           ) : (
             <p>{`${ASSET_WORDS.offerings}: ${ASSET_WORDS.noOfferings}`}</p>
           )}
-          {/* THE ONE LINK TO WHERE THE WRITES STILL LIVE. Moving them is its own bite. */}
-          <p>
-            <a href="/signed-in/issuance" className="underline underline-offset-4">
-              {ASSET_WORDS.issuance}
-            </a>
-          </p>
+          {/* THE ONE LINK TO WHERE THE WRITES STILL LIVE — inside the desk, and for
+              the operator's owner or an admin only (desk chore 1, addendum 1 item 9):
+              the issuance page refuses a seat, so a seat is not offered the link.
+              Moving the writes here is R3's bite. */}
+          {ownsOrAdministers(desk) ? (
+            <p>
+              <a href={issuanceAt(operator.slug)} className="underline underline-offset-4">
+                {ASSET_WORDS.issuance}
+              </a>
+            </p>
+          ) : null}
         </section>
       ) : open === "mediate" ? (
         <MediateTab

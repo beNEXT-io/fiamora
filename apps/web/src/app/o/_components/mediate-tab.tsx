@@ -1,4 +1,4 @@
-import { ChainAnswer } from "@/app/signed-in/issuance/_components/ingested-section";
+import { ChainAnswer } from "./ingested-section";
 import { type ActForm, CASE_WORDS, type CaseFileView, MEDIATE_WORDS } from "./words";
 
 /** One queue row as the tab shows it: its line, finished on the server, and the link to its case. */

@@ -14,7 +14,8 @@ import { assert } from "./_harness.mjs";
 
 /*
  * NEXT'S DEV SERVER PUBLISHES THE REQUEST'S COOKIE JAR — measured 2026-09-08 on
- * Next 15.5 under `next dev`, fetching /signed-in/issuance with a session. The
+ * Next 15.5 under `next dev`, fetching the issuance page (at its legacy address,
+ * retired in desk chore 1) with a session. The
  * page source carried this row (value elided here, 397 characters in the run):
  *
  *   6b:[\"fiamora_session\",{\"name\":\"fiamora_session\",\"value\":\"eyJhbGciOi…\"}]

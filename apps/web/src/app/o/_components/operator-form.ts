@@ -1,0 +1,75 @@
+import { redirect } from "next/navigation";
+import { type Desk, DeskRefusal, admitIssuerOrAdmin, ownerOrAdminDesk } from "@/modules/platform";
+
+/**
+ * THE OPERATOR A POSTED FORM NAMES, AND WHERE ITS PAGES LIVE (desk chore 1).
+ *
+ * The issuance and marketplaces pages' actions are declared inside their
+ * components, and a nested action that read the page's `slug` from the
+ * closure would BIND — Next then drops the `$ACTION_ID_…` field, and the
+ * smoke selects forms by it (Framework traps; rule 9 fired long ago). So the
+ * slug travels in the form, as the desk's own forms carry it, and is read
+ * back here and nowhere else: never trusted, but proven — `ownerOrAdminDesk`
+ * resolves it against the person's own standing and asks for the owner's or
+ * an admin's membership there. A forged slug resolves only to a desk the
+ * person could have acted at anyway (the order §2).
+ *
+ * THE ADDRESSES ARE WRITTEN ONCE (addendum 1, item 17): `issuanceAt` and
+ * `marketplacesAt` own the base and the encoding, and each redirect writes
+ * its code as a literal after them — `banner-codes.test.ts` reads codes only
+ * as literal `?msg=`/`?error=` text, so a helper that took the code would
+ * blind it.
+ */
+
+/** The issuance page's address for an operator. */
+export function issuanceAt(slug: string): string {
+  return `/o/${encodeURIComponent(slug)}/issuance`;
+}
+
+/** The marketplaces page's address for an operator. */
+export function marketplacesAt(slug: string): string {
+  return `/o/${encodeURIComponent(slug)}/marketplaces`;
+}
+
+/**
+ * The desk the posted form names, for its owner or an admin — or a redirect
+ * to `refused(slug)`, the page that form belongs to, whose own gate then
+ * answers with the one refusal. DECIDED OUTSIDE ANY `try` the caller holds:
+ * `redirect()` works by throwing (Framework traps).
+ */
+export async function operatorFrom(
+  formData: FormData,
+  userId: string,
+  refused: (slug: string) => string,
+): Promise<{ desk: Desk; slug: string }> {
+  const slug = String(formData.get("slug") ?? "");
+  // A POST THAT NAMES NO OPERATOR has nowhere to be answered: it is nobody's form.
+  if (slug === "") redirect("/");
+  let desk: Desk | null = null;
+  try {
+    desk = await ownerOrAdminDesk(userId, slug);
+  } catch (cause) {
+    if (!(cause instanceof DeskRefusal)) throw cause;
+  }
+  if (desk === null) redirect(refused(slug));
+  return { desk, slug };
+}
+
+/** Where an issuance action sends a refused post: its page, whose gate answers. */
+export const issuanceRefused = (slug: string): string => `${issuanceAt(slug)}?msg=no_tenant`;
+
+/**
+ * Is this desk admitted to an offering's orders and an order's evidence — the
+ * owner, an admin, or the issuer seat on `assetId` (addendum 1, item 7)?
+ * `admitIssuerOrAdmin`'s refusal answers false, so the page can decide its
+ * `notFound()` outside any `try`; any other fault is thrown.
+ */
+export function admitted(desk: Desk, assetId: string): boolean {
+  try {
+    admitIssuerOrAdmin(desk, assetId);
+    return true;
+  } catch (cause) {
+    if (cause instanceof DeskRefusal) return false;
+    throw cause;
+  }
+}

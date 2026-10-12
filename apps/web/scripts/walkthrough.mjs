@@ -253,7 +253,6 @@ try {
   const runId = randomUUID().slice(0, 8).toUpperCase();
   const entityName = `Walkthrough Holdings ${runId} Ltd`;
   const assetName = `Walkthrough Ordinaries ${runId}`;
-  const issuanceUrl = "/signed-in/issuance";
 
   // ── 0 · a person, and a tenant ──────────────────────────────────────────
   beat("0 ·", RESUME ? `sign in — resuming ${RESUME}` : "sign in");
@@ -273,28 +272,21 @@ try {
     );
   }
   const runIdOf = resumed ? resumed.name.slice(-8) : runId;
-  const cookie = await signInAs(`walkthrough-${runIdOf.toLowerCase()}@fiamora.test`);
+  const { cookie, location: landing } = await signInAs(`walkthrough-${runIdOf.toLowerCase()}@fiamora.test`);
+  // THE ISSUANCE PAGE IS THE OPERATOR'S, beside the desk sign-in landed on
+  // (desk chore 1): a stranger is provisioned an operator and lands on its desk,
+  // and a resumed run's person lands on the same one.
+  const landedDesk = /\/o\/([^/?#]+)\/desk$/.exec(landing ?? "");
+  assert(landedDesk, `sign-in landed on ${landing || "(nothing)"}, not a desk`);
+  const issuanceUrl = `/o/${landedDesk[1]}/issuance`;
   let issuance;
   let asset;
   let mark3;
   if (!resumed) {
+    // The legacy branch that posted the old root's form when this page was
+    // missing its sections is gone (desk chore 1, addendum 1 item 24): the
+    // owner's issuance page always renders them, and the branch was dead.
     issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-
-    if (!issuance.includes("Legal entities")) {
-      const signedIn = await (await fetch(`${ORIGIN}/signed-in`, { headers: { cookie } })).text();
-      const done = await submitForm(
-        signedIn,
-        cookie,
-        { name: `Walkthrough Co ${runId}`, slug: `walkthrough-${runId.toLowerCase()}` },
-        "/signed-in",
-        0,
-      );
-      assert(
-        done.location.includes("msg=tenant_created") || done.location.includes("/signed-in"),
-        `provisioning a tenant redirected to ${done.location}`,
-      );
-      issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-    }
     assert(issuance.includes("Legal entities"), "the issuance page did not render");
     assertActionsUnbound(issuance, issuanceUrl);
     log(`✓ signed in, tenant ready`);
