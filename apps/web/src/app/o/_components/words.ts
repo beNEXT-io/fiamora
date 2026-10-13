@@ -39,6 +39,9 @@ import type {
   MediationRow,
   OperatorStanding,
   SeatRole,
+  StripInvitation,
+  StripRevoked,
+  StripSeat,
 } from "@/modules/platform";
 
 /** The charter's sentence (SPEC-0005 §1, the brief's click 3): what decides a desk. */
@@ -162,6 +165,70 @@ export const SEAT_WORDS = {
   seat_expired: "this invitation has expired",
   seat_none: "no invitation is being redeemed",
 } as const;
+
+/** The strip's refusals, each the key of its `?msg=` sentence on the asset page (W3 §4.6). */
+const SEAT_MESSAGES = [
+  "seat_pending",
+  "seat_held",
+  "seat_reason",
+  "seat_not_live",
+  "seat_not_pending",
+  "seat_owner_only",
+  "seat_invalid",
+  "seat_failed",
+] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
+export type SeatMessage = (typeof SEAT_MESSAGES)[number];
+
+/** A `?msg=` the asset page answers with a seat sentence — or null for anything else, looked up as an own key, never through the prototype. */
+export function seatMessageOf(value: string | undefined): SeatMessage | null {
+  return value !== undefined && (SEAT_MESSAGES as readonly string[]).includes(value) ? (value as SeatMessage) : null;
+}
+
+/** The redeem's five, each the key of its `?msg=` sentence on the chooser (W3 §2; addendum 1, ruling 4). */
+const REDEEM_MESSAGES = ["seat_address", "seat_accepted", "seat_withdrawn", "seat_expired", "seat_none"] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
+export type RedeemMessage = (typeof REDEEM_MESSAGES)[number];
+
+/** A `?msg=` the chooser answers with the redeem's sentence — or null for anything else, the strip's own keys included. */
+export function redeemMessageOf(value: string | undefined): RedeemMessage | null {
+  return value !== undefined && (REDEEM_MESSAGES as readonly string[]).includes(value) ? (value as RedeemMessage) : null;
+}
+
+/** `7 days`, `1 day`: how long a pending invitation has left, in whole days, the part of a day counted as one. */
+function daysLeft(expiresAt: Date, now: Date): string {
+  const days = Math.max(1, Math.ceil((expiresAt.getTime() - now.getTime()) / 86_400_000));
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+/** A live seat on the strip, as the owner or an admin reads it: who, the role, who granted it — on acceptance where an invitation became it — and when. */
+export function stripSeatLine(seat: StripSeat): string {
+  const granted = `${SEAT_WORDS.grantedBy} ${seat.grantedBy}${seat.onAcceptance ? ` ${SEAT_WORDS.onAcceptance}` : ""}`;
+  return `${seat.name} · ${seat.role} · ${granted} · ${stamp(seat.grantedAt)} UTC`;
+}
+
+/** A seat invitation on the strip, in its state (W3 §4.6; the brief's clicks 3–5). */
+export function stripInvitationLine(invitation: StripInvitation, now: Date): string {
+  const lead = `${invitation.email} · ${invitation.role}`;
+  switch (invitation.state) {
+    case "pending":
+      return `${lead} · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.invitedAt)} UTC · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
+    case "expired":
+      return `${lead} · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.invitedAt)} UTC`;
+    case "accepted":
+      return `${lead} · ${SEAT_WORDS.acceptedBy} ${invitation.acceptedBy ?? "—"} · ${invitation.acceptedAt ? stamp(invitation.acceptedAt) : "—"} UTC`;
+    case "withdrawn":
+      return `${lead} · ${SEAT_WORDS.withdrawnBy} ${invitation.withdrawnBy ?? "—"} · ${invitation.withdrawnAt ? stamp(invitation.withdrawnAt) : "—"} UTC — "${invitation.withdrawnReason ?? ""}"`;
+  }
+}
+
+/** A revoked seat, the strip's history: who, the role, who revoked it and when — and why, where a reason was recorded. */
+export function stripRevokedLine(seat: StripRevoked): string {
+  return `${seat.name} · ${seat.role} · ${SEAT_WORDS.revokedBy} ${seat.revokedBy} · ${stamp(seat.revokedAt)} UTC${seat.reason ? ` — "${seat.reason}"` : ""}`;
+}
+
+/** The link's mask on the strip (addendum 1, ruling 15): the address it is for, and that it is shown once — never the link. */
+export function seatLinkMask(email: string): string {
+  return `${SEAT_WORDS.linkFor} ${email} — ${SEAT_WORDS.shownOnce}`;
+}
 
 /**
  * THE MEDIATE TAB'S WORDS (SPEC-0005 C2): the queue's lines (M-1) — the case

@@ -88,8 +88,15 @@ const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
  * the map the page reads with `auditMessageOf` on the Audit tab; and
  * `audit-words.test.tsx` renders every key through the page and finds its
  * sentence.
+ *
+ * THE EIGHTH, AND THE DECISION FOR IT (SPEC-0005 W3; addendum 1, ruling
+ * 14): the seat strip's acts — `?msg=${message}` in `actOnSeats`, the same
+ * `actions.ts`. The value is typed `SeatMessage`, a key of the strip's own
+ * list in `words.ts`, read back by `seatMessageOf` into `SEAT_WORDS`; and
+ * `seat-strip.test.tsx` posts each refusal through the action and finds its
+ * sentence on the page.
  */
-const EXPECTED_INTERPOLATED = 7;
+const EXPECTED_INTERPOLATED = 8;
 
 /** Every source file under `src/app` — the only place banners live or travel. */
 async function appSources(): Promise<string[]> {

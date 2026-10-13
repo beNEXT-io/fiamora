@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { logDriverError } from "@/app/_lib/log";
+import { SEAT_LINK_ROUTE, readSeatLink } from "@/app/_lib/seat-link-cookie";
 import { getSession } from "@/auth";
 import { ChainSeam, type ChainPanelView } from "@/modules/chain";
 import {
@@ -17,10 +18,12 @@ import {
   readAudit,
   readCaseFile,
   readDeskOperator,
+  readSeatLinkInvitation,
+  readSeatStrip,
   resolveAsset,
   tabsFor,
 } from "@/modules/platform";
-import { actOnAudit, actOnCase } from "./actions";
+import { actOnAudit, actOnCase, actOnSeats } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { ChainPanel } from "../../../_components/chain-panel";
 import { deskAt } from "../../../_components/offering-desk";
@@ -38,7 +41,13 @@ import {
   ghostLabel,
   offeringLine,
   queueRowLine,
+  SEAT_WORDS,
+  seatLinkMask,
+  seatMessageOf,
   seatsOnAssetLine,
+  stripInvitationLine,
+  stripRevokedLine,
+  stripSeatLine,
   yourSeatsLine,
 } from "../../../_components/words";
 
@@ -56,7 +65,15 @@ import {
  * tab READS the asset's audit (SPEC-0005 C3, the charter's A-2–A-6) — the
  * cap table as at the projection's cursor, or `?block=` below it, and the
  * four checks at the cursor, with the exceptions they raise — for the
- * auditor seat alone. Nothing on this page writes.
+ * auditor seat alone. Nothing on this page writes but the forms it carries.
+ *
+ * THE SEAT STRIP (W3 §4.6): who holds which seat, for anyone the page admits;
+ * the asset's seat invitations in their states and its revoked seats as
+ * history, for anyone too — nothing is hidden; and for the operator's owner
+ * or an admin, each live seat with its revoke form and the invite form, all
+ * posting `actOnSeats`. After an invite, a MASK of the link — never the link:
+ * the token is in no markup, prop or payload here (P43, rule 19), and
+ * `/o/seat-link` shows it once (addendum 1, ruling 15).
  *
  * THE ROUTE NAMES THE TENANT AND THE ASSET; THE SESSION PROVES THE PERSON;
  * `resolveDesk` proves a seat or a membership at the operator, `resolveAsset`
@@ -154,9 +171,11 @@ export default async function AssetPage({
 
   // Everything on the page is read under the desk's tenant, by the resolver's
   // seats. The header — the operator, the person — is the shell's (W3).
-  const [operator, seats, offerings] = await Promise.all([
+  const holdsOperator = ownsOrAdministers(desk);
+  const [operator, seats, strip, offerings] = await Promise.all([
     readDeskOperator(desk),
     listAssetSeats(desk, asset.assetId),
+    readSeatStrip(desk, asset.assetId),
     listAssetOfferings(desk, asset.assetId),
   ]);
   const { tabs, open } = tabsFor(asset.roles, requested);
@@ -197,12 +216,24 @@ export default async function AssetPage({
   // a refusal still reaches a person whose seats open another tab (W1).
   const msg = query.success ? query.data.msg : undefined;
   const msgTab = requested ?? open;
+  const seatMessage = seatMessageOf(msg);
   const message =
-    msgTab === "audit"
+    // THE STRIP'S REFUSALS (W3), whichever tab is open: the strip is above the tabs.
+    (seatMessage ? SEAT_WORDS[seatMessage] : null) ??
+    (msgTab === "audit"
       ? auditMessageOf(msg, attestations.find((a) => query.success && a.id === query.data.attestation) ?? null)
       : msgTab === "mediate"
         ? actMessageOf(msg)
-        : null;
+        : null);
+
+  // THE SEAT LINK'S MASK (W3; addendum 1, ruling 15): read only for the owner
+  // or an admin, who alone mint one, and shown only when the invitation the
+  // cookie names is THIS asset's under THIS desk — so a link minted at another
+  // operator, or for another asset, shows nothing here. The cookie's token
+  // goes no further than this line.
+  const held = holdsOperator ? await readSeatLink() : null;
+  const linked = held ? await readSeatLinkInvitation(desk, held.invitationId) : null;
+  const mask = linked && linked.assetId === asset.assetId ? seatLinkMask(linked.email) : null;
 
   let panel: ChainPanelView | null = null;
   if (open === "issue" && asset.chain) {
@@ -249,9 +280,108 @@ export default async function AssetPage({
         </p>
       ) : null}
 
-      <section aria-label="Seats" className="rounded border border-neutral-300 p-3 text-sm">
+      <section aria-label="Seats" className="flex flex-col gap-2 rounded border border-neutral-300 p-3 text-sm">
         <p>{yourSeatsLine(asset.roles)}</p>
         <p className="text-neutral-600">{seatsOnAssetLine(seats)}</p>
+
+        {holdsOperator ? (
+          <>
+            {/* EACH LIVE SEAT, WITH ITS REVOKE FORM — the owner's or an admin's (W3 §4.6). */}
+            {strip.live.length > 0 ? (
+              <ul className="flex flex-col gap-1">
+                {strip.live.map((seat) => (
+                  <li key={seat.seatId} className="flex flex-wrap items-baseline gap-2">
+                    <span>{stripSeatLine(seat)}</span>
+                    <form action={actOnSeats} className="flex items-baseline gap-2">
+                      <input type="hidden" name="slug" value={operator.slug} />
+                      <input type="hidden" name="assetId" value={asset.assetId} />
+                      <input type="hidden" name="act" value="revoke" />
+                      <input type="hidden" name="seatId" value={seat.seatId} />
+                      <label className="text-xs text-neutral-600">
+                        {SEAT_WORDS.reason}
+                        <input name="reason" required className="ml-1 rounded border border-neutral-300 px-1" />
+                      </label>
+                      <button type="submit" className="rounded border border-neutral-300 px-2">
+                        {SEAT_WORDS.revoke}
+                      </button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {/* THE INVITE FORM: an address and a role, for one seat on this asset. */}
+            <form action={actOnSeats} className="flex flex-wrap items-baseline gap-2">
+              <input type="hidden" name="slug" value={operator.slug} />
+              <input type="hidden" name="assetId" value={asset.assetId} />
+              <input type="hidden" name="act" value="invite" />
+              <p className="w-full font-semibold">{SEAT_WORDS.inviteTitle}</p>
+              <label className="text-xs text-neutral-600">
+                {SEAT_WORDS.address}
+                <input name="email" type="email" required className="ml-1 rounded border border-neutral-300 px-1" />
+              </label>
+              <label className="text-xs text-neutral-600">
+                {SEAT_WORDS.role}
+                <select name="role" required className="ml-1 rounded border border-neutral-300 px-1">
+                  {(["issuer", "mediator", "auditor"] as const).map((role) => (
+                    <option key={role} value={role}>
+                      {role}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="submit" className="rounded border border-neutral-300 px-2">
+                {SEAT_WORDS.invite}
+              </button>
+            </form>
+            {mask ? (
+              <p className="rounded border border-neutral-300 bg-neutral-50 p-2">
+                {mask}{" "}
+                <a href={SEAT_LINK_ROUTE} className="underline underline-offset-4">
+                  {SEAT_WORDS.showLink}
+                </a>
+              </p>
+            ) : null}
+          </>
+        ) : null}
+
+        {/* THE RECORDS, FOR ANYONE THE PAGE ADMITS — nothing is hidden; only the acts are the owner's. */}
+        {strip.invitations.length > 0 ? (
+          <>
+            <h3 className="font-semibold">{SEAT_WORDS.invitations}</h3>
+            <ul className="flex flex-col gap-1">
+              {strip.invitations.map((invitation) => (
+                <li key={invitation.invitationId} className="flex flex-wrap items-baseline gap-2">
+                  <span>{stripInvitationLine(invitation, now)}</span>
+                  {holdsOperator && (invitation.state === "pending" || invitation.state === "expired") ? (
+                    <form action={actOnSeats} className="flex items-baseline gap-2">
+                      <input type="hidden" name="slug" value={operator.slug} />
+                      <input type="hidden" name="assetId" value={asset.assetId} />
+                      <input type="hidden" name="act" value="withdraw" />
+                      <input type="hidden" name="invitationId" value={invitation.invitationId} />
+                      <label className="text-xs text-neutral-600">
+                        {SEAT_WORDS.reason}
+                        <input name="reason" required className="ml-1 rounded border border-neutral-300 px-1" />
+                      </label>
+                      <button type="submit" className="rounded border border-neutral-300 px-2">
+                        {SEAT_WORDS.withdraw}
+                      </button>
+                    </form>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+        {strip.revoked.length > 0 ? (
+          <>
+            <h3 className="font-semibold">{SEAT_WORDS.revoked}</h3>
+            <ul className="flex flex-col gap-1">
+              {strip.revoked.map((seat) => (
+                <li key={seat.seatId}>{stripRevokedLine(seat)}</li>
+              ))}
+            </ul>
+          </>
+        ) : null}
       </section>
 
       <nav aria-label="Tabs" className="text-sm">
@@ -322,7 +452,7 @@ export default async function AssetPage({
               the operator's owner or an admin only (desk chore 1, addendum 1 item 9):
               the issuance page refuses a seat, so a seat is not offered the link.
               Moving the writes here is R3's bite. */}
-          {ownsOrAdministers(desk) ? (
+          {holdsOperator ? (
             <p>
               <a href={issuanceAt(operator.slug)} className="underline underline-offset-4">
                 {ASSET_WORDS.issuance}

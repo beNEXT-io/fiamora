@@ -1,5 +1,6 @@
 import { inviteCookie } from "@/app/_lib/invite-cookie";
 import { inviteLinkCookie } from "@/app/_lib/invite-link-cookie";
+import { seatLinkCookie } from "@/app/_lib/seat-link-cookie";
 import { verificationRefCookie } from "@/app/_lib/verification-ref-cookie";
 import { pendingCookie, sessionCookie } from "@/auth";
 
@@ -35,4 +36,6 @@ export const HARDENED_COOKIES = [
   inviteCookie,
   verificationRefCookie,
   inviteLinkCookie,
+  // SPEC-0005 W3 (addendum 1, ruling 3): a seat invitation's link, back to its operator.
+  seatLinkCookie,
 ] as const;

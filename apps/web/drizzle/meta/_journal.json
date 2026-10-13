@@ -421,6 +421,13 @@
       "when": 1791454652468,
       "tag": "0059_the_auditors_two_writes",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1791900613964,
+      "tag": "0060_seat_invitations_and_the_membership_role_check",
+      "breakpoints": true
     }
   ]
 }

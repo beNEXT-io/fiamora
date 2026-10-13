@@ -204,6 +204,11 @@ async function open(
 /** Everything a reader sees, tag by tag, with the markup taken away. */
 const words = (html: string) =>
   html
+    // AS A READER SEES IT, TOO: React writes its form-replay script inline
+    // beside the first action form a page renders, and a script's text is no
+    // reader's line. From W3 an owner's page carries the strip's forms (W3
+    // commit 3, declared harness fix).
+    .replace(/<script\b[\s\S]*?<\/script>/g, "")
     .replace(/<[^>]+>/g, "\n")
     // AS A READER SEES IT: React escapes an apostrophe in text as `&#x27;`
     // (and `&`, `"`), so a line compared raw is a line compared against the

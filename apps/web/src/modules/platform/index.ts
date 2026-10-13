@@ -4,9 +4,10 @@
  * Owns the product surface; delegates verdicts to `compliance`, value movement
  * to `ledger`, and chain operations to `chain`. See src/modules/README.md.
  */
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
+import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
 import {
   assets,
@@ -22,6 +23,7 @@ import {
   offerings,
   orders,
   referrals,
+  seatInvitations,
   seats,
   tenants,
   users,
@@ -5192,18 +5194,8 @@ export class InvitationVenueMismatchError extends Error {
   }
 }
 
-/**
- * SHA-256, hex. The stored form of a token and the value the GUC carries.
- *
- * Not a password hash, and deliberately not one: bcrypt/argon exist to make
- * GUESSING expensive for low-entropy secrets. This token is 32 random bytes —
- * guessing is already infeasible — and the read path needs a deterministic
- * lookup by hash, which a salted KDF cannot give. What this buys is that a
- * database dump yields no working credential.
- */
-function hashToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
-}
+// `hashToken` lived here until W3 lifted the token's mechanics into
+// `./one-time-token` (§4.5), where a seat invitation shares them.
 
 const createInvitationSchema = z.object({
   tenantId: z.string().uuid(),
@@ -5231,7 +5223,7 @@ export async function createInvitation(request: unknown): Promise<CreateInvitati
   await assertMembership(input.actorUserId, input.tenantId);
 
   const email = input.email.toLowerCase();
-  const token = randomBytes(32).toString("base64url");
+  const { token, hash: tokenHash } = mintToken();
   const expiresAt = new Date(Date.now() + INVITATION_TTL_DAYS * 24 * 60 * 60 * 1000);
   const invitationId = randomUUID();
 
@@ -5251,7 +5243,7 @@ export async function createInvitation(request: unknown): Promise<CreateInvitati
       tenantId: input.tenantId,
       marketplaceId: input.marketplaceId,
       email,
-      tokenHash: hashToken(token),
+      tokenHash,
       expiresAt,
       invitedBy: input.actorUserId,
     });
@@ -5383,7 +5375,7 @@ export async function redeemInvitation(request: unknown): Promise<RedeemInvitati
 
   // Computed, not stored (B2b): the only writer of a stored `expired` would be a
   // job this slice does not have, so the flag would sit permanently false.
-  if (invitation.expiresAt.getTime() <= Date.now()) grounds.push("INVITATION_EXPIRED");
+  if (judgeExpiry(invitation.expiresAt, new Date()) === "expired") grounds.push("INVITATION_EXPIRED");
 
   // B2a. Compared lower-cased on both sides, as `users.email` is stored.
   if (invitation.email !== input.email.toLowerCase()) grounds.push("INVITATION_EMAIL_MISMATCH");
@@ -8272,31 +8264,385 @@ export interface SeatRedeemed {
   created: boolean;
 }
 
-/** Invites a professional to one seat on one asset (W3 §4.6) — the owner's or an admin's, under the desk. */
+/** A seat invitation runs seven days (the brief); the marketplace's runs fourteen, and the two are different documents. */
+const SEAT_INVITATION_TTL_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The desk, for its owner or an admin — the strip's three acts are theirs (§2); anyone else is the one refusal. */
+function ownerOrAdminTenant(desk: Desk): string {
+  if (!ownsOrAdministers(desk)) throw new DeskRefusal();
+  return parse(deskSchema, desk).tenantId;
+}
+
+const seatInviteSchema = z.object({
+  actorUserId: z.string().uuid(),
+  assetId: z.string().uuid(),
+  email: z.string().email().max(320),
+  role: z.enum(SEAT_ROLES),
+});
+
+/** A reason is one sentence, required: blank is no reason (§2). */
+const reasonOf = (reason: string): string => {
+  const trimmed = reason.trim();
+  if (trimmed === "") throw new SeatActRefusal("reason");
+  return trimmed;
+};
+
+/**
+ * INVITES A PROFESSIONAL TO ONE SEAT ON ONE ASSET (SPEC-0005 W3 §2, §4.6) —
+ * the owner's or an admin's, under the desk; another operator's asset is
+ * nothing there, the one refusal.
+ *
+ * The token is minted once and only its hash stored; the row is pending for
+ * seven days. In one transaction, in this order: the asset read under the
+ * desk; a LIVE SEAT of that role on that asset for a person with that
+ * address refused (`held`) — a race between this read and an acceptance is
+ * harmless, because acceptance is idempotent against a live seat; an
+ * EXPIRED pending row for the same address, role and asset WITHDRAWN by the
+ * minter, *expired — reissued* (addendum 1, ruling 6: a partial index cannot
+ * read the clock, so the mint ends the stale row before it begins a new
+ * one); then the insert, where the partial index refuses a second pending
+ * row (`pending`) — the database's answer, not a read-then-write.
+ *
+ * THE EVENTS BESIDE THE TRANSACTION, never inside (§2): `recordEvent`
+ * commits on its own and `events` is `ledger`'s. The token is in no payload.
+ */
 export async function inviteToSeat(
   desk: Desk,
   request: { actorUserId: string; assetId: string; email: string; role: SeatRole },
 ): Promise<SeatInvitationMinted> {
-  void desk;
-  void request;
-  throw new Error(W3_NOT_BUILT);
+  const tenantId = ownerOrAdminTenant(desk);
+  const input = parse(seatInviteSchema, request);
+  const email = input.email.toLowerCase();
+  const { token, hash: tokenHash } = mintToken();
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SEAT_INVITATION_TTL_DAYS * DAY_MS);
+  const invitationId = randomUUID();
+
+  const reissued = await withTenant(tenantId, async (tx) => {
+    const [asset] = await tx.select({ id: assets.id }).from(assets).where(eq(assets.id, input.assetId)).limit(1);
+    if (!asset) throw new DeskRefusal();
+
+    const live = await tx
+      .select({ userId: seats.userId })
+      .from(seats)
+      .where(and(eq(seats.assetId, input.assetId), eq(seats.role, input.role), isNull(seats.revokedAt)));
+    if (live.length > 0) {
+      const holders = await tx.select({ email: users.email }).from(users).where(inArray(users.id, live.map((row) => row.userId)));
+      if (holders.some((holder) => holder.email.toLowerCase() === email)) throw new SeatActRefusal("held");
+    }
+
+    const stale = await tx
+      .update(seatInvitations)
+      .set({ state: "withdrawn", withdrawnBy: input.actorUserId, withdrawnAt: now, withdrawnReason: SEAT_REISSUED_REASON })
+      .where(
+        and(
+          eq(seatInvitations.assetId, input.assetId),
+          eq(seatInvitations.role, input.role),
+          eq(seatInvitations.email, email),
+          eq(seatInvitations.state, "pending"),
+          lte(seatInvitations.expiresAt, now),
+        ),
+      )
+      .returning({ id: seatInvitations.id });
+
+    try {
+      await tx.insert(seatInvitations).values({
+        id: invitationId,
+        tenantId,
+        assetId: input.assetId,
+        role: input.role,
+        email,
+        tokenHash,
+        expiresAt,
+        invitedBy: input.actorUserId,
+        invitedAt: now,
+      });
+    } catch (cause) {
+      if (isUniqueViolation(cause, "seat_invitations_one_pending")) throw new SeatActRefusal("pending");
+      throw cause;
+    }
+    return stale.map((row) => row.id);
+  });
+
+  for (const staleId of reissued) {
+    await recordEvent({
+      tenantId,
+      stream: `asset:${input.assetId}`,
+      type: "SeatInvitationWithdrawn",
+      payload: { invitationId: staleId, reason: SEAT_REISSUED_REASON },
+      actorUserId: input.actorUserId,
+      reference: `seat.invitation.withdrawn:${staleId}`,
+    });
+  }
+  await recordEvent({
+    tenantId,
+    stream: `asset:${input.assetId}`,
+    type: "SeatInvited",
+    // THE TOKEN IS ABSENT, deliberately: `events` is append-only, and a
+    // credential written there could never be removed.
+    payload: { invitationId, assetId: input.assetId, role: input.role, email },
+    actorUserId: input.actorUserId,
+    reference: `seat.invited:${invitationId}`,
+  });
+  return { invitationId, token, expiresAt };
 }
 
-/** Withdraws a pending seat invitation, with its reason (W3 §2). */
+const seatEndSchema = z.object({ actorUserId: z.string().uuid(), reason: z.string().max(1000) });
+
+/**
+ * WITHDRAWS A PENDING SEAT INVITATION (W3 §2) — the owner's or an admin's, a
+ * reason required: who, when, why on the row, and `SeatInvitationWithdrawn`
+ * beside it. Pending only, in date or not: an accepted one is a seat now
+ * (revoke the seat), a withdrawn one is withdrawn — and an id that names no
+ * pending row of this operator's is the same answer (`not-pending`), naming
+ * nothing.
+ */
 export async function withdrawSeatInvitation(
   desk: Desk,
   request: { actorUserId: string; invitationId: string; reason: string },
 ): Promise<void> {
-  void desk;
-  void request;
-  throw new Error(W3_NOT_BUILT);
+  const tenantId = ownerOrAdminTenant(desk);
+  const input = parse(seatEndSchema.extend({ invitationId: z.string().uuid() }), request);
+  const reason = reasonOf(input.reason);
+  const [ended] = await withTenant(tenantId, (tx) =>
+    tx
+      .update(seatInvitations)
+      .set({ state: "withdrawn", withdrawnBy: input.actorUserId, withdrawnAt: new Date(), withdrawnReason: reason })
+      .where(and(eq(seatInvitations.id, input.invitationId), eq(seatInvitations.state, "pending")))
+      .returning({ assetId: seatInvitations.assetId }),
+  );
+  if (!ended) throw new SeatActRefusal("not-pending");
+  await recordEvent({
+    tenantId,
+    stream: `asset:${ended.assetId}`,
+    type: "SeatInvitationWithdrawn",
+    payload: { invitationId: input.invitationId, reason },
+    actorUserId: input.actorUserId,
+    reference: `seat.invitation.withdrawn:${input.invitationId}`,
+  });
 }
 
-/** Revokes a live seat, with its reason (W3 §2). */
+/**
+ * REVOKES A LIVE SEAT (W3 §2) — the owner's or an admin's, a reason required:
+ * `revoked_at`, `revoked_by` and the reason in `note`, the columns C1a laid
+ * down; `SeatRevoked` beside it. From that commit `resolveDesk` never reads
+ * the seat, so the card leaves the desk and every page refuses on the next
+ * request. A seat no longer live, and a seat of another operator's, are the
+ * same answer (`not-live`). An owner may revoke their own seat: seats and
+ * memberships are different nouns, and the membership is untouched.
+ */
 export async function revokeSeat(desk: Desk, request: { actorUserId: string; seatId: string; reason: string }): Promise<void> {
-  void desk;
-  void request;
-  throw new Error(W3_NOT_BUILT);
+  const tenantId = ownerOrAdminTenant(desk);
+  const input = parse(seatEndSchema.extend({ seatId: z.string().uuid() }), request);
+  const reason = reasonOf(input.reason);
+  const [ended] = await withTenant(tenantId, (tx) =>
+    tx
+      .update(seats)
+      .set({ revokedAt: new Date(), revokedBy: input.actorUserId, note: reason })
+      .where(and(eq(seats.id, input.seatId), isNull(seats.revokedAt)))
+      .returning({ assetId: seats.assetId }),
+  );
+  if (!ended) throw new SeatActRefusal("not-live");
+  await recordEvent({
+    tenantId,
+    stream: `asset:${ended.assetId}`,
+    type: "SeatRevoked",
+    payload: { seatId: input.seatId, reason },
+    actorUserId: input.actorUserId,
+    reference: `seat.revoked:${input.seatId}`,
+  });
+}
+
+/** A live seat on the strip, as the owner or an admin reads it — with its own id, for its revoke form. */
+export interface StripSeat {
+  seatId: string;
+  name: string;
+  role: SeatRole;
+  grantedBy: string;
+  grantedAt: Date;
+  /** An invitation became it (its note names one). */
+  onAcceptance: boolean;
+}
+
+/** A seat invitation on the strip, in its state — `expired` a reading of pending past its time, stored nowhere. */
+export interface StripInvitation {
+  invitationId: string;
+  email: string;
+  role: SeatRole;
+  state: "pending" | "expired" | "accepted" | "withdrawn";
+  invitedBy: string;
+  invitedAt: Date;
+  expiresAt: Date;
+  acceptedBy: string | null;
+  acceptedAt: Date | null;
+  withdrawnBy: string | null;
+  withdrawnAt: Date | null;
+  withdrawnReason: string | null;
+}
+
+/** A revoked seat, the strip's history. */
+export interface StripRevoked {
+  seatId: string;
+  name: string;
+  role: SeatRole;
+  revokedBy: string;
+  revokedAt: Date;
+  /** The reason the revoke recorded; null for a seat revoked before W3 wrote one. */
+  reason: string | null;
+}
+
+/** The strip's administration (W3 §4.6): the live seats one by one, the invitations, the history. */
+export interface SeatStrip {
+  live: StripSeat[];
+  invitations: StripInvitation[];
+  revoked: StripRevoked[];
+}
+
+/**
+ * THE STRIP'S RECORDS (W3 §4.6), for an asset of the desk's — its live seats
+ * one by one, oldest grant first; its invitations, oldest first, in their
+ * states; its revoked seats, oldest revoke first. Nothing is hidden: the page
+ * shows the records to anyone it admits, and the acts to the owner or an
+ * admin. People are named as the house names them (`peopleNamed`): the
+ * display name, else the address — an invitee who has never signed in is
+ * their address on the row already.
+ */
+export async function readSeatStrip(desk: Desk, assetId: string, now: Date = new Date()): Promise<SeatStrip> {
+  const input = parse(deskSchema, desk);
+  const id = parse(z.string().uuid(), assetId);
+  const read = await withTenant(input.tenantId, async (tx) => ({
+    seats: await tx
+      .select({
+        id: seats.id, userId: seats.userId, role: seats.role, grantedBy: seats.grantedBy, grantedAt: seats.grantedAt,
+        revokedAt: seats.revokedAt, revokedBy: seats.revokedBy, note: seats.note,
+      })
+      .from(seats)
+      .where(eq(seats.assetId, id)),
+    invitations: await tx
+      .select({
+        id: seatInvitations.id, email: seatInvitations.email, role: seatInvitations.role, state: seatInvitations.state,
+        invitedBy: seatInvitations.invitedBy, invitedAt: seatInvitations.invitedAt, expiresAt: seatInvitations.expiresAt,
+        acceptedBy: seatInvitations.acceptedBy, acceptedAt: seatInvitations.acceptedAt,
+        withdrawnBy: seatInvitations.withdrawnBy, withdrawnAt: seatInvitations.withdrawnAt, withdrawnReason: seatInvitations.withdrawnReason,
+      })
+      .from(seatInvitations)
+      .where(eq(seatInvitations.assetId, id))
+      .orderBy(asc(seatInvitations.invitedAt), asc(seatInvitations.id)),
+  }));
+  const names = await peopleNamed([
+    ...read.seats.flatMap((row) => [row.userId, row.grantedBy, ...(row.revokedBy ? [row.revokedBy] : [])]),
+    ...read.invitations.flatMap((row) => [row.invitedBy, ...(row.acceptedBy ? [row.acceptedBy] : []), ...(row.withdrawnBy ? [row.withdrawnBy] : [])]),
+  ]);
+  const named = (userId: string): string => {
+    const name = names.get(userId);
+    // Unreachable while every column here keeps its FK to `users`: loud, never blank.
+    if (name === undefined) throw new Error("a seat or a seat invitation names a person the identity table does not hold");
+    return name;
+  };
+  const byClock = <T extends { at: Date; id: string }>(a: T, b: T) => a.at.getTime() - b.at.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return {
+    live: read.seats
+      .filter((row) => row.revokedAt === null)
+      .map((row) => ({ at: row.grantedAt, id: row.id, row }))
+      .sort(byClock)
+      .map(({ row }) => ({
+        seatId: row.id,
+        name: named(row.userId),
+        role: row.role,
+        grantedBy: named(row.grantedBy),
+        grantedAt: row.grantedAt,
+        onAcceptance: row.note?.startsWith(`${SEAT_ACCEPTED_NOTE} `) ?? false,
+      })),
+    invitations: read.invitations.map((row) => ({
+      invitationId: row.id,
+      email: row.email,
+      role: row.role,
+      state: row.state === "pending" && judgeExpiry(row.expiresAt, now) === "expired" ? "expired" : row.state,
+      invitedBy: named(row.invitedBy),
+      invitedAt: row.invitedAt,
+      expiresAt: row.expiresAt,
+      acceptedBy: row.acceptedBy ? named(row.acceptedBy) : null,
+      acceptedAt: row.acceptedAt,
+      withdrawnBy: row.withdrawnBy ? named(row.withdrawnBy) : null,
+      withdrawnAt: row.withdrawnAt,
+      withdrawnReason: row.withdrawnReason,
+    })),
+    revoked: read.seats
+      .flatMap((row) => (row.revokedAt === null ? [] : [{ at: row.revokedAt, id: row.id, row }]))
+      .sort(byClock)
+      .map(({ row }) => ({
+        seatId: row.id,
+        name: named(row.userId),
+        role: row.role,
+        // A seat revoked before W3 may name nobody as its revoker: the address of nobody is said as such.
+        revokedBy: row.revokedBy ? named(row.revokedBy) : "—",
+        revokedAt: row.revokedAt as Date,
+        reason: row.note,
+      })),
+  };
+}
+
+/**
+ * THE SEAT LINK'S INVITATION, UNDER THE DESK (W3 §4.7; addendum 1, ruling
+ * 15): the link cookie names an invitation by id, and the asset page shows
+ * its mask only when that invitation is this asset's under this desk — so a
+ * cookie minted at another operator, or for another asset, shows nothing
+ * here (R-26's rule, by construction). The address and the asset; never the
+ * token.
+ */
+export async function readSeatLinkInvitation(desk: Desk, invitationId: string): Promise<{ assetId: string; email: string } | null> {
+  const input = parse(deskSchema, desk);
+  const id = z.string().uuid().safeParse(invitationId);
+  if (!id.success) return null;
+  const [row] = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select({ assetId: seatInvitations.assetId, email: seatInvitations.email })
+      .from(seatInvitations)
+      .where(eq(seatInvitations.id, id.data))
+      .limit(1),
+  );
+  return row ?? null;
+}
+
+/** A seat invitation as its token names it — read before any tenant is bound, by the hash alone (0060's token policy). */
+export interface SeatInvitationByToken {
+  id: string;
+  tenantId: string;
+  assetId: string;
+  role: SeatRole;
+  email: string;
+  state: SeatInvitationState;
+  expiresAt: Date;
+  invitedBy: string;
+}
+
+/**
+ * The one seat invitation a token names, for someone with no tenant context
+ * (W3 §4.7) — through `withInvitationToken` and 0060's token-keyed SELECT
+ * policy, as `readInvitationByToken` reads the marketplace's. Holding a token
+ * authorises READING the invitation, not accepting it: the redeem applies the
+ * address on top, and the seat-link route confirms the cookie's id against
+ * it.
+ */
+export async function readSeatInvitationByToken(token: string): Promise<SeatInvitationByToken | null> {
+  if (typeof token !== "string" || token.length === 0 || token.length > 200) return null;
+  const rows = await withInvitationToken(hashToken(token), (tx) =>
+    tx
+      .select({
+        id: seatInvitations.id,
+        tenantId: seatInvitations.tenantId,
+        assetId: seatInvitations.assetId,
+        role: seatInvitations.role,
+        email: seatInvitations.email,
+        state: seatInvitations.state,
+        expiresAt: seatInvitations.expiresAt,
+        invitedBy: seatInvitations.invitedBy,
+      })
+      .from(seatInvitations)
+      .limit(1),
+  );
+  return rows[0] ?? null;
 }
 
 /** The one place a seat invitation is decided (W3 §2, §4.7): the token's row, the session's address, the seat. */
