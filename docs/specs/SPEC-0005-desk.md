@@ -258,7 +258,7 @@ Findings reported and not yet fixed, each with the vehicle that closes it — a 
 | R-25 | 10 Oct 2026, desk chore 1's reading (item 20) | `memberships.role` has no database CHECK (`seats.role` has `seats_role_check`, 0056); the gate is an admit-list and `strongest()` maps the unknown to `null`. | **closed** — W3: 0060's `memberships_role_check` |
 | R-26 | 10 Oct 2026, desk chore 1's reading (item 18) | The issued-invitation cookie is the browser's, not an operator's; a page shows it whatever desk asks. | **closed** — W3: the link shown only when its venue is one of the desk's marketplaces |
 | R-27 | 13 Oct 2026, the Builder's reading of W3's brief (item 10) | An uninvited sign-in provisions an operator; a person whose only history is a seat invitation for their address cannot be told from a stranger by a read the app may make. | R1, beside R-1 — the console owns tenant creation |
-| R-28 | 13 Oct 2026, gate chore 1's reading (Q4) and order (§4.8, §4.14) | A lint warning exits 0: `pnpm lint` reports it and the gate passes. Warnings on `main` after gate chore 1: ⟨written at commit 2⟩. A sibling: the two smokes run one after the other inside `build-test` (224 s of its 498 on run 38464396697) and could run as parallel jobs. | a later gate chore |
+| R-28 | 13 Oct 2026, gate chore 1's reading (Q4) and order (§4.8, §4.14) | A lint warning exits 0: `pnpm lint` reports it and the gate passes. Warnings on `main` after gate chore 1: 0 — the widened lint found five, all unused names in `scripts/`, and commit 2 removed them. A sibling: the two smokes run one after the other inside `build-test` (224 s of its 498 on run 38464396697) and could run as parallel jobs. | a later gate chore |
 
 ## Appendix — the facts this page rests on (main at `1a61b70`)
 

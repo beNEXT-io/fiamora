@@ -218,8 +218,6 @@ const STRIP_A_OWNER = [
   ...REVOCABLE("Tom R. · auditor · granted by Martin H. · 2026-09-29 09:37 UTC"),
   ...INVITE_FORM,
 ];
-/** C's records, as anyone the page admits reads them — the owner's acts aside. */
-const STRIP_C_RECORDS = ["invitations", C_PENDING, "revoked seats", C_REVOKED];
 /** C's strip as its owner reads it (W3 §4.6): Priya's live seat with its revoke, the invite form, then the records with the pending one's withdraw. */
 const STRIP_C_OWNER = [
   ...REVOCABLE("Priya S. · mediator · granted by Ade O. · 2026-09-29 09:36 UTC"),
@@ -234,7 +232,6 @@ const STRIP_C_OWNER = [
 const OWNER_ROW = `${ROW} · ${OPERATOR_LINKS}`;
 const CHAIN_ROW = "Desk · Inbox · 2";
 const CHAIN_OWNER_ROW = `${CHAIN_ROW} · ${OPERATOR_LINKS}`;
-const EMPTY_DESK = "You belong to this operator but hold no seat on any of its assets.";
 const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this asset.";
 const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
 /** The Mediate tab (C2, as W1 words it): the lead, the order, and an empty queue's line. */

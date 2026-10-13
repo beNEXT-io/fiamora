@@ -33,7 +33,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { setTimeout as sleep } from "node:timers/promises";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
 import { shellGateDatabaseThenEnv, verdict } from "./_gate-target.mjs";
 import { holdCursor } from "./_gateway-live.mjs";
