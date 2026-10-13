@@ -1814,6 +1814,47 @@ export async function listMediationQueue(
 ): Promise<MediationQueue> {
   const scope = mediatedAsset(desk, assetId);
   const settlements = await new ChainSeam().settlementsOfAsset(scope);
+  const { rows, mine } = await queueRowsOf(scope, settlements, viewerUserId);
+  // A HELD-AND-EXPIRED CASE RETURNS TO THE TOP (W1): nobody has it any more.
+  // Oldest first otherwise, and among the expired too.
+  const ordered = queueOrder(rows);
+  // THE ASSET'S OPEN EXCEPTIONS (A-6, W2 §4.10): open and explained count,
+  // closed does not — and none on a settlement the viewer is a party to
+  // (addendum 1, ruling 13), so the number is true for its reader and says
+  // nothing about their own case.
+  //
+  // AND NONE ON THE VIEWER'S OWN HOLDER KEY (addendum 2, #1): a finding that
+  // names it, and the `event:row:` shadow of such a row whose event was lost.
+  const own = new Set(rows.filter((row) => row.party).map((row) => row.settlementId));
+  const [audited, keys] = await Promise.all([assetFacts(scope), viewerAccountKeys(scope, mine)]);
+  const rowAccount = new Map([...audited.exceptions.flatMap((x) => x.history), ...audited.history].map((row) => [row.id, row.accountKey]));
+  const theirs = (x: AuditException): boolean =>
+    (x.settlementId !== null && own.has(x.settlementId)) ||
+    (x.accountKey !== null && keys.has(x.accountKey)) ||
+    (x.detail.kind === "event" && x.detail.of === "row" && keys.has(rowAccount.get(x.detail.id) ?? ""));
+  const openExceptions = audited.exceptions.filter((x) => x.status !== "closed" && !theirs(x)).length;
+  return { rows: ordered, openExceptions };
+}
+
+/** The queue's order (W1): a held-and-expired case at the top — nobody has it any more — then oldest first, among the expired too. */
+function queueOrder<T extends MediationRow>(rows: readonly T[]): T[] {
+  const ordered = oldestFirst(rows);
+  return [...ordered.filter((row) => row.holder.kind === "hold-expired"), ...ordered.filter((row) => row.holder.kind !== "hold-expired")];
+}
+
+/**
+ * THE QUEUE'S ROWS FOR SETTLEMENTS OF ONE MEDIATED ASSET — one builder, the
+ * Mediate tab's and the Inbox's (W3 §4.9; the Builder's reading of the brief,
+ * item 11): the kind, the parties as the platform knows them, the amount, the
+ * verdict that decides it, the clock, who holds it — and, for the viewer's own
+ * case, none of the grounds. Unordered; `queueOrder` orders. Returns the
+ * viewer's participations too, which the tab's exception count reads.
+ */
+async function queueRowsOf(
+  scope: { tenantId: string; assetId: string },
+  settlements: readonly AssetSettlementView[],
+  viewerUserId: string | null,
+): Promise<{ rows: MediationRow[]; mine: Set<string> }> {
   const [names, verdicts, facts, mine] = await Promise.all([
     caseNames(scope.tenantId, scope.assetId, settlements),
     decidingVerdicts(scope.tenantId, settlements),
@@ -1866,28 +1907,7 @@ export async function listMediationQueue(
       consideration: null,
     };
   });
-  // A HELD-AND-EXPIRED CASE RETURNS TO THE TOP (W1): nobody has it any more.
-  // Oldest first otherwise, and among the expired too.
-  const ordered = oldestFirst(rows);
-  // THE ASSET'S OPEN EXCEPTIONS (A-6, W2 §4.10): open and explained count,
-  // closed does not — and none on a settlement the viewer is a party to
-  // (addendum 1, ruling 13), so the number is true for its reader and says
-  // nothing about their own case.
-  //
-  // AND NONE ON THE VIEWER'S OWN HOLDER KEY (addendum 2, #1): a finding that
-  // names it, and the `event:row:` shadow of such a row whose event was lost.
-  const own = new Set(rows.filter((row) => row.party).map((row) => row.settlementId));
-  const [audited, keys] = await Promise.all([assetFacts(scope), viewerAccountKeys(scope, mine)]);
-  const rowAccount = new Map([...audited.exceptions.flatMap((x) => x.history), ...audited.history].map((row) => [row.id, row.accountKey]));
-  const theirs = (x: AuditException): boolean =>
-    (x.settlementId !== null && own.has(x.settlementId)) ||
-    (x.accountKey !== null && keys.has(x.accountKey)) ||
-    (x.detail.kind === "event" && x.detail.of === "row" && keys.has(rowAccount.get(x.detail.id) ?? ""));
-  const openExceptions = audited.exceptions.filter((x) => x.status !== "closed" && !theirs(x)).length;
-  return {
-    rows: [...ordered.filter((row) => row.holder.kind === "hold-expired"), ...ordered.filter((row) => row.holder.kind !== "hold-expired")],
-    openExceptions,
-  };
+  return { rows, mine };
 }
 
 /** The Mediate tab's read (M-1): the queue's rows, and the count of the asset's open exceptions for this viewer (W2 §4.10). */
@@ -8202,12 +8222,10 @@ export async function refuseIngestedSettlement(input: {
 /* ------------------------------------------------------------------ */
 
 /*
- * COMMITTED RED (W3 commit 1): every name below has its real signature and
- * throws until the commit that builds it — the strip's three acts and the
- * redeem in commits 3 and 4, the Inbox's reads in commit 5 — so the decoys
- * typecheck against the module as it will be, and fail by name.
+ * Committed red behind throwing stubs (W3 commit 1), with their real
+ * signatures; built in commits 2 to 5 — the count, the strip's three acts,
+ * the redeem, the Inbox's reads — without an edit to the decoys.
  */
-const W3_NOT_BUILT = "W3: not built";
 
 /**
  * What `platform` WRITES into a row, so its home is here and the strip reads
@@ -8784,19 +8802,84 @@ export interface Inbox {
   strangers: number | null;
 }
 
-/** The rows awaiting a decision across a set of the desk's mediated assets (W3 §4.9) — the queue's row-building, extracted. */
+/**
+ * WHAT AWAITS A PERSON ACROSS A SET OF THE DESK'S MEDIATED ASSETS (W3 §4.9) —
+ * the Mediate tab's own row-building (`queueRowsOf`) over each asset's
+ * settlements, through the seam, filtered to the acts that are open as
+ * `gateOf` says (`openActs`; addendum 1, ruling 8): referred and undecided,
+ * pending, no verdict carried. Held and hold-expired rows are open rows with
+ * their marker; the viewer's own case is listed without its grounds, as the
+ * tab lists it. In the tab's order across the set — a hold expired at the top,
+ * then oldest first — each with its asset named.
+ *
+ * FOR THE MEDIATOR SEAT ON EACH ASSET (`mediatedAsset`): a set naming an asset
+ * the desk does not mediate is the one refusal.
+ */
 export async function listAwaiting(desk: Desk, assetIds: readonly string[], viewerUserId: string | null): Promise<InboxRow[]> {
-  void desk;
-  void assetIds;
-  void viewerUserId;
-  throw new Error(W3_NOT_BUILT);
+  const scopes = [...new Set(assetIds)].map((assetId) => mediatedAsset(desk, assetId));
+  if (scopes.length === 0) return [];
+  const tenantId = scopes[0]!.tenantId;
+  const named = await withTenant(tenantId, (tx) =>
+    tx.select({ id: assets.id, name: assets.name }).from(assets).where(inArray(assets.id, scopes.map((scope) => scope.assetId))),
+  );
+  const nameOf = new Map(named.map((row) => [row.id, row.name]));
+  const seam = new ChainSeam();
+  const perAsset = await Promise.all(
+    scopes.map(async (scope) => {
+      const open = await openActs(scope.tenantId, await seam.settlementsOfAsset(scope));
+      const { rows } = await queueRowsOf(scope, open, viewerUserId);
+      const assetName = nameOf.get(scope.assetId);
+      // Unreachable while a seat keeps its same-tenant key to its asset: loud, never blank.
+      if (assetName === undefined) throw new Error("a mediated asset is not readable under its own tenant");
+      return rows.map((row): InboxRow => ({ ...row, assetId: scope.assetId, assetName }));
+    }),
+  );
+  return queueOrder(perAsset.flat());
 }
 
-/** A person's Inbox at the desk's operator (W3 §4.9). */
+/**
+ * A PERSON'S INBOX AT THE DESK'S OPERATOR (W3 §2, §4.9): the rows awaiting
+ * them across the assets they hold a live mediator seat on — the desk's
+ * seats, live by construction (ruling 19); and for the owner or an admin, the
+ * operator's pending, in-date seat invitations across its assets, oldest
+ * first, and the count of settlements raised by others awaiting the
+ * operator's verdict — the issuance page's own read, so the act keeps its one
+ * home until D-3 gives it a kind. Anyone else: null for both, and the page
+ * says nothing of them.
+ */
 export async function inboxFor(desk: Desk, viewerUserId: string): Promise<Inbox> {
-  void desk;
-  void viewerUserId;
-  throw new Error(W3_NOT_BUILT);
+  const { tenantId, assetIds } = mediatedAssetsOf(desk);
+  const rows = await listAwaiting(desk, assetIds, viewerUserId);
+  if (!ownsOrAdministers(desk)) return { rows, invitations: null, strangers: null };
+
+  const now = new Date();
+  const pending = await withTenant(tenantId, (tx) =>
+    tx
+      .select({
+        id: seatInvitations.id, assetId: seatInvitations.assetId, assetName: assets.name, email: seatInvitations.email,
+        role: seatInvitations.role, invitedBy: seatInvitations.invitedBy, invitedAt: seatInvitations.invitedAt, expiresAt: seatInvitations.expiresAt,
+      })
+      .from(seatInvitations)
+      .innerJoin(assets, eq(assets.id, seatInvitations.assetId))
+      .where(eq(seatInvitations.state, "pending"))
+      .orderBy(asc(seatInvitations.invitedAt), asc(seatInvitations.id)),
+  );
+  const inDate = pending.filter((row) => judgeExpiry(row.expiresAt, now) === "in date");
+  const names = await peopleNamed(inDate.map((row) => row.invitedBy));
+  const strangers = (await listIngestedForRefusal(tenantId)).length;
+  return {
+    rows,
+    invitations: inDate.map((row) => ({
+      invitationId: row.id,
+      assetId: row.assetId,
+      assetName: row.assetName,
+      email: row.email,
+      role: row.role,
+      invitedBy: names.get(row.invitedBy) ?? row.invitedBy,
+      invitedAt: row.invitedAt,
+    })),
+    strangers,
+  };
 }
 
 /**

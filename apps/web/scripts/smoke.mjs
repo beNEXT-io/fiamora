@@ -131,6 +131,8 @@ const ROW = {
   marketplaces: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}marketplaces: "([^"]+)",$/m),
 };
 const noSeatHere = sentenceFrom("../src/modules/platform/index.ts", /^export const NO_SEAT_HERE = "([^"]+)";$/m);
+/** The Inbox's sentence for nothing waiting (W3), read from its own map — `nothing:` alone is the chooser's too. */
+const inboxNothing = sentenceFrom("../src/app/o/_components/words.ts", /INBOX_WORDS = \{\n {2}nothing: "([^"]+)",$/m);
 /** The seat strip's and the seat link's words (W3), read from their home. */
 const SEAT = {
   inviteTitle: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}inviteTitle: "([^"]+)",$/m),
@@ -151,11 +153,13 @@ const SEAT = {
  * page's own word as text, every other word a plain anchor. `current` is null
  * on a page off the row (an asset, an offering, an order).
  */
-function assertShell(html, url, slug, current, { owner = true } = {}) {
+function assertShell(html, url, slug, current, { owner = true, awaiting = 0 } = {}) {
   const signOuts = html.match(/action="\/api\/auth\/sign-out"/g) ?? [];
   assert(signOuts.length === 1, `${url}: ${signOuts.length} Sign out forms on the page, not the shell's one`);
-  for (const [page, word] of Object.entries(ROW)) {
-    const linked = new RegExp(`<a [^>]*href="/o/${slug}/${page}"[^>]*>${word}`).test(html);
+  for (const [page, plain] of Object.entries(ROW)) {
+    // THE COUNT RIDES THE INBOX'S WORD, the design page's `Inbox · n`, above zero only.
+    const word = page === "inbox" && awaiting > 0 ? `${plain} · ${awaiting}` : plain;
+    const linked = new RegExp(`<a [^>]*href="/o/${slug}/${page}"[^>]*>${word}</a>`).test(html);
     // A SEAT HOLDER'S ROW stops at Inbox: the operator's two pages would refuse them.
     if (!owner && (page === "issuance" || page === "marketplaces")) {
       assert(!linked, `${url}: the row offers ${word} to a person who is not the owner or an admin`);
@@ -163,7 +167,7 @@ function assertShell(html, url, slug, current, { owner = true } = {}) {
     }
     if (page === current) {
       assert(!linked, `${url}: the row links ${word}, the page it is on`);
-      assert(new RegExp(`aria-current="page"[^>]*>${word}<`).test(html), `${url}: the row does not mark ${word} as the page it is on`);
+      assert(new RegExp(`aria-current="page"[^>]*>${word}</span>`).test(html), `${url}: the row does not mark ${word} as the page it is on`);
     } else {
       assert(linked, `${url}: the row carries no link to ${word}`);
     }
@@ -2376,6 +2380,21 @@ try {
     assert(referred?.outcome === "referred", `the order on a tranche that requires a mediator was not referred: ${JSON.stringify(referred)}`);
     log("a tranche published as requiring a mediator refers the order placed on it");
 
+    // W3 — THE INBOX, EMPTY: the owner mediates nothing yet, so nothing waits;
+    // the shell's row marks the Inbox as the page it is on, and counts nothing.
+    const inboxUrl = `/o/${tenantSlug}/inbox`;
+    const readInbox = async () => {
+      const response = await fetch(`${ORIGIN}${inboxUrl}`, { headers: { cookie } });
+      assert(response.status === 200, `${inboxUrl} answered ${response.status}`);
+      const html = await response.text();
+      assertNoServerErrors(html, inboxUrl);
+      return html;
+    };
+    const empty = await readInbox();
+    assert(empty.includes(asMarkup(inboxNothing)), `${inboxUrl} did not say nothing is waiting`);
+    assertShell(empty, inboxUrl, tenantSlug, "inbox");
+    log("the Inbox, empty: nothing is waiting, and the row counts nothing (W3)");
+
     // WHAT THE GATEWAY WOULD WRITE, planted: the settlement `settle` raises,
     // pending and carrying no verdict. And the seat: this run's issuer, made the
     // asset's mediator — no party to the investor's order.
@@ -2400,6 +2419,15 @@ try {
     assert(caseHtml.includes('name="act" value="hold"'), "the referred case's file offered no hold");
     assertActionsUnbound(caseHtml, caseUrl);
     log("✓ a referred case's file offers the act, and its forms carry their action id");
+
+    // W3 — THE INBOX, FULL: the referred case is the owner's to decide now, a
+    // row linking to its case file, and the row counts it on every page.
+    const full = await readInbox();
+    assert(full.includes(`?tab=mediate&amp;case=${planted.id}`), `${inboxUrl} does not list the referred case`);
+    assert(!full.includes(asMarkup(inboxNothing)), `${inboxUrl} says nothing is waiting beside a waiting case`);
+    assertShell(full, inboxUrl, tenantSlug, "inbox", { awaiting: 1 });
+    assertShell(await (await fetch(`${ORIGIN}${deskUrl}`, { headers: { cookie } })).text(), deskUrl, tenantSlug, "desk", { awaiting: 1 });
+    log("the Inbox, full: the referred case listed, a link to its file, and Inbox · 1 on every page (W3)");
 
     // A HOLD, DRIVEN as a browser drives it: the operator, the asset, the case
     // and the act travel from the markup; the reason and the hours are chosen.
@@ -2434,6 +2462,11 @@ try {
       near: 'name="act" value="affirm"',
     });
     assert(affirmed.location === `${caseUrl}&msg=affirmed`, `affirming the case redirected to ${affirmed.location}`);
+    // DECIDED, THE CASE LEAVES THE INBOX AND THE COUNT (W3): nothing is waiting again.
+    const decidedInbox = await readInbox();
+    assert(!decidedInbox.includes(planted.id) && decidedInbox.includes(asMarkup(inboxNothing)), `${inboxUrl} still lists a decided case`);
+    assertShell(decidedInbox, inboxUrl, tenantSlug, "inbox");
+    log("decided, the case leaves the Inbox and the count (W3)");
     await sql(`delete from chain_jobs where kind = 'mediate' and settlement_id = $1`, [planted.id]);
     const owing = await (await fetch(`${ORIGIN}${caseUrl}`, { headers: { cookie } })).text();
     assert(owing.includes('name="act" value="complete"'), "a decision that still owes its raise offered no way to complete it");

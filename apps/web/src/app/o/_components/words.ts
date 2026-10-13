@@ -36,6 +36,8 @@ import type {
   DeskCard,
   ExceptionStatus,
   HoldReasonCode,
+  InboxInvitation,
+  InboxRow,
   MediationRow,
   OperatorStanding,
   SeatRole,
@@ -223,6 +225,16 @@ export function stripInvitationLine(invitation: StripInvitation, now: Date): str
 /** A revoked seat, the strip's history: who, the role, who revoked it and when — and why, where a reason was recorded. */
 export function stripRevokedLine(seat: StripRevoked): string {
   return `${seat.name} · ${seat.role} · ${SEAT_WORDS.revokedBy} ${seat.revokedBy} · ${stamp(seat.revokedAt)} UTC${seat.reason ? ` — "${seat.reason}"` : ""}`;
+}
+
+/** ONE ROW OF THE INBOX (W3 §4.9): the asset's name, then the Mediate tab's own line, word for word — one builder, one set of words. */
+export function inboxRowLine(row: InboxRow, now: Date): string {
+  return `${row.assetName} · ${queueRowLine(row, now)}`;
+}
+
+/** One pending seat invitation under the owner's heading in the Inbox: the asset, the address, the role, who invited, and how long it has waited. */
+export function inboxInvitationLine(invitation: InboxInvitation, now: Date): string {
+  return `${invitation.assetName} · ${invitation.email} · ${invitation.role} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · age ${ageWords(invitation.invitedAt, now)}`;
 }
 
 /** The link's mask on the strip (addendum 1, ruling 15): the address it is for, and that it is shown once — never the link. */
