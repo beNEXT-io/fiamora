@@ -96,7 +96,6 @@ export default async function IssuancePage({
   // So the section is handed the string it will show, and only that; the
   // credential lives in this local and in the cookie, nowhere in the tree.
   const issuedLink = await readIssuedInviteLink();
-  const maskedInviteLink = issuedLink ? maskIssuedInviteLink(issuedLink, authEnv().AUTH_URL) : null;
 
   const operator = await readDeskOperator(desk);
 
@@ -109,6 +108,17 @@ export default async function IssuancePage({
     listMarketplaces(desk.tenantId),
     listRulesets(desk.tenantId),
   ]);
+
+  // R-26 (SPEC-0005 W3 §4.11): THE ISSUED LINK IS THIS OPERATOR'S ONLY WHEN
+  // ITS VENUE IS. The cookie is the browser's, not the operator's: minted at
+  // one operator's page, it would show on another's in the same browser. So
+  // the mask renders only when the link's venue — the slug in its path, which
+  // the cookie's own pattern admits — is one of the marketplaces just read
+  // under this desk; anywhere else, nothing, and the cookie is left alone
+  // (a page cannot write one; its five minutes are its own).
+  const venueOf = (link: string): string | null => /^\/m\/([a-z0-9-]{1,64})\/join\?/.exec(link)?.[1] ?? null;
+  const ours = issuedLink !== null && marketplaces.some((venue) => venue.slug === venueOf(issuedLink));
+  const maskedInviteLink = ours ? maskIssuedInviteLink(issuedLink, authEnv().AUTH_URL) : null;
 
   // Only selectable versions reach the publish picker. The library section
   // shows archived ones too, because it has to offer unarchiving them — so the

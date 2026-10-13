@@ -50,7 +50,9 @@ const W = mediationWorld(
 );
 const B = W.assets.b;
 const id = (n: string) => `f100a5e5-0030-4000-8000-0000000000${n}`;
-const ref = (n: string) => `0x${"f100a5e5"}${n}${"0".repeat(54)}`;
+// THE DISTINGUISHING BYTE LAST: the panels truncate a reference to its first ten characters and its last
+// six, so three references that differed only in the middle read as one line (W3 commit 6, declared).
+const ref = (n: string) => `0x${"f100a5e5"}${"0".repeat(54)}${n}`;
 
 /** The three settlements this file plants on B, beside the world's — each external, so none needs an order. */
 const PLANTED = {

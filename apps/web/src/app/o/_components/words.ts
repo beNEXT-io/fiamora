@@ -1084,7 +1084,10 @@ function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLine
 
   // EVIDENCE COMPLETENESS.
   const evidence = view.evidence;
-  const missing = evidence.rows.flatMap((row) => row.missing.map((step) => `${ref(row.settlementRef)} · missing ${step}`));
+  // THE FLOOR'S GAP SAYS SO (W3; R-24): a step the domain state expects and the legs do not yet imply.
+  const missing = evidence.rows.flatMap((row) =>
+    row.missing.map((step) => `${ref(row.settlementRef)} · missing ${step}${row.ahead?.includes(step) ? ` — ${AUDIT_WORDS.notShownYet}` : ""}`),
+  );
   const evidenceLines = [
     `${evidence.settlements} settlement${plural(evidence.settlements)} · ${evidence.expected} steps expected · ${evidence.present} present with block hashes`,
     AUDIT_WORDS.sixSteps,

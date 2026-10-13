@@ -2358,6 +2358,11 @@ export interface AuditEvidenceRow {
   settlementRef: string | null;
   expected: string[];
   missing: string[];
+  /**
+   * W3's FLOOR (R-24): the missing steps the domain state alone expects —
+   * the chain has not shown them yet. Present only where there are any.
+   */
+  ahead?: string[];
 }
 
 /** The events W2's check looks for (R-22): a decision's, a returned order's, an auditor's row's, an attestation's. */
@@ -2495,8 +2500,47 @@ const AUDIT_STEPS = [
  * PLATFORM'S OWN ACTS: the mediator's (the platform's seat on every asset) and
  * a party's where its account is ours. A stranger's act is the watcher's to
  * see, not ours to evidence — and its creation is the stranger's.
+ *
+ * THE DOMAIN STATE IS A FLOOR UNDER THEM (SPEC-0005 W3 §2, §4.10; R-24;
+ * addendum 1, ruling 9) — `stepsFloor`, added after, never instead: the
+ * harvest that makes a step present is the same harvest that moves its leg,
+ * so a settled settlement whose counter never landed would otherwise read
+ * nothing missing.
  */
 function stepsExpected(settlement: AssetSettlementView): string[] {
+  const steps = new Set([...stepsImplied(settlement), ...stepsFloor(settlement)]);
+  return AUDIT_STEPS.filter((step) => steps.has(step));
+}
+
+/**
+ * THE FLOOR (W3; R-24): what the domain state expects whatever the legs say,
+ * keeping the derivation's own `ours`. SETTLED ⇒ `receiver_claim` for a
+ * receiver of ours and `sender_update_counter` for a sender of ours. REVERTED
+ * ⇒ the revert affirmation of each side of ours whose status still reads
+ * affirmed or finalized with no revert recorded — the revert the chain has
+ * not shown yet. The expectation may run ahead of the present; the present
+ * never ahead of the expectation.
+ */
+function stepsFloor(settlement: AssetSettlementView): Set<string> {
+  const platform = settlement.origin === "platform";
+  const ours = (party: ChainPartyRef) => platform || party.kind !== "unknown";
+  const held = (status: string) => status === "affirmed" || status === "finalized";
+  const steps = new Set<string>();
+  for (const leg of settlement.legs) {
+    if (settlement.domainState === "settled") {
+      if (ours(leg.receiver)) steps.add("receiver_claim");
+      if (ours(leg.sender)) steps.add("sender_update_counter");
+    }
+    if (settlement.domainState === "reverted") {
+      if (ours(leg.sender) && held(leg.senderStatus) && leg.senderRevertedAt === null) steps.add("sender_revert_affirmation");
+      if (ours(leg.receiver) && held(leg.receiverStatus) && leg.receiverRevertedAt === null) steps.add("receiver_revert_affirmation");
+    }
+  }
+  return steps;
+}
+
+/** What the legs themselves imply (A-5, as C3 built it) — the floor stands beneath this, never in its place. */
+function stepsImplied(settlement: AssetSettlementView): Set<string> {
   const platform = settlement.origin === "platform";
   const ours = (party: ChainPartyRef) => platform || party.kind !== "unknown";
   const steps = new Set<string>();
@@ -2513,7 +2557,7 @@ function stepsExpected(settlement: AssetSettlementView): string[] {
     if (sender && leg.senderRevertedAt !== null) steps.add("sender_revert_affirmation");
     if (receiver && leg.receiverRevertedAt !== null) steps.add("receiver_revert_affirmation");
   }
-  return AUDIT_STEPS.filter((step) => steps.has(step));
+  return steps;
 }
 
 /** The register's widest block: the whole of it, when no cursor says where it was read to. */
@@ -2596,7 +2640,10 @@ function evidenceRowsOf(ordered: readonly AssetSettlementView[], evidence: Reado
   return ordered.map((s) => {
     const present = new Set((evidence.get(s.id) ?? []).map((row) => row.step));
     const expected = stepsExpected(s);
-    return { settlementId: s.id, settlementRef: s.settlementRef, expected, missing: expected.filter((step) => !present.has(step)) };
+    const missing = expected.filter((step) => !present.has(step));
+    const implied = stepsImplied(s);
+    const ahead = missing.filter((step) => !implied.has(step));
+    return { settlementId: s.id, settlementRef: s.settlementRef, expected, missing, ...(ahead.length > 0 ? { ahead } : {}) };
   });
 }
 
