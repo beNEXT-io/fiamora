@@ -202,7 +202,10 @@ fn a_decrypting_command_announces_the_baby_steps_table_after_the_roster() {
 /// other line moves.
 #[test]
 fn the_runtime_line_ends_with_the_build_profile() {
-    assert_eq!(profile_line(true), "profile : debug");
+    assert_eq!(
+        profile_line(true),
+        "profile : debug · dependencies optimised"
+    );
     assert_eq!(profile_line(false), "profile : release");
     let here = profile_line(cfg!(debug_assertions));
     for command in ["chain-info", "config-check", "vendor-metadata"] {
