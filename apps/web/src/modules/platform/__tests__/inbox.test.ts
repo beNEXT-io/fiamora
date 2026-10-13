@@ -1,0 +1,230 @@
+/**
+ * SPEC-0005 W3 — THE INBOX'S READS (decoy (b), the platform half): everything
+ * awaiting a person across one operator's assets, by the mediator seats they
+ * hold (the order §2, §4.9; addendum 1, rulings 8, 16, 19).
+ *
+ *   `listAwaiting(desk, assetIds, viewer)` — the Mediate tab's row-building
+ *     over a set of the desk's mediated assets, filtered to what awaits a
+ *     person: an act open as `gateOf` says — the decision not made, the
+ *     referral `referred`, the domain state `pending`, no verdict carried.
+ *     Held and hold-expired rows are open rows with their marker; oldest
+ *     first, a hold expired at the top; the viewer's own case without its
+ *     grounds, as the tab withholds them.
+ *   `inboxFor(desk, viewer)` — the assets where the desk holds a live mediator
+ *     seat, `listAwaiting` over them; and for the owner or an admin the
+ *     operator's pending, in-date seat invitations, oldest first, and the
+ *     strangers' count (`listIngestedForRefusal`, the issuance page's read).
+ *   `countAwaiting(desk)` — the shell's narrow count: PINNED EQUAL to the
+ *     rows `inboxFor` lists, person by person.
+ *
+ * THE DECOYS WIN (rule 16), all of them in `plantInboxWorld`: E's referred
+ * case is the oldest in the world and Priya does not mediate E; A's rejected
+ * case and its case born carrying the order's INVEST are older than every row
+ * she should see; C's case is ABC's, where she also mediates; and the
+ * invitations planted here put an EXPIRED pending row first, a withdrawn and
+ * an accepted one next, and another operator's oldest of all.
+ *
+ * ONE BUILDER: each Inbox row is asserted equal to the Mediate tab's row for
+ * the same settlement, with its asset added — so the two cannot drift.
+ *
+ * COMMITTED RED (W3 commit 1): the three reads are stubs that throw, and the
+ * invitations need 0060's table; commit 5 builds them and edits nothing here.
+ *
+ * This file's own namespace (rule 27): ids and key bytes `1b0c5e7a-…`, slugs
+ * `w3-inbox-…`, addresses `…@w3-inbox.invalid`, chain codes `W3INBOX…`,
+ * names `W3 Inbox …`.
+ */
+import type { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ownerPool } from "@/db/__tests__/helpers";
+import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
+import {
+  type Desk,
+  DeskRefusal,
+  countAwaiting,
+  inboxFor,
+  listAwaiting,
+  listIngestedForRefusal,
+  listMediationQueue,
+  resolveDesk,
+} from "@/modules/platform";
+
+const W = mediationWorld(
+  { prefix: "1b0c5e7a", slug: "w3-inbox", domain: "w3-inbox.invalid", code: "W3INBOX", name: "W3 Inbox" },
+  Date.now() - 10 * 3_600_000,
+);
+type Person = keyof typeof W.people;
+const S = { ...W.settlements, ...W.desk.settlements, ...W.inbox.settlements };
+const H = W.tenants.halford;
+const id = (group: string, n: string) => `1b0c5e7a-${group}-4000-8000-0000000000${n}`;
+const hash = (n: string) => n.repeat(64).slice(0, 64);
+const HOUR = 3_600_000;
+
+/** The seat invitations this file plants — 0060's rows, beside the world. */
+const INVITATIONS = {
+  // THE DECOY FIRST: pending and past its time — an Inbox that read the state and not the date would list it first.
+  expired: { id: id("0020", "01"), tenant: "halford", asset: "a", email: `pat@${W.ns.domain}`, role: "issuer", by: "martin", at: W.at(0.5), expires: -HOUR },
+  withdrawn: { id: id("0020", "02"), tenant: "halford", asset: "b", email: `quin@${W.ns.domain}`, role: "auditor", by: "martin", at: W.at(0.6), expires: 7 * 24 * HOUR },
+  accepted: { id: id("0020", "03"), tenant: "halford", asset: "a", email: W.people.kai.email, role: "mediator", by: "martin", at: W.at(0.7), expires: 7 * 24 * HOUR },
+  // ANOTHER OPERATOR'S, OLDEST OF ALL: never on Halford's Inbox.
+  elsewhere: { id: id("0020", "04"), tenant: "abc", asset: "c", email: `rob@${W.ns.domain}`, role: "auditor", by: "ade", at: W.at(0.2), expires: 7 * 24 * HOUR },
+  // THE TWO THAT ARE LISTED: B's by Martin, older; A's by Rae, the admin, newer.
+  onB: { id: id("0020", "05"), tenant: "halford", asset: "b", email: `nina@${W.ns.domain}`, role: "auditor", by: "martin", at: W.at(1.0), expires: 7 * 24 * HOUR },
+  onA: { id: id("0020", "06"), tenant: "halford", asset: "a", email: `oli@${W.ns.domain}`, role: "mediator", by: "rae", at: W.at(1.5), expires: 6 * 24 * HOUR },
+} as const;
+
+let owner: Pool;
+
+const deskOf = (person: Person, slug = H.slug): Promise<Desk> => resolveDesk(W.people[person].id, slug);
+
+/** The ids of an Inbox's rows, in order. */
+const ids = (rows: readonly { settlementId: string }[]) => rows.map((row) => row.settlementId);
+
+/** Priya's Inbox at Halford, by name: a hold expired at the top, then oldest first — B's seven, then A's one. */
+const PRIYA = [S.sHoldExpired, S.sReferred, S.sHeld, S.sLapsed, S.sRefuseTarget, S.sDeadAttempt, S.sLapseAfterHold, S.sA1].map((s) => s.id);
+/** B's seven, as every mediator of B reads them. */
+const ON_B = PRIYA.slice(0, 7);
+
+describe("W3 (b) — the Inbox's reads: what awaits a person across an operator's assets, and its count", () => {
+  beforeAll(async () => {
+    owner = ownerPool();
+    await plantMediationWorld(owner, W);
+    await plantDeskWorld(owner, W);
+    await plantInboxWorld(owner, W);
+    // Kai's mediator seat on A is the seat the accepted invitation became.
+    for (const inv of Object.values(INVITATIONS)) {
+      const accepted = inv === INVITATIONS.accepted;
+      const withdrawn = inv === INVITATIONS.withdrawn;
+      await owner.query(
+        `insert into seat_invitations (id, tenant_id, asset_id, role, email, token_hash, expires_at, state, invited_by, invited_at,
+                                       accepted_at, accepted_by, seat_id, withdrawn_by, withdrawn_at, withdrawn_reason)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+        [
+          inv.id, W.tenants[inv.tenant].id, W.assets[inv.asset].id, inv.role, inv.email, hash(inv.id.slice(-2)),
+          new Date(Date.now() + inv.expires), accepted ? "accepted" : withdrawn ? "withdrawn" : "pending", W.people[inv.by].id, inv.at,
+          accepted ? W.at(0.8) : null, accepted ? W.people.kai.id : null, accepted ? W.desk.seats.kaiMediatorA.id : null,
+          withdrawn ? W.people.martin.id : null, withdrawn ? W.at(0.9) : null, withdrawn ? "no longer needed" : null,
+        ],
+      );
+    }
+  });
+
+  afterAll(async () => {
+    try {
+      const left = await sweepDeskWorld(owner, W);
+      expect(Object.entries(left).filter(([, n]) => n !== 0), "this file leaves nothing behind, counted by its marks").toEqual([]);
+    } finally {
+      await owner.end();
+    }
+  });
+
+  it("lists, across the two assets Priya mediates, every case awaiting her — a hold expired at the top, then oldest first — and nothing of E, of ABC, or what the gate would refuse", async () => {
+    const inbox = await inboxFor(await deskOf("priya"), W.people.priya.id);
+    expect(ids(inbox.rows)).toEqual(PRIYA);
+    // Each row names its asset.
+    expect(inbox.rows.map((row) => [row.assetId, row.assetName])).toEqual([
+      ...ON_B.map(() => [W.assets.b.id, W.assets.b.name]),
+      [W.assets.a.id, W.assets.a.name],
+    ]);
+    // THE DECOYS: E's case (the oldest of all), A's rejected case and A's case born under its INVEST.
+    for (const decoy of [S.sInboxE, S.sInboxRejected, S.sInboxCarries, S.sC1]) expect(ids(inbox.rows)).not.toContain(decoy.id);
+    // A seat holder is not offered the operator's two lines.
+    expect(inbox.invitations).toBeNull();
+    expect(inbox.strangers).toBeNull();
+  });
+
+  it("marks a held case and an expired hold as the tab does, and withholds the grounds on the viewer's own case", async () => {
+    const priya = await inboxFor(await deskOf("priya"), W.people.priya.id);
+    const held = priya.rows.find((row) => row.settlementId === S.sHeld.id);
+    expect(held?.holder).toEqual({ kind: "held", by: "Priya P.", until: W.desk.holds.live.expiresAt, reasonCode: W.desk.holds.live.reason });
+    expect(priya.rows[0]?.holder).toEqual({ kind: "hold-expired", by: "Priya P.", expiredAt: W.desk.holds.expired.expiresAt });
+
+    // TOM MEDIATES B AND PLACED TWO OF ITS ORDERS: his own rows are listed, without their grounds.
+    const tom = await inboxFor(await deskOf("tom"), W.people.tom.id);
+    expect(ids(tom.rows)).toEqual(ON_B);
+    const own = tom.rows.filter((row) => row.party).map((row) => row.settlementId);
+    expect(own).toEqual([S.sReferred.id, S.sHeld.id]);
+    expect(tom.rows.find((row) => row.settlementId === S.sHeld.id)?.holder).toEqual({
+      kind: "held",
+      by: "Priya P.",
+      until: W.desk.holds.live.expiresAt,
+      reasonCode: null,
+    });
+  });
+
+  it("builds each row as the Mediate tab builds it — one builder — with its asset in front", async () => {
+    const desk = await deskOf("priya");
+    const inbox = await inboxFor(desk, W.people.priya.id);
+    for (const assetId of [W.assets.a.id, W.assets.b.id]) {
+      const tab = await listMediationQueue(desk, assetId, W.people.priya.id);
+      for (const row of inbox.rows.filter((r) => r.assetId === assetId)) {
+        const asTheTab = Object.fromEntries(Object.entries(row).filter(([key]) => key !== "assetId" && key !== "assetName"));
+        expect(tab.rows.find((r) => r.settlementId === row.settlementId), row.settlementId).toEqual(asTheTab);
+      }
+    }
+    // THE TAB HIDES NOTHING: A's rejected and INVEST-born cases stay on A's queue.
+    const a = await listMediationQueue(desk, W.assets.a.id, W.people.priya.id);
+    expect(ids(a.rows)).toEqual(expect.arrayContaining([S.sA1.id, S.sInboxRejected.id, S.sInboxCarries.id]));
+  });
+
+  it("reads each person's own mediated assets — Martin's A and E, Kai's A; an auditor's and a plain member's nothing", async () => {
+    expect(ids((await inboxFor(await deskOf("martin"), W.people.martin.id)).rows)).toEqual([S.sInboxE.id, S.sA1.id]);
+    expect(ids((await inboxFor(await deskOf("kai"), W.people.kai.id)).rows)).toEqual([S.sA1.id]);
+    // Ivy audits B: nothing ever waits for an auditor. Lee is a plain member: no seat at all.
+    expect((await inboxFor(await deskOf("ivy"), W.people.ivy.id)).rows).toEqual([]);
+    expect(await inboxFor(await deskOf("lee"), W.people.lee.id)).toEqual({ rows: [], invitations: null, strangers: null });
+    // At ABC Priya mediates C, whose one settlement is a stranger's.
+    expect((await inboxFor(await deskOf("priya", W.tenants.abc.slug), W.people.priya.id)).rows).toEqual([]);
+  });
+
+  it("refuses a set naming an asset the desk does not mediate — listAwaiting takes the desk's own assets only", async () => {
+    const desk = await deskOf("priya");
+    expect(ids(await listAwaiting(desk, [W.assets.a.id], W.people.priya.id))).toEqual([S.sA1.id]);
+    await expect(listAwaiting(desk, [W.assets.e.id], W.people.priya.id)).rejects.toBeInstanceOf(DeskRefusal);
+    await expect(listAwaiting(desk, [W.assets.a.id, W.assets.c.id], W.people.priya.id)).rejects.toBeInstanceOf(DeskRefusal);
+  });
+
+  it("gives the owner and an admin the operator's pending, in-date seat invitations, oldest first, and the strangers' count", async () => {
+    const strangers = (await listIngestedForRefusal(H.id)).length;
+    // A ZERO WOULD PROVE NOTHING (rule 20): the world raises some.
+    expect(strangers).toBeGreaterThan(0);
+    const listed = [
+      {
+        invitationId: INVITATIONS.onB.id, assetId: W.assets.b.id, assetName: W.assets.b.name, email: INVITATIONS.onB.email, role: "auditor",
+        invitedBy: W.people.martin.email, invitedAt: INVITATIONS.onB.at,
+      },
+      {
+        invitationId: INVITATIONS.onA.id, assetId: W.assets.a.id, assetName: W.assets.a.name, email: INVITATIONS.onA.email, role: "mediator",
+        invitedBy: "Rae R.", invitedAt: INVITATIONS.onA.at,
+      },
+    ];
+    for (const person of ["martin", "rae"] as const) {
+      const inbox = await inboxFor(await deskOf(person), W.people[person].id);
+      expect(inbox.invitations, person).toEqual(listed);
+      expect(inbox.strangers, person).toBe(strangers);
+    }
+    // Ade owns ABC: ABC's one pending invitation, and nothing of Halford's.
+    const ade = await inboxFor(await deskOf("ade", W.tenants.abc.slug), W.people.ade.id);
+    expect(ade.invitations?.map((inv) => inv.invitationId)).toEqual([INVITATIONS.elsewhere.id]);
+  });
+
+  it("counts exactly the rows the Inbox lists, person by person — the shell's count and the page cannot disagree", async () => {
+    const counted: [Person, string, number][] = [
+      ["priya", H.slug, 8],
+      ["tom", H.slug, 7],
+      ["rae", H.slug, 7],
+      ["martin", H.slug, 2],
+      ["kai", H.slug, 1],
+      ["ivy", H.slug, 0],
+      ["lee", H.slug, 0],
+      ["priya", W.tenants.abc.slug, 0],
+      ["ade", W.tenants.abc.slug, 0],
+    ];
+    for (const [person, slug, n] of counted) {
+      const desk = await deskOf(person, slug);
+      const rows = (await inboxFor(desk, W.people[person].id)).rows.length;
+      expect([person, slug, rows], "the Inbox's rows").toEqual([person, slug, n]);
+      expect([person, slug, await countAwaiting(desk)], "the shell's count").toEqual([person, slug, n]);
+    }
+  });
+});

@@ -620,6 +620,165 @@ describe("security substrate", () => {
     });
   });
 
+  /**
+   * SPEC-0005 W3 — SEAT INVITATIONS (migration 0060): decoy (c).
+   *
+   * Asked of the catalogue, never attempted (rule 3): the app holds SELECT and
+   * INSERT on the table, and UPDATE of the columns a row's life writes —
+   * acceptance and withdrawal — and of nothing else, so an address or a
+   * token's hash is never rewritten; no DELETE; the chain role NOTHING.
+   * `role_table_grants` cannot see a column's grant (the Builder's reading of
+   * the brief, item 5), so a COLUMN CENSUS from `column_privileges` stands
+   * beside it, asserted whole: a table-wide UPDATE slipped in would show on
+   * every column. Forced under RLS with the house's tenant policy and 0016's
+   * token read, both pinned by the census below; its parents same-tenant,
+   * pinned by the edge census. And R-25: `memberships.role` gains its CHECK.
+   *
+   * The attempts — a fourth membership word, a second pending invitation —
+   * run inside transactions that always roll back (rule 10), and the last
+   * test counts what they left: nothing.
+   */
+  describe("W3 (0060): seat_invitations — the app SELECT and INSERT, UPDATE of its life's columns alone, the chain role nothing; memberships' CHECK", () => {
+    const TABLE = "seat_invitations";
+    /** Every column, by its name. */
+    const COLUMNS = [
+      "accepted_at", "accepted_by", "asset_id", "email", "expires_at", "id", "invited_at", "invited_by", "role", "seat_id", "state",
+      "tenant_id", "token_hash", "withdrawn_at", "withdrawn_by", "withdrawn_reason",
+    ] as const;
+    /** What a row's life writes after its birth: acceptance, withdrawal — the app's UPDATE, column by column. */
+    const LIFE: readonly string[] = ["accepted_at", "accepted_by", "seat_id", "state", "withdrawn_at", "withdrawn_by", "withdrawn_reason"];
+
+    it("the grant matrix on seat_invitations, both roles — SELECT and INSERT on the table, to the app alone", async () => {
+      const { rows } = await owner.query<{ table_name: string; grantee: string; privs: string }>(
+        `select table_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by table_name, grantee
+          order by table_name, grantee`,
+        [TABLE],
+      );
+      expect(rows).toEqual([{ table_name: TABLE, grantee: "fiamora_app", privs: "INSERT,SELECT" }]);
+    });
+
+    it("the column census — every column, each role's privileges, asserted whole: UPDATE on the life's seven, and on nothing else", async () => {
+      const { rows } = await owner.query<{ column_name: string; grantee: string; privs: string }>(
+        `select column_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.column_privileges
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by column_name, grantee
+          order by column_name collate "C", grantee`,
+        [TABLE],
+      );
+      expect(rows).toEqual(
+        COLUMNS.map((column_name) => ({
+          column_name,
+          grantee: "fiamora_app",
+          privs: LIFE.includes(column_name) ? "INSERT,SELECT,UPDATE" : "INSERT,SELECT",
+        })),
+      );
+      // ASKED, NEVER ATTEMPTED (rule 3): an address and a token's hash are never rewritten; no row is deleted; the chain reads nothing.
+      const { rows: asked } = await owner.query(
+        `select has_column_privilege('fiamora_app', 'public.seat_invitations', 'email', 'UPDATE') as email,
+                has_column_privilege('fiamora_app', 'public.seat_invitations', 'token_hash', 'UPDATE') as token_hash,
+                has_column_privilege('fiamora_app', 'public.seat_invitations', 'state', 'UPDATE') as state,
+                has_table_privilege('fiamora_app', 'public.seat_invitations', 'DELETE') as delete,
+                has_table_privilege('fiamora_chain', 'public.seat_invitations', 'SELECT') as chain`,
+      );
+      expect(asked).toEqual([{ email: false, token_hash: false, state: true, delete: false, chain: false }]);
+    });
+
+    it("exists, under RLS enabled AND forced — the owner's bypass closed", async () => {
+      const { rows } = await owner.query<{ relname: string; enabled: boolean; forced: boolean }>(
+        `select relname, relrowsecurity as enabled, relforcerowsecurity as forced
+           from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname = $1`,
+        [TABLE],
+      );
+      expect(rows).toEqual([{ relname: TABLE, enabled: true, forced: true }]);
+    });
+
+    it("pins every CHECK on seat_invitations, and memberships' new one, in full — R-25 closed", async () => {
+      const { rows } = await owner.query<{ def: string }>(
+        `select c.relname || '.' || con.conname || ': ' || pg_get_constraintdef(con.oid) as def
+           from pg_constraint con join pg_class c on c.oid = con.conrelid
+          where con.contype = 'c' and c.relnamespace = 'public'::regnamespace and c.relname in ('seat_invitations', 'memberships')
+          order by 1`,
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "memberships.memberships_role_check: CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text])))",
+        "seat_invitations.seat_invitations_accepted_shape: CHECK (((state = 'accepted'::text) = ((accepted_at IS NOT NULL) AND (seat_id IS NOT NULL) AND (accepted_by IS NOT NULL))))",
+        "seat_invitations.seat_invitations_email_lower: CHECK ((email = lower(email)))",
+        "seat_invitations.seat_invitations_role_check: CHECK ((role = ANY (ARRAY['issuer'::text, 'mediator'::text, 'auditor'::text])))",
+        "seat_invitations.seat_invitations_state_check: CHECK ((state = ANY (ARRAY['pending'::text, 'accepted'::text, 'withdrawn'::text])))",
+        "seat_invitations.seat_invitations_token_shape: CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))",
+        "seat_invitations.seat_invitations_withdrawn_shape: CHECK (((state = 'withdrawn'::text) = ((withdrawn_at IS NOT NULL) AND (withdrawn_by IS NOT NULL) AND (withdrawn_reason IS NOT NULL) AND (btrim(withdrawn_reason) <> ''::text))))",
+      ]);
+    });
+
+    it("pins its indexes — ONE PENDING invitation per address, role and asset, partial on pending; the token's hash unique", async () => {
+      const { rows } = await owner.query<{ indexdef: string }>(
+        `select indexdef from pg_indexes where schemaname = 'public' and tablename = $1 order by indexname collate "C"`,
+        [TABLE],
+      );
+      expect(rows.map((r) => r.indexdef)).toEqual([
+        "CREATE UNIQUE INDEX seat_invitations_one_pending ON public.seat_invitations USING btree (tenant_id, asset_id, role, email) WHERE (state = 'pending'::text)",
+        "CREATE UNIQUE INDEX seat_invitations_pkey ON public.seat_invitations USING btree (id)",
+        "CREATE INDEX seat_invitations_tenant_idx ON public.seat_invitations USING btree (tenant_id)",
+        "CREATE UNIQUE INDEX seat_invitations_token_hash_unique ON public.seat_invitations USING btree (token_hash)",
+      ]);
+    });
+
+    /** A pending invitation on the seeded asset, for `email` as `role`, its token's hash the hex of `n`. */
+    const invite = (client: PoolClient, f: { tenantId: string; assetId: string; userId: string }, email: string, n: string, state = "pending") =>
+      client.query(
+        `insert into seat_invitations (tenant_id, asset_id, role, email, token_hash, expires_at, state, invited_by,
+                                       withdrawn_by, withdrawn_at, withdrawn_reason)
+         values ($1, $2, 'auditor', $3, $4, now() + interval '7 days', $5, $6, $7, $8, $9)`,
+        [
+          f.tenantId, f.assetId, email, n.repeat(64), state, f.userId,
+          state === "withdrawn" ? f.userId : null, state === "withdrawn" ? new Date() : null, state === "withdrawn" ? "reissued" : null,
+        ],
+      );
+
+    it("REFUSES a fourth membership word — memberships_role_check — and admits the three", async () => {
+      await rolledBack(async (client) => {
+        const f = await seed(client, "w3-role");
+        await expect(
+          client.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'superuser')`, [f.tenantId, f.userId]),
+        ).rejects.toThrow(/memberships_role_check/);
+      });
+      for (const role of ["owner", "admin", "member"]) {
+        await rolledBack(async (client) => {
+          const f = await seed(client, `w3-role-${role}`);
+          await expect(
+            client.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, $3)`, [f.tenantId, f.userId, role]),
+          ).resolves.toBeDefined();
+        });
+      }
+    });
+
+    it("REFUSES a second PENDING invitation for one address, role and asset — and admits one beside a withdrawn row", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedOffering(client, "w3-pending");
+        await invite(client, f, "nina@w3-pending.invalid", "a");
+        await expect(invite(client, f, "nina@w3-pending.invalid", "b")).rejects.toThrow(/seat_invitations_one_pending/);
+      });
+      await rolledBack(async (client) => {
+        const f = await seedOffering(client, "w3-reissued");
+        await invite(client, f, "nina@w3-reissued.invalid", "a", "withdrawn");
+        await expect(invite(client, f, "nina@w3-reissued.invalid", "b")).resolves.toBeDefined();
+      });
+    });
+
+    it("leaves NOTHING behind — the rule-10 assertion, not a hope", async () => {
+      const { rows } = await owner.query(
+        `select (select count(*) from tenants where slug like 'a8-w3-%')::int as tenants,
+                (select count(*) from users where email like 'a8-w3-%@example.invalid')::int as users,
+                (select count(*) from seat_invitations where email like '%@w3-pending.invalid' or email like '%@w3-reissued.invalid')::int as invitations`,
+      );
+      expect(rows).toEqual([{ tenants: 0, users: 0, invitations: 0 }]);
+    });
+  });
+
   describe("drift guard: every tenant-scoped table stays protected", () => {
     it("has RLS enabled AND forced on every table carrying a tenant_id", async () => {
       const { rows } = await owner.query<{ relname: string }>(
@@ -1208,6 +1367,29 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 W3 (0060) — the house's tenant policy, as 0059 writes it.
+        tbl: "seat_invitations",
+        polname: "seat_invitations_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // …and 0016's token read, in its shape (the order §4.4): the redeem
+        // route reads ONE row by its token's hash before any tenant is bound,
+        // through `withInvitationToken`. SELECT-only, to the app alone — the
+        // widening allowlist below re-derives both from the catalogue.
+        tbl: "seat_invitations",
+        polname: "seat_invitations_token_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(token_hash = NULLIF(current_setting('app.invitation_token_hash'::text, true), ''::text))",
+        checkExpr: "",
+      },
+      {
         // SPEC-0005 C1a — the desk's seats, in 0006's shape. A person finds
         // their OWN seats across tenants under `app.user_id`, before any tenant
         // is bound; that read is its own FOR SELECT policy, so the GUC that
@@ -1305,6 +1487,10 @@ describe("security substrate", () => {
       "offerings_participant_read",
       "orders_participant_read",
       "participations_self_read",
+      // SPEC-0005 W3 (0060). A seat invitation, found by its token's hash
+      // before a tenant is bound — the redeem's one read, as
+      // `invitations_token_read` is the marketplace's. SELECT-only.
+      "seat_invitations_token_read",
       // SPEC-0005 C1a. A person's seats, found under `app.user_id` before a
       // tenant is bound — the read `resolveDesk` stands on. SELECT-only, which
       // the second assertion below re-derives from the catalogue.
@@ -1720,6 +1906,14 @@ describe("security substrate", () => {
         "participations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
         "referrals: FOREIGN KEY (tenant_id, offering_id) REFERENCES offerings(tenant_id, id)",
         "referrals: FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
+        // SPEC-0005 W3 (0060) — a seat invitation is for an asset of its own
+        // tenant, and the seat it became is that tenant's AND THE ACCEPTING
+        // PERSON'S: the house's three columns against `seats_tenant_id_user_key`
+        // (addendum 1, ruling 12), as a decision and an attestation name a seat.
+        // Nullable until accepted — MATCH SIMPLE — and the accepted-shape CHECK
+        // is what makes an accepted row carry both.
+        "seat_invitations: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
+        "seat_invitations: FOREIGN KEY (tenant_id, seat_id, accepted_by) REFERENCES seats(tenant_id, id, user_id)",
         // SPEC-0005 C1a — a seat is on an asset of its OWN tenant. This edge is
         // what refuses the forged route: a seat naming another tenant's asset
         // passes the policy (its tenant is the context's) and stops here.

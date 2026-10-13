@@ -50,6 +50,11 @@ const REFUSALS: Record<string, RegExp> = {
   fiamora_invite: /an invitation cookie/,
   fiamora_kyc_ref: /a verification reference cookie/,
   fiamora_invite_link: /an issued-invitation cookie/,
+  // SPEC-0005 W3 (addendum 1, ruling 3): the seat invitation's two — the
+  // invitee's hop and the inviter's link — each a credential, each cleared at
+  // sign-out by being here. Red until both join `HARDENED_COOKIES`.
+  fiamora_seat_hop: /a seat-invitation hop cookie/,
+  fiamora_seat_link: /an issued seat-invitation link cookie/,
 };
 
 /**

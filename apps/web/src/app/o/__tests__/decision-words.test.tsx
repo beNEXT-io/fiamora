@@ -149,8 +149,10 @@ const rowOf = (html: string, piece: string) => {
 };
 /**
  * The act's submit buttons on the Mediate tab, by their words — the TAB's, the
- * case file included: the desk header's own "Sign out" is a submit button too,
+ * case file included: the desk header's own "Sign out" was a submit button too,
  * and a scan of the whole page counted it (W1 commit 6, declared harness fix).
+ * Since W3 the header is the shell's and the page carries none; the strip's
+ * acts are an owner's forms outside the tab — the scope stays the tab's.
  */
 const actButtons = (html: string) =>
   [...(html.match(/<section aria-label="Mediate"[\s\S]*<\/section>/)?.[0] ?? "").matchAll(/<button\b[^>]*type="submit"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);

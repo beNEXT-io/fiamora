@@ -8204,3 +8204,152 @@ export async function refuseIngestedSettlement(input: {
     deduplicated,
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* SPEC-0005 W3 — seat invitations, and the Inbox                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * COMMITTED RED (W3 commit 1): every name below has its real signature and
+ * throws until the commit that builds it — the strip's three acts and the
+ * redeem in commits 3 and 4, the Inbox's reads in commit 5 — so the decoys
+ * typecheck against the module as it will be, and fail by name.
+ */
+const W3_NOT_BUILT = "W3: not built";
+
+/**
+ * What `platform` WRITES into a row, so its home is here and the strip reads
+ * it from here: the note of a seat an invitation became (`accepted invitation
+ * ⟨id⟩`, the order §2), and the reason the mint gives an expired pending row
+ * it withdraws before reissuing (addendum 1, ruling 6).
+ */
+export const SEAT_ACCEPTED_NOTE = "accepted invitation";
+export const SEAT_REISSUED_REASON = "expired — reissued";
+
+/** A seat invitation's life (0060): pending until accepted or withdrawn; expiry is a reading of pending, stored nowhere. */
+export type SeatInvitationState = "pending" | "accepted" | "withdrawn";
+
+/** What minting a seat invitation returns: the row, the RAW token — once, never stored — and its expiry. */
+export interface SeatInvitationMinted {
+  invitationId: string;
+  /** Secret: it goes into the link cookie and the link, and into no row, event, prop or log line. */
+  token: string;
+  expiresAt: Date;
+}
+
+/** Why the strip refused an act — each the key of its `?msg=` sentence (W3 §4.6). */
+export type SeatActRefusalReason = "pending" | "held" | "reason" | "not-live" | "not-pending";
+
+/** The strip's refusal: typed, with its reason, so the action maps it to a sentence and never to a fault. */
+export class SeatActRefusal extends Error {
+  readonly name = "SeatActRefusal";
+  constructor(readonly reason: SeatActRefusalReason) {
+    super(`the seat act was refused: ${reason}`);
+  }
+}
+
+/**
+ * Why the redeem refused a seat invitation (addendum 1, ruling 4) — `unknown`
+ * for a token that names no row, which the route answers as no invitation at
+ * all, so a guessed token and a missing hop read the same.
+ */
+export type SeatRedeemRefusalReason = "address" | "accepted" | "withdrawn" | "expired" | "unknown";
+
+/** The redeem's refusal: one class, its reason a field; nothing is written behind it. */
+export class SeatRedeemRefusal extends Error {
+  readonly name = "SeatRedeemRefusal";
+  constructor(readonly reason: SeatRedeemRefusalReason) {
+    super(`the seat invitation was refused: ${reason}`);
+  }
+}
+
+/** Where an accepted seat invitation lands: the asset's page, under its operator — and the seat it became. */
+export interface SeatRedeemed {
+  slug: string;
+  assetId: string;
+  seatId: string;
+  /** False where a live seat of that role was already the person's: no second seat was written (§2). */
+  created: boolean;
+}
+
+/** Invites a professional to one seat on one asset (W3 §4.6) — the owner's or an admin's, under the desk. */
+export async function inviteToSeat(
+  desk: Desk,
+  request: { actorUserId: string; assetId: string; email: string; role: SeatRole },
+): Promise<SeatInvitationMinted> {
+  void desk;
+  void request;
+  throw new Error(W3_NOT_BUILT);
+}
+
+/** Withdraws a pending seat invitation, with its reason (W3 §2). */
+export async function withdrawSeatInvitation(
+  desk: Desk,
+  request: { actorUserId: string; invitationId: string; reason: string },
+): Promise<void> {
+  void desk;
+  void request;
+  throw new Error(W3_NOT_BUILT);
+}
+
+/** Revokes a live seat, with its reason (W3 §2). */
+export async function revokeSeat(desk: Desk, request: { actorUserId: string; seatId: string; reason: string }): Promise<void> {
+  void desk;
+  void request;
+  throw new Error(W3_NOT_BUILT);
+}
+
+/** The one place a seat invitation is decided (W3 §2, §4.7): the token's row, the session's address, the seat. */
+export async function redeemSeatInvitation(request: { token: string; userId: string; email: string }): Promise<SeatRedeemed> {
+  void request;
+  throw new Error(W3_NOT_BUILT);
+}
+
+/** One row of the Inbox: the Mediate tab's row, with the asset it belongs to (W3 §4.9). */
+export interface InboxRow extends MediationRow {
+  assetId: string;
+  assetName: string;
+}
+
+/** One pending, in-date seat invitation as the owner's Inbox lists it (W3 §2). */
+export interface InboxInvitation {
+  invitationId: string;
+  assetId: string;
+  assetName: string;
+  email: string;
+  role: SeatRole;
+  /** The inviter by display name, else address. */
+  invitedBy: string;
+  invitedAt: Date;
+}
+
+/** A person's Inbox at one operator (W3 §2, §4.9). */
+export interface Inbox {
+  /** The settlements awaiting a decision on the assets the person mediates, oldest first — a hold expired at the top. */
+  rows: InboxRow[];
+  /** For the owner or an admin: the operator's pending, in-date seat invitations, oldest first; null for anyone else. */
+  invitations: InboxInvitation[] | null;
+  /** For the owner or an admin: the settlements raised by others awaiting the operator's verdict; null for anyone else. */
+  strangers: number | null;
+}
+
+/** The rows awaiting a decision across a set of the desk's mediated assets (W3 §4.9) — the queue's row-building, extracted. */
+export async function listAwaiting(desk: Desk, assetIds: readonly string[], viewerUserId: string | null): Promise<InboxRow[]> {
+  void desk;
+  void assetIds;
+  void viewerUserId;
+  throw new Error(W3_NOT_BUILT);
+}
+
+/** A person's Inbox at the desk's operator (W3 §4.9). */
+export async function inboxFor(desk: Desk, viewerUserId: string): Promise<Inbox> {
+  void desk;
+  void viewerUserId;
+  throw new Error(W3_NOT_BUILT);
+}
+
+/** The shell's count (W3 §2): the settlement rows the Inbox would list for this desk's person — no names, no verdicts. */
+export async function countAwaiting(desk: Desk): Promise<number> {
+  void desk;
+  throw new Error(W3_NOT_BUILT);
+}

@@ -612,9 +612,10 @@ export function mediationWorld(ns: WorldNamespace, t0: number) {
     ["halford", "g", "tom", "auditor", 0.78],
   ];
   const desk = deskWorld({ ns, id, at, ref, sixSteps, finalised, rulesetVersion: rulesets.order });
+  const inbox = inboxWorld({ id, at, ref });
   return {
     ns, at, tenants, people, entities, assets, onChainIds, chainReported, venue, participations, offerings, rulesets, orders, verdicts,
-    refusedSettle, keys, encryption, accounts, settlements, insertOrder, byAgeOnB, seats, blocks, holdings, desk,
+    refusedSettle, keys, encryption, accounts, settlements, insertOrder, byAgeOnB, seats, blocks, holdings, desk, inbox,
   };
 }
 
@@ -900,6 +901,74 @@ function deskWorld(w: {
   return { offerings, lee, orders, verdicts, errors, settlements, insertOrder, seats, holds, referrals, decisions };
 }
 
+type InboxOrders = "oInboxE" | "oInboxRejected" | "oInboxCarries";
+type InboxSettlements = "sInboxE" | "sInboxRejected" | "sInboxCarries";
+/** An Inbox case: a settlement on A or E naming an Inbox order, and whether it was born carrying the order's own INVEST. */
+type InboxSettlementSpec = Omit<SettlementSpec, "asset" | "order" | "linked"> & { asset: "a" | "e"; order: InboxOrders; linked: "invest" | null };
+
+/**
+ * W3'S INBOX, ON TOP OF W1'S DESK — everything `plantInboxWorld` plants. The
+ * Inbox reads one operator's settlements across the assets a person mediates
+ * (W3 §2), so the world needs a person who mediates TWO of Halford's assets,
+ * a third asset holding a case they do not, and the cases `gateOf`'s
+ * predicate must leave out (addendum 1, ruling 8):
+ *
+ *   Priya gains a mediator seat on A, beside B's: her Inbox spans A and B.
+ *   oA1 gains its referral — A's sA1, pending and undecided, is referred.
+ *   sInboxE        referred · pending on E, where Martin mediates and Priya does not —
+ *                  THE OLDEST CASE OF ALL, so an Inbox that dropped its asset
+ *                  filter would put it first (rule 16: the decoy wins).
+ *   sInboxRejected referred · REJECTED on A, undecided — the chain said no
+ *                  before a person did: older than every row Priya should see.
+ *   sInboxCarries  referred · pending on A, born carrying its order's INVEST
+ *                  (R-16): never a person's act, so never listed or counted.
+ *
+ * And the standing W3's shell reads by: Martin OWNS Halford, Rae is its ADMIN,
+ * Lee a plain MEMBER (no seat at all). The base world gives Halford no
+ * membership, and the C2, C3, W1 and W2 suites never call this, so they read
+ * exactly the world they always read.
+ */
+function inboxWorld(w: { id: (group: string, n: string) => string; at: (hours: number) => Date; ref: (n: string) => string }) {
+  const { id, at, ref } = w;
+  const orders: Record<InboxOrders, { id: string; asset: "a" | "e"; participation: "tom" | "ivy"; tokens: bigint; createdAt: Date; verdict: string }> = {
+    oInboxE: { id: id("000a", "30"), asset: "e", participation: "ivy", tokens: 3n, createdAt: at(0.3), verdict: id("000b", "40") },
+    oInboxRejected: { id: id("000a", "31"), asset: "a", participation: "tom", tokens: 4n, createdAt: at(0.38), verdict: id("000b", "41") },
+    oInboxCarries: { id: id("000a", "32"), asset: "a", participation: "ivy", tokens: 5n, createdAt: at(0.43), verdict: id("000b", "42") },
+  };
+  const settlements: Record<InboxSettlements, InboxSettlementSpec> = {
+    sInboxE: {
+      id: id("000c", "60"), ref: ref("60"), asset: "e", origin: "platform", state: "pending", disposition: null, order: "oInboxE", linked: null,
+      createdAt: at(0.35), leg: awaitingMediator("riverside", "ivy", 3n), evidence: affirmedSteps(8_400_010n, at(0.36)),
+    },
+    sInboxRejected: {
+      id: id("000c", "61"), ref: ref("61"), asset: "a", origin: "platform", state: "rejected", disposition: null, order: "oInboxRejected", linked: null,
+      createdAt: at(0.4), rejectedAt: at(0.48),
+      leg: { from: "walkthrough", to: "tom", amount: 4n, sender: "affirmed", receiver: "affirmed", mediator: "rejected" },
+      evidence: affirmedSteps(8_400_020n, at(0.41)),
+    },
+    sInboxCarries: {
+      id: id("000c", "62"), ref: ref("62"), asset: "a", origin: "platform", state: "pending", disposition: null, order: "oInboxCarries", linked: "invest",
+      createdAt: at(0.45), leg: awaitingMediator("walkthrough", "ivy", 5n), evidence: affirmedSteps(8_400_030n, at(0.46)),
+    },
+  };
+  /** Every referral is `referred`: oA1's, and the three Inbox cases'. */
+  const referrals: Record<"oA1" | InboxOrders, string> = {
+    oA1: id("0013", "20"),
+    oInboxE: id("0013", "21"),
+    oInboxRejected: id("0013", "22"),
+    oInboxCarries: id("0013", "23"),
+  };
+  const seats = {
+    priyaMediatorA: { id: id("0012", "10"), asset: "a" as const, person: "priya" as const, role: "mediator", hours: 0.84 },
+  };
+  const memberships: [person: "martin" | "rae" | "lee", role: "owner" | "admin" | "member"][] = [
+    ["martin", "owner"],
+    ["rae", "admin"],
+    ["lee", "member"],
+  ];
+  return { orders, settlements, referrals, seats, memberships };
+}
+
 export type MediationWorld = ReturnType<typeof mediationWorld>;
 
 const TENANT_TABLES = [
@@ -930,6 +999,8 @@ const TENANT_TABLES = [
   "participations",
   "invitations",
   "marketplaces",
+  // W3 (0060): a seat invitation names its asset and the seat it became.
+  "seat_invitations",
   "seats",
   "assets",
   "legal_entities",
@@ -1424,6 +1495,50 @@ export async function plantDeskWorld(owner: Pool, w: MediationWorld): Promise<vo
   );
 }
 
+/**
+ * W3'S INBOX, PLANTED ON TOP OF THE DESK — `plantDeskWorld` first. Halford's
+ * three memberships, Priya's seat on A, the three Inbox orders with their
+ * order-time verdicts, the four referrals (oA1's among them) and the three
+ * Inbox cases. Nothing here is migration 0060's: the seat invitations a test
+ * needs are its own to plant, so the shell's decoys run before 0060 exists.
+ */
+export async function plantInboxWorld(owner: Pool, w: MediationWorld): Promise<void> {
+  const { tenants, people, assets, inbox, at } = w;
+  const H = tenants.halford.id;
+  for (const [person, role] of inbox.memberships) {
+    await owner.query(`insert into memberships (tenant_id, user_id, role, created_at) values ($1, $2, $3, $4)`, [H, people[person].id, role, at(0)]);
+  }
+  for (const seat of Object.values(inbox.seats)) {
+    await owner.query(
+      `insert into seats (id, tenant_id, asset_id, user_id, role, granted_by, granted_at) values ($1, $2, $3, $4, $5, $6, $7)`,
+      [seat.id, H, assets[seat.asset].id, people[seat.person].id, seat.role, people.martin.id, at(seat.hours)],
+    );
+  }
+  for (const order of Object.values(inbox.orders)) {
+    await plantOrder(owner, w, order, w.offerings[order.asset], w.participations[order.participation]);
+  }
+  for (const [orderKey, referralId] of Object.entries(inbox.referrals) as [keyof typeof inbox.referrals, string][]) {
+    const order = orderKey === "oA1" ? { ...w.orders.oA1, asset: "a" as const } : inbox.orders[orderKey];
+    await owner.query(
+      `insert into referrals (id, tenant_id, order_id, offering_id, outcome, detail, created_at) values ($1, $2, $3, $4, 'referred', $5::jsonb, $6)`,
+      [
+        referralId, H, order.id, w.offerings[order.asset].id,
+        JSON.stringify({ mediatorRequired: true, mediatorRequirementReason: `${w.ns.name} the Inbox world's requirement`, verdictId: order.verdict }),
+        order.createdAt,
+      ],
+    );
+  }
+  for (const s of Object.values(inbox.settlements)) {
+    const order = inbox.orders[s.order];
+    await plantSettlement(owner, w, s, {
+      tenant: H,
+      chainAssetId: assets[s.asset].chainId,
+      orderId: order.id,
+      linked: s.linked === "invest" ? { id: order.verdict, allowed: true } : null,
+    });
+  }
+}
+
 /** A person's live seat, read from the table — the base world's seats carry no id of their own. */
 export async function liveSeat(
   owner: Pool,
@@ -1450,7 +1565,9 @@ export async function sweepDeskWorld(owner: Pool, w: MediationWorld): Promise<Re
   const base = await sweepMediationWorld(owner, w);
   const like = `${w.ns.prefix}-%`;
   const desk: Record<string, number> = {};
-  for (const table of ["exceptions", "attestations", "referrals", "decisions", "holds", "events", "ledger_entries", "ledger_accounts", "rulesets", "seats"] as const) {
+  for (const table of [
+    "exceptions", "attestations", "referrals", "decisions", "holds", "events", "ledger_entries", "ledger_accounts", "rulesets", "seat_invitations", "seats", "memberships",
+  ] as const) {
     const { rows: present } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
     if (!present[0]?.present) {
       desk[table] = 0;

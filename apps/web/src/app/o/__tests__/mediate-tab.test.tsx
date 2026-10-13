@@ -71,6 +71,11 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
+// W3: the owner's page reads the seat-link cookie (Ade owns ABC, and opens C below); there is none here.
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => undefined, set: () => {} }),
+}));
+
 import AssetPage from "../[slug]/assets/[assetId]/page";
 
 const W = mediationWorld(

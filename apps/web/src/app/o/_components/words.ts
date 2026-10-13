@@ -92,6 +92,78 @@ export const ASSET_WORDS = {
 } as const;
 
 /**
+ * THE SHELL'S ROW (SPEC-0005 W3 §4.1–4.2): *Desk · Inbox* for everyone with
+ * standing, *Issuance · Marketplaces* after them for the owner or an admin —
+ * those two are `ISSUER_WORDS`', and *Desk* is the crumb's own word, read
+ * rather than typed again.
+ */
+export const SHELL_WORDS = {
+  desk: ASSET_WORDS.desk,
+  inbox: "Inbox",
+} as const;
+
+/**
+ * THE INBOX'S WORDS (W3 §4.8–4.9). A row is the Mediate tab's own line with
+ * the asset in front (`queueRowLine`, `holderWords`) — one builder, one set of
+ * words — so the brief's *held by … · ends in …* and *hold expired* are the
+ * tab's, not these (the order §4.9, said in the PR).
+ */
+export const INBOX_WORDS = {
+  nothing: "nothing is waiting for you",
+  invitations: "seat invitations pending",
+  strangers: "settlements raised by others awaiting your verdict",
+} as const;
+
+/**
+ * THE SEAT STRIP'S WORDS, AND THE SEAT LINK'S (W3 §4.6–4.8): the owner's or an
+ * admin's three acts, the invitations' states, the history, the link's mask
+ * (addendum 1, ruling 15) — and every `?msg=` sentence an act or the redeem
+ * answers with, keyed as the banner guard reads a map: the strip's refusals on
+ * the asset page, the redeem's five on the chooser (ruling 19).
+ */
+export const SEAT_WORDS = {
+  inviteTitle: "invite to a seat on this asset",
+  address: "address",
+  role: "role",
+  reason: "reason",
+  invite: "invite",
+  withdraw: "withdraw",
+  revoke: "revoke",
+  invitations: "invitations",
+  revoked: "revoked seats",
+  pending: "pending",
+  expired: "expired",
+  invitedBy: "invited by",
+  expiresIn: "expires in",
+  acceptedBy: "accepted by",
+  withdrawnBy: "withdrawn by",
+  revokedBy: "revoked by",
+  grantedBy: "granted by",
+  onAcceptance: "on acceptance",
+  /** The link's mask on the strip, for the address it names: `the link, for ⟨address⟩ — shown once`. */
+  linkFor: "the link, for",
+  shownOnce: "shown once",
+  showLink: "show the link",
+  /** `/o/seat-link`, asked a second time. */
+  linkGone: "the link was shown once; it is not shown again",
+  // THE STRIP'S REFUSALS (§4.6), on the asset page.
+  seat_pending: "an invitation for that address and role is already pending",
+  seat_held: "a seat of that role already exists for this address",
+  seat_reason: "a reason is required",
+  seat_not_live: "that seat is not live",
+  seat_not_pending: "that invitation is not pending",
+  seat_owner_only: "Seats on this asset are granted and revoked by the operator's owner or an admin.",
+  seat_invalid: "the form was not understood — an address and a role are required; nothing was written",
+  seat_failed: "the act could not be recorded — nothing was written; try again",
+  // THE REDEEM'S FIVE (§2; addendum 1, ruling 4), on the chooser.
+  seat_address: "this invitation is for another address",
+  seat_accepted: "this invitation has already been accepted",
+  seat_withdrawn: "this invitation was withdrawn",
+  seat_expired: "this invitation has expired",
+  seat_none: "no invitation is being redeemed",
+} as const;
+
+/**
  * THE MEDIATE TAB'S WORDS (SPEC-0005 C2): the queue's lines (M-1) — the case
  * file's are below them. Codes and grounds, never the investor's words: this
  * is the mediator's surface, and a state reads as its code (`pending`,
@@ -720,6 +792,8 @@ export const AUDIT_WORDS = {
   noRefusals: "refusals: none, no revert owed",
   sixSteps: "the six steps: create · sender · receiver · mediator · claim · counter",
   nothingMissing: "Nothing missing.",
+  // THE FLOOR (W3 §4.10; R-24): a step the domain state expects and the legs do not yet imply.
+  notShownYet: "the chain has not shown it yet",
   // THE AUDITOR'S HANDS (W2 §4.13): the list, the keys no longer raised, and the forms.
   noExceptions: "none raised by the checks · none recorded",
   noLongerRaised: "no longer raised by the checks",

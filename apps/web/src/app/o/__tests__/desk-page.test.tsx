@@ -19,10 +19,10 @@
  * to send. Both are read over HTTP by `scripts/shots.mjs`, against the
  * fixture.
  *
- * THE PAIRS THAT DIVERGE (rule 20): the holder has no display name and the
- * member has one, so the header's fallback to the address is proven both
- * ways; the asset here is tokenised and the one elsewhere is not, so both of
- * a card's chain lines are proven.
+ * THE PAIRS THAT DIVERGE (rule 20): the asset here is tokenised and the one
+ * elsewhere is not, so both of a card's chain lines are proven. (The header's
+ * fallback to the address, proven here both ways until W3, is the shell's:
+ * `shell.test.tsx` reads Martin by his address and Priya by her name.)
  *
  * C1c (test 8 of its brief): a card's title is a link to the asset's page,
  * `/o/<slug>/assets/<id>`, and nothing else on a card is a link — asserted
@@ -34,6 +34,13 @@
  * ("member" in this file is the owner, as C1a named her; `admin` and
  * `plainMember` are desk chore 1's.)
  *
+ * W3 (the order §4.1; decoy (a)): the header — the operator, the person,
+ * *Sign out* — and the row are the SHELL's, drawn by `app/o/[slug]/layout.tsx`
+ * around every page under the slug; this page draws the sentence and the
+ * cards and nothing above them, and `shell.test.tsx` owns the header from
+ * here. The desk's two links after the cards are gone, moved up into the
+ * row: no reader is offered them here, the owner included.
+ *
  * This file's own namespace (rule 27): ids `de5cde5c-…`, slugs `desk-page-…`,
  * addresses `…@desk-page.invalid`, the chain code `DESKPAGE`.
  */
@@ -42,6 +49,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { CARD_WORDS, DESK_SENTENCE, ISSUER_WORDS } from "../_components/words";
+
+/** The shell's sign-out form — drawn by the layout, never by a page under it (W3). */
+const SIGN_OUT_FORM = 'action="/api/auth/sign-out"';
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -97,11 +107,6 @@ const TENANTS = Object.values(TENANT);
 const PEOPLE = Object.values(PERSON);
 
 const REFUSAL = "You hold no seat here.";
-/** The operator's two links, as the desk renders them for its owner or an admin (desk chore 1). */
-const OPERATOR_LINKS: [string, string][] = [
-  [`/o/${SLUG.here}/issuance`, ISSUER_WORDS.issuance],
-  [`/o/${SLUG.here}/marketplaces`, ISSUER_WORDS.marketplaces],
-];
 const EMPTY_DESK = "You belong to this operator but hold no seat on any of its assets.";
 
 let owner: Pool;
@@ -209,13 +214,9 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     await expect(open(null, SLUG.nowhere)).rejects.toThrow("NEXT_REDIRECT /sign-in");
   });
 
-  it("renders the header, the sentence and one card per asset held here — issuer of record, instrument, supply, the chain, the pills — and nothing else", async () => {
+  it("renders the sentence and one card per asset held here — issuer of record, instrument, supply, the chain, the pills — and nothing else: the header is the shell's (W3)", async () => {
     const html = await open("holder", SLUG.here);
     expect(words(html)).toEqual([
-      NAME.here,
-      // No display name: the address.
-      EMAIL.holder,
-      "Sign out",
       DESK_SENTENCE,
       "Desk Page Ordinaries",
       `Desk Page Issuer Ltd · ordinary shares · ${CARD_WORDS.supply} 1,000 · ${CARD_WORDS.chainAsset} #${CHAIN.onChainAssetId} · ${CHAIN.code}`,
@@ -223,8 +224,9 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
       "·",
       "auditor",
     ]);
-    expect(html).toContain('action="/api/auth/sign-out"');
-    expect(html).toContain('method="post"');
+    // NO HEADER OF ITS OWN (W3): the operator's name and Sign out are the shell's.
+    expect(html).not.toContain(SIGN_OUT_FORM);
+    expect(html).not.toContain(NAME.here);
     // THE CARD'S TITLE IS A LINK TO THE ASSET'S PAGE, AND NOTHING ELSE ON A
     // CARD IS (SPEC-0005 C1c, test 8): one anchor on the whole page, around
     // the name, to this operator's route for this asset.
@@ -240,9 +242,6 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     // and nothing of the chain row that belongs to the asset here.
     const elsewhere = await open("holder", SLUG.elsewhere);
     expect(words(elsewhere)).toEqual([
-      NAME.elsewhere,
-      EMAIL.holder,
-      "Sign out",
       DESK_SENTENCE,
       "Desk Page Elsewhere Notes",
       `Desk Page Other Issuer Ltd · loan notes · ${CARD_WORDS.supply} 1,000 · ${CARD_WORDS.notYetTokenised}`,
@@ -255,36 +254,24 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     ]);
   });
 
-  it("opens for a member who holds no seat — her display name in the header, no cards, and why; she owns it, so the two links follow", async () => {
+  it("opens for a member who holds no seat — no cards, and why; nothing else", async () => {
     const html = await open("member", SLUG.here);
-    expect(words(html)).toEqual([
-      NAME.here,
-      "Member M.",
-      "Sign out",
-      DESK_SENTENCE,
-      EMPTY_DESK,
-      ISSUER_WORDS.issuance,
-      "·",
-      ISSUER_WORDS.marketplaces,
-    ]);
+    expect(words(html)).toEqual([DESK_SENTENCE, EMPTY_DESK]);
     expect(html).not.toContain("<li");
-    // No cards, so the only links are the operator's two (desk chore 1): Sign out is a form, not an anchor.
-    expect(anchors(html)).toEqual(OPERATOR_LINKS);
+    expect(anchors(html)).toEqual([]);
     expect(html).not.toContain(EMAIL.member);
   });
 
-  it("the desk's two links — Issuance · Marketplaces, after the cards — are the owner's and an admin's, and nobody else's (desk chore 1)", async () => {
-    const admin = await open("admin", SLUG.here);
-    expect(words(admin).slice(-3)).toEqual([ISSUER_WORDS.issuance, "·", ISSUER_WORDS.marketplaces]);
-    expect(anchors(admin)).toEqual(OPERATOR_LINKS);
-
-    // A plain member opens the desk and is offered neither: both pages would refuse her.
-    const plain = await open("plainMember", SLUG.here);
-    expect(words(plain)).toEqual([NAME.here, EMAIL.plainMember, "Sign out", DESK_SENTENCE, EMPTY_DESK]);
-    expect(plain).not.toContain("<a ");
-
-    // A seat holder: the card's link and nothing else (the card test asserts the whole list).
-    expect(anchors(await open("holder", SLUG.here)).filter(([href]) => !href.includes("/assets/"))).toEqual([]);
+  it("the desk's two links after the cards are gone — moved up into the shell's row: offered to nobody here, the owner and an admin included (W3)", async () => {
+    for (const person of ["member", "admin", "plainMember", "holder"] as const) {
+      const html = await open(person, SLUG.here);
+      expect(anchors(html).filter(([href]) => !href.includes("/assets/")), person).toEqual([]);
+      expect(words(html), person).not.toContain(ISSUER_WORDS.issuance);
+      expect(words(html), person).not.toContain(ISSUER_WORDS.marketplaces);
+    }
+    // A plain member and an admin read the page a member with no seat reads.
+    expect(words(await open("admin", SLUG.here))).toEqual([DESK_SENTENCE, EMPTY_DESK]);
+    expect(words(await open("plainMember", SLUG.here))).toEqual([DESK_SENTENCE, EMPTY_DESK]);
   });
 
   it("refuses an operator the person holds nothing in exactly as one that does not exist", async () => {

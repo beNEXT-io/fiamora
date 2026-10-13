@@ -78,6 +78,7 @@ import {
   resolveDesk,
   returnedEventReference,
   submitOrder,
+  inboxFor,
 } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 import { holdCursor } from "@/test/interpreter-cursor";
@@ -547,6 +548,8 @@ const C1D_ABC_VENUE = "fixture-c1d-abc-fintech";
 const C1D_TOM = "tom@halford.fixture-c1d.invalid";
 const C1D_PRIYA = "priya@halford.fixture-c1d.invalid";
 const C1D_STRANGER = "stranger@halford.fixture-c1d.invalid";
+const C1D_ADE = "ade@abc.fixture-c1d.invalid";
+const C1D_ABC_OPERATOR = "fixture-c1d-abc-fintech";
 const C1D_ASSET = { A: c1dId("0005", "0a"), B: c1dId("0005", "0b"), C: c1dId("0005", "0c") };
 const C1D_HEARTBEAT = "fixture-c1d-gateway";
 const TRANCHE = "Walkthrough Ordinaries — Tranche 1";
@@ -563,6 +566,9 @@ const PLATFORM_LABELS = [
   `participation of ${C1D_TOM} on /m/${C1D_VENUE} — verified, GB, professional`,
   `ruleset ${VERSION} at ${C1D_OPERATOR} — GB; professional; 150 to 150000 GBP minor units`,
   `offering ${TRANCHE} on /m/${C1D_VENUE} — 1000 of 5000 units at 150 GBP minor units each, live, ruleset ${VERSION}`,
+  // W3 (the order §4.14; addendum 1, ruling 17): ABC's strip shows its three states, and its owner's Inbox an invitation.
+  `seat invitation to ${C1D_PRIYA}, auditor on Cinecity Fund units, from ${C1D_ADE} — pending`,
+  `revoked seat of ${C1D_TOM}, auditor on Cinecity Fund units — "engagement ended"`,
 ];
 
 let c1dOwner;
@@ -630,6 +636,8 @@ async function c1dSweep() {
     "participations",
     "invitations",
     "offerings",
+    // W3 (0060): a seat invitation names its asset and the seat it became — passed over until the migration makes it.
+    "seat_invitations",
     "seats",
     "assets",
     "legal_entities",
@@ -688,7 +696,7 @@ describe("C1d — the platform layer, and the pure halves of the chain layer's g
     expect(second.report.platform.found).toEqual(PLATFORM_LABELS);
     expect(second.lines).toContain(`  the platform layer — planted 0, already there ${PLATFORM_LABELS.length}:`);
     for (const label of PLATFORM_LABELS) expect(second.lines).toContain(`    already there: ${label}`);
-    expect(second.lines).toContain("  nothing changed: all 25 rows were already there.");
+    expect(second.lines).toContain("  nothing changed: all 27 rows were already there.");
 
     // A THIRD TIME, the layer's own function inside a transaction that rolls
     // back: still nothing to plant.
@@ -736,6 +744,47 @@ describe("C1d — the platform layer, and the pure halves of the chain layer's g
     ]);
     // A venue is not a seat: his one operator is still the one he audits at.
     expect(standing.operators.map((operator) => operator.slug)).toEqual([C1D_OPERATOR]);
+  });
+
+  it("2b · W3 — the platform layer's seat invitation (Ade O. → Priya, auditor on C, in date from the planting) and revoked seat (Tom's, with its reason); a second run plants neither again and refreshes the invitation's clock (decoy j)", async () => {
+    // THE LAYER, FOUND OR PLANTED BY THIS TEST ITSELF (test 2's lesson: `-t` runs it alone).
+    await c1dRun("off");
+    const DAY = 24 * 3_600_000;
+    const invitations = async () =>
+      (
+        await c1dOwner.query(
+          `select i.role, i.state, i.email, i.expires_at, u.email as invited_by
+             from seat_invitations i join users u on u.id = i.invited_by where i.asset_id = $1`,
+          [C1D_ASSET.C],
+        )
+      ).rows;
+    const [invited, ...more] = await invitations();
+    expect(more).toEqual([]);
+    expect(invited).toMatchObject({ role: "auditor", state: "pending", email: C1D_PRIYA, invited_by: C1D_ADE });
+    // IN DATE FROM THE PLANTING, never from the fixture's fixed clock (ruling 17): T0 is weeks behind.
+    expect(invited.expires_at.getTime()).toBeGreaterThan(Date.now() + 6 * DAY);
+    const revoked = (
+      await c1dOwner.query(
+        `select s.role, s.note, p.email as person, r.email as revoked_by
+           from seats s join users p on p.id = s.user_id join users r on r.id = s.revoked_by
+          where s.asset_id = $1 and s.revoked_at is not null`,
+        [C1D_ASSET.C],
+      )
+    ).rows;
+    expect(revoked).toEqual([{ role: "auditor", note: "engagement ended", person: C1D_TOM, revoked_by: C1D_ADE }]);
+
+    // THE OWNER'S INBOX LISTS IT — the rows the strip and the Inbox show, read the way the app reads them.
+    const ade = await c1dPersonId(C1D_ADE);
+    const inbox = await inboxFor(await resolveDesk(ade, C1D_ABC_OPERATOR), ade);
+    expect(inbox.invitations?.map((row) => [row.email, row.role, row.assetName])).toEqual([[C1D_PRIYA, "auditor", "Cinecity Fund units"]]);
+
+    // A SECOND RUN: nothing planted again; the one invitation's clock refreshed from the run.
+    await c1dOwner.query(`update seat_invitations set expires_at = now() + interval '1 day' where asset_id = $1`, [C1D_ASSET.C]);
+    const second = await c1dRun("off");
+    expect(second.report.platform.planted).toEqual([]);
+    const after = await invitations();
+    expect(after).toHaveLength(1);
+    expect(after[0].expires_at.getTime()).toBeGreaterThan(Date.now() + 6 * DAY);
   });
 
   it("3 · the live tranche is A's, on Halford Demo's venue, seen by Tom through the invest page's own reads — by no stranger — and click 8's order is accepted", async () => {
@@ -1238,7 +1287,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(second.report.chain.planted).toEqual([]);
   });
 
-  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, five evidence steps missing, one side's revert not completed, and the one event the fixture leaves out on purpose (W2's fifth kind) — eight exceptions, every one open but the revert, which Priya explained (addendum 1's numbers, addendum 2's fifth step, W1's four cases, which owe none, and W2's §7)", async () => {
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, seven evidence steps missing — two of them the floor's (W3) — one side's revert not completed, and the one event the fixture leaves out on purpose (W2's fifth kind) — ten exceptions, every one open but the revert, which Priya explained (addendum 1's numbers, addendum 2's fifth step, W1's four cases, which owe none, W2's §7 and W3's floor)", async () => {
     await setUp();
     await c1dRun("plant");
     const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
@@ -1270,7 +1319,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       ]);
       // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6): the reverted external expects Tom's affirmation too.
       // W1's four cases carry every step they imply: 18 of 18.
-      expect(audit.evidence).toMatchObject({ settlements: 8, expected: 29, present: 24 });
+      // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter: 29 → 31.
+      expect(audit.evidence).toMatchObject({ settlements: 8, expected: 31, present: 24 });
       const [pending, settled, rejected, reverted] = ["01", "02", "03", "04"].map((n) => c1dId("0015", n));
       expect(
         audit.exceptions.map((x) => [
@@ -1289,6 +1339,9 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         ["evidence", rejected, "sender_affirmation"],
         ["evidence", settled, "sender_affirmation"],
         ["evidence", settled, "receiver_affirmation"],
+        // THE FLOOR'S TWO (W3): the chain has not shown them yet.
+        ["evidence", settled, "receiver_claim"],
+        ["evidence", settled, "sender_update_counter"],
         ["evidence", pending, "sender_affirmation"],
       ]);
       // EVERY ONE OPEN BUT THE STRANGER'S REVERT, WHICH PRIYA EXPLAINED (W2 §7).
@@ -1297,6 +1350,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         ["event", "open"],
         ["evidence", "open"],
         ["revert", "explained"],
+        ["evidence", "open"],
+        ["evidence", "open"],
         ["evidence", "open"],
         ["evidence", "open"],
         ["evidence", "open"],
