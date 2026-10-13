@@ -315,20 +315,21 @@ export default async function AssetPage({
               <input type="hidden" name="assetId" value={asset.assetId} />
               <input type="hidden" name="act" value="invite" />
               <p className="w-full font-semibold">{SEAT_WORDS.inviteTitle}</p>
-              <label className="text-xs text-neutral-600">
+              {/* EACH CONTROL ITS OWN LABEL, beside it: one invite form per page, so the ids are the page's own. */}
+              <label htmlFor="seat-invite-email" className="text-xs text-neutral-600">
                 {SEAT_WORDS.address}
-                <input name="email" type="email" required className="ml-1 rounded border border-neutral-300 px-1" />
               </label>
-              <label className="text-xs text-neutral-600">
+              <input id="seat-invite-email" name="email" type="email" required className="rounded border border-neutral-300 px-1" />
+              <label htmlFor="seat-invite-role" className="text-xs text-neutral-600">
                 {SEAT_WORDS.role}
-                <select name="role" required className="ml-1 rounded border border-neutral-300 px-1">
-                  {(["issuer", "mediator", "auditor"] as const).map((role) => (
-                    <option key={role} value={role}>
-                      {role}
-                    </option>
-                  ))}
-                </select>
               </label>
+              <select id="seat-invite-role" name="role" required className="rounded border border-neutral-300 px-1">
+                {(["issuer", "mediator", "auditor"] as const).map((role) => (
+                  <option key={role} value={role}>
+                    {role}
+                  </option>
+                ))}
+              </select>
               <button type="submit" className="rounded border border-neutral-300 px-2">
                 {SEAT_WORDS.invite}
               </button>

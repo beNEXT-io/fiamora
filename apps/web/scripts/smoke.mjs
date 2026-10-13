@@ -1145,6 +1145,17 @@ try {
     assert(forgedRows.length === 0 || forgedRows[0].n === 0, "a forged invite wrote a row");
     log("a forged post to the strip is refused with the one sentence and writes nothing (W3)");
 
+    // WITHDRAW, from the invitation's own form: the second invitation, never used — its link, opened now, says so.
+    const withdrawStrip = await stripOf(cookie);
+    const secondId = withdrawStrip.match(/name="act" value="withdraw"\/><input type="hidden" name="invitationId" value="([0-9a-f-]{36})"/)?.[1];
+    assert(secondId, "the owner's strip offers no withdraw form for the pending invitation");
+    const withdrawn = await submitForm(withdrawStrip, cookie, { reason: "sent in error" }, assetUrl, { near: secondId });
+    assert(withdrawn.location.endsWith(assetUrl), `withdrawing redirected to ${withdrawn.location}`);
+    const lateHop = cookieNamed((await fetch(`${ORIGIN}/o/join?invite=${secondToken}`, { redirect: "manual" })).headers.getSetCookie(), "fiamora_seat_hop").split(";")[0];
+    const late = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: `${other}; ${lateHop}` }, redirect: "manual" });
+    assert((late.headers.get("location") ?? "").endsWith("/o?msg=seat_withdrawn"), "a withdrawn invitation's link was not answered as withdrawn");
+    log("an invitation withdrawn before use: its link says so, and nothing is granted (W3)");
+
     // REVOKE, from the seat's own form: the invitee's page refuses them next request; the strip keeps the history.
     const ownerStrip = await stripOf(cookie);
     const seatId = ownerStrip.match(/name="act" value="revoke"\/><input type="hidden" name="seatId" value="([0-9a-f-]{36})"/)?.[1];
@@ -2394,6 +2405,13 @@ try {
     assert(empty.includes(asMarkup(inboxNothing)), `${inboxUrl} did not say nothing is waiting`);
     assertShell(empty, inboxUrl, tenantSlug, "inbox");
     log("the Inbox, empty: nothing is waiting, and the row counts nothing (W3)");
+    // …AND TO A PERSON WITH NO STANDING AT THE OPERATOR, the desk's one sentence, 404, and no header.
+    const strangerInbox = await fetch(`${ORIGIN}${inboxUrl}`, { headers: { cookie: other }, redirect: "manual" });
+    const strangerInboxHtml = await strangerInbox.text();
+    assert(strangerInbox.status === 404, `${inboxUrl} answered ${strangerInbox.status} to a person with no standing there`);
+    assert(strangerInboxHtml.includes(asMarkup(noSeatHere)), `${inboxUrl} did not say the one sentence to a stranger`);
+    assert(!strangerInboxHtml.includes('action="/api/auth/sign-out"'), `${inboxUrl} drew the shell for a stranger`);
+    log("a stranger at the Inbox reads the desk's one sentence, 404, and no header (W3)");
 
     // WHAT THE GATEWAY WOULD WRITE, planted: the settlement `settle` raises,
     // pending and carrying no verdict. And the seat: this run's issuer, made the

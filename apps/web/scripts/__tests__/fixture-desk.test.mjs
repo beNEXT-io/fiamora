@@ -696,7 +696,8 @@ describe("C1d — the platform layer, and the pure halves of the chain layer's g
     expect(second.report.platform.found).toEqual(PLATFORM_LABELS);
     expect(second.lines).toContain(`  the platform layer — planted 0, already there ${PLATFORM_LABELS.length}:`);
     for (const label of PLATFORM_LABELS) expect(second.lines).toContain(`    already there: ${label}`);
-    expect(second.lines).toContain("  nothing changed: all 27 rows were already there.");
+    // THE BASE LAYER'S ROWS — `plant`'s, which the line counts; the platform layer's own are its labels above.
+    expect(second.lines).toContain("  nothing changed: all 25 rows were already there.");
 
     // A THIRD TIME, the layer's own function inside a transaction that rolls
     // back: still nothing to plant.

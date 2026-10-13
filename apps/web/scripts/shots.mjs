@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-1/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/w3/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -72,6 +72,20 @@
  * tranche's orders and one order's evidence. The stranger lands on the desk
  * of the operator sign-in just made them — a pattern, its slug decided then.
  *
+ * FROM W3, CUMULATIVE INTO `docs/gates/w3/` (the order §4.14): every
+ * picture re-taken under the SHELL — the header and the row above each
+ * page's own crumbs, so a picture's lines are `body`'s from W3 on — and W3's
+ * own: the Inbox as the owner, a seat holder and an auditor read it; ABC's
+ * strip in its three states (Priya's live seat with its revoke, the
+ * fixture's pending invitation for her as auditor with its withdraw, Tom's
+ * revoked seat as history), as the owner and as a seat holder; a stranger
+ * refused at Halford's Inbox. A REFUSAL IS NOW ONE OF TWO PICTURES (the
+ * order §2): a person with no standing at the slug sees the one sentence
+ * bare — those pictures are still one picture, C1a's — and a person WITH
+ * standing there, refused by a seat or a role, sees it under the shell's
+ * header and row. On the chain run: Martin's Inbox holding B's two referred
+ * cases, `Inbox · 2` in the row, and B's audit with the floor's two gaps
+ * (R-24) — the chain has not shown them yet.
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
  * short of the settlements by 200, five evidence steps missing, the sender's
@@ -158,7 +172,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-1", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "w3", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -178,6 +192,45 @@ const OPERATOR_LINKS = "Issuance · Marketplaces";
  * hold-expired and referred), so B's mediators read the count.
  */
 const ROW = "Desk · Inbox";
+/** The Inbox's lines (W3 §4.9), as the brief has them. */
+const INBOX_CRUMB = "Desk › Inbox";
+const NOTHING_WAITING = "nothing is waiting for you";
+const INVITATIONS_PENDING = "seat invitations pending";
+const STRANGERS_NONE = "settlements raised by others awaiting your verdict: 0";
+/** The fixture's W3 rows on ABC's C (the order §4.14): Ade's invitation for Priya as auditor, and Tom's revoked seat. */
+const PRIYA_INVITED = /^Cinecity Fund units · priya@halford\.demo · auditor · invited by Ade O\. · age \d+ (d|h|min)$/;
+const C_PENDING = /^priya@halford\.demo · auditor · pending · invited by Ade O\. · 2026-09-29 09:50 UTC · expires in [1-7] days?$/;
+const C_REVOKED = 'Tom R. · auditor · revoked by Ade O. · 2026-09-29 09:49 UTC — "engagement ended"';
+/**
+ * The invite form's lines, as `body`'s text reads them (W3 §4.6): its title,
+ * the address's label, the role's label, the button. A `<select>` standing on
+ * its own gives `innerText` no line — the chosen role shows in its box — so
+ * the three choices are the page test's to pin, read from the markup.
+ */
+const INVITE_FORM = ["invite to a seat on this asset", "address", "role", "invite"];
+/** A live seat on the strip, with its revoke form's two words — the owner's or an admin's reading. */
+const REVOCABLE = (line) => [line, "reason", "revoke"];
+/** A's strip as its owner reads it: the fixture's four live seats on A, oldest grant first, each with its revoke, then the invite form. */
+const STRIP_A_OWNER = [
+  ...REVOCABLE("Martin H. · issuer · granted by Martin H. · 2026-09-29 09:30 UTC"),
+  ...REVOCABLE("Martin H. · mediator · granted by Martin H. · 2026-09-29 09:31 UTC"),
+  ...REVOCABLE("Priya S. · mediator · granted by Martin H. · 2026-09-29 09:33 UTC"),
+  ...REVOCABLE("Tom R. · auditor · granted by Martin H. · 2026-09-29 09:37 UTC"),
+  ...INVITE_FORM,
+];
+/** C's records, as anyone the page admits reads them — the owner's acts aside. */
+const STRIP_C_RECORDS = ["invitations", C_PENDING, "revoked seats", C_REVOKED];
+/** C's strip as its owner reads it (W3 §4.6): Priya's live seat with its revoke, the invite form, then the records with the pending one's withdraw. */
+const STRIP_C_OWNER = [
+  ...REVOCABLE("Priya S. · mediator · granted by Ade O. · 2026-09-29 09:36 UTC"),
+  ...INVITE_FORM,
+  "invitations",
+  C_PENDING,
+  "reason",
+  "withdraw",
+  "revoked seats",
+  C_REVOKED,
+];
 const OWNER_ROW = `${ROW} · ${OPERATOR_LINKS}`;
 const CHAIN_ROW = "Desk · Inbox · 2";
 const CHAIN_OWNER_ROW = `${CHAIN_ROW} · ${OPERATOR_LINKS}`;
@@ -330,6 +383,15 @@ const PEOPLE = [
           ID.C = learnCards(html, "abc-fintech", [C], where)[C];
         },
       },
+      // W3 — C'S RECORDS AS A SEAT HOLDER READS THEM: the invitation pending and
+      // the revoked seat — nothing is hidden — and none of the owner's acts.
+      {
+        name: "w3-04-priya-asset-c-records",
+        path: at("abc-fintech", "C"),
+        status: 200,
+        contains: ["invitations", "priya@halford.demo · auditor · pending · invited by Ade O. · 2026-09-29 09:50 UTC", "revoked seats", C_REVOKED],
+        never: [...HALFORD_ONLY, "invite to a seat on this asset"],
+      },
       // Click 1 — B opens on Mediate, the first live tab; Issue a ghost. From
       // C2 the tab is the queue: B holds no settlement on the demo's database.
       {
@@ -474,6 +536,8 @@ const PEOPLE = [
           `Desk › ${A}`,
           "Your seats: issuer · mediator",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
+          // W3 — MARTIN OWNS HALFORD: each live seat with its revoke, and the invite form.
+          ...STRIP_A_OWNER,
           "Issue",
           "Mediate",
           "Audit · no seat",
@@ -485,9 +549,24 @@ const PEOPLE = [
         ],
         never: [...ABC_ONLY, "Riverside", "Settling"],
       },
-      // Click 5 — the three refusals, in one session.
-      { name: "05a-martin-halford-address-abc-asset", path: at("halford-demo", "C"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
-      { name: "05b-martin-halford-not-an-id", path: () => "/o/halford-demo/assets/not-an-id", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      // Click 5 — the three refusals, in one session. AT HALFORD'S ADDRESS MARTIN
+      // HAS STANDING (W3): the sentence under the shell's header and row — an
+      // asset that is nobody's here is still nothing of anyone's. At ABC's he
+      // has none: the sentence bare, C1a's picture.
+      {
+        name: "05a-martin-halford-address-abc-asset",
+        path: at("halford-demo", "C"),
+        status: 404,
+        says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, OWNER_ROW, ...REFUSAL],
+        never: [...ABC_ONLY, "Walkthrough", "Riverside"],
+      },
+      {
+        name: "05b-martin-halford-not-an-id",
+        path: () => "/o/halford-demo/assets/not-an-id",
+        status: 404,
+        says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, OWNER_ROW, ...REFUSAL],
+        never: [...ABC_ONLY, "Walkthrough", "Riverside"],
+      },
       { name: "05c-martin-abc-address-halford-asset", path: at("abc-fintech", "A"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
       // DESK CHORE 1, click 1 — the landing; the owner's two links, beneath the cards until W3, now in the shell's row.
       {
@@ -537,6 +616,17 @@ const PEOPLE = [
         contains: [`Desk › Issuance › ${TRANCHE}`, "Orders", "No orders yet."],
         never: ABC_ONLY,
       },
+      // W3 — THE INBOX AS THE OWNER READS IT on the platform layer, which plants
+      // no settlement: nothing waiting, no seat invitation pending at Halford,
+      // and the strangers' line, a link to the issuance page.
+      {
+        name: "w3-01-martin-inbox",
+        path: () => "/o/halford-demo/inbox",
+        status: 200,
+        says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, OWNER_ROW, INBOX_CRUMB, NOTHING_WAITING, INVITATIONS_PENDING, "none", STRANGERS_NONE],
+        never: ABC_ONLY,
+        anchorsInclude: [["/o/halford-demo/issuance", STRANGERS_NONE]],
+      },
     ],
   },
   {
@@ -545,7 +635,14 @@ const PEOPLE = [
     landing: { path: "/o/halford-demo/desk", never: ["Riverside", ...ABC_ONLY] },
     shots: [
       // Click 6 — a seat at Halford, but not on B: refused; A opens by the auditor's seat.
-      { name: "06-tom-asset-b-refused", path: at("halford-demo", "B"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      // TOM HAS STANDING AT HALFORD (W3): refused on B, under the shell's header and row.
+      {
+        name: "06-tom-asset-b-refused",
+        path: at("halford-demo", "B"),
+        status: 404,
+        says: ["Halford Demo Ltd", "Tom R.", SIGN_OUT, ROW, ...REFUSAL],
+        never: [...ABC_ONLY, "Riverside"],
+      },
       // C3 — A's Audit, by the auditor's seat: not tokenised on the platform layer
       // (A's real register is the founder's walkthrough's, clicks 1 and 6).
       {
@@ -610,8 +707,17 @@ const PEOPLE = [
         name: "dc1-05-tom-issuance-refused",
         path: () => "/o/halford-demo/issuance",
         status: 404,
-        says: OWNER_OR_ADMIN_ONLY,
-        never: [...EVERY_NAME, "Legal entities"],
+        // UNDER THE SHELL SINCE W3 (the order §2): he has standing, so the header is his — and no Issuance in his row.
+        says: ["Halford Demo Ltd", "Tom R.", SIGN_OUT, ROW, ...OWNER_OR_ADMIN_ONLY],
+        never: [...ABC_ONLY, "Walkthrough", "Riverside", "Legal entities"],
+      },
+      // W3 — AN AUDITOR'S INBOX: nothing ever waits for an auditor (the brief), and no owner's lines.
+      {
+        name: "w3-05-tom-inbox",
+        path: () => "/o/halford-demo/inbox",
+        status: 200,
+        says: ["Halford Demo Ltd", "Tom R.", SIGN_OUT, ROW, INBOX_CRUMB, NOTHING_WAITING],
+        never: [...ABC_ONLY, INVITATIONS_PENDING],
       },
     ],
   },
@@ -633,12 +739,24 @@ const PEOPLE = [
           `Desk › ${C}`,
           "Your seats: none",
           "Seats on this asset: Priya S. · mediator",
+          // W3 — THE STRIP IN ITS THREE STATES: Ade owns ABC, so each live seat
+          // carries its revoke and the invite form follows; the fixture's
+          // invitation for Priya, pending, with its withdraw; Tom's revoked seat.
+          ...STRIP_C_OWNER,
           "Issue · no seat",
           "Mediate · no seat",
           "Audit · no seat",
           "hide ghosts",
           NO_SEAT_ON_ASSET,
         ],
+        never: HALFORD_ONLY,
+      },
+      // W3 — THE OWNER'S INBOX AT ABC: nothing waiting, and the fixture's invitation under its heading.
+      {
+        name: "w3-02-ade-inbox",
+        path: () => "/o/abc-fintech/inbox",
+        status: 200,
+        says: ["ABC Fintech Ltd", "Ade O.", SIGN_OUT, OWNER_ROW, INBOX_CRUMB, NOTHING_WAITING, INVITATIONS_PENDING, PRIYA_INVITED, STRANGERS_NONE],
         never: HALFORD_ONLY,
       },
     ],
@@ -650,7 +768,11 @@ const PEOPLE = [
     // chore 1) — whose slug is the address's local part and a random suffix,
     // decided at provisioning, so the landing is a pattern for this one person.
     landing: { path: new RegExp(`^/o/${STRANGER.split("@")[0]}-[0-9a-f]{6}/desk$`), contains: [STRANGER], never: EVERY_NAME },
-    shots: [],
+    shots: [
+      // W3 — A STRANGER AT HALFORD'S INBOX: the desk's one sentence, bare — no
+      // header for a person with no standing (the order §2) — C1a's picture.
+      { name: "w3-06-stranger-halford-inbox-refused", path: () => "/o/halford-demo/inbox", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+    ],
   },
 ];
 
@@ -688,7 +810,8 @@ const B_ROWS_HELD = [B_ROW.holdExpired, B_ROW.pending, B_ROW.settled, B_ROW.reje
  * event the fixture leaves out on purpose (W2 §7): the affirmed case's
  * `SettlementDecided`. Priya is a party to none of them.
  */
-const B_OPEN = "open exceptions on this asset: 8";
+// W3's FLOOR (R-24) ADDS TWO: the settled 200's claim and counter, the chain has not shown them yet.
+const B_OPEN = "open exceptions on this asset: 10";
 /** An exception's acts once explained (W2 §4.13). */
 const EXPLAINED_ACTS = ["close", "reopen"];
 /** Priya's explanation of the stranger's revert (W2 §7), as the fixture plants it. */
@@ -737,6 +860,22 @@ const CHAIN_PEOPLE = [
         status: 200,
         contains: [`Desk › ${A}`, "Your seats: issuer · mediator", "Issue", "Mediate", "Audit · no seat"],
         never: [...ABC_ONLY, "Riverside", CAP_TABLE, "Supply check"],
+      },
+      // W3 — MARTIN'S INBOX ON THE CHAIN LAYER: he mediates B, where the
+      // fixture's W1 cases leave two awaiting a person — the hold expired at the
+      // top, then the referred one — and the row counts them on every page.
+      {
+        name: "w3c-01-martin-inbox-two-waiting",
+        path: () => "/o/halford-demo/inbox",
+        status: 200,
+        contains: [
+          CHAIN_OWNER_ROW,
+          INBOX_CRUMB,
+          "Riverside Loan Notes · issuance · pending · from Riverside Developments Ltd to Tom R. · 30 tokens · £30.00 · referred: the offering requires a mediator",
+          "Riverside Loan Notes · issuance · pending · from Riverside Developments Ltd to Tom R. · 20 tokens · £20.00 · referred: the offering requires a mediator",
+          INVITATIONS_PENDING,
+        ],
+        never: ABC_ONLY,
       },
       // DESK CHORE 1, clicks 4 and 5 on the chain layer, where W1's live
       // offering on B carries Tom's orders (B's tranche is a draft, and a draft
@@ -966,15 +1105,18 @@ const CHAIN_PEOPLE = [
           // …and their refusal, held to its reverts as any refusal is.
           new RegExp(`^60 tokens · ${REF} · sender: revert completed · receiver: revert completed$`),
           "Evidence completeness",
-          "8 settlements · 29 steps expected · 24 present with block hashes",
+          // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter.
+          "8 settlements · 31 steps expected · 24 present with block hashes",
           "the six steps: create · sender · receiver · mediator · claim · counter",
           new RegExp(`^${REF} · missing sender_affirmation$`),
           new RegExp(`^${REF} · missing sender_affirmation$`),
           new RegExp(`^${REF} · missing receiver_affirmation$`),
+          new RegExp(`^${REF} · missing receiver_claim — the chain has not shown it yet$`),
+          new RegExp(`^${REF} · missing sender_update_counter — the chain has not shown it yet$`),
           new RegExp(`^${REF} · missing sender_affirmation$`),
           new RegExp(`^${REF} · missing sender_affirmation$`),
           "Exceptions",
-          "7 open · 1 explained",
+          "9 open · 1 explained",
           `supply · the asset · block ${CURSOR} · settled 300 · in positions 0 — the register is short of the settlements by 300 · open`,
           ...OPEN_ACTS,
           // W2 §7 — THE ONE DECISION LEFT WITHOUT ITS EVENT, ON PURPOSE: the affirmed case's (R-22).
@@ -996,6 +1138,11 @@ const CHAIN_PEOPLE = [
           ...OPEN_ACTS,
           new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: receiver_affirmation · open$`),
           ...OPEN_ACTS,
+          // W3's FLOOR: the two the chain has not shown yet, each an exception until the harvest lands it.
+          new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: receiver_claim · open$`),
+          ...OPEN_ACTS,
+          new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_update_counter · open$`),
+          ...OPEN_ACTS,
           new RegExp(`^evidence · 100 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
           ...OPEN_ACTS,
           // THE RECORD FORM: its button — a select's options are no part of WebKit's page text, so its fields are read from the markup.
@@ -1004,7 +1151,7 @@ const CHAIN_PEOPLE = [
           // PRIYA'S ONE ATTESTATION (§7), in click 5's line, with its file and its sum — the sum checked against the file below.
           new RegExp(
             `^${literal(
-              'attested by Priya S. (auditor) · block 2000 · period 2026-09-01 – 2026-09-29 · 2026-09-29 13:00 UTC · supply: the four do not agree · coverage: 2 settled · 2 carry the decision that signed them · refusals: 3 — 2 reverts completed, 1 not · evidence: 8 settlements · 29 steps expected · 24 present · exceptions in scope: 8 (7 open, 1 explained) · "first attestation of Riverside Loan Notes: one exception, explained" · file · sha256 ',
+              'attested by Priya S. (auditor) · block 2000 · period 2026-09-01 – 2026-09-29 · 2026-09-29 13:00 UTC · supply: the four do not agree · coverage: 2 settled · 2 carry the decision that signed them · refusals: 3 — 2 reverts completed, 1 not · evidence: 8 settlements · 31 steps expected · 24 present · exceptions in scope: 10 (9 open, 1 explained) · "first attestation of Riverside Loan Notes: one exception, explained" · file · sha256 ',
             )}[0-9a-f]{64}$`,
           ),
           "from",
@@ -1136,6 +1283,12 @@ async function act(page, { button, reason, note, hours, lands }, where) {
     form.locator('button[type="submit"]').click(),
   ]);
   await page.waitForLoadState("networkidle");
+  // THE PAGE'S OWN `<main>`, NOT THE URL, IS WHERE THE ACT LANDS (W3 commit 7):
+  // the redirect's URL arrives first and the page's segment is drawn after it —
+  // measured 326 ms and 1,117 ms in dev, past networkidle. Reading `<main>`
+  // waited for it without saying so; the body is there from the start, and read
+  // at once it holds only the shell's header and row.
+  await page.locator("main").waitFor({ timeout: 15_000 });
 }
 
 /** The checks every picture passes before it is taken, and the picture. */
@@ -1167,7 +1320,7 @@ async function check(page, shot, where, status) {
     assert(html.includes(fragment), `${where}: the markup carries no ${fragment}`);
   }
   for (const phrase of shot.contains ?? []) {
-    assert(said.some((line) => line.includes(phrase)), `${where}: "${phrase}" is not on the page`);
+    assert(said.some((line) => line.includes(phrase)), `${where}: "${phrase}" is not on the page, which says ${JSON.stringify(said)}`);
   }
   for (const phrase of shot.never) {
     // A phrase is a string to find, or a RegExp where a word must be caught AS A
