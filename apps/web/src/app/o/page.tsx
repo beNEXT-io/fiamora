@@ -4,7 +4,7 @@ import { readInviteHop } from "@/app/_lib/invite-cookie";
 import { getSession } from "@/auth";
 import { displayNameOf, listStanding } from "@/modules/platform";
 import { DeskHeader } from "./_components/desk-header";
-import { CHOOSER_WORDS, standingLine } from "./_components/words";
+import { CHOOSER_WORDS, SEAT_WORDS, redeemMessageOf, standingLine } from "./_components/words";
 
 /**
  * The chooser (SPEC-0005 C1b): where a person holds seats, and where they
@@ -33,24 +33,43 @@ import { CHOOSER_WORDS, standingLine } from "./_components/words";
  * another surface, and a page with no client JavaScript renders as a function
  * in its test with nothing to stand in for.
  *
+ * THE REDEEM'S REFUSALS LAND HERE (SPEC-0005 W3 §2; addendum 1, ruling 4): a
+ * route handler draws no page, so `/o/join/redeem` sends a refused redemption
+ * to the one page every signed-in person can see, with its key — and the
+ * chooser says the one sentence for it above its own content. A key it does
+ * not know says nothing; the strip's own keys are the asset page's.
+ *
  * Rendered on demand, never prerendered: it is one person's standing.
  */
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
-export default async function ChooserPage() {
+export default async function ChooserPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const session = await getSession();
   if (!session) redirect("/sign-in");
 
   const standing = await listStanding(session.userId);
   const displayName = await displayNameOf(session.userId);
+  // Parsed, not indexed: one string, one of the redeem's five keys, or nothing.
+  const { msg } = await searchParams;
+  const redeemed = redeemMessageOf(typeof msg === "string" ? msg : undefined);
+  const refusal = redeemed ? (
+    <p role="status" className="mt-4 rounded border border-neutral-300 bg-neutral-50 p-2 text-sm">
+      {SEAT_WORDS[redeemed]}
+    </p>
+  ) : null;
 
   if (standing.operators.length === 0 && standing.venues.length === 0) {
     const venue = (await readInviteHop())?.slug ?? null;
     return (
       <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-4 p-8">
         <DeskHeader title={displayName ?? session.email} person={displayName ? session.email : null} />
+        {refusal}
         <p className="mt-4 text-sm text-neutral-600">{CHOOSER_WORDS.nothing}</p>
         {venue ? (
           <a
@@ -67,6 +86,7 @@ export default async function ChooserPage() {
   return (
     <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-4 p-8">
       <DeskHeader title={displayName ?? session.email} person={displayName ? session.email : null} />
+      {refusal}
 
       <h2 className="mt-4 text-lg font-semibold tracking-tight">{CHOOSER_WORDS.seats}</h2>
       {standing.operators.length > 0 ? (

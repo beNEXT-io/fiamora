@@ -8645,10 +8645,115 @@ export async function readSeatInvitationByToken(token: string): Promise<SeatInvi
   return rows[0] ?? null;
 }
 
-/** The one place a seat invitation is decided (W3 §2, §4.7): the token's row, the session's address, the seat. */
+const seatRedeemSchema = z.object({
+  token: z.string().min(1).max(200),
+  userId: z.string().uuid(),
+  /** The address the session is signed in as — from the session, never a form. */
+  email: z.string().email(),
+});
+
+/**
+ * THE ONE PLACE A SEAT INVITATION IS DECIDED (W3 §2, §4.7) — the redeem route
+ * calls it, for a person who signed in a moment ago and for one who was
+ * signed in already.
+ *
+ * THE ORDER IS THE DESIGN, as `redeemInvitation`'s is: the row read by the
+ * token's hash, before any tenant is bound — only the token can say which
+ * tenant this concerns — and then `withTenant` from the row, never from
+ * anything the caller asserts. Judged: accepted or withdrawn by its state,
+ * expiry at this instant, and the session's address against the row's — the
+ * address decides, not the session. Any of them refuses with its reason, and
+ * nothing is written.
+ *
+ * ACCEPTANCE IS ONE TRANSACTION: the row re-read FOR UPDATE under its tenant
+ * (two redeems of one link serialise on it), the seat (`granted_by` the
+ * inviter, `note` naming the invitation) — or, where a live seat of that role
+ * is already the person's, THAT seat and no second (idempotent against a live
+ * seat; the race the mint's read leaves open is harmless) — and the
+ * invitation accepted with its seat and its person. `SeatAccepted` beside it,
+ * never inside. NO TENANT and NO VERDICT: a seat is not an investor-facing
+ * gate (the order §2), and a refusal writes nothing.
+ */
 export async function redeemSeatInvitation(request: { token: string; userId: string; email: string }): Promise<SeatRedeemed> {
-  void request;
-  throw new Error(W3_NOT_BUILT);
+  const input = parse(seatRedeemSchema, request);
+  const invitation = await readSeatInvitationByToken(input.token);
+  if (!invitation) throw new SeatRedeemRefusal("unknown");
+  if (invitation.state === "accepted") throw new SeatRedeemRefusal("accepted");
+  if (invitation.state === "withdrawn") throw new SeatRedeemRefusal("withdrawn");
+  const now = new Date();
+  if (judgeExpiry(invitation.expiresAt, now) === "expired") throw new SeatRedeemRefusal("expired");
+  if (invitation.email !== input.email.toLowerCase()) throw new SeatRedeemRefusal("address");
+
+  const accepted = await withTenant(invitation.tenantId, async (tx) => {
+    const [row] = await tx
+      .select({ state: seatInvitations.state, expiresAt: seatInvitations.expiresAt })
+      .from(seatInvitations)
+      .where(eq(seatInvitations.id, invitation.id))
+      .for("update");
+    if (!row || row.state === "accepted") throw new SeatRedeemRefusal("accepted");
+    if (row.state === "withdrawn") throw new SeatRedeemRefusal("withdrawn");
+    if (judgeExpiry(row.expiresAt, now) === "expired") throw new SeatRedeemRefusal("expired");
+
+    const [live] = await tx
+      .select({ id: seats.id })
+      .from(seats)
+      .where(
+        and(
+          eq(seats.assetId, invitation.assetId),
+          eq(seats.userId, input.userId),
+          eq(seats.role, invitation.role),
+          isNull(seats.revokedAt),
+        ),
+      )
+      .limit(1);
+    const seatId = live?.id ?? randomUUID();
+    if (!live) {
+      await tx.insert(seats).values({
+        id: seatId,
+        tenantId: invitation.tenantId,
+        assetId: invitation.assetId,
+        userId: input.userId,
+        role: invitation.role,
+        grantedBy: invitation.invitedBy,
+        grantedAt: now,
+        note: `${SEAT_ACCEPTED_NOTE} ${invitation.id}`,
+      });
+    }
+    await tx
+      .update(seatInvitations)
+      .set({ state: "accepted", acceptedAt: now, acceptedBy: input.userId, seatId })
+      .where(eq(seatInvitations.id, invitation.id));
+    const [operator] = await tx.select({ slug: tenants.slug }).from(tenants).where(eq(tenants.id, invitation.tenantId));
+    // Unreachable while `tenant_id` keeps its FK: the row's tenant exists, and is readable under its own context.
+    if (!operator) throw new Error("a seat invitation names a tenant that is not readable under its own context");
+    return { seatId, created: !live, slug: operator.slug };
+  });
+
+  await recordEvent({
+    tenantId: invitation.tenantId,
+    stream: `asset:${invitation.assetId}`,
+    type: "SeatAccepted",
+    payload: { invitationId: invitation.id, seatId: accepted.seatId, userId: input.userId },
+    actorUserId: input.userId,
+    reference: `seat.accepted:${invitation.id}`,
+  });
+  return { slug: accepted.slug, assetId: invitation.assetId, seatId: accepted.seatId, created: accepted.created };
+}
+
+/**
+ * WHETHER A PERSON HAS EVER HELD A SEAT — live or revoked (W3 §2; the
+ * Builder's reading of the brief, item 10). Sign-in's none-at-all branch asks
+ * it before it provisions: a revoked professional is not a stranger, and is
+ * handed no operator. Read under `withUser`, as `listStanding` reads: 0056's
+ * `seats_self_read` admits the person's OWN rows, and does not filter on
+ * `revoked_at` — the filter lives in the queries that want live seats. A
+ * person whose only history is an invitation for their address cannot be
+ * told from a stranger by a read the app may make: R-27, for R1.
+ */
+export async function holdsAnySeat(userId: string): Promise<boolean> {
+  const person = parse(z.string().uuid(), userId);
+  const [held] = await withUser(person, (tx) => tx.select({ id: seats.id }).from(seats).where(eq(seats.userId, person)).limit(1));
+  return held !== undefined;
 }
 
 /** One row of the Inbox: the Mediate tab's row, with the asset it belongs to (W3 §4.9). */

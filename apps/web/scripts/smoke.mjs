@@ -131,6 +131,17 @@ const ROW = {
   marketplaces: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}marketplaces: "([^"]+)",$/m),
 };
 const noSeatHere = sentenceFrom("../src/modules/platform/index.ts", /^export const NO_SEAT_HERE = "([^"]+)";$/m);
+/** The seat strip's and the seat link's words (W3), read from their home. */
+const SEAT = {
+  inviteTitle: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}inviteTitle: "([^"]+)",$/m),
+  linkFor: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}linkFor: "([^"]+)",$/m),
+  shownOnce: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}shownOnce: "([^"]+)",$/m),
+  linkGone: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}linkGone: "([^"]+)",$/m),
+  revokedBy: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}revokedBy: "([^"]+)",$/m),
+  accepted: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_accepted: "([^"]+)",$/m),
+  address: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_address: "([^"]+)",$/m),
+  ownerOnly: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_owner_only: "([^"]+)",$/m),
+};
 
 /**
  * THE SHELL (W3 §4.1–4.2), read over HTTP, where it is a fact: the middleware
@@ -140,11 +151,16 @@ const noSeatHere = sentenceFrom("../src/modules/platform/index.ts", /^export con
  * page's own word as text, every other word a plain anchor. `current` is null
  * on a page off the row (an asset, an offering, an order).
  */
-function assertShell(html, url, slug, current) {
+function assertShell(html, url, slug, current, { owner = true } = {}) {
   const signOuts = html.match(/action="\/api\/auth\/sign-out"/g) ?? [];
   assert(signOuts.length === 1, `${url}: ${signOuts.length} Sign out forms on the page, not the shell's one`);
   for (const [page, word] of Object.entries(ROW)) {
     const linked = new RegExp(`<a [^>]*href="/o/${slug}/${page}"[^>]*>${word}`).test(html);
+    // A SEAT HOLDER'S ROW stops at Inbox: the operator's two pages would refuse them.
+    if (!owner && (page === "issuance" || page === "marketplaces")) {
+      assert(!linked, `${url}: the row offers ${word} to a person who is not the owner or an admin`);
+      continue;
+    }
     if (page === current) {
       assert(!linked, `${url}: the row links ${word}, the page it is on`);
       assert(new RegExp(`aria-current="page"[^>]*>${word}<`).test(html), `${url}: the row does not mark ${word} as the page it is on`);
@@ -1011,6 +1027,131 @@ try {
     );
   }
   log("with a second of each, all three pickers demand an explicit choice");
+
+  // W3 — A SEAT INVITATION, END TO END (the brief's clicks 3–6; the order §2,
+  // §4.6–4.7): minted by the owner from the asset's strip, the link shown once
+  // by its route and never by the page, opened cold by an invitee who signs in
+  // marked for the seat and lands on the asset holding it — no tenant made —
+  // then a second use answered by its state, another address refused, a forged
+  // post refused, and the seat revoked. The asset's id is read off the
+  // issuance page's own select; the token is read off the cookie the action
+  // set, as the browser that minted it holds it — never supplied.
+  {
+    const assetIdOf = optionValueByLabel(issuance, "assetId", assetName);
+    assert(assetIdOf, `the issuance page offers no option for ${assetName}`);
+    const assetUrl = `/o/${tenantSlug}/assets/${assetIdOf}`;
+    const seatEmail = `smoke-seat-${runId.toLowerCase()}@example.com`;
+    const stripOf = async (jar) => {
+      const response = await fetch(`${ORIGIN}${assetUrl}`, { headers: { cookie: jar } });
+      assert(response.status === 200, `${assetUrl} answered ${response.status}`);
+      const html = await response.text();
+      assertActionsUnbound(html, assetUrl);
+      return html;
+    };
+
+    const before = await stripOf(cookie);
+    assertShell(before, assetUrl, tenantSlug, null);
+    const invited = await submitForm(before, cookie, { email: seatEmail, role: "auditor" }, assetUrl, { near: SEAT.inviteTitle });
+    assert(invited.location.endsWith(assetUrl), `inviting to a seat redirected to ${invited.location}, not the asset's page`);
+    const linkCookie = cookieNamed(invited.cookies, "fiamora_seat_link");
+    assert(linkCookie !== undefined, "inviting to a seat set no link cookie");
+    assertCookieShape(linkCookie, "fiamora_seat_link");
+    const linkJar = linkCookie.split(";")[0];
+    // ENCODED ON THE WIRE, as Next writes every cookie value: read it decoded, as the server does.
+    const tokenOf = (jar) => decodeURIComponent(jar.slice(jar.indexOf("=") + 1)).split(":")[1] ?? "";
+    const seatToken = tokenOf(linkJar);
+    assert(/^[A-Za-z0-9_-]{43}$/.test(seatToken), "the link cookie carries no token of the mint's shape");
+
+    const masked = await stripOf(`${cookie}; ${linkJar}`);
+    assert(masked.includes(asMarkup(`${SEAT.linkFor} ${seatEmail} — ${SEAT.shownOnce}`)), `${assetUrl} shows no mask for the minted link`);
+    assert(masked.includes('href="/o/seat-link"'), `${assetUrl} offers no way to the link's route`);
+    {
+      // THE SOURCE AS THE PAGE MEANS IT (P43, rule 19): markup and payload re-joined, Next's dev-only
+      // cookie-jar rows carved out exactly as for the issuance page's link (`pageSource`'s measurement) —
+      // so a token rendered into markup or serialised as a prop still fails. And the carve-out must not
+      // have eaten the mask, or the negative is vacuous.
+      const source = pageSource(masked, MODE);
+      assert(source.includes(`${SEAT.linkFor} ${seatEmail}`), "the dev cookie-jar carve-out removed more than cookie rows on the asset page");
+      // WHERE, if anywhere — the surroundings, the token itself redacted: a diagnosis must not be a second leak.
+      const at = source.indexOf(seatToken);
+      const around = at === -1 ? "" : source.slice(Math.max(0, at - 160), at + seatToken.length + 60).replaceAll(seatToken, "<token>");
+      assert(at === -1, `${assetUrl} carries the seat token in its source — the mask leaks (P43): …${around}…`);
+    }
+    log("an owner invites to a seat from the strip; the page shows the link's mask and never its token (W3)");
+
+    const shown = await fetch(`${ORIGIN}/o/seat-link`, { headers: { cookie: `${cookie}; ${linkJar}` }, redirect: "manual" });
+    const shownBody = await shown.text();
+    assert(shown.status === 200 && shownBody.includes(`/o/join?invite=${seatToken}`), "/o/seat-link did not answer with the link");
+    assert(shown.headers.get("cache-control") === "no-store", "/o/seat-link may be cached");
+    const cleared = cookieNamed(shown.headers.getSetCookie(), "fiamora_seat_link") ?? "";
+    assert(/Max-Age=0/i.test(cleared), "/o/seat-link did not clear the link cookie in the same response");
+    const again = await (await fetch(`${ORIGIN}/o/seat-link`, { headers: { cookie } })).text();
+    assert(again.includes(asMarkup(SEAT.linkGone)) && !again.includes(seatToken), "/o/seat-link answered twice");
+    log("/o/seat-link answers once — the address and the link — and clears its cookie; asked again, it says so");
+
+    // THE INVITEE, COLD: the join stores the hop and sends them to the redeem, which sends them to sign in.
+    const joined = await fetch(`${ORIGIN}/o/join?invite=${seatToken}`, { redirect: "manual" });
+    assert(joined.status === 303 && (joined.headers.get("location") ?? "").endsWith("/o/join/redeem"), "/o/join did not send the visitor to the redeem");
+    const hopCookie = cookieNamed(joined.headers.getSetCookie(), "fiamora_seat_hop");
+    assert(hopCookie !== undefined, "/o/join set no seat hop");
+    assertCookieShape(hopCookie, "fiamora_seat_hop");
+    const hopJar = hopCookie.split(";")[0];
+    const toSignIn = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: hopJar }, redirect: "manual" });
+    assert((toSignIn.headers.get("location") ?? "").endsWith("/sign-in?flow=seat"), "the redeem did not send a visitor with no session to sign in for the seat");
+
+    const tenantsBeforeSeat = await tenantCount();
+    const seatSignIn = await (await fetch(`${ORIGIN}/sign-in?flow=seat`)).text();
+    const seatCursor = output.length;
+    // No `flow` field passed: it comes from the page's own hidden input.
+    const seatAsked = await submitForm(seatSignIn, hopJar, { email: seatEmail });
+    assert(seatAsked.location.includes("flow=seat"), `the seat's marker was dropped between the two forms: ${seatAsked.location}`);
+    const seatPending = cookieNamed(seatAsked.cookies, "fiamora_pending").split(";")[0];
+    const seatCode = await waitForCode(seatCursor);
+    const seatCodePage = await (await fetch(`${ORIGIN}${seatAsked.location}`, { headers: { cookie: `${seatPending}; ${hopJar}` } })).text();
+    const seatDone = await submitForm(seatCodePage, `${seatPending}; ${hopJar}`, { code: seatCode });
+    assert(seatDone.location === "/o/join/redeem", `the seat's sign-in ended at ${seatDone.location}, not the redeem`);
+    const seatSession = cookieNamed(seatDone.cookies, "fiamora_session").split(";")[0];
+    const redeemed = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: `${seatSession}; ${hopJar}` }, redirect: "manual" });
+    assert((redeemed.headers.get("location") ?? "").endsWith(assetUrl), `the redeem landed the invitee on ${redeemed.headers.get("location")}`);
+    assert(/Max-Age=0/i.test(cookieNamed(redeemed.headers.getSetCookie(), "fiamora_seat_hop") ?? ""), "the redeem did not spend the hop");
+    assert((await tenantCount()) === tenantsBeforeSeat, "accepting a seat invitation provisioned a TENANT");
+    const seated = await stripOf(seatSession);
+    assert(seated.includes("Your seats: auditor"), "the invitee landed without the seat");
+    assertShell(seated, assetUrl, tenantSlug, null, { owner: false });
+    log("the invitee signs in marked for the seat, the redeem decides, and they land on the asset holding it — no tenant (W3)");
+
+    // A SECOND USE, answered by its state; ANOTHER ADDRESS, refused — each on the chooser, nothing written.
+    const reopened = await fetch(`${ORIGIN}/o/join?invite=${seatToken}`, { redirect: "manual" });
+    const reHop = cookieNamed(reopened.headers.getSetCookie(), "fiamora_seat_hop").split(";")[0];
+    const twice = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: `${seatSession}; ${reHop}` }, redirect: "manual" });
+    assert((twice.headers.get("location") ?? "").endsWith("/o?msg=seat_accepted"), "a second use was not answered by its state");
+    const said = await (await fetch(`${ORIGIN}/o?msg=seat_accepted`, { headers: { cookie: seatSession } })).text();
+    assert(said.includes(asMarkup(SEAT.accepted)), "the chooser did not say the invitation was already accepted");
+    const second = await submitForm(await stripOf(cookie), cookie, { email: `smoke-seat-two-${runId.toLowerCase()}@example.com`, role: "mediator" }, assetUrl, { near: SEAT.inviteTitle });
+    const secondToken = tokenOf((cookieNamed(second.cookies, "fiamora_seat_link") ?? "").split(";")[0]);
+    const otherHop = cookieNamed((await fetch(`${ORIGIN}/o/join?invite=${secondToken}`, { redirect: "manual" })).headers.getSetCookie(), "fiamora_seat_hop").split(";")[0];
+    const wrong = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: `${other}; ${otherHop}` }, redirect: "manual" });
+    assert((wrong.headers.get("location") ?? "").endsWith("/o?msg=seat_address"), "another address was not refused");
+    log("a link opened twice is answered by its state, and another address is refused — nothing written (W3)");
+
+    // A FORGED POST: another operator's owner, with this owner's form — the one sentence, nothing written.
+    const forged = await submitForm(await stripOf(cookie), other, { email: `smoke-seat-forged-${runId.toLowerCase()}@example.com`, role: "auditor" }, assetUrl, { near: SEAT.inviteTitle });
+    assert(forged.location.endsWith(`${assetUrl}?msg=seat_owner_only`), `a forged invite redirected to ${forged.location}`);
+    const forgedRows = await sql(`select count(*)::int as n from seat_invitations where email = $1`, [`smoke-seat-forged-${runId.toLowerCase()}@example.com`]);
+    assert(forgedRows.length === 0 || forgedRows[0].n === 0, "a forged invite wrote a row");
+    log("a forged post to the strip is refused with the one sentence and writes nothing (W3)");
+
+    // REVOKE, from the seat's own form: the invitee's page refuses them next request; the strip keeps the history.
+    const ownerStrip = await stripOf(cookie);
+    const seatId = ownerStrip.match(/name="act" value="revoke"\/><input type="hidden" name="seatId" value="([0-9a-f-]{36})"/)?.[1];
+    assert(seatId, "the owner's strip offers no revoke form");
+    const revoked = await submitForm(ownerStrip, cookie, { reason: "engagement ended" }, assetUrl, { near: seatId });
+    assert(revoked.location.endsWith(assetUrl), `revoking redirected to ${revoked.location}`);
+    const afterRevoke = await fetch(`${ORIGIN}${assetUrl}`, { headers: { cookie: seatSession }, redirect: "manual" });
+    assert(afterRevoke.status === 404, `the revoked invitee's next request answered ${afterRevoke.status}, not the 404`);
+    assert((await stripOf(cookie)).includes(`${SEAT.revokedBy} `), "the strip shows no history for the revoked seat");
+    log("the owner revokes the seat: the invitee is refused on the next request, and the strip keeps the history (W3)");
+  }
 
   // 13. ADR-0013: the public page carries NO offering-derived data. Fetched
   //     with no cookie, AFTER an offering has gone live — the only moment this
