@@ -119,16 +119,17 @@ jobs:
           PGPASSWORD=fiamora_ci psql -h localhost -U fiamora -d fiamora \
             -c "ALTER ROLE fiamora_chain PASSWORD 'fiamora_chain_ci';"
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features harness,namespace-check -- -D warnings
       # Includes the `compile_fail` doctests that carry C3 — the two key classes
       # cannot be passed to each other's constructors, which is a claim only the
       # compiler can make and only a doctest can watch fail.
       - run: df -h /
-      - run: cargo test
-      # THE HARNESS IS TESTED TOO, under its feature — `mediator-reject --force`
-      # is offline-provable and would otherwise be code the gate never compiles.
+      - run: cargo test --features harness,namespace-check
+      # R-2's COUNT, AFTER THE SUITE (gate chore 1, §4.1). The same features as the
+      # step above, so nothing recompiles; `namespace_clean` ran once mid-suite,
+      # harmlessly, and runs here again where "after the suite" is true.
       - run: df -h /
-      - run: cargo test --features harness --test harness_reject
+      - run: cargo test --features harness,namespace-check --test namespace_clean
       - name: Disk after
         if: always()
         run: df -h /

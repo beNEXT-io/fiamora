@@ -197,9 +197,11 @@ fn a_decrypting_command_announces_the_baby_steps_table_after_the_roster() {
 /// decrypt curve ~10× slower under debug (7 ms flat, the self-stop at 10^12)
 /// than under release (0.7 ms, 2^45), and the baby-steps table's build with
 /// it (1.2 s against 26 s); a figure pasted without its profile is half a
-/// figure. The word is the build's own (`cfg!(debug_assertions)`), and every
-/// runtime line ends with it — dialling, offline and exempt alike — so no
-/// other line moves.
+/// figure. Those figures are historical since gate chore 1: the dependencies
+/// are built optimised in every profile, so the debug word gains its two —
+/// `debug · dependencies optimised`. The word is the gateway crate's own
+/// (`cfg!(debug_assertions)`), and every runtime line ends with it —
+/// dialling, offline and exempt alike — so no other line moves.
 #[test]
 fn the_runtime_line_ends_with_the_build_profile() {
     assert_eq!(
