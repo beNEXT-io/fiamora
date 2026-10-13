@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { readSession, renewSession, sessionCookie } from "@/auth/session";
+import { PATHNAME_HEADER } from "@/app/_lib/pathname-header";
 
 /**
  * ROLLING SESSION RENEWAL, and this file exists because it had no caller.
@@ -73,7 +74,16 @@ export const config = {
 };
 
 export async function middleware(request: NextRequest): Promise<NextResponse> {
-  const response = NextResponse.next();
+  // THE PATHNAME, HANDED TO THE DESK'S SHELL (SPEC-0005 W3 §4.1; addendum 1,
+  // ruling 5). A layout is given `params` and nothing else, so it cannot know
+  // which page under it is rendering; the row's current word reads this
+  // request header instead. SET, NEVER APPENDED: a request that arrives
+  // carrying its own is overruled, so the word is the middleware's alone. It
+  // rides Next's request override, which also reaches the re-render after a
+  // server action. Every exit below returns this one response.
+  const headers = new Headers(request.headers);
+  headers.set(PATHNAME_HEADER, request.nextUrl.pathname);
+  const response = NextResponse.next({ request: { headers } });
 
   const cookie = sessionCookie();
   const value = request.cookies.get(cookie.name)?.value;

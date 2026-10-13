@@ -8,7 +8,6 @@ import {
   ASSET_TABS,
   type AssetTabId,
   DeskRefusal,
-  displayNameOf,
   listAssetOfferings,
   listAssetSeats,
   listAttestations,
@@ -19,13 +18,12 @@ import {
   readCaseFile,
   readDeskOperator,
   resolveAsset,
-  resolveDesk,
   tabsFor,
 } from "@/modules/platform";
 import { actOnAudit, actOnCase } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { ChainPanel } from "../../../_components/chain-panel";
-import { DeskHeader } from "../../../_components/desk-header";
+import { deskAt } from "../../../_components/offering-desk";
 import { MediateTab } from "../../../_components/mediate-tab";
 import { issuanceAt } from "../../../_components/operator-form";
 import {
@@ -148,17 +146,16 @@ export default async function AssetPage({
   // DECIDED OUTSIDE ANY `try`. `notFound()` works by throwing, as `redirect()`
   // does: raised inside a block that catches, it would be rewritten into
   // whatever that block reports (CLAUDE.md, Framework traps).
-  const desk = await resolveDesk(session.userId, slug).catch(refusalToNull);
+  // THE SHELL'S OWN READ (`deskAt`, memoised per request — W3 §4.1).
+  const desk = await deskAt(session.userId, slug);
   if (!desk) notFound();
   const asset = await resolveAsset(desk, assetId).catch(refusalToNull);
   if (!asset) notFound();
 
   // Everything on the page is read under the desk's tenant, by the resolver's
-  // seats; the person's own name comes from the identity table, which no
-  // tenant owns.
-  const [operator, displayName, seats, offerings] = await Promise.all([
+  // seats. The header — the operator, the person — is the shell's (W3).
+  const [operator, seats, offerings] = await Promise.all([
     readDeskOperator(desk),
-    displayNameOf(session.userId),
     listAssetSeats(desk, asset.assetId),
     listAssetOfferings(desk, asset.assetId),
   ]);
@@ -235,8 +232,7 @@ export default async function AssetPage({
   const anyGhost = tabs.some((tab) => !tab.live);
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-4 p-8">
-      <DeskHeader title={operator.name} person={displayName ?? session.email} />
+    <main className="flex max-w-xl flex-col gap-4">
 
       <nav aria-label="Breadcrumb" className="text-sm text-neutral-600">
         <a href={`/o/${encodeURIComponent(operator.slug)}/desk`} className="underline underline-offset-4">

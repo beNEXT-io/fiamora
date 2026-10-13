@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { Suspense } from "react";
 import { readIssuedInviteLink } from "@/app/_lib/invite-link-cookie";
 import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
@@ -8,8 +7,6 @@ import { getSession } from "@/auth";
 import { authEnv } from "@/auth/env";
 import { listRulesets } from "@/modules/compliance";
 import {
-  DeskRefusal,
-  displayNameOf,
   listAssets,
   listLegalEntities,
   listMarketplaces,
@@ -17,14 +14,14 @@ import {
   listIngestedForRefusal,
   listJudgedExternal,
   listOrdersForOffering,
-  ownerOrAdminDesk,
+  ownsOrAdministers,
   readDeskOperator,
   refuseIngestedSettlement,
   SettlementNotRefusableError,
 } from "@/modules/platform";
 import { Crumbs } from "../../_components/crumbs";
-import { DeskHeader } from "../../_components/desk-header";
 import { IngestedSection } from "../../_components/ingested-section";
+import { deskAt } from "../../_components/offering-desk";
 import { issuanceAt, issuanceRefused, marketplacesAt, operatorFrom } from "../../_components/operator-form";
 import { Banner, issuanceSearchParams } from "../../_components/shared";
 import { ASSET_WORDS, ISSUER_WORDS } from "../../_components/words";
@@ -40,8 +37,8 @@ import { RulesetSection } from "./_components/ruleset-section";
  * The issuer's issuance surface — demo beat 3, end to end on one page.
  *
  * UNDER THE DESK SINCE DESK CHORE 1: `/o/[slug]/issuance`, the operator the
- * URL names, for its owner or an admin (`ownerOrAdminDesk`), under the desk's
- * header and the crumb *Desk › Issuance*. Every section is handed the
+ * URL names, for its owner or an admin (`deskAt`, then `ownsOrAdministers`),
+ * under the shell's header and row (W3) and the crumb *Desk › Issuance*. Every section is handed the
  * operator's slug for its forms' hidden field; every action reads it back
  * from the form and proves it again (`operator-form.ts`). The sections' reads
  * and words did not change.
@@ -76,12 +73,12 @@ export default async function IssuancePage({
   // else is read — the cookie included. Every refusal is the one `notFound()`,
   // and the segment says the one sentence. DECIDED OUTSIDE ANY `try`:
   // `notFound()` works by throwing (Framework traps).
+  // THE SHELL'S OWN READ (`deskAt`, memoised per request — W3 §4.1; addendum
+  // 1, ruling 11), then the role, asked here: the actions keep
+  // `ownerOrAdminDesk`, where there is no render to share.
   const { slug } = await params;
-  const desk = await ownerOrAdminDesk(session.userId, slug).catch((cause: unknown) => {
-    if (cause instanceof DeskRefusal) return null;
-    throw cause;
-  });
-  if (!desk) notFound();
+  const desk = await deskAt(session.userId, slug);
+  if (!desk || !ownsOrAdministers(desk)) notFound();
 
   // Parsed, not indexed: `?msg=__proto__` reached Object.prototype and 500'd the
   // sibling page before its params were validated. Same boundary, same rule.
@@ -101,7 +98,7 @@ export default async function IssuancePage({
   const issuedLink = await readIssuedInviteLink();
   const maskedInviteLink = issuedLink ? maskIssuedInviteLink(issuedLink, authEnv().AUTH_URL) : null;
 
-  const [operator, displayName] = await Promise.all([readDeskOperator(desk), displayNameOf(session.userId)]);
+  const operator = await readDeskOperator(desk);
 
   // Read in parallel: four independent tenant-scoped queries, and the page
   // cannot render until it has all of them.
@@ -220,17 +217,17 @@ export default async function IssuancePage({
   );
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-8">
-      {/* THE DESK'S HEADER AND THE CRUMB, in place of the page's own (desk
-          chore 1, addendum 1 item 12); the way to the marketplaces kept. */}
-      <DeskHeader title={operator.name} person={displayName ?? session.email} />
+    <main className="flex flex-col gap-6">
+      {/* THE CRUMB; the header and the row are the shell's (W3). The way to
+          the marketplaces kept — a PLAIN ANCHOR, so the shell runs again
+          (a soft navigation would leave its row stale; the order §2). */}
       <Crumbs
         trail={[{ text: ASSET_WORDS.desk, href: `/o/${encodeURIComponent(operator.slug)}/desk` }, { text: ISSUER_WORDS.issuance }]}
       />
       <p className="text-sm">
-        <Link href={marketplacesAt(operator.slug)} className="underline underline-offset-4">
+        <a href={marketplacesAt(operator.slug)} className="underline underline-offset-4">
           {ISSUER_WORDS.marketplaces}
-        </Link>
+        </a>
       </p>
 
       {msg === "no_tenant" || msg === "failed" ? <Banner code={msg} /> : null}

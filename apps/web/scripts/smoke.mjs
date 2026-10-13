@@ -123,6 +123,36 @@ const asMarkup = (text) => text.replaceAll("&", "&amp;").replaceAll("'", "&#x27;
 /** The chooser's empty state, and the operator pages' one refusal (desk chore 1). */
 const chooserNothing = sentenceFrom("../src/app/o/_components/words.ts", /^ {2}nothing: "([^"]+)",$/m);
 const ownerOrAdminOnly = sentenceFrom("../src/modules/platform/index.ts", /^export const OWNER_OR_ADMIN_ONLY = "([^"]+)";$/m);
+/** The shell's row (W3 §4.2), read from the words' home: Desk · Inbox, then Issuance · Marketplaces. */
+const ROW = {
+  desk: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}desk: "([^"]+)",$/m),
+  inbox: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}inbox: "([^"]+)",$/m),
+  issuance: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}issuance: "([^"]+)",$/m),
+  marketplaces: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}marketplaces: "([^"]+)",$/m),
+};
+const noSeatHere = sentenceFrom("../src/modules/platform/index.ts", /^export const NO_SEAT_HERE = "([^"]+)";$/m);
+
+/**
+ * THE SHELL (W3 §4.1–4.2), read over HTTP, where it is a fact: the middleware
+ * hands the layout the request's pathname and `cache()` shares one desk read
+ * between the layout and the page — neither of which a test that calls the
+ * layout as a function can see. One header (one Sign out), and the row: the
+ * page's own word as text, every other word a plain anchor. `current` is null
+ * on a page off the row (an asset, an offering, an order).
+ */
+function assertShell(html, url, slug, current) {
+  const signOuts = html.match(/action="\/api\/auth\/sign-out"/g) ?? [];
+  assert(signOuts.length === 1, `${url}: ${signOuts.length} Sign out forms on the page, not the shell's one`);
+  for (const [page, word] of Object.entries(ROW)) {
+    const linked = new RegExp(`<a [^>]*href="/o/${slug}/${page}"[^>]*>${word}`).test(html);
+    if (page === current) {
+      assert(!linked, `${url}: the row links ${word}, the page it is on`);
+      assert(new RegExp(`aria-current="page"[^>]*>${word}<`).test(html), `${url}: the row does not mark ${word} as the page it is on`);
+    } else {
+      assert(linked, `${url}: the row carries no link to ${word}`);
+    }
+  }
+}
 
 const log = (message) => console.log(`  ${message}`);
 const fail = (message) => {
@@ -272,6 +302,8 @@ try {
   // The provisioned operator's name is the address's local part: the desk is its.
   assert(deskHtml.includes(">smoke<"), `${deskUrl} did not name the provisioned operator`);
   log("the desk renders the identity under the provisioned operator");
+  assertShell(deskHtml, deskUrl, tenantSlug, "desk");
+  log("the desk wears the shell (W3): one header, the owner's row, Desk its current word");
   // 7. Create a marketplace through the form, exactly as a browser with no
   //    JavaScript would (SPEC-0001 step 6) — on the operator's marketplaces
   //    page, under the desk since desk chore 1. The server action is reachable
@@ -282,6 +314,8 @@ try {
   const marketplacesUrl = `/o/${encodeURIComponent(tenantSlug)}/marketplaces`;
   const marketplacesHtml = await (await fetch(`${ORIGIN}${marketplacesUrl}`, { headers: { cookie } })).text();
   assertActionsUnbound(marketplacesHtml, marketplacesUrl);
+  assertShell(marketplacesHtml, marketplacesUrl, tenantSlug, "marketplaces");
+  log("the marketplaces page wears the shell, Marketplaces its current word");
   const slug = `smoke-market-${randomUUID().slice(0, 8)}`;
   const branding = { logoUrl: "https://cdn.example.com/logo.svg", primaryColor: "#0b6e4f" };
   const created = await submitForm(
@@ -356,6 +390,18 @@ try {
   );
   log("a slug held by another tenant is refused cleanly, with nothing from Postgres");
 
+  // W3 — THE SHELL NEVER REFUSES, AND DRAWS NOTHING FOR A PERSON WITH NO
+  // STANDING: the second operator's person at the first operator's desk reads
+  // the desk's one sentence, status 404, and no header — not its name, not a
+  // Sign out (the order §2).
+  const strangerAtDesk = await fetch(`${ORIGIN}${deskUrl}`, { headers: { cookie: other }, redirect: "manual" });
+  const strangerHtml = await strangerAtDesk.text();
+  assert(strangerAtDesk.status === 404, `${deskUrl} answered ${strangerAtDesk.status} to a person with no standing there`);
+  assert(strangerHtml.includes(asMarkup(noSeatHere)), `${deskUrl} did not say the one sentence to a person with no standing`);
+  assert(!strangerHtml.includes('action="/api/auth/sign-out"'), `${deskUrl} drew the shell's header for a person with no standing`);
+  assert(!strangerHtml.includes(">smoke<"), `${deskUrl} named its operator to a person with no standing`);
+  log("a person with no standing at a desk reads its one sentence, 404, and no header (W3)");
+
   // 10. Unvalidated query params must not reach an object index — `__proto__`
   //     and `toString` both 500'd the page before they were parsed.
   for (const hostile of ["__proto__", "toString", "constructor", "nope"]) {
@@ -412,6 +458,8 @@ try {
 
   let issuance = await readIssuance();
   assert(issuance.includes("Legal entities"), "the issuance page did not render");
+  assertShell(issuance, issuanceUrl, tenantSlug, "issuance");
+  log("the issuance page wears the shell, Issuance its current word");
 
   const entityDone = await submitForm(
     issuance,
@@ -1992,6 +2040,8 @@ try {
     await fetch(`${ORIGIN}/o/${encodeURIComponent(tenantSlug)}/offerings/${orderRow.offering_id}`, { headers: { cookie } })
   ).text();
   assertNoServerErrors(operatorOrders, "the operator's order list");
+  assertShell(operatorOrders, "the operator's order list", tenantSlug, null);
+  log("an offering's orders wear the shell, every word of the row a link");
   // Lowercased, because that is what the page renders: `getOrCreateUserFromOidc`
   // normalises an address on the way in, so the stored value is not the string
   // this script typed. Asserting the typed form matched only when the run id

@@ -1,7 +1,8 @@
 /**
  * The header every desk page carries (SPEC-0005 C1b): whose desk, who is
- * looking, and the way out — the legacy issuer page's shape (that page retired
- * in desk chore 1; the issuance, marketplaces and orders pages carry this now).
+ * looking, and the way out — drawn ONCE, by the shell (`[slug]/layout.tsx`,
+ * W3), above the row and around every page under the slug; and by the
+ * chooser at `/o`, which sits outside the shell.
  * The sign-out form posts to the route handler as that page's did: a plain
  * form naming a path,
  * not a server action, so there is nothing here for the closure trap to bind

@@ -169,8 +169,18 @@ const REFUSAL_SUM_C1A = "c1e48592b2736cc65c9b403defa3361f547053bb3bc737abcef35cb
 const REFUSAL = ["You hold no seat here."];
 /** The operator's own pages' one refusal (desk chore 1, §4.3), as the order has it. */
 const OWNER_OR_ADMIN_ONLY = ["This page belongs to the operator's owner or an admin."];
-/** The desk's two links, as the page's text reads them on one line (desk chore 1). */
+/** The owner's two pages, as the shell's row ends for an owner or an admin (desk chore 1's links, moved up in W3). */
 const OPERATOR_LINKS = "Issuance · Marketplaces";
+/**
+ * THE SHELL'S ROW (W3 §4.2), as `body`'s text reads it — one line beneath the
+ * header: a seat holder's or a plain member's, and an owner's or an admin's.
+ * The chain run's B holds two referred cases awaiting a person (the fixture's
+ * hold-expired and referred), so B's mediators read the count.
+ */
+const ROW = "Desk · Inbox";
+const OWNER_ROW = `${ROW} · ${OPERATOR_LINKS}`;
+const CHAIN_ROW = "Desk · Inbox · 2";
+const CHAIN_OWNER_ROW = `${CHAIN_ROW} · ${OPERATOR_LINKS}`;
 const EMPTY_DESK = "You belong to this operator but hold no seat on any of its assets.";
 const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this asset.";
 const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
@@ -269,9 +279,9 @@ const anchorsOf = (html) =>
  * the card's title as the text. Returns the ids by title.
  */
 function learnCards(html, slug, titles, where) {
-  // THE OPERATOR'S TWO LINKS (desk chore 1) are the desk's, after the cards,
-  // and an owner's or an admin's only: not a card's, so set aside here.
-  const operatorLinks = [`/o/${slug}/issuance`, `/o/${slug}/marketplaces`];
+  // THE SHELL'S ROW (W3) is on every desk page — Desk, Inbox, and for an owner
+  // or an admin Issuance and Marketplaces: not a card's, so set aside here.
+  const operatorLinks = [`/o/${slug}/desk`, `/o/${slug}/inbox`, `/o/${slug}/issuance`, `/o/${slug}/marketplaces`];
   const found = anchorsOf(html).filter(([href]) => !operatorLinks.includes(href));
   const route = new RegExp(`^/o/${slug}/assets/([0-9a-f-]{36})$`);
   assert(
@@ -302,7 +312,7 @@ const PEOPLE = [
         name: "08-priya-halford-desk-cards-are-links",
         path: () => "/o/halford-demo/desk",
         status: 200,
-        says: ["Halford Demo Ltd", "Priya S.", SIGN_OUT, SENTENCE, A, A_LINE, "mediator", B, B_LINE, "mediator · auditor"],
+        says: ["Halford Demo Ltd", "Priya S.", SIGN_OUT, ROW, SENTENCE, A, A_LINE, "mediator", B, B_LINE, "mediator · auditor"],
         never: ABC_ONLY,
         learn: (html, where) => {
           const ids = learnCards(html, "halford-demo", [A, B], where);
@@ -314,7 +324,7 @@ const PEOPLE = [
         name: "08b-priya-abc-desk-cards-are-links",
         path: () => "/o/abc-fintech/desk",
         status: 200,
-        says: ["ABC Fintech Ltd", "Priya S.", SIGN_OUT, SENTENCE, C, C_LINE, "mediator"],
+        says: ["ABC Fintech Ltd", "Priya S.", SIGN_OUT, ROW, SENTENCE, C, C_LINE, "mediator"],
         never: HALFORD_ONLY,
         learn: (html, where) => {
           ID.C = learnCards(html, "abc-fintech", [C], where)[C];
@@ -330,6 +340,7 @@ const PEOPLE = [
           "Halford Demo Ltd",
           "Priya S.",
           SIGN_OUT,
+          ROW,
           `Desk › ${B}`,
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
@@ -353,6 +364,7 @@ const PEOPLE = [
           "Halford Demo Ltd",
           "Priya S.",
           SIGN_OUT,
+          ROW,
           `Desk › ${B}`,
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
@@ -373,6 +385,7 @@ const PEOPLE = [
           "Halford Demo Ltd",
           "Priya S.",
           SIGN_OUT,
+          ROW,
           `Desk › ${B}`,
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
@@ -406,6 +419,7 @@ const PEOPLE = [
           "Halford Demo Ltd",
           "Priya S.",
           SIGN_OUT,
+          ROW,
           `Desk › ${A}`,
           "Your seats: mediator",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
@@ -456,6 +470,7 @@ const PEOPLE = [
           "Halford Demo Ltd",
           "Martin H.",
           SIGN_OUT,
+          OWNER_ROW,
           `Desk › ${A}`,
           "Your seats: issuer · mediator",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
@@ -474,7 +489,7 @@ const PEOPLE = [
       { name: "05a-martin-halford-address-abc-asset", path: at("halford-demo", "C"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
       { name: "05b-martin-halford-not-an-id", path: () => "/o/halford-demo/assets/not-an-id", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
       { name: "05c-martin-abc-address-halford-asset", path: at("abc-fintech", "A"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
-      // DESK CHORE 1, click 1 — the landing, and beneath the cards the owner's two links.
+      // DESK CHORE 1, click 1 — the landing; the owner's two links, beneath the cards until W3, now in the shell's row.
       {
         name: "dc1-01-martin-desk-two-links",
         path: () => "/o/halford-demo/desk",
@@ -541,6 +556,7 @@ const PEOPLE = [
           "Halford Demo Ltd",
           "Tom R.",
           SIGN_OUT,
+          ROW,
           `Desk › ${A}`,
           "Your seats: auditor",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
@@ -613,6 +629,7 @@ const PEOPLE = [
           "ABC Fintech Ltd",
           "Ade O.",
           SIGN_OUT,
+          OWNER_ROW,
           `Desk › ${C}`,
           "Your seats: none",
           "Seats on this asset: Priya S. · mediator",
@@ -684,6 +701,7 @@ const PRIYA_ON_B = [
   "Halford Demo Ltd",
   "Priya S.",
   SIGN_OUT,
+  CHAIN_ROW,
   `Desk › ${B}`,
   "Your seats: mediator · auditor",
   "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
@@ -702,8 +720,8 @@ const CHAIN_PEOPLE = [
         name: "01-martin-halford-desk-b-tokenised",
         path: () => "/o/halford-demo/desk",
         status: 200,
-        // …and, after the cards, the owner's two links (desk chore 1).
-        says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, SENTENCE, A, A_LINE, "issuer · mediator", B, B_CHAIN_LINE, "mediator", OPERATOR_LINKS],
+        // …the owner's two links in the shell's row now, not after the cards (W3).
+        says: ["Halford Demo Ltd", "Martin H.", SIGN_OUT, CHAIN_OWNER_ROW, SENTENCE, A, A_LINE, "issuer · mediator", B, B_CHAIN_LINE, "mediator"],
         never: ABC_ONLY,
         learn: (html, where) => {
           const ids = learnCards(html, "halford-demo", [A, B], where);
@@ -921,6 +939,7 @@ const CHAIN_PEOPLE = [
           "Halford Demo Ltd",
           "Priya S.",
           SIGN_OUT,
+          CHAIN_ROW,
           `Desk › ${B}`,
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
@@ -1030,6 +1049,7 @@ const CHAIN_PEOPLE = [
           "Halford Demo Ltd",
           "Tom R.",
           SIGN_OUT,
+          ROW,
           `Desk › ${A}`,
           "Your seats: auditor",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
@@ -1120,7 +1140,10 @@ async function act(page, { button, reason, note, hours, lands }, where) {
 
 /** The checks every picture passes before it is taken, and the picture. */
 async function check(page, shot, where, status) {
-  const said = words(await page.locator("main").innerText());
+  // THE BODY'S TEXT, not `<main>`'s (W3 §4.1): the shell's header and row sit
+  // above the page's own `<main>`, and a picture's lines keep them. Next's dev
+  // indicator renders in a shadow root, which `innerText` does not read.
+  const said = words(await page.locator("body").innerText());
   const html = await page.content();
   const source = pageSource(html, "dev");
   if (status !== undefined) {

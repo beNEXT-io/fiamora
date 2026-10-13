@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import { listOrdersForOffering } from "@/modules/platform";
-import { DeskHeader } from "../../../_components/desk-header";
 import { OfferingCrumbs, deskAt, offeringAt } from "../../../_components/offering-desk";
 import { issuanceAt } from "../../../_components/operator-form";
 import { ISSUER_WORDS } from "../../../_components/words";
@@ -39,18 +37,17 @@ export default async function OfferingOrdersPage({
   // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
   const { slug, offeringId } = await params;
   const desk = await deskAt(session.userId, slug);
-  const at = desk ? await offeringAt(desk, session.userId, offeringId) : null;
+  const at = desk ? await offeringAt(desk, offeringId) : null;
   if (!at) notFound();
   const page = await listOrdersForOffering(at.desk.tenantId, offeringId);
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-4 p-8">
-      <DeskHeader title={at.operator.name} person={at.displayName ?? session.email} />
+    <main className="flex flex-col gap-4">
       <OfferingCrumbs at={at} offeringId={offeringId} />
       {at.holdsOperator ? (
-        <Link href={issuanceAt(at.operator.slug)} className="text-sm underline underline-offset-4">
+        <a href={issuanceAt(at.operator.slug)} className="text-sm underline underline-offset-4">
           ← Issuance
-        </Link>
+        </a>
       ) : null}
       <h1 className="text-2xl font-semibold tracking-tight">Orders</h1>
       {page.rows.length === 0 ? <p className="text-sm text-neutral-600">{ISSUER_WORDS.noOrders}</p> : null}
@@ -70,12 +67,12 @@ export default async function OfferingOrdersPage({
                 currency: assertCurrency(order.currency),
               })}
             </span>
-            <Link
+            <a
               href={`${at.operatorAt}/orders/${order.id}`}
               className="underline underline-offset-4"
             >
               Evidence
-            </Link>
+            </a>
           </li>
         ))}
       </ul>

@@ -1,12 +1,10 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { getSession } from "@/auth";
 import { readVerdict } from "@/modules/compliance";
 import { assertCurrency, formatMoney, readPostingGroup, readStream } from "@/modules/ledger";
 import { orderAcceptedReference, orderRefusedReference, readOrderForOperator } from "@/modules/platform";
-import { DeskHeader } from "../../../_components/desk-header";
 import { OfferingCrumbs, deskAt, offeringAt } from "../../../_components/offering-desk";
 import { ISSUER_WORDS } from "../../../_components/words";
 
@@ -85,7 +83,7 @@ export default async function OrderEvidencePage({
   if (!z.string().uuid().safeParse(orderId).success) notFound();
   const order = await readOrderForOperator(desk.tenantId, orderId);
   if (!order) notFound();
-  const at = await offeringAt(desk, session.userId, order.offeringId);
+  const at = await offeringAt(desk, order.offeringId);
   if (!at) notFound();
 
   // Each of these is keyed on something the ORDER holds, so nothing here has to
@@ -99,19 +97,18 @@ export default async function OrderEvidencePage({
     formatMoney({ amount, currency: assertCurrency(order.currency) });
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-8">
-      <DeskHeader title={at.operator.name} person={at.displayName ?? session.email} />
+    <main className="flex flex-col gap-6">
       <OfferingCrumbs
         at={at}
         offeringId={order.offeringId}
         order={`${order.tokens.toString()} ${ISSUER_WORDS.tokens} · ${order.createdAt.toISOString().slice(0, 10)}`}
       />
-      <Link
+      <a
         href={`${at.operatorAt}/offerings/${order.offeringId}`}
         className="text-sm underline underline-offset-4"
       >
         ← Orders
-      </Link>
+      </a>
 
       <section className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">{order.status}</h1>

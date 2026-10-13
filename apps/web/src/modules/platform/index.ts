@@ -8348,8 +8348,52 @@ export async function inboxFor(desk: Desk, viewerUserId: string): Promise<Inbox>
   throw new Error(W3_NOT_BUILT);
 }
 
-/** The shell's count (W3 §2): the settlement rows the Inbox would list for this desk's person — no names, no verdicts. */
+/**
+ * THE ACT IS OPEN, AS `gateOf` SAYS IT (W3; addendum 1, ruling 8): a
+ * settlement of ours with an order behind it, its domain state `pending`, no
+ * verdict carried (R-16), its referral `referred` and no decision made. Read
+ * from `platform`'s own rows — the referrals by order, the decisions by
+ * settlement — and nothing else: no verdicts, no names, no holds. A party's
+ * own case is still open (it is listed without its grounds; I-6 keeps the act
+ * from them in the case file), and a held one is open with its marker. The
+ * Inbox's rows and the shell's count both ask this, so they cannot disagree.
+ */
+async function openActs(tenantId: string, settlements: readonly AssetSettlementView[]): Promise<AssetSettlementView[]> {
+  const ours = settlements.filter((s) => s.origin === "platform" && s.orderId !== null && s.domainState === "pending" && s.verdictId === null);
+  if (ours.length === 0) return [];
+  const read = await withTenant(tenantId, async (tx) => ({
+    referred: await tx
+      .select({ orderId: referrals.orderId })
+      .from(referrals)
+      .where(and(inArray(referrals.orderId, ours.map((s) => s.orderId as string)), eq(referrals.outcome, "referred"))),
+    decided: await tx
+      .select({ settlementId: decisions.settlementId })
+      .from(decisions)
+      .where(inArray(decisions.settlementId, ours.map((s) => s.id))),
+  }));
+  const referred = new Set(read.referred.map((row) => row.orderId));
+  const decided = new Set(read.decided.map((row) => row.settlementId));
+  return ours.filter((s) => referred.has(s.orderId as string) && !decided.has(s.id));
+}
+
+/** The assets the desk's person mediates at its operator — `resolveDesk` reads live seats only, so these are live by construction (ruling 19). */
+function mediatedAssetsOf(desk: Desk): { tenantId: string; assetIds: string[] } {
+  const input = parse(deskSchema, desk);
+  return { tenantId: input.tenantId, assetIds: [...new Set(input.seats.filter((seat) => seat.role === "mediator").map((seat) => seat.assetId))] };
+}
+
+/**
+ * THE SHELL'S COUNT (W3 §2, §4.9): the settlement rows the Inbox would list
+ * for this desk's person — a narrow read of its own, run on every page under
+ * the slug, so it reads the settlements through `chain`'s seam (`platform`
+ * may not read `chain_settlements`) and `openActs`' two tables, and nothing
+ * the rows carry: no case names, no verdicts, no people. Invitations do not
+ * count — they wait on someone else — and the strangers' settlements have
+ * their own line. Pinned equal to `inboxFor`'s rows by test.
+ */
 export async function countAwaiting(desk: Desk): Promise<number> {
-  void desk;
-  throw new Error(W3_NOT_BUILT);
+  const { tenantId, assetIds } = mediatedAssetsOf(desk);
+  const seam = new ChainSeam();
+  const settlements = (await Promise.all(assetIds.map((assetId) => seam.settlementsOfAsset({ tenantId, assetId })))).flat();
+  return (await openActs(tenantId, settlements)).length;
 }

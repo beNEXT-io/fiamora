@@ -1,21 +1,18 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import {
-  DeskRefusal,
   InvalidRequestError,
   SlugTakenError,
   createMarketplace,
-  displayNameOf,
   listMarketplaces,
-  ownerOrAdminDesk,
+  ownsOrAdministers,
   readDeskOperator,
 } from "@/modules/platform";
 import { Crumbs } from "../../_components/crumbs";
-import { DeskHeader } from "../../_components/desk-header";
+import { deskAt } from "../../_components/offering-desk";
 import { issuanceAt, marketplacesAt, operatorFrom } from "../../_components/operator-form";
 import { ASSET_WORDS, ISSUER_WORDS } from "../../_components/words";
 
@@ -87,21 +84,16 @@ export default async function MarketplacesPage({
   if (!session) redirect("/sign-in");
 
   // THE OPERATOR THE URL NAMES, FOR ITS OWNER OR AN ADMIN (desk chore 1),
-  // decided outside any `try`: `notFound()` works by throwing.
+  // decided outside any `try`: `notFound()` works by throwing. The shell's own
+  // read (`deskAt`, memoised per request), then the role, asked here (W3,
+  // addendum 1 ruling 11); the action keeps `ownerOrAdminDesk`.
   const { slug } = await params;
-  const desk = await ownerOrAdminDesk(session.userId, slug).catch((cause: unknown) => {
-    if (cause instanceof DeskRefusal) return null;
-    throw cause;
-  });
-  if (!desk) notFound();
+  const desk = await deskAt(session.userId, slug);
+  if (!desk || !ownsOrAdministers(desk)) notFound();
 
   const parsed = searchParamsSchema.safeParse(await searchParams);
   const { error, created } = parsed.success ? parsed.data : {};
-  const [operator, displayName, marketplaces] = await Promise.all([
-    readDeskOperator(desk),
-    displayNameOf(session.userId),
-    listMarketplaces(desk.tenantId),
-  ]);
+  const [operator, marketplaces] = await Promise.all([readDeskOperator(desk), listMarketplaces(desk.tenantId)]);
   // Shown next to the slug field so the whole URL reads as one line. Host only:
   // the scheme is noise in a form field.
   const publicOrigin = new URL(process.env.AUTH_URL ?? "http://localhost:3000").host;
@@ -143,17 +135,17 @@ export default async function MarketplacesPage({
   }
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 p-8">
-      {/* THE DESK'S HEADER AND THE CRUMB, in place of the page's own (desk chore
-          1, addendum 1 item 12); the way to the issuance page kept. */}
-      <DeskHeader title={operator.name} person={displayName ?? session.email} />
+    <main className="flex max-w-xl flex-col gap-4">
+      {/* THE CRUMB; the header and the row are the shell's, and the page sits
+          at the top like every other (W3 — its centring went with its header).
+          The way to the issuance page kept, a plain anchor. */}
       <Crumbs
         trail={[{ text: ASSET_WORDS.desk, href: `/o/${encodeURIComponent(operator.slug)}/desk` }, { text: ISSUER_WORDS.marketplaces }]}
       />
       <p className="text-sm">
-        <Link href={issuanceAt(operator.slug)} className="underline underline-offset-4">
+        <a href={issuanceAt(operator.slug)} className="underline underline-offset-4">
           {ISSUER_WORDS.issuance}
-        </Link>
+        </a>
       </p>
 
       {created ? (
@@ -185,12 +177,12 @@ export default async function MarketplacesPage({
                     style={{ backgroundColor: marketplace.primaryColor ?? "transparent" }}
                   />
                   <span className="flex-1">{marketplace.name}</span>
-                  <Link
+                  <a
                     href={`/m/${marketplace.slug}`}
                     className="font-mono text-xs text-neutral-600 underline underline-offset-4"
                   >
                     /m/{marketplace.slug}
-                  </Link>
+                  </a>
                 </li>
               ))}
             </ul>
