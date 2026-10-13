@@ -41,6 +41,14 @@
  * regression WRITES (rule 10): the sweep below is broader than the delete —
  * every legal entity under this file's names, in any tenant.
  *
+ * W3 (the order §4.1; decoy (a)): the pages' header is the SHELL's, drawn by
+ * `app/o/[slug]/layout.tsx` and owned by `shell.test.tsx`, so each page here
+ * begins at its crumbs and draws no Sign out of its own. And (g) of W3's
+ * brief — R-26: the issued invitation link's mask and copy control render
+ * only on the issuance page of the operator whose venue the link names; on
+ * another operator's, in the same browser, nothing, the cookie left alone
+ * (the order §4.11). The cookie store is stood in for by a jar for that.
+ *
  * This file's own namespace (rule 27): ids `dc1a9e5e-…`, slugs `dc1-pages-…`,
  * addresses `…@dc1-pages.invalid`, names beginning `DC1 Pages`.
  */
@@ -51,8 +59,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
 import { ASSET_WORDS, ISSUER_WORDS } from "../_components/words";
+import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
+import { authEnv } from "@/auth/env";
+import { INVITE_LINK_ROUTE } from "../[slug]/issuance/_components/copy-invite-link";
 
-const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
+const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
 
 vi.mock("@/auth", () => ({
   getSession: async () =>
@@ -79,7 +90,14 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("next/headers", () => ({
-  cookies: async () => ({ get: () => undefined, set: () => {} }),
+  // BY BASE NAME: over https the store is asked for `__Host-…`, over http for the bare name (W3, R-26).
+  cookies: async () => ({
+    get: (name: string) => {
+      const value = who.jar.get(name.replace(/^__Host-/, ""));
+      return value === undefined ? undefined : { name, value };
+    },
+    set: () => {},
+  }),
 }));
 
 /** A moved module, at its future path under `app/o/[slug]/` (addendum 1, item 15). */
@@ -327,11 +345,11 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       await expect(issuance(null, SLUG.nowhere)).rejects.toThrow("NEXT_REDIRECT /sign-in");
     });
 
-    it("(a) the owner reads the issuance page of the operator the slug names — under the desk's header and the crumb — and nothing of another operator's", async () => {
+    it("(a) the owner reads the issuance page of the operator the slug names — from its crumb, the header the shell's (W3) — and nothing of another operator's", async () => {
       const html = await issuance("owner");
       const said = words(html);
-      expect(said.slice(0, 3)).toEqual([NAME.here, EMAIL.owner, "Sign out"]);
-      expect(said.slice(3, 6)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ISSUER_WORDS.issuance]);
+      expect(said.slice(0, 3)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ISSUER_WORDS.issuance]);
+      expect(html).not.toContain('action="/api/auth/sign-out"');
       for (const mine of [ENTITY_NAME.here, ASSET_NAME.x, ASSET_NAME.y, OFFERING_NAME.x, OFFERING_NAME.quiet, VENUE.here.name]) {
         expect(html, `the page names ${mine}`).toContain(mine);
       }
@@ -354,7 +372,7 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
 
     it("(a) an admin is admitted as the owner is", async () => {
       const said = words(await issuance("admin"));
-      expect(said.slice(0, 3)).toEqual([NAME.here, EMAIL.admin, "Sign out"]);
+      expect(said.slice(0, 3)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ISSUER_WORDS.issuance]);
       expect(said).toContain(ENTITY_NAME.here);
     });
 
@@ -455,15 +473,15 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
   describe("(c) /o/[slug]/marketplaces — the owner's or an admin's", () => {
     const marketplaces = (person: Person | null, slug: string = SLUG.here) => open("marketplaces/page", person, { slug });
 
-    it("(c) the owner reads the operator's marketplaces and the form that creates one — the venue's address in its own field, the operator in the hidden one, one Sign out", async () => {
+    it("(c) the owner reads the operator's marketplaces and the form that creates one — the venue's address in its own field, the operator in the hidden one, no Sign out of its own", async () => {
       const html = await marketplaces("owner");
       const said = words(html);
-      expect(said.slice(0, 3)).toEqual([NAME.here, EMAIL.owner, "Sign out"]);
-      expect(said.slice(3, 6)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ISSUER_WORDS.marketplaces]);
+      expect(said.slice(0, 3)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ISSUER_WORDS.marketplaces]);
       expect(said).toContain(VENUE.here.name);
       expect(html).not.toContain(VENUE.elsewhere.name);
       expect(anchors(html)).toContainEqual([`/o/${SLUG.here}/issuance`, ISSUER_WORDS.issuance]);
-      expect(html.match(/action="\/api\/auth\/sign-out"/g) ?? [], "one Sign out").toHaveLength(1);
+      // THE SHELL DRAWS THE ONE SIGN OUT (W3): the page draws none.
+      expect(html.match(/action="\/api\/auth\/sign-out"/g) ?? [], "the page's own Sign out").toHaveLength(0);
 
       const [create] = actionForms(html);
       expect(create, "the creation form").toBeDefined();
@@ -549,6 +567,38 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
         const landed = await post(person, action, { ...carried, ...entity(`DC1 Pages Member Ltd ${ref}`, ref) });
         expect(landed, person).toBe(`/o/${SLUG.here}/issuance?msg=no_tenant`);
         expect(await entitiesNamed(`DC1 Pages Member Ltd ${ref}`), person).toEqual([]);
+      }
+    });
+  });
+  describe("W3 (g) — R-26: the issued invitation link is shown on its own operator's issuance page, and on no other's", () => {
+    /** A link as the invitation section mints one: to a venue, with a token of the mint's shape. */
+    const linkTo = (venueSlug: string) => `/m/${venueSlug}/join?invite=${"r26".padEnd(43, "Q")}`;
+    const issuance = (person: Person | null, slug: string = SLUG.here) => open("issuance/page", person, { slug });
+    const shows = (html: string, link: string) => html.includes(maskIssuedInviteLink(link, authEnv().AUTH_URL)) && html.includes(`href="${INVITE_LINK_ROUTE}"`);
+
+    it("shows the mask and the copy control where the link's venue is this operator's — and nothing on another operator's page in the same browser, the cookie left alone", async () => {
+      const ours = linkTo(VENUE.here.slug);
+      try {
+        who.jar.set("fiamora_invite_link", ours);
+        const mine = await issuance("owner");
+        expect(shows(mine, ours), "on the operator whose venue it names").toBe(true);
+        // MASKED (P43): the token is in no markup.
+        expect(mine).not.toContain(ours);
+
+        const theirs = await issuance("elsewhereOwner", SLUG.elsewhere);
+        expect(shows(theirs, ours), "on another operator's page").toBe(false);
+        expect(theirs).not.toContain(`href="${INVITE_LINK_ROUTE}"`);
+        expect(theirs).not.toContain(maskIssuedInviteLink(ours, authEnv().AUTH_URL));
+        // Left alone: the page cannot write a cookie, and does not need to.
+        expect(who.jar.get("fiamora_invite_link")).toBe(ours);
+
+        // THE POSITIVE CONTROL: the other operator's page does show a link to ITS venue.
+        const elsewhere = linkTo(VENUE.elsewhere.slug);
+        who.jar.set("fiamora_invite_link", elsewhere);
+        expect(shows(await issuance("elsewhereOwner", SLUG.elsewhere), elsewhere)).toBe(true);
+        expect(shows(await issuance("owner"), elsewhere)).toBe(false);
+      } finally {
+        who.jar.clear();
       }
     });
   });

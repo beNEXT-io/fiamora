@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { logDriverError } from "@/app/_lib/log";
 import { logRefusal } from "@/log";
@@ -274,12 +273,12 @@ export function OfferingSection({
                   is broken. The way in to beat 3 is on the desk for the same
                   reason — a screen nobody can reach is not a screen. */}
               {offering.status !== "draft" ? (
-                <Link
+                <a
                   href={`/o/${encodeURIComponent(slug)}/offerings/${offering.id}`}
                   className="text-xs underline underline-offset-4"
                 >
                   Orders
-                </Link>
+                </a>
               ) : null}
               {offering.status === "draft" ? (
                 <form action={publish} className="ml-auto flex items-center gap-2">

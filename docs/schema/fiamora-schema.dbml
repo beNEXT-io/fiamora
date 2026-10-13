@@ -1,14 +1,14 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0059 (60 files), branch spec-0005/w2 at commit 2 (SPEC-0005 W2), snapshot 0059_snapshot.json sha256 a7baacaca5a90b1f6512499b087ae63479a4b38983986e6d6be99cfb5b74fe0f
-// Snapshot id 878d32f9-d783-44e0-a7f3-e319d80cd55b (prev e0e83c14-97d1-47fd-83b1-db0b60afceef); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0060 (61 files), branch spec-0005/w3 at commit 3 (SPEC-0005 W3), snapshot 0060_snapshot.json sha256 99375019f19601e72f1b68be072e4ed63244179a9f59e3b12028890859921386
+// Snapshot id 77fe4020-1cda-46d4-b784-8769b661e039 (prev 878d32f9-d783-44e0-a7f3-e319d80cd55b); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0059 (60 files), branch spec-0005/w2 at commit 2 (SPEC-0005 W2), snapshot 0059_snapshot.json sha256 a7baacaca5a90b1f6512499b087ae63479a4b38983986e6d6be99cfb5b74fe0f.
-  35 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0060 (61 files), branch spec-0005/w3 at commit 3 (SPEC-0005 W3), snapshot 0060_snapshot.json sha256 99375019f19601e72f1b68be072e4ed63244179a9f59e3b12028890859921386.
+  36 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
@@ -365,6 +365,8 @@ Table memberships {
 
   Note: '''
   Created: migration 0000.
+  CHECK constraints:
+    - memberships_role_check: "memberships"."role" in ('owner', 'admin', 'member')
   RLS: E+F (0001).
   Policies: memberships_tenant_isolation (0001 → 0004 → 0006); memberships_self_read (0006).
   Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
@@ -516,6 +518,44 @@ Table rulesets {
   RLS: E+F (0001).
   Policies: rulesets_tenant_isolation.
   Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
+  '''
+}
+
+Table seat_invitations {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  asset_id uuid [not null]
+  role text [not null]
+  email text [not null]
+  token_hash text [not null, unique]
+  expires_at "timestamp with time zone" [not null]
+  state text [not null, default: 'pending']
+  invited_by uuid [not null]
+  invited_at "timestamp with time zone" [not null, default: `now()`]
+  accepted_at "timestamp with time zone"
+  accepted_by uuid
+  seat_id uuid
+  withdrawn_by uuid
+  withdrawn_at "timestamp with time zone"
+  withdrawn_reason text
+
+  Indexes {
+    tenant_id [name: 'seat_invitations_tenant_idx']
+    (tenant_id, asset_id, role, email) [unique, name: 'seat_invitations_one_pending', note: 'WHERE "seat_invitations"."state" = \'pending\'']
+  }
+
+  Note: '''
+  Created: migration 0060.
+  CHECK constraints:
+    - seat_invitations_role_check: "seat_invitations"."role" in ('issuer', 'mediator', 'auditor')
+    - seat_invitations_email_lower: "seat_invitations"."email" = lower("seat_invitations"."email")
+    - seat_invitations_token_shape: "seat_invitations"."token_hash" ~ '^[0-9a-f]{64}$'
+    - seat_invitations_state_check: "seat_invitations"."state" in ('pending', 'accepted', 'withdrawn')
+    - seat_invitations_accepted_shape: ("seat_invitations"."state" = 'accepted') = ("seat_invitations"."accepted_at" is not null and "seat_invitations"."seat_id" is not null and "seat_invitations"."accepted_by" is not null)
+    - seat_invitations_withdrawn_shape: ("seat_invitations"."state" = 'withdrawn') = ("seat_invitations"."withdrawn_at" is not null and "seat_invitations"."withdrawn_by" is not null and "seat_invitations"."withdrawn_reason" is not null and btrim("seat_invitations"."withdrawn_reason") <> '')
+  RLS: E+F (0060).
+  Policies: seat_invitations_tenant_isolation; seat_invitations_token_read (0060): FOR SELECT TO fiamora_app USING (token_hash = app.invitation_token_hash) — the redeem's one row, before a tenant is bound (0016's shape).
+  Grants — fiamora_app: S I (0060), and U of the life's columns alone — state, accepted_at, accepted_by, seat_id, withdrawn_by, withdrawn_at, withdrawn_reason (W3 §4.4): never the address, the asset, the role or the token's hash; fiamora_chain: — (the gateway reads no table of the desk's).
   '''
 }
 
@@ -1045,6 +1085,12 @@ Ref referrals_tenant_id_tenants_id_fk: referrals.tenant_id > tenants.id
 Ref referrals_tenant_order_fk: referrals.(tenant_id, order_id) > orders.(tenant_id, id)
 Ref referrals_tenant_offering_fk: referrals.(tenant_id, offering_id) > offerings.(tenant_id, id)
 Ref rulesets_tenant_id_tenants_id_fk: rulesets.tenant_id > tenants.id
+Ref seat_invitations_tenant_id_tenants_id_fk: seat_invitations.tenant_id > tenants.id
+Ref seat_invitations_invited_by_users_id_fk: seat_invitations.invited_by > users.id
+Ref seat_invitations_accepted_by_users_id_fk: seat_invitations.accepted_by > users.id
+Ref seat_invitations_withdrawn_by_users_id_fk: seat_invitations.withdrawn_by > users.id
+Ref seat_invitations_tenant_asset_fk: seat_invitations.(tenant_id, asset_id) > assets.(tenant_id, id)
+Ref seat_invitations_tenant_seat_fk: seat_invitations.(tenant_id, seat_id, accepted_by) > seats.(tenant_id, id, user_id)
 Ref seats_tenant_id_tenants_id_fk: seats.tenant_id > tenants.id
 Ref seats_user_id_users_id_fk: seats.user_id > users.id
 Ref seats_granted_by_users_id_fk: seats.granted_by > users.id

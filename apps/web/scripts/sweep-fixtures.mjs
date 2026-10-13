@@ -77,8 +77,9 @@ export const SWEPT_TABLES = [
   // A REFERRAL BEFORE ITS ORDER AND ITS OFFERING (W1).
   "ledger_entries", "ledger_accounts", "referrals", "orders",
   "events", "verdicts", "kyc_cases", "participations", "invitations",
-  // A SEAT BEFORE ITS ASSET.
-  "offerings", "seats", "assets", "legal_entities", "rulesets", "marketplaces",
+  // A SEAT INVITATION BEFORE THE SEAT IT BECAME AND ITS ASSET (W3, 0060); A
+  // SEAT BEFORE ITS ASSET.
+  "offerings", "seat_invitations", "seats", "assets", "legal_entities", "rulesets", "marketplaces",
 ];
 
 /**

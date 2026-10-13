@@ -36,6 +36,17 @@
  * and points inside the desk; a live offering on the Issue tab is a link to
  * its orders, a draft is not.
  *
+ * W3 (the order §4.1, §4.6; decoys (a), (d), (f)): the header is the SHELL's
+ * — `app/o/[slug]/layout.tsx` draws it around every page under the slug, and
+ * `shell.test.tsx` owns it — so this page's lines begin at its crumbs. The
+ * strip grows: for the owner or an admin, each live seat with its revoke
+ * form and the invite form beneath the live line; for anyone who can open
+ * the page, the asset's invitations and its revoked seats as history —
+ * nothing is hidden (the brief). Rex's seat on B, revoked before W3 and
+ * carrying no reason, is that history here; it is still never on the live
+ * line. The page reads the seat-link cookie for the owner or an admin, so
+ * the cookie store is stood in for, empty.
+ *
  * This file's own namespace (rule 27): ids `a55e7a9e-…`, slugs
  * `c1c-asset-page-…`, addresses `…@c1c-asset-page.invalid`, the chain code
  * `C1CPAGE`, asset names with a `C1c Page ` prefix.
@@ -44,6 +55,7 @@ import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
+import { ASSET_WORDS, SEAT_WORDS } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -68,6 +80,11 @@ vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`NEXT_REDIRECT ${to}`);
   },
+}));
+
+// W3: the owner's and an admin's page reads the seat-link cookie; there is none here.
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => undefined, set: () => {} }),
 }));
 
 import DeskNotFound from "../[slug]/desk/not-found";
@@ -142,7 +159,23 @@ const MEDIATE = MEDIATE_TAB[0];
 // not, is now its cap table's heading.
 const AUDIT = "Cap table";
 const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
-const SIGN_OUT = "Sign out";
+
+/** `2026-10-02 09:00` — the strip's stamp, as every stamp on the desk. */
+const stamp = (iso: string) => iso.slice(0, 16).replace("T", " ");
+/**
+ * W3 — A LIVE SEAT AS THE OWNER OR AN ADMIN READS IT ON THE STRIP: who, the
+ * role, who granted it and when — then its revoke form's two words, the
+ * reason's label and the button (§4.6).
+ */
+const revocable = (name: string, role: string, by: string, hours: number) => [
+  `${name} · ${role} · ${SEAT_WORDS.grantedBy} ${by} · ${stamp(at(hours))} UTC`,
+  SEAT_WORDS.reason,
+  SEAT_WORDS.revoke,
+];
+/** W3 — the invite form's words, the owner's or an admin's: its title, the address, the role with its three choices, the button. */
+const INVITE_FORM = [SEAT_WORDS.inviteTitle, SEAT_WORDS.address, SEAT_WORDS.role, "issuer", "mediator", "auditor", SEAT_WORDS.invite];
+/** W3 — Rex's seat on B, revoked before W3 by Martin, with no reason recorded: history, under its heading. */
+const REX_HISTORY = [SEAT_WORDS.revoked, `${EMAIL.rex} · auditor · ${SEAT_WORDS.revokedBy} ${EMAIL.martin} · ${stamp(at(59))} UTC`];
 
 let owner: Pool;
 
@@ -171,6 +204,11 @@ async function open(
 /** Everything a reader sees, tag by tag, with the markup taken away. */
 const words = (html: string) =>
   html
+    // AS A READER SEES IT, TOO: React writes its form-replay script inline
+    // beside the first action form a page renders, and a script's text is no
+    // reader's line. From W3 an owner's page carries the strip's forms (W3
+    // commit 3, declared harness fix).
+    .replace(/<script\b[\s\S]*?<\/script>/g, "")
     .replace(/<[^>]+>/g, "\n")
     // AS A READER SEES IT: React escapes an apostrophe in text as `&#x27;`
     // (and `&`, `"`), so a line compared raw is a line compared against the
@@ -332,14 +370,15 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
   it("3 · a membership opens the page with no seat — Ade on C: no seats of his own, three ghosts, and the sentence", async () => {
     const html = await open("ade", SLUG.abc, ASSET.c);
     expect(words(html)).toEqual([
-      NAME.abc,
-      "Ade A.",
-      SIGN_OUT,
       "Desk",
       "›",
       ASSET_NAME.c,
       "Your seats: none",
       `Seats on this asset: Priya P. · mediator · ${EMAIL.martin} · issuer`,
+      // W3: Ade OWNS ABC — each live seat with its revoke form, then the invite form.
+      ...revocable("Priya P.", "mediator", "Ade A.", 20),
+      ...revocable(EMAIL.martin, "issuer", "Ade A.", 21),
+      ...INVITE_FORM,
       "Issue · no seat",
       "Mediate · no seat",
       "Audit · no seat",
@@ -359,14 +398,13 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
   it("4 · tabs by seats — Priya on B opens on Mediate with Issue a ghost; Audit by its link; Martin on A opens on Issue with Audit a ghost", async () => {
     const html = await open("priya", SLUG.halford, ASSET.b);
     expect(words(html)).toEqual([
-      NAME.halford,
-      "Priya P.",
-      SIGN_OUT,
       "Desk",
       "›",
       ASSET_NAME.b,
       "Your seats: mediator · auditor",
       `Seats on this asset: ${EMAIL.martin} · issuer · Priya P. · mediator, auditor`,
+      // W3: no acts for a seat holder; the history beneath, for anyone.
+      ...REX_HISTORY,
       "Issue · no seat",
       "Mediate",
       "Audit",
@@ -397,7 +435,9 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     // Martin on A: the first live tab is Issue.
     const martin = await open("martin", SLUG.halford, ASSET.a);
     const said = words(martin);
-    expect(said.slice(0, 3)).toEqual([NAME.halford, EMAIL.martin, SIGN_OUT]);
+    // The page begins at its crumbs (W3): the header is the shell's.
+    expect(said.slice(0, 3)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ASSET_NAME.a]);
+    expect(said).not.toContain(NAME.halford);
     expect(said).toContain("Your seats: issuer · mediator");
     expect(said).toContain("Issue");
     expect(said).toContain("Mediate");
@@ -430,26 +470,27 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     // A member with no seat and the ghosts hidden: no tabs at all, the sentence stays.
     const ade = await open("ade", SLUG.abc, ASSET.c, { ghosts: "hidden" });
     expect(words(ade)).toEqual([
-      NAME.abc,
-      "Ade A.",
-      SIGN_OUT,
       "Desk",
       "›",
       ASSET_NAME.c,
       "Your seats: none",
       `Seats on this asset: Priya P. · mediator · ${EMAIL.martin} · issuer`,
+      ...revocable("Priya P.", "mediator", "Ade A.", 20),
+      ...revocable(EMAIL.martin, "issuer", "Ade A.", 21),
+      ...INVITE_FORM,
       "show ghosts",
       NO_SEAT_ON_ASSET,
     ]);
     expect(anchors(ade)).toContainEqual([here(SLUG.abc, ASSET.c), "show ghosts"]);
   });
 
-  it("6 · the strip — the person's own seats first, then every live seat on the asset oldest grant first, by name else address; never a revoked seat, never one on another asset", async () => {
+  it("6 · the strip — the person's own seats first, then every live seat on the asset oldest grant first, by name else address; a revoked seat never on the live line but as history beneath it (W3), never one on another asset", async () => {
     const b = words(await open("priya", SLUG.halford, ASSET.b));
     expect(b).toContain("Your seats: mediator · auditor");
     expect(b).toContain(`Seats on this asset: ${EMAIL.martin} · issuer · Priya P. · mediator, auditor`);
-    // Rex's revoked seat and Tom's seat on A are not on B's strip.
-    expect(b.join("\n")).not.toContain(EMAIL.rex);
+    // Rex's revoked seat is not on the live line — it is B's history, said once; Tom's seat on A is nowhere on B.
+    expect(b.filter((line) => line.startsWith(ASSET_WORDS.seatsOnAsset)).join("\n")).not.toContain(EMAIL.rex);
+    expect(b.filter((line) => line.includes(EMAIL.rex))).toEqual([REX_HISTORY[1]]);
     expect(b.join("\n")).not.toContain("Tom T.");
 
     const a = words(await open("tom", SLUG.halford, ASSET.a));

@@ -1,0 +1,109 @@
+/**
+ * SPEC-0005 W3 — THE WORDS (decoy (i); the order §4.8): every sentence W3
+ * adds has ONE home, `_components/words.ts`, and is read from it.
+ *
+ *   THE CONTRACT: the homes hold the brief's and the order's sentences
+ *   verbatim — typed here once, as the asset page's test types the brief's
+ *   lines, and nowhere else in a test.
+ *   READ FROM THE HOME: each key of `SHELL_WORDS`, `INBOX_WORDS` and
+ *   `SEAT_WORDS`, and the floor's `AUDIT_WORDS.notShownYet`, is read by name
+ *   by some page, route, component or line builder — a word nobody renders
+ *   is a word the reader never meets — save the `?msg=` keys, which are read by the key a
+ *   redirect carries (`SEAT_WORDS[key]`) on the two pages that answer them
+ *   and are the banner guard's to account for.
+ *   NONE TYPED TWICE: no other source under `src/app` carries a W3 sentence
+ *   as a literal in its CODE — prose quoting a phrase is not a second home,
+ *   so comments are read past (`code()`, with #74's disclosed hole), and a
+ *   fragment of two or three words (*shown once*, *withdrawn by*) is not a
+ *   sentence.
+ *
+ * ASKED OF GIT'S OWN LIST (rule 15, rule 32), the walk pinned by a sentinel.
+ * Red until the pages that read the words exist; green at commit 6.
+ */
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { REPO_ROOT, code } from "@/test/source-scan";
+import { AUDIT_WORDS, INBOX_WORDS, SEAT_WORDS, SHELL_WORDS } from "../_components/words";
+
+const HOME = "apps/web/src/app/o/_components/words.ts";
+
+/** Every tracked source under the app, but the home and the tests. */
+function readers(): { file: string; text: string }[] {
+  const files = execFileSync("git", ["ls-files", "-z", "--", "apps/web/src/app"], { cwd: REPO_ROOT, encoding: "utf8" })
+    .split("\0")
+    .filter((file) => /\.(ts|tsx)$/.test(file));
+  expect(files, "the walk's sentinel").toContain("apps/web/src/app/o/[slug]/desk/page.tsx");
+  return files
+    .filter((file) => file !== HOME && !file.includes("__tests__"))
+    .map((file) => ({ file, text: readFileSync(path.join(REPO_ROOT, file), "utf8") }));
+}
+
+describe("W3 (i) — the words: one home, read from it, typed nowhere else", () => {
+  it("holds the brief's and the order's sentences, verbatim", () => {
+    expect(SHELL_WORDS).toEqual({ desk: "Desk", inbox: "Inbox" });
+    expect(INBOX_WORDS).toEqual({
+      nothing: "nothing is waiting for you",
+      invitations: "seat invitations pending",
+      strangers: "settlements raised by others awaiting your verdict",
+    });
+    expect(SEAT_WORDS).toMatchObject({
+      inviteTitle: "invite to a seat on this asset",
+      invite: "invite",
+      withdraw: "withdraw",
+      revoke: "revoke",
+      pending: "pending",
+      expired: "expired",
+      withdrawnBy: "withdrawn by",
+      revokedBy: "revoked by",
+      shownOnce: "shown once",
+      linkFor: "the link, for",
+      showLink: "show the link",
+      linkGone: "the link was shown once; it is not shown again",
+      seat_pending: "an invitation for that address and role is already pending",
+      seat_held: "a seat of that role already exists for this address",
+      seat_reason: "a reason is required",
+      seat_not_live: "that seat is not live",
+      seat_not_pending: "that invitation is not pending",
+      seat_address: "this invitation is for another address",
+      seat_accepted: "this invitation has already been accepted",
+      seat_withdrawn: "this invitation was withdrawn",
+      seat_expired: "this invitation has expired",
+      seat_none: "no invitation is being redeemed",
+    });
+    expect(AUDIT_WORDS.notShownYet).toBe("the chain has not shown it yet");
+  });
+
+  it("is read from its home by name — every key, by a page, a route, a component or a line builder beside the words", () => {
+    // THE HOME'S OWN BUILDERS COUNT (`queueRowLine` reads `MEDIATE_WORDS` so): a map's keys are `key: "…"`, never `MAP.key`.
+    const sources = [...readers().map((reader) => reader.text), readFileSync(path.join(REPO_ROOT, HOME), "utf8")].join("\n");
+    const unread = [
+      ...Object.keys(SHELL_WORDS).map((key) => `SHELL_WORDS.${key}`),
+      ...Object.keys(INBOX_WORDS).map((key) => `INBOX_WORDS.${key}`),
+      ...Object.keys(SEAT_WORDS)
+        .filter((key) => !key.startsWith("seat_"))
+        .map((key) => `SEAT_WORDS.${key}`),
+      "AUDIT_WORDS.notShownYet",
+    ].filter((reference) => !new RegExp(`${reference.replace(".", "\\.")}\\b`).test(sources));
+    expect(unread, "W3's words no page reads by name").toEqual([]);
+    // THE ?msg= KEYS ARE READ BY THE KEY A REDIRECT CARRIES, on the two pages that answer them.
+    for (const page of ["apps/web/src/app/o/page.tsx", "apps/web/src/app/o/[slug]/assets/[assetId]/page.tsx"]) {
+      expect(readFileSync(path.join(REPO_ROOT, page), "utf8"), page).toMatch(/SEAT_WORDS\[/);
+    }
+  });
+
+  it("types none of its sentences anywhere else under src/app", () => {
+    const sentences = [...Object.values(INBOX_WORDS), ...Object.values(SEAT_WORDS), AUDIT_WORDS.notShownYet].filter(
+      // A word or a phrase a page may honestly hold for another reason ("invite", "shown once") is not a sentence.
+      (sentence) => sentence.split(" ").length > 3,
+    );
+    // THE FLOOR, so a filter that kept nothing cannot pass by finding nothing.
+    expect(sentences.length, "W3's sentences under the scan").toBeGreaterThan(12);
+    const typed = readers().flatMap(({ file, text }) => {
+      const body = code(text);
+      return sentences.filter((sentence) => body.includes(`"${sentence}"`) || body.includes(`>${sentence}<`)).map((sentence) => `${file}: ${sentence}`);
+    });
+    expect(typed, "W3's sentences typed outside their home").toEqual([]);
+  });
+});

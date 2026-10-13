@@ -24,14 +24,21 @@
  * two pages can redirect to each other. And `/` sends a session where
  * `landingFor` lands it. The hop is the third thing stood in for here.
  *
+ * SPEC-0005 W3 (decoy (e); the order §2; addendum 1, rulings 4 and 19): the
+ * redeem route draws no page, so a refused redemption lands here with its key
+ * — `/o?msg=seat_…` — and the chooser says the one sentence for it above its
+ * own content, read from `SEAT_WORDS`; a key it does not know says nothing.
+ * The page takes `searchParams` from W3 on, so every render here passes them.
+ *
  * This file's own namespace (rule 27): ids `c1bc005e-…`, slugs
  * `chooser-page-…`, addresses `…@chooser-page.invalid`.
  */
 import type { Pool } from "pg";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { CHOOSER_WORDS } from "../_components/words";
+import { CHOOSER_WORDS, SEAT_WORDS } from "../_components/words";
 
 const who = vi.hoisted(() => ({
   userId: null as string | null,
@@ -101,11 +108,15 @@ async function sweep(): Promise<void> {
   await owner.query(`delete from users where id = any($1::uuid[])`, [PEOPLE]);
 }
 
-/** Opens the chooser as `person` — null is nobody signed in — and returns its markup. */
-async function open(person: keyof typeof PERSON | null): Promise<string> {
+type Query = Record<string, string | string[] | undefined>;
+/** The chooser as W3 shapes it: it reads `?msg=` (the order §2). Called through this type so the page's own may widen. */
+const chooser = ChooserPage as unknown as (props: { searchParams: Promise<Query> }) => Promise<ReactElement>;
+
+/** Opens the chooser as `person` — null is nobody signed in — with the query given, and returns its markup. */
+async function open(person: keyof typeof PERSON | null, query: Query = {}): Promise<string> {
   who.userId = person === null ? null : PERSON[person];
   who.email = person === null ? "" : EMAIL[person];
-  return renderToStaticMarkup(await ChooserPage());
+  return renderToStaticMarkup(await chooser({ searchParams: Promise.resolve(query) }));
 }
 
 /** Where `/` sends `person` — null is nobody signed in. */
@@ -295,5 +306,22 @@ describe("/o — the chooser: where you hold seats, where you invest (SPEC-0005 
     expect(await root("ade")).toBe(`/o/${SLUG.abc}/desk`);
     // Nothing at all: the chooser, which renders its empty state rather than sending them on.
     expect(await root("nobody")).toBe("/o");
+  });
+
+  it("W3 — says a refused redemption's sentence above its own content, one for each of the redeem's five keys, and nothing for a key it does not know", async () => {
+    const REDEEM = ["seat_address", "seat_accepted", "seat_withdrawn", "seat_expired", "seat_none"] as const;
+    for (const person of ["priya", "nobody"] as const) {
+      const plain = words(await open(person));
+      // THE SENTENCE GOES AFTER THE CHOOSER'S OWN HEADER, before its content.
+      const cut = plain.indexOf("Sign out") + 1;
+      expect(cut, person).toBeGreaterThan(0);
+      for (const key of REDEEM) {
+        expect(words(await open(person, { msg: key })), `${person} ${key}`).toEqual([...plain.slice(0, cut), SEAT_WORDS[key], ...plain.slice(cut)]);
+      }
+      // A KEY THE CHOOSER DOES NOT RENDER: an unknown one, the strip's own, the prototype's — and a key repeated.
+      for (const msg of ["seat_bogus", "seat_pending", "__proto__", ["seat_none", "seat_none"]]) {
+        expect(words(await open(person, { msg })), `${person} ${String(msg)}`).toEqual(plain);
+      }
+    }
   });
 });

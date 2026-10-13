@@ -2,25 +2,16 @@ import type { Metadata } from "next";
 import { Fragment } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import {
-  DeskRefusal,
-  deskSentence,
-  displayNameOf,
-  listDeskCards,
-  ownsOrAdministers,
-  readDeskOperator,
-  resolveDesk,
-} from "@/modules/platform";
-import { DeskHeader } from "../../_components/desk-header";
-import { issuanceAt, marketplacesAt } from "../../_components/operator-form";
-import { DESK_SENTENCE, ISSUER_WORDS, cardLine } from "../../_components/words";
+import { deskSentence, listDeskCards, readDeskOperator } from "@/modules/platform";
+import { deskAt } from "../../_components/offering-desk";
+import { DESK_SENTENCE, cardLine } from "../../_components/words";
 
 /**
  * An operator's desk (SPEC-0005 C1a the list, C1b the cards): one card per
  * asset the person holds a seat on in THIS operator — its name, its issuer of
  * record, its instrument and supply, whether it is on the chain yet, and the
- * person's seats on it as pills — under the header and the charter's
- * sentence. A card's title is a link to the asset's page
+ * person's seats on it as pills — under the charter's sentence. The header
+ * and the row above it are the SHELL's (`../layout.tsx`, W3). A card's title is a link to the asset's page
  * (`/o/[slug]/assets/[assetId]`, C1c), and nothing else on a card is a link;
  * queues, cases and counts are C2's.
  *
@@ -32,11 +23,10 @@ import { DESK_SENTENCE, ISSUER_WORDS, cardLine } from "../../_components/words";
  * read under `withTenant` — the one way a desk binds its tenant (the legacy
  * resolver and its first-membership pick were removed in desk chore 1).
  *
- * THE OPERATOR'S TWO LINKS (desk chore 1, §4.5): *Issuance* · *Marketplaces*,
- * plain anchors after the cards, for the operator's owner or an admin and
- * nobody else — a seat holder or a plain member would follow them to a
- * refusal. The header with Desk · Inbox · Console is W3's; these give the two
- * pages a home, not a shell.
+ * THE OPERATOR'S TWO LINKS lived after the cards from desk chore 1 to W3,
+ * which moved them up into the shell's row — *Issuance · Marketplaces* after
+ * *Desk · Inbox*, for the owner or an admin — where every page under the
+ * slug carries them (the order §4.1).
  *
  * ONE ANSWER FOR EVERY REFUSAL. An operator the person holds nothing in and an
  * operator that does not exist are the same 404 with the same sentence
@@ -62,26 +52,19 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
 
   // DECIDED OUTSIDE ANY `try`. `notFound()` works by throwing, as `redirect()`
   // does: raised inside a block that catches, it would be rewritten into
-  // whatever that block reports (CLAUDE.md, Framework traps).
-  const desk = await resolveDesk(session.userId, slug).catch((cause: unknown) => {
-    if (cause instanceof DeskRefusal) return null;
-    throw cause;
-  });
+  // whatever that block reports (CLAUDE.md, Framework traps). THE READER IS
+  // THE SHELL'S OWN (`deskAt`, memoised per request): the layout has already
+  // asked, so this costs nothing in a render (W3 §4.1).
+  const desk = await deskAt(session.userId, slug);
   if (!desk) notFound();
 
   // Everything on the page is read under the desk's tenant, by the resolver's
-  // seats — the cards and the operator's name; the person's own name comes
-  // from the identity table, which no tenant owns.
-  const [operator, cards, displayName] = await Promise.all([
-    readDeskOperator(desk),
-    listDeskCards(desk),
-    displayNameOf(session.userId),
-  ]);
+  // seats — the cards, and the operator's slug for their links.
+  const [operator, cards] = await Promise.all([readDeskOperator(desk), listDeskCards(desk)]);
   const sentence = deskSentence(desk);
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-4 p-8">
-      <DeskHeader title={operator.name} person={displayName ?? session.email} />
+    <main className="flex max-w-xl flex-col gap-4">
       <p className="text-sm text-neutral-600">{DESK_SENTENCE}</p>
       {cards.length > 0 ? (
         <ul className="flex flex-col gap-3">
@@ -109,17 +92,6 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
         </ul>
       ) : null}
       {sentence ? <p className="text-sm">{sentence}</p> : null}
-      {ownsOrAdministers(desk) ? (
-        <nav aria-label="Operator" className="text-sm">
-          <a href={issuanceAt(operator.slug)} className="underline underline-offset-4">
-            {ISSUER_WORDS.issuance}
-          </a>
-          {" · "}
-          <a href={marketplacesAt(operator.slug)} className="underline underline-offset-4">
-            {ISSUER_WORDS.marketplaces}
-          </a>
-        </nav>
-      ) : null}
     </main>
   );
 }

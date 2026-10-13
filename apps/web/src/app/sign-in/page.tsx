@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { readInviteHop } from "@/app/_lib/invite-cookie";
+import { readSeatHop } from "@/app/_lib/seat-hop-cookie";
 import { logServerError } from "@/log";
 import { PendingSignInTooLargeError } from "@/auth/pending";
 import {
@@ -17,6 +18,7 @@ import {
 import {
   type Landing,
   getOrCreateUserFromOidc,
+  holdsAnySeat,
   landingFor,
   landingOf,
   listStanding,
@@ -43,10 +45,22 @@ const BANNERS = {
   invalid_code: "That sign-in code is not valid. Request a new one.",
   invite_lost:
     "That invitation could not be matched to this sign-in. Open your invitation link again.",
+  // SPEC-0005 W3: the seat's hop, lost the same way, and answered the same way.
+  seat_lost:
+    "That seat invitation could not be matched to this sign-in. Open your invitation link again.",
   failed: "Something went wrong signing you in. Request a new code.",
 } as const;
 
 type BannerCode = keyof typeof BANNERS;
+
+/**
+ * The sign-in situations a marker can name (SPEC-0005 W3 adds the seat's):
+ * ONE NAMED LIST, so the parse and the marker read it rather than a literal
+ * enum beside the banner map, which the banner guard would read — rightly —
+ * as the two-lists shape.
+ */
+const FLOWS = ["invite", "seat"] as const;
+type Flow = (typeof FLOWS)[number];
 
 const searchParamsSchema = z.object({
   /*
@@ -61,8 +75,11 @@ const searchParamsSchema = z.object({
    * zod reject the WHOLE object — so the banner silently rendered nothing.
    */
   error: z.enum(Object.keys(BANNERS) as [BannerCode, ...BannerCode[]]).optional(),
-  /** Non-secret marker: which of three sign-in situations this is. */
-  flow: z.literal("invite").optional(),
+  /**
+   * Non-secret marker: which sign-in situation this is — an investor's
+   * invitation, a professional's seat invitation (SPEC-0005 W3), or neither.
+   */
+  flow: z.enum(FLOWS).optional(),
   sent: z.literal("1").optional(),
 });
 
@@ -103,7 +120,7 @@ const codeSchema = z.string().regex(/^[0-9]{4,10}$/);
  * this file — a scan for `<FlowMarker` would only ever agree with the source it
  * was scanning.
  */
-function FlowMarker({ flow }: { flow?: "invite" }) {
+function FlowMarker({ flow }: { flow?: Flow }) {
   return flow ? <input type="hidden" name="flow" value={flow} /> : null;
 }
 
@@ -166,7 +183,10 @@ export default async function SignInPage({
     //
     // A hidden field keeps the action unbound, and the marker carries no
     // authority, so putting it in the form costs nothing.
-    const carried = String(formData.get("flow") ?? "") === "invite" ? "&flow=invite" : "";
+    // TWO MARKERS SINCE W3 — an investor's invitation and a seat's — each
+    // carried as the literal it is, the comparison deciding.
+    const marked = String(formData.get("flow") ?? "");
+    const carried = marked === "invite" ? "&flow=invite" : marked === "seat" ? "&flow=seat" : "";
     redirect(`/sign-in?sent=1${carried}`);
   }
 
@@ -194,8 +214,8 @@ export default async function SignInPage({
     // READ FROM THE FORM, not the enclosing scope, for the reason `requestCode`
     // spells out: closing over a render value BINDS the action, and Next then
     // omits the `$ACTION_ID_…` field that every form selector depends on.
-    const invited = String(formData.get("flow") ?? "") === "invite";
-    redirect(invited ? "/sign-in?flow=invite" : "/sign-in");
+    const marked = String(formData.get("flow") ?? "");
+    redirect(marked === "invite" ? "/sign-in?flow=invite" : marked === "seat" ? "/sign-in?flow=seat" : "/sign-in");
   }
 
   async function submitCode(formData: FormData) {
@@ -274,12 +294,19 @@ export default async function SignInPage({
      * now precedes `getOrCreateUserFromOidc`, so a refused invitee leaves
      * nothing behind at all, which is what the test actually asserts.
      */
-    const wantsInvite = String(formData.get("flow") ?? "") === "invite";
+    const marked = String(formData.get("flow") ?? "");
+    const wantsInvite = marked === "invite";
     // Read once, and read the whole hop: the venue decides where this ends, and
     // taking the two halves from two reads would let a cookie that expired
     // between them produce a refusal with a destination, or worse, the reverse.
     const hop = wantsInvite ? await readInviteHop() : null;
     if (wantsInvite && !hop) redirect("/sign-in?error=invite_lost");
+    // THE SEAT'S MARKER (SPEC-0005 W3 §2), the same shape: with the seat hop
+    // held, no tenant is provisioned and the completion routes to the one
+    // place that decides, `/o/join/redeem`; with none, `seat_lost` — it never
+    // falls through to the none-at-all branch, which provisions.
+    const wantsSeat = marked === "seat";
+    if (wantsSeat && !(await readSeatHop())) redirect("/sign-in?error=seat_lost");
 
     // Decided inside the `try` because it reads the database, and carried out
     // of it because `redirect()` throws: the one redirect is below the catch.
@@ -291,12 +318,19 @@ export default async function SignInPage({
       // the user row is idempotent whatever their standing.
       const { userId } = await getOrCreateUserFromOidc(identity);
 
-      if (!wantsInvite) {
+      if (!wantsInvite && !wantsSeat) {
         // READ ONCE, DECIDED FROM THAT READ (desk chore 1, addendum 1 item 13):
         // `landingOf` is null for none at all, and only then is anything made.
         const first = landingOf(await listStanding(userId));
         if (first !== null) {
           landing = first;
+        } else if (await holdsAnySeat(userId)) {
+          // A REVOKED PROFESSIONAL IS NOT A STRANGER (W3 §2): a person whose
+          // only rows are seats no longer live lands on the chooser's empty
+          // state, provisioned nothing. A person whose only history is a seat
+          // invitation cannot be told from a stranger by a read the app may
+          // make — R-27, for R1.
+          landing = "/o";
         } else {
           // Nothing at all: a tenant of their own, as before. Both calls are
           // idempotent. The event is recorded here and nowhere else — a person
@@ -338,7 +372,9 @@ export default async function SignInPage({
     // The slug came through `readInviteHop`'s pattern, so it cannot carry a path
     // or a scheme; the encode below is belt to those braces, and matches the join
     // route that wrote it.
-    redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : landing);
+    // A SEAT'S INVITEE goes to the redeem, which decides and lands them on the
+    // asset holding the seat (W3); the redeem reads the hop again itself.
+    redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : wantsSeat ? "/o/join/redeem" : landing);
   }
 
   return (

@@ -33,14 +33,16 @@ export function marketplacesAt(slug: string): string {
 
 /**
  * The desk the posted form names, for its owner or an admin — or a redirect
- * to `refused(slug)`, the page that form belongs to, whose own gate then
- * answers with the one refusal. DECIDED OUTSIDE ANY `try` the caller holds:
- * `redirect()` works by throwing (Framework traps).
+ * to `refused(slug, formData)`, the page that form belongs to, whose own gate
+ * then answers with the one refusal. The form rides along (W3, addendum 1
+ * ruling 14) so a refusal on an asset's page can name the asset; the issuance
+ * and marketplaces pages' refusals ignore it. DECIDED OUTSIDE ANY `try` the
+ * caller holds: `redirect()` works by throwing (Framework traps).
  */
 export async function operatorFrom(
   formData: FormData,
   userId: string,
-  refused: (slug: string) => string,
+  refused: (slug: string, formData: FormData) => string,
 ): Promise<{ desk: Desk; slug: string }> {
   const slug = String(formData.get("slug") ?? "");
   // A POST THAT NAMES NO OPERATOR has nowhere to be answered: it is nobody's form.
@@ -51,7 +53,7 @@ export async function operatorFrom(
   } catch (cause) {
     if (!(cause instanceof DeskRefusal)) throw cause;
   }
-  if (desk === null) redirect(refused(slug));
+  if (desk === null) redirect(refused(slug, formData));
   return { desk, slug };
 }
 

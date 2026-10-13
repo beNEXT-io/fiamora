@@ -155,7 +155,15 @@ export const memberships = pgTable(
     role: text("role", { enum: ["owner", "admin", "member"] }).notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("memberships_tenant_idx").on(t.tenantId)],
+  (t) => [
+    index("memberships_tenant_idx").on(t.tenantId),
+    /**
+     * R-25 (SPEC-0005 W3, 0060): the three words the enum above names, held by
+     * the database too — the TypeScript enum binds the app's writes and nothing
+     * else's. `ownsOrAdministers` stays an admit-list beside it.
+     */
+    check("memberships_role_check", sql`${t.role} in ('owner', 'admin', 'member')`),
+  ],
 );
 
 export const marketplaces = pgTable(
@@ -2984,5 +2992,76 @@ export const attestations = pgTable(
     /** "No findings" is a finding; silence is not. */
     check("attestations_finding_present", sql`btrim(${t.finding}) <> ''`),
     check("attestations_sha256_shape", sql`${t.documentSha256} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
+/**
+ * A SEAT INVITATION (SPEC-0005 W3, 0060) — an owner or an admin invites a
+ * professional to ONE seat on ONE asset, by address; the invitee accepts at
+ * sign-in by that address, and the invitation becomes the seat. Its own table
+ * (the founder's ruling of 12 October), the token mechanics shared with the
+ * marketplace's invitation: minted once, stored only as its SHA-256, expiry a
+ * timestamp judged where it matters and stored as no state.
+ *
+ * A ROW'S LIFE IS ITS OWN: pending, then accepted (the seat it became, and
+ * whose) or withdrawn (by whom, when, why). The app holds SELECT, INSERT, and
+ * UPDATE of those columns alone — never the address, the asset, the role or
+ * the token's hash (the migration's grant, asserted by the column census).
+ */
+export const seatInvitations = pgTable(
+  "seat_invitations",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** Composite FK below: an asset of its OWN tenant. */
+    assetId: uuid("asset_id").notNull(),
+    role: text("role", { enum: ["issuer", "mediator", "auditor"] }).notNull(),
+    /** Lower-cased on write, as `invitations.email` and `users.email` are. */
+    email: text("email").notNull(),
+    /** SHA-256 hex of the token, never the token. */
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    state: text("state", { enum: ["pending", "accepted", "withdrawn"] }).notNull().default("pending"),
+    invitedBy: uuid("invited_by")
+      .notNull()
+      .references(() => users.id),
+    invitedAt: timestamp("invited_at", { withTimezone: true }).notNull().defaultNow(),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    /** The person who accepted — the seat's, by the three-column key below (addendum 1, ruling 12). */
+    acceptedBy: uuid("accepted_by").references(() => users.id),
+    seatId: uuid("seat_id"),
+    withdrawnBy: uuid("withdrawn_by").references(() => users.id),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+    withdrawnReason: text("withdrawn_reason"),
+  },
+  (t) => [
+    index("seat_invitations_tenant_idx").on(t.tenantId),
+    /** ONE PENDING invitation per address, role and asset; expiry is the mint's to judge, a partial index cannot read the clock. */
+    uniqueIndex("seat_invitations_one_pending")
+      .on(t.tenantId, t.assetId, t.role, t.email)
+      .where(sql`${t.state} = 'pending'`),
+    foreignKey({
+      columns: [t.tenantId, t.assetId],
+      foreignColumns: [assets.tenantId, assets.id],
+      name: "seat_invitations_tenant_asset_fk",
+    }),
+    /** The seat it became is this tenant's AND the accepting person's — the house's three columns, as a decision names a seat. */
+    foreignKey({
+      columns: [t.tenantId, t.seatId, t.acceptedBy],
+      foreignColumns: [seats.tenantId, seats.id, seats.userId],
+      name: "seat_invitations_tenant_seat_fk",
+    }),
+    check("seat_invitations_role_check", sql`${t.role} in ('issuer', 'mediator', 'auditor')`),
+    check("seat_invitations_email_lower", sql`${t.email} = lower(${t.email})`),
+    check("seat_invitations_token_shape", sql`${t.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("seat_invitations_state_check", sql`${t.state} in ('pending', 'accepted', 'withdrawn')`),
+    check(
+      "seat_invitations_accepted_shape",
+      sql`(${t.state} = 'accepted') = (${t.acceptedAt} is not null and ${t.seatId} is not null and ${t.acceptedBy} is not null)`,
+    ),
+    check(
+      "seat_invitations_withdrawn_shape",
+      sql`(${t.state} = 'withdrawn') = (${t.withdrawnAt} is not null and ${t.withdrawnBy} is not null and ${t.withdrawnReason} is not null and btrim(${t.withdrawnReason}) <> '')`,
+    ),
   ],
 );

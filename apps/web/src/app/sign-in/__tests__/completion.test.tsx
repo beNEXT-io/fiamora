@@ -30,6 +30,17 @@
  * and then lands on the desk of the tenant just made — the fork reads the
  * standing once, provisions on none at all, and asks `landingFor` again.
  *
+ * SPEC-0005 W3 (decoy (e); the order §2, §4.7; addendum 1, rulings 2 and 7):
+ * `flow=seat` is carried through the same five places `invite` is — the
+ * marker read back from the form's own hidden field, never supplied here.
+ * With the seat hop held, no tenant is provisioned and the completion routes
+ * to `/o/join/redeem`, the one place that decides; with none, `seat_lost` —
+ * it never falls through to the branch that provisions. And a revoked
+ * professional is not a stranger: a person whose only row is a revoked seat
+ * signs in plainly and lands on the chooser, provisioned nothing (R-27 keeps
+ * the invitation-only case for R1). The seat hop is read through the cookie
+ * store stood in for below, by its base name — the real reader, unmocked.
+ *
  * This file's own namespace (rule 27): ids `c1b51641-…`, slugs
  * `c1b-signin-…`, addresses `…@c1b-signin.invalid`.
  */
@@ -45,6 +56,8 @@ interface StoodIn {
   identity: { subject: string; email: string; issuer: string; emailVerified: boolean } | null;
   hop: { slug: string; token: string } | null;
   cookiesSet: string[];
+  /** The cookie store's values by BASE name (W3: the seat hop, read by its real reader). */
+  jar: Record<string, string>;
 }
 
 const stand = vi.hoisted((): StoodIn => ({
@@ -53,6 +66,7 @@ const stand = vi.hoisted((): StoodIn => ({
   identity: null,
   hop: null,
   cookiesSet: [],
+  jar: {},
 }));
 
 vi.mock("@/auth", () => ({
@@ -85,7 +99,10 @@ vi.mock("next/headers", () => ({
     set: (name: string) => {
       stand.cookiesSet.push(name);
     },
-    get: () => undefined,
+    get: (name: string) => {
+      const value = stand.jar[name.replace(/^__Host-/, "")];
+      return value === undefined ? undefined : { name, value };
+    },
   }),
 }));
 
@@ -108,12 +125,21 @@ const id = (group: string, n: string) => `c1b51641-${group}-4000-8000-0000000000
 
 const TENANT = { halford: id("0001", "01"), abc: id("0001", "02") };
 const SLUG = { halford: "c1b-signin-halford", abc: "c1b-signin-abc" };
-const PERSON = { priya: id("0002", "01"), ivy: id("0002", "02"), martin: id("0002", "03"), ade: id("0002", "04") };
+const PERSON = {
+  priya: id("0002", "01"),
+  ivy: id("0002", "02"),
+  martin: id("0002", "03"),
+  ade: id("0002", "04"),
+  // W3: a professional whose one seat was revoked — and nothing else, anywhere.
+  rex: id("0002", "05"),
+};
 const EMAIL = {
   priya: "priya@c1b-signin.invalid",
   ivy: "ivy@c1b-signin.invalid",
   stranger: "stranger@c1b-signin.invalid",
   invitee: "invitee@c1b-signin.invalid",
+  rex: "rex@c1b-signin.invalid",
+  seatInvitee: "seat-invitee@c1b-signin.invalid",
 };
 const ENTITY = { halford: id("0003", "01"), abc: id("0003", "02") };
 const ASSET = { walkthrough: id("0004", "01"), cinecity: id("0004", "02") };
@@ -190,7 +216,7 @@ function holdsInput(node: ReactNode, name: string): boolean {
  * invitee followed sets it — the hidden field it becomes is read back from the
  * rendered markup, never written by this test.
  */
-async function complete(email: string, flow?: "invite"): Promise<{ landed: string; carried: Record<string, string> }> {
+async function complete(email: string, flow?: "invite" | "seat"): Promise<{ landed: string; carried: Record<string, string> }> {
   stand.pendingEmail = email;
   stand.identity = { subject: `c1b-signin:${email}`, email, issuer: "urn:fiamora:test", emailVerified: true };
   const page = await SignInPage({ searchParams: Promise.resolve(flow ? { sent: "1", flow } : { sent: "1" }) });
@@ -273,6 +299,12 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
        values ($1, $2, $3, $4, $5)`,
       [PARTICIPATION, TENANT.abc, VENUE.id, PERSON.ivy, INVITATION],
     );
+    // Rex: one auditor seat at Halford, REVOKED — his only row anywhere (W3, §2's none-at-all branch).
+    await owner.query(
+      `insert into seats (tenant_id, asset_id, user_id, role, granted_by, revoked_at, revoked_by, note)
+       values ($1, $2, $3, 'auditor', $4, now(), $4, 'engagement ended')`,
+      [TENANT.halford, ASSET.walkthrough, PERSON.rex, PERSON.martin],
+    );
   });
 
   beforeEach(() => {
@@ -281,6 +313,7 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
     stand.identity = null;
     stand.hop = null;
     stand.cookiesSet = [];
+    stand.jar = {};
   });
 
   afterAll(async () => {
@@ -364,6 +397,33 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
     expect(carried).toEqual({ flow: "invite" });
     expect(landed).toBe(`/m/${VENUE.slug}/invest`);
     expect(await census()).toEqual(before);
+  });
+
+  it("5 · W3 — the seat invitee: the marker carried by the form's own hidden field, the seat hop held, no tenant — and the one place that decides next", async () => {
+    stand.jar.fiamora_seat_hop = "c1b-signin-seat-token";
+    const before = await census();
+    const { landed, carried } = await complete(EMAIL.seatInvitee, "seat");
+    expect(carried).toEqual({ flow: "seat" });
+    expect(landed).toBe("/o/join/redeem");
+    expect(await census()).toEqual(before);
+    // The session was issued: the redeem decides under it.
+    expect(stand.cookiesSet).toEqual(["fiamora_session"]);
+  });
+
+  it("6 · W3 — marked for the seat with no hop held: seat_lost, never the branch that provisions", async () => {
+    const before = await census();
+    const { landed } = await complete(EMAIL.seatInvitee, "seat");
+    expect(landed).toBe("/sign-in?error=seat_lost");
+    expect(await census()).toEqual(before);
+  });
+
+  it("7 · W3 — a revoked professional is not a stranger: his plain sign-in lands on the chooser and provisions nothing", async () => {
+    const before = await census();
+    const { landed } = await complete(EMAIL.rex);
+    expect(landed).toBe("/o");
+    expect(await census()).toEqual(before);
+    const { rows } = await owner.query(`select count(*)::int as memberships from memberships where user_id = $1`, [PERSON.rex]);
+    expect(rows).toEqual([{ memberships: 0 }]);
   });
 
   it("4 · already signed in, /sign-in sends a person where their standing does — Priya to the chooser", async () => {

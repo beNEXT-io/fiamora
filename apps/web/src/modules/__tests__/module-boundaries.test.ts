@@ -102,6 +102,10 @@ const OWNED: Record<ModuleName, string[]> = {
     // migration that made them (declared in W2 commit 3).
     "exceptions",
     "attestations",
+    // SPEC-0005 W3 (0060). A seat invitation is a product fact — who invited
+    // whom to which seat, and what became of it — so `platform`'s, claimed
+    // with its first reader in the commit that makes it.
+    "seatInvitations",
   ],
   /**
    * SPEC-0003 step 5. `ledger_entries` joins `events` in the append-only

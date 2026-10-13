@@ -78,6 +78,13 @@
  * the asset's denomination is the tranche's currency, and the published
  * allocations of A plus this one stay within A's supply.
  *
+ * W3 ADDS TWO ROWS AT ABC (the order §4.14): a pending seat invitation —
+ * Ade O. invites Priya to Cinecity Fund units as its auditor — whose expiry
+ * is set from the planting and refreshed on every run, never dated from the
+ * fixture's clock; and Tom's auditor seat on C, revoked by Ade with its
+ * reason, found again by its id. So C's strip shows its three states and
+ * Ade's Inbox has an invitation under its heading.
+ *
  * # The chain layer (C1d) — only with FIXTURE_CHAIN=1, and never where a gateway watches
  *
  * Riverside Loan Notes (B) tokenised: its `chain_assets` row, the one seat
@@ -297,6 +304,33 @@ export function deskFixture({
       },
     },
     createdAt: at(45),
+  };
+  // W3 — ABC'S STRIP IN ITS THREE STATES, AND ITS OWNER'S INBOX AN INVITATION
+  // TO SHOW (the order §4.14; addendum 1, ruling 17). Ade invites Priya to C as
+  // its AUDITOR — she already holds C's mediator seat (the Builder's reading of
+  // the brief, item 12); the token is the hash of a label, so no link opens it.
+  // Its expiry is set from the planting, never from T0: the fixture's clock is
+  // weeks behind, and a row dated from it would read expired on the walk.
+  const seatInvitation = {
+    id: id("0025", "01"),
+    asset: "C",
+    person: "priya",
+    role: "auditor",
+    invitedBy: "ade",
+    tokenHash: createHash("sha256").update(`${tokenLabel}:priya:C:auditor`).digest("hex"),
+    invitedAt: at(50),
+  };
+  // …and a seat revoked with its reason: Tom's, as C's auditor, granted and
+  // ended by Ade — history on the strip, nothing on anyone's desk.
+  const revokedSeat = {
+    id: id("0009", "09"),
+    person: "tom",
+    asset: "C",
+    role: "auditor",
+    by: "ade",
+    grantedAt: at(48),
+    revokedAt: at(49),
+    reason: "engagement ended",
   };
   // THE CHAIN LAYER (C1d), for B only. Its bytes are the fixture's own: a key
   // is the hash of a label in this namespace, and a settlement reference or a
@@ -587,6 +621,8 @@ export function deskFixture({
     venueParticipation,
     ruleset,
     offering,
+    seatInvitation,
+    revokedSeat,
   };
 }
 
@@ -1246,6 +1282,58 @@ export async function plantPlatformLayer(client, fixture) {
         offering.tokensOffered,
         ruleset.version,
         offering.createdAt,
+      ],
+    );
+  }
+
+  // 8 · W3 — A PENDING SEAT INVITATION ON C, by its token's hash. IN DATE FROM
+  // THE PLANTING, and refreshed on every run (ruling 17), so the walk finds it
+  // pending whenever the fixture last ran — a row that ended stays ended.
+  const { seatInvitation, revokedSeat } = fixture;
+  const seatAsset = assets[seatInvitation.asset];
+  const abc = operators[seatAsset.operator];
+  const invitee = people[seatInvitation.person];
+  const seatInviter = people[seatInvitation.invitedBy];
+  const heldInvitation = await one(`select id from seat_invitations where token_hash = $1`, [seatInvitation.tokenHash]);
+  if (
+    settle(
+      seatInvitation,
+      heldInvitation,
+      `seat invitation to ${invitee.email}, ${seatInvitation.role} on ${seatAsset.name}, from ${seatInviter.email} — pending`,
+    )
+  ) {
+    await client.query(
+      `insert into seat_invitations (id, tenant_id, asset_id, role, email, token_hash, expires_at, state, invited_by, invited_at)
+       values ($1, $2, $3, $4, $5, $6, now() + interval '7 days', 'pending', $7, $8)`,
+      [seatInvitation.id, abc.id, seatAsset.id, seatInvitation.role, invitee.email.toLowerCase(), seatInvitation.tokenHash, seatInviter.id, seatInvitation.invitedAt],
+    );
+  } else {
+    await client.query(`update seat_invitations set expires_at = now() + interval '7 days' where id = $1 and state = 'pending'`, [
+      heldInvitation.id,
+    ]);
+  }
+
+  // 9 · W3 — A REVOKED SEAT ON C, FOUND THROUGH THE HISTORY PATH: by the id it
+  // was planted with, as a revoked seat keeps it (the seats loop above) — the
+  // live key no longer answers for it.
+  const revokedAsset = assets[revokedSeat.asset];
+  const holder = people[revokedSeat.person];
+  const revoker = people[revokedSeat.by];
+  const heldSeat = await one(`select id from seats where id = $1`, [revokedSeat.id]);
+  if (settle(revokedSeat, heldSeat, `revoked seat of ${holder.email}, ${revokedSeat.role} on ${revokedAsset.name} — "${revokedSeat.reason}"`)) {
+    await client.query(
+      `insert into seats (id, tenant_id, asset_id, user_id, role, granted_by, granted_at, revoked_at, revoked_by, note)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $6, $9)`,
+      [
+        revokedSeat.id,
+        operators[revokedAsset.operator].id,
+        revokedAsset.id,
+        holder.id,
+        revokedSeat.role,
+        revoker.id,
+        revokedSeat.grantedAt,
+        revokedSeat.revokedAt,
+        revokedSeat.reason,
       ],
     );
   }
@@ -1999,13 +2087,14 @@ function attestationRecord(fixture) {
         sides: [{ side: "sender", revert: "completed" }, { side: "receiver", revert: "completed" }],
       },
     ],
+    // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter: 29 → 31.
     evidence: {
       settlements: 8,
-      expected: 29,
+      expected: 31,
       present: 24,
       missing: [
         { settlementRef: hex(s.pending.ref), steps: ["sender_affirmation"] },
-        { settlementRef: hex(s.settled.ref), steps: ["sender_affirmation", "receiver_affirmation"] },
+        { settlementRef: hex(s.settled.ref), steps: ["sender_affirmation", "receiver_affirmation", "receiver_claim", "sender_update_counter"] },
         { settlementRef: hex(s.rejected.ref), steps: ["sender_affirmation"] },
         { settlementRef: hex(s.reverted.ref), steps: ["sender_affirmation"] },
       ],
@@ -2030,6 +2119,8 @@ function attestationRecord(fixture) {
     open(`evidence:${s.rejected.id}:sender_affirmation`, "evidence", s.rejected.ref),
     open(`evidence:${s.settled.id}:sender_affirmation`, "evidence", s.settled.ref),
     open(`evidence:${s.settled.id}:receiver_affirmation`, "evidence", s.settled.ref),
+    open(`evidence:${s.settled.id}:receiver_claim`, "evidence", s.settled.ref),
+    open(`evidence:${s.settled.id}:sender_update_counter`, "evidence", s.settled.ref),
     open(`evidence:${s.pending.id}:sender_affirmation`, "evidence", s.pending.ref),
   ];
 
@@ -2060,11 +2151,13 @@ function attestationRecord(fixture) {
     "",
     "## Evidence completeness",
     "",
-    "8 settlements · 29 steps expected · 24 present with block hashes",
+    "8 settlements · 31 steps expected · 24 present with block hashes",
     "the six steps: create · sender · receiver · mediator · claim · counter",
     `${short(s.pending.ref)} · missing sender_affirmation`,
     `${short(s.settled.ref)} · missing sender_affirmation`,
     `${short(s.settled.ref)} · missing receiver_affirmation`,
+    `${short(s.settled.ref)} · missing receiver_claim — the chain has not shown it yet`,
+    `${short(s.settled.ref)} · missing sender_update_counter — the chain has not shown it yet`,
     `${short(s.rejected.ref)} · missing sender_affirmation`,
     `${short(s.reverted.ref)} · missing sender_affirmation`,
     "",
@@ -2075,6 +2168,8 @@ function attestationRecord(fixture) {
     `evidence · ${short(s.reverted.ref)} · open`,
     `revert · ${short(s.rejected.ref)} · explained · ${priya} · ${stamped(explained.createdAt)} UTC — "${explained.note}"`,
     `evidence · ${short(s.rejected.ref)} · open`,
+    `evidence · ${short(s.settled.ref)} · open`,
+    `evidence · ${short(s.settled.ref)} · open`,
     `evidence · ${short(s.settled.ref)} · open`,
     `evidence · ${short(s.settled.ref)} · open`,
     `evidence · ${short(s.pending.ref)} · open`,

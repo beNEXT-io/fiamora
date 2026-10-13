@@ -36,9 +36,14 @@ import type {
   DeskCard,
   ExceptionStatus,
   HoldReasonCode,
+  InboxInvitation,
+  InboxRow,
   MediationRow,
   OperatorStanding,
   SeatRole,
+  StripInvitation,
+  StripRevoked,
+  StripSeat,
 } from "@/modules/platform";
 
 /** The charter's sentence (SPEC-0005 §1, the brief's click 3): what decides a desk. */
@@ -90,6 +95,152 @@ export const ASSET_WORDS = {
   noOfferings: "none yet",
   issuance: "Tokenize and manage offerings on the issuance page →",
 } as const;
+
+/**
+ * THE SHELL'S ROW (SPEC-0005 W3 §4.1–4.2): *Desk · Inbox* for everyone with
+ * standing, *Issuance · Marketplaces* after them for the owner or an admin —
+ * those two are `ISSUER_WORDS`', and *Desk* is the crumb's own word, read
+ * rather than typed again.
+ */
+export const SHELL_WORDS = {
+  desk: ASSET_WORDS.desk,
+  inbox: "Inbox",
+} as const;
+
+/**
+ * THE INBOX'S WORDS (W3 §4.8–4.9). A row is the Mediate tab's own line with
+ * the asset in front (`queueRowLine`, `holderWords`) — one builder, one set of
+ * words — so the brief's *held by … · ends in …* and *hold expired* are the
+ * tab's, not these (the order §4.9, said in the PR).
+ */
+export const INBOX_WORDS = {
+  nothing: "nothing is waiting for you",
+  invitations: "seat invitations pending",
+  strangers: "settlements raised by others awaiting your verdict",
+} as const;
+
+/**
+ * THE SEAT STRIP'S WORDS, AND THE SEAT LINK'S (W3 §4.6–4.8): the owner's or an
+ * admin's three acts, the invitations' states, the history, the link's mask
+ * (addendum 1, ruling 15) — and every `?msg=` sentence an act or the redeem
+ * answers with, keyed as the banner guard reads a map: the strip's refusals on
+ * the asset page, the redeem's five on the chooser (ruling 19).
+ */
+export const SEAT_WORDS = {
+  inviteTitle: "invite to a seat on this asset",
+  address: "address",
+  role: "role",
+  reason: "reason",
+  invite: "invite",
+  withdraw: "withdraw",
+  revoke: "revoke",
+  invitations: "invitations",
+  revoked: "revoked seats",
+  pending: "pending",
+  expired: "expired",
+  invitedBy: "invited by",
+  expiresIn: "expires in",
+  acceptedBy: "accepted by",
+  withdrawnBy: "withdrawn by",
+  revokedBy: "revoked by",
+  grantedBy: "granted by",
+  onAcceptance: "on acceptance",
+  /** The link's mask on the strip, for the address it names: `the link, for ⟨address⟩ — shown once`. */
+  linkFor: "the link, for",
+  shownOnce: "shown once",
+  showLink: "show the link",
+  /** `/o/seat-link`, asked a second time. */
+  linkGone: "the link was shown once; it is not shown again",
+  // THE STRIP'S REFUSALS (§4.6), on the asset page.
+  seat_pending: "an invitation for that address and role is already pending",
+  seat_held: "a seat of that role already exists for this address",
+  seat_reason: "a reason is required",
+  seat_not_live: "that seat is not live",
+  seat_not_pending: "that invitation is not pending",
+  seat_owner_only: "Seats on this asset are granted and revoked by the operator's owner or an admin.",
+  seat_invalid: "the form was not understood — an address and a role are required; nothing was written",
+  seat_failed: "the act could not be recorded — nothing was written; try again",
+  // THE REDEEM'S FIVE (§2; addendum 1, ruling 4), on the chooser.
+  seat_address: "this invitation is for another address",
+  seat_accepted: "this invitation has already been accepted",
+  seat_withdrawn: "this invitation was withdrawn",
+  seat_expired: "this invitation has expired",
+  seat_none: "no invitation is being redeemed",
+} as const;
+
+/** The strip's refusals, each the key of its `?msg=` sentence on the asset page (W3 §4.6). */
+const SEAT_MESSAGES = [
+  "seat_pending",
+  "seat_held",
+  "seat_reason",
+  "seat_not_live",
+  "seat_not_pending",
+  "seat_owner_only",
+  "seat_invalid",
+  "seat_failed",
+] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
+export type SeatMessage = (typeof SEAT_MESSAGES)[number];
+
+/** A `?msg=` the asset page answers with a seat sentence — or null for anything else, looked up as an own key, never through the prototype. */
+export function seatMessageOf(value: string | undefined): SeatMessage | null {
+  return value !== undefined && (SEAT_MESSAGES as readonly string[]).includes(value) ? (value as SeatMessage) : null;
+}
+
+/** The redeem's five, each the key of its `?msg=` sentence on the chooser (W3 §2; addendum 1, ruling 4). */
+const REDEEM_MESSAGES = ["seat_address", "seat_accepted", "seat_withdrawn", "seat_expired", "seat_none"] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
+export type RedeemMessage = (typeof REDEEM_MESSAGES)[number];
+
+/** A `?msg=` the chooser answers with the redeem's sentence — or null for anything else, the strip's own keys included. */
+export function redeemMessageOf(value: string | undefined): RedeemMessage | null {
+  return value !== undefined && (REDEEM_MESSAGES as readonly string[]).includes(value) ? (value as RedeemMessage) : null;
+}
+
+/** `7 days`, `1 day`: how long a pending invitation has left, in whole days, the part of a day counted as one. */
+function daysLeft(expiresAt: Date, now: Date): string {
+  const days = Math.max(1, Math.ceil((expiresAt.getTime() - now.getTime()) / 86_400_000));
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+/** A live seat on the strip, as the owner or an admin reads it: who, the role, who granted it — on acceptance where an invitation became it — and when. */
+export function stripSeatLine(seat: StripSeat): string {
+  const granted = `${SEAT_WORDS.grantedBy} ${seat.grantedBy}${seat.onAcceptance ? ` ${SEAT_WORDS.onAcceptance}` : ""}`;
+  return `${seat.name} · ${seat.role} · ${granted} · ${stamp(seat.grantedAt)} UTC`;
+}
+
+/** A seat invitation on the strip, in its state (W3 §4.6; the brief's clicks 3–5). */
+export function stripInvitationLine(invitation: StripInvitation, now: Date): string {
+  const lead = `${invitation.email} · ${invitation.role}`;
+  switch (invitation.state) {
+    case "pending":
+      return `${lead} · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.invitedAt)} UTC · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
+    case "expired":
+      return `${lead} · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.invitedAt)} UTC`;
+    case "accepted":
+      return `${lead} · ${SEAT_WORDS.acceptedBy} ${invitation.acceptedBy ?? "—"} · ${invitation.acceptedAt ? stamp(invitation.acceptedAt) : "—"} UTC`;
+    case "withdrawn":
+      return `${lead} · ${SEAT_WORDS.withdrawnBy} ${invitation.withdrawnBy ?? "—"} · ${invitation.withdrawnAt ? stamp(invitation.withdrawnAt) : "—"} UTC — "${invitation.withdrawnReason ?? ""}"`;
+  }
+}
+
+/** A revoked seat, the strip's history: who, the role, who revoked it and when — and why, where a reason was recorded. */
+export function stripRevokedLine(seat: StripRevoked): string {
+  return `${seat.name} · ${seat.role} · ${SEAT_WORDS.revokedBy} ${seat.revokedBy} · ${stamp(seat.revokedAt)} UTC${seat.reason ? ` — "${seat.reason}"` : ""}`;
+}
+
+/** ONE ROW OF THE INBOX (W3 §4.9): the asset's name, then the Mediate tab's own line, word for word — one builder, one set of words. */
+export function inboxRowLine(row: InboxRow, now: Date): string {
+  return `${row.assetName} · ${queueRowLine(row, now)}`;
+}
+
+/** One pending seat invitation under the owner's heading in the Inbox: the asset, the address, the role, who invited, and how long it has waited. */
+export function inboxInvitationLine(invitation: InboxInvitation, now: Date): string {
+  return `${invitation.assetName} · ${invitation.email} · ${invitation.role} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · age ${ageWords(invitation.invitedAt, now)}`;
+}
+
+/** The link's mask on the strip (addendum 1, ruling 15): the address it is for, and that it is shown once — never the link. */
+export function seatLinkMask(email: string): string {
+  return `${SEAT_WORDS.linkFor} ${email} — ${SEAT_WORDS.shownOnce}`;
+}
 
 /**
  * THE MEDIATE TAB'S WORDS (SPEC-0005 C2): the queue's lines (M-1) — the case
@@ -720,6 +871,8 @@ export const AUDIT_WORDS = {
   noRefusals: "refusals: none, no revert owed",
   sixSteps: "the six steps: create · sender · receiver · mediator · claim · counter",
   nothingMissing: "Nothing missing.",
+  // THE FLOOR (W3 §4.10; R-24): a step the domain state expects and the legs do not yet imply.
+  notShownYet: "the chain has not shown it yet",
   // THE AUDITOR'S HANDS (W2 §4.13): the list, the keys no longer raised, and the forms.
   noExceptions: "none raised by the checks · none recorded",
   noLongerRaised: "no longer raised by the checks",
@@ -931,7 +1084,10 @@ function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLine
 
   // EVIDENCE COMPLETENESS.
   const evidence = view.evidence;
-  const missing = evidence.rows.flatMap((row) => row.missing.map((step) => `${ref(row.settlementRef)} · missing ${step}`));
+  // THE FLOOR'S GAP SAYS SO (W3; R-24): a step the domain state expects and the legs do not yet imply.
+  const missing = evidence.rows.flatMap((row) =>
+    row.missing.map((step) => `${ref(row.settlementRef)} · missing ${step}${row.ahead?.includes(step) ? ` — ${AUDIT_WORDS.notShownYet}` : ""}`),
+  );
   const evidenceLines = [
     `${evidence.settlements} settlement${plural(evidence.settlements)} · ${evidence.expected} steps expected · ${evidence.present} present with block hashes`,
     AUDIT_WORDS.sixSteps,
