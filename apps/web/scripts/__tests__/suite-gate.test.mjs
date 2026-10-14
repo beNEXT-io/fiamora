@@ -43,7 +43,8 @@ const APP = process.env.APP_DATABASE_URL;
 function childEnv(overrides) {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith("VITEST") || key === "CHAIN_GATE" || key === "CHAIN_GATE_DATABASE") continue;
+    // A BARE SHELL: no gate flag of either kind — `CI` too, which the runner sets and a person's shell does not.
+    if (key.startsWith("VITEST") || key === "CHAIN_GATE" || key === "CI" || key === "CHAIN_GATE_DATABASE") continue;
     env[key] = value;
   }
   // NO COLOUR: the checks below read the child's text, and a colour code inside "Test Files" would hide it.

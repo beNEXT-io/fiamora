@@ -20,6 +20,9 @@ export default defineConfig({
   esbuild: { jsx: "automatic" },
   test: {
     environment: "node",
+    // R-15 — THE TEST SUITE IS ALWAYS A GATE (gate chore 1): before any file
+    // runs, a database the shell did not name — or no name at all — refuses.
+    globalSetup: ["./scripts/_suite-gate.mjs"],
     // Loads .env locally; CI passes both database URLs as workflow env.
     setupFiles: ["./vitest.setup.ts"],
     // The substrate tests share one database; running files in parallel would
