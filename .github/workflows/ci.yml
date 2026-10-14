@@ -124,6 +124,18 @@ jobs:
       # cache does not — that one grows until it blows the 10 GB limit and
       # evicts everything else. It matters here more than usual: the fork set is
       # ~200 crates cold.
+      #
+      # THE KEY FOLLOWS THE ROOT MANIFEST (gate chore 2). The action hashes into
+      # its key the job id, the rustc versions, the CARGO/RUST environment, the
+      # lockfile, the MEMBER manifests from `cargo metadata` and the toolchain
+      # file ("Lockfiles considered", in its own log) — never the workspace root
+      # manifest, the only one a `[profile]` may live in. So gate chore 1's
+      # profile never moved the key
+      # `v0-rust-chain-gateway-Linux-x64-7d9baf81-3164fe0a`: both attempts of run
+      # 38592579848 (14 Oct) restored 925 MB built at opt-level 0, compiled all
+      # 612 crates again and ended "Cache up-to-date", saving nothing. `hashFiles`
+      # of the root manifest in `key` re-keys the cache on any later profile
+      # change, by itself.
       # ROOM ON THE RUNNER, MEASURED (PR 11, the post-sitting commits). The
       # harness link — the last step of this job — died four times at one
       # place with one signature: `collect2: fatal error: ld terminated with
@@ -160,6 +172,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: services/chain
+          key: root-${{ hashFiles('services/chain/Cargo.toml') }}
           # Restore on every branch, save only from main. A PR cannot poison the
           # cache for everyone else, which is the standard fork-safe shape.
           save-if: ${{ github.ref == 'refs/heads/main' }}
