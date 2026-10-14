@@ -43,6 +43,17 @@ function pool(): Pool {
   return pool_;
 }
 
+/**
+ * The runtime pool's counts, or null if it was never opened — read-only, and
+ * it opens nothing. The test suite's setup reads it after every file (R-20,
+ * gate chore 1): a client still checked out when a file ends is that file's
+ * leak.
+ */
+export function poolCounts(): { total: number; idle: number; waiting: number } | null {
+  if (!pool_) return null;
+  return { total: pool_.totalCount, idle: pool_.idleCount, waiting: pool_.waitingCount };
+}
+
 let drizzle_: ReturnType<typeof drizzle<typeof schema>> | undefined;
 
 /**
