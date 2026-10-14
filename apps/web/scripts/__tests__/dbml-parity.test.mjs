@@ -11,18 +11,20 @@
  * and its real sha256; the security ledger is parsed out of the generator's
  * source and checked against every security statement in the migration SQL.
  *
- * P11 — ONE TRAILING NEWLINE IS NORMALISED ON BOTH SIDES before the diff
- * (founder addition 3, plan §7): `gh … --json body -q .body` appends one byte
- * the stored text does not carry, and a guard that diffed raw bytes reported
- * the tool's difference as the content's. Its mutation proves BOTH halves: one
- * trailing byte must not fail it, and a changed column must.
+ * P11 — ONE TRAILING NEWLINE IS NORMALISED ON BOTH SIDES before the diff: a
+ * file's trailing newline is not content (founder addition 3, plan §7). This
+ * guard compares two files — the generator's output and the committed one — so
+ * the normalisation stands on its own ground; rule 31, said right by gate
+ * chore 1, governs a body FETCHED from the API, which is read JSON-decoded and
+ * compared as stored. Its mutation proves BOTH halves: one trailing byte must
+ * not fail it, and a changed column must.
  *
  * R51 — the generator needs Python. Under the gate (`CHAIN_GATE=1` or `CI`) a
  * missing `python3` FAILS this test; off the gate it skips and says so.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";

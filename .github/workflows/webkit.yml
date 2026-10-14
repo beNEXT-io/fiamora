@@ -60,7 +60,10 @@ concurrency:
 
 jobs:
   safari-check:
-    runs-on: ubuntu-latest
+    # PINNED (gate chore 1, R-12): `ubuntu-latest` becomes Ubuntu 26.04 on 19
+    # October 2026; the container below is already 24.04 (`-noble`). Re-proving
+    # on 26.04 is a later, deliberate step.
+    runs-on: ubuntu-24.04
     # Pinned, never floating. `:latest` would silently change the browser under
     # a fixed library — the exact failure the guard step below is written to
     # catch, so pinning removes the common case and the guard covers the rest.

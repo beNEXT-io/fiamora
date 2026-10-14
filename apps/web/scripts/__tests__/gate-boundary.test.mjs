@@ -51,12 +51,14 @@ const norm = (s) => s.trim().replace(/\s+/g, " ");
 
 /**
  * The cargo invocations of a `&&`-chained script, WHOLE (F7/F10, the PR 9
- * review). `cargo test` is a prefix of `cargo test --features harness --test
+ * review). `cargo test` was a prefix of `cargo test --features harness --test
  * harness_reject`, so a substring check stayed green with the bare run deleted
  * — the crate's unit tests gone from the house chain while CI still ran them:
- * R46's split, under R46's own guard. Not a shell parser: a quoted `&&` inside
- * a step would mis-split, and that fails RED (a step CI runs not found), never
- * green.
+ * R46's split, under R46's own guard. Since gate chore 1 the pair is `cargo
+ * test --features harness,namespace-check` (the one test build) and the same
+ * with `--test namespace_clean` (its own step after the suite). Not a shell
+ * parser: a quoted `&&` inside a step would mis-split, and that fails RED (a
+ * step CI runs not found), never green.
  */
 const cargoStepsOf = (script) =>
   script
@@ -171,27 +173,27 @@ describe("SPEC-0004 C54/C57: the deterministic gate", () => {
     expect(chainReaches().has("chain:rust"), "`pnpm chain` must reach chain:rust").toBe(true);
   });
 
-  it("compares whole invocations: chain:rust with only its bare `cargo test` removed is reported as missing it — the harness step is not the step", () => {
-    // THE OTHER HALF (rule 20 — the pair that diverges). A substring check read
-    // `cargo test` inside the harness step and agreed. The live script and the
-    // live workflow, with the finding's mutation applied IN MEMORY: the bare
-    // run deleted, the harness run kept — and the decoy must be present, or a
-    // script with no harness step would pass this vacuously (rule 16).
+  it("compares whole invocations: chain:rust with only its main test build removed is reported as missing it — the namespace step is not the step", () => {
+    // THE OTHER HALF (rule 20 — the pair that diverges). A substring check would
+    // read the main invocation inside the namespace step, which begins with it,
+    // and agree. The live script and the live workflow, with that mutation
+    // applied IN MEMORY: the main run deleted, the namespace run kept — and the
+    // decoy must be present, or a script with no namespace step would pass this
+    // vacuously (rule 16). Gate chore 1 moved the pair (the order's §4.4).
+    const MAIN = "cargo test --features harness,namespace-check";
     const ciSteps = ciCargoSteps(jobBlock(readWorkflow(), "chain-gateway"));
     const live = scriptsOf("package.json")["chain:rust"] ?? "";
-    expect(cargoStepsOf(live), "the live script must carry the bare run").toContain("cargo test");
+    expect(cargoStepsOf(live), "the live script must carry the main test build").toContain(MAIN);
     expect(
-      cargoStepsOf(live).some((s) => s !== "cargo test" && s.startsWith("cargo test ")),
-      "and a longer step that begins with it — the prefix pair the old guard could not tell apart",
+      cargoStepsOf(live).some((s) => s !== MAIN && s.startsWith(`${MAIN} `)),
+      "and a longer step that begins with it — the prefix pair a substring check could not tell apart",
     ).toBe(true);
     const mutated = live
       .split("&&")
-      .filter((t) => norm(t) !== "cargo test")
+      .filter((t) => norm(t) !== MAIN)
       .join("&&");
-    expect(mutated, "the mutation removed exactly the bare run").not.toBe(live);
-    expect(unmatched(ciSteps, mutated), "CI's bare `cargo test` is missing from the mutated script").toEqual([
-      "cargo test",
-    ]);
+    expect(mutated, "the mutation removed exactly the main run").not.toBe(live);
+    expect(unmatched(ciSteps, mutated), "CI's main test build is missing from the mutated script").toEqual([MAIN]);
     expect(unmatched(ciSteps, live), "and the live script runs them all").toEqual([]);
   });
 

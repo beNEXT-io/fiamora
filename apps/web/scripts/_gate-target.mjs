@@ -54,18 +54,31 @@ export function targetLine(step, url, source) {
  * and must equal the URL's database; off the gate a mismatch refuses too, and
  * an absence keeps the print. The reason names the rule, both names and the
  * source — never the URL, which carries a password.
+ *
+ * `variable` is the URL's own name, said in the mismatch sentence (gate chore
+ * 1, addendum 1, ruling 1): the test suite judges two URLs, and a refusal that
+ * named the other one would be right about the act and wrong about the cause.
+ * It defaults to `MIGRATION_DATABASE_URL`, so every caller before it reads as
+ * it did. The absent-name sentence gains a clause when no gate flag is set —
+ * the suite's case, which passes `underGate` true whatever the shell says
+ * (R-15): the test suite is always a gate, and has no "off" to run.
  */
-export function verdict(expected, url, source, underGate) {
+export function verdict(expected, url, source, underGate, variable = "MIGRATION_DATABASE_URL") {
   const name = (expected ?? "").trim();
   if (!name) {
     if (!underGate) return { ok: true };
+    const flagged = process.env.CHAIN_GATE === "1" || Boolean(process.env.CI);
     return {
       ok: false,
-      reason:
-        "R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME. CHAIN_GATE=1 (or CI) is set " +
-        "and CHAIN_GATE_DATABASE is not: name the database the gate may touch " +
-        "(CHAIN_GATE_DATABASE=fiamora_scratch, see services/chain/README.md, the scratch-database " +
-        "recipe), or run off the gate.",
+      reason: flagged
+        ? "R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME. CHAIN_GATE=1 (or CI) is set " +
+          "and CHAIN_GATE_DATABASE is not: name the database the gate may touch " +
+          "(CHAIN_GATE_DATABASE=fiamora_scratch, see services/chain/README.md, the scratch-database " +
+          "recipe), or run off the gate."
+        : "R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME. CHAIN_GATE is not set, but " +
+          "the test suite is always a gate (R-15), and CHAIN_GATE_DATABASE is not set: name the " +
+          "database the suite may touch (CHAIN_GATE_DATABASE=fiamora_scratch with the scratch URLs, " +
+          "see services/chain/README.md, the scratch-database recipe). Nothing ran.",
     };
   }
   const resolved = databaseName(url);
@@ -74,11 +87,12 @@ export function verdict(expected, url, source, underGate) {
     ok: false,
     reason:
       `R51 — NO GATE TARGETS A DATABASE THE SHELL DID NOT NAME. The shell named ` +
-      `CHAIN_GATE_DATABASE=${name}, but MIGRATION_DATABASE_URL resolves to ${resolved} (${source}). ` +
+      `CHAIN_GATE_DATABASE=${name}, but ${variable} resolves to ${resolved} (${source}). ` +
       `Nothing was touched. Set the URLs to ${name} (services/chain/README.md, the scratch-database ` +
       `recipe) or name the database you mean.`,
   };
 }
+
 
 /**
  * THE SHELL'S NAME FOR THE GATE'S DATABASE, TAKEN BEFORE `.env` LOADS (5(g);

@@ -97,6 +97,52 @@ describe("the gate's database print line", () => {
     expect(verdict(undefined, "postgres://fiamora:x@localhost:5432/fiamora", "from .env", false)).toEqual({ ok: true });
   });
 
+  /**
+   * GATE CHORE 1, ADDENDUM 1, RULING 1 — THE MISMATCH SENTENCE NAMES THE
+   * VARIABLE IT JUDGED. The suite judges two URLs; a sentence that named
+   * `MIGRATION_DATABASE_URL` when the app URL was the one that missed would
+   * refuse correctly and lie about why. The variable is read back out of the
+   * reason: the fifth argument's, and the default for every existing caller.
+   */
+  it("verdict: the mismatch sentence names the variable judged — the fifth argument, MIGRATION_DATABASE_URL by default", () => {
+    const other = "postgres://fiamora:hunter2@localhost:5432/fiamora_other";
+    const app = verdict("fiamora_scratch", other, "from the shell", true, "APP_DATABASE_URL");
+    expect(app.ok).toBe(false);
+    expect(app.reason).toContain("APP_DATABASE_URL resolves to fiamora_other (from the shell)");
+    expect(app.reason).not.toContain("MIGRATION_DATABASE_URL");
+    expect(app.reason).not.toContain("hunter2");
+    const byDefault = verdict("fiamora_scratch", other, "from the shell", true);
+    expect(byDefault.reason).toContain("MIGRATION_DATABASE_URL resolves to fiamora_other (from the shell)");
+  });
+
+  /**
+   * R-15 — THE SUITE IS ALWAYS A GATE (§4.9). The absent-name sentence gains
+   * its clause when no gate flag is set — the suite's case, where `underGate`
+   * is true whatever the shell says — and reads exactly as before when one is.
+   */
+  it("verdict: an absent name with no gate flag says the test suite is always a gate; with a flag, the sentence is today's", () => {
+    const scratch = "postgres://fiamora:hunter2@localhost:5432/fiamora_scratch";
+    const saved = { CHAIN_GATE: process.env.CHAIN_GATE, CI: process.env.CI };
+    try {
+      delete process.env.CHAIN_GATE;
+      delete process.env.CI;
+      const suite = verdict(undefined, scratch, "from the shell", true);
+      expect(suite.ok).toBe(false);
+      expect(suite.reason).toMatch(/^R51/);
+      expect(suite.reason).toContain("the test suite is always a gate");
+      expect(suite.reason).not.toContain("or run off the gate");
+      process.env.CHAIN_GATE = "1";
+      const gate = verdict(undefined, scratch, "from the shell", true);
+      expect(gate.reason).toContain("CHAIN_GATE=1 (or CI) is set");
+      expect(gate.reason).not.toContain("the test suite is always a gate");
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   const dryRun = (env) =>
     spawnSync("node", [REPLAY, "--dry-run"], {
       cwd: path.join(here, "..", ".."),

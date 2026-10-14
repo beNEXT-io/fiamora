@@ -259,14 +259,25 @@ pub fn class_of(command: &str) -> Option<Class> {
 /// What the node said it runs: `(spec_version, spec_name)`.
 pub type LiveRuntime = (u32, String);
 
-/// THE BUILD PROFILE, ON THE RUNTIME LINE (PR 10, item 11). G0 measured the
-/// decrypt curve ~10× slower under debug than under release, and the
-/// baby-steps table's build with it (1.2 s against 26 s); a figure pasted
-/// without its profile is half a figure. `debug` is the build's own word —
-/// `cfg!(debug_assertions)` at the call site — and every runtime line ends
-/// with it: `runtime      : 8001010 · profile : release`.
+/// THE BUILD PROFILE, ON THE RUNTIME LINE (PR 10, item 11): a figure pasted
+/// without its profile is half a figure. The word names the GATEWAY CRATE's
+/// profile — `cfg!(debug_assertions)` at the call site — and every runtime
+/// line ends with it: `runtime      : 8001010 · profile : release`. Since gate
+/// chore 1 the dependencies are built optimised in every profile
+/// (`[profile.dev.package."*"]` in the workspace manifest), so the decrypt
+/// curve and the baby-steps table run optimised under debug too, and the
+/// debug line says so: `profile : debug · dependencies optimised`. G0's
+/// tenfold figures (the table's 1.2 s against 26 s) are historical: they
+/// measured a debug build whose dependencies were not optimised.
 pub fn profile_line(debug: bool) -> String {
-    format!("profile : {}", if debug { "debug" } else { "release" })
+    format!(
+        "profile : {}",
+        if debug {
+            "debug · dependencies optimised"
+        } else {
+            "release"
+        }
+    )
 }
 
 /// A runtime line with the build profile on it.

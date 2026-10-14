@@ -8,6 +8,23 @@ resolver = "2"
 members = ["gateway"]
 
 # ═══════════════════════════════════════════════════════════════════════════
+# DEPENDENCIES OPTIMISED, OUR CODE IN DEBUG — gate chore 1 (A1).
+#
+# The crypto under `polymesh-dart` (arkworks, the curve trees, the
+# bulletproofs) ran at opt-level 0, and the tests warm the baby-steps table
+# first by design: 26 s a process under debug against 1.2 s optimised (G0,
+# PR 10 item 11). Most of CI's `cargo test` step, 845 s on run 38464396697,
+# was ~650 s of running, four binaries most of it. Every dependency is built
+# at opt-level 3, once, and cached; the gateway's own crate keeps opt-level 0
+# for fast compiles and whole backtraces. Nothing behaves differently; the
+# runtime line says which build it is (`profile : debug · dependencies
+# optimised`, boot.rs). A profile is honoured only in the workspace manifest,
+# which is this one.
+# ═══════════════════════════════════════════════════════════════════════════
+[profile.dev.package."*"]
+opt-level = 3
+
+# ═══════════════════════════════════════════════════════════════════════════
 # THE PATCH BLOCK — C59, and the single most expensive thing SPIKE-0001 learned.
 #
 # "The prover pins to the verifier by SHA, with that rev's patch block. The pin

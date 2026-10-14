@@ -49,6 +49,10 @@ if (!script) {
 const KILL_AFTER_MS = 10_000;
 const POLL_MS = 100;
 
+// THE SHELL'S `CHAIN_GATE_DATABASE` PASSES THROUGH, never defaulted (R-15, gate
+// chore 1): the child inherits this process's environment as it stands, and
+// nothing here names a database — the test suite refuses one the shell did not.
+//
 // `stdio: "inherit"` is the whole mechanism: nothing is captured, so nothing can
 // swallow a status on the way back. `detached: true` is the other half: the
 // child leads its own process group, so the whole tree under it can be

@@ -20,12 +20,24 @@ export function appPool(): Pool {
   return new Pool({ connectionString: url });
 }
 
+/**
+ * Every pool `ownerPool()` makes, kept so the suite's setup can count what a
+ * file left checked out and close what it left open (R-20, gate chore 1).
+ * PROCESS-GLOBAL, under a registered symbol, so the setup reads it without
+ * importing this module — an import there would load modules ahead of a
+ * file's own `vi.mock` — and a file's `vi.resetModules()` cannot hide a pool.
+ */
+const OWNER_POOLS = Symbol.for("fiamora.test.ownerPools");
+export const ownerPools: Set<Pool> = ((globalThis as Record<symbol, unknown>)[OWNER_POOLS] ??= new Set<Pool>()) as Set<Pool>;
+
 export function ownerPool(): Pool {
   const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) {
     throw new Error("MIGRATION_DATABASE_URL is not set — needed to seed fixtures.");
   }
-  return new Pool({ connectionString: url });
+  const pool = new Pool({ connectionString: url });
+  ownerPools.add(pool);
+  return pool;
 }
 
 export const TENANT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

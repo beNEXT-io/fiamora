@@ -1917,7 +1917,7 @@ const attestationEventReference = (attestationId) => `attestation:${attestationI
  *     LITERALS (addendum 1, ruling 15(c); `attestationRecord`), its sum
  *     computed here from the document — and its `AssetAttested`.
  */
-async function plantW2Rows(client, fixture, { report, one, settle, ours }) {
+async function plantW2Rows(client, fixture, { one, settle, ours }) {
   const { operators, people, assets, chain, ruleset } = fixture;
   const { w1, w2 } = chain;
   const asset = assets[chain.asset.asset];

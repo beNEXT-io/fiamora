@@ -8,10 +8,14 @@
 //! desk's fixture guard. This counts what remains of that namespace once
 //! `cargo test` has finished.
 //!
-//! COMPILED ONLY WITH `--features namespace-check`, and `pnpm chain:rust` runs
-//! it AFTER the bare `cargo test` — inside one `cargo test` there is no "after
-//! the suite" to stand on. Built without the feature, this binary is empty, as
-//! `harness_reject` is.
+//! COMPILED ONLY WITH `--features namespace-check`. Since gate chore 1 the gate
+//! builds once with every test feature (`cargo test --features
+//! harness,namespace-check`), so this binary runs once mid-suite — harmlessly,
+//! after the lib's own tests, which are the namespace's only planter — and
+//! then again as its own step on the same build (`… --test namespace_clean`),
+//! where "after the suite" is true: inside one `cargo test` there is no after
+//! to stand on, and the second invocation recompiles nothing. Built without the
+//! feature, this binary is empty, as `harness_reject` is without its own.
 //!
 //! THE CHECK IS BROADER THAN THE SWEEP (CLAUDE.md rule 3): the sweep deletes one
 //! lane's tenant at a time; this counts the whole `aa11bb00-` prefix in every

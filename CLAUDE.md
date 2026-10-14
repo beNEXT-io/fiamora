@@ -101,8 +101,11 @@ with the code. **And never run it while the founder drives a checkpoint** (rule
 **It is destructive, deliberately.** `db:replay` DROPS the local database's
 `public` and `drizzle` schemas and rebuilds them from `0000` — every local row
 goes, which is the point (evidence about a database that accumulated state is
-evidence about the accumulation). Run `pnpm test` or `pnpm smoke` for an ordinary
-check; run `pnpm chain` when the claim is about a chain. It also needs WebKit
+evidence about the accumulation). Run `CHAIN_GATE_DATABASE=fiamora_scratch pnpm
+test` with the scratch URLs, or `pnpm smoke`, for an ordinary check — the test
+suite is always a gate, and refuses before any file runs a database the shell
+did not name (R-15, gate chore 1); run `pnpm chain` when the claim is about a
+chain. It also needs WebKit
 installed for its last step (`pnpm exec playwright install webkit`), without
 which the chain fails at `smoke:webkit` for a missing dependency rather than a
 regression.
@@ -305,13 +308,11 @@ regression.
     `<script>` chunks cut wherever it flushed, and a regex over raw HTML passed
     twice and failed twice on identical code until the chunks were re-joined.
     Commit 22.
-31. **A GUARD THAT COMPARES A FETCHED BODY AGAINST A FILE NORMALISES THE
-    TRAILING NEWLINE.** `gh … --json body -q .body` appends one byte the stored
-    body does not contain (18763 against 18762, twice on #123); a raw-bytes
-    diff reports the tool's difference as the content's. Strip at most one
-    trailing `\n` from both sides, and prove both halves: one added byte must
-    not fail it, a changed column must. The DBML parity guard is the first
-    bound by it. Founder addition 3.
+31. **A GUARD THAT COMPARES A FETCHED BODY AGAINST A FILE READS THE
+    JSON-DECODED `body` FROM THE API.** The body is stored as sent, newline
+    included; `gh … -q .body` appends one byte of its own (18763 against 18762,
+    twice on #123; 26,289 against 26,288 on #139, whose stored body was the file
+    byte for byte). Founder addition 3, said right by gate chore 1.
 32. **A DRAFT IS `git add`ED BEFORE ITS GATE — THE TRACKED-FILE SCANS CANNOT
     SEE IT OTHERWISE.** The scans ask git what is in the repository
     (`trackedSourceFiles()`, `git ls-files`), so an untracked file is in no

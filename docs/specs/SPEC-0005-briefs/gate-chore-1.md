@@ -1,0 +1,61 @@
+# Gate chore 1 — the gate, faster and honest (13 October 2026, 22:2x BST, version 1; 1.1 at 22:3x — the baseline corrected from the finished run, and the measuring method; 1.2 at 22:4x — approved by the founder: *"I have read the brief… Let's get it done"*; two cautions added under *The loop*)
+
+**For the founder's approval, then the Builder · from the architect · SPEC-0005 · Milestone 3 · on `main` at `04326f2` (W3 merged) · a chore, not an increment: nothing a persona can see changes; what changes is how long the gate takes, what it refuses to skip, and one rule's wording**
+
+## Where it comes from
+
+Every increment since C1a has paid about twenty minutes of CI, and W3 — which touched nothing under `services/chain/` — paid it twice: 21 min 08 s on the branch and longer on `main`. The founder asked tonight whether the `chain-gateway` job could be pruned. It cannot be pruned and should not be: its 349 tests are the proof that the gateway still does what C54, PR 10 and PR 11 said. What it can be is built once, built right, and run only when its inputs moved. The register has carried the gate's other debts since 3 October: R-12 (two holes and a date), R-15 (the web suite's missing refusal of a live database), R-20 (a 5-second timeout that comes and goes), and since tonight rule 31's recipe, which disagrees by a byte with a body that ends in a newline. One chore, measured before and after.
+
+## One sentence
+
+The gate keeps every test it has, builds the Rust once with its dependencies optimised, runs the Rust job only when the Rust or the migrations changed, closes R-12's two holes and pins the image before the 19th, refuses to run the web suite against a database the gate did not name, measures R-20 rather than guessing at it, and says rule 31 the way the API actually behaves.
+
+## What changes, and the number each change is judged by
+
+**A · The `chain-gateway` job.** Measured on run 38464396697 (W3 on `main`, 13 Oct), the whole of it: the job **20 min 11 s** against `build-test`'s **8 min 18 s** — the chain job is the run's critical path, and the branch run before it (21 min 08 s) says this is the steady state, not a cold cache. Its first twelve steps sum to 297 s: *Make room on the runner* 133 s, the Rust cache restore 41 s, `cargo clippy --all-targets` 59 s, setup and the migration the rest. The remaining **≈914 s** is `cargo test` and the second compilation under `--features harness`; inside `cargo test` the `tests/vantage.rs` binary alone takes 142.5 s, two of its four tests each "running for over 60 seconds". The crate has no `[profile]` section, so polymesh-dart and the arkworks arithmetic under it run at opt-level 0 — the file itself says *the first decryption of a process builds the baby-steps table (26 s under debug, measured)*, and every test warms first by design.
+
+1. **Dependencies optimised, our code in debug.** In `services/chain/Cargo.toml`: `[profile.dev.package."*"] opt-level = 3`. The gateway's own crate keeps opt-level 0 (fast compiles, full backtraces); the crypto crates are built optimised once and cached. No behaviour changes. **Judged by:** `vantage.rs` from 142.5 s to under 15 s on the runner; `pnpm chain`'s `chain:rust` on the founder's Mac shorter than today's share of 6 min 31 s. The first run after the change is cold for the dependencies — one slow run on the branch, one on `main` (the branch does not save the cache) — and warm after.
+2. **One test build.** `cargo test` and `cargo test --features harness --test harness_reject` become one invocation that builds the test binaries once with every test feature on — `--features harness,namespace-check` if the namespace check is offline (R-12's second hole, see B), else `--features harness` with the namespace check its own step on the same build. Locally, `chain:rust` runs three `cargo test`s today (plain, `namespace-check`, `harness`); it becomes the same one. **Judged by:** one compile in the CI log where there were two; the harness test and the namespace test both present in the one run's output.
+3. **Make room, measured and off the critical path.** The step prints `df -h /` before and after; with one build instead of two the pressure that justified it (the SIGBUS of 22–26 September) halves. Keep the deletions the measurement justifies, run them in the background at the top of the job (`&`), and `wait` before the test step. **Judged by:** the step's own time off the path; `df` after the tests with headroom stated in the PR body.
+4. **The Rust job runs when its inputs moved.** A paths filter on the `chain-gateway` job: `services/chain/**`, `apps/web/drizzle/**` (a migration can touch the chain role's grants — 0060 did), `.github/workflows/ci.yml`, `pnpm-lock.yaml`; and always on `main`. Nothing a desk increment touches wakes it. **Judged by:** this chore's own PR runs the job (it touches the workflow and the crate); the next desk PR shows it skipped, and that PR's wall time is the TypeScript job's alone.
+5. **The image pinned: `ubuntu-24.04`** on both jobs, before `ubuntu-latest` becomes 26.04 on 19 October (R-12's date). Re-proving on 26 is a later, deliberate step, not a surprise.
+
+**B · R-12's two holes.** `scripts/*.mts` are in no `typecheck` (`apps/web/tsconfig.json`'s include is `**/*.ts` and `**/*.tsx`), which is how `raised.detail` survived to C3 — add `**/*.mts` to the include and fix what it finds. The namespace check (`cargo test --features namespace-check --test namespace_clean`) runs locally only — it joins CI inside A2's one build if it is offline; if it needs a node, it stays local and the brief says why in the workflow's comment.
+
+**C · R-15 — the web suite refuses a database the gate did not name.** A bare `pnpm test` against `.env`'s database plants every world's rows, and `reads.test.ts` runs `delete from chain_service_status` wherever it runs. Mirror the chain's rule 5(g): the suite's global setup reads `CHAIN_GATE_DATABASE` and refuses, in one sentence and before any file runs, when the database the URL names is not it; the local `pnpm chain` already names `fiamora_scratch` through the gate, CI names `fiamora`. The founder's `fiamora` is never named by any gate. **Judged by:** a decoy — the suite started with a URL naming another database exits red with the sentence and writes nothing (a count before and after).
+
+**D · R-20 — measured, then the smallest fix.** The 5-second timeout in `mediation.test.ts (c)` (and twice elsewhere in W2) has appeared seven times across W1 and W2, each after a different file, never alone, never on rerun; the suspicion is a client a previous file left open. The chore adds what measures it: vitest's slowest-tests report in every gate's output, and an after-each-file assertion that the pool is idle (connections returned) naming the file that left one open. If the measurement names the leak, close it in the same chore; if it does not, raise the three known tests' timeout to 15 s with R-20 narrowed to what was measured. No guessing in either direction.
+
+**E · Rule 31, said right.** `gh … -q .body` appends a newline the stored body may already end with; the strip-one-newline recipe then disagrees by a byte. The rule's new text: *compare the JSON-decoded `body` from the API against the file; the body is stored as sent, newline included.* The DBML parity guard is unaffected (it compares files, not a fetched body).
+
+## What is out
+
+R-19 (the hand scripts' platform path) and R-23 (a `chain_jobs` row left `running` by a dead process) are gateway and script changes, not gate changes — chain chore 2's, with R-14 and R-16. No test is deleted, weakened, or marked ignored. The gateway's source under `services/chain/gateway/src` is untouched; the Builder never runs `cargo build` of the binary on a branch — the tests under `pnpm chain` are the only Rust the Builder runs, and `serve` stays the founder's one signer. Nothing in `apps/web/src` changes except what R-15's setup and R-12's typecheck require. Nothing under `docs/gates/`.
+
+## The paperwork that rides in the first commit
+
+The charter's erratum **0.2.14**: §17 **R-12 closed — gate chore 1** (the include, the namespace check's fate, the pin), **R-15 closed**, **R-20** either closed with the measured cause or narrowed to the measurement and the raised timeout, the status line through W3 (`04326f2`); CLAUDE.md rule 31 reworded as E; this brief filed at `docs/specs/SPEC-0005-briefs/gate-chore-1.md` byte for byte.
+
+## What the Builder writes first — red
+
+(a) a `.mts` file with a deliberate type error, red under `pnpm typecheck` once the include is widened, then removed; (b) R-15's decoy: the suite started with a URL naming another database, red with the sentence and nothing written; (c) R-20's pool-idle assertion, red against a test that deliberately leaves a client open, then that test removed; (d) the workflow cannot be red locally — its proof is the PR's own CI run, read step by step.
+
+## The loop
+
+Branch `spec-0005/gate-chore-1` from `main` at `04326f2`. Conventional commits, signed off, the two trailers. Red first for (a)–(c); `pnpm gate` green before every code commit is reported; `pnpm chain` as one object before the PR, **its `chain:rust` time reported against today's**. The PR body carries the before-and-after of the gate: run 38464396697's step times (the baseline, read with the command below) beside the chore's PR run and its `main` run, the same command, the same columns. The founder's walk is a reading, not a click: the two timing tables, the `df` lines, the one compile, and C's refusal tried once by hand. The dev-server handover before `pnpm chain`, as always.
+
+The measuring, for the founder. On run 38464396697 the jobs endpoint returned no timestamps for the chain job's steps from `cargo test` onward although they had completed (`gh` renders the missing value as the year 0001), while `build-test`'s steps all carried them — so the **job totals** come from the command below and are the reliable figure, and **step durations** are read from the Actions page's step list, which shows each one (the PDF of 13 October is the form), with `gh run view <run id> --log` — every line timestamped — as the tie-breaker:
+
+```
+gh run view <run id> --json jobs --jq '.jobs[] | "\(.name)\t\(.conclusion)\t\(((.completedAt|fromdateiso8601) - (.startedAt|fromdateiso8601)))s"'
+```
+
+The baseline is run 38464396697, pasted by the founder on 13 October: `build-test` **498 s** (its own slowest steps `pnpm test` 117 s, `smoke:https` 113 s, `smoke` 111 s, `build` 64 s), `chain-gateway` **1,211 s** (the first twelve steps 297 s; `cargo test` and the harness build ≈914 s). The chore's PR run and its `main` run are read the same way, in the same two tables.
+
+**Two cautions, said before the build so nobody is surprised.** *First:* the branch does not save the Rust cache (`save-if` is `main` only, on purpose), and the profile change gives every dependency a new fingerprint — so **every CI run on the chore's own branch is cold**, compiling the fork set at opt-level 3, which takes longer than today's debug build. The chore's PR runs may be slower than the baseline, not faster; that is expected and is not a finding. The payoff is measured on `main`: the merge run is cold once and saves the cache, and the warm figure comes from a rerun of that same `main` run (`gh run rerun <id>`), which restores what it just saved — or from the next increment's merge. A1 is judged on the warm `main` run, not on the branch. *Second:* the paths filter must be **job-level** (a paths-filter step and an `if:` on the job), never a workflow-level `on.paths` — a job skipped by `if:` still reports to the PR as skipped, which branch protection accepts, while a workflow that never runs reports nothing and a required check would block the merge forever. The Builder's reading says whether `chain-gateway` is a required check today.
+
+## Size
+
+≈300–450 lines — the profile block 3; the workflow ≈60 changed; the include 1 and whatever it finds; R-15's setup and decoy ≈80; R-20's reporter and assertion ≈90; rule 31 ≈8; the erratum ≈20 — no migration, half a Builder day plus two CI runs to measure; the estimate to be corrected by the merge, as always.
+
+*— the architect, 13 October 2026, 22:2x BST*

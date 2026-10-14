@@ -13,6 +13,47 @@ concurrency:
 
 jobs:
   # ═══════════════════════════════════════════════════════════════════════
+  # WHAT MOVED (gate chore 1, the order's §4.6). The chain job below runs on
+  # `main` always, and on a pull request only when one of its inputs moved:
+  # the crate, the migrations (a migration can touch the chain role's grants —
+  # 0060 did), the two web files the Rust tests read (`instances.json`, by
+  # tests/instance_contract.rs 27; the job-row fixture, by src/jobs.rs 472),
+  # what its own setup reads (`.nvmrc`, both package.json files, the drizzle
+  # config, the lockfile), and this workflow. A JOB-LEVEL `if:` reading this
+  # job's output, never a workflow-level `on.paths`: a job skipped by `if:`
+  # still reports to the pull request (as skipped, which a required check
+  # accepts), while a workflow that never runs reports nothing at all.
+  # `build-test` is untouched by the filter.
+  # ═══════════════════════════════════════════════════════════════════════
+  changes:
+    # PINNED (gate chore 1, R-12): `ubuntu-latest` becomes Ubuntu 26.04 on 19
+    # October 2026. Re-proving on 26.04 is a later, deliberate step, not a
+    # surprise on a Monday.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'services/chain/**'
+              - 'apps/web/drizzle/**'
+              - 'apps/web/src/modules/chain/instances.json'
+              - 'apps/web/src/modules/chain/__tests__/fixtures/job-row.json'
+              - '.nvmrc'
+              - 'package.json'
+              - 'apps/web/package.json'
+              - 'apps/web/drizzle.config.ts'
+              - 'pnpm-lock.yaml'
+              - '.github/workflows/ci.yml'
+
+  # ═══════════════════════════════════════════════════════════════════════
   # The Custody & Chain Gateway (SPEC-0004 PR 3). A separate job, in parallel
   # with the TypeScript one, because they share nothing and a Rust cold build
   # has no business delaying `pnpm test`.
@@ -27,7 +68,12 @@ jobs:
   # dependency resolution, not a test dialling a chain.
   # ═══════════════════════════════════════════════════════════════════════
   chain-gateway:
-    runs-on: ubuntu-latest
+    needs: changes
+    if: github.ref == 'refs/heads/main' || needs.changes.outputs.rust == 'true'
+    # PINNED (gate chore 1, R-12): `ubuntu-latest` becomes Ubuntu 26.04 on 19
+    # October 2026. Re-proving on 26.04 is a later, deliberate step, not a
+    # surprise on a Monday.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: services/chain
@@ -91,11 +137,26 @@ jobs:
       # test binary `cargo test` just built. So: the image's unused toolchains
       # removed before the cache is restored, and `df -h /` printed at the
       # points that matter, so the next fault is measured rather than read.
-      - name: Make room on the runner, and say how much there is
+      #
+      # IN THE BACKGROUND, WITH A MARKER (gate chore 1, the order's §4.5). The
+      # deletions took 133 s on the critical path (run 38464396697). They now
+      # run in a background subshell that sizes each directory before removing
+      # it, writes its lines to /tmp/made-room.log and touches /tmp/made-room
+      # when done; this step exits at once. A step's `wait` cannot reach another
+      # step's child, so the step before the first cargo step polls for the
+      # marker instead. The `du` lines are what the next chore drops directories
+      # by.
+      - name: Make room on the runner, in the background, and say how much there is
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
+          (
+            for dir in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL; do
+              sudo du -sh "$dir" 2>/dev/null || echo "absent  $dir"
+              sudo rm -rf "$dir"
+            done
+            df -h /
+            touch /tmp/made-room
+          ) > /tmp/made-room.log 2>&1 &
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: services/chain
@@ -118,23 +179,37 @@ jobs:
           MIGRATION_DATABASE_URL=postgres://fiamora:fiamora_ci@localhost:5432/fiamora pnpm db:migrate
           PGPASSWORD=fiamora_ci psql -h localhost -U fiamora -d fiamora \
             -c "ALTER ROLE fiamora_chain PASSWORD 'fiamora_chain_ci';"
+      # THE MARKER, up to 240 s, then on regardless: the room is a courtesy, not a gate.
+      - name: Wait for the room, and say what it was worth
+        run: start=$SECONDS; for i in $(seq 240); do [ -f /tmp/made-room ] && break; sleep 1; done; echo "waited $((SECONDS - start)) s; marker $([ -f /tmp/made-room ] && echo present || echo absent)"; cat /tmp/made-room.log 2>/dev/null; df -h /
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features harness,namespace-check -- -D warnings
       # Includes the `compile_fail` doctests that carry C3 — the two key classes
       # cannot be passed to each other's constructors, which is a claim only the
       # compiler can make and only a doctest can watch fail.
+      #
+      # ONE TEST BUILD, EVERY TEST FEATURE (gate chore 1, the order's §4.2): the
+      # gate's spawns run the harness-enabled binary; the feature adds commands
+      # and changes no shipped one; the production configuration is compiled by
+      # clippy and shipped by the founder's own build on `main`. (Clippy's
+      # compile has every feature on; with no `cfg(not(feature))` in the crate,
+      # it is a superset of the default one.)
       - run: df -h /
-      - run: cargo test
-      # THE HARNESS IS TESTED TOO, under its feature — `mediator-reject --force`
-      # is offline-provable and would otherwise be code the gate never compiles.
+      - run: cargo test --features harness,namespace-check
+      # R-2's COUNT, AFTER THE SUITE (gate chore 1, §4.1). The same features as the
+      # step above, so nothing recompiles; `namespace_clean` ran once mid-suite,
+      # harmlessly, and runs here again where "after the suite" is true.
       - run: df -h /
-      - run: cargo test --features harness --test harness_reject
+      - run: cargo test --features harness,namespace-check --test namespace_clean
       - name: Disk after
         if: always()
         run: df -h /
 
   build-test:
-    runs-on: ubuntu-latest
+    # PINNED (gate chore 1, R-12): `ubuntu-latest` becomes Ubuntu 26.04 on 19
+    # October 2026. Re-proving on 26.04 is a later, deliberate step, not a
+    # surprise on a Monday.
+    runs-on: ubuntu-24.04
     # RLS cannot be exercised against a mock, and cannot be exercised as a
     # superuser either (ADR-0010) — so the substrate tests need a real database
     # and a real least-privilege role.
