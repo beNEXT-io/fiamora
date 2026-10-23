@@ -153,6 +153,10 @@ function profile(html: string): string {
 }
 /** The menu's words and sections — the menu with its profile block taken out. */
 const menu = (html: string) => nav(html).replace(profile(html), "");
+/** The class tokens of the first element the pattern opens — a mark's look, read off the markup. */
+const looks = (html: string, opening: RegExp): string[] => (opening.exec(html)?.[1] ?? "").split(/\s+/).filter(Boolean);
+/** A ground of its own: an unprefixed background token (`bg-…`), not a hover's (`hover:bg-…`). */
+const tinted = (tokens: readonly string[]) => tokens.some((token) => token.startsWith("bg-"));
 /** The working pane: everything after the menu. */
 const pane = (html: string) => html.slice(html.indexOf("</nav>") + "</nav>".length);
 
@@ -219,6 +223,10 @@ describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it
       expect(anchors(menu(html)), page).toEqual(words4(2).filter((_, j) => j !== i));
       expect(menu(html), page).toMatch(/aria-current="page"/);
       expect(menu(html), page).not.toMatch(/aria-current="true"/);
+      // WHERE YOU ARE (addendum 2): the page's word tinted and bold.
+      const here = looks(menu(html), /<span aria-current="page"[^>]*class="([^"]*)"/);
+      expect(here, page).toContain("font-semibold");
+      expect(tinted(here), `${page}: the page's word carries a ground of its own`).toBe(true);
     }
     // An asset, an offering, an order: beneath Issuance for the owner — every word a link, Issuance marked.
     for (const page of [`assets/${W.assets.a.id}`, `offerings/${W.offerings.a.id}`, `orders/${W.orders.oA1.id}`]) {
@@ -226,6 +234,11 @@ describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it
       expect(anchors(menu(html)), page).toEqual(words4(2));
       expect(menu(html), page).not.toMatch(/aria-current="page"/);
       expect(menu(html), page).toMatch(new RegExp(`<a[^>]*href="${at(HALFORD.slug, "issuance")}"[^>]*aria-current="true"[^>]*>|<a[^>]*aria-current="true"[^>]*href="${at(HALFORD.slug, "issuance")}"`));
+      // THE WAY BACK, NOT WHERE YOU ARE (addendum 2): the section's word bold, with no ground of its own —
+      // two marks, not one, so a page beneath Issuance never reads as the issuance page.
+      const back = looks(menu(html), /<a[^>]*aria-current="true"[^>]*class="([^"]*)"/);
+      expect(back, page).toContain("font-semibold");
+      expect(tinted(back), `${page}: Issuance beneath a page is tinted as if it were the page`).toBe(false);
     }
   });
 

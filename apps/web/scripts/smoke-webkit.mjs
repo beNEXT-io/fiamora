@@ -229,6 +229,11 @@ async function assertHardenedSessionCookie(page) {
  * smoke` reads its rows from the markup, where they sit open or closed. On
  * the Desk sign-in lands on: closed at first, Sign out hidden; one click on
  * the summary, and it is open with this operator ticked and Sign out inside.
+ *
+ * AND IT FLOATS (addendum 2): the menu's current word, *Desk*, measured where
+ * the engine lays it out before the click and after — it must not move — and
+ * the open panel's box must lie over it, layered on the menu rather than
+ * pushing it down.
  */
 async function assertProfileOpens(page) {
   // THE TICK, READ FROM ITS HOME (rule 30): a renamed constant fails here rather than matching nothing.
@@ -243,13 +248,26 @@ async function assertProfileOpens(page) {
   const signOut = menu.locator('form[action="/api/auth/sign-out"] button');
   assert(!(await details.evaluate((element) => element.open)), "the profile block is open before anyone opens it");
   assert(!(await signOut.isVisible()), "Sign out shows with the profile block closed");
+  const here = menu.locator('[aria-current="page"]').first();
+  const before = await here.boundingBox();
+  assert(before, "the menu's current word has no box on the Desk");
   await summary.click();
   assert(await details.evaluate((element) => element.open), "clicking the profile's summary did not open it in WebKit");
   const current = details.locator('[aria-current="true"]');
   assert(await current.isVisible(), "the open profile block shows no current operator");
   assert(((await current.textContent()) ?? "").endsWith(tick), "the open profile block's current operator carries no tick");
   assert(await signOut.isVisible(), "the open profile block shows no Sign out");
-  log("the profile block opens in WebKit by its summary, no script — this operator ticked, Sign out inside");
+  const after = await here.boundingBox();
+  assert(
+    after && Math.abs(after.y - before.y) < 0.5 && Math.abs(after.x - before.x) < 0.5,
+    `the menu moved when the profile block opened: its current word was at y=${before.y}, now y=${after?.y}`,
+  );
+  const panel = await details.locator(":scope > div").boundingBox();
+  assert(
+    panel && panel.y < before.y + before.height && panel.y + panel.height > before.y,
+    "the open profile panel does not lie over the menu's words — it is not layered on the menu",
+  );
+  log("the profile block opens in WebKit by its summary, no script — this operator ticked, Sign out inside, laid over the menu, nothing moved");
 }
 
 async function assertSignedInSurface(page) {

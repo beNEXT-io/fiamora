@@ -83,7 +83,9 @@ export interface Profile {
 /**
  * How a word is marked, from the pathname alone (§3): the page itself is
  * TEXT, `aria-current="page"`; a section's word on a page beneath it stays a
- * LINK, `aria-current="true"`; anything else is a plain link.
+ * LINK, `aria-current="true"`; anything else is a plain link. The two marks
+ * LOOK different too (addendum 2): the page tinted and bold — where you are;
+ * the section's word bold only — the way back, not where you are.
  */
 function markOf(word: MenuWord, current: string | null): "page" | "beneath" | null {
   if (current === null) return null;
@@ -92,7 +94,10 @@ function markOf(word: MenuWord, current: string | null): "page" | "beneath" | nu
 }
 
 const ROW = "block rounded px-2 py-1";
-const MARKED = `${ROW} bg-neutral-200 font-semibold`;
+/** The page itself: tinted and bold. */
+const CURRENT = `${ROW} bg-neutral-200 font-semibold`;
+/** A section's word beneath the page: bold, no tint — a link like the others, hover and all. */
+const BENEATH = `${ROW} font-semibold hover:bg-neutral-200`;
 
 /**
  * THE SIDE MENU (desk chore 3, §1–§4), down the left of every page under the
@@ -108,7 +113,11 @@ const MARKED = `${ROW} bg-neutral-200 font-semibold`;
  * layout whose segment did not change; W3's order §2).
  *
  * THE PROFILE BLOCK IS A NATIVE `<details>` — no client JavaScript on a desk
- * page: the browser opens and closes it. Inside, who the person is, their role
+ * page: the browser opens and closes it. Its panel FLOATS (addendum 2): the
+ * `<details>` is the anchor and the panel is laid over the menu beneath the
+ * summary, so nothing in the menu moves when it opens. It closes by the click
+ * that opened it or by the next navigation; closing on a click elsewhere would
+ * need a script, which a desk page does not carry. Inside, who the person is, their role
  * here, the operators they stand in — this one text with a tick, every other
  * a plain anchor to its Desk, the switch a navigation — and *Sign out*: a
  * plain form naming the route, not a server action, so there is nothing for
@@ -118,7 +127,7 @@ const MARKED = `${ROW} bg-neutral-200 font-semibold`;
 export function ShellMenu({ sections, current, profile }: { sections: readonly MenuSection[]; current: string | null; profile: Profile }) {
   return (
     <nav aria-label="Menu" className="flex w-60 shrink-0 flex-col gap-4 bg-neutral-100 p-4 text-sm">
-      <details className="rounded">
+      <details className="relative">
         <summary aria-label={SHELL_WORDS.profile} className="flex cursor-pointer list-none items-center justify-between gap-2 rounded px-2 py-1 hover:bg-neutral-200">
           <span className="min-w-0">
             <span className="block truncate text-xs text-neutral-600">{profile.operator}</span>
@@ -128,7 +137,7 @@ export function ShellMenu({ sections, current, profile }: { sections: readonly M
             <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
           </svg>
         </summary>
-        <div className="mt-2 flex flex-col gap-3 rounded border border-neutral-300 bg-white p-3">
+        <div className="absolute left-0 top-full z-10 mt-1 flex w-64 flex-col gap-3 rounded border border-neutral-300 bg-white p-3 shadow-lg">
           <div>
             {profile.name ? <p className="font-semibold">{profile.name}</p> : null}
             <p className="text-neutral-600">{profile.email}</p>
@@ -170,11 +179,11 @@ export function ShellMenu({ sections, current, profile }: { sections: readonly M
               return (
                 <li key={word.href}>
                   {mark === "page" ? (
-                    <span aria-current="page" className={MARKED}>
+                    <span aria-current="page" className={CURRENT}>
                       {word.text}
                     </span>
                   ) : mark === "beneath" ? (
-                    <a href={word.href} aria-current="true" className={MARKED}>
+                    <a href={word.href} aria-current="true" className={BENEATH}>
                       {word.text}
                     </a>
                   ) : (
