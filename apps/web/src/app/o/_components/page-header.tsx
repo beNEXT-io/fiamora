@@ -6,8 +6,9 @@ import { type Crumb, Crumbs } from "./crumbs";
  * if one draws; then a row with the page's one `h1` and, beside it, its
  * status as a word in a pill (the Desk's pill), the page's actions at the
  * row's right; then the facts beneath. It draws only what it is given — no
- * crumb without a trail that draws (`Crumbs`' one-link rule), no pill
- * without a status, no facts line without facts. One `h1` a page: the shell
+ * crumb for an empty trail (`Crumbs`: the ancestors, every step a link, never
+ * the page's own name, which is the `h1`), no pill without a status, no facts
+ * line without facts. One `h1` a page: the shell
  * draws none.
  */
 export function PageHeader({

@@ -87,26 +87,26 @@ export async function offeringAt(desk: Desk, offeringId: string): Promise<Offeri
   };
 }
 
+/** Which of the two orders pages a trail leads to: an offering's own, or one of its orders. */
+export type OfferingPage = "offering" | "order";
+
 /**
- * THE TRAIL BELOW THE SECTION (desk chore 3, §5), which the page's header
- * takes as its crumb. For the owner or an admin an offering sits beneath
- * Issuance in the menu, so an offering's trail is the offering alone — one
- * step, which draws nothing — and an order's is *the offering › the order*.
- * For the issuer seat, whose menu has no Issuance and whose YOUR ASSETS the
- * layout cannot mark here, the asset leads: *the asset › the offering*,
- * *the asset › the offering › the order*. On an order's page the offering is
- * a link; `Crumbs` decides what draws.
+ * THE PAGE'S ANCESTORS BELOW ITS SECTION (desk chore 3, §5 and addendum 1),
+ * which the page's header takes as its crumb — every step a link, and never
+ * the page itself, whose name is its heading. For the owner or an admin an
+ * offering sits beneath Issuance in the menu, so an offering's page has no
+ * ancestor there (`[]`, no crumb) and an order's has its offering. For the
+ * issuer seat, whose menu has no Issuance and whose YOUR ASSETS the layout
+ * cannot mark here, the asset leads: the asset on an offering's page, the
+ * asset and the offering on an order's.
  *
  * It replaces desk chore 1's `OfferingCrumbs`, which drew *Desk › Issuance ›*
- * or *Desk › the asset ›* ahead of the same steps: the header draws the
- * trail now, so the component had no caller left.
+ * or *Desk › the asset ›* ahead of the page's own name: the header draws the
+ * trail now, and the name once, as the title.
  */
-export function offeringTrail(at: OfferingAt, offeringId: string, order?: string): Crumb[] {
-  const offering: Crumb =
-    order === undefined ? { text: at.offering.name } : { text: at.offering.name, href: `${at.operatorAt}/offerings/${offeringId}` };
-  return [
-    ...(at.holdsOperator ? [] : [{ text: at.offering.assetName, href: `${at.operatorAt}/assets/${at.offering.assetId}` }]),
-    offering,
-    ...(order === undefined ? [] : [{ text: order }]),
-  ];
+export function offeringTrail(at: OfferingAt, offeringId: string, page: OfferingPage): Crumb[] {
+  const asset: Crumb[] = at.holdsOperator
+    ? []
+    : [{ text: at.offering.assetName, href: `${at.operatorAt}/assets/${at.offering.assetId}` }];
+  return page === "order" ? [...asset, { text: at.offering.name, href: `${at.operatorAt}/offerings/${offeringId}` }] : asset;
 }

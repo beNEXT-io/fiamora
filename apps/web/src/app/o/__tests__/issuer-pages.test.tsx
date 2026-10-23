@@ -49,16 +49,16 @@
  * another operator's, in the same browser, nothing, the cookie left alone
  * (the order §4.11). The cookie store is stood in for by a jar for that.
  *
- * DESK CHORE 3 (the order §5, §7): each page's head is `PageHeader` — its
- * one `h1`, a status beside it where the page has one, its facts beneath —
- * and the crumb begins below the section, drawing only where a level sits
- * between the section and the page. So Issuance and Marketplaces have no
- * crumb and no body link to each other or to the Desk (those are the menu's
- * words); an offering's page has none for the owner or an admin and *the
- * asset ›* for the seat-only issuer; an order's page has *the offering ›*,
- * or *the asset › the offering ›*, with the order's own words as its title
- * and its status in a pill beside them. *← Issuance* and *← Orders* go; the
- * act-links stay.
+ * DESK CHORE 3 (the order §5, §7; addendum 1): each page's head is
+ * `PageHeader` — its one `h1`, a status beside it where the page has one, its
+ * facts beneath — and the crumb is the page's ANCESTORS below its section,
+ * every step a link; the page's own name appears once, as its heading. So
+ * Issuance and Marketplaces have no crumb and no body link to each other or to
+ * the Desk (those are the menu's words); an offering's page has none for the
+ * owner or an admin and *the asset* for the seat-only issuer; an order's page
+ * has *the offering*, or *the asset › the offering*, above the order's own
+ * words as its title and its status in a pill beside them. *← Issuance* and
+ * *← Orders* go; the act-links stay.
  *
  * This file's own namespace (rule 27): ids `dc1a9e5e-…`, slugs `dc1-pages-…`,
  * addresses `…@dc1-pages.invalid`, names beginning `DC1 Pages`.
@@ -426,10 +426,12 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       }
     });
 
-    it("(b) the issuer seat on the offering's asset is admitted — its crumb is the asset ›, and nothing on the page leads to the issuance page", async () => {
+    it("(b) the issuer seat on the offering's asset is admitted — its crumb is the asset, a link; the offering's name once, as its heading; nothing on the page leads to the issuance page", async () => {
       const html = await offering("issuer", OFFERING.x);
       const said = words(html);
-      expect(said.slice(0, 4)).toEqual([ASSET_NAME.x, ASSET_WORDS.crumb, OFFERING_NAME.x, OFFERING_NAME.x]);
+      // THE CRUMB IS THE ANCESTORS (addendum 1): the asset, then the heading — the page never names itself twice.
+      expect(said.slice(0, 2)).toEqual([ASSET_NAME.x, OFFERING_NAME.x]);
+      expect(said.filter((line) => line === OFFERING_NAME.x)).toHaveLength(1);
       expect(html).toMatch(new RegExp(`<h1[^>]*>${OFFERING_NAME.x}</h1>`));
       expect(said).toContain(EMAIL.investor);
       const links = anchors(html);
@@ -459,11 +461,11 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
         const html = await order(person, ORDER.x);
         const said = words(html);
         for (const heading of ["Verdict", "Ledger", "Events"]) expect(said, `${person}: ${heading}`).toContain(heading);
-        // THE TRAIL BY WHO HOLDS WHAT: the offering ›, or the asset › the offering ›; the order's own words its last step and its title.
-        const trail = person === "issuer"
-          ? [ASSET_NAME.x, ASSET_WORDS.crumb, OFFERING_NAME.x, ASSET_WORDS.crumb, evidenceLine]
-          : [OFFERING_NAME.x, ASSET_WORDS.crumb, evidenceLine];
+        // THE TRAIL BY WHO HOLDS WHAT, ANCESTORS ONLY (addendum 1): the offering, or the asset › the offering —
+        // each a link — then the order's own words once, as the title, its status beside them.
+        const trail = person === "issuer" ? [ASSET_NAME.x, ASSET_WORDS.crumb, OFFERING_NAME.x] : [OFFERING_NAME.x];
         expect(said.slice(0, trail.length + 2), person).toEqual([...trail, evidenceLine, "submitted"]);
+        expect(said.filter((line) => line === evidenceLine), person).toHaveLength(1);
         expect(html, person).toMatch(new RegExp(`<h1[^>]*>${evidenceLine}</h1>`));
         expect(html.match(/<h1\b/g), person).toHaveLength(1);
         // THE STATUS IN A PILL BESIDE THE TITLE, after the h1 and before the facts.

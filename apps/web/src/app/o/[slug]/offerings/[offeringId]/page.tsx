@@ -18,9 +18,9 @@ import { ISSUER_WORDS } from "../../../_components/words";
  * under the desk and lands on `notFound()`, as every refusal does. An admitted
  * reader's offering with no orders is a page that says so (addendum 1, item 8).
  *
- * ITS HEAD (desk chore 3, §5): the offering's name; for the issuer seat the
- * crumb *the asset ›* above it, for the owner or an admin none — the offering
- * sits one level below Issuance in their menu. *Orders* is a section beneath.
+ * ITS HEAD (desk chore 3, §5; addendum 1): the offering's name, once; for
+ * the issuer seat the crumb *the asset* above it, a link, for the owner or an
+ * admin none — the offering sits one level below Issuance in their menu. *Orders* is a section beneath.
  *
  * A route rather than a section on the issuance page: this is a list per
  * offering, and the issuance page is already five sections about creating
@@ -47,7 +47,7 @@ export default async function OfferingOrdersPage({
 
   return (
     <main className="flex flex-col gap-4">
-      <PageHeader crumb={offeringTrail(at, offeringId)} title={at.offering.name} />
+      <PageHeader crumb={offeringTrail(at, offeringId, "offering")} title={at.offering.name} />
       <h2 className="text-lg font-semibold tracking-tight">Orders</h2>
       {page.rows.length === 0 ? <p className="text-sm text-neutral-600">{ISSUER_WORDS.noOrders}</p> : null}
 

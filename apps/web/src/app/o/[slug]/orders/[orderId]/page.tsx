@@ -29,8 +29,10 @@ import { ISSUER_WORDS } from "../../../_components/words";
  * offering's asset read under it too (`readOffering`); and the reader the
  * owner, an admin, or the issuer seat on that asset (`admitted`). A foreign,
  * missing or ill-formed `orderId`, and every refusal, is the one
- * `notFound()`. Its crumb by what the reader holds (`offeringTrail`, desk
- * chore 3): *the offering ›*, or *the asset › the offering ›*, then the order.
+ * `notFound()`. Its crumb is its ancestors by what the reader holds
+ * (`offeringTrail`, desk chore 3 and its addendum 1): *the offering*, or *the
+ * asset › the offering*, each a link — and the order's own words once, as the
+ * title.
  *
  * A RETURNED ORDER SHOWS BOTH GROUPS (SPEC-0005 W1, addendum 4 #2): a person's
  * refusal after acceptance posts the acceptance's mirror under
@@ -100,10 +102,10 @@ export default async function OrderEvidencePage({
 
   return (
     <main className="flex flex-col gap-6">
-      {/* THE PAGE'S HEAD (desk chore 3, §5): the order's own words as its title
-          and its crumb's last step, its status in a pill beside them; the
-          trail by what the reader holds. The facts beneath, unchanged. */}
-      <PageHeader crumb={offeringTrail(at, order.offeringId, title)} title={title} status={order.status} />
+      {/* THE PAGE'S HEAD (desk chore 3, §5; addendum 1): the order's own words
+          as its title, once, its status in a pill beside them; above, its
+          ancestors by what the reader holds. The facts beneath, unchanged. */}
+      <PageHeader crumb={offeringTrail(at, order.offeringId, "order")} title={title} status={order.status} />
 
       <section className="flex flex-col gap-1">
         <p className="text-sm text-neutral-600">
