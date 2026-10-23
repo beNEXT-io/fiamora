@@ -113,11 +113,10 @@ export const ASSET_WORDS = {
  * or an admin (the words beneath them are `ISSUER_WORDS`'), *Your assets* for
  * everyone else. The profile block's words: its summary's label, the
  * operators' heading and *Sign out*, written here once (moved from
- * `desk-header.tsx`). `inbox` goes with the Inbox (desk chore 3, commit 3).
+ * `desk-header.tsx`). W3's *Inbox* went with the Inbox, which the Desk absorbed.
  */
 export const SHELL_WORDS = {
   desk: ASSET_WORDS.desk,
-  inbox: "Inbox",
   issuanceSection: "Issuance",
   marketplacesSection: "Marketplaces",
   yourAssets: "Your assets",
