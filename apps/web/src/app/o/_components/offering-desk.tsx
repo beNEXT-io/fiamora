@@ -11,9 +11,8 @@ import {
   readOffering,
   resolveDesk,
 } from "@/modules/platform";
-import { Crumbs } from "./crumbs";
-import { admitted, issuanceAt } from "./operator-form";
-import { ASSET_WORDS, ISSUER_WORDS } from "./words";
+import type { Crumb } from "./crumbs";
+import { admitted } from "./operator-form";
 
 /**
  * THE TWO ORDERS PAGES' COMMON GROUND (desk chore 1): an offering's orders and
@@ -89,23 +88,25 @@ export async function offeringAt(desk: Desk, offeringId: string): Promise<Offeri
 }
 
 /**
- * *Desk › Issuance › the offering* for the owner or an admin; *Desk › the
- * asset › the offering* for the issuer seat, to whom the issuance page would
- * say no. On an order's page the offering is a link and the order follows.
+ * THE TRAIL BELOW THE SECTION (desk chore 3, §5), which the page's header
+ * takes as its crumb. For the owner or an admin an offering sits beneath
+ * Issuance in the menu, so an offering's trail is the offering alone — one
+ * step, which draws nothing — and an order's is *the offering › the order*.
+ * For the issuer seat, whose menu has no Issuance and whose YOUR ASSETS the
+ * layout cannot mark here, the asset leads: *the asset › the offering*,
+ * *the asset › the offering › the order*. On an order's page the offering is
+ * a link; `Crumbs` decides what draws.
+ *
+ * It replaces desk chore 1's `OfferingCrumbs`, which drew *Desk › Issuance ›*
+ * or *Desk › the asset ›* ahead of the same steps: the header draws the
+ * trail now, so the component had no caller left.
  */
-export function OfferingCrumbs({ at, offeringId, order }: { at: OfferingAt; offeringId: string; order?: string }) {
-  return (
-    <Crumbs
-      trail={[
-        { text: ASSET_WORDS.desk, href: `${at.operatorAt}/desk` },
-        at.holdsOperator
-          ? { text: ISSUER_WORDS.issuance, href: issuanceAt(at.operator.slug) }
-          : { text: at.offering.assetName, href: `${at.operatorAt}/assets/${at.offering.assetId}` },
-        order === undefined
-          ? { text: at.offering.name }
-          : { text: at.offering.name, href: `${at.operatorAt}/offerings/${offeringId}` },
-        ...(order === undefined ? [] : [{ text: order }]),
-      ]}
-    />
-  );
+export function offeringTrail(at: OfferingAt, offeringId: string, order?: string): Crumb[] {
+  const offering: Crumb =
+    order === undefined ? { text: at.offering.name } : { text: at.offering.name, href: `${at.operatorAt}/offerings/${offeringId}` };
+  return [
+    ...(at.holdsOperator ? [] : [{ text: at.offering.assetName, href: `${at.operatorAt}/assets/${at.offering.assetId}` }]),
+    offering,
+    ...(order === undefined ? [] : [{ text: order }]),
+  ];
 }

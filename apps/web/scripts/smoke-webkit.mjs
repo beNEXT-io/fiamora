@@ -223,6 +223,35 @@ async function assertHardenedSessionCookie(page) {
   log("session cookie is __Host-fiamora_session; Secure; HttpOnly; Path=/");
 }
 
+/**
+ * THE PROFILE BLOCK OPENS BY ITS SUMMARY, with no script (desk chore 3 §4,
+ * §8): a native `<details>`, so only an engine can show it opening — `pnpm
+ * smoke` reads its rows from the markup, where they sit open or closed. On
+ * the Desk sign-in lands on: closed at first, Sign out hidden; one click on
+ * the summary, and it is open with this operator ticked and Sign out inside.
+ */
+async function assertProfileOpens(page) {
+  // THE TICK, READ FROM ITS HOME (rule 30): a renamed constant fails here rather than matching nothing.
+  const tick = /^export const PROFILE_TICK = "([^"]+)";$/m.exec(
+    readFileSync(new URL("../src/app/o/_components/words.ts", import.meta.url), "utf8"),
+  )?.[1];
+  assert(tick, "no PROFILE_TICK in the words' home");
+  const menu = page.locator('nav[aria-label="Menu"]');
+  const summary = menu.locator('summary[aria-label="Profile"]');
+  await summary.waitFor({ timeout: 15_000 });
+  const details = menu.locator("details");
+  const signOut = menu.locator('form[action="/api/auth/sign-out"] button');
+  assert(!(await details.evaluate((element) => element.open)), "the profile block is open before anyone opens it");
+  assert(!(await signOut.isVisible()), "Sign out shows with the profile block closed");
+  await summary.click();
+  assert(await details.evaluate((element) => element.open), "clicking the profile's summary did not open it in WebKit");
+  const current = details.locator('[aria-current="true"]');
+  assert(await current.isVisible(), "the open profile block shows no current operator");
+  assert(((await current.textContent()) ?? "").endsWith(tick), "the open profile block's current operator carries no tick");
+  assert(await signOut.isVisible(), "the open profile block shows no Sign out");
+  log("the profile block opens in WebKit by its summary, no script — this operator ticked, Sign out inside");
+}
+
 async function assertSignedInSurface(page) {
   // Retried: the post-sign-in redirect can still be in flight, and a `goto`
   // issued into it is cancelled by it rather than failing on its own merits.
@@ -380,6 +409,7 @@ async function main() {
   await assertSecureCookiePolicy();
   const page = await signIn();
   await assertHardenedSessionCookie(page);
+  await assertProfileOpens(page);
   await assertSignedInSurface(page);
   await assertFlashClears(page);
 }

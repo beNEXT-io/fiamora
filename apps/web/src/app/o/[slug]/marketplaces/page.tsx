@@ -11,16 +11,16 @@ import {
   ownsOrAdministers,
   readDeskOperator,
 } from "@/modules/platform";
-import { Crumbs } from "../../_components/crumbs";
 import { deskAt } from "../../_components/offering-desk";
-import { issuanceAt, marketplacesAt, operatorFrom } from "../../_components/operator-form";
-import { ASSET_WORDS, ISSUER_WORDS } from "../../_components/words";
+import { PageHeader } from "../../_components/page-header";
+import { marketplacesAt, operatorFrom } from "../../_components/operator-form";
+import { ISSUER_WORDS } from "../../_components/words";
 
 /**
  * The operator's marketplaces, and the form that creates one (SPEC-0001 step
  * 6, demo beat 2) — under the desk since desk chore 1: `/o/[slug]/marketplaces`,
- * for the operator's owner or an admin, under the desk's header and the crumb
- * *Desk › Marketplaces*. Its old root, and the tenant-less visitor's state it
+ * for the operator's owner or an admin, beside the shell's menu, its own
+ * heading and no crumb (desk chore 3). Its old root, and the tenant-less visitor's state it
  * kept for a stranded invitee, are gone: the gate admits no tenant-less
  * visitor, and the chooser's empty state is where such a person lands now.
  *
@@ -136,17 +136,10 @@ export default async function MarketplacesPage({
 
   return (
     <main className="flex max-w-xl flex-col gap-4">
-      {/* THE CRUMB; the header and the row are the shell's, and the page sits
-          at the top like every other (W3 — its centring went with its header).
-          The way to the issuance page kept, a plain anchor. */}
-      <Crumbs
-        trail={[{ text: ASSET_WORDS.desk, href: `/o/${encodeURIComponent(operator.slug)}/desk` }, { text: ISSUER_WORDS.marketplaces }]}
-      />
-      <p className="text-sm">
-        <a href={issuanceAt(operator.slug)} className="underline underline-offset-4">
-          {ISSUER_WORDS.issuance}
-        </a>
-      </p>
+      {/* THE PAGE'S HEAD (desk chore 3, §5): its title and nothing above it —
+          Marketplaces is a section of the menu, so no crumb stands between
+          them, and the way to the Desk and Issuance is the menu's. */}
+      <PageHeader title={ISSUER_WORDS.marketplaces} />
 
       {created ? (
         <p className="rounded border border-neutral-300 p-3 text-sm">Marketplace created.</p>
