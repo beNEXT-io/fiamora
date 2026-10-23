@@ -2480,8 +2480,19 @@ try {
     });
     assert(affirmed.location === `${caseUrl}&msg=affirmed`, `affirming the case redirected to ${affirmed.location}`);
     // DECIDED, THE CASE LEAVES THE INBOX AND THE COUNT (W3): nothing is waiting again.
+    // R-30 (desk chore 3, commit 0): TWO ASSERTIONS, EACH NAMED. Run 38622532731
+    // attempt 2 failed the joined one and could not say which half missed; the
+    // first now prints the cases the Inbox still lists when it fails.
     const decidedInbox = await readInbox();
-    assert(!decidedInbox.includes(planted.id) && decidedInbox.includes(asMarkup(inboxNothing)), `${inboxUrl} still lists a decided case`);
+    const listed = [...new Set([...decidedInbox.matchAll(/case=([0-9a-f-]{36})/g)].map((match) => match[1]))];
+    assert(
+      !decidedInbox.includes(planted.id),
+      `${inboxUrl} still lists the decided case ${planted.id} — the cases it lists: ${JSON.stringify(listed)}`,
+    );
+    assert(
+      decidedInbox.includes(asMarkup(inboxNothing)),
+      `${inboxUrl} no longer lists the decided case, but does not say nothing is waiting`,
+    );
     assertShell(decidedInbox, inboxUrl, tenantSlug, "inbox");
     log("decided, the case leaves the Inbox and the count (W3)");
     await sql(`delete from chain_jobs where kind = 'mediate' and settlement_id = $1`, [planted.id]);
