@@ -49,6 +49,17 @@
  * another operator's, in the same browser, nothing, the cookie left alone
  * (the order §4.11). The cookie store is stood in for by a jar for that.
  *
+ * DESK CHORE 3 (the order §5, §7): each page's head is `PageHeader` — its
+ * one `h1`, a status beside it where the page has one, its facts beneath —
+ * and the crumb begins below the section, drawing only where a level sits
+ * between the section and the page. So Issuance and Marketplaces have no
+ * crumb and no body link to each other or to the Desk (those are the menu's
+ * words); an offering's page has none for the owner or an admin and *the
+ * asset ›* for the seat-only issuer; an order's page has *the offering ›*,
+ * or *the asset › the offering ›*, with the order's own words as its title
+ * and its status in a pill beside them. *← Issuance* and *← Orders* go; the
+ * act-links stay.
+ *
  * This file's own namespace (rule 27): ids `dc1a9e5e-…`, slugs `dc1-pages-…`,
  * addresses `…@dc1-pages.invalid`, names beginning `DC1 Pages`.
  */
@@ -345,10 +356,13 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       await expect(issuance(null, SLUG.nowhere)).rejects.toThrow("NEXT_REDIRECT /sign-in");
     });
 
-    it("(a) the owner reads the issuance page of the operator the slug names — from its crumb, the header the shell's (W3) — and nothing of another operator's", async () => {
+    it("(a) the owner reads the issuance page of the operator the slug names — from its heading, no crumb, the menu the shell's (W3; desk chore 3) — and nothing of another operator's", async () => {
       const html = await issuance("owner");
       const said = words(html);
-      expect(said.slice(0, 3)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ISSUER_WORDS.issuance]);
+      expect(said.slice(0, 1)).toEqual([ISSUER_WORDS.issuance]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.issuance}</h1>`));
+      expect(html.match(/<h1\b/g)).toHaveLength(1);
+      expect(html).not.toContain("Breadcrumb");
       expect(html).not.toContain('action="/api/auth/sign-out"');
       for (const mine of [ENTITY_NAME.here, ASSET_NAME.x, ASSET_NAME.y, OFFERING_NAME.x, OFFERING_NAME.quiet, VENUE.here.name]) {
         expect(html, `the page names ${mine}`).toContain(mine);
@@ -357,8 +371,9 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
         expect(html, `another operator's ${theirs} is not on the page`).not.toContain(theirs);
       }
       const links = anchors(html);
-      expect(links).toContainEqual([`/o/${SLUG.here}/desk`, ASSET_WORDS.desk]);
-      expect(links).toContainEqual([`/o/${SLUG.here}/marketplaces`, ISSUER_WORDS.marketplaces]);
+      // NO WAYFINDING IN THE BODY (desk chore 3): the Desk and Marketplaces are the menu's words.
+      expect(links.filter(([href]) => href.endsWith("/desk"))).toEqual([]);
+      expect(links).not.toContainEqual([`/o/${SLUG.here}/marketplaces`, ISSUER_WORDS.marketplaces]);
       expect(links).toContainEqual([`/o/${SLUG.here}/offerings/${OFFERING.x}`, "Orders"]);
       expect(links).toContainEqual([`/o/${SLUG.here}/offerings/${OFFERING.y}`, "Orders"]);
     });
@@ -372,7 +387,7 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
 
     it("(a) an admin is admitted as the owner is", async () => {
       const said = words(await issuance("admin"));
-      expect(said.slice(0, 3)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ISSUER_WORDS.issuance]);
+      expect(said.slice(0, 1)).toEqual([ISSUER_WORDS.issuance]);
       expect(said).toContain(ENTITY_NAME.here);
     });
 
@@ -393,25 +408,32 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       open("orders/[orderId]/page", person, { slug, orderId });
     const evidenceLine = `100 ${ISSUER_WORDS.tokens} · 2026-10-09`;
 
-    it("(b) an offering's orders admit the owner and an admin, under the crumb Desk › Issuance › the offering", async () => {
+    it("(b) an offering's orders admit the owner and an admin, titled by the offering with no crumb — it sits one level below Issuance (desk chore 3)", async () => {
       for (const person of ["owner", "admin"] as const) {
         const html = await offering(person, OFFERING.x);
         const said = words(html);
+        expect(said.slice(0, 1), person).toEqual([OFFERING_NAME.x]);
+        expect(html, person).toMatch(new RegExp(`<h1[^>]*>${OFFERING_NAME.x}</h1>`));
+        expect(html, person).toMatch(/<h2[^>]*>Orders<\/h2>/);
+        expect(html.match(/<h1\b/g), person).toHaveLength(1);
+        expect(html, person).not.toContain("Breadcrumb");
+        expect(said, person).not.toContain(`← ${ISSUER_WORDS.issuance}`);
         expect(said, person).toContain(EMAIL.investor);
-        expect(said, person).toContain(OFFERING_NAME.x);
         const links = anchors(html);
-        expect(links, person).toContainEqual([`/o/${SLUG.here}/desk`, ASSET_WORDS.desk]);
-        expect(links, person).toContainEqual([`/o/${SLUG.here}/issuance`, ISSUER_WORDS.issuance]);
+        expect(links.filter(([href]) => href.endsWith("/desk") || href.endsWith("/issuance")), person).toEqual([]);
         expect(links, person).toContainEqual([`/o/${SLUG.here}/orders/${ORDER.x}`, "Evidence"]);
         expect(html, person).not.toContain(OFFERING_NAME.y);
       }
     });
 
-    it("(b) the issuer seat on the offering's asset is admitted — its crumb runs through the asset, and nothing on the page leads to the issuance page", async () => {
+    it("(b) the issuer seat on the offering's asset is admitted — its crumb is the asset ›, and nothing on the page leads to the issuance page", async () => {
       const html = await offering("issuer", OFFERING.x);
-      expect(words(html)).toContain(EMAIL.investor);
+      const said = words(html);
+      expect(said.slice(0, 4)).toEqual([ASSET_NAME.x, ASSET_WORDS.crumb, OFFERING_NAME.x, OFFERING_NAME.x]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${OFFERING_NAME.x}</h1>`));
+      expect(said).toContain(EMAIL.investor);
       const links = anchors(html);
-      expect(links).toContainEqual([`/o/${SLUG.here}/desk`, ASSET_WORDS.desk]);
+      expect(links.filter(([href]) => href.endsWith("/desk"))).toEqual([]);
       expect(links).toContainEqual([`/o/${SLUG.here}/assets/${ASSET.x}`, ASSET_NAME.x]);
       expect(links.filter(([href]) => href.includes("/issuance")), "a link to a page that refuses the reader").toEqual([]);
     });
@@ -432,20 +454,27 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       expect(await refusal("orders/[orderId]/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
     });
 
-    it("(b) an order's evidence admits the owner, an admin and the issuer seat — Verdict · Ledger · Events — under its crumb, the way back to its offering kept", async () => {
+    it("(b) an order's evidence admits the owner, an admin and the issuer seat — Verdict · Ledger · Events — titled by the order with its status beside it, under the trail its reader holds (desk chore 3)", async () => {
       for (const person of ["owner", "admin", "issuer"] as const) {
         const html = await order(person, ORDER.x);
         const said = words(html);
         for (const heading of ["Verdict", "Ledger", "Events"]) expect(said, `${person}: ${heading}`).toContain(heading);
-        expect(said, person).toContain(evidenceLine);
+        // THE TRAIL BY WHO HOLDS WHAT: the offering ›, or the asset › the offering ›; the order's own words its last step and its title.
+        const trail = person === "issuer"
+          ? [ASSET_NAME.x, ASSET_WORDS.crumb, OFFERING_NAME.x, ASSET_WORDS.crumb, evidenceLine]
+          : [OFFERING_NAME.x, ASSET_WORDS.crumb, evidenceLine];
+        expect(said.slice(0, trail.length + 2), person).toEqual([...trail, evidenceLine, "submitted"]);
+        expect(html, person).toMatch(new RegExp(`<h1[^>]*>${evidenceLine}</h1>`));
+        expect(html.match(/<h1\b/g), person).toHaveLength(1);
+        // THE STATUS IN A PILL BESIDE THE TITLE, after the h1 and before the facts.
+        expect(html, person).toMatch(/<h1[^>]*>[^<]*<\/h1>\s*<span[^>]*rounded-full[^>]*>submitted<\/span>/);
+        expect(said, person).not.toContain("← Orders");
         const links = anchors(html);
+        expect(links.filter(([href]) => href.endsWith("/desk") || href.includes("/issuance")), person).toEqual([]);
         expect(links, person).toContainEqual([`/o/${SLUG.here}/offerings/${OFFERING.x}`, OFFERING_NAME.x]);
-        if (person === "issuer") {
-          expect(links).toContainEqual([`/o/${SLUG.here}/assets/${ASSET.x}`, ASSET_NAME.x]);
-          expect(links.filter(([href]) => href.includes("/issuance"))).toEqual([]);
-        } else {
-          expect(links, person).toContainEqual([`/o/${SLUG.here}/issuance`, ISSUER_WORDS.issuance]);
-        }
+        expect(links.filter(([href]) => href.includes("/assets/")), person).toEqual(
+          person === "issuer" ? [[`/o/${SLUG.here}/assets/${ASSET.x}`, ASSET_NAME.x]] : [],
+        );
       }
     });
 
@@ -476,10 +505,13 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
     it("(c) the owner reads the operator's marketplaces and the form that creates one — the venue's address in its own field, the operator in the hidden one, no Sign out of its own", async () => {
       const html = await marketplaces("owner");
       const said = words(html);
-      expect(said.slice(0, 3)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ISSUER_WORDS.marketplaces]);
+      expect(said.slice(0, 1)).toEqual([ISSUER_WORDS.marketplaces]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.marketplaces}</h1>`));
+      expect(html).not.toContain("Breadcrumb");
       expect(said).toContain(VENUE.here.name);
       expect(html).not.toContain(VENUE.elsewhere.name);
-      expect(anchors(html)).toContainEqual([`/o/${SLUG.here}/issuance`, ISSUER_WORDS.issuance]);
+      // NO WAYFINDING IN THE BODY (desk chore 3): Issuance and the Desk are the menu's words.
+      expect(anchors(html).filter(([href]) => href.endsWith("/desk") || href.endsWith("/issuance"))).toEqual([]);
       // THE SHELL DRAWS THE ONE SIGN OUT (W3): the page draws none.
       expect(html.match(/action="\/api\/auth\/sign-out"/g) ?? [], "the page's own Sign out").toHaveLength(0);
 

@@ -47,6 +47,13 @@
  * line. The page reads the seat-link cookie for the owner or an admin, so
  * the cookie store is stood in for, empty.
  *
+ * DESK CHORE 3 (the order §5): the page's head is `PageHeader` — the asset's
+ * name its one `h1`, the card's line (`cardLine`, the Desk's own) its facts —
+ * and the crumb goes: *Desk* is the menu's word now, and the asset sits one
+ * level below its section, so no trail stands between them. The Issue tab's
+ * facts line and its link to the issuance page stay as they were, so the
+ * card's line reads twice for a reader on Issue — in the head and in the tab.
+ *
  * This file's own namespace (rule 27): ids `a55e7a9e-…`, slugs
  * `c1c-asset-page-…`, addresses `…@c1c-asset-page.invalid`, the chain code
  * `C1CPAGE`, asset names with a `C1c Page ` prefix.
@@ -126,6 +133,12 @@ const ASSET_NAME = { a: "C1c Page Walkthrough Ordinaries", b: "C1c Page Riversid
 const VENUE = { id: id("0005", "01"), slug: "c1c-asset-page-market", name: "C1c Page Halford Market" };
 const OFFERING = { a: id("0006", "0a"), b: id("0006", "0b") };
 const CHAIN = { b: id("0007", "01"), code: "C1CPAGE", onChainAssetId: 44 };
+/** Each asset's card line, as the Desk writes it — the page's facts beneath its heading (desk chore 3). */
+const CARD_LINE = {
+  a: "C1c Page Walkthrough Holdings Ltd · ordinary shares · supply 5,000 · not yet tokenised",
+  b: `C1c Page Riverside Developments Ltd · loan notes · supply 1,000 · chain asset #${CHAIN.onChainAssetId} · ${CHAIN.code}`,
+  c: "C1c Page Cinecity Fund LP · fund units · supply 100,000 · not yet tokenised",
+};
 const TENANTS = Object.values(TENANT);
 const PEOPLE = Object.values(PERSON);
 
@@ -234,7 +247,7 @@ const anchors = (html: string) =>
 
 const here = (slug: string, assetId: string) => `/o/${slug}/assets/${assetId}`;
 
-describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, the Issue tab's reads (SPEC-0005 C1c)", () => {
+describe("/o/[slug]/assets/[assetId] — the heading, the strip, the tabs by seat, the Issue tab's reads (SPEC-0005 C1c)", () => {
   beforeAll(async () => {
     owner = ownerPool();
     await sweep();
@@ -358,10 +371,9 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     expect(said).toContain(AUDIT);
     expect(said).not.toContain(MEDIATE);
     // Audit is the one live tab, so it is the one tab that is a link; the
-    // other two anchors are the crumb and the ghost toggle, which carries the
-    // open tab so the view does not jump.
+    // other anchor is the ghost toggle, which carries the open tab so the view
+    // does not jump. No crumb: the way back is the menu's (desk chore 3).
     expect(anchors(html)).toEqual([
-      [`/o/${SLUG.halford}/desk`, "Desk"],
       [`${here(SLUG.halford, ASSET.a)}?tab=audit`, "Audit"],
       [`${here(SLUG.halford, ASSET.a)}?tab=audit&ghosts=hidden`, "hide ghosts"],
     ]);
@@ -370,9 +382,8 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
   it("3 · a membership opens the page with no seat — Ade on C: no seats of his own, three ghosts, and the sentence", async () => {
     const html = await open("ade", SLUG.abc, ASSET.c);
     expect(words(html)).toEqual([
-      "Desk",
-      "›",
       ASSET_NAME.c,
+      CARD_LINE.c,
       "Your seats: none",
       `Seats on this asset: Priya P. · mediator · ${EMAIL.martin} · issuer`,
       // W3: Ade OWNS ABC — each live seat with its revoke form, then the invite form.
@@ -386,10 +397,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
       NO_SEAT_ON_ASSET,
     ]);
     // No tab is live, so no tab is a link, and no tab's body is on the page.
-    expect(anchors(html)).toEqual([
-      [`/o/${SLUG.abc}/desk`, "Desk"],
-      [`${here(SLUG.abc, ASSET.c)}?ghosts=hidden`, "hide ghosts"],
-    ]);
+    expect(anchors(html)).toEqual([[`${here(SLUG.abc, ASSET.c)}?ghosts=hidden`, "hide ghosts"]]);
     expect(html).not.toContain(MEDIATE);
     expect(html).not.toContain(AUDIT);
     expect(html).not.toContain(ISSUANCE_LINK);
@@ -397,10 +405,13 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
 
   it("4 · tabs by seats — Priya on B opens on Mediate with Issue a ghost; Audit by its link; Martin on A opens on Issue with Audit a ghost", async () => {
     const html = await open("priya", SLUG.halford, ASSET.b);
+    // THE PAGE'S HEAD (desk chore 3): the asset's name its one h1, the card's line beneath; no crumb.
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${ASSET_NAME.b}</h1>`));
+    expect(html.match(/<h1\b/g)).toHaveLength(1);
+    expect(html).not.toContain("Breadcrumb");
     expect(words(html)).toEqual([
-      "Desk",
-      "›",
       ASSET_NAME.b,
+      CARD_LINE.b,
       "Your seats: mediator · auditor",
       `Seats on this asset: ${EMAIL.martin} · issuer · Priya P. · mediator, auditor`,
       // W3: no acts for a seat holder; the history beneath, for anyone.
@@ -412,7 +423,6 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
       ...MEDIATE_TAB,
     ]);
     expect(anchors(html)).toEqual([
-      [`/o/${SLUG.halford}/desk`, "Desk"],
       [`${here(SLUG.halford, ASSET.b)}?tab=mediate`, "Mediate"],
       [`${here(SLUG.halford, ASSET.b)}?tab=audit`, "Audit"],
       [`${here(SLUG.halford, ASSET.b)}?tab=mediate&ghosts=hidden`, "hide ghosts"],
@@ -435,8 +445,10 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     // Martin on A: the first live tab is Issue.
     const martin = await open("martin", SLUG.halford, ASSET.a);
     const said = words(martin);
-    // The page begins at its crumbs (W3): the header is the shell's.
-    expect(said.slice(0, 3)).toEqual([ASSET_WORDS.desk, ASSET_WORDS.crumb, ASSET_NAME.a]);
+    // The page begins at its own head — the shell's menu is the layout's (W3; desk chore 3).
+    expect(said.slice(0, 2)).toEqual([ASSET_NAME.a, CARD_LINE.a]);
+    expect(said).not.toContain(ASSET_WORDS.desk);
+    expect(said).not.toContain(ASSET_WORDS.crumb);
     expect(said).not.toContain(NAME.halford);
     expect(said).toContain("Your seats: issuer · mediator");
     expect(said).toContain("Issue");
@@ -456,7 +468,6 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     expect(said).toContain("Audit");
     for (const line of MEDIATE_TAB) expect(said).toContain(line);
     expect(anchors(hidden)).toEqual([
-      [`/o/${SLUG.halford}/desk`, "Desk"],
       [`${here(SLUG.halford, ASSET.b)}?tab=mediate&ghosts=hidden`, "Mediate"],
       [`${here(SLUG.halford, ASSET.b)}?tab=audit&ghosts=hidden`, "Audit"],
       [`${here(SLUG.halford, ASSET.b)}?tab=mediate`, "show ghosts"],
@@ -470,9 +481,8 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     // A member with no seat and the ghosts hidden: no tabs at all, the sentence stays.
     const ade = await open("ade", SLUG.abc, ASSET.c, { ghosts: "hidden" });
     expect(words(ade)).toEqual([
-      "Desk",
-      "›",
       ASSET_NAME.c,
+      CARD_LINE.c,
       "Your seats: none",
       `Seats on this asset: Priya P. · mediator · ${EMAIL.martin} · issuer`,
       ...revocable("Priya P.", "mediator", "Ade A.", 20),
@@ -504,9 +514,8 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     // B, tokenised: the facts line, the panel, B's offering and not A's.
     const b = await open("martin", SLUG.halford, ASSET.b);
     const saidB = words(b);
-    expect(saidB).toContain(
-      `C1c Page Riverside Developments Ltd · loan notes · supply 1,000 · chain asset #${CHAIN.onChainAssetId} · ${CHAIN.code}`,
-    );
+    // The card's line twice: the page's facts beneath its heading, and the Issue tab's own (desk chore 3).
+    expect(saidB.filter((line) => line === CARD_LINE.b)).toHaveLength(2);
     expect(saidB).toContain("Chain asset id");
     expect(saidB).toContain(String(CHAIN.onChainAssetId));
     expect(saidB).toContain("Offerings");
@@ -520,7 +529,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     // A, not tokenised: no panel; A's offering and not B's.
     const a = await open("martin", SLUG.halford, ASSET.a);
     const saidA = words(a);
-    expect(saidA).toContain("C1c Page Walkthrough Holdings Ltd · ordinary shares · supply 5,000 · not yet tokenised");
+    expect(saidA.filter((line) => line === CARD_LINE.a)).toHaveLength(2);
     expect(a).not.toContain("Chain asset id");
     // PLANTED WITHOUT W1's COLUMNS, as every offering stood when 0058 ran: "not required (before W1)".
     expect(saidA).toContain(`C1c Page A Tranche · ${VENUE.name} · live · mediator: not required (before W1)`);
@@ -534,7 +543,7 @@ describe("/o/[slug]/assets/[assetId] — crumbs, the strip, the tabs by seat, th
     // C, under ABC's desk: no offerings yet, said so; no panel.
     const c = await open("martin", SLUG.abc, ASSET.c);
     const saidC = words(c);
-    expect(saidC).toContain("C1c Page Cinecity Fund LP · fund units · supply 100,000 · not yet tokenised");
+    expect(saidC.filter((line) => line === CARD_LINE.c)).toHaveLength(2);
     expect(saidC).toContain("Offerings: none yet");
     expect(c).not.toContain("Chain asset id");
     expect(c).not.toContain("Tranche");

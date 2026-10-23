@@ -41,14 +41,40 @@
  * here. The desk's two links after the cards are gone, moved up into the
  * row: no reader is offered them here, the owner included.
  *
- * This file's own namespace (rule 27): ids `de5cde5c-…`, slugs `desk-page-…`,
- * addresses `…@desk-page.invalid`, the chain code `DESKPAGE`.
+ * DESK CHORE 3 (the brief §5–§6; the order §5–§7): the Desk absorbs the
+ * Inbox. The page gains its heading — *Desk*, the charter's sentence as its
+ * facts — then *Awaiting you* and the queue the Inbox drew, moved not
+ * rewritten (each case as the Mediate tab writes it, a link to its case file;
+ * *nothing is waiting for you* where nothing is; for the owner or an admin the
+ * pending seat invitations and the strangers' line, a link to the issuance
+ * page where that act lives), then *Your seats, by asset* and the cards as
+ * they were. `/inbox` is gone: a permanent redirect to `/desk`. The Inbox's
+ * six cases moved here from `inbox-page.test.tsx`, on W3's Inbox world in
+ * that file's namespace, which this file now holds beside its own.
+ *
+ * This file's own namespaces (rule 27): ids `de5cde5c-…`, slugs `desk-page-…`,
+ * addresses `…@desk-page.invalid`, the chain code `DESKPAGE`; and, for the
+ * Inbox's cases, ids and key bytes `1b0cba9e-…`, slugs `w3-inbox-page-…`,
+ * addresses `…@w3-inbox-page.invalid`, chain codes `W3INBOXP…`, names
+ * `W3 Inbox Page …`.
  */
 import type { Pool } from "pg";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { CARD_WORDS, DESK_SENTENCE, ISSUER_WORDS } from "../_components/words";
+import { listIngestedForRefusal } from "@/modules/platform";
+import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
+import {
+  ASSET_WORDS,
+  CARD_WORDS,
+  DESK_SENTENCE,
+  DESK_WORDS,
+  INBOX_WORDS,
+  ISSUER_WORDS,
+  PARTY_WORDS,
+  SHELL_WORDS,
+} from "../_components/words";
 
 /** The shell's sign-out form — drawn by the layout, never by a page under it (W3). */
 const SIGN_OUT_FORM = 'action="/api/auth/sign-out"';
@@ -75,6 +101,9 @@ vi.mock("next/navigation", () => ({
   },
   redirect: (to: string) => {
     throw new Error(`NEXT_REDIRECT ${to}`);
+  },
+  permanentRedirect: (to: string) => {
+    throw new Error(`NEXT_PERMANENT_REDIRECT ${to}`);
   },
 }));
 
@@ -130,6 +159,9 @@ async function open(person: keyof typeof PERSON | null, slug: string): Promise<s
 const words = (html: string) =>
   html
     .replace(/<[^>]+>/g, "\n")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -138,8 +170,11 @@ const words = (html: string) =>
 const anchors = (html: string) =>
   [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [
     (m[1] ?? "").replaceAll("&amp;", "&"),
-    m[2] ?? "",
+    (m[2] ?? "").replaceAll("&#x27;", "'").replaceAll("&amp;", "&"),
   ]);
+
+/** The Desk's head and its first heading, as every reader sees them (desk chore 3). */
+const HEAD = [SHELL_WORDS.desk, DESK_SENTENCE];
 
 describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a, C1b)", () => {
   beforeAll(async () => {
@@ -216,8 +251,13 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
 
   it("renders the sentence and one card per asset held here — issuer of record, instrument, supply, the chain, the pills — and nothing else: the header is the shell's (W3)", async () => {
     const html = await open("holder", SLUG.here);
+    // DESK CHORE 3: the page's own heading and facts, then what awaits — nothing here — then the cards.
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${SHELL_WORDS.desk}</h1>`));
     expect(words(html)).toEqual([
-      DESK_SENTENCE,
+      ...HEAD,
+      DESK_WORDS.awaiting,
+      INBOX_WORDS.nothing,
+      DESK_WORDS.seats,
       "Desk Page Ordinaries",
       `Desk Page Issuer Ltd · ordinary shares · ${CARD_WORDS.supply} 1,000 · ${CARD_WORDS.chainAsset} #${CHAIN.onChainAssetId} · ${CHAIN.code}`,
       "mediator",
@@ -242,7 +282,10 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     // and nothing of the chain row that belongs to the asset here.
     const elsewhere = await open("holder", SLUG.elsewhere);
     expect(words(elsewhere)).toEqual([
-      DESK_SENTENCE,
+      ...HEAD,
+      DESK_WORDS.awaiting,
+      INBOX_WORDS.nothing,
+      DESK_WORDS.seats,
       "Desk Page Elsewhere Notes",
       `Desk Page Other Issuer Ltd · loan notes · ${CARD_WORDS.supply} 1,000 · ${CARD_WORDS.notYetTokenised}`,
       "mediator",
@@ -254,24 +297,31 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     ]);
   });
 
-  it("opens for a member who holds no seat — no cards, and why; nothing else", async () => {
+  it("opens for a member who holds no seat — the owner's queue lines, no cards, and why; nothing else", async () => {
     const html = await open("member", SLUG.here);
-    expect(words(html)).toEqual([DESK_SENTENCE, EMPTY_DESK]);
+    // The owner ("member" in this file): nothing waits, no invitation is pending, no stranger's settlement — and no seat.
+    const OWNERS = [INBOX_WORDS.invitations, ASSET_WORDS.none, `${INBOX_WORDS.strangers}: 0`];
+    expect(words(html)).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, ...OWNERS, DESK_WORDS.seats, EMPTY_DESK]);
     expect(html).not.toContain("<li");
-    expect(anchors(html)).toEqual([]);
+    // THE ONE LINK: the strangers' line, to the issuance page where that act lives (an act-link, not wayfinding).
+    expect(anchors(html)).toEqual([[`/o/${SLUG.here}/issuance`, `${INBOX_WORDS.strangers}: 0`]]);
     expect(html).not.toContain(EMAIL.member);
   });
 
-  it("the desk's two links after the cards are gone — moved up into the shell's row: offered to nobody here, the owner and an admin included (W3)", async () => {
+  it("links to no menu page in its body — the operator's pages are the menu's; the owner and an admin keep only the strangers' act-link (W3; desk chore 3)", async () => {
     for (const person of ["member", "admin", "plainMember", "holder"] as const) {
       const html = await open(person, SLUG.here);
-      expect(anchors(html).filter(([href]) => !href.includes("/assets/")), person).toEqual([]);
+      const owner = person === "member" || person === "admin";
+      expect(anchors(html).filter(([href]) => !href.includes("/assets/")), person).toEqual(
+        owner ? [[`/o/${SLUG.here}/issuance`, `${INBOX_WORDS.strangers}: 0`]] : [],
+      );
       expect(words(html), person).not.toContain(ISSUER_WORDS.issuance);
       expect(words(html), person).not.toContain(ISSUER_WORDS.marketplaces);
     }
-    // A plain member and an admin read the page a member with no seat reads.
-    expect(words(await open("admin", SLUG.here))).toEqual([DESK_SENTENCE, EMPTY_DESK]);
-    expect(words(await open("plainMember", SLUG.here))).toEqual([DESK_SENTENCE, EMPTY_DESK]);
+    // An admin reads the page the owner reads; a plain member, the queue's one line and why there are no cards.
+    const OWNERS = [INBOX_WORDS.invitations, ASSET_WORDS.none, `${INBOX_WORDS.strangers}: 0`];
+    expect(words(await open("admin", SLUG.here))).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, ...OWNERS, DESK_WORDS.seats, EMPTY_DESK]);
+    expect(words(await open("plainMember", SLUG.here))).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, DESK_WORDS.seats, EMPTY_DESK]);
   });
 
   it("refuses an operator the person holds nothing in exactly as one that does not exist", async () => {
@@ -282,5 +332,168 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
 
     // And what Next renders for it is the one sentence, with nothing beside it.
     expect(words(renderToStaticMarkup(<DeskNotFound />))).toEqual([REFUSAL]);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* The Inbox, absorbed (W3 (b), moved here by desk chore 3)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * THE INBOX'S SIX CASES, ON THE DESK (the order §6, §7). Moved from
+ * `inbox-page.test.tsx` with their world, their namespace and their rows: the
+ * queue reads as the Inbox read it, under *Awaiting you · n* and before
+ * *Your seats, by asset*. THE AGES ARE THE PAGE'S OWN CLOCK against a world
+ * planted 10.85 hours before the file loads — chosen so every row read here
+ * sits at least six minutes from the turn of its hour.
+ */
+const W = mediationWorld(
+  { prefix: "1b0cba9e", slug: "w3-inbox-page", domain: "w3-inbox-page.invalid", code: "W3INBOXP", name: "W3 Inbox Page" },
+  Date.now() - 10.85 * 3_600_000,
+);
+type Person = keyof typeof W.people;
+const S = { ...W.settlements, ...W.desk.settlements, ...W.inbox.settlements };
+const H = W.tenants.halford;
+/** One pending invitation on B, by Martin — the owner's heading has a row to show. */
+const INVITATION = { id: "1b0cba9e-0020-4000-8000-000000000001", email: `nina@${W.ns.domain}`, at: W.at(1.0) };
+
+let worldOwner: Pool;
+
+async function openAs(person: Person, slug = H.slug): Promise<string> {
+  who.userId = W.people[person].id;
+  who.email = W.people[person].email;
+  return renderToStaticMarkup(await DeskPage({ params: Promise.resolve({ slug }) }));
+}
+
+type InboxSegment = { default: (props: { params: Promise<{ slug: string }> }) => Promise<ReactElement>; dynamic: string };
+
+/** What is left of `/inbox`: a permanent redirect to the Desk (desk chore 3). */
+async function inbox(): Promise<InboxSegment> {
+  const specifier = "@/app/o/[slug]/inbox/page";
+  return (await import(/* @vite-ignore */ specifier)) as InboxSegment;
+}
+
+const hhmm = (d: Date) => d.toISOString().slice(11, 16);
+const caseAt = (assetId: string, settlementId: string) => `/o/${H.slug}/assets/${assetId}?tab=mediate&case=${settlementId}`;
+const assetAt = (assetId: string) => `/o/${H.slug}/assets/${assetId}`;
+const REFERRED = "referred: the offering requires a mediator";
+const awaiting = (n: number) => (n > 0 ? `${DESK_WORDS.awaiting} · ${n}` : DESK_WORDS.awaiting);
+
+/** Three of Priya's rows, as the page must write them — the tab's line with the asset in front. */
+const ROW = {
+  sHoldExpired: `${W.assets.b.name} · issuance · pending · from ${W.entities.riverside.name} to ${W.people.ivy.email} · 30 tokens · £75.00 · ${REFERRED} · age 8 h · hold expired ${hhmm(W.desk.holds.expired.expiresAt)} UTC — Priya P.`,
+  sHeld: `${W.assets.b.name} · issuance · pending · from ${W.entities.riverside.name} to Tom T. · 20 tokens · £50.00 · ${REFERRED} · age 8 h · held by Priya P. until ${hhmm(W.desk.holds.live.expiresAt)} UTC — awaiting documents`,
+  sA1: `${W.assets.a.name} · issuance · pending · from ${W.entities.walkthrough.name} to Tom T. · 100 tokens · £150.00 · ${REFERRED} · age 4 h · not held`,
+} as const;
+
+describe("/o/[slug]/desk — what awaits you, the Inbox absorbed (W3 (b); desk chore 3)", () => {
+  beforeAll(async () => {
+    worldOwner = ownerPool();
+    await plantMediationWorld(worldOwner, W);
+    await plantDeskWorld(worldOwner, W);
+    await plantInboxWorld(worldOwner, W);
+    await worldOwner.query(
+      `insert into seat_invitations (id, tenant_id, asset_id, role, email, token_hash, expires_at, state, invited_by, invited_at)
+       values ($1, $2, $3, 'auditor', $4, $5, now() + interval '7 days', 'pending', $6, $7)`,
+      [INVITATION.id, H.id, W.assets.b.id, INVITATION.email, "ab".repeat(32), W.people.martin.id, INVITATION.at],
+    );
+  });
+
+  afterAll(async () => {
+    try {
+      const left = await sweepDeskWorld(worldOwner, W);
+      expect(Object.entries(left).filter(([, n]) => n !== 0), "this file leaves nothing behind, counted by its marks").toEqual([]);
+    } finally {
+      await worldOwner.end();
+    }
+  });
+
+  it("lists what awaits Priya across A and B under *Awaiting you · 8* — each case as the tab writes it with its asset first, each a link to its case file — then her cards", async () => {
+    const html = await openAs("priya");
+    const said = words(html);
+    expect(said.slice(0, 4)).toEqual([...HEAD, awaiting(8), ROW.sHoldExpired]);
+    expect(said).toContain(ROW.sHeld);
+    expect(said[said.indexOf(DESK_WORDS.seats) - 1]).toBe(ROW.sA1);
+    // EVERY ROW A LINK TO ITS CASE, in the queue's order — then her two cards; no crumb before them.
+    const order = [S.sHoldExpired, S.sReferred, S.sHeld, S.sLapsed, S.sRefuseTarget, S.sDeadAttempt, S.sLapseAfterHold];
+    expect(anchors(html).map(([href]) => href)).toEqual([
+      ...order.map((s) => caseAt(W.assets.b.id, s.id)),
+      caseAt(W.assets.a.id, S.sA1.id),
+      assetAt(W.assets.a.id),
+      assetAt(W.assets.b.id),
+    ]);
+    // THE NEGATIVE SWEEP: E's case, A's rejected and INVEST-born ones, ABC's — none of them here.
+    for (const decoy of [S.sInboxE, S.sInboxRejected, S.sInboxCarries, S.sC1]) expect(html).not.toContain(decoy.id);
+    expect(html).not.toContain(W.assets.e.name);
+    // A seat holder is offered neither of the operator's two lines.
+    expect(html).not.toContain(INBOX_WORDS.invitations);
+    expect(html).not.toContain(INBOX_WORDS.strangers);
+    expect(html).not.toContain(INBOX_WORDS.nothing);
+  });
+
+  it("withholds the grounds on a mediator's own case — Tom's held order reads the hold's who and when, never its why", async () => {
+    const said = words(await openAs("tom"));
+    expect(said).toContain(
+      `${W.assets.b.name} · issuance · pending · from ${W.entities.riverside.name} to Tom T. · 20 tokens · £50.00 · ${REFERRED} · age 8 h · held by Priya P. until ${hhmm(W.desk.holds.live.expiresAt)} UTC — ${PARTY_WORDS.reason}`,
+    );
+    expect(said.join("\n")).not.toContain("awaiting documents");
+  });
+
+  it("gives the owner the cases he mediates, then the seat invitations pending and the strangers' line — each a link — then his cards", async () => {
+    const html = await openAs("martin");
+    const said = words(html);
+    const strangers = (await listIngestedForRefusal(H.id)).length;
+    const invitationLine = `${W.assets.b.name} · ${INVITATION.email} · auditor · invited by ${W.people.martin.email} · age 9 h`;
+    const strangersLine = `${INBOX_WORDS.strangers}: ${strangers}`;
+    expect(said.slice(0, 3)).toEqual([...HEAD, awaiting(2)]);
+    expect(said.slice(said.indexOf(INBOX_WORDS.invitations), said.indexOf(DESK_WORDS.seats))).toEqual([
+      INBOX_WORDS.invitations,
+      invitationLine,
+      strangersLine,
+    ]);
+    expect(anchors(html)).toEqual([
+      [caseAt(W.assets.e.id, S.sInboxE.id), expect.stringMatching(new RegExp(`^${W.assets.e.name} · issuance · pending · `))],
+      [caseAt(W.assets.a.id, S.sA1.id), expect.stringMatching(new RegExp(`^${W.assets.a.name} · issuance · pending · `))],
+      [assetAt(W.assets.b.id), invitationLine],
+      [`/o/${H.slug}/issuance`, strangersLine],
+      ...(["a", "b", "d", "e"] as const).map((asset): [string, string] => [assetAt(W.assets[asset].id), W.assets[asset].name]),
+    ]);
+    // The token's hash and the invitation's id are no reader's business.
+    expect(html).not.toContain("ab".repeat(32));
+    expect(html).not.toContain(INVITATION.id);
+  });
+
+  it("tells an auditor and a plain member that nothing is waiting — then the auditor's card, and the member's reason for none", async () => {
+    const ivy = words(await openAs("ivy"));
+    expect(ivy.slice(0, 6)).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, DESK_WORDS.seats, W.assets.b.name]);
+    expect(ivy[ivy.length - 1]).toBe("auditor");
+    expect(words(await openAs("lee"))).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, DESK_WORDS.seats, EMPTY_DESK]);
+  });
+
+  it("refuses a person with no standing at the slug in the desk's own sentence — Ade at Halford, Priya at a slug that is nobody's", async () => {
+    await expect(openAs("ade")).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(openAs("priya", "w3-inbox-page-nobody")).rejects.toThrow("NEXT_NOT_FOUND");
+    expect(words(renderToStaticMarkup(<DeskNotFound />))).toEqual([REFUSAL]);
+  });
+
+  it("is rendered on demand and never indexed, as every desk page", async () => {
+    const page = await import("../[slug]/desk/page");
+    expect(page.dynamic).toBe("force-dynamic");
+    expect(page.metadata.robots).toEqual({ index: false, follow: false });
+  });
+
+  it("/inbox redirects to /desk, permanently — after the session check, for anyone signed in; the Desk decides the rest", async () => {
+    const { default: InboxPage, dynamic } = await inbox();
+    expect(dynamic).toBe("force-dynamic");
+    const visit = async (person: Person | null, slug: string) => {
+      who.userId = person === null ? null : W.people[person].id;
+      who.email = person === null ? "" : W.people[person].email;
+      return InboxPage({ params: Promise.resolve({ slug }) });
+    };
+    await expect(visit(null, H.slug)).rejects.toThrow("NEXT_REDIRECT /sign-in");
+    await expect(visit("priya", H.slug)).rejects.toThrow(`NEXT_PERMANENT_REDIRECT /o/${H.slug}/desk`);
+    // The same answer at a slug the person stands nowhere in: the Desk refuses it, so this route discloses nothing.
+    await expect(visit("ade", H.slug)).rejects.toThrow(`NEXT_PERMANENT_REDIRECT /o/${H.slug}/desk`);
+    await expect(visit("priya", "w3-inbox-page-nobody")).rejects.toThrow("NEXT_PERMANENT_REDIRECT /o/w3-inbox-page-nobody/desk");
   });
 });

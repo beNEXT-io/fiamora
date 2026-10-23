@@ -50,6 +50,15 @@ import type {
 export const DESK_SENTENCE =
   "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
 
+/**
+ * THE DESK'S TWO HEADINGS (desk chore 3, §6): what awaits the person — the
+ * Inbox's queue, moved onto the Desk — and then their seats, the cards.
+ */
+export const DESK_WORDS = {
+  awaiting: "Awaiting you",
+  seats: "Your seats, by asset",
+} as const;
+
 export const CARD_WORDS = {
   supply: "supply",
   notYetTokenised: "not yet tokenised",
@@ -97,14 +106,23 @@ export const ASSET_WORDS = {
 } as const;
 
 /**
- * THE SHELL'S ROW (SPEC-0005 W3 §4.1–4.2): *Desk · Inbox* for everyone with
- * standing, *Issuance · Marketplaces* after them for the owner or an admin —
- * those two are `ISSUER_WORDS`', and *Desk* is the crumb's own word, read
- * rather than typed again.
+ * THE SHELL'S WORDS (W3's row; desk chore 3's side menu, §2 and §4): *Desk*
+ * for everyone with standing — the crumb's own word, read rather than typed
+ * again — and the section labels: *Issuance* and *Marketplaces* for the owner
+ * or an admin (the words beneath them are `ISSUER_WORDS`'), *Your assets* for
+ * everyone else. The profile block's words: its summary's label, the
+ * operators' heading and *Sign out*, written here once (moved from
+ * `desk-header.tsx`). `inbox` goes with the Inbox (desk chore 3, commit 3).
  */
 export const SHELL_WORDS = {
   desk: ASSET_WORDS.desk,
   inbox: "Inbox",
+  issuanceSection: "Issuance",
+  marketplacesSection: "Marketplaces",
+  yourAssets: "Your assets",
+  operator: "Operator",
+  signOut: "Sign out",
+  profile: "Profile",
 } as const;
 
 /**
