@@ -4,6 +4,8 @@ import {
   type DeskOffering,
   type DeskOperator,
   DeskRefusal,
+  listDeskCards,
+  listStanding,
   ownsOrAdministers,
   readDeskOperator,
   readOffering,
@@ -39,6 +41,23 @@ export const deskAt = cache(async (userId: string, slug: string): Promise<Desk |
     throw cause;
   }),
 );
+
+/**
+ * THE PERSON'S STANDING, ONCE PER REQUEST (desk chore 3, §1): the profile
+ * block's operators, read by the shell on every page under the slug —
+ * `listStanding` reads the person's own rows under `withUser`, then each
+ * operator under its own context. Memoised as `deskAt` is, by the user id.
+ */
+export const standingAt = cache((userId: string) => listStanding(userId));
+
+/**
+ * THE DESK'S CARDS, ONCE PER REQUEST (desk chore 3, §1): the shell's YOUR
+ * ASSETS and the Desk page's cards are one read. Keyed by the desk ITSELF —
+ * `cache` compares arguments by identity, and `deskAt` hands the layout and
+ * the page the same object within a request, so the second call is the
+ * first's answer. `listDeskCards` reads nothing but the desk it is given.
+ */
+export const deskCardsAt = cache((desk: Desk) => listDeskCards(desk));
 
 /** What an admitted reader's orders page is drawn from. */
 export interface OfferingAt {

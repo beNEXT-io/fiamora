@@ -308,7 +308,7 @@ describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it
       SHELL_WORDS.signOut,
     ]);
     // An admin's role is the membership's; a plain member's is the membership's when no seat is held.
-    expect(words(profile(await shell("rae", HALFORD.slug))).slice(2, 4)).toEqual(["Rae R.", "admin"]);
+    expect(words(profile(await shell("rae", HALFORD.slug))).slice(2, 5)).toEqual(["Rae R.", W.people.rae.email, "admin"]);
     expect(words(profile(await shell("lee", HALFORD.slug))).slice(2, 5)).toEqual(["Lee L.", W.people.lee.email, "member"]);
   });
 

@@ -39,6 +39,7 @@ import type {
   InboxInvitation,
   InboxRow,
   MediationRow,
+  MembershipRole,
   OperatorStanding,
   SeatRole,
   StripInvitation,
@@ -124,6 +125,9 @@ export const SHELL_WORDS = {
   signOut: "Sign out",
   profile: "Profile",
 } as const;
+
+/** The tick beside the operator the person is in, in the profile block's list (desk chore 3, §4). */
+export const PROFILE_TICK = "✓";
 
 /**
  * THE INBOX'S WORDS (W3 §4.8–4.9). A row is the Mediate tab's own line with
@@ -844,6 +848,17 @@ export function offeringLine(offering: AssetOffering): string {
   if (requirement.kind === "not-required") return `${line} · mediator: not required — "${requirement.reason}"`;
   const pinned = requirement.pin ? ` by ${requirement.pin.by}, ${stamp(requirement.pin.at)} UTC` : "";
   return `${line} · mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
+}
+
+/**
+ * THE PROFILE BLOCK'S ROLE HERE (desk chore 3, §4): *owner* or *admin* from
+ * the membership; otherwise the seat roles the cards carry, once each, in the
+ * pills' order; and for a member who holds no seat, the membership's own word.
+ */
+export function profileRole(membership: MembershipRole | null, cards: readonly Pick<DeskCard, "roles">[]): string {
+  if (membership === "owner" || membership === "admin") return membership;
+  const held = ROLE_ORDER.filter((role) => cards.some((card) => card.roles.includes(role)));
+  return held.length > 0 ? held.join(" · ") : (membership ?? "");
 }
 
 /** A chooser row's line: the membership, then the seats by role — or "no seat". */
