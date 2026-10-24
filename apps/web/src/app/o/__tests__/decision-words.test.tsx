@@ -76,7 +76,8 @@ vi.mock("next/navigation", () => ({
 import { SERVER_ERROR_SENTINEL } from "@/log";
 import { actOnCase } from "../[slug]/assets/[assetId]/actions";
 import AssetPage from "../[slug]/assets/[assetId]/page";
-import OrderEvidencePage from "../[slug]/orders/[orderId]/page";
+// BENEATH ITS ASSET since desk chore 4 (§2.5): the old address is a redirect now.
+import OrderEvidencePage from "../[slug]/assets/[assetId]/orders/[orderId]/page";
 
 const W = mediationWorld(
   { prefix: "dec1de02", slug: "w1-words", domain: "w1-words.invalid", code: "W1WRDS", name: "W1 Words" },
@@ -567,7 +568,10 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [W.tenants.halford.id, W.people.martin.id]);
     who.userId = W.people.martin.id;
     who.email = W.people.martin.email;
-    const html = renderToStaticMarkup(await OrderEvidencePage({ params: Promise.resolve({ slug: SLUG, orderId: D.orders.oRefused.id }) }));
+    // THE DESK WORLD'S OFFERINGS ARE B'S, so the order's address names B.
+    const html = renderToStaticMarkup(
+      await OrderEvidencePage({ params: Promise.resolve({ slug: SLUG, assetId: W.assets.b.id, orderId: D.orders.oRefused.id }) }),
+    );
     const lines = words(html);
     expect(lines).toContain("returned");
     // BOTH GROUPS: the acceptance as posted, and its reversal — under its own heading.

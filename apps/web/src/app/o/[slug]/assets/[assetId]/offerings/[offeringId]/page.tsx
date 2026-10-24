@@ -3,9 +3,10 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import { listOrdersForOffering } from "@/modules/platform";
-import { deskAt, offeringAt, offeringTrail } from "../../../_components/offering-desk";
-import { PageHeader } from "../../../_components/page-header";
-import { ISSUER_WORDS } from "../../../_components/words";
+import { deskAt, offeringAt, offeringTrail } from "../../../../../_components/offering-desk";
+import { orderPath } from "../../../../../_components/operator-form";
+import { PageHeader } from "../../../../../_components/page-header";
+import { ISSUER_WORDS } from "../../../../../_components/words";
 
 /**
  * An offering's orders, for its operator (SPEC-0003 step 6).
@@ -18,9 +19,18 @@ import { ISSUER_WORDS } from "../../../_components/words";
  * under the desk and lands on `notFound()`, as every refusal does. An admitted
  * reader's offering with no orders is a page that says so (addendum 1, item 8).
  *
- * ITS HEAD (desk chore 3, §5; addendum 1): the offering's name, once; for
- * the issuer seat the crumb *the asset* above it, a link, for the owner or an
- * admin none — the offering sits one level below Issuance in their menu. *Orders* is a section beneath.
+ * BENEATH ITS ASSET SINCE DESK CHORE 4 (§2.5): `/assets/[assetId]/offerings/
+ * [offeringId]`, so the pathname carries the asset and the menu marks it. The
+ * address's asset is PROVED against the offering's own (`readOffering` says
+ * it): another asset's offering under this address is the one refusal, the
+ * owner's too. The old address answers a permanent redirect here, after the
+ * same resolution.
+ *
+ * ITS HEAD (desk chore 3, §5; addendum 1; desk chore 4): the offering's name,
+ * once, beneath its ancestors — *Legal entities › the entity › the asset* for
+ * the owner or an admin, *the asset* for the issuer seat, each a link
+ * (`offeringTrail`). *Orders* is a section beneath, each order's *Evidence* a
+ * link beneath the asset.
  *
  * A route rather than a section on the issuance page: this is a list per
  * offering, and the issuance page is already five sections about creating
@@ -33,16 +43,17 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 export default async function OfferingOrdersPage({
   params,
 }: {
-  params: Promise<{ slug: string; offeringId: string }>;
+  params: Promise<{ slug: string; assetId: string; offeringId: string }>;
 }) {
   const session = await getSession();
   if (!session) redirect("/sign-in");
 
   // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
-  const { slug, offeringId } = await params;
+  const { slug, assetId, offeringId } = await params;
   const desk = await deskAt(session.userId, slug);
   const at = desk ? await offeringAt(desk, offeringId) : null;
-  if (!at) notFound();
+  // THE ADDRESS'S ASSET IS THE OFFERING'S OWN, or this is the one refusal.
+  if (!at || at.offering.assetId !== assetId) notFound();
   const page = await listOrdersForOffering(at.desk.tenantId, offeringId);
 
   return (
@@ -66,10 +77,7 @@ export default async function OfferingOrdersPage({
                 currency: assertCurrency(order.currency),
               })}
             </span>
-            <a
-              href={`${at.operatorAt}/orders/${order.id}`}
-              className="underline underline-offset-4"
-            >
+            <a href={orderPath(at.operator.slug, at.offering.assetId, order.id)} className="underline underline-offset-4">
               Evidence
             </a>
           </li>

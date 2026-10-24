@@ -5,9 +5,9 @@ import { getSession } from "@/auth";
 import { readVerdict } from "@/modules/compliance";
 import { assertCurrency, formatMoney, readPostingGroup, readStream } from "@/modules/ledger";
 import { orderAcceptedReference, orderRefusedReference, readOrderForOperator } from "@/modules/platform";
-import { deskAt, offeringAt, offeringTrail } from "../../../_components/offering-desk";
-import { PageHeader } from "../../../_components/page-header";
-import { ISSUER_WORDS } from "../../../_components/words";
+import { deskAt, offeringAt, offeringTrail } from "../../../../../_components/offering-desk";
+import { PageHeader } from "../../../../../_components/page-header";
+import { ISSUER_WORDS } from "../../../../../_components/words";
 
 /**
  * THE EVIDENCE CHAIN, on one screen (SPEC-0003 step 6).
@@ -29,10 +29,14 @@ import { ISSUER_WORDS } from "../../../_components/words";
  * offering's asset read under it too (`readOffering`); and the reader the
  * owner, an admin, or the issuer seat on that asset (`admitted`). A foreign,
  * missing or ill-formed `orderId`, and every refusal, is the one
- * `notFound()`. Its crumb is its ancestors by what the reader holds
- * (`offeringTrail`, desk chore 3 and its addendum 1): *the offering*, or *the
- * asset › the offering*, each a link — and the order's own words once, as the
- * title.
+ * `notFound()` — and since desk chore 4 (§2.5) the page sits beneath its
+ * asset, whose id in the address is PROVED against the order's offering's
+ * own: another asset's order under this address is the same refusal. Its
+ * crumb is its ancestors by what the reader holds (`offeringTrail`): *Legal
+ * entities › the entity › the asset › the offering* for the owner or an
+ * admin, *the asset › the offering* for the issuer seat, each a link — and
+ * the order's own words once, as the title. The old address answers a
+ * permanent redirect here, after the same resolution.
  *
  * A RETURNED ORDER SHOWS BOTH GROUPS (SPEC-0005 W1, addendum 4 #2): a person's
  * refusal after acceptance posts the acceptance's mirror under
@@ -73,13 +77,13 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 export default async function OrderEvidencePage({
   params,
 }: {
-  params: Promise<{ slug: string; orderId: string }>;
+  params: Promise<{ slug: string; assetId: string; orderId: string }>;
 }) {
   const session = await getSession();
   if (!session) redirect("/sign-in");
 
   // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
-  const { slug, orderId } = await params;
+  const { slug, assetId, orderId } = await params;
   const desk = await deskAt(session.userId, slug);
   if (!desk) notFound();
   // An id that is not one is the same refusal, and never reaches the database.
@@ -87,7 +91,8 @@ export default async function OrderEvidencePage({
   const order = await readOrderForOperator(desk.tenantId, orderId);
   if (!order) notFound();
   const at = await offeringAt(desk, order.offeringId);
-  if (!at) notFound();
+  // THE ADDRESS'S ASSET IS THE ORDER'S OFFERING'S OWN, or this is the one refusal.
+  if (!at || at.offering.assetId !== assetId) notFound();
 
   // Each of these is keyed on something the ORDER holds, so nothing here has to
   // be guessed from the URL.
