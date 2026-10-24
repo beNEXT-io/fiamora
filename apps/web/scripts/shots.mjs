@@ -121,7 +121,8 @@
  * Offerings with the draft's publish form; its Orders; its Settlements — the
  * queue empty on the fixture, its two refusals beneath; the offering's orders
  * and one order beneath B, with their crumbs; and Priya on B's Overview — the
- * panel is a seat's too, Tokenize is not.
+ * panel is a seat's too, Tokenize is not. From the order's addendum 3 every
+ * Overview carries the asset's denomination, above Rulesets in use.
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
  * short of the settlements by 200, five evidence steps missing, the sender's
@@ -297,6 +298,8 @@ const LABEL = "Halford Demo — professional investors in GB";
 const IN_USE_A = `${LABEL} · ${VERSION} — ${TRANCHE}`;
 /** The Overview's Tokenize form, as `body`'s text reads it: its word, the whole supply shown — never typed (ruling 21) — and its button. */
 const TOKENIZE = (supply) => ["Tokenize", supply, "tokens", "Tokenize"];
+/** The asset's denomination on its Overview (desk chore 4, addendum 3) — every fixture asset in the default. */
+const DENOMINATED = "Denominated in GBP (£) — the currency every offering of this asset must be priced in";
 const SIGN_OUT = "Sign out";
 
 const A = "Walkthrough Ordinaries";
@@ -532,7 +535,7 @@ const PEOPLE = [
         name: "w3-04-priya-asset-c-records",
         path: at("abc-fintech", "C"),
         status: 200,
-        contains: ["invitations", "priya@halford.demo · auditor · pending · invited by Ade O. · 2026-09-29 09:50 UTC", "revoked seats", C_REVOKED],
+        contains: ["invitations", "priya@halford.demo · auditor · pending · invited by Ade O. · 2026-09-29 09:50 UTC", "revoked seats", C_REVOKED, DENOMINATED],
         never: [...HALFORD_ASSETS, "invite to a seat on this asset"],
       },
       // Click 1 — B's Mediate tab, by its link: since desk chore 4 every page
@@ -572,6 +575,7 @@ const PEOPLE = [
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
           ...TABS.priyaOnB,
+          DENOMINATED,
           "Rulesets in use",
           "none yet",
         ],
@@ -754,7 +758,7 @@ const PEOPLE = [
         name: "dc4-04-martin-asset-a-overview-rulesets-in-use",
         path: at("halford-demo", "A"),
         status: 200,
-        says: [...MARTIN_ON_A(), ...TOKENIZE("5,000"), "Rulesets in use", IN_USE_A],
+        says: [...MARTIN_ON_A(), ...TOKENIZE("5,000"), DENOMINATED, "Rulesets in use", IN_USE_A],
         htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"', 'name="tokenizeAssetId"'],
         anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_A]],
         never: [...ABC_ONLY, "Chain asset id", "/issuance"],
@@ -947,6 +951,7 @@ const PEOPLE = [
           "Your seats: auditor",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
           ...TABS.tomOnA,
+          DENOMINATED,
           "Rulesets in use",
           IN_USE_A,
         ],
@@ -978,7 +983,7 @@ const PEOPLE = [
         name: "13-tom-asset-a-mediate-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
-        contains: [A_LINE, "Mediate · no seat", "Rulesets in use"],
+        contains: [A_LINE, "Mediate · no seat", DENOMINATED, "Rulesets in use"],
         never: [...ABC_ONLY, "Riverside", LEAD, QUEUE, "not held", "Case file", CAP_TABLE],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
@@ -1059,6 +1064,7 @@ const PEOPLE = [
           ...STRIP_C_OWNER,
           ...TABS.adeOnC,
           ...TOKENIZE("100,000"),
+          DENOMINATED,
           "Rulesets in use",
           "none yet",
         ],
@@ -1246,7 +1252,7 @@ const CHAIN_PEOPLE = [
         name: "07-martin-asset-a-audit-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=audit`,
         status: 200,
-        contains: [A_LINE, "Your seats: issuer · mediator", ...OWNER_TABS, "Mediate", "Audit · no seat", "Rulesets in use"],
+        contains: [A_LINE, "Your seats: issuer · mediator", ...OWNER_TABS, "Mediate", "Audit · no seat", DENOMINATED, "Rulesets in use"],
         never: [...ABC_ONLY, CAP_TABLE, "Supply check"],
       },
       // DESK CHORE 4 — B'S OVERVIEW ON THE CHAIN LAYER: the chain panel the
@@ -1257,7 +1263,7 @@ const CHAIN_PEOPLE = [
         path: at("halford-demo", "B"),
         status: 200,
         startsWith: MARTIN_ON_B,
-        contains: [...PANEL, "Rulesets in use", IN_USE_B],
+        contains: [...PANEL, DENOMINATED, "Rulesets in use", IN_USE_B],
         anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_B]],
         never: [...ABC_ONLY, 'name="tokenizeAssetId"'],
       },
@@ -1430,7 +1436,7 @@ const CHAIN_PEOPLE = [
         path: at("halford-demo", "B"),
         status: 200,
         startsWith: PRIYA_ON_B,
-        contains: [...PANEL, "Rulesets in use", IN_USE_B],
+        contains: [...PANEL, DENOMINATED, "Rulesets in use", IN_USE_B],
         never: [...ABC_ASSETS, 'name="tokenizeAssetId"', "/rulesets#", "Breadcrumb"],
       },
       // B's queue, by its link (was `02-priya-asset-b-no-panel`: the page opens
