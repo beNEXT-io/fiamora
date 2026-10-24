@@ -159,7 +159,8 @@ const PEOPLE = Object.values(PERSON);
 /** Every one the gates refuse at this operator. */
 const REFUSED: readonly Person[] = ["member", "issuer", "elsewhereOwner", "stranger"];
 
-const TAB = ASSET_WORDS.tabs as Record<string, string>;
+/** The tabs' words — an entity's card counts each child in its tab's name. */
+const TAB = ASSET_WORDS.tabs;
 
 let owner: Pool;
 

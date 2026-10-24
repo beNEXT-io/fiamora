@@ -1128,6 +1128,14 @@ export interface AssetOffering {
   status: (typeof offerings.$inferSelect)["status"];
   /** The mediator requirement as published (SPEC-0005 W1); null on a draft, whose requirement is chosen when it publishes. */
   requirement: OfferingRequirement | null;
+  /** The ruleset version it pinned at publication (ADR-0016); null on a draft (desk chore 4: the Offerings tab's row, *Rulesets in use*). */
+  rulesetVersion: string | null;
+  /** The price per token in minor units of `currency` — the row's price, through the ledger's formatter. */
+  pricePerTokenMinor: bigint;
+  /** ISO 4217, from the column. */
+  currency: string;
+  /** The tokens it offers: an allocation from the asset's supply. */
+  tokensOffered: bigint;
 }
 
 /** Who pinned a requirement and when — the `OfferingPublished` event's actor and clock. */
@@ -1197,6 +1205,10 @@ export async function listAssetOfferings(desk: Desk, assetId: string): Promise<A
         status: offerings.status,
         mediatorRequired: offerings.mediatorRequired,
         mediatorRequirementReason: offerings.mediatorRequirementReason,
+        rulesetVersion: offerings.rulesetVersion,
+        pricePerTokenMinor: offerings.pricePerTokenMinor,
+        currency: offerings.currency,
+        tokensOffered: offerings.tokensOffered,
       })
       .from(offerings)
       .innerJoin(marketplaces, eq(marketplaces.id, offerings.marketplaceId))
@@ -1214,40 +1226,61 @@ export async function listAssetOfferings(desk: Desk, assetId: string): Promise<A
   }));
 }
 
-/** The tabs, in the order the page shows them. */
-export const ASSET_TABS = ["issue", "mediate", "audit"] as const;
+/** The tabs, in the order the page shows them (desk chore 4, §3). */
+export const ASSET_TABS = ["overview", "offerings", "orders", "settlements", "mediate", "audit"] as const;
 export type AssetTabId = (typeof ASSET_TABS)[number];
+
+/** Why a tab is a ghost where it is one: the issuer's tabs, the operator's, a seat's. */
+export type GhostReason = "issuer-or-admin" | "owner-or-admin" | "no-seat";
 
 export interface AssetTab {
   id: AssetTabId;
-  /** The seat that makes it live. */
-  role: SeatRole;
   live: boolean;
+  /** Why it is a ghost when it is one — fixed per tab; null for Overview, which never is. */
+  reason: GhostReason | null;
 }
 
 export interface AssetTabs {
   tabs: AssetTab[];
-  /** The tab the page opens on: the requested one if it is live, else the first live one, else none. */
-  open: AssetTabId | null;
+  /** The tab the page opens on: the requested one if it is live, else Overview, which always is. */
+  open: AssetTabId;
 }
 
-/** Which seat makes which tab live — in the tabs' order, which is the roles' order. */
-const TAB_ROLE: Record<AssetTabId, SeatRole> = { issue: "issuer", mediate: "mediator", audit: "auditor" };
+/** What opens a tab: the person's seats on this asset, and whether they hold the operator (its owner or an admin). */
+export interface AssetStanding {
+  roles: readonly SeatRole[];
+  holdsOperator: boolean;
+}
 
 /**
- * The tab rule (SPEC-0005 C1c): Issue · Mediate · Audit, in that order, each
- * live when the person holds that role on this asset and a ghost otherwise;
- * the page opens on the first live tab. A tab asked for by name opens when it
- * is live; a ghost asked for by name — a ghost is not a link, so only a typed
- * address can ask — opens the default instead, and so does anything that is
- * not a tab's name. A person with no live tab has nothing open: the page says
- * why. Framework-free, so the rule is one function the tests pin.
+ * EACH TAB'S RULE AND ITS REASON (desk chore 4, §3), in the tabs' order:
+ * Overview for anyone the page admits; Offerings and Orders for the owner, an
+ * admin or the issuer seat — `admitIssuerOrAdmin`'s rule as a predicate on
+ * the standing; Settlements, the queue of others' settlements raised in the
+ * asset, for the owner or an admin; Mediate and Audit by their seats.
  */
-export function tabsFor(roles: readonly SeatRole[], requested?: string | null): AssetTabs {
-  const tabs = ASSET_TABS.map((id) => ({ id, role: TAB_ROLE[id], live: roles.includes(TAB_ROLE[id]) }));
+const TAB_RULES: Record<AssetTabId, { live: (standing: AssetStanding) => boolean; reason: GhostReason | null }> = {
+  overview: { live: () => true, reason: null },
+  offerings: { live: (standing) => standing.holdsOperator || standing.roles.includes("issuer"), reason: "issuer-or-admin" },
+  orders: { live: (standing) => standing.holdsOperator || standing.roles.includes("issuer"), reason: "issuer-or-admin" },
+  settlements: { live: (standing) => standing.holdsOperator, reason: "owner-or-admin" },
+  mediate: { live: (standing) => standing.roles.includes("mediator"), reason: "no-seat" },
+  audit: { live: (standing) => standing.roles.includes("auditor"), reason: "no-seat" },
+};
+
+/**
+ * The tab rule (SPEC-0005 C1c; desk chore 4, §3): the six tabs in their
+ * order, each live by its rule and a ghost otherwise, saying why. The page
+ * opens on Overview, which is always live — so every person the page admits
+ * has a tab open. A tab asked for by name opens when it is live; a ghost asked
+ * for by name — a ghost is not a link, so only a typed address can ask — opens
+ * Overview instead, and so does a retired tab (`issue`) and anything that is
+ * not a tab's name. Framework-free, so the rule is one function the tests pin.
+ */
+export function tabsFor(standing: AssetStanding, requested?: string | null): AssetTabs {
+  const tabs = ASSET_TABS.map((id) => ({ id, live: TAB_RULES[id].live(standing), reason: TAB_RULES[id].reason }));
   const asked = tabs.find((tab) => tab.id === requested && tab.live);
-  const first = tabs.find((tab) => tab.live);
-  return { tabs, open: (asked ?? first)?.id ?? null };
+  return { tabs, open: asked?.id ?? "overview" };
 }
 
 /* ------------------------------------------------------------------ */

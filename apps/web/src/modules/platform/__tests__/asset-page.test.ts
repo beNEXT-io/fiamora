@@ -69,17 +69,6 @@ import {
 
 const id = (group: string, n: string) => `a55e7c1c-${group}-4000-8000-0000000000${n}`;
 
-/**
- * THE TAB RULE BY STANDING (desk chore 4, §0.2): the seats on this asset and
- * whether the person holds the operator. Typed as commit 4 makes it; until
- * then the call reaches the seats-only rule and fails by its own hand.
- */
-type Standing = { roles: readonly ("issuer" | "mediator" | "auditor")[]; holdsOperator: boolean };
-type TabsByStanding = (standing: Standing, requested?: string | null) => {
-  tabs: { id: string; live: boolean; reason: string | null }[];
-  open: string;
-};
-const tabsByStanding = tabsFor as unknown as TabsByStanding;
 /** The six tabs in their order, each with the reason it is a ghost where it is one (desk chore 4). */
 const SIX = (live: Record<"overview" | "offerings" | "orders" | "settlements" | "mediate" | "audit", boolean>) => [
   { id: "overview", live: live.overview, reason: null },
@@ -256,7 +245,7 @@ beforeAll(async () => {
     ],
   );
   // B is tokenised; A and C are not — the pair that diverges on the facts line
-  // and on whether the Issue tab carries the chain panel.
+  // and on whether the Overview carries the chain panel.
   await owner.query(
     `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, burst_state, created_at)
      values ($1, $2, $3, $4, $5, 0, 1000, 'complete', $6)`,
@@ -355,18 +344,18 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       legalEntityId: ENTITY.cinecity,
       totalSupply: 100000n,
     });
-    expect(tabsByStanding({ roles: [], holdsOperator: true })).toEqual({
+    expect(tabsFor({ roles: [], holdsOperator: true })).toEqual({
       tabs: SIX({ overview: true, offerings: true, orders: true, settlements: true, mediate: false, audit: false }),
       open: "overview",
     });
     // A PLAIN MEMBER — standing, no seat, not the operator's owner or an admin: Overview alone, and it is open.
-    expect(tabsByStanding({ roles: [], holdsOperator: false })).toEqual({
+    expect(tabsFor({ roles: [], holdsOperator: false })).toEqual({
       tabs: SIX({ overview: true, offerings: false, orders: false, settlements: false, mediate: false, audit: false }),
       open: "overview",
     });
   });
 
-  it("4 · tabs by seats — Priya on B opens on Mediate with Issue a ghost; Martin on A opens on Issue with Audit a ghost; a ghost asked for by name falls back to the first live tab", async () => {
+  it("4 · tabs by seats and standing — Priya on B: Overview, Mediate and Audit; Martin on A: all but Audit; a ghost, a retired tab or nonsense asked for by name opens Overview", async () => {
     const priyaAtHalford = await resolveDesk(PERSON.priya, SLUG.halford);
     const b = await resolveAsset(priyaAtHalford, ASSET.riverside);
     expect(b).toEqual({
@@ -384,16 +373,16 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
     });
     // A MEDIATOR AND AUDITOR ON B, no membership: Overview, Mediate and Audit; the issuer's and the operator's tabs ghosts.
     const priyaOnB = { roles: b.roles, holdsOperator: false };
-    expect(tabsByStanding(priyaOnB)).toEqual({
+    expect(tabsFor(priyaOnB)).toEqual({
       tabs: SIX({ overview: true, offerings: false, orders: false, settlements: false, mediate: true, audit: true }),
       open: "overview",
     });
     // Asked for by name: a live tab opens; a ghost, a retired tab or nonsense falls back to Overview.
-    expect(tabsByStanding(priyaOnB, "audit").open).toBe("audit");
-    expect(tabsByStanding(priyaOnB, "settlements").open).toBe("overview");
-    expect(tabsByStanding(priyaOnB, "issue").open).toBe("overview");
-    expect(tabsByStanding(priyaOnB, "nonsense").open).toBe("overview");
-    expect(tabsByStanding(priyaOnB, null).open).toBe("overview");
+    expect(tabsFor(priyaOnB, "audit").open).toBe("audit");
+    expect(tabsFor(priyaOnB, "settlements").open).toBe("overview");
+    expect(tabsFor(priyaOnB, "issue").open).toBe("overview");
+    expect(tabsFor(priyaOnB, "nonsense").open).toBe("overview");
+    expect(tabsFor(priyaOnB, null).open).toBe("overview");
 
     // Martin was granted mediator on A BEFORE issuer: the roles read in the
     // order of the roles. He owns Halford, so the operator's tabs are his too.
@@ -407,26 +396,26 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       totalSupply: 5000n,
       legalEntityId: ENTITY.walkthrough,
     });
-    expect(tabsByStanding({ roles: a.roles, holdsOperator: true })).toEqual({
+    expect(tabsFor({ roles: a.roles, holdsOperator: true })).toEqual({
       tabs: SIX({ overview: true, offerings: true, orders: true, settlements: true, mediate: true, audit: false }),
       open: "overview",
     });
-    expect(tabsByStanding({ roles: a.roles, holdsOperator: true }, "offerings").open).toBe("offerings");
+    expect(tabsFor({ roles: a.roles, holdsOperator: true }, "offerings").open).toBe("offerings");
     // THE ISSUER SEAT ALONE — not the operator's: Offerings and Orders, never Settlements.
-    expect(tabsByStanding({ roles: ["issuer"], holdsOperator: false })).toEqual({
+    expect(tabsFor({ roles: ["issuer"], holdsOperator: false })).toEqual({
       tabs: SIX({ overview: true, offerings: true, orders: true, settlements: false, mediate: false, audit: false }),
       open: "overview",
     });
     // The auditor alone: Overview and Audit. Every seat and the operator: all six.
-    expect(tabsByStanding({ roles: ["auditor"], holdsOperator: false }).tabs.filter((tab) => tab.live).map((tab) => tab.id)).toEqual([
+    expect(tabsFor({ roles: ["auditor"], holdsOperator: false }).tabs.filter((tab) => tab.live).map((tab) => tab.id)).toEqual([
       "overview",
       "audit",
     ]);
-    expect(tabsByStanding({ roles: ["issuer", "mediator", "auditor"], holdsOperator: true }).tabs.every((tab) => tab.live)).toBe(true);
+    expect(tabsFor({ roles: ["issuer", "mediator", "auditor"], holdsOperator: true }).tabs.every((tab) => tab.live)).toBe(true);
   });
 });
 
-describe("the strip and the Issue tab's reads", () => {
+describe("the strip and the asset's offerings", () => {
   beforeEach(plantSeats);
 
   it("6 · the strip lists every live seat on the asset, oldest grant first, by name else address — never a revoked one, never a seat on another asset", async () => {
@@ -487,7 +476,7 @@ describe("the strip and the Issue tab's reads", () => {
     ]);
   });
 
-  it("7 · the Issue tab's offerings are this asset's only — the sibling's offering in the same tenant does not appear — and the chain facts are the asset's own", async () => {
+  it("7 · the Offerings tab's offerings are this asset's only — the sibling's offering in the same tenant does not appear — and the chain facts are the asset's own", async () => {
     const priyaAtHalford = await resolveDesk(PERSON.priya, SLUG.halford);
     // THE DECOY IS WITHIN REACH: both offerings are rows under this tenant.
     const both = await withTenant(TENANT.halford, (tx) =>

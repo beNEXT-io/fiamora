@@ -6,30 +6,13 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { authEnv } from "@/auth/env";
 import { listRulesets } from "@/modules/compliance";
-import {
-  listAssets,
-  listLegalEntities,
-  listMarketplaces,
-  listOfferings,
-  listIngestedForRefusal,
-  listJudgedExternal,
-  listOrdersForOffering,
-  ownsOrAdministers,
-  readDeskOperator,
-  refuseIngestedSettlement,
-  SettlementNotRefusableError,
-} from "@/modules/platform";
-import { IngestedSection } from "../../_components/ingested-section";
+import { listMarketplaces, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
 import { deskAt } from "../../_components/offering-desk";
 import { PageHeader } from "../../_components/page-header";
-import { issuanceAt, issuanceRefused, operatorFrom } from "../../_components/operator-form";
 import { Banner, issuanceSearchParams } from "../../_components/shared";
 import { ISSUER_WORDS } from "../../_components/words";
-import { AssetSection } from "./_components/asset-section";
 import { ClearFlash } from "../../_components/clear-flash";
-import { ChainSeam } from "@/modules/chain";
 import { InvitationSection } from "./_components/invitation-section";
-import { OfferingSection } from "./_components/offering-section";
 import { RulesetSection } from "./_components/ruleset-section";
 
 /**
@@ -104,15 +87,8 @@ export default async function IssuancePage({
 
   const operator = await readDeskOperator(desk);
 
-  // Read in parallel: four independent tenant-scoped queries, and the page
-  // cannot render until it has all of them.
-  const [entities, assets, offerings, marketplaces, rulesets] = await Promise.all([
-    listLegalEntities(desk.tenantId),
-    listAssets(desk.tenantId),
-    listOfferings(desk.tenantId),
-    listMarketplaces(desk.tenantId),
-    listRulesets(desk.tenantId),
-  ]);
+  // THE TWO SECTIONS STILL HERE read the library and the venues.
+  const [marketplaces, rulesets] = await Promise.all([listMarketplaces(desk.tenantId), listRulesets(desk.tenantId)]);
 
   // R-26 (SPEC-0005 W3 §4.11): THE ISSUED LINK IS THIS OPERATOR'S ONLY WHEN
   // ITS VENUE IS. The cookie is the browser's, not the operator's: minted at
@@ -124,112 +100,6 @@ export default async function IssuancePage({
   const venueOf = (link: string): string | null => /^\/m\/([a-z0-9-]{1,64})\/join\?/.exec(link)?.[1] ?? null;
   const ours = issuedLink !== null && marketplaces.some((venue) => venue.slug === venueOf(issuedLink));
   const maskedInviteLink = ours ? maskIssuedInviteLink(issuedLink, authEnv().AUTH_URL) : null;
-
-  // Only selectable versions reach the publish picker. The library section
-  // shows archived ones too, because it has to offer unarchiving them — so the
-  // filter belongs at the point of use rather than inside `listRulesets`.
-  const selectableRulesets = rulesets.filter((r) => r.status === "available");
-
-  // WHAT THE WATCHER HAS WRITTEN, and nothing more (SPEC-0004 C25). Postgres
-  // only — the page never dials the chain service, so a stopped sidecar makes
-  // this screen show stale progress rather than fail to render.
-  const seam = new ChainSeam();
-  const chainAssets = await seam.chainAssetsByAsset(desk.tenantId);
-
-  // ONE PANEL PER TOKENIZED ASSET, assembled here rather than per row: the
-  // panel's reads are tenant-scoped and a component cannot open a transaction.
-  // THE ORDERS EACH ASSET'S OFFERINGS HAVE PRODUCED (PR 7b).
-  //
-  // Resolved HERE because `orders` and `offerings` are `platform`'s and the chain
-  // seam may not read them — the same boundary that makes `legalEntityId` and
-  // `domainSupply` parameters. `chain_settlements` keys on the order, so without
-  // this the panel could not tell which settlements belong to which asset.
-  const ordersByAsset = new Map<string, string[]>();
-  await Promise.all(
-    offerings.map(async (o) => {
-      const orders = await listOrdersForOffering(desk.tenantId, o.id);
-      const known = ordersByAsset.get(o.assetId) ?? [];
-      ordersByAsset.set(o.assetId, [...known, ...orders.rows.map((r) => r.id)]);
-    }),
-  );
-
-  // SPEC-0004 R2 — settlements someone else raised in our assets, unjudged,
-  // each with whether WE have already recorded a refusal for it (ruling 31).
-  // Through `platform` rather than the seam directly: the question spans
-  // `chain` and `compliance`, which are siblings and cannot ask each other.
-  //
-  // Tenant-scoped rather than per-asset: they arrive from outside, so they hang
-  // off the venue rather than off any one asset's panel.
-  const ingested = await listIngestedForRefusal(desk.tenantId);
-  // And the ones already judged — the history beside the queue (PR 9a, item
-  // 1), with the grounds read through `compliance`'s door by `platform`.
-  const judged = await listJudgedExternal(desk.tenantId);
-
-  /**
-   * THE REFUSAL — ruling 31, and the only act this queue offers.
-   *
-   * Nothing is closed over. The session, the tenant and the settlement are all
-   * resolved INSIDE, because a captured render value binds the action and Next
-   * then omits the `$ACTION_ID_…` field `pnpm smoke` selects forms by. Three
-   * occurrences in this repo already; this is not a fourth.
-   *
-   * The refusal is DECIDED BEFORE THE TRY. `redirect()` works by throwing, so a
-   * designed refusal raised inside a `try` is caught by that block's `catch`
-   * and rewritten into a generic fault — a refusal turned into a shrug. The
-   * only thing inside the `try` is the call that can genuinely fault.
-   */
-  async function refuse(formData: FormData) {
-    "use server";
-
-    const actor = await getSession();
-    if (!actor) redirect("/sign-in");
-    // THE OPERATOR FROM THE FORM, never this page's `desk` or `slug`: these
-    // names shadow the page's on purpose, so nothing here can reach them.
-    const { desk, slug } = await operatorFrom(formData, actor.userId, issuanceRefused);
-
-    const settlementId = String(formData.get("refuseSettlementId") ?? "");
-    if (!settlementId) redirect(`${issuanceAt(slug)}?msg=settlement_refuse_invalid`);
-
-    let outcome: "refused" | "already" | "not_refusable" | "failed";
-    try {
-      const result = await refuseIngestedSettlement({ tenantId: desk.tenantId, settlementId });
-      // A STALE FORM — painted in another tab before the first click landed —
-      // is the one window the listing's mark cannot reach, because that markup
-      // predates the fact. Reporting a second success line there would tell an
-      // operator they had done something twice.
-      outcome = result.deduplicated ? "already" : "refused";
-    } catch (cause) {
-      // A settlement that is not awaiting a verdict is an ANSWER, not a fault:
-      // the tenant scope was consulted and it said no.
-      outcome = cause instanceof SettlementNotRefusableError ? "not_refusable" : "failed";
-    }
-
-    if (outcome === "refused") redirect(`${issuanceAt(slug)}?msg=settlement_refused`);
-    if (outcome === "already") redirect(`${issuanceAt(slug)}?msg=settlement_already_refused`);
-    if (outcome === "not_refusable") {
-      redirect(`${issuanceAt(slug)}?msg=settlement_not_refusable`);
-    }
-    redirect(`${issuanceAt(slug)}?msg=failed`);
-  }
-
-  const chainPanels = new Map(
-    await Promise.all(
-      assets
-        .filter((a) => chainAssets.has(a.id))
-        .map(
-          async (a) =>
-            [
-              a.id,
-              await seam.chainPanelFor(
-                { tenantId: desk.tenantId, assetId: a.id },
-                a.totalSupply,
-                a.legalEntityId,
-                ordersByAsset.get(a.id) ?? [],
-              ),
-            ] as const,
-        ),
-    ),
-  );
 
   return (
     <main className="flex flex-col gap-6">
@@ -248,25 +118,8 @@ export default async function IssuancePage({
         <ClearFlash />
       </Suspense>
 
-      <AssetSection
-          assets={assets}
-          entities={entities}
-          chainAssets={chainAssets}
-          chainPanels={chainPanels}
-          msg={msg}
-          slug={operator.slug}
-        />
-      <IngestedSection settlements={ingested} judged={judged} refuse={refuse} msg={msg} slug={operator.slug} />
       <RulesetSection rulesets={rulesets} msg={msg} slug={operator.slug} />
       <InvitationSection marketplaces={marketplaces} msg={msg} maskedInviteLink={maskedInviteLink} slug={operator.slug} />
-      <OfferingSection
-        offerings={offerings}
-        assets={assets}
-        marketplaces={marketplaces}
-        selectableRulesets={selectableRulesets}
-        msg={msg}
-        slug={operator.slug}
-      />
     </main>
   );
 }

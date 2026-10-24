@@ -3,7 +3,8 @@
  * (the order §3; addendum 1 §2), on the mediation world, which carries what
  * `asset-page.test.tsx`'s world does not: three offerings on B with their
  * orders, and settlements others raised in B, E, F and C — awaiting a verdict
- * and judged.
+ * and judged. With the desk world and the Inbox world, as the shell's test
+ * plants them: the Inbox world's memberships make Martin the operator's owner.
  *
  *   THE ORDERS TAB: every order across the asset's offerings, NEWEST FIRST —
  *   one merged list, not one list per offering — each row its offering, the
@@ -32,7 +33,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { listIngestedForRefusal, listJudgedExternal } from "@/modules/platform";
-import { mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
+import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { ASSET_WORDS, ISSUER_WORDS } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
@@ -65,8 +66,8 @@ type Person = keyof typeof W.people;
 const H = W.tenants.halford;
 const B = W.assets.b;
 
-/** The tabs' words, typed loosely until commit 4 gives the map its six keys. */
-const TAB = ASSET_WORDS.tabs as Record<string, string>;
+/** The tabs' words, read from their home. */
+const TAB = ASSET_WORDS.tabs;
 
 let owner: Pool;
 
@@ -116,6 +117,8 @@ describe("desk chore 4 — the asset's Orders and Settlements tabs, on the media
     owner = ownerPool();
     await plantMediationWorld(owner, W);
     await plantDeskWorld(owner, W);
+    // THE INBOX WORLD'S MEMBERSHIPS make Martin the operator's owner: the Settlements tab is the owner's or an admin's.
+    await plantInboxWorld(owner, W);
   });
 
   afterAll(async () => {

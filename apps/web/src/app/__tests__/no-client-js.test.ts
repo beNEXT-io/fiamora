@@ -56,6 +56,8 @@ const ENHANCEMENTS: Record<string, { component: string; story: string; mountedBy
       "takes a shown ?msg= back out of the URL after the banner renders; without it " +
       "the flash re-shows on reload, which is the pre-P41 behaviour and nothing more",
     mountedBy: [
+      "app/o/[slug]/assets/[assetId]/offerings/new/page.tsx",
+      "app/o/[slug]/assets/[assetId]/page.tsx",
       "app/o/[slug]/entities/[entityId]/assets/new/page.tsx",
       "app/o/[slug]/entities/[entityId]/page.tsx",
       "app/o/[slug]/entities/new/page.tsx",

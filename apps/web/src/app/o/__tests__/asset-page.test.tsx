@@ -96,6 +96,7 @@ vi.mock("next/headers", () => ({
 import DeskNotFound from "../[slug]/desk/not-found";
 import AssetNotFound from "../[slug]/assets/[assetId]/not-found";
 import AssetPage from "../[slug]/assets/[assetId]/page";
+import { publishDraft, refuseSettlement, tokenizeAsset } from "../[slug]/assets/[assetId]/actions";
 
 const id = (group: string, n: string) => `a55e7a9e-${group}-4000-8000-0000000000${n}`;
 
@@ -177,13 +178,9 @@ const AUDIT = "Cap table";
 /** The retired Issue tab's link (desk chore 1) — gone with the page it pointed at. */
 const RETIRED_ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 
-/**
- * THE TABS' WORDS (desk chore 4): the six names, read from their home. Cast
- * to the six keys until commit 4 gives the map them, so the red is the
- * assertion's, not the compiler's.
- */
-type TabName = "overview" | "offerings" | "orders" | "settlements" | "mediate" | "audit";
-const TAB = ASSET_WORDS.tabs as unknown as Record<TabName, string>;
+/** THE TABS' WORDS (desk chore 4): the six names, read from their home. */
+type TabName = keyof typeof ASSET_WORDS.tabs;
+const TAB = ASSET_WORDS.tabs;
 const ghost = (tab: TabName, reason: string) => `${TAB[tab]} · ${reason}`;
 const GHOST = {
   offerings: () => ghost("offerings", ASSET_WORDS.issuerOrAdmin),
@@ -209,7 +206,8 @@ const REX_HISTORY = [SEAT_WORDS.revoked, `${EMAIL.rex} · auditor · ${SEAT_WORD
 let owner: Pool;
 
 async function sweep(): Promise<void> {
-  for (const table of ["chain_assets", "seats", "offerings", "rulesets", "marketplaces", "assets", "legal_entities", "memberships"]) {
+  // EVENTS FIRST (desk chore 4): a regressed act — a publish that should have been refused — writes one, and must leave nothing behind (rule 10).
+  for (const table of ["events", "chain_assets", "seats", "offerings", "rulesets", "marketplaces", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
@@ -221,6 +219,22 @@ async function open(person: Person | null, slug: string, assetId: string, query:
   who.userId = person === null ? null : PERSON[person];
   who.email = person === null ? "" : EMAIL[person];
   return renderToStaticMarkup(await AssetPage({ params: Promise.resolve({ slug, assetId }), searchParams: Promise.resolve(query) }));
+}
+
+/** Posts `fields` to an act as `person`, and returns where it sent them. */
+async function post(person: Person, action: (body: FormData) => Promise<void>, fields: Record<string, string>): Promise<string> {
+  who.userId = PERSON[person];
+  who.email = EMAIL[person];
+  const body = new FormData();
+  for (const [name, value] of Object.entries(fields)) body.append(name, value);
+  try {
+    await action(body);
+  } catch (cause) {
+    const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+    if (match) return match[1] as string;
+    throw cause;
+  }
+  throw new Error("the act returned instead of redirecting");
 }
 
 /** Everything a reader sees, tag by tag, with the markup taken away. */
@@ -720,5 +734,44 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(c).not.toContain("Walkthrough");
     expect(c).not.toContain("Riverside");
     expect(c).not.toContain(NAME.halford);
+  });
+
+  it("13 · the tabs' acts refuse what is not this asset's before anything is written, and a person the forms do not admit — answered on the tab the form was on (desk chore 4, the order §11)", async () => {
+    const tabOf = (tab: string) => `${here(SLUG.halford, ASSET.a)}?tab=${tab}`;
+    const publish = (offeringId: string) => ({
+      slug: SLUG.halford,
+      assetId: ASSET.a,
+      offeringId,
+      rulesetVersion: RULESET.professional.version,
+      mediatorRequired: "false",
+      mediatorRequirementReason: "desk chore 4's decoy",
+    });
+    // B'S DRAFT POSTED FROM A'S TAB — another asset's, in the same operator, with a version on the shelf: refused, never published.
+    expect(await post("martin", publishDraft, publish(OFFERING.b))).toBe(`${tabOf("offerings")}&msg=offering_not_on_asset`);
+    // ABC'S DRAFT — another operator's: the same refusal; nothing of ABC's is a row under Halford's desk.
+    expect(await post("martin", publishDraft, publish(OFFERING.c))).toBe(`${tabOf("offerings")}&msg=offering_not_on_asset`);
+    const drafts = await owner.query(`select id, status from offerings where id = any($1::uuid[]) order by id`, [[OFFERING.b, OFFERING.c]]);
+    expect(drafts.rows, "both still drafts").toEqual([
+      { id: OFFERING.b, status: "draft" },
+      { id: OFFERING.c, status: "draft" },
+    ]);
+
+    // TOKENIZE ABC'S C FROM HALFORD — not this desk's asset: the entities list says so, and nothing is enqueued.
+    expect(await post("martin", tokenizeAsset, { slug: SLUG.halford, tokenizeAssetId: ASSET.c })).toBe(
+      `/o/${SLUG.halford}/entities?msg=asset_tokenize_unknown`,
+    );
+    const jobs = await owner.query(`select count(*)::int as n from chain_jobs where tenant_id = any($1::uuid[])`, [TENANTS]);
+    expect(jobs.rows, "no chain job").toEqual([{ n: 0 }]);
+
+    // A PERSON THE FORMS DO NOT ADMIT — Mel, a plain member; Tom, a seat — answered on the form's own tab, whose gate speaks first.
+    expect(await post("mel", tokenizeAsset, { slug: SLUG.halford, tokenizeAssetId: ASSET.a })).toBe(`${tabOf("overview")}&msg=no_tenant`);
+    expect(await post("tom", publishDraft, publish(OFFERING.b))).toBe(`${tabOf("offerings")}&msg=no_tenant`);
+    expect(await post("tom", refuseSettlement, { slug: SLUG.halford, assetId: ASSET.a, refuseSettlementId: OFFERING.a })).toBe(
+      `${tabOf("settlements")}&msg=no_tenant`,
+    );
+    // A REFUSAL THAT NAMES NO SETTLEMENT: its own sentence, on the tab.
+    expect(await post("martin", refuseSettlement, { slug: SLUG.halford, assetId: ASSET.a, refuseSettlementId: "" })).toBe(
+      `${tabOf("settlements")}&msg=settlement_refuse_invalid`,
+    );
   });
 });

@@ -184,15 +184,24 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     }
   });
 
-  it("the Issue tab: the offering line in its three forms — required, pinned by its issuer at its clock; not required, with its reason; before W1", async () => {
+  it("the Offerings tab: the requirement in its three forms — required, pinned by its issuer at its clock; not required, with its reason; before W1 (desk chore 4: the row beside the offering's name, the Issue tab retired)", async () => {
     await ready();
-    const lines = words(await open("martin", { tab: "issue" }));
+    const lines = words(await open("martin", { tab: "offerings" }));
     const venue = W.venue.name;
-    expect(lines).toContain(
-      `${D.offerings.required.name} · ${venue} · live · mediator: required — "${REQUIRED_REASON}" · pinned at publication by ${nameOf("martin")}, ${stamp(D.offerings.required.publishedAt)} UTC`,
-    );
-    expect(lines).toContain(`${D.offerings.notRequired.name} · ${venue} · live · mediator: not required — "${NO_REVIEW}"`);
-    expect(lines).toContain(`${W.offerings.b.name} · ${venue} · live · mediator: not required (before W1)`);
+    /** The row's line beside an offering's name: its marketplace first, its requirement last. */
+    const lineBeside = (name: string) => lines[lines.indexOf(name) + 1] ?? "";
+    for (const [name, requirement] of [
+      [
+        D.offerings.required.name,
+        `mediator: required — "${REQUIRED_REASON}" · pinned at publication by ${nameOf("martin")}, ${stamp(D.offerings.required.publishedAt)} UTC`,
+      ],
+      [D.offerings.notRequired.name, `mediator: not required — "${NO_REVIEW}"`],
+      [W.offerings.b.name, "mediator: not required (before W1)"],
+    ] as const) {
+      expect(lines, name).toContain(name);
+      expect(lineBeside(name).startsWith(`${venue} · `), `${name}: ${lineBeside(name)}`).toBe(true);
+      expect(lineBeside(name).endsWith(` · ${requirement}`), `${name}: ${lineBeside(name)}`).toBe(true);
+    }
   });
 
   it("the queue: three ground shapes, the hold column's three states, the decided rows — and the expired hold at the top", async () => {

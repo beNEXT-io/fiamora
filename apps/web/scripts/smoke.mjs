@@ -135,15 +135,16 @@ const SHELL = {
   tick: sentenceFrom("../src/app/o/_components/words.ts", /^export const PROFILE_TICK = "([^"]+)";$/m),
 };
 /**
- * THE ACT-LINKS (desk chore 3 §8): the only links a page's body may carry to
- * a menu page — each the way to where an act lives, not wayfinding. The
- * strangers' line on the Desk, the Issue tab's link to the issuance page, the
- * issuance page's way to create a marketplace first. Read from their homes.
+ * THE ACT-LINKS (desk chore 3 §8; desk chore 4): the only links a page's body
+ * may carry to a menu page — each the way to where an act lives, not
+ * wayfinding. The strangers' line on the Desk; the Offerings tab's ways to
+ * compile a ruleset first and to create a marketplace first (the Issue tab's
+ * link and the issuance page's went with them). Read from their homes.
  */
 const ACT_LINKS = [
   sentenceFrom("../src/app/o/_components/words.ts", /^ {2}strangers: "([^"]+)",$/m),
-  sentenceFrom("../src/app/o/_components/words.ts", /ASSET_WORDS = \{[\s\S]*?\n {2}issuance: "([^"]+)",$/m),
-  sentenceFrom("../src/app/o/[slug]/issuance/_components/offering-section.tsx", /^\s*(Back to marketplaces)$/m),
+  sentenceFrom("../src/app/o/_components/words.ts", /^ {2}compileRuleset: "([^"]+)",$/m),
+  sentenceFrom("../src/app/o/_components/words.ts", /^ {2}newMarketplace: "([^"]+)",$/m),
 ];
 const noSeatHere = sentenceFrom("../src/modules/platform/index.ts", /^export const NO_SEAT_HERE = "([^"]+)";$/m);
 /** The Inbox's sentence for nothing waiting (W3), read from its own map — `nothing:` alone is the chooser's too. */

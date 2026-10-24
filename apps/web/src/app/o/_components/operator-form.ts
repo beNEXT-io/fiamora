@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { type Desk, DeskRefusal, admitIssuerOrAdmin, ownerOrAdminDesk } from "@/modules/platform";
+import { type AssetTabId, type Desk, DeskRefusal, admitIssuerOrAdmin, ownerOrAdminDesk } from "@/modules/platform";
 
 /**
  * THE OPERATOR A POSTED FORM NAMES, AND WHERE ITS PAGES LIVE (desk chore 1).
@@ -51,11 +51,28 @@ export const newAssetPath = (slug: string, entityId: string): string => `${entit
 /** Where every asset's page sits — the prefix *Legal entities* stays bold beneath. */
 export const assetsPrefix = (slug: string): string => `${operatorPath(slug)}/assets/`;
 
-/** An asset's page. */
-export const assetPath = (slug: string, assetId: string): string => `${assetsPrefix(slug)}${assetId}`;
+/** An asset's page — on a tab, when one is named. */
+export const assetPath = (slug: string, assetId: string, tab?: AssetTabId): string =>
+  `${assetsPrefix(slug)}${assetId}${tab === undefined ? "" : `?tab=${tab}`}`;
+
+/** An offering's form page, its asset the one in the address. */
+export const newOfferingPath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/offerings/new`;
+
+/** An offering's orders, beneath its asset (desk chore 4, §2.5). */
+export const offeringPath = (slug: string, assetId: string, offeringId: string): string =>
+  `${assetPath(slug, assetId)}/offerings/${offeringId}`;
+
+/** An order's evidence, beneath its asset. */
+export const orderPath = (slug: string, assetId: string, orderId: string): string => `${assetPath(slug, assetId)}/orders/${orderId}`;
 
 /** The ruleset library. */
 export const rulesetsPath = (slug: string): string => `${operatorPath(slug)}/rulesets`;
+
+/** The compiler's form page. */
+export const newRulesetPath = (slug: string): string => `${rulesetsPath(slug)}/new`;
+
+/** The marketplace's form page. */
+export const newMarketplacePath = (slug: string): string => `${marketplacesAt(slug)}/new`;
 
 /** The operator's investor invitations. */
 export const invitationsPath = (slug: string): string => `${operatorPath(slug)}/invitations`;

@@ -160,7 +160,8 @@ const anchors = (html: string) =>
 function strip(html: string): string[] {
   const said = words(html);
   const from = said.findIndex((line) => line.startsWith(`${ASSET_WORDS.seatsOnAsset}:`));
-  const to = said.findIndex((line, i) => i > from && line.startsWith(ASSET_WORDS.tabs.issue));
+  // THE FIRST TAB'S WORD — Overview since desk chore 4 retired Issue.
+  const to = said.findIndex((line, i) => i > from && line.startsWith(ASSET_WORDS.tabs.overview));
   expect(from, "the live line").toBeGreaterThan(-1);
   return said.slice(from + 1, to);
 }

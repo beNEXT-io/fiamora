@@ -17,6 +17,7 @@ import type {
   AssetOffering,
   AttestationLine,
   AssetSeat,
+  AssetTab,
   AssetTabId,
   AuditCoverageRow,
   AuditException,
@@ -35,6 +36,7 @@ import type {
   DecideInput,
   DeskCard,
   ExceptionStatus,
+  GhostReason,
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
@@ -171,11 +173,17 @@ export const ASSET_WORDS = {
   ownerOrAdmin: "owner or admin",
   hideGhosts: "hide ghosts",
   showGhosts: "show ghosts",
-  noSeatOnAsset: "You belong to this operator but hold no seat on this asset.",
-  tabs: { issue: "Issue", mediate: "Mediate", audit: "Audit" } satisfies Record<AssetTabId, string>,
-  offerings: "Offerings",
+  // DESK CHORE 4 — SIX TABS BY STANDING; Issue retired, its panel the Overview's and its list the Offerings tab's.
+  tabs: {
+    overview: "Overview",
+    offerings: "Offerings",
+    orders: "Orders",
+    settlements: "Settlements",
+    mediate: "Mediate",
+    audit: "Audit",
+  } satisfies Record<AssetTabId, string>,
+  /** *Rulesets in use* where no live offering pins one. */
   noOfferings: "none yet",
-  issuance: "Tokenize and manage offerings on the issuance page →",
 } as const;
 
 /**
@@ -900,26 +908,66 @@ export function seatsOnAssetLine(seats: readonly AssetSeat[]): string {
   return `${ASSET_WORDS.seatsOnAsset}: ${listed.length > 0 ? listed.join(" · ") : ASSET_WORDS.none}`;
 }
 
+/** Why a ghost is one, in the reader's words — the issuer's tabs, the operator's, a seat's (desk chore 4). */
+const GHOST_WORDS: Record<GhostReason, string> = {
+  "issuer-or-admin": ASSET_WORDS.issuerOrAdmin,
+  "owner-or-admin": ASSET_WORDS.ownerOrAdmin,
+  "no-seat": ASSET_WORDS.noSeat,
+};
+
 /** A ghost tab's label: the tab, then why it is not live. */
-export function ghostLabel(tab: AssetTabId): string {
-  return `${ASSET_WORDS.tabs[tab]} · ${ASSET_WORDS.noSeat}`;
+export function ghostLabel(tab: AssetTab): string {
+  return tab.reason === null ? ASSET_WORDS.tabs[tab.id] : `${ASSET_WORDS.tabs[tab.id]} · ${GHOST_WORDS[tab.reason]}`;
 }
 
 /**
- * An offering's line on the Issue tab: name · marketplace · status, and once
- * published its mediator requirement (SPEC-0005 W1) in one of three forms —
- * required, with its reason and who pinned it when; not required, with its
- * reason; or not required (before W1), for an offering that stated none. A
- * draft's requirement is chosen when it publishes, so a draft's line has none.
+ * An offering's mediator requirement as published (SPEC-0005 W1), in one of
+ * three forms — required, with its reason and who pinned it when; not
+ * required, with its reason; or not required (before W1), for an offering
+ * that stated none. A draft's requirement is chosen when it publishes, so a
+ * draft has none: null. Once the Issue tab's line's tail; the Offerings tab's
+ * row's now (desk chore 4).
  */
-export function offeringLine(offering: AssetOffering): string {
-  const line = `${offering.name} · ${offering.marketplace} · ${offering.status}`;
+export function offeringRequirementWords(offering: AssetOffering): string | null {
   const requirement = offering.requirement;
-  if (requirement === null) return line;
-  if (requirement.kind === "before-w1") return `${line} · mediator: not required (before W1)`;
-  if (requirement.kind === "not-required") return `${line} · mediator: not required — "${requirement.reason}"`;
+  if (requirement === null) return null;
+  if (requirement.kind === "before-w1") return "mediator: not required (before W1)";
+  if (requirement.kind === "not-required") return `mediator: not required — "${requirement.reason}"`;
   const pinned = requirement.pin ? ` by ${requirement.pin.by}, ${stamp(requirement.pin.at)} UTC` : "";
-  return `${line} · mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
+  return `mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
+}
+
+/**
+ * AN OFFERING'S ROW ON THE OFFERINGS TAB (desk chore 4, §3), beside its
+ * status and its name: the marketplace, the price × the tokens offered, the
+ * ruleset version it pinned (*—* for a draft, which pins none), and the
+ * requirement as published (W1). The price through the ledger's formatter
+ * (ADR-0011): the currency is the column's, the scale the registry's.
+ */
+export function offeringRowLine(offering: AssetOffering): string {
+  const price = formatMoney({ amount: offering.pricePerTokenMinor, currency: assertCurrency(offering.currency) });
+  const pin = offering.rulesetVersion === null ? "—" : `ruleset ${offering.rulesetVersion}`;
+  const requirement = offeringRequirementWords(offering);
+  return `${offering.marketplace} · ${price} × ${offering.tokensOffered.toLocaleString("en-GB")} · ${pin}${requirement === null ? "" : ` · ${requirement}`}`;
+}
+
+/**
+ * ONE LINE OF *RULESETS IN USE* ON THE OVERVIEW (desk chore 4; the founder's
+ * ruling of 24 October): a version this asset's live offerings pin — its
+ * label, or *Unlabelled* — and the offerings under it.
+ */
+export function rulesetInUseLine(label: string | null, version: string, offeringNames: readonly string[]): string {
+  return `${label ?? ISSUER_WORDS.unlabelled} · ${version} — ${offeringNames.join(", ")}`;
+}
+
+/** AN ORDER'S ROW ON THE ORDERS TAB (desk chore 4, §3): its offering, the investor's address, the tokens, the status, the day. */
+export function orderRowLine(order: { offeringName: string; investorEmail: string; tokens: bigint; status: string; createdAt: Date }): string {
+  return `${order.offeringName} · ${order.investorEmail} · ${tokensWords(order.tokens)} · ${order.status} · ${order.createdAt.toISOString().slice(0, 10)}`;
+}
+
+/** Beneath the Orders tab when an offering had more orders than one page holds: the list is not all there is. */
+export function ordersCutLine(pageSize: number): string {
+  return `Showing each offering's ${pageSize} most recent orders; more exist.`;
 }
 
 /**

@@ -60,7 +60,7 @@ describe("the panel's history of refused external settlements (9a)", () => {
 
   function render(rows: readonly JudgedExternal[]): string {
     return renderToStaticMarkup(
-      <IngestedSection settlements={[]} judged={rows} refuse={NOOP} msg={undefined} slug="words-test" />,
+      <IngestedSection settlements={[]} judged={rows} refuse={NOOP} msg={undefined} slug="words-test" assetId="a5537000-0001-4000-8000-000000000001" />,
     );
   }
 

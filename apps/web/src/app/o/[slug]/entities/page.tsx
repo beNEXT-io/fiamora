@@ -24,10 +24,11 @@ import { ISSUER_WORDS, entityKind, entityRegister, entityStatus } from "../../_c
  * shell's own (`entitiesAt`, `assetsAt` — one read of each per request).
  *
  * WHAT LANDS HERE: the entity form's success (`entity_created`,
- * `entity_exists`), and the refusal of an asset form posted for an entity
- * that is not this desk's (`asset_unknown_entity`) — its own form page could
- * only say the page is not here. `ClearFlash` takes the code back out of the
- * URL once shown (P41).
+ * `entity_exists`), and the refusals of a form posted for an entity or an
+ * asset that is not this desk's — `asset_unknown_entity` from the asset form,
+ * `offering_unknown_asset` from the offering's, `asset_tokenize_unknown`
+ * from Tokenize: its own page could only say the page is not here.
+ * `ClearFlash` takes the code back out of the URL once shown (P41).
  *
  * The verification status is compliance's (B15): shown as the plain label it
  * is, never a control.
@@ -69,7 +70,7 @@ export default async function EntitiesPage({
       />
 
       <Banner code={bannerFor(msg, "entity_")} />
-      {msg === "asset_unknown_entity" ? <Banner code={msg} /> : null}
+      {msg === "asset_unknown_entity" || msg === "offering_unknown_asset" || msg === "asset_tokenize_unknown" ? <Banner code={msg} /> : null}
       <Suspense fallback={null}>
         <ClearFlash />
       </Suspense>
