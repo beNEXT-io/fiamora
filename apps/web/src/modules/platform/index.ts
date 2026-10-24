@@ -987,6 +987,12 @@ export interface AssetDesk extends DeskCard {
   /** For `chainPanelFor`, as the issuance page (`o/[slug]/issuance/page.tsx`) feeds it. */
   legalEntityId: string;
   totalSupply: bigint;
+  /**
+   * The asset's own denomination (ADR-0012 invariant 4: every offering of it
+   * prices in this currency) — read from its column for the Overview's line
+   * (desk chore 4, addendum 3), never assumed to be the default.
+   */
+  denominationCurrency: string;
 }
 
 /**
@@ -1034,6 +1040,7 @@ export async function resolveAsset(desk: Desk, assetId: string): Promise<AssetDe
         name: assets.name,
         instrumentType: assets.instrumentType,
         totalSupply: assets.totalSupply,
+        denominationCurrency: assets.denominationCurrency,
         legalEntityId: assets.legalEntityId,
         issuerOfRecord: legalEntities.legalName,
       })
@@ -1057,6 +1064,7 @@ export async function resolveAsset(desk: Desk, assetId: string): Promise<AssetDe
     membership: input.membership,
     legalEntityId: row.legalEntityId,
     totalSupply: row.totalSupply,
+    denominationCurrency: row.denominationCurrency,
   };
 }
 

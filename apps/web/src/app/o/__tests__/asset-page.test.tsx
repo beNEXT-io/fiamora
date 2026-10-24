@@ -315,11 +315,14 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
               ($6, $7, $8, 'fund', 'GB', 'C1CP0003')`,
       [ENTITY.walkthrough, TENANT.halford, ENTITY_NAME.walkthrough, ENTITY.riverside, ENTITY_NAME.riverside, ENTITY.cinecity, TENANT.abc, ENTITY_NAME.cinecity],
     );
+    // THE DENOMINATIONS DIVERGE (desk chore 4, addendum 3; rule 20): A and B in
+    // the default, C in EUR — and C's draft priced in it, as the app would
+    // have made it — so the Overview's line proves the asset's own column.
     await owner.query(
-      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply, created_at)
-       values ($1, $2, $3, $4, 'equity_share', 5000, $5),
-              ($6, $2, $7, $8, 'bond_note', 1000, $9),
-              ($10, $11, $12, $13, 'fund_unit', 100000, $14)`,
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply, denomination_currency, created_at)
+       values ($1, $2, $3, $4, 'equity_share', 5000, 'GBP', $5),
+              ($6, $2, $7, $8, 'bond_note', 1000, 'GBP', $9),
+              ($10, $11, $12, $13, 'fund_unit', 100000, 'EUR', $14)`,
       [
         ASSET.a, TENANT.halford, ENTITY.walkthrough, ASSET_NAME.a, at(0),
         ASSET.b, ENTITY.riverside, ASSET_NAME.b, at(1),
@@ -369,7 +372,7 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
        values ($1, $2, $3, $4, $5, 'live', 150, 'GBP', 100, $6, $7),
               ($8, $2, $3, $4, $9, 'live', 175, 'GBP', 50, $10, $11),
               ($12, $2, $13, $4, $14, 'draft', 250, 'GBP', 10, null, $15),
-              ($16, $17, $18, $19, $20, 'draft', 300, 'GBP', 20, null, $21)`,
+              ($16, $17, $18, $19, $20, 'draft', 300, 'EUR', 20, null, $21)`,
       [
         OFFERING.a, TENANT.halford, ASSET.a, VENUE.halford.id, OFFERING_NAME.a, RULESET.professional.version, at(15),
         OFFERING.a2, OFFERING_NAME.a2, RULESET.unlabelled.version, at(17),
@@ -612,6 +615,30 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     // B's one offering is a draft: nothing in use, said so.
     const b = words(body(await open("martin", SLUG.halford, ASSET.b)));
     expect(b.slice(b.indexOf(ISSUER_WORDS.rulesetsInUse))).toEqual([ISSUER_WORDS.rulesetsInUse, ASSET_WORDS.noOfferings]);
+  });
+
+  it("14 · the Overview's denomination — one line for everyone the page admits, in the asset's own currency, beneath the panel or the Tokenize form and above Rulesets in use (desk chore 4, addendum 3)", async () => {
+    const denominated = (code: string, symbol: string) =>
+      `Denominated in ${code} (${symbol}) — the currency every offering of this asset must be priced in`;
+    const beforeRulesets = (said: string[]) => said[said.indexOf(ISSUER_WORDS.rulesetsInUse) - 1];
+
+    // THE OWNER ON A — beneath the Tokenize form — and TOM, A's auditor, who sees no form.
+    const martin = words(body(await open("martin", SLUG.halford, ASSET.a)));
+    expect(beforeRulesets(martin)).toBe(denominated("GBP", "£"));
+    expect(martin.lastIndexOf("Tokenize")).toBeLessThan(martin.indexOf(denominated("GBP", "£")));
+    expect(beforeRulesets(words(body(await open("tom", SLUG.halford, ASSET.a)))), "tom").toBe(denominated("GBP", "£"));
+
+    // PRIYA ON B, TOKENISED — beneath the chain panel.
+    const priya = words(body(await open("priya", SLUG.halford, ASSET.b)));
+    expect(beforeRulesets(priya)).toBe(denominated("GBP", "£"));
+    expect(priya.indexOf("Chain asset id")).toBeLessThan(priya.indexOf(denominated("GBP", "£")));
+
+    // THE ASSET'S OWN CURRENCY, NEVER THE DEFAULT: C is denominated in EUR — Ade, its owner, and Priya, its mediator.
+    for (const person of ["ade", "priya"] as const) {
+      const html = await open(person, SLUG.abc, ASSET.c);
+      expect(beforeRulesets(words(body(html))), person).toBe(denominated("EUR", "€"));
+      expect(html, person).not.toContain("Denominated in GBP");
+    }
   });
 
   it("7 · the Offerings tab — one row per offering of this asset, a live one's name a link beneath the asset; the publish form on a draft for a holder of the operator, never for the issuer seat (desk chore 4)", async () => {

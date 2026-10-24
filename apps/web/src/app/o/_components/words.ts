@@ -10,7 +10,7 @@
 import { judgedPhrase, raisedLine, stamp } from "./ingested-section";
 import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { DecisionReasonCode } from "@/modules/compliance";
-import { assertCurrency, formatMoney } from "@/modules/ledger";
+import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type {
   CaseException,
@@ -185,6 +185,8 @@ export const ASSET_WORDS = {
   } satisfies Record<AssetTabId, string>,
   /** *Rulesets in use* where no live offering pins one. */
   noOfferings: "none yet",
+  /** Why the denomination matters, after its code and symbol — `denominationLine`'s tail (desk chore 4, addendum 3). */
+  denominated: "the currency every offering of this asset must be priced in",
 } as const;
 
 /**
@@ -978,6 +980,18 @@ export function offeringRowLine(offering: AssetOffering): string {
  */
 export function rulesetInUseLine(label: string | null, version: string, offeringNames: readonly string[]): string {
   return `${label ?? ISSUER_WORDS.unlabelled} · ${version} — ${offeringNames.join(", ")}`;
+}
+
+/**
+ * THE ASSET'S DENOMINATION (desk chore 4, addendum 3) — a term of the
+ * instrument, since every offering of the asset prices in it (ADR-0012
+ * invariant 4): its code, its symbol as `currencyLabel` gives it, as the
+ * issuance page's asset row printed them, and why it matters. One sentence for
+ * the asset form, which states the default before an asset exists, and the
+ * Overview, which states the asset's own.
+ */
+export function denominationLine(currency: string): string {
+  return `Denominated in ${currency} (${currencyLabel(currency)}) — ${ASSET_WORDS.denominated}`;
 }
 
 /** AN ORDER'S ROW ON THE ORDERS TAB (desk chore 4, §3): its offering, the investor's address, the tokens, the status, the day. */

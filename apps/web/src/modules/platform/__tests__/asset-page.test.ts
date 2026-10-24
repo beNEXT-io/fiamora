@@ -233,11 +233,14 @@ beforeAll(async () => {
             ($4, $5, 'C1c Asset Cinecity Fund LP', 'fund', 'GB', 'C1CA0003')`,
     [ENTITY.walkthrough, TENANT.halford, ENTITY.riverside, ENTITY.cinecity, TENANT.abc],
   );
+  // THE DENOMINATIONS DIVERGE (desk chore 4, addendum 3; rule 20): A and B in
+  // the default, C in EUR — a read that printed the default would pass A and
+  // fail C, so C's is the one that proves the column is read.
   await owner.query(
-    `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply, created_at)
-     values ($1, $2, $3, $4, 'equity_share', 5000, $5),
-            ($6, $2, $7, $8, 'bond_note', 1000, $9),
-            ($10, $11, $12, $13, 'fund_unit', 100000, $14)`,
+    `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply, denomination_currency, created_at)
+     values ($1, $2, $3, $4, 'equity_share', 5000, 'GBP', $5),
+            ($6, $2, $7, $8, 'bond_note', 1000, 'GBP', $9),
+            ($10, $11, $12, $13, 'fund_unit', 100000, 'EUR', $14)`,
     [
       ASSET.walkthrough, TENANT.halford, ENTITY.walkthrough, ASSET_NAME.walkthrough, at(0),
       ASSET.riverside, ENTITY.riverside, ASSET_NAME.riverside, at(1),
@@ -324,6 +327,7 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       assetId: ASSET.walkthrough,
       roles: ["auditor"],
       membership: null,
+      denominationCurrency: "GBP",
     });
   });
 
@@ -343,6 +347,8 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       membership: "owner",
       legalEntityId: ENTITY.cinecity,
       totalSupply: 100000n,
+      // THE ASSET'S OWN DENOMINATION, read from its column — never the default (desk chore 4, addendum 3).
+      denominationCurrency: "EUR",
     });
     expect(tabsFor({ roles: [], holdsOperator: true })).toEqual({
       tabs: SIX({ overview: true, offerings: true, orders: true, settlements: true, mediate: false, audit: false }),
@@ -370,6 +376,7 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       membership: null,
       legalEntityId: ENTITY.riverside,
       totalSupply: 1000n,
+      denominationCurrency: "GBP",
     });
     // A MEDIATOR AND AUDITOR ON B, no membership: Overview, Mediate and Audit; the issuer's and the operator's tabs ghosts.
     const priyaOnB = { roles: b.roles, holdsOperator: false };

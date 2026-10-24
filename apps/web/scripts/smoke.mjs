@@ -143,6 +143,8 @@ const drawsMenu = (html) => {
 /** The chooser's empty state, and the operator pages' one refusal (desk chore 1). */
 const chooserNothing = sentenceFrom("../src/app/o/_components/words.ts", /^ {2}nothing: "([^"]+)",$/m);
 const ownerOrAdminOnly = sentenceFrom("../src/modules/platform/index.ts", /^export const OWNER_OR_ADMIN_ONLY = "([^"]+)";$/m);
+/** Why an asset's denomination matters — `denominationLine`'s tail, the asset form's and the Overview's (desk chore 4, addendum 3). */
+const denominated = sentenceFrom("../src/app/o/_components/words.ts", /^ {2}denominated: "([^"]+)",$/m);
 /**
  * The side menu's pages every owner's or admin's menu lists (desk chore 3 §2;
  * desk chore 4 §1), keyed by their address beneath the slug and read from the
@@ -727,6 +729,18 @@ try {
   // ON THE ASSET'S OVERVIEW since desk chore 4 (§3): the owner's Tokenize, beside the panel's place.
   const overview = await readPage(assetUrl);
   assertShell(overview, assetUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
+  // THE ASSET'S DENOMINATION, BACK WHERE THE ASSET IS (desk chore 4, addendum
+  // 3): the fact the issuance page's asset row printed, read from the asset's
+  // own column — the form above stated the default before the asset existed.
+  // ASKED OF THE MARKUP, as `>…</p>`: under `next dev` React publishes a server
+  // component's props as debug info in the payload, so the sentence is in the
+  // page as the Overview's prop whether or not the line is drawn — measured
+  // (M27): with the line removed, the bare sentence was still found once, in
+  // the payload's props, and the check passed.
+  assert(
+    overview.includes(`>Denominated in GBP (£) — ${denominated}</p>`),
+    "the asset's Overview does not draw the currency its offerings must be priced in",
+  );
   const tokenizeDone = await submitForm(
     overview,
     cookie,

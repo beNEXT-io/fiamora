@@ -64,6 +64,7 @@ import {
   orderRowLine,
   ordersCutLine,
   queueRowLine,
+  denominationLine,
   rulesetInUseLine,
   SEAT_WORDS,
   seatLinkMask,
@@ -528,6 +529,7 @@ export default async function AssetPage({
                 : null
             }
             inFlight={inFlight}
+            denomination={denominationLine(asset.denominationCurrency)}
             rulesetsInUse={rulesetsInUse}
           />
         </>

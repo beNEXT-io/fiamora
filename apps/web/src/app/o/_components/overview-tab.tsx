@@ -33,6 +33,10 @@ export interface RulesetInUseView {
  *   Tokenize mid-burst. A seat sees neither: nobody who is not the operator
  *   sees a form that writes.
  *
+ *   THE ASSET'S DENOMINATION (addendum 3), for everyone the page admits,
+ *   beneath the panel or the form: the currency every offering of it must be
+ *   priced in — a fact the issuance page's asset row printed, re-homed.
+ *
  *   *RULESETS IN USE* (the founder's ruling of 24 October), last: each
  *   version this asset's live offerings pin, its label and the offerings
  *   under it — a link to its entry in the library for a holder of the
@@ -44,11 +48,14 @@ export function OverviewTab({
   panel,
   tokenize,
   inFlight,
+  denomination,
   rulesetsInUse,
 }: {
   panel: ChainPanelView | null;
   tokenize: TokenizeView | null;
   inFlight: string | null;
+  /** `denominationLine` of the asset's own currency, finished on the server. */
+  denomination: string;
   rulesetsInUse: readonly RulesetInUseView[];
 }) {
   return (
@@ -72,6 +79,7 @@ export function OverviewTab({
         </form>
       ) : null}
       {inFlight ? <p className="text-xs text-neutral-600">{inFlight}</p> : null}
+      <p className="text-neutral-600">{denomination}</p>
 
       <div className="flex flex-col gap-1">
         <h2 className="font-semibold">{ISSUER_WORDS.rulesetsInUse}</h2>

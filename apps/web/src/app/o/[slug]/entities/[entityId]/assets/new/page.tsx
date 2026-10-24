@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import { currencyLabel } from "@/modules/ledger";
 import { ownsOrAdministers, readDeskOperator } from "@/modules/platform";
 import { ClearFlash } from "../../../../../_components/clear-flash";
 import { deskAt, entitiesAt } from "../../../../../_components/offering-desk";
@@ -17,7 +16,7 @@ import {
   labelClass,
   submitClass,
 } from "../../../../../_components/shared";
-import { ISSUER_WORDS } from "../../../../../_components/words";
+import { ISSUER_WORDS, denominationLine } from "../../../../../_components/words";
 import { recordAsset } from "./actions";
 
 /**
@@ -133,8 +132,7 @@ export default async function NewAssetPage({
             a field the form never varies is a value pretending to be a
             decision. */}
         <p className="text-xs text-neutral-500">
-          {`Denominated in ${DEFAULT_DENOMINATION} (${currencyLabel(DEFAULT_DENOMINATION)})`} — the
-          currency every offering of this asset must be priced in.
+          {`${denominationLine(DEFAULT_DENOMINATION)}.`}
         </p>
 
         <div className="flex items-center gap-4">
