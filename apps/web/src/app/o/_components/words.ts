@@ -38,6 +38,7 @@ import type {
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
+  LegalEntitySummary,
   MediationRow,
   MembershipRole,
   OperatorStanding,
@@ -119,6 +120,21 @@ export const ISSUER_WORDS = {
   settlementsExplainer:
     "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
 } as const;
+
+/**
+ * A LEGAL ENTITY'S FACTS (desk chore 4, §2), as the issuance page showed
+ * them: its kind in words; its register — the jurisdiction, then the
+ * registration number where it has one (a person has none); and its
+ * verification, compliance's label, shown and never edited (B15). Each one
+ * string, so the phrase a reader sees is one string in the markup.
+ */
+export const entityKind = (entity: LegalEntitySummary): string => entity.entityKind.replace("_", " ");
+export const entityRegister = (entity: LegalEntitySummary): string =>
+  entity.registrationRef ? `${entity.jurisdiction} · ${entity.registrationRef}` : entity.jurisdiction;
+export const entityStatus = (entity: LegalEntitySummary): string => entity.verificationStatus.replace("_", " ");
+/** The entity page's facts line: kind · jurisdiction · registration · status. */
+export const entityFacts = (entity: LegalEntitySummary): string =>
+  `${entityKind(entity)} · ${entityRegister(entity)} · ${entityStatus(entity)}`;
 
 /**
  * THE MARKETPLACE FORM'S ANSWERS (desk chore 4): its `?error=` codes and

@@ -8,7 +8,9 @@ import { useEffect } from "react";
  *
  * Every issuance action ends in a redirect to its page with `?msg=…`, and
  * the code then sits in the URL: reload, and the banner re-shows; bookmark, and
- * "Offering is live." greets you every morning. A cookie flash would be the
+ * "Offering is live." greets you every morning. One piece for every page of
+ * the tree that answers with a banner (desk chore 4 moved it here from the
+ * issuance page's components); `no-client-js.test.ts` names each one. A cookie flash would be the
  * classic fix, but the page is a Server Component and a render may not clear a
  * cookie — so the URL is cleaned from the one place that can touch it after the
  * banner has rendered: the browser.

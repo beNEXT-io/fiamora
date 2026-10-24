@@ -42,6 +42,12 @@ export const entitiesPath = (slug: string): string => `${operatorPath(slug)}/ent
 /** An entity's page. */
 export const entityPath = (slug: string, entityId: string): string => `${entitiesPath(slug)}/${entityId}`;
 
+/** The legal entity's form page. */
+export const newEntityPath = (slug: string): string => `${entitiesPath(slug)}/new`;
+
+/** An asset's form page, its issuer the entity in the address. */
+export const newAssetPath = (slug: string, entityId: string): string => `${entityPath(slug, entityId)}/assets/new`;
+
 /** Where every asset's page sits — the prefix *Legal entities* stays bold beneath. */
 export const assetsPrefix = (slug: string): string => `${operatorPath(slug)}/assets/`;
 

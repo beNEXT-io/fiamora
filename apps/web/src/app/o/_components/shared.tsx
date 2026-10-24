@@ -324,6 +324,10 @@ export const labelClass = "text-sm text-neutral-600";
 export const inputClass = "rounded border border-neutral-300 p-2";
 export const submitClass = "rounded bg-neutral-900 p-2 text-white";
 export const emptyClass = "text-sm text-neutral-600";
+/** A page's act in its head (desk chore 4): *New …*, a link to the form page — looks like the form's submit, goes where the form is. */
+export const actionClass = "rounded bg-neutral-900 px-3 py-1 text-white";
+/** A form page's way back: *Cancel*, a link to the page it came from. */
+export const cancelClass = "text-sm underline underline-offset-4";
 
 /**
  * A DEFAULT IS ONLY HONEST WHEN EXACTLY ONE VALID VALUE EXISTS.

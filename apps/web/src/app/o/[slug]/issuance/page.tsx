@@ -26,9 +26,8 @@ import { issuanceAt, issuanceRefused, operatorFrom } from "../../_components/ope
 import { Banner, issuanceSearchParams } from "../../_components/shared";
 import { ISSUER_WORDS } from "../../_components/words";
 import { AssetSection } from "./_components/asset-section";
-import { ClearFlash } from "./_components/clear-flash";
+import { ClearFlash } from "../../_components/clear-flash";
 import { ChainSeam } from "@/modules/chain";
-import { LegalEntitySection } from "./_components/legal-entity-section";
 import { InvitationSection } from "./_components/invitation-section";
 import { OfferingSection } from "./_components/offering-section";
 import { RulesetSection } from "./_components/ruleset-section";
@@ -43,9 +42,15 @@ import { RulesetSection } from "./_components/ruleset-section";
  * from the form and proves it again (`operator-form.ts`). The sections' reads
  * and words did not change.
  *
- * Composition only: a session guard, five reads, four sections. Each section
- * owns its own form, server action and error banners, which is what keeps this
- * file readable while the page does four different things.
+ * BEING EMPTIED INTO THE TREE (desk chore 4): each commit moves its sections'
+ * lists and forms to the pages where their nouns sit — the legal entities and
+ * the asset's form first, to `/entities` and its pages — and what is still
+ * here waits for its page. When the last has gone, this route answers a
+ * permanent redirect to `/entities`.
+ *
+ * Composition only: a session guard, five reads, the sections still here.
+ * Each section owns its own form, server action and error banners, which is
+ * what keeps this file readable while the page does several things.
  *
  * Server components throughout, and every form works with scripting disabled —
  * the property the demo claims out loud and `no-client-js.test.ts` holds to.
@@ -243,7 +248,6 @@ export default async function IssuancePage({
         <ClearFlash />
       </Suspense>
 
-      <LegalEntitySection entities={entities} msg={msg} slug={operator.slug} />
       <AssetSection
           assets={assets}
           entities={entities}

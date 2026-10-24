@@ -570,6 +570,40 @@ function isTokenised<T extends { onChainAssetId: number | null }>(chain: T | nul
   return chain !== null && chain !== undefined && chain.onChainAssetId !== null;
 }
 
+/** What a card is read from: the asset and its issuer of record. */
+const CARD_COLUMNS = {
+  id: assets.id,
+  name: assets.name,
+  instrumentType: assets.instrumentType,
+  totalSupply: assets.totalSupply,
+  issuerOfRecord: legalEntities.legalName,
+};
+
+/** ONE CARD, MADE ONE WAY (rule 9): the Desk's cards and the entity page's both. */
+function cardOf(
+  row: {
+    id: string;
+    name: string;
+    instrumentType: (typeof assets.$inferSelect)["instrumentType"];
+    totalSupply: bigint;
+    issuerOfRecord: string;
+  },
+  onChain: Awaited<ReturnType<ChainSeam["chainAssetsByAsset"]>>,
+  seats: readonly DeskSeat[],
+): DeskCard {
+  const chain = onChain.get(row.id);
+  const tokenised = isTokenised(chain);
+  return {
+    assetId: row.id,
+    name: row.name,
+    issuerOfRecord: row.issuerOfRecord,
+    instrument: INSTRUMENT_WORDS[row.instrumentType],
+    supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
+    chain: tokenised ? { onChainAssetId: chain.onChainAssetId, code: chain.code } : null,
+    roles: SEAT_ROLES.filter((role) => seats.some((held) => held.assetId === row.id && held.role === role)),
+  };
+}
+
 /**
  * What a desk renders by: one card per asset the person holds a seat on in
  * this operator, oldest asset first — the asset's name, its issuer of record
@@ -600,19 +634,6 @@ function isTokenised<T extends { onChainAssetId: number | null }>(chain: T | nul
  * A chain row whose `on_chain_asset_id` is still null — the burst not yet
  * through — reads as not yet tokenised: there is no number to print.
  */
-/**
- * EVERY ASSET OF THE OPERATOR AS A CARD (desk chore 4, addendum 1 §1.2): the
- * entity page's cards, for the owner or an admin — by name, the menu's order,
- * each with the person's own roles on it (possibly none). Built by the same
- * mapper as `listDeskCards`, so the card line is made one way (rule 9).
- *
- * COMMITTED RED behind this throwing stub (desk chore 4, commit 1): the
- * signature is real, so `typecheck` is green and the red is the tests' own.
- */
-export async function listAssetCards(desk: Desk): Promise<DeskCard[]> {
-  throw new Error(`desk chore 4: listAssetCards is not built (tenant ${desk.tenantId})`);
-}
-
 export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
   const input = parse(deskSchema, desk);
   const assetIds = [...new Set(input.seats.map((held) => held.assetId))];
@@ -620,13 +641,7 @@ export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
 
   const rows = await withTenant(input.tenantId, (tx) =>
     tx
-      .select({
-        id: assets.id,
-        name: assets.name,
-        instrumentType: assets.instrumentType,
-        totalSupply: assets.totalSupply,
-        issuerOfRecord: legalEntities.legalName,
-      })
+      .select(CARD_COLUMNS)
       .from(assets)
       .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
       .where(inArray(assets.id, assetIds))
@@ -635,22 +650,32 @@ export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
   if (rows.length !== assetIds.length) throw new DeskRefusal();
 
   const onChain = await new ChainSeam().chainAssetsByAsset(input.tenantId);
+  return rows.map((row) => cardOf(row, onChain, input.seats));
+}
 
-  return rows.map((row) => {
-    const chain = onChain.get(row.id);
-    const tokenised = isTokenised(chain);
-    return {
-      assetId: row.id,
-      name: row.name,
-      issuerOfRecord: row.issuerOfRecord,
-      instrument: INSTRUMENT_WORDS[row.instrumentType],
-      supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
-      chain: tokenised ? { onChainAssetId: chain.onChainAssetId, code: chain.code } : null,
-      roles: SEAT_ROLES.filter((role) =>
-        input.seats.some((held) => held.assetId === row.id && held.role === role),
-      ),
-    };
-  });
+/**
+ * EVERY ASSET OF THE OPERATOR AS A CARD (desk chore 4, addendum 1 §1.2): the
+ * entity page's cards, for the owner or an admin — every asset, not only
+ * those a seat is on — by name, the menu's order, each with the person's own
+ * roles on it, possibly none. Anyone else is refused in the one sentence:
+ * the operator's every asset is the owner's or an admin's view. Built by the
+ * Desk's own mapper under the desk's tenant, so a card is made one way
+ * (rule 9) and the chain facts arrive through `chain`'s seam as there.
+ */
+export async function listAssetCards(desk: Desk): Promise<DeskCard[]> {
+  const input = parse(deskSchema, desk);
+  if (!ownsOrAdministers(input)) throw new DeskRefusal();
+
+  const rows = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select(CARD_COLUMNS)
+      .from(assets)
+      .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
+      .orderBy(assets.name, assets.id),
+  );
+
+  const onChain = await new ChainSeam().chainAssetsByAsset(input.tenantId);
+  return rows.map((row) => cardOf(row, onChain, input.seats));
 }
 
 /** An operator the person holds a live seat or a membership at, and what they hold there. */
