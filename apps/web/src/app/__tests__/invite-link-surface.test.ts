@@ -6,7 +6,7 @@ import {
   absoluteIssuedInviteLink,
   maskIssuedInviteLink,
 } from "@/app/_lib/invite-link-display";
-import { INVITE_LINK_ROUTE } from "@/app/o/[slug]/issuance/_components/copy-invite-link";
+import { INVITE_LINK_ROUTE } from "@/app/o/_components/copy-invite-link";
 
 /**
  * P43 — THE INVITE LINK IS NOT A BARE SECRET ON THE PAGE.
@@ -67,26 +67,19 @@ describe("the issued invitation link's display (P43)", () => {
    * parameter appearing here is the leak's front door being fitted.
    */
   it("gives the copy control no props to leak through", () => {
-    const source = code(
-      readFileSync(
-        path.join(SRC, "app", "o", "[slug]", "issuance", "_components", "copy-invite-link.tsx"),
-        "utf8",
-      ),
-    );
+    const source = code(readFileSync(path.join(SRC, "app", "o", "_components", "copy-invite-link.tsx"), "utf8"));
     expect(source).toMatch(/export function CopyInviteLink\(\)/);
-    // And the section that renders it passes it nothing: the element is bare.
-    const section = code(
-      readFileSync(
-        path.join(SRC, "app", "o", "[slug]", "issuance", "_components", "invitation-section.tsx"),
-        "utf8",
-      ),
-    );
-    expect(section).toMatch(/<CopyInviteLink\s*\/>/);
-    // THE SECTION NEVER HOLDS THE LINK. Under `next dev` React Flight publishes
-    // a Server Component's props into the page source (measured — the
-    // `issuedLink` prop appeared in `InvitationSection`'s debug row), so the
-    // page masks at the root and the section's props carry only the mask. An
-    // `issuedLink` identifier reappearing here is that prop coming back.
-    expect(section, "the section must be handed the mask, never the link").not.toMatch(/\bissuedLink\b/);
+    // And the box that renders it passes it nothing: the element is bare
+    // (desk chore 4 moved the box out of the issuance page's section into
+    // `IssuedInviteLink`, which the Invitations page draws).
+    const box = code(readFileSync(path.join(SRC, "app", "o", "_components", "issued-invite-link.tsx"), "utf8"));
+    expect(box).toMatch(/<CopyInviteLink\s*\/>/);
+    // THE BOX NEVER HOLDS THE LINK. Under `next dev` React Flight publishes a
+    // Server Component's props into the page source (measured — the
+    // `issuedLink` prop appeared in the old section's debug row), so the page
+    // masks at the root and the box is handed the mask alone. An `issuedLink`
+    // identifier reappearing here is that prop coming back.
+    expect(box, "the box must be handed the mask, never the link").not.toMatch(/\bissuedLink\b/);
+    expect(box).toMatch(/export function IssuedInviteLink\(\{ mask \}: \{ mask: string \}\)/);
   });
 });

@@ -68,10 +68,10 @@ const DECLARED = /^ {2}([a-z][a-z0-9_]*):\s*(?:\n\s*)?(?:"|\{)/gm;
 const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
 
 /**
- * Four whole-value interpolations — the entity's and the asset's
- * `created ? … : …` in their form pages' actions (moved there by desk chore
- * 4, unchanged), the ruleset's compile and its shelve in the issuance
- * sections — plus ONE partial —
+ * Four whole-value interpolations — the entity's, the asset's and the
+ * compiler's `created ? … : …` in their form pages' actions, and the
+ * library's `shelve`, all moved from the issuance page's sections by desk
+ * chore 4, unchanged — plus ONE partial —
  * `?msg=order_${outcome.status}` on the investor page, the sole producer of
  * `order_accepted`, `order_refused`, `order_unfilled` and `order_returned`.
  *

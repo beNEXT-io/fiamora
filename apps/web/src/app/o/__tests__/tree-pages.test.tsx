@@ -48,8 +48,8 @@ import { ownerPool } from "@/db/__tests__/helpers";
 import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
 import { authEnv } from "@/auth/env";
 import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
-// THE COPY CONTROL'S ROUTE, read from the control (rule 15); the control moves to `_components` in commit 5, and this line with it.
-import { INVITE_LINK_ROUTE } from "../[slug]/issuance/_components/copy-invite-link";
+// THE COPY CONTROL'S ROUTE, read from the control (rule 15).
+import { INVITE_LINK_ROUTE } from "../_components/copy-invite-link";
 import { BANNERS } from "../_components/shared";
 import { ASSET_WORDS, ISSUER_WORDS, MARKETPLACE_ERRORS, SEAT_WORDS, cardLine } from "../_components/words";
 

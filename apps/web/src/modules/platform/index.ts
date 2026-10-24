@@ -8,6 +8,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
+/** THE ONE EXPIRY RULE (desk chore 4): an invitation's page judges *expired* by the rule the redeem refuses by. */
+export { judgeExpiry };
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
 import {
   assets,
@@ -4758,12 +4760,35 @@ export interface PinnedOffering {
 /**
  * WHO USES EACH VERSION (desk chore 4, the founder's ruling of 24 October):
  * the non-draft offerings pinned to each ruleset version, each with its asset,
- * keyed by the version. `rulesets` are `compliance`'s and `offerings`
- * `platform`'s, so the join is here; a version no live offering pins is
- * simply absent. COMMITTED RED behind this throwing stub (commit 1).
+ * keyed by the version, oldest offering first. A draft pins nothing, and a
+ * version no live offering pins is simply absent — the library says *not yet
+ * pinned* for it. Read under the tenant, so another operator's tranche at the
+ * same version string is not a row here. `rulesets` are `compliance`'s and
+ * `offerings` `platform`'s: the join is on the version string this module
+ * already holds, never on compliance's table.
  */
 export async function listOfferingsByRuleset(tenantId: string): Promise<Map<string, PinnedOffering[]>> {
-  throw new Error(`desk chore 4: listOfferingsByRuleset is not built (tenant ${tenantId})`);
+  const input = parse(z.string().uuid(), tenantId);
+  const rows = await withTenant(input, (tx) =>
+    tx
+      .select({
+        version: offerings.rulesetVersion,
+        offeringId: offerings.id,
+        offeringName: offerings.name,
+        assetId: offerings.assetId,
+        assetName: assets.name,
+      })
+      .from(offerings)
+      .innerJoin(assets, eq(assets.id, offerings.assetId))
+      .where(sql`${offerings.status} <> 'draft' and ${offerings.rulesetVersion} is not null`)
+      .orderBy(offerings.createdAt, offerings.id),
+  );
+  const pinned = new Map<string, PinnedOffering[]>();
+  for (const { version, ...offering } of rows) {
+    if (version === null) continue;
+    pinned.set(version, [...(pinned.get(version) ?? []), offering]);
+  }
+  return pinned;
 }
 
 /**
@@ -5440,11 +5465,45 @@ export interface InvitationRow {
 
 /**
  * THE OPERATOR'S INVESTOR INVITATIONS, NEWEST FIRST (desk chore 4): every
- * invitation its marketplaces have minted, with the venue's name and the
- * people by name. COMMITTED RED behind this throwing stub (commit 1).
+ * invitation its marketplaces have minted, with the venue's name, and who
+ * invited and who redeemed by name else address (`peopleNamed`, the one
+ * home for that). Read under the tenant — another operator's invitations,
+ * to the same address or not, are not rows here. The status as stored:
+ * *expired* is the page's word, read against the clock.
+ *
+ * NO TOKEN: only its hash is stored, and nothing here reads even that.
  */
 export async function listInvitations(tenantId: string): Promise<InvitationRow[]> {
-  throw new Error(`desk chore 4: listInvitations is not built (tenant ${tenantId})`);
+  const input = parse(z.string().uuid(), tenantId);
+  const rows = await withTenant(input, (tx) =>
+    tx
+      .select({
+        id: invitations.id,
+        marketplace: marketplaces.name,
+        email: invitations.email,
+        status: invitations.status,
+        expiresAt: invitations.expiresAt,
+        redeemedAt: invitations.redeemedAt,
+        redeemedById: invitations.redeemedBy,
+        invitedById: invitations.invitedBy,
+        createdAt: invitations.createdAt,
+      })
+      .from(invitations)
+      .innerJoin(marketplaces, eq(marketplaces.id, invitations.marketplaceId))
+      .orderBy(desc(invitations.createdAt), desc(invitations.id)),
+  );
+  const named = await peopleNamed(rows.flatMap((row) => (row.redeemedById === null ? [row.invitedById] : [row.invitedById, row.redeemedById])));
+  // Unreachable while both columns keep their FK to `users`: loud, never blank.
+  const nameOf = (userId: string): string => {
+    const name = named.get(userId);
+    if (name === undefined) throw new Error(`listInvitations: no user ${userId} for an invitation's person`);
+    return name;
+  };
+  return rows.map(({ redeemedById, invitedById, ...row }) => ({
+    ...row,
+    redeemedBy: redeemedById === null ? null : nameOf(redeemedById),
+    invitedBy: nameOf(invitedById),
+  }));
 }
 
 export interface InvitationSummary {

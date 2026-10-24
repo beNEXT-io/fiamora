@@ -11,7 +11,7 @@ import { judgedPhrase, raisedLine, stamp } from "./ingested-section";
 import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
-import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, latestOf } from "@/modules/platform";
+import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type {
   CaseException,
   AssetOffering,
@@ -40,6 +40,7 @@ import type {
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
+  InvitationRow,
   LegalEntitySummary,
   MediationRow,
   MembershipRole,
@@ -337,6 +338,25 @@ export function inboxRowLine(row: InboxRow, now: Date): string {
 /** One pending seat invitation under the owner's heading in the Inbox: the asset, the address, the role, who invited, and how long it has waited. */
 export function inboxInvitationLine(invitation: InboxInvitation, now: Date): string {
   return `${invitation.assetName} · ${invitation.email} · ${invitation.role} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · age ${ageWords(invitation.invitedAt, now)}`;
+}
+
+/**
+ * AN INVESTOR INVITATION ON THE INVITATIONS PAGE (desk chore 4): its venue,
+ * its address, and what became of it — in the seat invitations' words
+ * (`stripInvitationLine`): *pending*, invited by whom and when, and how long
+ * it has left; *expired*, judged against the clock by the rule the redeem
+ * refuses by (`judgeExpiry`), never stored; and *redeemed by*, the one state
+ * the seats' words lack.
+ */
+export function investorInvitationLine(invitation: InvitationRow, now: Date): string {
+  const lead = `${invitation.marketplace} · ${invitation.email}`;
+  if (invitation.status === "redeemed") {
+    return `${lead} · ${ISSUER_WORDS.redeemedBy} ${invitation.redeemedBy ?? "—"} · ${invitation.redeemedAt ? stamp(invitation.redeemedAt) : "—"} UTC`;
+  }
+  const invited = `${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.createdAt)} UTC`;
+  return judgeExpiry(invitation.expiresAt, now) === "expired"
+    ? `${lead} · ${SEAT_WORDS.expired} · ${invited}`
+    : `${lead} · ${SEAT_WORDS.pending} · ${invited} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
 }
 
 /** The link's mask on the strip (addendum 1, ruling 15): the address it is for, and that it is shown once — never the link. */

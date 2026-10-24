@@ -62,15 +62,18 @@ const ENHANCEMENTS: Record<string, { component: string; story: string; mountedBy
       "app/o/[slug]/entities/[entityId]/page.tsx",
       "app/o/[slug]/entities/new/page.tsx",
       "app/o/[slug]/entities/page.tsx",
-      "app/o/[slug]/issuance/page.tsx",
+      "app/o/[slug]/invitations/new/page.tsx",
+      "app/o/[slug]/invitations/page.tsx",
+      "app/o/[slug]/rulesets/new/page.tsx",
+      "app/o/[slug]/rulesets/page.tsx",
     ],
   },
-  "app/o/[slug]/issuance/_components/copy-invite-link.tsx": {
+  "app/o/_components/copy-invite-link.tsx": {
     component: "CopyInviteLink",
     story:
       "fetches the issued invitation link on click and copies it; without it the " +
       "control is a plain link to the route that answers with the link",
-    mountedBy: ["app/o/[slug]/issuance/_components/invitation-section.tsx"],
+    mountedBy: ["app/o/_components/issued-invite-link.tsx"],
   },
 };
 

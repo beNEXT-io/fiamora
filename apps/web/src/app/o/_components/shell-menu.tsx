@@ -1,4 +1,4 @@
-import { assetPath, assetsPrefix, entitiesPath, entityPath, invitationsPath, marketplacesAt, operatorPath, rulesetsPath } from "./operator-form";
+import { assetPath, assetsPrefix, entitiesPath, entityPath, invitationsPath, marketplacesPath, operatorPath, rulesetsPath } from "./operator-form";
 import { ISSUER_WORDS, PROFILE_TICK, SHELL_WORDS } from "./words";
 
 /**
@@ -79,7 +79,7 @@ export function shellMenu(slug: string, awaiting: number, standing: MenuStanding
     }
     const rulesets = rulesetsPath(slug);
     tree.push({ href: rulesets, text: ISSUER_WORDS.rulesets, beneath: [`${rulesets}/`] });
-    const marketplaces = marketplacesAt(slug);
+    const marketplaces = marketplacesPath(slug);
     const invitations = invitationsPath(slug);
     return [
       desk,

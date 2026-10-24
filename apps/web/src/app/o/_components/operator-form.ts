@@ -2,29 +2,25 @@ import { redirect } from "next/navigation";
 import { type AssetTabId, type Desk, DeskRefusal, admitIssuerOrAdmin, ownerOrAdminDesk } from "@/modules/platform";
 
 /**
- * THE OPERATOR A POSTED FORM NAMES, AND WHERE ITS PAGES LIVE (desk chore 1).
+ * THE OPERATOR A POSTED FORM NAMES, AND WHERE ITS PAGES LIVE (desk chore 1;
+ * desk chore 4).
  *
- * The issuance and marketplaces pages' actions are declared inside their
- * components, and a nested action that read the page's `slug` from the
- * closure would BIND — Next then drops the `$ACTION_ID_…` field, and the
- * smoke selects forms by it (Framework traps; rule 9 fired long ago). So the
- * slug travels in the form, as the desk's own forms carry it, and is read
- * back here and nowhere else: never trusted, but proven — `ownerOrAdminDesk`
- * resolves it against the person's own standing and asks for the owner's or
- * an admin's membership there. A forged slug resolves only to a desk the
- * person could have acted at anyway (the order §2).
+ * A server action that read a page's `slug` from a render's closure would
+ * BIND — Next then drops the `$ACTION_ID_…` field, and the smoke selects forms
+ * by it (Framework traps; rule 9 fired long ago). So the slug travels in the
+ * form, as every desk form carries it, and is read back here and nowhere
+ * else: never trusted, but proven — `ownerOrAdminDesk` resolves it against
+ * the person's own standing and asks for the owner's or an admin's
+ * membership there. A forged slug resolves only to a desk the person could
+ * have acted at anyway (the order §2).
  *
- * THE ADDRESSES ARE WRITTEN ONCE (addendum 1, item 17): `issuanceAt` and
- * `marketplacesAt` own the base and the encoding, and each redirect writes
- * its code as a literal after them — `banner-codes.test.ts` reads codes only
- * as literal `?msg=`/`?error=` text, so a helper that took the code would
- * blind it.
+ * THE ADDRESSES ARE WRITTEN ONCE (addendum 1, item 17): the helpers below own
+ * the base and the encoding, and each redirect writes its code as a literal
+ * after them — `banner-codes.test.ts` reads codes only as literal
+ * `?msg=`/`?error=` text, so a helper that took the code would blind it. The
+ * issuance page's `issuanceAt` and `issuanceRefused` retired with the page
+ * (desk chore 4): its address answers a redirect that spells its own target.
  */
-
-/** The issuance page's address for an operator. */
-export function issuanceAt(slug: string): string {
-  return `/o/${encodeURIComponent(slug)}/issuance`;
-}
 
 /**
  * THE TREE'S ADDRESSES (desk chore 4): where an operator's pages sit, each
@@ -71,16 +67,17 @@ export const rulesetsPath = (slug: string): string => `${operatorPath(slug)}/rul
 /** The compiler's form page. */
 export const newRulesetPath = (slug: string): string => `${rulesetsPath(slug)}/new`;
 
+/** The operator's marketplaces. */
+export const marketplacesPath = (slug: string): string => `${operatorPath(slug)}/marketplaces`;
+
 /** The marketplace's form page. */
-export const newMarketplacePath = (slug: string): string => `${marketplacesAt(slug)}/new`;
+export const newMarketplacePath = (slug: string): string => `${marketplacesPath(slug)}/new`;
 
 /** The operator's investor invitations. */
 export const invitationsPath = (slug: string): string => `${operatorPath(slug)}/invitations`;
 
-/** The marketplaces page's address for an operator. */
-export function marketplacesAt(slug: string): string {
-  return `/o/${encodeURIComponent(slug)}/marketplaces`;
-}
+/** The investor invitation's form page. */
+export const newInvitationPath = (slug: string): string => `${invitationsPath(slug)}/new`;
 
 /**
  * The desk the posted form names, for its owner or an admin — or a redirect
@@ -107,9 +104,6 @@ export async function operatorFrom(
   if (desk === null) redirect(refused(slug, formData));
   return { desk, slug };
 }
-
-/** Where an issuance action sends a refused post: its page, whose gate answers. */
-export const issuanceRefused = (slug: string): string => `${issuanceAt(slug)}?msg=no_tenant`;
 
 /**
  * Is this desk admitted to an offering's orders and an order's evidence — the
