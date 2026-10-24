@@ -10,13 +10,14 @@
 import { judgedPhrase, raisedLine, stamp } from "./ingested-section";
 import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { DecisionReasonCode } from "@/modules/compliance";
-import { assertCurrency, formatMoney } from "@/modules/ledger";
-import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, latestOf } from "@/modules/platform";
+import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
+import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type {
   CaseException,
   AssetOffering,
   AttestationLine,
   AssetSeat,
+  AssetTab,
   AssetTabId,
   AuditCoverageRow,
   AuditException,
@@ -35,9 +36,12 @@ import type {
   DecideInput,
   DeskCard,
   ExceptionStatus,
+  GhostReason,
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
+  InvitationRow,
+  LegalEntitySummary,
   MediationRow,
   MembershipRole,
   OperatorStanding,
@@ -87,6 +91,74 @@ export const ISSUER_WORDS = {
   marketplaces: "Marketplaces",
   noOrders: "No orders yet.",
   tokens: "tokens",
+  // DESK CHORE 4 — the tree under ISSUANCE and MARKETPLACES: its pages' titles, which are the menu's words too.
+  legalEntities: "Legal entities",
+  rulesets: "Rulesets",
+  invitations: "Invitations",
+  // …each form a page of its own, opened from its owner's head, with its one way back.
+  newEntity: "New legal entity",
+  newAsset: "New asset",
+  newOffering: "New offering",
+  compileRuleset: "Compile a ruleset",
+  newMarketplace: "New marketplace",
+  newInvitation: "New invitation",
+  cancel: "Cancel",
+  /** The asset form's issuer, fixed by where you are: "Issued by <the entity>". */
+  issuedBy: "Issued by",
+  noAssets: "No assets yet.",
+  /** The entities list's count: "Assets · n", as the cards count their children. */
+  assets: "Assets",
+  // An investor invitation's line on the Invitations page: the seat invitations' words, and the one state they lack.
+  redeemedBy: "redeemed by",
+  /** The Marketplaces list after its form page created one (`?created=1`). */
+  marketplaceCreated: "Marketplace created.",
+  /** An entity's card: the third of its three counts, a link to the asset's Settlements tab. */
+  settlementsAwaiting: "Settlements awaiting",
+  // The Overview's line and the library's column (the founder's ruling of 24 October).
+  rulesetsInUse: "Rulesets in use",
+  pinnedBy: "pinned by",
+  notYetPinned: "not yet pinned",
+  /** A ruleset version compiled without a label (the library said this before the split). */
+  unlabelled: "Unlabelled",
+  settlementsExplainer:
+    "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
+} as const;
+
+/**
+ * A LEGAL ENTITY'S FACTS (desk chore 4, §2), as the issuance page showed
+ * them: its kind in words; its register — the jurisdiction, then the
+ * registration number where it has one (a person has none); and its
+ * verification, compliance's label, shown and never edited (B15). Each one
+ * string, so the phrase a reader sees is one string in the markup.
+ */
+export const entityKind = (entity: LegalEntitySummary): string => entity.entityKind.replace("_", " ");
+export const entityRegister = (entity: LegalEntitySummary): string =>
+  entity.registrationRef ? `${entity.jurisdiction} · ${entity.registrationRef}` : entity.jurisdiction;
+export const entityStatus = (entity: LegalEntitySummary): string => entity.verificationStatus.replace("_", " ");
+/** The entity page's facts line: kind · jurisdiction · registration · status. */
+export const entityFacts = (entity: LegalEntitySummary): string =>
+  `${entityKind(entity)} · ${entityRegister(entity)} · ${entityStatus(entity)}`;
+
+/**
+ * THE MARKETPLACE FORM'S ANSWERS (desk chore 4): its `?error=` codes and
+ * their sentences, which the form page says and the list no longer does. A
+ * map of its own, keyed as the banner guard reads a map, so the form page
+ * derives its enum from it (`banner-codes.test.ts`); a page file may export
+ * nothing but the page, so the words live here. Their text is the
+ * Marketplaces page's, unchanged.
+ */
+export const MARKETPLACE_ERRORS = {
+  slug_taken: "That address is already in use. Choose a different one.",
+  slug_exists: "You already have a marketplace at that address.",
+  invalid:
+    "Check the form: the address must be 1–63 lowercase letters, digits or hyphens; the logo must be an https:// URL; the colour must be a hex value such as #1a2b3c.",
+  // What the form's action answers when the operator it names is refused
+  // (desk chore 1): the form page's own gate answers that address first, so
+  // this is seldom seen — but a refusal is emitted, so it has its words.
+  no_tenant: "No tenant found for this user — provisioning did not complete.",
+  // Says "the same address" deliberately: resubmitting the same slug is what
+  // repairs a MarketplaceCreated event lost to a crash. See createMarketplace.
+  failed: "Something went wrong. Try again with the same address.",
 } as const;
 
 /** The asset page's words (SPEC-0005 C1c): the crumbs, the strip, the tabs, their bodies. */
@@ -97,28 +169,40 @@ export const ASSET_WORDS = {
   seatsOnAsset: "Seats on this asset",
   none: "none",
   noSeat: "no seat",
+  // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
+  issuerOrAdmin: "issuer seat or admin",
+  ownerOrAdmin: "owner or admin",
   hideGhosts: "hide ghosts",
   showGhosts: "show ghosts",
-  noSeatOnAsset: "You belong to this operator but hold no seat on this asset.",
-  tabs: { issue: "Issue", mediate: "Mediate", audit: "Audit" } satisfies Record<AssetTabId, string>,
-  offerings: "Offerings",
+  // DESK CHORE 4 — SIX TABS BY STANDING; Issue retired, its panel the Overview's and its list the Offerings tab's.
+  tabs: {
+    overview: "Overview",
+    offerings: "Offerings",
+    orders: "Orders",
+    settlements: "Settlements",
+    mediate: "Mediate",
+    audit: "Audit",
+  } satisfies Record<AssetTabId, string>,
+  /** *Rulesets in use* where no live offering pins one. */
   noOfferings: "none yet",
-  issuance: "Tokenize and manage offerings on the issuance page →",
+  /** Why the denomination matters, after its code and symbol — `denominationLine`'s tail (desk chore 4, addendum 3). */
+  denominated: "the currency every offering of this asset must be priced in",
 } as const;
 
 /**
  * THE SHELL'S WORDS (W3's row; desk chore 3's side menu, §2 and §4): *Desk*
  * for everyone with standing — the crumb's own word, read rather than typed
  * again — and the section labels: *Issuance* and *Marketplaces* for the owner
- * or an admin (the words beneath them are `ISSUER_WORDS`'), *Your assets* for
- * everyone else. The profile block's words: its summary's label, the
- * operators' heading and *Sign out*, written here once (moved from
- * `desk-header.tsx`). W3's *Inbox* went with the Inbox, which the Desk absorbed.
+ * or an admin, read from `ISSUER_WORDS` as the tree's words beneath them are
+ * (desk chore 4), *Your assets* for everyone else. The profile block's words:
+ * its summary's label, the operators' heading and *Sign out*, written here
+ * once (moved from `desk-header.tsx`). W3's *Inbox* went with the Inbox,
+ * which the Desk absorbed.
  */
 export const SHELL_WORDS = {
   desk: ASSET_WORDS.desk,
-  issuanceSection: "Issuance",
-  marketplacesSection: "Marketplaces",
+  issuanceSection: ISSUER_WORDS.issuance,
+  marketplacesSection: ISSUER_WORDS.marketplaces,
   yourAssets: "Your assets",
   operator: "Operator",
   signOut: "Sign out",
@@ -256,6 +340,25 @@ export function inboxRowLine(row: InboxRow, now: Date): string {
 /** One pending seat invitation under the owner's heading in the Inbox: the asset, the address, the role, who invited, and how long it has waited. */
 export function inboxInvitationLine(invitation: InboxInvitation, now: Date): string {
   return `${invitation.assetName} · ${invitation.email} · ${invitation.role} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · age ${ageWords(invitation.invitedAt, now)}`;
+}
+
+/**
+ * AN INVESTOR INVITATION ON THE INVITATIONS PAGE (desk chore 4): its venue,
+ * its address, and what became of it — in the seat invitations' words
+ * (`stripInvitationLine`): *pending*, invited by whom and when, and how long
+ * it has left; *expired*, judged against the clock by the rule the redeem
+ * refuses by (`judgeExpiry`), never stored; and *redeemed by*, the one state
+ * the seats' words lack.
+ */
+export function investorInvitationLine(invitation: InvitationRow, now: Date): string {
+  const lead = `${invitation.marketplace} · ${invitation.email}`;
+  if (invitation.status === "redeemed") {
+    return `${lead} · ${ISSUER_WORDS.redeemedBy} ${invitation.redeemedBy ?? "—"} · ${invitation.redeemedAt ? stamp(invitation.redeemedAt) : "—"} UTC`;
+  }
+  const invited = `${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.createdAt)} UTC`;
+  return judgeExpiry(invitation.expiresAt, now) === "expired"
+    ? `${lead} · ${SEAT_WORDS.expired} · ${invited}`
+    : `${lead} · ${SEAT_WORDS.pending} · ${invited} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
 }
 
 /** The link's mask on the strip (addendum 1, ruling 15): the address it is for, and that it is shown once — never the link. */
@@ -827,26 +930,78 @@ export function seatsOnAssetLine(seats: readonly AssetSeat[]): string {
   return `${ASSET_WORDS.seatsOnAsset}: ${listed.length > 0 ? listed.join(" · ") : ASSET_WORDS.none}`;
 }
 
+/** Why a ghost is one, in the reader's words — the issuer's tabs, the operator's, a seat's (desk chore 4). */
+const GHOST_WORDS: Record<GhostReason, string> = {
+  "issuer-or-admin": ASSET_WORDS.issuerOrAdmin,
+  "owner-or-admin": ASSET_WORDS.ownerOrAdmin,
+  "no-seat": ASSET_WORDS.noSeat,
+};
+
 /** A ghost tab's label: the tab, then why it is not live. */
-export function ghostLabel(tab: AssetTabId): string {
-  return `${ASSET_WORDS.tabs[tab]} · ${ASSET_WORDS.noSeat}`;
+export function ghostLabel(tab: AssetTab): string {
+  return tab.reason === null ? ASSET_WORDS.tabs[tab.id] : `${ASSET_WORDS.tabs[tab.id]} · ${GHOST_WORDS[tab.reason]}`;
 }
 
 /**
- * An offering's line on the Issue tab: name · marketplace · status, and once
- * published its mediator requirement (SPEC-0005 W1) in one of three forms —
- * required, with its reason and who pinned it when; not required, with its
- * reason; or not required (before W1), for an offering that stated none. A
- * draft's requirement is chosen when it publishes, so a draft's line has none.
+ * An offering's mediator requirement as published (SPEC-0005 W1), in one of
+ * three forms — required, with its reason and who pinned it when; not
+ * required, with its reason; or not required (before W1), for an offering
+ * that stated none. A draft's requirement is chosen when it publishes, so a
+ * draft has none: null. Once the Issue tab's line's tail; the Offerings tab's
+ * row's now (desk chore 4).
  */
-export function offeringLine(offering: AssetOffering): string {
-  const line = `${offering.name} · ${offering.marketplace} · ${offering.status}`;
+export function offeringRequirementWords(offering: AssetOffering): string | null {
   const requirement = offering.requirement;
-  if (requirement === null) return line;
-  if (requirement.kind === "before-w1") return `${line} · mediator: not required (before W1)`;
-  if (requirement.kind === "not-required") return `${line} · mediator: not required — "${requirement.reason}"`;
+  if (requirement === null) return null;
+  if (requirement.kind === "before-w1") return "mediator: not required (before W1)";
+  if (requirement.kind === "not-required") return `mediator: not required — "${requirement.reason}"`;
   const pinned = requirement.pin ? ` by ${requirement.pin.by}, ${stamp(requirement.pin.at)} UTC` : "";
-  return `${line} · mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
+  return `mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
+}
+
+/**
+ * AN OFFERING'S ROW ON THE OFFERINGS TAB (desk chore 4, §3), beside its
+ * status and its name: the marketplace, the price × the tokens offered, the
+ * ruleset version it pinned (*—* for a draft, which pins none), and the
+ * requirement as published (W1). The price through the ledger's formatter
+ * (ADR-0011): the currency is the column's, the scale the registry's.
+ */
+export function offeringRowLine(offering: AssetOffering): string {
+  const price = formatMoney({ amount: offering.pricePerTokenMinor, currency: assertCurrency(offering.currency) });
+  const pin = offering.rulesetVersion === null ? "—" : `ruleset ${offering.rulesetVersion}`;
+  const requirement = offeringRequirementWords(offering);
+  return `${offering.marketplace} · ${price} × ${offering.tokensOffered.toLocaleString("en-GB")} · ${pin}${requirement === null ? "" : ` · ${requirement}`}`;
+}
+
+/**
+ * ONE LINE OF *RULESETS IN USE* ON THE OVERVIEW (desk chore 4; the founder's
+ * ruling of 24 October): a version this asset's live offerings pin — its
+ * label, or *Unlabelled* — and the offerings under it.
+ */
+export function rulesetInUseLine(label: string | null, version: string, offeringNames: readonly string[]): string {
+  return `${label ?? ISSUER_WORDS.unlabelled} · ${version} — ${offeringNames.join(", ")}`;
+}
+
+/**
+ * THE ASSET'S DENOMINATION (desk chore 4, addendum 3) — a term of the
+ * instrument, since every offering of the asset prices in it (ADR-0012
+ * invariant 4): its code, its symbol as `currencyLabel` gives it, as the
+ * issuance page's asset row printed them, and why it matters. One sentence for
+ * the asset form, which states the default before an asset exists, and the
+ * Overview, which states the asset's own.
+ */
+export function denominationLine(currency: string): string {
+  return `Denominated in ${currency} (${currencyLabel(currency)}) — ${ASSET_WORDS.denominated}`;
+}
+
+/** AN ORDER'S ROW ON THE ORDERS TAB (desk chore 4, §3): its offering, the investor's address, the tokens, the status, the day. */
+export function orderRowLine(order: { offeringName: string; investorEmail: string; tokens: bigint; status: string; createdAt: Date }): string {
+  return `${order.offeringName} · ${order.investorEmail} · ${tokensWords(order.tokens)} · ${order.status} · ${order.createdAt.toISOString().slice(0, 10)}`;
+}
+
+/** Beneath the Orders tab when an offering had more orders than one page holds: the list is not all there is. */
+export function ordersCutLine(pageSize: number): string {
+  return `Showing each offering's ${pageSize} most recent orders; more exist.`;
 }
 
 /**

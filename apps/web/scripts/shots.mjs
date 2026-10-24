@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-3/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-4/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -100,6 +100,29 @@
  * pending — and on the chain run the case file, an order with its status
  * beside its title, and Priya's Desk counting what awaits her, with YOUR
  * ASSETS. A picture the set renamed is listed in the PR, by its old name.
+ * FROM DESK CHORE 4, CUMULATIVE INTO `docs/gates/desk-chore-4/` (the order
+ * §8): every picture re-taken where the issuance page split — the owner's
+ * menu draws the TREE (Legal entities, each entity with its assets beneath
+ * it, Rulesets; Marketplaces, Invitations), an asset page opens on OVERVIEW
+ * with its six tabs by standing, an owner's asset page carries its ancestors
+ * as its crumb, and the offering and order pages sit beneath their asset. The
+ * chore's own, `dc4-…`: the Desk with the tree; the entities list; an entity
+ * with its cards and their counts; A's Overview with Rulesets in use, a link
+ * to the library's entry; A's Offerings; Marketplaces; Tranche 1's orders
+ * beneath A; Priya's entity-less view of B — no tree, no crumb, the issuer's
+ * and the operator's tabs ghosts saying why; the library with *pinned by*; a
+ * form page; the Invitations page with the mask, after an invitation minted
+ * THROUGH ITS FORM — the demo run's one write, to a per-run address nobody
+ * holds, left behind as the chain run's hold is: the fixture is planted
+ * afresh before a run, and the list's newest-first order keeps this run's at
+ * its head; Tom's Overview — Rulesets in use as words, the library being the
+ * operator's — and his refusal at the entities list; the stranger's sentence
+ * there, bare. On the chain run: B's Overview with the chain panel; its
+ * Offerings with the draft's publish form; its Orders; its Settlements — the
+ * queue empty on the fixture, its two refusals beneath; the offering's orders
+ * and one order beneath B, with their crumbs; and Priya on B's Overview — the
+ * panel is a seat's too, Tokenize is not. From the order's addendum 3 every
+ * Overview carries the asset's denomination, above Rulesets in use.
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
  * short of the settlements by 200, five evidence steps missing, the sender's
@@ -186,7 +209,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-3", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-4", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -236,7 +259,6 @@ const STRIP_C_OWNER = [
   "revoked seats",
   C_REVOKED,
 ];
-const NO_SEAT_ON_ASSET = "You belong to this operator but hold no seat on this asset.";
 const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
 /** The Mediate tab (C2, as W1 words it): the lead, the order, and an empty queue's line. */
 const LEAD =
@@ -265,10 +287,19 @@ const OPEN_ACTS = ["explain", "close"];
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** A settlement's reference as the panels truncate it — the fixture's, matched, never typed. */
 const REF = "0x[0-9a-f]{8}…[0-9a-f]{6}";
-const ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
 const TRANCHE = "Walkthrough Ordinaries — Tranche 1";
-// LIVE SINCE BEFORE W1: the offering line's third form.
-const TRANCHE_LINE = `${TRANCHE} · Halford Demo · live · mediator: not required (before W1)`;
+/** The fixture's one ruleset version, which Tranche 1 pins. */
+const VERSION = "2026-09-29.1";
+// LIVE SINCE BEFORE W1: the Offerings tab's row beside its name (desk chore 4) —
+// the venue, price × tokens, the pin, and the requirement's third form.
+const TRANCHE_LINE = `Halford Demo · £1.50 × 1,000 · ruleset ${VERSION} · mediator: not required (before W1)`;
+/** The fixture's one ruleset as the library labels it (C1a), and the line *Rulesets in use* gives it on A (desk chore 4). */
+const LABEL = "Halford Demo — professional investors in GB";
+const IN_USE_A = `${LABEL} · ${VERSION} — ${TRANCHE}`;
+/** The Overview's Tokenize form, as `body`'s text reads it: its word, the whole supply shown — never typed (ruling 21) — and its button. */
+const TOKENIZE = (supply) => ["Tokenize", supply, "tokens", "Tokenize"];
+/** The asset's denomination on its Overview (desk chore 4, addendum 3) — every fixture asset in the default. */
+const DENOMINATED = "Denominated in GBP (£) — the currency every offering of this asset must be priced in";
 const SIGN_OUT = "Sign out";
 
 const A = "Walkthrough Ordinaries";
@@ -288,15 +319,57 @@ const C_LINE = "Cinecity Fund LP · fund units · supply 100,000 · not yet toke
  * so B's mediators — Martin and Priya — read the count.
  */
 const desk = (n = 0) => (n > 0 ? `Desk · ${n}` : "Desk");
-const OWNER_MENU = (n = 0) => [desk(n), "ISSUANCE", "Issuance", "MARKETPLACES", "Marketplaces"];
+/**
+ * THE OWNER'S TREE (desk chore 4 §1): under ISSUANCE, *Legal entities*, each
+ * entity by name with its assets by name beneath it, then *Rulesets*; under
+ * MARKETPLACES, *Marketplaces* and *Invitations*. Halford's two entities,
+ * Riverside before Walkthrough; ABC's one.
+ */
+const RIVERSIDE = "Riverside Developments Ltd";
+const WALKTHROUGH = "Walkthrough Holdings Ltd";
+const CINECITY = "Cinecity Fund LP";
+const HALFORD_TREE = ["Legal entities", RIVERSIDE, B, WALKTHROUGH, A, "Rulesets"];
+const ABC_TREE = ["Legal entities", CINECITY, C, "Rulesets"];
+const OWNER_MENU = (tree, n = 0) => [desk(n), "ISSUANCE", ...tree, "MARKETPLACES", "Marketplaces", "Invitations"];
 const SEAT_MENU = (n, ...assets) => [desk(n), "YOUR ASSETS", ...assets];
-const MARTIN_AT_HALFORD = (n = 0) => ["Halford Demo Ltd", "Martin H.", ...OWNER_MENU(n)];
+const MARTIN_AT_HALFORD = (n = 0) => ["Halford Demo Ltd", "Martin H.", ...OWNER_MENU(HALFORD_TREE, n)];
 const PRIYA_AT_HALFORD = (n = 0) => ["Halford Demo Ltd", "Priya S.", ...SEAT_MENU(n, A, B)];
 const TOM_AT_HALFORD = ["Halford Demo Ltd", "Tom R.", ...SEAT_MENU(0, A)];
 const PRIYA_AT_ABC = ["ABC Fintech Ltd", "Priya S.", ...SEAT_MENU(0, C)];
-const ADE_AT_ABC = ["ABC Fintech Ltd", "Ade O.", ...OWNER_MENU()];
+const ADE_AT_ABC = ["ABC Fintech Ltd", "Ade O.", ...OWNER_MENU(ABC_TREE)];
+/** The owner's crumb above an asset (desk chore 4): its ancestors on one line, every step a link. */
+const CRUMB = (...steps) => ["Legal entities", ...steps].join(" › ");
+/**
+ * THE SIX TABS BY STANDING (desk chore 4 §3), as the strip of links and ghosts
+ * reads: Overview for anyone; Offerings and Orders the issuer seat's or the
+ * operator's; Settlements the operator's; Mediate and Audit by their seats —
+ * each ghost saying why. The ghosts' toggle last.
+ */
+const SEAT_GHOSTS = ["Offerings · issuer seat or admin", "Orders · issuer seat or admin", "Settlements · owner or admin"];
+const OWNER_TABS = ["Overview", "Offerings", "Orders", "Settlements"];
+const TABS = {
+  priyaOnB: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit", "hide ghosts"],
+  priyaOnA: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit · no seat", "hide ghosts"],
+  tomOnA: ["Overview", ...SEAT_GHOSTS, "Mediate · no seat", "Audit", "hide ghosts"],
+  martinOnA: [...OWNER_TABS, "Mediate", "Audit · no seat", "hide ghosts"],
+  martinOnB: [...OWNER_TABS, "Mediate", "Audit · no seat", "hide ghosts"],
+  adeOnC: [...OWNER_TABS, "Mediate · no seat", "Audit · no seat", "hide ghosts"],
+};
 /** The Desk's head, every reader's (desk chore 3 §5): its title and the charter's sentence. */
 const DESK_HEAD = ["Desk", SENTENCE];
+/** A's head as its owner reads it (desk chore 4): the menu, A's ancestors as its crumb, its name, its card line, the seats, the strip, the tabs. */
+const MARTIN_ON_A = () => [
+  ...MARTIN_AT_HALFORD(),
+  CRUMB(WALKTHROUGH),
+  A,
+  A_LINE,
+  "Your seats: issuer · mediator",
+  "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
+  ...STRIP_A_OWNER,
+  ...TABS.martinOnA,
+];
+/** An entity's row on the list (desk chore 4 §2), as `body`'s text reads it: its name, kind, register, its assets counted, its status. */
+const ENTITY_ROW = (name, registration) => [name, "company", `GB · ${registration}`, "Assets · 1", "unverified"];
 
 const HALFORD_ONLY = ["Walkthrough Ordinaries", "Riverside Loan Notes", "Halford Demo"];
 const ABC_ONLY = ["Cinecity", "ABC Fintech"];
@@ -312,8 +385,13 @@ const ABC_ASSETS = ["Cinecity"];
 // A chooser lists operators and venues, never assets.
 const ASSET_NAMES = ["Walkthrough", "Riverside", "Cinecity"];
 
+/** A text to match exactly inside a RegExp beside the fixture's matched values. */
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 // One address nobody has used: the stranger of C1b's click 7.
 const STRANGER = `stranger-${randomUUID().slice(0, 6)}@halford.demo`;
+// One address an invitation is minted to in the run (desk chore 4): nobody's, so nothing is redeemed.
+const MINTED = `invitee-${randomUUID().slice(0, 6)}@halford.demo`;
 
 /**
  * THE IDS, LEARNED FROM THE DESK. Filled by the `learn` hooks on Priya's two
@@ -333,6 +411,8 @@ const ID = {
   offeringA: null,
   offeringB: null,
   orderB: null,
+  // Desk chore 4: an entity's page, learned from the entities list's link.
+  walkthrough: null,
 };
 const at = (slug, which) => () => {
   assert(ID[which] !== null, `the id of ${which} was not learned from a desk's card before its page was opened`);
@@ -455,13 +535,37 @@ const PEOPLE = [
         name: "w3-04-priya-asset-c-records",
         path: at("abc-fintech", "C"),
         status: 200,
-        contains: ["invitations", "priya@halford.demo · auditor · pending · invited by Ade O. · 2026-09-29 09:50 UTC", "revoked seats", C_REVOKED],
+        contains: ["invitations", "priya@halford.demo · auditor · pending · invited by Ade O. · 2026-09-29 09:50 UTC", "revoked seats", C_REVOKED, DENOMINATED],
         never: [...HALFORD_ASSETS, "invite to a seat on this asset"],
       },
-      // Click 1 — B opens on Mediate, the first live tab; Issue a ghost. From
-      // C2 the tab is the queue: B holds no settlement on the demo's database.
+      // Click 1 — B's Mediate tab, by its link: since desk chore 4 every page
+      // opens on Overview, and the issuer's and the operator's tabs are ghosts
+      // saying why. From C2 the tab is the queue: B holds no settlement on the
+      // demo's database.
       {
         name: "01-priya-asset-b-mediate",
+        path: () => `${at("halford-demo", "B")()}?tab=mediate`,
+        status: 200,
+        says: [
+          ...PRIYA_AT_HALFORD(),
+          B,
+          B_LINE,
+          "Your seats: mediator · auditor",
+          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+          ...TABS.priyaOnB,
+          LEAD,
+          OPEN_NONE,
+          QUEUE,
+          EMPTY_QUEUE,
+        ],
+        never: [...ABC_ASSETS, ...RETIRED],
+      },
+      // DESK CHORE 4 — PRIYA'S ENTITY-LESS VIEW (the order §8): a seat holder's
+      // menu with no tree and her page with no crumb — her way in is YOUR
+      // ASSETS — opening on B's Overview: the tabs by her standing, and Rulesets
+      // in use, none on the demo's database, where B has no live offering.
+      {
+        name: "dc4-08-priya-asset-b-overview-entity-less",
         path: at("halford-demo", "B"),
         status: 200,
         says: [
@@ -470,16 +574,12 @@ const PEOPLE = [
           B_LINE,
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-          "Issue · no seat",
-          "Mediate",
-          "Audit",
-          "hide ghosts",
-          LEAD,
-          OPEN_NONE,
-          QUEUE,
-          EMPTY_QUEUE,
+          ...TABS.priyaOnB,
+          DENOMINATED,
+          "Rulesets in use",
+          "none yet",
         ],
-        never: [...ABC_ASSETS, ...RETIRED],
+        never: [...ABC_ASSETS, "Legal entities", "Breadcrumb", 'name="tokenizeAssetId"'],
       },
       // Click 2 — Audit by its link; the ghosts hidden; shown again.
       {
@@ -492,10 +592,7 @@ const PEOPLE = [
           B_LINE,
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-          "Issue · no seat",
-          "Mediate",
-          "Audit",
-          "hide ghosts",
+          ...TABS.priyaOnB,
           CAP_TABLE,
           NOT_TOKENISED,
         ],
@@ -511,6 +608,7 @@ const PEOPLE = [
           B_LINE,
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+          "Overview",
           "Mediate",
           "Audit",
           "show ghosts",
@@ -521,21 +619,22 @@ const PEOPLE = [
         // segment's not-found boundary pre-rendered — "You hold no seat
         // here." — on every page under /o, by Next's design, so "no seat"
         // alone is in every source. What must be gone is the ghost.
-        never: [...ABC_ASSETS, "Issue · no seat", "Mediate · no seat", "Audit · no seat"],
+        never: [...ABC_ASSETS, ...SEAT_GHOSTS, "Mediate · no seat", "Audit · no seat"],
       },
       {
         name: "02c-priya-asset-b-audit-ghosts-shown",
         path: () => `${at("halford-demo", "B")()}?tab=audit`,
         status: 200,
-        contains: ["Issue · no seat", "hide ghosts", CAP_TABLE],
+        contains: [...SEAT_GHOSTS, "hide ghosts", CAP_TABLE],
         never: ABC_ASSETS,
       },
-      // Click 3 — A: mediator only; Issue and Audit ghosts. From C2 the tab is
-      // A's queue — empty on the platform layer, which holds no settlement:
-      // Priya mediates A (the fixture's seats since C1a).
+      // Click 3 — A: mediator only; the issuer's, the operator's and Audit
+      // ghosts. From C2 the tab is A's queue, by its link — empty on the
+      // platform layer, which holds no settlement: Priya mediates A (the
+      // fixture's seats since C1a).
       {
         name: "03-priya-asset-a-mediate",
-        path: at("halford-demo", "A"),
+        path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
         says: [
           ...PRIYA_AT_HALFORD(),
@@ -543,10 +642,7 @@ const PEOPLE = [
           A_LINE,
           "Your seats: mediator",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
-          "Issue · no seat",
-          "Mediate",
-          "Audit · no seat",
-          "hide ghosts",
+          ...TABS.priyaOnA,
           LEAD,
           OPEN_NONE,
           QUEUE,
@@ -562,95 +658,14 @@ const PEOPLE = [
     email: "martin@halford.demo",
     landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
     shots: [
-      // C1c's click 4: the facts, Tranche 1 live on Halford Demo's venue, and
-      // the one link — A not tokenised on the platform layer, so no chain panel.
-      // DESK CHORE 3 (was `04-martin-asset-a-issue`): the asset under its own
-      // heading — its name, the card's line beneath — and Issuance marked in
-      // the menu as the way back, a link (`aria-current="true"`).
+      // DESK CHORE 4 — THE OWNER'S DESK WITH THE TREE IN THE MENU (the order
+      // §8; was `dc3-01-martin-desk-queue-and-cards`): Legal entities, each
+      // entity with its asset beneath it, Rulesets; Marketplaces and
+      // Invitations. On the page what awaits him — nothing, on the platform
+      // layer — no seat invitation pending at Halford, the strangers' line a
+      // link to the entities list (ruling 1), then his cards.
       {
-        name: "dc3-05-martin-asset-a-issuance-marked",
-        path: at("halford-demo", "A"),
-        status: 200,
-        says: [
-          ...MARTIN_AT_HALFORD(),
-          A,
-          A_LINE,
-          "Your seats: issuer · mediator",
-          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
-          ...STRIP_A_OWNER,
-          "Issue",
-          "Mediate",
-          "Audit · no seat",
-          "hide ghosts",
-          A_LINE,
-          "Offerings",
-          TRANCHE_LINE,
-          ISSUANCE_LINK,
-        ],
-        htmlIncludes: ['href="/o/halford-demo/issuance" aria-current="true"'],
-        never: [...ABC_ONLY, "Riverside", "Chain asset id"],
-        // Inside the desk, and Martin's as the owner (desk chore 1, addendum 1 item 9).
-        anchorsInclude: [["/o/halford-demo/issuance", ISSUANCE_LINK]],
-        // …and Tranche 1, live, a link to its orders (item 9): its id learned here, never typed.
-        learn: (html, where) => {
-          const link = anchorsOf(html).find(([, text]) => text === TRANCHE_LINE);
-          assert(link, `${where}: Tranche 1's line is not a link to its orders`);
-          ID.offeringA = link[0].match(/^\/o\/halford-demo\/offerings\/([0-9a-f-]{36})$/)?.[1] ?? null;
-          assert(ID.offeringA !== null, `${where}: Tranche 1's link is ${link[0]}, not its orders page`);
-        },
-      },
-      // C2 click 2 — A's Mediate tab: the read-only line, the order, and an
-      // empty queue on the platform layer (the case files are the chain run's,
-      // and the 25-token case under INVEST the founder's walkthrough's).
-      {
-        name: "11-martin-asset-a-mediate-queue",
-        path: () => `${at("halford-demo", "A")()}?tab=mediate`,
-        status: 200,
-        says: [
-          ...MARTIN_AT_HALFORD(),
-          A,
-          A_LINE,
-          "Your seats: issuer · mediator",
-          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
-          // W3 — MARTIN OWNS HALFORD: each live seat with its revoke, and the invite form.
-          ...STRIP_A_OWNER,
-          "Issue",
-          "Mediate",
-          "Audit · no seat",
-          "hide ghosts",
-          LEAD,
-          OPEN_NONE,
-          QUEUE,
-          EMPTY_QUEUE,
-        ],
-        never: [...ABC_ONLY, "Riverside", "Settling"],
-      },
-      // Click 5 — the three refusals, in one session. AT HALFORD'S ADDRESS MARTIN
-      // HAS STANDING (W3): the sentence under the shell's header and row — an
-      // asset that is nobody's here is still nothing of anyone's. At ABC's he
-      // has none: the sentence bare, C1a's picture.
-      {
-        name: "05a-martin-halford-address-abc-asset",
-        path: at("halford-demo", "C"),
-        status: 404,
-        says: [...MARTIN_AT_HALFORD(), ...REFUSAL],
-        never: [...ABC_ONLY, "Walkthrough", "Riverside"],
-      },
-      {
-        name: "05b-martin-halford-not-an-id",
-        path: () => "/o/halford-demo/assets/not-an-id",
-        status: 404,
-        says: [...MARTIN_AT_HALFORD(), ...REFUSAL],
-        never: [...ABC_ONLY, "Walkthrough", "Riverside"],
-      },
-      { name: "05c-martin-abc-address-halford-asset", path: at("abc-fintech", "A"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
-      // DESK CHORE 3 — THE OWNER'S DESK (was `dc1-01-martin-desk-two-links` and
-      // `w3-01-martin-inbox`): the operator's two pages in the menu; on the
-      // page its heading, what awaits him — nothing, on the platform layer,
-      // which plants no settlement — no seat invitation pending at Halford, the
-      // strangers' line a link to the issuance page, then his cards.
-      {
-        name: "dc3-01-martin-desk-queue-and-cards",
+        name: "dc4-01-martin-desk-tree",
         path: () => "/o/halford-demo/desk",
         status: 200,
         says: [
@@ -671,54 +686,238 @@ const PEOPLE = [
         ],
         never: ABC_ONLY,
         anchorsInclude: [
-          ["/o/halford-demo/issuance", "Issuance"],
+          ["/o/halford-demo/entities", "Legal entities"],
+          ["/o/halford-demo/rulesets", "Rulesets"],
           ["/o/halford-demo/marketplaces", "Marketplaces"],
-          ["/o/halford-demo/issuance", STRANGERS_NONE],
+          ["/o/halford-demo/invitations", "Invitations"],
+          ["/o/halford-demo/entities", STRANGERS_NONE],
         ],
       },
-      // Click 2 — the issuance page (was `dc1-02-martin-issuance`): its own
-      // heading and no crumb (desk chore 3 §5), Issuance the menu's current word.
+      // The legal entities, the tree's first page (was the issuance page's
+      // first section): each entity a row and a link, New legal entity in the
+      // head, no form on the page — Legal entities the menu's current word.
       {
-        name: "dc3-03-martin-issuance",
-        path: () => "/o/halford-demo/issuance",
+        name: "dc4-02-martin-entities",
+        path: () => "/o/halford-demo/entities",
         status: 200,
-        contains: ["Legal entities", "Walkthrough Holdings Ltd", TRANCHE],
-        startsWith: [...MARTIN_AT_HALFORD(), "Issuance"],
-        never: [...ABC_ONLY, "Breadcrumb"],
-        anchorsInclude: [
-          ["/o/halford-demo/desk", "Desk"],
-          ["/o/halford-demo/marketplaces", "Marketplaces"],
+        says: [
+          ...MARTIN_AT_HALFORD(),
+          "Legal entities",
+          "New legal entity",
+          ...ENTITY_ROW(RIVERSIDE, "DESK0002"),
+          ...ENTITY_ROW(WALKTHROUGH, "DESK0001"),
         ],
+        // THE PAGE ITSELF IS THE MENU'S WORD IN TEXT (desk chore 4 §1): marked as the page, never a link to itself.
+        htmlIncludes: ['<span aria-current="page"'],
+        never: [...ABC_ONLY, "Breadcrumb", "Record legal entity"],
+        anchorsInclude: [["/o/halford-demo/entities/new", "New legal entity"]],
+        learn: (html, where) => {
+          const row = anchorsOf(html).find(([href, text]) => text === WALKTHROUGH && /^\/o\/halford-demo\/entities\/[0-9a-f-]{36}$/.test(href));
+          assert(row, `${where}: ${WALKTHROUGH} is not a link to its page`);
+          ID.walkthrough = row[0].split("/").pop();
+        },
       },
-      // Click 6 — the marketplaces page (was `dc1-03-martin-marketplaces`): the
-      // venue, and the form that creates one, under its own heading, no crumb.
+      // An entity with its cards (the order §8): Legal entities its crumb, its
+      // facts beneath its name, New asset in its head; A as the Desk's card,
+      // and its three children counted, each a link to the asset's tab.
       {
-        name: "dc3-04-martin-marketplaces",
-        path: () => "/o/halford-demo/marketplaces",
-        status: 200,
-        contains: ["Halford Demo", "New marketplace"],
-        startsWith: [...MARTIN_AT_HALFORD(), "Marketplaces"],
-        never: [...ABC_ONLY, "Breadcrumb"],
-        anchorsInclude: [
-          ["/o/halford-demo/desk", "Desk"],
-          ["/o/halford-demo/issuance", "Issuance"],
-        ],
-      },
-      // Click 4's page on the platform layer, which plants no orders on A: an
-      // admitted reader's empty list is a page that says so (addendum 1, item 8).
-      // DESK CHORE 3 (was `dc1-04-martin-tranche-1-no-orders`): an offering
-      // titled by its name; for the owner no crumb — it sits one level below
-      // Issuance, which the menu marks as the way back.
-      {
-        name: "dc3-07-martin-offering-tranche-1-no-orders",
+        name: "dc4-03-martin-entity-walkthrough-cards",
         path: () => {
-          assert(ID.offeringA !== null, "Tranche 1's id was not learned from A's Issue tab before its orders were opened");
-          return `/o/halford-demo/offerings/${ID.offeringA}`;
+          assert(ID.walkthrough !== null, `${WALKTHROUGH}'s id was not learned from the entities list before its page was opened`);
+          return `/o/halford-demo/entities/${ID.walkthrough}`;
         },
         status: 200,
-        says: [...MARTIN_AT_HALFORD(), TRANCHE, "Orders", "No orders yet."],
-        htmlIncludes: ['href="/o/halford-demo/issuance" aria-current="true"'],
-        never: [...ABC_ONLY, "Breadcrumb", "← Issuance"],
+        says: [
+          ...MARTIN_AT_HALFORD(),
+          "Legal entities",
+          WALKTHROUGH,
+          "New asset",
+          "company · GB · DESK0001 · unverified",
+          A,
+          A_LINE,
+          "Offerings · 1",
+          "Orders · 0",
+          "Settlements awaiting · 0",
+        ],
+        never: [...ABC_ONLY, B_LINE],
+        htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"'],
+        // THE CARD'S THREE COUNTS, each a link to the asset's tab — A's id learned from Priya's Desk, never typed.
+        learn: (html, where) => {
+          for (const [tab, text] of [["offerings", "Offerings · 1"], ["orders", "Orders · 0"], ["settlements", "Settlements awaiting · 0"]]) {
+            const href = `${at("halford-demo", "A")()}?tab=${tab}`;
+            assert(anchorsOf(html).some(([h, t]) => h === href && t === text), `${where}: no link "${text}" to ${href}`);
+          }
+        },
+      },
+      // A's Overview (the order §8; was `dc3-05-martin-asset-a-issuance-marked`):
+      // its ancestors as its crumb, Legal entities and Walkthrough bold in the
+      // menu; the owner's strip; the six tabs by his standing; Tokenize, the
+      // whole supply shown — A not tokenised on the platform layer, so no
+      // panel — and Rulesets in use, a link to the version's entry.
+      {
+        name: "dc4-04-martin-asset-a-overview-rulesets-in-use",
+        path: at("halford-demo", "A"),
+        status: 200,
+        says: [...MARTIN_ON_A(), ...TOKENIZE("5,000"), DENOMINATED, "Rulesets in use", IN_USE_A],
+        htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"', 'name="tokenizeAssetId"'],
+        anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_A]],
+        never: [...ABC_ONLY, "Chain asset id", "/issuance"],
+      },
+      // A's Offerings tab: Tranche 1, live, a link to its orders beneath the
+      // asset, its row in the tab's words; New offering beside it.
+      {
+        name: "dc4-05-martin-asset-a-offerings",
+        path: () => `${at("halford-demo", "A")()}?tab=offerings`,
+        status: 200,
+        says: [...MARTIN_ON_A(), "live", TRANCHE, TRANCHE_LINE, "New offering"],
+        never: [...ABC_ONLY, "/issuance"],
+        // …and Tranche 1, live, a link to its orders beneath its asset: its id learned here, never typed.
+        learn: (html, where) => {
+          const link = anchorsOf(html).find(([, text]) => text === TRANCHE);
+          assert(link, `${where}: Tranche 1's name is not a link to its orders`);
+          ID.offeringA = link[0].match(/^\/o\/halford-demo\/assets\/[0-9a-f-]{36}\/offerings\/([0-9a-f-]{36})$/)?.[1] ?? null;
+          assert(ID.offeringA !== null, `${where}: Tranche 1's link is ${link[0]}, not its orders beneath the asset`);
+        },
+      },
+      // C2 click 2 — A's Mediate tab: the read-only line, the order, and an
+      // empty queue on the platform layer (the case files are the chain run's,
+      // and the 25-token case under INVEST the founder's walkthrough's).
+      {
+        name: "11-martin-asset-a-mediate-queue",
+        path: () => `${at("halford-demo", "A")()}?tab=mediate`,
+        status: 200,
+        // W3 — MARTIN OWNS HALFORD: each live seat with its revoke, and the invite form, in his head.
+        says: [...MARTIN_ON_A(), LEAD, OPEN_NONE, QUEUE, EMPTY_QUEUE],
+        never: [...ABC_ONLY, "Settling"],
+      },
+      // Click 5 — the three refusals, in one session. AT HALFORD'S ADDRESS MARTIN
+      // HAS STANDING (W3): the sentence under the shell's menu — an asset that is
+      // nobody's here is still nothing of anyone's; his menu names his own tree,
+      // so what must not leak is ABC's. At ABC's he has none: the sentence bare,
+      // C1a's picture.
+      {
+        name: "05a-martin-halford-address-abc-asset",
+        path: at("halford-demo", "C"),
+        status: 404,
+        says: [...MARTIN_AT_HALFORD(), ...REFUSAL],
+        never: ABC_ONLY,
+      },
+      {
+        name: "05b-martin-halford-not-an-id",
+        path: () => "/o/halford-demo/assets/not-an-id",
+        status: 404,
+        says: [...MARTIN_AT_HALFORD(), ...REFUSAL],
+        never: ABC_ONLY,
+      },
+      { name: "05c-martin-abc-address-halford-asset", path: at("abc-fintech", "A"), status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      // Click 6 — the marketplaces page (was `dc3-04-martin-marketplaces`): the
+      // venue, and New marketplace in its head — its form a page of its own now.
+      {
+        name: "dc4-06-martin-marketplaces",
+        path: () => "/o/halford-demo/marketplaces",
+        status: 200,
+        says: [...MARTIN_AT_HALFORD(), "Marketplaces", "New marketplace", "Halford Demo", "/m/halford-demo"],
+        never: [...ABC_ONLY, "Breadcrumb", "Create marketplace"],
+        anchorsInclude: [["/o/halford-demo/marketplaces/new", "New marketplace"]],
+      },
+      // Click 4's page on the platform layer, which plants no orders on A: an
+      // admitted reader's empty list is a page that says so (addendum 1, item
+      // 8). BENEATH ITS ASSET SINCE DESK CHORE 4 (was
+      // `dc3-07-martin-offering-tranche-1-no-orders`): its ancestors as its
+      // crumb, the asset among them, all three bold in the menu.
+      {
+        name: "dc4-07-martin-offering-tranche-1-beneath-asset",
+        path: () => {
+          assert(ID.offeringA !== null, "Tranche 1's id was not learned from A's Offerings tab before its orders were opened");
+          return `${at("halford-demo", "A")()}/offerings/${ID.offeringA}`;
+        },
+        status: 200,
+        says: [...MARTIN_AT_HALFORD(), CRUMB(WALKTHROUGH, A), TRANCHE, "Orders", "No orders yet."],
+        htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"', '<nav aria-label="Breadcrumb"'],
+        never: [...ABC_ONLY, "← Issuance"],
+      },
+      // The library with *pinned by* (the order §8): each version an anchor,
+      // its entry naming the live offerings that pin it, each with its asset.
+      {
+        name: "dc4-09-martin-rulesets-pinned-by",
+        path: () => "/o/halford-demo/rulesets",
+        status: 200,
+        says: [
+          ...MARTIN_AT_HALFORD(),
+          "Rulesets",
+          "Compile a ruleset",
+          "AVAILABLE",
+          LABEL,
+          VERSION,
+          "Archive",
+          "Jurisdictions",
+          "GB",
+          "Categories",
+          "professional",
+          "Investment",
+          "£1.50 – £1,500.00",
+          `pinned by ${TRANCHE} · ${A}`,
+        ],
+        // THE ENTRY IS AN ANCHOR, the Overview's Rulesets in use its way in.
+        htmlIncludes: [`id="${VERSION}"`],
+        never: [...ABC_ONLY, "Breadcrumb", "not yet pinned"],
+        anchorsInclude: [["/o/halford-demo/rulesets/new", "Compile a ruleset"]],
+        // PINNED BY, A LINK BENEATH THE ASSET: Tranche 1's orders page, both ids learned, never typed.
+        learn: (html, where) => {
+          assert(ID.offeringA !== null, `${where}: Tranche 1's id was not learned from A's Offerings tab before the library was read`);
+          const href = `${at("halford-demo", "A")()}/offerings/${ID.offeringA}`;
+          assert(anchorsOf(html).some(([h, t]) => h === href && t === `${TRANCHE} · ${A}`), `${where}: pinned by is no link to ${href}`);
+        },
+      },
+      // A form page (the order §8): the legal entity's, beneath Legal entities,
+      // the four fields and Cancel back to the list.
+      {
+        name: "dc4-10-martin-entity-form-page",
+        path: () => "/o/halford-demo/entities/new",
+        status: 200,
+        says: [
+          ...MARTIN_AT_HALFORD(),
+          "Legal entities",
+          "New legal entity",
+          "The company, fund or person that issues an asset. Verification is recorded by compliance, not here.",
+          "Legal name",
+          "Kind",
+          "Jurisdiction",
+          "Two-letter country code. A registration number is only unique within the register that issued it, so this is part of the entity’s identity.",
+          "Registration number (leave blank for a person)",
+          "Record legal entity",
+          "Cancel",
+        ],
+        htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"', 'name="legalName"', 'name="entityKind"', 'name="jurisdiction"', 'name="registrationRef"'],
+        never: ABC_ONLY,
+        anchorsInclude: [["/o/halford-demo/entities", "Cancel"]],
+      },
+      // The Invitations page with the issued link's mask (the order §8): an
+      // invitation minted THROUGH ITS FORM, as a person mints one — the address
+      // typed, the one venue chosen, Create invitation — landing on the list
+      // with the mask and the copy control, never the link.
+      {
+        name: "dc4-11-martin-invitations-mask",
+        path: () => "/o/halford-demo/invitations/new",
+        status: 200,
+        submit: { fields: { email: MINTED }, button: "Create invitation", lands: "invite_created" },
+        // NEWEST FIRST: this run's invitation heads the list, whatever an earlier run on this database minted.
+        startsWith: [
+          ...MARTIN_AT_HALFORD(),
+          "Invitations",
+          "New invitation",
+          "Invitation created. Copy the link below — it is shown once.",
+          "Copy this now — it disappears from this screen after a few minutes and cannot be retrieved afterwards.",
+          // THE MASK, this desk's venue's: the token cut to the ellipsis and its tail (P43).
+          new RegExp(`^${literal(`${ORIGIN}/m/halford-demo/join?invite=……`)}[A-Za-z0-9_-]{6}$`),
+          "Copy link",
+          new RegExp(`^Halford Demo · ${literal(MINTED)} · pending · invited by Martin H\\. · \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC · expires in 14 days$`),
+        ],
+        // …and the fixture's own, oldest: Tom's, redeemed.
+        contains: ["Halford Demo · tom@halford.demo · redeemed by Tom R. · 2026-09-29 09:42 UTC"],
+        anchorsInclude: [["/o/invite-link", "Copy link"]],
+        // THE LINK ITSELF NOWHERE IN THE SOURCE (R-26): `invite=` followed by anything but the mask's ellipsis is a token published.
+        never: [...ABC_ONLY, /join\?invite=(?!……)/],
       },
     ],
   },
@@ -736,10 +935,13 @@ const PEOPLE = [
         says: [...TOM_AT_HALFORD, ...REFUSAL],
         never: [...ABC_ONLY, "Riverside"],
       },
-      // C3 — A's Audit, by the auditor's seat: not tokenised on the platform layer
-      // (A's real register is the founder's walkthrough's, clicks 1 and 6).
+      // DESK CHORE 4 — TOM'S OVERVIEW (the order §8): every reader's first tab,
+      // and the page opens on it. The tabs by his standing — the issuer's and
+      // the operator's ghosts saying why, Mediate a ghost, Audit his — no
+      // Tokenize (he is not the operator), and Rulesets in use as words alone:
+      // the library is the operator's, and would refuse him.
       {
-        name: "06b-tom-asset-a-audit",
+        name: "dc4-12-tom-asset-a-overview",
         path: at("halford-demo", "A"),
         status: 200,
         says: [
@@ -748,23 +950,41 @@ const PEOPLE = [
           A_LINE,
           "Your seats: auditor",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
-          "Issue · no seat",
-          "Mediate · no seat",
-          "Audit",
-          "hide ghosts",
+          ...TABS.tomOnA,
+          DENOMINATED,
+          "Rulesets in use",
+          IN_USE_A,
+        ],
+        never: [...ABC_ONLY, "Riverside", 'name="tokenizeAssetId"', `/rulesets#${VERSION}`, "Breadcrumb"],
+      },
+      // C3 — A's Audit, by its link (the page opens on Overview since desk chore
+      // 4): not tokenised on the platform layer (A's real register is the
+      // founder's walkthrough's, clicks 1 and 6).
+      {
+        name: "06b-tom-asset-a-audit",
+        path: () => `${at("halford-demo", "A")()}?tab=audit`,
+        status: 200,
+        says: [
+          ...TOM_AT_HALFORD,
+          A,
+          A_LINE,
+          "Your seats: auditor",
+          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
+          ...TABS.tomOnA,
           CAP_TABLE,
           NOT_TOKENISED,
         ],
         never: [...ABC_ONLY, "Riverside"],
       },
       // C2 click 4 — Mediate asked for by address: a ghost for Tom, who holds
-      // no mediator seat on A; the page opens on Audit, and no row is in it.
+      // no mediator seat on A; the page opens on Overview (desk chore 4), and
+      // no row is in it.
       {
         name: "13-tom-asset-a-mediate-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
-        contains: [A_LINE, "Mediate · no seat", CAP_TABLE, NOT_TOKENISED],
-        never: [...ABC_ONLY, "Riverside", LEAD, QUEUE, "not held", "Case file"],
+        contains: [A_LINE, "Mediate · no seat", DENOMINATED, "Rulesets in use"],
+        never: [...ABC_ONLY, "Riverside", LEAD, QUEUE, "not held", "Case file", CAP_TABLE],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
       {
@@ -792,15 +1012,17 @@ const PEOPLE = [
         htmlIncludes: ['name="offeringId"', 'name="tokens"'],
         never: ["Riverside", "Cinecity", "Start verification", "Verification is in progress"],
       },
-      // DESK CHORE 1, click 7 — Tom, an auditor's seat and no membership, at the
-      // issuance page: the one sentence, status 404, and nothing else.
+      // DESK CHORE 1, click 7, AT THE TREE'S FIRST PAGE SINCE DESK CHORE 4 (was
+      // `dc1-05-tom-issuance-refused`; `/issuance` redirects here now) — Tom, an
+      // auditor's seat and no membership, at the legal entities: the one
+      // sentence, status 404, and nothing else.
       {
-        name: "dc1-05-tom-issuance-refused",
-        path: () => "/o/halford-demo/issuance",
+        name: "dc4-13-tom-entities-refused",
+        path: () => "/o/halford-demo/entities",
         status: 404,
-        // UNDER THE SHELL SINCE W3 (the order §2): he has standing, so the menu is his — and no Issuance in it.
+        // UNDER THE SHELL SINCE W3 (the order §2): he has standing, so the menu is his — and no tree in it.
         says: [...TOM_AT_HALFORD, ...OWNER_OR_ADMIN_ONLY],
-        // His menu lists his own asset, Walkthrough Ordinaries (desk chore 3): what must not leak is the issuance page's — its entities and B.
+        // His menu lists his own asset, Walkthrough Ordinaries (desk chore 3): what must not leak is the list's — its entities and B.
         never: [...ABC_ONLY, "Walkthrough Holdings", "Riverside", "Legal entities"],
       },
       // W3's AUDITOR'S INBOX, ON THE DESK SINCE DESK CHORE 3 (was `w3-05-tom-inbox`):
@@ -817,16 +1039,21 @@ const PEOPLE = [
   {
     who: "ade",
     email: "ade@abc.demo",
-    // NO CARD OF HIS (he holds no seat): his Desk names C only in the pending invitation's line, the queue the Desk absorbed (desk chore 3).
-    landing: { path: "/o/abc-fintech/desk", never: ["Cinecity Fund LP", ...HALFORD_ONLY] },
+    // NO CARD OF HIS (he holds no seat) — his Desk says so (`dc3-11` below). From desk chore 4 his menu's tree
+    // names ABC's entity and its asset on every page, so what must not leak here is Halford's.
+    landing: { path: "/o/abc-fintech/desk", never: HALFORD_ONLY },
     shots: [
-      // Click 7 — the page opens by his membership: no seats, three ghosts, the sentence.
+      // Click 7 — the page opens by his membership, on Overview: no seats, and
+      // from desk chore 4 the operator's four tabs his by owning ABC (§0.2) —
+      // Mediate and Audit ghosts by their seats — the Tokenize form, C not on
+      // chain, and Rulesets in use. The sentence that named his gap retired with it.
       {
         name: "07-ade-asset-c-member-no-seat",
         path: at("abc-fintech", "C"),
         status: 200,
         says: [
           ...ADE_AT_ABC,
+          CRUMB(CINECITY),
           C,
           C_LINE,
           "Your seats: none",
@@ -835,12 +1062,13 @@ const PEOPLE = [
           // carries its revoke and the invite form follows; the fixture's
           // invitation for Priya, pending, with its withdraw; Tom's revoked seat.
           ...STRIP_C_OWNER,
-          "Issue · no seat",
-          "Mediate · no seat",
-          "Audit · no seat",
-          "hide ghosts",
-          NO_SEAT_ON_ASSET,
+          ...TABS.adeOnC,
+          ...TOKENIZE("100,000"),
+          DENOMINATED,
+          "Rulesets in use",
+          "none yet",
         ],
+        htmlIncludes: ['name="tokenizeAssetId"'],
         never: HALFORD_ONLY,
       },
       // W3's OWNER'S INBOX AT ABC, ON THE DESK SINCE DESK CHORE 3 (was
@@ -877,6 +1105,11 @@ const PEOPLE = [
       // the Inbox's address redirects here now): the one sentence, bare — no
       // menu for a person with no standing (W3's order §2) — C1a's picture.
       { name: "dc3-10-stranger-halford-desk-refused", path: () => "/o/halford-demo/desk", status: 404, says: REFUSAL, never: EVERY_NAME, refusal: true },
+      // DESK CHORE 4 — THE STRANGER AT HALFORD'S LEGAL ENTITIES (the order §8):
+      // the operator's own pages' one sentence, bare — no standing, no shell —
+      // the words it says whatever the reason, so it says nothing of the slug.
+      // Its own picture: the asset pages' refusal is C1a's, this is the tree's.
+      { name: "dc4-14-stranger-halford-entities-refused", path: () => "/o/halford-demo/entities", status: 404, says: OWNER_OR_ADMIN_ONLY, never: EVERY_NAME },
     ],
   },
 ];
@@ -922,8 +1155,6 @@ const EXPLAINED_ACTS = ["close", "reopen"];
 /** Priya's explanation of the stranger's revert (W2 §7), as the fixture plants it. */
 const REVERT_NOTE =
   'the revert job failed three times on "no recorded mediator seat"; the stranger\'s settlement carries no seat of ours — left open for the platform\'s answer';
-/** A text to match exactly inside a RegExp beside the fixture's matched values. */
-const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A queue row as the Desk writes it (W3; desk chore 3 §6): B's own line with the asset in front. */
 const ON_B = (row) => new RegExp(`^${literal(B)} · ${row.source.slice(1)}`);
 /** The strangers' line on the chain layer: its count is the fixture's, read, not typed. */
@@ -937,11 +1168,45 @@ const PRIYA_ON_B = [
   B_CHAIN_LINE,
   "Your seats: mediator · auditor",
   "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-  "Issue · no seat",
-  "Mediate",
-  "Audit",
-  "hide ghosts",
+  ...TABS.priyaOnB,
 ];
+/** B's strip as its owner reads it (W3): the fixture's three live seats on B, oldest grant first, each with its revoke, then the invite form. */
+const STRIP_B_OWNER = [
+  ...REVOCABLE("Martin H. · mediator · granted by Martin H. · 2026-09-29 09:32 UTC"),
+  ...REVOCABLE("Priya S. · mediator · granted by Martin H. · 2026-09-29 09:34 UTC"),
+  ...REVOCABLE("Priya S. · auditor · granted by Martin H. · 2026-09-29 09:35 UTC"),
+  ...INVITE_FORM,
+];
+/** B's head as its owner reads it on the chain layer (desk chore 4): Desk · 2, B's ancestors as its crumb, its name, its card line, the seats, the strip, the tabs. */
+const MARTIN_ON_B = [
+  ...MARTIN_AT_HALFORD(2),
+  CRUMB(RIVERSIDE),
+  B,
+  B_CHAIN_LINE,
+  "Your seats: mediator",
+  "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
+  ...STRIP_B_OWNER,
+  ...TABS.martinOnB,
+];
+/** The chain panel's headings and its agreement (C48), on the Overview since desk chore 4 — the operator's and a seat's alike. */
+const PANEL = ["IDENTITY", "Chain asset id", "SUPPLY, TWICE", "the domain and the chain agree", "THE BURST, AS EVIDENCE", "KEYS AND SEATS", "SERVICE HEALTH", "SETTLEMENTS"];
+/** B's one live offering's version under *Rulesets in use* — the draft tranche pins one too, and a draft is not in use. */
+const IN_USE_B = `${LABEL} · ${VERSION} — ${W1_OFFERING}`;
+/** An order's row on B's Orders tab (desk chore 4 §3): the offering, the investor, the tokens, the status, the day. */
+const ORDER_ROW = (offering, tokens, status) => `${offering} · tom@halford.demo · ${tokens} tokens · ${status} · 2026-09-29`;
+const B_TRANCHE = "Riverside Loan Notes — Tranche 1";
+/** One of the operator's refusals on the Settlements tab, as its history prints it — the references the fixture's, matched, never typed. */
+const REFUSED = (raised, tokens) => [
+  "unauthorized settlement attempted — refused",
+  new RegExp(`^${REF}$`),
+  "asset RIVERB · on-chain 1",
+  `raised 2026-09-29 ${raised} UTC (our clock — no block time on this row)`,
+  `leg 0 · ${tokens} tokens`,
+  "grounds: UNKNOWN_COUNTERPARTY",
+  new RegExp(`^rejected on chain · open on subscan · block hash ${REF}$`),
+];
+/** An address beneath B, as the tabs and the nested pages link it — B's id learned from the Desk's card, never typed. */
+const beneathB = (rest) => new RegExp(`^/o/halford-demo/assets/${ID.B}/${rest}$`);
 const CHAIN_PEOPLE = [
   {
     who: "martin",
@@ -981,73 +1246,154 @@ const CHAIN_PEOPLE = [
         },
       },
       // C3 click 7's ghost — Martin issues and mediates A, and audits nothing: Audit
-      // asked for by address opens the first live tab, and no audit is on it.
+      // asked for by address opens the first live tab — Overview, since desk
+      // chore 4 — and no audit is on it. (His menu names B since desk chore 4.)
       {
         name: "07-martin-asset-a-audit-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=audit`,
         status: 200,
-        contains: [A_LINE, "Your seats: issuer · mediator", "Issue", "Mediate", "Audit · no seat"],
-        never: [...ABC_ONLY, "Riverside", CAP_TABLE, "Supply check"],
+        contains: [A_LINE, "Your seats: issuer · mediator", ...OWNER_TABS, "Mediate", "Audit · no seat", DENOMINATED, "Rulesets in use"],
+        never: [...ABC_ONLY, CAP_TABLE, "Supply check"],
       },
-      // DESK CHORE 1, clicks 4 and 5 on the chain layer, where W1's live
-      // offering on B carries Tom's orders (B's tranche is a draft, and a draft
-      // has no orders link): the issuance page's row for it, its orders page
-      // under the crumb, and one order's evidence — each id learned from the
-      // link before it, never typed.
+      // DESK CHORE 4 — B'S OVERVIEW ON THE CHAIN LAYER: the chain panel the
+      // Issue tab carried (C48), no Tokenize — B is on chain — and Rulesets in
+      // use, each version a link to its entry in the library.
       {
-        name: "dc1-06-martin-issuance-chain",
-        path: () => "/o/halford-demo/issuance",
+        name: "dc4-15-martin-asset-b-overview-panel",
+        path: at("halford-demo", "B"),
         status: 200,
-        contains: ["Legal entities", W1_OFFERING],
-        startsWith: [...MARTIN_AT_HALFORD(2), "Issuance"],
-        never: [...ABC_ONLY, "Breadcrumb"],
+        startsWith: MARTIN_ON_B,
+        contains: [...PANEL, DENOMINATED, "Rulesets in use", IN_USE_B],
+        anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_B]],
+        never: [...ABC_ONLY, 'name="tokenizeAssetId"'],
+      },
+      // DESK CHORE 1, clicks 4 and 5, BENEATH THE ASSET SINCE DESK CHORE 4 —
+      // on the chain layer, where W1's live offering on B carries Tom's orders:
+      // B's Offerings (the order §8, with a publish form — the chain layer's
+      // draft tranche, which has no orders and so no link), B's Orders, its
+      // Settlements with the queue, the offering's orders page and one order's
+      // evidence — each id learned from the link before it, never typed.
+      {
+        name: "dc4-16-martin-asset-b-offerings-publish-form",
+        path: () => `${at("halford-demo", "B")()}?tab=offerings`,
+        status: 200,
+        says: [
+          ...MARTIN_ON_B,
+          // THE DRAFT, ITS PUBLISH FORM BENEATH IT: the ruleset (a select, whose options are no part of the page's text), the requirement, Publish.
+          "draft",
+          B_TRANCHE,
+          `Halford Demo · £1.00 × 500 · ruleset ${VERSION}`,
+          "Mediator",
+          "a mediator is required",
+          "not required",
+          "Publish",
+          // …AND W1'S LIVE OFFERING, its requirement as published.
+          "live",
+          W1_OFFERING,
+          `Halford Demo · £1.00 × 400 · ruleset ${VERSION} · mediator: required — "${W1_REASON}" · pinned at publication by Martin H., 2026-09-29 10:39 UTC`,
+          "New offering",
+        ],
+        htmlIncludes: ['name="rulesetVersion"', 'name="mediatorRequired"', 'name="mediatorRequirementReason"'],
+        never: ABC_ONLY,
         learn: (html, where) => {
-          // The orders link inside the offering's own row: the nearest row start
-          // (`<li ` — never `<link`) before the link must carry the offering's name.
-          const link = [...html.matchAll(/href="\/o\/halford-demo\/offerings\/([0-9a-f-]{36})"/g)].find((m) =>
-            html.slice(html.lastIndexOf("<li ", m.index), m.index).includes(`>${W1_OFFERING}<`),
-          );
-          assert(link, `${where}: ${W1_OFFERING}'s row carries no link to its orders`);
-          ID.offeringB = link[1];
+          const link = anchorsOf(html).find(([, text]) => text === W1_OFFERING);
+          assert(link, `${where}: ${W1_OFFERING}'s name is not a link to its orders`);
+          ID.offeringB = beneathB("offerings/([0-9a-f-]{36})").exec(link[0])?.[1] ?? null;
+          assert(ID.offeringB !== null, `${where}: ${W1_OFFERING}'s link is ${link[0]}, not its orders beneath B`);
+          // A DRAFT IS NO LINK to its orders page.
+          assert(!anchorsOf(html).some(([, text]) => text === B_TRANCHE), `${where}: the draft tranche's name is a link`);
         },
       },
       {
-        name: "dc1-07-martin-tranche-b-orders",
+        name: "dc4-17-martin-asset-b-orders",
+        path: () => `${at("halford-demo", "B")()}?tab=orders`,
+        status: 200,
+        // NEWEST FIRST, ACROSS B'S OFFERINGS: W1's four, then the chain layer's tranche's two (its orders carry the verdicts that name its ruleset).
+        says: [
+          ...MARTIN_ON_B,
+          ORDER_ROW(W1_OFFERING, 20, "accepted"),
+          ORDER_ROW(W1_OFFERING, 30, "accepted"),
+          ORDER_ROW(W1_OFFERING, 60, "returned"),
+          ORDER_ROW(W1_OFFERING, 100, "accepted"),
+          ORDER_ROW(B_TRANCHE, 200, "accepted"),
+          ORDER_ROW(B_TRANCHE, 100, "accepted"),
+        ],
+        never: ABC_ONLY,
+        learn: (html, where) => {
+          // EVERY ROW A LINK TO ITS EVIDENCE BENEATH B; the newest's id learned for the nested picture.
+          const rows = anchorsOf(html).filter(([, text]) => text.includes(" · tom@halford.demo · "));
+          const astray = rows.filter(([href]) => !beneathB("orders/[0-9a-f-]{36}").test(href));
+          assert(rows.length === 6 && astray.length === 0, `${where}: the order rows link ${JSON.stringify(rows)}, expected six beneath B`);
+          ID.orderB = rows[0][0].split("/").pop();
+        },
+      },
+      {
+        name: "dc4-18-martin-asset-b-settlements-queue",
+        path: () => `${at("halford-demo", "B")()}?tab=settlements`,
+        status: 200,
+        // THE QUEUE, EMPTY ON THE FIXTURE (its two settlements raised by others are refused), AND ITS HISTORY: the refusals and what the chain did.
+        says: [
+          ...MARTIN_ON_B,
+          "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
+          "Settlements raised by others",
+          "Settlements in your assets that someone else raised. They cannot proceed without your mediator’s affirmation.",
+          "None awaiting a verdict.",
+          "Refused",
+          "Settlements raised by others that you refused, and what the chain did with the refusal.",
+          ...REFUSED("10:20", 50),
+          ...REFUSED("10:30", 30),
+        ],
+        never: ABC_ONLY,
+      },
+      // The offering's orders page (was `dc1-07-martin-tranche-b-orders`):
+      // titled by the offering, its ancestors as its crumb, each Evidence link
+      // beneath the asset.
+      {
+        name: "dc4-19-martin-offering-series-2-beneath-asset",
         path: () => {
-          assert(ID.offeringB !== null, `${W1_OFFERING}'s id was not learned from the issuance page before its orders were opened`);
-          return `/o/halford-demo/offerings/${ID.offeringB}`;
+          assert(ID.offeringB !== null, `${W1_OFFERING}'s id was not learned from B's Offerings tab before its orders were opened`);
+          return `${at("halford-demo", "B")()}/offerings/${ID.offeringB}`;
         },
         status: 200,
-        // DESK CHORE 3: titled by the offering, no crumb for the owner, *← Issuance* gone.
-        contains: ["tom@halford.demo"],
-        startsWith: [...MARTIN_AT_HALFORD(2), W1_OFFERING, "Orders"],
-        never: [...ABC_ONLY, "Breadcrumb", "← Issuance"],
+        says: [
+          ...MARTIN_AT_HALFORD(2),
+          CRUMB(RIVERSIDE, B),
+          W1_OFFERING,
+          "Orders",
+          ...["accepted", "tom@halford.demo", "20 · £20.00", "Evidence"],
+          ...["accepted", "tom@halford.demo", "30 · £30.00", "Evidence"],
+          ...["returned", "tom@halford.demo", "60 · £60.00", "Evidence"],
+          ...["accepted", "tom@halford.demo", "100 · £100.00", "Evidence"],
+        ],
+        htmlIncludes: ['<nav aria-label="Breadcrumb"'],
+        never: [...ABC_ONLY, "← Issuance"],
         learn: (html, where) => {
-          const evidence = anchorsOf(html).find(([href, text]) => text === "Evidence" && href.startsWith("/o/halford-demo/orders/"));
-          assert(evidence, `${where}: no order's Evidence link on the orders page`);
-          ID.orderB = evidence[0].split("/").pop();
+          const evidence = anchorsOf(html).filter(([, text]) => text === "Evidence");
+          assert(evidence.length > 0, `${where}: no order's Evidence link on the orders page`);
+          const astray = evidence.filter(([href]) => !beneathB("orders/[0-9a-f-]{36}").test(href));
+          assert(astray.length === 0, `${where}: Evidence links not beneath B: ${JSON.stringify(astray)}`);
         },
       },
-      // DESK CHORE 3 (was `dc1-08-martin-order-evidence`): the order's crumb —
-      // its ancestor, the offering, a link, for the owner (addendum 1) — its own
-      // words once, as its title, and its status in a pill beside them; the
-      // evidence beneath as it was.
+      // A NESTED ORDER WITH ITS CRUMB (the order §8; was
+      // `dc3-08-martin-order-status-beside-title`): its ancestors — the legal
+      // entity, the asset, the offering, each a link — its own words once, as
+      // its title, its status in a pill beside them; the evidence beneath.
       {
-        name: "dc3-08-martin-order-status-beside-title",
+        name: "dc4-20-martin-nested-order-crumb",
         path: () => {
-          assert(ID.orderB !== null, "no order's id was learned from the orders page before its evidence was opened");
-          return `/o/halford-demo/orders/${ID.orderB}`;
+          assert(ID.orderB !== null, "no order's id was learned from B's Orders tab before its evidence was opened");
+          return `${at("halford-demo", "B")()}/orders/${ID.orderB}`;
         },
         status: 200,
         startsWith: [
           ...MARTIN_AT_HALFORD(2),
-          W1_OFFERING,
+          CRUMB(RIVERSIDE, B, W1_OFFERING),
           new RegExp(`^${ORDER_TITLE}$`),
           /^(submitted|accepted|refused|unfilled|returned)$/,
         ],
-        contains: [W1_OFFERING, "Verdict", "Ledger", "Events"],
+        contains: ["Verdict", "Ledger", "Events"],
         htmlIncludes: ['</h1><span class="rounded-full', `<nav aria-label="Breadcrumb"`],
-        // THE PAGE'S NAME ONCE (addendum 1): the crumb's one line is the offering alone — a title in it would read "… › n tokens · date".
+        // THE PAGE'S NAME ONCE (addendum 1): the crumb is the ancestors — a title in it would read "… › n tokens · date".
         never: [...ABC_ONLY, "← Orders"],
       },
     ],
@@ -1081,12 +1427,26 @@ const CHAIN_PEOPLE = [
         ],
         never: ABC_ASSETS,
       },
+      // DESK CHORE 4 — THE PANEL IS A SEAT'S TOO (the order §9, visibility):
+      // Priya on B's Overview reads the chain panel — supply, the burst's
+      // evidence, service health, professionals' facts — and no Tokenize, and
+      // Rulesets in use as words alone.
       {
-        name: "02-priya-asset-b-no-panel",
+        name: "dc4-21-priya-asset-b-overview-panel-no-tokenize",
         path: at("halford-demo", "B"),
         status: 200,
+        startsWith: PRIYA_ON_B,
+        contains: [...PANEL, DENOMINATED, "Rulesets in use", IN_USE_B],
+        never: [...ABC_ASSETS, 'name="tokenizeAssetId"', "/rulesets#", "Breadcrumb"],
+      },
+      // B's queue, by its link (was `02-priya-asset-b-no-panel`: the page opens
+      // on Overview since desk chore 4, and the panel is a seat's there).
+      {
+        name: "02-priya-asset-b-mediate-queue",
+        path: () => `${at("halford-demo", "B")()}?tab=mediate`,
+        status: 200,
         says: [...PRIYA_ON_B, LEAD, B_OPEN, QUEUE, ...B_ROWS],
-        // No Issue tab of hers, so no chain panel.
+        // The panel is the Overview's: none on the queue.
         never: [...ABC_ASSETS, "Chain asset id"],
         learn: (html, where) => {
           ID.caseRejected = learnCase(html, B_ROW.rejected, where);
@@ -1232,10 +1592,7 @@ const CHAIN_PEOPLE = [
           B_CHAIN_LINE,
           "Your seats: mediator · auditor",
           "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-          "Issue · no seat",
-          "Mediate",
-          "Audit",
-          "hide ghosts",
+          ...TABS.priyaOnB,
           CAP_TABLE,
           new RegExp(`^as at block ${CURSOR} — the projection's cursor, .+ ago$`),
           `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
@@ -1348,10 +1705,7 @@ const CHAIN_PEOPLE = [
           A_LINE,
           "Your seats: auditor",
           "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
-          "Issue · no seat",
-          "Mediate · no seat",
-          "Audit",
-          "hide ghosts",
+          ...TABS.tomOnA,
           CAP_TABLE,
           NOT_TOKENISED,
         ],
@@ -1436,6 +1790,26 @@ async function act(page, { button, reason, note, hours, lands }, where) {
   // measured 326 ms and 1,117 ms in dev, past networkidle. Reading `<main>`
   // waited for it without saying so; the body is there from the start, and read
   // at once it holds only the shell's header and row.
+  await page.locator("main").waitFor({ timeout: 15_000 });
+}
+
+/**
+ * ONE FORM, FILLED AND SENT AS A PERSON SENDS IT (desk chore 4): the form
+ * whose button reads its name, each field typed, a choice left as the page
+ * made it — and the page comes back where the action sends it, with its
+ * `?msg=`. The Invitations page's mask exists only after a link is minted, so
+ * the picture of it mints one.
+ */
+async function submit(page, { fields, button, lands }, where) {
+  const form = page.locator("form", { has: page.locator(`button[type="submit"]:text-is("${button}")`) });
+  assert((await form.count()) === 1, `${where}: no single form whose button reads ${button}`);
+  for (const [name, value] of Object.entries(fields)) await form.locator(`[name="${name}"]`).fill(value);
+  await Promise.all([
+    page.waitForURL((url) => url.searchParams.get("msg") === lands, { timeout: 15_000 }),
+    form.locator('button[type="submit"]').click(),
+  ]);
+  await page.waitForLoadState("networkidle");
+  // The landing's own `<main>`, as `act` waits for it.
   await page.locator("main").waitFor({ timeout: 15_000 });
 }
 
@@ -1551,7 +1925,11 @@ try {
         assert(status === shot.status, `${at}: status ${status} before the act, expected ${shot.status}`);
         await act(page, shot.act, at);
       }
-      const lines = await check(page, shot, at, shot.act ? undefined : status);
+      if (shot.submit) {
+        assert(status === shot.status, `${at}: status ${status} before the form was sent, expected ${shot.status}`);
+        await submit(page, shot.submit, at);
+      }
+      const lines = await check(page, shot, at, shot.act || shot.submit ? undefined : status);
       // THE FILE IS ITS SUM (W2, the brief's click 6): every attestation's file
       // on the page, fetched in this session, its bytes' SHA-256 the one the
       // page prints beside it.

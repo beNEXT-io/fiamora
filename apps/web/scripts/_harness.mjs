@@ -37,6 +37,22 @@ export function selectMarkup(html, selectName) {
   return open === -1 || end === -1 ? null : html.slice(open, end);
 }
 
+/**
+ * The id in the link a page draws for `text` beneath `prefix` — an entity's
+ * row on the entities list, an asset's card on its entity's page (desk chore
+ * 4, where the pickers these ids were read from became addresses). Read off
+ * the page's own link, as every step reads an id, never assembled: the link's
+ * text exactly as React writes it, the href the prefix and one uuid.
+ */
+export function idLinkedAs(html, prefix, text) {
+  const shown = text.replaceAll("&", "&amp;").replaceAll("'", "&#x27;");
+  for (const [, href, label] of html.matchAll(/<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)) {
+    const id = href.startsWith(prefix) ? href.slice(prefix.length) : "";
+    if (label === shown && /^[0-9a-f-]{36}$/.test(id)) return id;
+  }
+  throw new Error(`no link beneath ${prefix} for "${text}"`);
+}
+
 export function optionValueByLabel(html, selectName, label) {
   const select = html.indexOf(`name="${selectName}"`);
   if (select === -1) throw new Error(`no <select name="${selectName}"> on the page`);
@@ -276,8 +292,9 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
     if (header) return { status: response.status, location: header, cookies };
 
     const text = await response.text();
-    // The addresses the actions redirect to: an operator's issuance or marketplaces page, or sign-in (desk chore 1).
-    const inline = text.match(/\/(?:o\/[a-z0-9-]+\/(?:issuance|marketplaces)|sign-in)\?[a-z_0-9=&]+/);
+    // The addresses the actions redirect to: an operator's page beneath its slug — any of the tree's
+    // since desk chore 4, the entities, an asset and its tab, the library, the form pages — or sign-in.
+    const inline = text.match(/\/(?:o\/[a-z0-9-]+(?:\/[a-z0-9-]+)+|sign-in)\?[a-z_0-9=&]+/);
     if (inline) return { status: response.status, location: inline[0], cookies };
     throw new Error(`the form at ${formUrl} returned ${response.status} with no redirect`);
   }

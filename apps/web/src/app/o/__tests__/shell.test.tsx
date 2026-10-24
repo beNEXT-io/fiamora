@@ -13,6 +13,20 @@
  * their role here, the operators they stand in (oldest first, this one
  * ticked) and *Sign out*. The shell draws no `h1`: every page has its own.
  *
+ * DESK CHORE 4 (the order §1; addendum 1): for the owner or an admin the
+ * menu draws the issuance TREE — ISSUANCE holds *Legal entities*, each entity
+ * by name with its assets by name beneath it, indented, then *Rulesets*;
+ * MARKETPLACES holds *Marketplaces* and *Invitations*. The page's own word is
+ * tinted and bold, as text; EVERY ANCESTOR's word is bold, a link, untinted:
+ * *Legal entities* on an entity's page; the entity and *Legal entities* on an
+ * asset's; the asset, its entity and *Legal entities* on an offering's or an
+ * order's page beneath it, where nothing is tinted. A seat holder's menu is
+ * as it was, save that their asset's word is bold on its nested pages — the
+ * pathname carries the asset now. What a seat holder's menu does NOT draw is
+ * asserted (no tree, no *Legal entities*, no *Rulesets*); that the two reads
+ * do not run for them is the layout's guard, unobservable here (`cache` is a
+ * passthrough in vitest — addendum 1, B7).
+ *
  * THE LAYOUT NEVER REFUSES (the order §2; the Builder's Q1): a `notFound()`
  * thrown in a layout is caught by an ancestor's boundary, never its own
  * segment's. For no session, no standing, nobody's slug and another
@@ -157,10 +171,49 @@ const menu = (html: string) => nav(html).replace(profile(html), "");
 const looks = (html: string, opening: RegExp): string[] => (opening.exec(html)?.[1] ?? "").split(/\s+/).filter(Boolean);
 /** A ground of its own: an unprefixed background token (`bg-…`), not a hover's (`hover:bg-…`). */
 const tinted = (tokens: readonly string[]) => tokens.some((token) => token.startsWith("bg-"));
+/** What the menu marks: the page's own words (tinted, text) and the ancestors' (bold, links) — in the menu's order. */
+const marked = (html: string) => ({
+  page: [...menu(html).matchAll(/<span aria-current="page"[^>]*>([^<]*)<\/span>/g)].map((m) => m[1]),
+  back: [...menu(html).matchAll(/<a[^>]*aria-current="true"[^>]*>([^<]*)<\/a>/g)].map((m) => m[1]),
+});
 /** The working pane: everything after the menu. */
 const pane = (html: string) => html.slice(html.indexOf("</nav>") + "</nav>".length);
 
-describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it, on every page under the slug", () => {
+/**
+ * THE OWNER'S TREE AT HALFORD (desk chore 4), spelled out in the order a
+ * reader meets it — never computed by the sort under test: the entities by
+ * name (Riverside before Walkthrough), each with its assets by name beneath it
+ * (Riverside: Audit Notes, Riverside Loan Notes; Walkthrough: Audit Decoys,
+ * Audit Ordinaries, Mid-burst Ordinaries, Walkthrough Ordinaries), then
+ * Rulesets; Marketplaces and Invitations under their own label. Each step is
+ * the page's address beneath the slug and its word.
+ */
+const TREE: readonly [string, string][] = [
+  ["entities", ISSUER_WORDS.legalEntities],
+  [`entities/${W.entities.riverside.id}`, W.entities.riverside.name],
+  [`assets/${W.assets.e.id}`, W.assets.e.name],
+  [`assets/${W.assets.b.id}`, W.assets.b.name],
+  [`entities/${W.entities.walkthrough.id}`, W.entities.walkthrough.name],
+  [`assets/${W.assets.f.id}`, W.assets.f.name],
+  [`assets/${W.assets.d.id}`, W.assets.d.name],
+  [`assets/${W.assets.g.id}`, W.assets.g.name],
+  [`assets/${W.assets.a.id}`, W.assets.a.name],
+  ["rulesets", ISSUER_WORDS.rulesets],
+];
+const MARKETS: readonly [string, string][] = [
+  ["marketplaces", ISSUER_WORDS.marketplaces],
+  ["invitations", ISSUER_WORDS.invitations],
+];
+/** The owner's or an admin's menu at Halford, as words: Desk with its count, then the two sections. */
+const ownersMenu = (n: number) => [
+  desk(n),
+  SHELL_WORDS.issuanceSection,
+  ...TREE.map(([, word]) => word),
+  SHELL_WORDS.marketplacesSection,
+  ...MARKETS.map(([, word]) => word),
+];
+
+describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page beside it, on every page under the slug", () => {
   beforeAll(async () => {
     owner = ownerPool();
     await plantMediationWorld(owner, W);
@@ -189,21 +242,17 @@ describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it
     expect(await shell("ade", "not a slug")).toBe(BARE);
   });
 
-  it("draws the owner's menu — Desk · n, then Issuance and Marketplaces, each under its section — and no header and no h1 of its own", async () => {
+  it("draws the owner's menu — Desk · n, then the tree under ISSUANCE and Marketplaces and Invitations under MARKETPLACES — and no header and no h1 of its own (desk chore 4)", async () => {
     const html = await shell("martin", HALFORD.slug);
     // Martin mediates A, D and E: A's referred case and E's — two (`plantInboxWorld`).
-    expect(words(menu(html))).toEqual([
-      desk(2),
-      SHELL_WORDS.issuanceSection,
-      ISSUER_WORDS.issuance,
-      SHELL_WORDS.marketplacesSection,
-      ISSUER_WORDS.marketplaces,
-    ]);
-    // ON THE DESK, DESK IS TEXT: the two others are links, and nothing else in the menu's words is.
-    expect(anchors(menu(html))).toEqual([
-      [at(HALFORD.slug, "issuance"), ISSUER_WORDS.issuance],
-      [at(HALFORD.slug, "marketplaces"), ISSUER_WORDS.marketplaces],
-    ]);
+    expect(words(menu(html))).toEqual(ownersMenu(2));
+    // ON THE DESK, DESK IS TEXT: every word of the tree a link, to its page.
+    expect(anchors(menu(html))).toEqual([...TREE, ...MARKETS].map(([page, word]) => [at(HALFORD.slug, page), word]));
+    // AN ASSET'S WORD IS INDENTED UNDER ITS ENTITY: a left padding of its own (`pl-…`), which the entity's word does not carry.
+    const padding = (word: string) =>
+      looks(menu(html), new RegExp(`<a[^>]*class="([^"]*)"[^>]*>${word}</a>`)).filter((token) => token.startsWith("pl-"));
+    expect(padding(W.assets.b.name), "an asset's word is indented").not.toEqual([]);
+    expect(padding(W.entities.riverside.name), "an entity's word is not").toEqual([]);
     expect(menu(html)).toMatch(new RegExp(`<span[^>]*aria-current="page"[^>]*>${desk(2)}</span>`));
     // THE PAGE IN THE WORKING PANE, BESIDE THE MENU: one <main>, the page's; no header and no h1 drawn by the shell.
     expect(words(pane(html))).toEqual(["the page itself"]);
@@ -212,37 +261,50 @@ describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it
     expect(html).not.toMatch(/<header\b/);
   });
 
-  it("marks the page the menu lists as text, and on a page beneath Issuance keeps Issuance a link marked as the way back", async () => {
-    const words4 = (n: number): [string, string][] => [
-      [at(HALFORD.slug, "desk"), desk(n)],
-      [at(HALFORD.slug, "issuance"), ISSUER_WORDS.issuance],
-      [at(HALFORD.slug, "marketplaces"), ISSUER_WORDS.marketplaces],
-    ];
-    for (const [i, page] of ["desk", "issuance", "marketplaces"].entries()) {
-      const html = await shell("martin", HALFORD.slug, at(HALFORD.slug, page));
-      expect(anchors(menu(html)), page).toEqual(words4(2).filter((_, j) => j !== i));
-      expect(menu(html), page).toMatch(/aria-current="page"/);
-      expect(menu(html), page).not.toMatch(/aria-current="true"/);
-      // WHERE YOU ARE (addendum 2): the page's word tinted and bold.
-      const here = looks(menu(html), /<span aria-current="page"[^>]*class="([^"]*)"/);
-      expect(here, page).toContain("font-semibold");
-      expect(tinted(here), `${page}: the page's word carries a ground of its own`).toBe(true);
-    }
-    // An asset, an offering, an order: beneath Issuance for the owner — every word a link, Issuance marked.
-    for (const page of [`assets/${W.assets.a.id}`, `offerings/${W.offerings.a.id}`, `orders/${W.orders.oA1.id}`]) {
-      const html = await shell("martin", HALFORD.slug, at(HALFORD.slug, page));
-      expect(anchors(menu(html)), page).toEqual(words4(2));
-      expect(menu(html), page).not.toMatch(/aria-current="page"/);
-      expect(menu(html), page).toMatch(new RegExp(`<a[^>]*href="${at(HALFORD.slug, "issuance")}"[^>]*aria-current="true"[^>]*>|<a[^>]*aria-current="true"[^>]*href="${at(HALFORD.slug, "issuance")}"`));
-      // THE WAY BACK, NOT WHERE YOU ARE (addendum 2): the section's word bold, with no ground of its own —
-      // two marks, not one, so a page beneath Issuance never reads as the issuance page.
-      const back = looks(menu(html), /<a[^>]*aria-current="true"[^>]*class="([^"]*)"/);
-      expect(back, page).toContain("font-semibold");
-      expect(tinted(back), `${page}: Issuance beneath a page is tinted as if it were the page`).toBe(false);
+  it("marks the page itself tinted, as text, and every ancestor bold, a link — one level at a time down the tree (desk chore 4)", async () => {
+    const marks = async (page: string) => marked(await shell("martin", HALFORD.slug, at(HALFORD.slug, page)));
+    const { legalEntities, rulesets, marketplaces, invitations } = ISSUER_WORDS;
+    const riverside = W.entities.riverside.name;
+    const walkthrough = W.entities.walkthrough.name;
+    // THE PAGES THE MENU LISTS: the word itself, and every ancestor of it.
+    expect(await marks("desk")).toEqual({ page: [desk(2)], back: [] });
+    expect(await marks("entities")).toEqual({ page: [legalEntities], back: [] });
+    expect(await marks(`entities/${W.entities.riverside.id}`)).toEqual({ page: [riverside], back: [legalEntities] });
+    expect(await marks(`assets/${W.assets.b.id}`)).toEqual({ page: [W.assets.b.name], back: [legalEntities, riverside] });
+    expect(await marks("rulesets")).toEqual({ page: [rulesets], back: [] });
+    expect(await marks("marketplaces")).toEqual({ page: [marketplaces], back: [] });
+    expect(await marks("invitations")).toEqual({ page: [invitations], back: [] });
+    // THE PAGES BENEATH THEM: nothing tinted, every ancestor bold.
+    expect(await marks(`assets/${W.assets.a.id}/offerings/${W.offerings.a.id}`)).toEqual({
+      page: [],
+      back: [legalEntities, walkthrough, W.assets.a.name],
+    });
+    expect(await marks(`assets/${W.assets.a.id}/orders/${W.orders.oA1.id}`)).toEqual({
+      page: [],
+      back: [legalEntities, walkthrough, W.assets.a.name],
+    });
+    expect(await marks(`assets/${W.assets.a.id}/offerings/new`)).toEqual({ page: [], back: [legalEntities, walkthrough, W.assets.a.name] });
+    expect(await marks("entities/new")).toEqual({ page: [], back: [legalEntities] });
+    expect(await marks(`entities/${W.entities.riverside.id}/assets/new`)).toEqual({ page: [], back: [legalEntities, riverside] });
+    expect(await marks("rulesets/new")).toEqual({ page: [], back: [rulesets] });
+    expect(await marks("marketplaces/new")).toEqual({ page: [], back: [marketplaces] });
+    expect(await marks("invitations/new")).toEqual({ page: [], back: [invitations] });
+
+    // THE TWO LOOKS (desk chore 3's addendum 2, now at every level): where you are, tinted and bold; the way back, bold and untinted.
+    const onAsset = await shell("martin", HALFORD.slug, at(HALFORD.slug, `assets/${W.assets.b.id}`));
+    const here = looks(menu(onAsset), /<span aria-current="page"[^>]*class="([^"]*)"/);
+    expect(here).toContain("font-semibold");
+    expect(tinted(here), "the page's word carries a ground of its own").toBe(true);
+    const onOrder = await shell("martin", HALFORD.slug, at(HALFORD.slug, `assets/${W.assets.a.id}/orders/${W.orders.oA1.id}`));
+    const ancestors = [...menu(onOrder).matchAll(/<a[^>]*aria-current="true"[^>]*class="([^"]*)"/g)].map((m) => (m[1] ?? "").split(/\s+/));
+    expect(ancestors).toHaveLength(3);
+    for (const back of ancestors) {
+      expect(back).toContain("font-semibold");
+      expect(tinted(back), "an ancestor is tinted as if it were the page").toBe(false);
     }
   });
 
-  it("gives a seat holder Desk · n and Your assets — the assets they hold a seat on, oldest first, the open one marked; an offering or an order marks nothing", async () => {
+  it("gives a seat holder Desk · n and Your assets — the assets they hold a seat on, oldest first, the open one marked; beneath it, the asset bold (desk chore 4)", async () => {
     // Priya mediates A (`plantInboxWorld`) and mediates and audits B: sA1 and B's seven.
     const onB = await shell("priya", HALFORD.slug, at(HALFORD.slug, `assets/${W.assets.b.id}`));
     expect(words(menu(onB))).toEqual([desk(8), SHELL_WORDS.yourAssets, W.assets.a.name, W.assets.b.name]);
@@ -252,24 +314,28 @@ describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it
     ]);
     expect(menu(onB)).toMatch(new RegExp(`<span[^>]*aria-current="page"[^>]*>${W.assets.b.name}</span>`));
     expect(menu(onB)).not.toContain(ISSUER_WORDS.issuance);
-
-    // Tom audits A, D, E, F and G and mediates B: six assets, in the cards' order. On an offering
-    // or an order the layout knows no offering's asset, so nothing in the menu is marked.
-    for (const page of [`offerings/${W.offerings.a.id}`, `orders/${W.orders.oA1.id}`]) {
-      const tom = await shell("tom", HALFORD.slug, at(HALFORD.slug, page));
-      expect(words(menu(tom)).slice(1), page).toEqual([
-        SHELL_WORDS.yourAssets,
-        ...(["a", "b", "d", "e", "f", "g"] as const).map((key) => W.assets[key].name),
-      ]);
-      expect(menu(tom), page).not.toMatch(/aria-current=/);
+    // NO TREE FOR A SEAT HOLDER (desk chore 4): none of the operator's pages, and no entity.
+    for (const word of [ISSUER_WORDS.legalEntities, ISSUER_WORDS.rulesets, ISSUER_WORDS.invitations, W.entities.riverside.name]) {
+      expect(menu(onB), word).not.toContain(word);
     }
+
+    // BENEATH HER ASSET — an offering's page and an order's, under the asset's address now — her asset's word is bold, a link.
+    for (const page of [`assets/${W.assets.a.id}/offerings/${W.offerings.a.id}`, `assets/${W.assets.a.id}/orders/${W.orders.oA1.id}`]) {
+      const priya = await shell("priya", HALFORD.slug, at(HALFORD.slug, page));
+      expect(marked(priya), page).toEqual({ page: [], back: [W.assets.a.name] });
+    }
+
+    // Tom audits A, D, E, F and G and mediates B: six assets, in the cards' order.
+    const tom = await shell("tom", HALFORD.slug, at(HALFORD.slug, "desk"));
+    expect(words(menu(tom)).slice(1)).toEqual([
+      SHELL_WORDS.yourAssets,
+      ...(["a", "b", "d", "e", "f", "g"] as const).map((key) => W.assets[key].name),
+    ]);
   });
 
   it("gives an admin the owner's menu; a plain member Desk alone — and the count only where it is above zero", async () => {
     // Rae administers Halford and mediates B: B's seven referred cases.
-    expect(words(menu(await shell("rae", HALFORD.slug)))).toEqual([
-      desk(7), SHELL_WORDS.issuanceSection, ISSUER_WORDS.issuance, SHELL_WORDS.marketplacesSection, ISSUER_WORDS.marketplaces,
-    ]);
+    expect(words(menu(await shell("rae", HALFORD.slug)))).toEqual(ownersMenu(7));
     // Kai mediates A alone: one. Ivy audits B: nothing ever waits for an auditor.
     expect(words(menu(await shell("kai", HALFORD.slug)))).toEqual([desk(1), SHELL_WORDS.yourAssets, W.assets.a.name]);
     expect(words(menu(await shell("ivy", HALFORD.slug)))).toEqual([desk(0), SHELL_WORDS.yourAssets, W.assets.b.name]);
@@ -277,7 +343,7 @@ describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it
     const lee = await shell("lee", HALFORD.slug);
     expect(words(menu(lee))).toEqual([desk(0)]);
     expect(menu(lee)).not.toContain(SHELL_WORDS.yourAssets);
-    expect(menu(lee)).not.toContain(ISSUER_WORDS.issuance);
+    expect(menu(lee)).not.toContain(ISSUER_WORDS.legalEntities);
   });
 
   it("draws the profile block at the top: the operator above the person; inside, who they are, their role here, the operators they stand in oldest first with this one ticked, and Sign out", async () => {
@@ -330,10 +396,23 @@ describe("W3 (a), desk chore 3 — the shell: a side menu and the page beside it
     const abc = await shell("priya", ABC.slug);
     expect(words(menu(abc))).toEqual([desk(0), SHELL_WORDS.yourAssets, W.assets.c.name]);
     expect(menu(abc)).not.toContain(W.assets.a.name);
-    // Ade owns ABC: the owner's menu there, and nothing waiting.
-    expect(words(menu(await shell("ade", ABC.slug)))).toEqual([
-      desk(0), SHELL_WORDS.issuanceSection, ISSUER_WORDS.issuance, SHELL_WORDS.marketplacesSection, ISSUER_WORDS.marketplaces,
+    // Ade owns ABC: the owner's tree there — ABC's one entity and its one asset — and nothing waiting.
+    const ade = await shell("ade", ABC.slug);
+    expect(words(menu(ade))).toEqual([
+      desk(0),
+      SHELL_WORDS.issuanceSection,
+      ISSUER_WORDS.legalEntities,
+      W.entities.cinecity.name,
+      W.assets.c.name,
+      ISSUER_WORDS.rulesets,
+      SHELL_WORDS.marketplacesSection,
+      ISSUER_WORDS.marketplaces,
+      ISSUER_WORDS.invitations,
     ]);
+    // NOTHING OF HALFORD'S in ABC's tree.
+    for (const name of [W.entities.riverside.name, W.entities.walkthrough.name, W.assets.a.name, W.assets.b.name]) {
+      expect(menu(ade), name).not.toContain(name);
+    }
   });
 
   it("is handed the pathname by the middleware — set on every request it passes, never appended to one the request carried", async () => {

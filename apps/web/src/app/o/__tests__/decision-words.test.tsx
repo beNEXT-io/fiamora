@@ -76,7 +76,8 @@ vi.mock("next/navigation", () => ({
 import { SERVER_ERROR_SENTINEL } from "@/log";
 import { actOnCase } from "../[slug]/assets/[assetId]/actions";
 import AssetPage from "../[slug]/assets/[assetId]/page";
-import OrderEvidencePage from "../[slug]/orders/[orderId]/page";
+// BENEATH ITS ASSET since desk chore 4 (§2.5): the old address is a redirect now.
+import OrderEvidencePage from "../[slug]/assets/[assetId]/orders/[orderId]/page";
 
 const W = mediationWorld(
   { prefix: "dec1de02", slug: "w1-words", domain: "w1-words.invalid", code: "W1WRDS", name: "W1 Words" },
@@ -184,15 +185,24 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     }
   });
 
-  it("the Issue tab: the offering line in its three forms — required, pinned by its issuer at its clock; not required, with its reason; before W1", async () => {
+  it("the Offerings tab: the requirement in its three forms — required, pinned by its issuer at its clock; not required, with its reason; before W1 (desk chore 4: the row beside the offering's name, the Issue tab retired)", async () => {
     await ready();
-    const lines = words(await open("martin", { tab: "issue" }));
+    const lines = words(await open("martin", { tab: "offerings" }));
     const venue = W.venue.name;
-    expect(lines).toContain(
-      `${D.offerings.required.name} · ${venue} · live · mediator: required — "${REQUIRED_REASON}" · pinned at publication by ${nameOf("martin")}, ${stamp(D.offerings.required.publishedAt)} UTC`,
-    );
-    expect(lines).toContain(`${D.offerings.notRequired.name} · ${venue} · live · mediator: not required — "${NO_REVIEW}"`);
-    expect(lines).toContain(`${W.offerings.b.name} · ${venue} · live · mediator: not required (before W1)`);
+    /** The row's line beside an offering's name: its marketplace first, its requirement last. */
+    const lineBeside = (name: string) => lines[lines.indexOf(name) + 1] ?? "";
+    for (const [name, requirement] of [
+      [
+        D.offerings.required.name,
+        `mediator: required — "${REQUIRED_REASON}" · pinned at publication by ${nameOf("martin")}, ${stamp(D.offerings.required.publishedAt)} UTC`,
+      ],
+      [D.offerings.notRequired.name, `mediator: not required — "${NO_REVIEW}"`],
+      [W.offerings.b.name, "mediator: not required (before W1)"],
+    ] as const) {
+      expect(lines, name).toContain(name);
+      expect(lineBeside(name).startsWith(`${venue} · `), `${name}: ${lineBeside(name)}`).toBe(true);
+      expect(lineBeside(name).endsWith(` · ${requirement}`), `${name}: ${lineBeside(name)}`).toBe(true);
+    }
   });
 
   it("the queue: three ground shapes, the hold column's three states, the decided rows — and the expired hold at the top", async () => {
@@ -558,7 +568,10 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [W.tenants.halford.id, W.people.martin.id]);
     who.userId = W.people.martin.id;
     who.email = W.people.martin.email;
-    const html = renderToStaticMarkup(await OrderEvidencePage({ params: Promise.resolve({ slug: SLUG, orderId: D.orders.oRefused.id }) }));
+    // THE DESK WORLD'S OFFERINGS ARE B'S, so the order's address names B.
+    const html = renderToStaticMarkup(
+      await OrderEvidencePage({ params: Promise.resolve({ slug: SLUG, assetId: W.assets.b.id, orderId: D.orders.oRefused.id }) }),
+    );
     const lines = words(html);
     expect(lines).toContain("returned");
     // BOTH GROUPS: the acceptance as posted, and its reversal — under its own heading.

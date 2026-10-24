@@ -126,6 +126,9 @@ export const BANNERS = {
     text: "An offering of this asset has already been published under that name (live, paused or completed). Rename this draft so the two can be told apart.",
   },
   offering_unknown_asset: { tone: "refusal", text: "That asset no longer exists." },
+  // DESK CHORE 4 (the order §11) — a publish posted from one asset's Offerings
+  // tab naming an offering that is not that asset's: refused before the act.
+  offering_not_on_asset: { tone: "refusal", text: "That offering is not one of this asset's. Publish it from its own asset's Offerings tab." },
   offering_unknown_marketplace: { tone: "refusal", text: "That marketplace no longer exists." },
   offering_created: {
     tone: "plain",
@@ -246,6 +249,16 @@ export const issuanceSearchParams = z.object({
    */
 });
 
+/**
+ * A `?msg=` as a banner code, or nothing — looked up as an own key, never
+ * through the prototype (the `?msg=__proto__` lesson). For a page whose `msg`
+ * also carries other maps' keys (the asset page: the seat strip's, the act's,
+ * the auditor's), so it cannot parse the query against `BANNERS` alone.
+ */
+export function bannerCodeOf(value: string | undefined): BannerCode | undefined {
+  return value !== undefined && Object.hasOwn(BANNERS, value) ? (value as BannerCode) : undefined;
+}
+
 /** True when `msg` belongs to the named section, so sections stay quiet about
  *  each other's failures. */
 export function bannerFor(msg: BannerCode | undefined, prefix: string): BannerCode | undefined {
@@ -324,6 +337,10 @@ export const labelClass = "text-sm text-neutral-600";
 export const inputClass = "rounded border border-neutral-300 p-2";
 export const submitClass = "rounded bg-neutral-900 p-2 text-white";
 export const emptyClass = "text-sm text-neutral-600";
+/** A page's act in its head (desk chore 4): *New …*, a link to the form page — looks like the form's submit, goes where the form is. */
+export const actionClass = "rounded bg-neutral-900 px-3 py-1 text-white";
+/** A form page's way back: *Cancel*, a link to the page it came from. */
+export const cancelClass = "text-sm underline underline-offset-4";
 
 /**
  * A DEFAULT IS ONLY HONEST WHEN EXACTLY ONE VALID VALUE EXISTS.

@@ -3,27 +3,39 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { logDriverError } from "@/app/_lib/log";
+import { logRefusal } from "@/log";
 import { getSession } from "@/auth";
 import { setSeatLink } from "@/app/_lib/seat-link-cookie";
+import { ChainSeam, isRefusal } from "@/modules/chain";
+import { RulesetNotSelectableError, UnknownRulesetError } from "@/modules/compliance";
 import {
   AuditRefusal,
   DecideRefusal,
   DeskRefusal,
   type FindingSubject,
   InvalidRequestError,
+  OfferingCurrencyMismatchError,
+  OfferingNameTakenError,
+  RulesetNotSelectedError,
   SeatActRefusal,
+  SettlementNotRefusableError,
+  SupplyExceededError,
   attest,
   completeDecided,
   decide,
   inviteToSeat,
+  listAssets,
+  publishOffering,
+  readOffering,
   recordFinding,
+  refuseIngestedSettlement,
   resolveDesk,
   revokeSeat,
   setExceptionStatus,
   withdrawSeatInvitation,
 } from "@/modules/platform";
 import { renderAttestation } from "../../../_components/attestation-document";
-import { operatorFrom } from "../../../_components/operator-form";
+import { assetPath, entitiesPath, operatorFrom } from "../../../_components/operator-form";
 import type { ActMessage, AuditMessage, SeatMessage } from "../../../_components/words";
 
 /**
@@ -315,4 +327,168 @@ export async function actOnSeats(formData: FormData): Promise<void> {
   }
   if (minted) await setSeatLink(minted);
   redirect(nothingThere || message === null ? page : `${page}?msg=${message}`);
+}
+
+/**
+ * THE ISSUANCE PAGE'S THREE ACTS ON AN ASSET, MOVED TO ITS TABS (desk chore
+ * 4, §3): Tokenize on the Overview, Publish on the Offerings tab, the
+ * refusal of a settlement others raised on the Settlements tab. Their bodies
+ * as the issuance page had them; their answers on their own tab, in the
+ * banner codes they always spoke (`BANNERS`, `shared.tsx`).
+ *
+ * THE OPERATOR FROM THE FORM, PROVEN (`operatorFrom`): the owner or an
+ * admin, as on the page they moved from. A person the form does not admit is
+ * answered on this asset's page, on the tab the form was on, with
+ * `no_tenant` — and the page's own gate answers first: a stranger meets its
+ * 404, a seat holder a tab that is a ghost for them, so Overview.
+ *
+ * THE THING ACTED ON IS THIS ASSET'S (the order §11): Tokenize derives the
+ * asset — its supply and its entity — from the desk's own rows, never the
+ * form (ruling 21; the entity, C16); Publish reads the offering under the
+ * desk and refuses one whose asset is not the form's; the refusal is the
+ * module's, which reads the settlement under the desk. Every `redirect()` is
+ * decided outside a `try`, or in its `catch`.
+ */
+const assetFormFields = z.object({ slug: z.string().min(1).max(200), assetId: z.string().uuid() });
+
+/** Where a post the form does not admit is answered: this asset's page, on its tab. */
+const tabRefused =
+  (assetId: string, tab: "overview" | "offerings" | "settlements") =>
+  (slug: string): string =>
+    `${assetPath(slug, assetId, tab)}&msg=no_tenant`;
+
+/**
+ * TOKENIZE — SPEC-0004 C9, from the Overview. An operator act carrying a
+ * supply: it ENQUEUES AND RETURNS (C25) — the seam writes intent to
+ * `chain_jobs` in this request's own transaction and the sidecar picks it up.
+ *
+ * NO SUPPLY IS READ FROM THE FORM (ruling 21): the whole declared supply,
+ * from the asset's row. THE ISSUING ENTITY IS RESOLVED, NEVER SUBMITTED
+ * (C16): from the same row, read under this desk's tenant — a posted entity
+ * would be a tenancy hole wearing the shape of a form value (#111).
+ *
+ * NAMED `tokenizeAssetId`, as it always was: a field name is part of the
+ * page's namespace, and the harness selects by it.
+ */
+export async function tokenizeAsset(formData: FormData): Promise<void> {
+  const session = await getSession();
+  if (!session) redirect("/sign-in");
+
+  const posted = z.string().uuid().safeParse(formData.get("tokenizeAssetId"));
+  // A POST THAT NAMES NO ASSET has nowhere to be answered: it is nobody's form.
+  if (!posted.success) redirect("/");
+  const assetId = posted.data;
+  const { desk, slug } = await operatorFrom(formData, session.userId, tabRefused(assetId, "overview"));
+  const overview = assetPath(slug, assetId, "overview");
+
+  const asset = (await listAssets(desk.tenantId)).find((row) => row.id === assetId);
+  // NOT THIS DESK'S: its own page would only say the page is not here, so the entities list says so.
+  if (!asset) redirect(`${entitiesPath(slug)}?msg=asset_tokenize_unknown`);
+
+  const outcome = await new ChainSeam().tokenize({ tenantId: desk.tenantId, assetId }, asset.totalSupply, asset.legalEntityId);
+  if (isRefusal(outcome)) {
+    // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE: `banner-codes` reads codes
+    // only as literal text, so each is written out where it is emitted.
+    if (outcome.code === "SupplyAboveCeiling") redirect(`${overview}&msg=asset_tokenize_ceiling`);
+    if (outcome.code === "AlreadyTokenized") redirect(`${overview}&msg=asset_tokenize_already`);
+    redirect(`${overview}&msg=asset_tokenize_supply`);
+  }
+  redirect(`${overview}&msg=asset_tokenize_queued`);
+}
+
+/**
+ * PUBLISH A DRAFT — from the Offerings tab, the owner's or an admin's: it
+ * pins the ruleset version and the mediator requirement (W1), and enforces
+ * the supply invariant. B8's successors and P42 answered in their own codes,
+ * as on the issuance page.
+ */
+export async function publishDraft(formData: FormData): Promise<void> {
+  const session = await getSession();
+  if (!session) redirect("/sign-in");
+
+  const fields = assetFormFields.safeParse({ slug: formData.get("slug") ?? "", assetId: formData.get("assetId") ?? "" });
+  if (!fields.success) redirect("/");
+  const { assetId } = fields.data;
+  const { desk, slug } = await operatorFrom(formData, session.userId, tabRefused(assetId, "offerings"));
+  const offeringsTab = assetPath(slug, assetId, "offerings");
+
+  // THE REQUIREMENT, STATED (SPEC-0005 W1): the issuer's switch and the regime in words, both required.
+  const switched = formData.get("mediatorRequired");
+  const reason = String(formData.get("mediatorRequirementReason") ?? "").trim();
+  if ((switched !== "true" && switched !== "false") || reason === "") redirect(`${offeringsTab}&msg=offering_no_requirement`);
+
+  // THE OFFERING IS THIS ASSET'S, read under the desk — another asset's, another operator's or nobody's is refused before the act.
+  const offeringId = String(formData.get("offeringId") ?? "");
+  const offering = await readOffering(desk, offeringId);
+  if (!offering || offering.assetId !== assetId) redirect(`${offeringsTab}&msg=offering_not_on_asset`);
+
+  try {
+    await publishOffering({
+      tenantId: desk.tenantId,
+      actorUserId: session.userId,
+      offeringId,
+      rulesetVersion: String(formData.get("rulesetVersion") ?? ""),
+      mediatorRequired: switched === "true",
+      mediatorRequirementReason: reason,
+    });
+  } catch (cause) {
+    // B8's three successors under ADR-0016, told apart because they send an
+    // operator to three different places.
+    if (cause instanceof RulesetNotSelectedError) redirect(`${offeringsTab}&msg=offering_no_ruleset`);
+    if (cause instanceof UnknownRulesetError) redirect(`${offeringsTab}&msg=offering_unknown_ruleset`);
+    if (cause instanceof RulesetNotSelectableError) redirect(`${offeringsTab}&msg=offering_ruleset_archived`);
+    if (cause instanceof SupplyExceededError) redirect(`${offeringsTab}&msg=offering_supply`);
+    // P42 — a decision about a name, not a supply problem and not a fault.
+    if (cause instanceof OfferingNameTakenError) redirect(`${offeringsTab}&msg=offering_name_taken`);
+    if (cause instanceof InvalidRequestError) redirect(`${offeringsTab}&msg=offering_invalid`);
+    // ADR-0012 invariant 4: a DECISION, logged as a refusal with its own
+    // fields — never through `logServerError`, whose sentinel the smoke fails
+    // a run on (#92, defect 1) — and its own banner.
+    if (cause instanceof OfferingCurrencyMismatchError) {
+      logRefusal("platform", "publishOffering refused a currency mismatch", {
+        assetId: cause.assetId,
+        offeringCurrency: cause.offeringCurrency,
+        denominationCurrency: cause.denominationCurrency,
+      });
+      redirect(`${offeringsTab}&msg=offering_currency_mismatch`);
+    }
+    logDriverError("platform", "publishOffering", cause);
+    redirect(`${offeringsTab}&msg=failed`);
+  }
+  redirect(`${offeringsTab}&msg=offering_published`);
+}
+
+/**
+ * THE REFUSAL — ruling 31, and the only act the Settlements tab offers: a
+ * settlement someone else raised in this asset, refused. The module reads
+ * the settlement under the desk; one that is not awaiting a verdict is an
+ * ANSWER (`settlement_not_refusable`), not a fault. A STALE FORM — painted in
+ * another tab before the first click landed — says the refusal was already
+ * recorded rather than reporting a second success.
+ */
+export async function refuseSettlement(formData: FormData): Promise<void> {
+  const session = await getSession();
+  if (!session) redirect("/sign-in");
+
+  const fields = assetFormFields.safeParse({ slug: formData.get("slug") ?? "", assetId: formData.get("assetId") ?? "" });
+  if (!fields.success) redirect("/");
+  const { assetId } = fields.data;
+  const { desk, slug } = await operatorFrom(formData, session.userId, tabRefused(assetId, "settlements"));
+  const settlementsTab = assetPath(slug, assetId, "settlements");
+
+  const settlementId = String(formData.get("refuseSettlementId") ?? "");
+  if (!settlementId) redirect(`${settlementsTab}&msg=settlement_refuse_invalid`);
+
+  let outcome: "refused" | "already" | "not_refusable" | "failed";
+  try {
+    const result = await refuseIngestedSettlement({ tenantId: desk.tenantId, settlementId });
+    outcome = result.deduplicated ? "already" : "refused";
+  } catch (cause) {
+    outcome = cause instanceof SettlementNotRefusableError ? "not_refusable" : "failed";
+  }
+
+  if (outcome === "refused") redirect(`${settlementsTab}&msg=settlement_refused`);
+  if (outcome === "already") redirect(`${settlementsTab}&msg=settlement_already_refused`);
+  if (outcome === "not_refusable") redirect(`${settlementsTab}&msg=settlement_not_refusable`);
+  redirect(`${settlementsTab}&msg=failed`);
 }

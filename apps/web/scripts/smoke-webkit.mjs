@@ -163,10 +163,11 @@ async function submitForm(page, field, value) {
 }
 
 /**
- * The provisioned operator's issuance page, learned from where sign-in landed
- * (desk chore 1): the landing is `/o/<slug>/desk`, and the page is beside it.
+ * The provisioned operator's address, learned from where sign-in landed
+ * (desk chore 1): the landing is `/o/<slug>/desk`, and the tree's pages sit
+ * beside it (desk chore 4).
  */
-let issuancePath = "";
+let operatorPath = "";
 
 async function signIn() {
   const page = await browser.newPage({ ignoreHTTPSErrors: true });
@@ -199,7 +200,7 @@ async function signIn() {
     `after the code, WebKit was at ${page.url()} rather than its desk — ` +
       "the session cookie was almost certainly dropped",
   );
-  issuancePath = new URL(page.url()).pathname.replace(/\/desk$/, "/issuance");
+  operatorPath = new URL(page.url()).pathname.replace(/\/desk$/, "");
   log("signed in end to end, in WebKit, over https");
   return page;
 }
@@ -270,77 +271,118 @@ async function assertProfileOpens(page) {
   log("the profile block opens in WebKit by its summary, no script — this operator ticked, Sign out inside, laid over the menu, nothing moved");
 }
 
-async function assertSignedInSurface(page) {
-  // Retried: the post-sign-in redirect can still be in flight, and a `goto`
-  // issued into it is cancelled by it rather than failing on its own merits.
-  // One retry is enough — this is a race with a redirect, not a flaky server.
-  for (let attempt = 0; ; attempt += 1) {
+/**
+ * A `goto` THAT THE PAGE'S OWN HISTORY WRITES CANNOT CANCEL. A page keeps
+ * navigating after it renders: the post-sign-in redirect can still be in
+ * flight; `ClearFlash` takes the code out of the URL; and Next then re-syncs
+ * its router with one more `history.replaceState` to the same address, after
+ * the URL already reads clean (measured in desk chore 4: "Navigation to
+ * …/rulesets/new is interrupted by another navigation to …/entities", twice,
+ * once with `ClearFlash` awaited). Each counts as a navigation, and one
+ * landing mid-`goto` cancels it rather than failing on its own merits. So the
+ * `goto` is retried on THAT error alone, a few times; any other failure is the
+ * page's and throws at once. One helper for every `goto` here (rule 9).
+ */
+async function gotoSettled(page, url) {
+  for (let attempt = 1; ; attempt += 1) {
     try {
-      await page.goto(`${ORIGIN}${issuancePath}`, { waitUntil: "domcontentloaded" });
-      break;
+      return await page.goto(url, { waitUntil: "domcontentloaded" });
     } catch (error) {
-      if (attempt >= 3) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (attempt >= 4 || !String(error).includes("is interrupted by another navigation")) throw error;
+      log(`(${new URL(url).pathname}: the page's own history write cancelled the goto — retried)`);
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
+}
+
+async function assertSignedInSurface(page) {
+  await gotoSettled(page, `${ORIGIN}${operatorPath}/entities`);
+  // THE ENTITIES LIST, the tree's first page since desk chore 4: its heading and its act.
   const body = (await page.textContent("body")) ?? "";
-  for (const section of ["Legal entities", "Assets", "Eligibility ruleset", "Offerings"]) {
-    assert(
-      body.toLowerCase().includes(section.toLowerCase()),
-      `the issuance page did not render the ${section} section in WebKit`,
-    );
+  for (const word of ["Legal entities", "New legal entity"]) {
+    assert(body.includes(word), `the entities list did not render "${word}" in WebKit`);
   }
-  log("the issuance page renders in WebKit behind a __Host- session");
+  log("the entities list renders in WebKit behind a __Host- session");
 }
 
 /**
  * P41 — THE FLASH IS SHOWN ONCE, in an engine, because only an engine runs the
  * script that clears it.
  *
- * Every issuance action redirects to `?msg=<code>` and the banner renders from
- * the URL; `ClearFlash` then takes the code back out with `history.replaceState`.
+ * Every desk form's action redirects with `?msg=<code>` and the banner renders
+ * from the URL; `ClearFlash` then takes the code back out with
+ * `history.replaceState`.
  * `pnpm smoke` runs no JavaScript, so it can assert the redirect carries the
  * code and nothing about what happens next. This is what happens next.
  *
  * Three claims, each of which fails on its own: the URL loses the code AND the
- * banner stays (shown once, not zero times); a reload shows no banner (the
- * property — the old page re-showed it forever); and the real path, a form's
- * soft-navigation redirect, clears it TWICE IN A ROW WITH THE SAME CODE, which
- * is the case a mount-only effect misses because the component never remounts.
+ * banner stays (shown once, not zero times); the real path, a form's
+ * soft-navigation redirect, clears it on each of two redirects in a row back to
+ * one page with the same code; and a reload shows no banner (the property —
+ * the old page re-showed it forever). The library without its `ClearFlash`
+ * goes red at the first compile (desk chore 4, MW1).
+ *
+ * WHAT IT DOES NOT PROVE, MEASURED (desk chore 4, MW2): that a mount-only
+ * effect would miss the second flash. With `ClearFlash`'s dependency `[msg]`
+ * mutated to `[]`, both archives still cleared and this stayed green — an
+ * effect that runs only on mount ran after each redirect, so on Next 15.5 each
+ * `?msg=` redirect remounts the page. The case `[msg]` was written for does
+ * not arise here; the dependency stays as the defence for the day the
+ * framework keeps the page mounted, and this step does not claim to guard it.
  */
 async function assertFlashClears(page) {
-  const banner = "Offering drafted. Publish it when the terms are right.";
-  const cleared = () => page.waitForFunction(() => !window.location.search.includes("msg="), null, { timeout: 15_000 });
+  const banner = "Legal entity recorded.";
+  // The URL losing its code — and a failure that says where, never a bare timeout.
+  const cleared = (where) =>
+    page.waitForFunction(() => !window.location.search.includes("msg="), null, { timeout: 15_000 }).catch(() => {
+      throw new Error(`${where}: the flash code stayed in the URL: ${page.url()}`);
+    });
 
-  await page.goto(`${ORIGIN}${issuancePath}?msg=offering_created`, { waitUntil: "domcontentloaded" });
+  await gotoSettled(page, `${ORIGIN}${operatorPath}/entities?msg=entity_created`);
   await page.getByText(banner).waitFor({ timeout: 15_000 });
-  await cleared();
-  assert(!page.url().includes("msg="), `the flash code stayed in the URL: ${page.url()}`);
+  await cleared("the entities list");
   assert(
     ((await page.textContent("body")) ?? "").includes(banner),
     "clearing the URL took the banner with it — the flash must show once, not zero times",
   );
 
-  await page.reload({ waitUntil: "networkidle" });
+  // THE REAL PATH, TWICE, ON ONE PAGE — two versions archived in a row from the
+  // library, two `ruleset_archived` redirects back to it, each cleared. Desk
+  // chore 4 moved the entity's form to a page of its own, so the case lives
+  // where a form still redirects to its own page (what it does not prove is in
+  // the docblock above, MW2). The two versions are compiled first, on the
+  // compiler's page; the count of ARCHIVED pills is what says each navigation
+  // landed before the URL is looked at. Each `goto` through `gotoSettled`, and
+  // the reload last.
+  for (const [jurisdiction, from] of [["GB", null], ["IE", "GB"]]) {
+    await gotoSettled(page, `${ORIGIN}${operatorPath}/rulesets/new`);
+    if (from) {
+      await page.uncheck(`input[name="allowedJurisdictions"][value="${from}"]`);
+      await page.check(`input[name="allowedJurisdictions"][value="${jurisdiction}"]`);
+    }
+    await page.fill('input[name="label"]', `WebKit ${jurisdiction}`);
+    await page.locator('form:has(input[name="label"]) button[type="submit"]').first().click();
+    await page.getByText(`WebKit ${jurisdiction}`).waitFor({ timeout: 15_000 });
+    await cleared(`the library, after compiling WebKit ${jurisdiction}`);
+  }
+  const archived = "Ruleset archived. Offerings already pinned to it are unaffected.";
+  for (const count of [1, 2]) {
+    await page.getByRole("button", { name: "Archive", exact: true }).first().click();
+    await page.waitForFunction((n) => document.body.innerText.split("ARCHIVED").length - 1 === n, count, { timeout: 15_000 });
+    await page.getByText(archived).waitFor({ timeout: 15_000 });
+    await cleared(`the library, after archiving version ${count}`);
+  }
+
+  // …AND GONE ON RELOAD: the property — the old page re-showed it forever. The
+  // address as it now reads, loaded again through `gotoSettled`: a bare
+  // `reload` races Next's last history write exactly as a `goto` does.
+  await gotoSettled(page, page.url());
+  await page.waitForLoadState("networkidle");
   assert(
-    !((await page.textContent("body")) ?? "").includes(banner),
+    !((await page.textContent("body")) ?? "").includes(archived),
     "the flash re-showed on reload — the URL was not cleared",
   );
-
-  // THE REAL PATH, TWICE. Two legal entities, two `entity_created` redirects.
-  // The redirected page lists the new entity's registration reference, which is
-  // what says the navigation landed before the URL is looked at.
-  for (const ref of ["WK00000001", "WK00000002"]) {
-    await page.fill('input[name="legalName"]', `WebKit Flash ${ref} Ltd`);
-    await page.fill('input[name="jurisdiction"]', "GB");
-    await page.fill('input[name="registrationRef"]', ref);
-    await page.locator('form:has(input[name="legalName"]) button[type="submit"]').first().click();
-    await page.getByText(`· ${ref}`).waitFor({ timeout: 15_000 });
-    await page.getByText("Legal entity recorded.").waitFor({ timeout: 15_000 });
-    await cleared();
-    assert(!page.url().includes("msg="), `after creating ${ref} the flash code stayed in the URL: ${page.url()}`);
-  }
-  log("the ?msg= flash shows once: cleared after render, gone on reload, twice in a row through a form");
+  log("the ?msg= flash shows once: cleared after render, twice in a row through a form on one page, gone on reload");
 }
 
 /* ------------------------------------------------------------------ */

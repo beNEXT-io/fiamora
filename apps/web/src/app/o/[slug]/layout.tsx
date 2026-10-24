@@ -3,8 +3,8 @@ import { headers } from "next/headers";
 import { PATHNAME_HEADER } from "@/app/_lib/pathname-header";
 import { getSession } from "@/auth";
 import { countAwaiting, displayNameOf, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
-import { deskAt, deskCardsAt, standingAt } from "../_components/offering-desk";
-import { ShellMenu, shellMenu } from "../_components/shell-menu";
+import { assetsAt, deskAt, deskCardsAt, entitiesAt, standingAt } from "../_components/offering-desk";
+import { type MenuStanding, ShellMenu, shellMenu } from "../_components/shell-menu";
 import { profileRole, standingLine } from "../_components/words";
 
 /**
@@ -25,13 +25,14 @@ import { profileRole, standingLine } from "../_components/words";
  * and the sentence beside it — nothing leaks that their standing does not
  * already show.
  *
- * ONE READ OF EACH PER REQUEST: `deskAt`, `standingAt` and `deskCardsAt` are
- * memoised in the app (React's `cache`), so the page's own gate and the
- * Desk's cards cost nothing more. The count is its own narrow read
- * (`countAwaiting`); the cards are read only for a person whose menu lists
- * them — not the owner or an admin, whose menu has Issuance instead. The
- * current page is the request's pathname, which the middleware sets as a
- * header because a layout is given `params` alone.
+ * ONE READ OF EACH PER REQUEST: `deskAt`, `standingAt`, `deskCardsAt`,
+ * `entitiesAt` and `assetsAt` are memoised in the app (React's `cache`), so
+ * the page's own gate, the Desk's cards and the entities pages cost nothing
+ * more. The count is its own narrow read (`countAwaiting`); the cards are
+ * read only for a person whose menu lists them, and the entities and the
+ * assets only for the owner or an admin, whose menu draws the tree instead
+ * (desk chore 4, §1). The current page is the request's pathname, which the
+ * middleware sets as a header because a layout is given `params` alone.
  *
  * Route handlers are wrapped by no layout, so `/o/join`, `/o/join/redeem`,
  * `/o/seat-link`, `/o/invite-link` and the attestation download sit outside
@@ -46,14 +47,23 @@ export default async function DeskShell({ children, params }: { children: ReactN
   if (!desk) return <>{children}</>;
 
   const holdsOperator = ownsOrAdministers(desk);
-  const [operator, displayName, awaiting, requested, standing, cards] = await Promise.all([
+  const [operator, displayName, awaiting, requested, standing, cards, entities, assets] = await Promise.all([
     readDeskOperator(desk),
     displayNameOf(session.userId),
     countAwaiting(desk),
     headers(),
     standingAt(session.userId),
     holdsOperator ? Promise.resolve([]) : deskCardsAt(desk),
+    holdsOperator ? entitiesAt(desk) : Promise.resolve([]),
+    holdsOperator ? assetsAt(desk) : Promise.resolve([]),
   ]);
+  const menu: MenuStanding = holdsOperator
+    ? {
+        holdsOperator,
+        entities: entities.map((entity) => ({ entityId: entity.id, name: entity.legalName })),
+        assets: assets.map((asset) => ({ assetId: asset.id, name: asset.name, entityId: asset.legalEntityId })),
+      }
+    : { holdsOperator, assets: cards };
 
   const profile = {
     operator: operator.name,
@@ -71,7 +81,7 @@ export default async function DeskShell({ children, params }: { children: ReactN
   return (
     <div className="flex min-h-screen">
       <ShellMenu
-        sections={shellMenu(operator.slug, holdsOperator, awaiting, cards)}
+        sections={shellMenu(operator.slug, awaiting, menu)}
         current={requested.get(PATHNAME_HEADER)}
         profile={profile}
       />

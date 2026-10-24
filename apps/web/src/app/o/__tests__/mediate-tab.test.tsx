@@ -210,9 +210,9 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     expect(anchors(html)).toContainEqual([caseHref(W.tenants.halford.slug, W.assets.a.id, S.sA1.id), ROW.sA1]);
   });
 
-  it("(e) oldest first, nothing hidden — Priya on B, where the tab opens by default: every state, both kinds, in age order", async () => {
-    // Priya holds no issuer seat on B, so the page opens on Mediate.
-    const html = await open("priya", W.tenants.halford.slug, W.assets.b.id);
+  it("(e) oldest first, nothing hidden — Priya on B's Mediate tab: every state, both kinds, in age order", async () => {
+    // ASKED FOR BY NAME: the page opens on Overview since desk chore 4, whatever seats are held.
+    const html = await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate" });
     const rows = anchors(html).filter(([href]) => href.includes("case="));
     expect(rows).toEqual(
       W.byAgeOnB.map((name) => [caseHref(W.tenants.halford.slug, W.assets.b.id, S[name].id), ROW[name]] as [string, string]),

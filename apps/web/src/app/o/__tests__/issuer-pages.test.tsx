@@ -60,19 +60,30 @@
  * words as its title and its status in a pill beside them. *← Issuance* and
  * *← Orders* go; the act-links stay.
  *
+ * DESK CHORE 4 (the order §4; addendum 1): the issuance page is retired to a
+ * permanent redirect to the entities list, after the session check and
+ * nothing else; an offering's page and an order's move beneath their asset —
+ * `/assets/<assetId>/offerings/<offeringId>`, `/assets/<assetId>/orders/<orderId>`
+ * — the address's asset proved against the offering's own, the crumb the
+ * page's ancestors (*Legal entities › the entity › the asset* for the owner or
+ * an admin, *the asset* for the issuer seat), each segment refusing in the
+ * owner-or-admin sentence; the old addresses RESOLVE AND ADMIT before they
+ * redirect, so a stranger meets the one refusal exactly as before and a
+ * redirect discloses nothing; the marketplaces list keeps its venues and
+ * links its form page. The issuance page's (g) — an action proving the
+ * operator from the form — and W3's R-26 mask moved with the forms and the
+ * mask to `tree-pages.test.tsx`.
+ *
  * This file's own namespace (rule 27): ids `dc1a9e5e-…`, slugs `dc1-pages-…`,
  * addresses `…@dc1-pages.invalid`, names beginning `DC1 Pages`.
  */
 import type { Pool } from "pg";
-import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
 import { ASSET_WORDS, ISSUER_WORDS } from "../_components/words";
-import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
-import { authEnv } from "@/auth/env";
-import { INVITE_LINK_ROUTE } from "../[slug]/issuance/_components/copy-invite-link";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
 
@@ -96,6 +107,10 @@ vi.mock("next/navigation", () => ({
   },
   redirect: (to: string) => {
     throw new Error(`NEXT_REDIRECT ${to}`);
+  },
+  // DESK CHORE 4: the three retired addresses answer a permanent redirect.
+  permanentRedirect: (to: string) => {
+    throw new Error(`NEXT_PERMANENT_REDIRECT ${to}`);
   },
   useSearchParams: () => new URLSearchParams(),
 }));
@@ -225,12 +240,6 @@ const actionForms = (html: string) =>
     .map((rest) => rest.slice(0, rest.indexOf("</form>")))
     .filter((form) => !form.includes('action="/api/auth/sign-out"'));
 
-/** The value of each hidden input in a form, by name. */
-const hidden = (form: string): Record<string, string> =>
-  Object.fromEntries(
-    [...form.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map((m) => [m[1] ?? "", m[2] ?? ""]),
-  );
-
 describe("the operator's own pages under the desk (desk chore 1)", () => {
   beforeAll(async () => {
     owner = ownerPool();
@@ -348,141 +357,134 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
     }
   });
 
-  describe("(a) /o/[slug]/issuance — the owner's or an admin's, under the slug's operator", () => {
+  describe("(a) /o/[slug]/issuance — retired to a permanent redirect to the entities list (desk chore 4)", () => {
     const issuance = (person: Person | null, slug: string = SLUG.here) => open("issuance/page", person, { slug });
 
-    it("(a) sends a visitor with no session to sign in, before anything about the slug is decided", async () => {
+    it("(a) sends a visitor with no session to sign in, before anything else", async () => {
       await expect(issuance(null)).rejects.toThrow("NEXT_REDIRECT /sign-in");
       await expect(issuance(null, SLUG.nowhere)).rejects.toThrow("NEXT_REDIRECT /sign-in");
     });
 
-    it("(a) the owner reads the issuance page of the operator the slug names — from its heading, no crumb, the menu the shell's (W3; desk chore 3) — and nothing of another operator's", async () => {
-      const html = await issuance("owner");
-      const said = words(html);
-      expect(said.slice(0, 1)).toEqual([ISSUER_WORDS.issuance]);
-      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.issuance}</h1>`));
-      expect(html.match(/<h1\b/g)).toHaveLength(1);
-      expect(html).not.toContain("Breadcrumb");
-      expect(html).not.toContain('action="/api/auth/sign-out"');
-      for (const mine of [ENTITY_NAME.here, ASSET_NAME.x, ASSET_NAME.y, OFFERING_NAME.x, OFFERING_NAME.quiet, VENUE.here.name]) {
-        expect(html, `the page names ${mine}`).toContain(mine);
+    it("(a) sends anyone signed in to the entities list, permanently — the list decides the rest, so this address decides and discloses nothing", async () => {
+      for (const person of ["owner", "admin", "member", "issuer", "elsewhereOwner", "stranger"] as const) {
+        await expect(issuance(person), person).rejects.toThrow(`NEXT_PERMANENT_REDIRECT /o/${SLUG.here}/entities`);
       }
-      for (const theirs of [NAME.elsewhere, ENTITY_NAME.elsewhere, ASSET_NAME.z, OFFERING_NAME.z, VENUE.elsewhere.name]) {
-        expect(html, `another operator's ${theirs} is not on the page`).not.toContain(theirs);
-      }
-      const links = anchors(html);
-      // NO WAYFINDING IN THE BODY (desk chore 3): the Desk and Marketplaces are the menu's words.
-      expect(links.filter(([href]) => href.endsWith("/desk"))).toEqual([]);
-      expect(links).not.toContainEqual([`/o/${SLUG.here}/marketplaces`, ISSUER_WORDS.marketplaces]);
-      expect(links).toContainEqual([`/o/${SLUG.here}/offerings/${OFFERING.x}`, "Orders"]);
-      expect(links).toContainEqual([`/o/${SLUG.here}/offerings/${OFFERING.y}`, "Orders"]);
-    });
-
-    it("(a) every form on the page carries the operator it was rendered for, in the hidden field the actions read", async () => {
-      const forms = actionForms(await issuance("owner"));
-      // A floor, so a page that rendered no forms cannot pass by having none.
-      expect(forms.length, "the issuance page's forms").toBeGreaterThan(3);
-      for (const form of forms) expect(hidden(form).slug, form.slice(0, 120)).toBe(SLUG.here);
-    });
-
-    it("(a) an admin is admitted as the owner is", async () => {
-      const said = words(await issuance("admin"));
-      expect(said.slice(0, 1)).toEqual([ISSUER_WORDS.issuance]);
-      expect(said).toContain(ENTITY_NAME.here);
-    });
-
-    it("(a) a member, a seat on an asset, another operator's owner and a stranger are each refused with the one sentence — as is a slug that is nobody's", async () => {
-      for (const person of [...REFUSED_EVERYWHERE, "issuer", "otherIssuer"] as const) {
-        await expect(issuance(person), person).rejects.toThrow("NEXT_NOT_FOUND");
-      }
-      await expect(issuance("owner", SLUG.nowhere)).rejects.toThrow("NEXT_NOT_FOUND");
-      await expect(issuance("owner", SLUG.elsewhere)).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(issuance("owner", SLUG.nowhere)).rejects.toThrow(`NEXT_PERMANENT_REDIRECT /o/${SLUG.nowhere}/entities`);
+      // The segment keeps its sentence (addendum 1 §1.3): a redirect page never calls `notFound()`, and the sentence stays one.
       expect(await refusal("issuance/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+
+    it("(a) is rendered on demand and never indexed, as every desk page", async () => {
+      const page = await moved<{ dynamic: string }>("issuance/page");
+      expect(page.dynamic).toBe("force-dynamic");
     });
   });
 
-  describe("(b) /o/[slug]/offerings/[offeringId] and /o/[slug]/orders/[orderId] — owner, admin, or the issuer seat on the offering's asset", () => {
-    const offering = (person: Person | null, offeringId: string, slug: string = SLUG.here) =>
-      open("offerings/[offeringId]/page", person, { slug, offeringId });
-    const order = (person: Person | null, orderId: string, slug: string = SLUG.here) =>
-      open("orders/[orderId]/page", person, { slug, orderId });
+  describe("(b) an offering's orders and an order's evidence, beneath the asset — owner, admin, or the issuer seat on the offering's asset (desk chore 4)", () => {
+    const offering = (person: Person | null, assetId: string, offeringId: string, slug: string = SLUG.here) =>
+      open("assets/[assetId]/offerings/[offeringId]/page", person, { slug, assetId, offeringId });
+    const order = (person: Person | null, assetId: string, orderId: string, slug: string = SLUG.here) =>
+      open("assets/[assetId]/orders/[orderId]/page", person, { slug, assetId, orderId });
     const evidenceLine = `100 ${ISSUER_WORDS.tokens} · 2026-10-09`;
+    const assetAt = (assetId: string) => `/o/${SLUG.here}/assets/${assetId}`;
+    /** The crumb's anchors, and nothing else on the page. */
+    const crumbOf = (html: string) => {
+      const start = html.indexOf('<nav aria-label="Breadcrumb"');
+      return start < 0 ? [] : anchors(html.slice(start, html.indexOf("</nav>", start)));
+    };
+    /** The owner's ancestors of an offering's page: Legal entities › the entity › the asset (desk chore 4). */
+    const OWNERS_TRAIL: [string, string][] = [
+      [`/o/${SLUG.here}/entities`, ISSUER_WORDS.legalEntities],
+      [`/o/${SLUG.here}/entities/${ENTITY.here}`, ENTITY_NAME.here],
+      [assetAt(ASSET.x), ASSET_NAME.x],
+    ];
 
-    it("(b) an offering's orders admit the owner and an admin, titled by the offering with no crumb — it sits one level below Issuance (desk chore 3)", async () => {
+    it("(b) the owner's and an admin's offering page: its ancestors as its crumb — Legal entities › the entity › the asset, each a link — its name once as the h1, Orders beneath, each Evidence a link beneath the asset", async () => {
       for (const person of ["owner", "admin"] as const) {
-        const html = await offering(person, OFFERING.x);
+        const html = await offering(person, ASSET.x, OFFERING.x);
         const said = words(html);
-        expect(said.slice(0, 1), person).toEqual([OFFERING_NAME.x]);
+        expect(crumbOf(html), person).toEqual(OWNERS_TRAIL);
+        expect(said.slice(0, 7), person).toEqual([
+          ISSUER_WORDS.legalEntities,
+          ASSET_WORDS.crumb,
+          ENTITY_NAME.here,
+          ASSET_WORDS.crumb,
+          ASSET_NAME.x,
+          OFFERING_NAME.x,
+          "Orders",
+        ]);
+        expect(said.filter((line) => line === OFFERING_NAME.x), person).toHaveLength(1);
         expect(html, person).toMatch(new RegExp(`<h1[^>]*>${OFFERING_NAME.x}</h1>`));
-        expect(html, person).toMatch(/<h2[^>]*>Orders<\/h2>/);
         expect(html.match(/<h1\b/g), person).toHaveLength(1);
-        expect(html, person).not.toContain("Breadcrumb");
-        expect(said, person).not.toContain(`← ${ISSUER_WORDS.issuance}`);
         expect(said, person).toContain(EMAIL.investor);
         const links = anchors(html);
-        expect(links.filter(([href]) => href.endsWith("/desk") || href.endsWith("/issuance")), person).toEqual([]);
-        expect(links, person).toContainEqual([`/o/${SLUG.here}/orders/${ORDER.x}`, "Evidence"]);
+        expect(links, person).toContainEqual([`${assetAt(ASSET.x)}/orders/${ORDER.x}`, "Evidence"]);
+        expect(links.filter(([href]) => href.endsWith("/desk") || href.includes("/issuance")), person).toEqual([]);
         expect(html, person).not.toContain(OFFERING_NAME.y);
       }
     });
 
-    it("(b) the issuer seat on the offering's asset is admitted — its crumb is the asset, a link; the offering's name once, as its heading; nothing on the page leads to the issuance page", async () => {
-      const html = await offering("issuer", OFFERING.x);
+    it("(b) the issuer seat's offering page: the asset alone as its crumb, a link; the offering's name once; nothing on the page leads to a page that refuses the reader", async () => {
+      const html = await offering("issuer", ASSET.x, OFFERING.x);
       const said = words(html);
-      // THE CRUMB IS THE ANCESTORS (addendum 1): the asset, then the heading — the page never names itself twice.
+      expect(crumbOf(html)).toEqual([[assetAt(ASSET.x), ASSET_NAME.x]]);
       expect(said.slice(0, 2)).toEqual([ASSET_NAME.x, OFFERING_NAME.x]);
       expect(said.filter((line) => line === OFFERING_NAME.x)).toHaveLength(1);
-      expect(html).toMatch(new RegExp(`<h1[^>]*>${OFFERING_NAME.x}</h1>`));
       expect(said).toContain(EMAIL.investor);
       const links = anchors(html);
-      expect(links.filter(([href]) => href.endsWith("/desk"))).toEqual([]);
-      expect(links).toContainEqual([`/o/${SLUG.here}/assets/${ASSET.x}`, ASSET_NAME.x]);
-      expect(links.filter(([href]) => href.includes("/issuance")), "a link to a page that refuses the reader").toEqual([]);
+      expect(links.filter(([href]) => href.endsWith("/desk") || href.includes("/issuance") || href.includes("/entities")), "a link to a page that refuses the reader").toEqual([]);
+      expect(links).toContainEqual([`${assetAt(ASSET.x)}/orders/${ORDER.x}`, "Evidence"]);
     });
 
     it("(b) the issuer seat is the seat on THAT asset — the seat on Y opens Y's offering and Y's order, and neither of X's", async () => {
-      expect(words(await offering("otherIssuer", OFFERING.y))).toContain(OFFERING_NAME.y);
-      expect(words(await order("otherIssuer", ORDER.y))).toContain(OFFERING_NAME.y);
-      await expect(offering("otherIssuer", OFFERING.x)).rejects.toThrow("NEXT_NOT_FOUND");
-      await expect(order("otherIssuer", ORDER.x)).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(words(await offering("otherIssuer", ASSET.y, OFFERING.y))).toContain(OFFERING_NAME.y);
+      expect(words(await order("otherIssuer", ASSET.y, ORDER.y))).toContain(OFFERING_NAME.y);
+      await expect(offering("otherIssuer", ASSET.x, OFFERING.x)).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(order("otherIssuer", ASSET.x, ORDER.x)).rejects.toThrow("NEXT_NOT_FOUND");
     });
 
-    it("(b) a mediator seat and an auditor seat on the asset, a member, another operator's owner and a stranger are refused the one way, on both pages", async () => {
+    it("(b) the address's asset is proved against the offering's own — X's offering or order under Y's address, or under another operator's asset, is the one refusal, the owner's too", async () => {
+      await expect(offering("owner", ASSET.y, OFFERING.x)).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(order("owner", ASSET.y, ORDER.x)).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(offering("owner", ASSET.z, OFFERING.x)).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(order("owner", ASSET.z, ORDER.x)).rejects.toThrow("NEXT_NOT_FOUND");
+      // THE SEAT ON Y, at Y's address, for X's offering: refused, though the address names an asset the seat holds.
+      await expect(offering("otherIssuer", ASSET.y, OFFERING.x)).rejects.toThrow("NEXT_NOT_FOUND");
+    });
+
+    it("(b) a mediator seat and an auditor seat on the asset, a member, another operator's owner and a stranger are refused the one way, on both pages — in the owner-or-admin sentence, not the asset page's", async () => {
       for (const person of REFUSED_EVERYWHERE) {
-        await expect(offering(person, OFFERING.x), person).rejects.toThrow("NEXT_NOT_FOUND");
-        await expect(order(person, ORDER.x), person).rejects.toThrow("NEXT_NOT_FOUND");
+        await expect(offering(person, ASSET.x, OFFERING.x), person).rejects.toThrow("NEXT_NOT_FOUND");
+        await expect(order(person, ASSET.x, ORDER.x), person).rejects.toThrow("NEXT_NOT_FOUND");
       }
-      expect(await refusal("offerings/[offeringId]/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
-      expect(await refusal("orders/[orderId]/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+      expect(await refusal("assets/[assetId]/offerings/[offeringId]/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+      expect(await refusal("assets/[assetId]/orders/[orderId]/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
     });
 
-    it("(b) an order's evidence admits the owner, an admin and the issuer seat — Verdict · Ledger · Events — titled by the order with its status beside it, under the trail its reader holds (desk chore 3)", async () => {
+    it("(b) an order's evidence admits the owner, an admin and the issuer seat — Verdict · Ledger · Events — titled by the order with its status beside it, under the ancestors its reader holds", async () => {
       for (const person of ["owner", "admin", "issuer"] as const) {
-        const html = await order(person, ORDER.x);
+        const html = await order(person, ASSET.x, ORDER.x);
         const said = words(html);
         for (const heading of ["Verdict", "Ledger", "Events"]) expect(said, `${person}: ${heading}`).toContain(heading);
-        // THE TRAIL BY WHO HOLDS WHAT, ANCESTORS ONLY (addendum 1): the offering, or the asset › the offering —
-        // each a link — then the order's own words once, as the title, its status beside them.
-        const trail = person === "issuer" ? [ASSET_NAME.x, ASSET_WORDS.crumb, OFFERING_NAME.x] : [OFFERING_NAME.x];
+        // THE TRAIL BY WHO HOLDS WHAT, ANCESTORS ONLY: the owner's three and the offering; the seat's asset and the offering.
+        const offeringStep: [string, string] = [`${assetAt(ASSET.x)}/offerings/${OFFERING.x}`, OFFERING_NAME.x];
+        expect(crumbOf(html), person).toEqual(person === "issuer" ? [[assetAt(ASSET.x), ASSET_NAME.x], offeringStep] : [...OWNERS_TRAIL, offeringStep]);
+        const trail =
+          person === "issuer"
+            ? [ASSET_NAME.x, ASSET_WORDS.crumb, OFFERING_NAME.x]
+            : [ISSUER_WORDS.legalEntities, ASSET_WORDS.crumb, ENTITY_NAME.here, ASSET_WORDS.crumb, ASSET_NAME.x, ASSET_WORDS.crumb, OFFERING_NAME.x];
         expect(said.slice(0, trail.length + 2), person).toEqual([...trail, evidenceLine, "submitted"]);
         expect(said.filter((line) => line === evidenceLine), person).toHaveLength(1);
         expect(html, person).toMatch(new RegExp(`<h1[^>]*>${evidenceLine}</h1>`));
         expect(html.match(/<h1\b/g), person).toHaveLength(1);
-        // THE STATUS IN A PILL BESIDE THE TITLE, after the h1 and before the facts.
         expect(html, person).toMatch(/<h1[^>]*>[^<]*<\/h1>\s*<span[^>]*rounded-full[^>]*>submitted<\/span>/);
-        expect(said, person).not.toContain("← Orders");
-        const links = anchors(html);
-        expect(links.filter(([href]) => href.endsWith("/desk") || href.includes("/issuance")), person).toEqual([]);
-        expect(links, person).toContainEqual([`/o/${SLUG.here}/offerings/${OFFERING.x}`, OFFERING_NAME.x]);
-        expect(links.filter(([href]) => href.includes("/assets/")), person).toEqual(
-          person === "issuer" ? [[`/o/${SLUG.here}/assets/${ASSET.x}`, ASSET_NAME.x]] : [],
-        );
+        expect(anchors(html).filter(([href]) => href.endsWith("/desk") || href.includes("/issuance")), person).toEqual([]);
       }
     });
 
     it("(b) an admitted reader's offering with no orders is a page that says so — not a refusal", async () => {
       for (const person of ["owner", "issuer"] as const) {
-        const said = words(await offering(person, OFFERING.quiet));
+        const said = words(await offering(person, ASSET.x, OFFERING.quiet));
         expect(said, person).toContain(OFFERING_NAME.quiet);
         expect(said, person).toContain(ISSUER_WORDS.noOrders);
       }
@@ -490,21 +492,56 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
 
     it("(b) an offering or an order that does not read under the desk is refused the one way — another operator's, an id that is nobody's, an id that is not one", async () => {
       for (const missing of [OFFERING.z, OFFERING.nobody, "not-an-id"]) {
-        await expect(offering("owner", missing), missing).rejects.toThrow("NEXT_NOT_FOUND");
+        await expect(offering("owner", ASSET.x, missing), missing).rejects.toThrow("NEXT_NOT_FOUND");
       }
       for (const missing of [ORDER.z, ORDER.nobody, "not-an-id"]) {
-        await expect(order("owner", missing), missing).rejects.toThrow("NEXT_NOT_FOUND");
+        await expect(order("owner", ASSET.x, missing), missing).rejects.toThrow("NEXT_NOT_FOUND");
       }
-      // And another operator's owner, under their own slug, cannot reach this operator's offering through it.
-      await expect(offering("elsewhereOwner", OFFERING.x, SLUG.elsewhere)).rejects.toThrow("NEXT_NOT_FOUND");
-      await expect(order("elsewhereOwner", ORDER.x, SLUG.elsewhere)).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(offering("elsewhereOwner", ASSET.x, OFFERING.x, SLUG.elsewhere)).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(order("elsewhereOwner", ASSET.x, ORDER.x, SLUG.elsewhere)).rejects.toThrow("NEXT_NOT_FOUND");
+    });
+  });
+
+  describe("(b′) the old addresses — a permanent redirect beneath the asset, for a reader the page would admit; the one refusal, unchanged, for everyone else (desk chore 4)", () => {
+    const oldOffering = (person: Person | null, offeringId: string, slug: string = SLUG.here) =>
+      open("offerings/[offeringId]/page", person, { slug, offeringId });
+    const oldOrder = (person: Person | null, orderId: string, slug: string = SLUG.here) => open("orders/[orderId]/page", person, { slug, orderId });
+
+    it("(b′) sends a visitor with no session to sign in, before anything is resolved", async () => {
+      await expect(oldOffering(null, OFFERING.x)).rejects.toThrow("NEXT_REDIRECT /sign-in");
+      await expect(oldOrder(null, ORDER.x)).rejects.toThrow("NEXT_REDIRECT /sign-in");
+    });
+
+    it("(b′) redirects an admitted reader to the same page beneath its asset, permanently — the owner, an admin, the issuer seat", async () => {
+      for (const person of ["owner", "admin", "issuer"] as const) {
+        await expect(oldOffering(person, OFFERING.x), person).rejects.toThrow(
+          `NEXT_PERMANENT_REDIRECT /o/${SLUG.here}/assets/${ASSET.x}/offerings/${OFFERING.x}`,
+        );
+        await expect(oldOrder(person, ORDER.x), person).rejects.toThrow(`NEXT_PERMANENT_REDIRECT /o/${SLUG.here}/assets/${ASSET.x}/orders/${ORDER.x}`);
+      }
+      await expect(oldOffering("otherIssuer", OFFERING.y)).rejects.toThrow(`NEXT_PERMANENT_REDIRECT /o/${SLUG.here}/assets/${ASSET.y}/offerings/${OFFERING.y}`);
+    });
+
+    it("(b′) RESOLVES BEFORE IT REDIRECTS — a reader the page would refuse, and an id that is nobody's, meet the one refusal exactly as before: the redirect discloses nothing", async () => {
+      for (const person of [...REFUSED_EVERYWHERE, "otherIssuer"] as const) {
+        await expect(oldOffering(person, OFFERING.x), person).rejects.toThrow("NEXT_NOT_FOUND");
+        await expect(oldOrder(person, ORDER.x), person).rejects.toThrow("NEXT_NOT_FOUND");
+      }
+      for (const missing of [OFFERING.z, OFFERING.nobody, "not-an-id"]) {
+        await expect(oldOffering("owner", missing), missing).rejects.toThrow("NEXT_NOT_FOUND");
+      }
+      for (const missing of [ORDER.z, ORDER.nobody, "not-an-id"]) {
+        await expect(oldOrder("owner", missing), missing).rejects.toThrow("NEXT_NOT_FOUND");
+      }
+      expect(await refusal("offerings/[offeringId]/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+      expect(await refusal("orders/[orderId]/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
     });
   });
 
   describe("(c) /o/[slug]/marketplaces — the owner's or an admin's", () => {
     const marketplaces = (person: Person | null, slug: string = SLUG.here) => open("marketplaces/page", person, { slug });
 
-    it("(c) the owner reads the operator's marketplaces and the form that creates one — the venue's address in its own field, the operator in the hidden one, no Sign out of its own", async () => {
+    it("(c) the owner reads the operator's marketplaces — the list, its heading, and New marketplace, a link to its own form page; no form here and no Sign out of its own (desk chore 4)", async () => {
       const html = await marketplaces("owner");
       const said = words(html);
       expect(said.slice(0, 1)).toEqual([ISSUER_WORDS.marketplaces]);
@@ -512,17 +549,11 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       expect(html).not.toContain("Breadcrumb");
       expect(said).toContain(VENUE.here.name);
       expect(html).not.toContain(VENUE.elsewhere.name);
-      // NO WAYFINDING IN THE BODY (desk chore 3): Issuance and the Desk are the menu's words.
+      expect(anchors(html)).toContainEqual([`/o/${SLUG.here}/marketplaces/new`, ISSUER_WORDS.newMarketplace]);
+      // THE FORM IS ITS PAGE'S NOW: nothing on the list posts.
+      expect(actionForms(html)).toEqual([]);
       expect(anchors(html).filter(([href]) => href.endsWith("/desk") || href.endsWith("/issuance"))).toEqual([]);
-      // THE SHELL DRAWS THE ONE SIGN OUT (W3): the page draws none.
       expect(html.match(/action="\/api\/auth\/sign-out"/g) ?? [], "the page's own Sign out").toHaveLength(0);
-
-      const [create] = actionForms(html);
-      expect(create, "the creation form").toBeDefined();
-      expect(hidden(create as string)).toEqual({ slug: SLUG.here });
-      // ONE NAME, ONE MEANING (addendum 1, item 4): the venue's address is `venue`; `slug` is the operator, once.
-      expect(create).toMatch(/<input[^>]*name="venue"/);
-      expect((create as string).match(/name="slug"/g) ?? []).toHaveLength(1);
     });
 
     it("(c) an admin is admitted as the owner is", async () => {
@@ -538,125 +569,4 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       expect(await refusal("marketplaces/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
     });
   });
-
-  describe("(g) an issuance action takes its operator from the form and re-resolves it — a forged one acts nowhere", () => {
-    type Section = (props: { entities: []; msg: undefined; slug: string }) => ReactElement;
-
-    /** The legal-entity form as rendered for `slug`: its action, and its own hidden inputs read from its markup. */
-    async function legalEntityForm(slug: string) {
-      const { LegalEntitySection } = await moved<{ LegalEntitySection: Section }>("issuance/_components/legal-entity-section");
-      const tree = LegalEntitySection({ entities: [], msg: undefined, slug });
-      const [form] = actionForms(renderToStaticMarkup(tree));
-      return { action: findAction(tree), carried: hidden(form ?? "") };
-    }
-
-    /** Posts the form as `person` with `fields`, and returns where it sent them. */
-    async function post(person: Person, action: (body: FormData) => Promise<void>, fields: Record<string, string>): Promise<string> {
-      as(person);
-      const body = new FormData();
-      for (const [name, value] of Object.entries(fields)) body.set(name, value);
-      try {
-        await action(body);
-      } catch (cause) {
-        const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
-        if (match) return match[1] as string;
-        throw cause;
-      }
-      throw new Error("the action returned instead of redirecting");
-    }
-
-    const entity = (legalName: string, registrationRef: string) => ({
-      legalName,
-      entityKind: "company",
-      jurisdiction: "GB",
-      registrationRef,
-    });
-
-    async function entitiesNamed(legalName: string): Promise<string[]> {
-      const { rows } = await owner.query(`select tenant_id from legal_entities where legal_name = $1`, [legalName]);
-      return rows.map((row: { tenant_id: string }) => row.tenant_id);
-    }
-
-    it("(g) the form carries the operator it was rendered for, and posted as rendered by the owner it records the entity there", async () => {
-      const { action, carried } = await legalEntityForm(SLUG.here);
-      expect(carried).toEqual({ slug: SLUG.here });
-      const landed = await post("owner", action, { ...carried, ...entity("DC1 Pages Forms Ltd", "DC1G0001") });
-      expect(landed).toBe(`/o/${SLUG.here}/issuance?msg=entity_created`);
-      expect(await entitiesNamed("DC1 Pages Forms Ltd")).toEqual([TENANT.here]);
-    });
-
-    it("(g) a forged operator the person holds no standing at is refused — sent to that slug's page, whose own gate answers — and nothing is written anywhere", async () => {
-      const { action } = await legalEntityForm(SLUG.here);
-      const landed = await post("owner", action, { slug: SLUG.elsewhere, ...entity("DC1 Pages Forged Ltd", "DC1G0002") });
-      expect(landed).toBe(`/o/${SLUG.elsewhere}/issuance?msg=no_tenant`);
-      expect(await entitiesNamed("DC1 Pages Forged Ltd")).toEqual([]);
-    });
-
-    it("(g) an operator the person is only a member of, or holds only a seat at, is refused the same way — and nothing is written", async () => {
-      const { action, carried } = await legalEntityForm(SLUG.here);
-      for (const [person, ref] of [
-        ["member", "DC1G0003"],
-        ["issuer", "DC1G0004"],
-      ] as const) {
-        const landed = await post(person, action, { ...carried, ...entity(`DC1 Pages Member Ltd ${ref}`, ref) });
-        expect(landed, person).toBe(`/o/${SLUG.here}/issuance?msg=no_tenant`);
-        expect(await entitiesNamed(`DC1 Pages Member Ltd ${ref}`), person).toEqual([]);
-      }
-    });
-  });
-  describe("W3 (g) — R-26: the issued invitation link is shown on its own operator's issuance page, and on no other's", () => {
-    /** A link as the invitation section mints one: to a venue, with a token of the mint's shape. */
-    const linkTo = (venueSlug: string) => `/m/${venueSlug}/join?invite=${"r26".padEnd(43, "Q")}`;
-    const issuance = (person: Person | null, slug: string = SLUG.here) => open("issuance/page", person, { slug });
-    const shows = (html: string, link: string) => html.includes(maskIssuedInviteLink(link, authEnv().AUTH_URL)) && html.includes(`href="${INVITE_LINK_ROUTE}"`);
-
-    it("shows the mask and the copy control where the link's venue is this operator's — and nothing on another operator's page in the same browser, the cookie left alone", async () => {
-      const ours = linkTo(VENUE.here.slug);
-      try {
-        who.jar.set("fiamora_invite_link", ours);
-        const mine = await issuance("owner");
-        expect(shows(mine, ours), "on the operator whose venue it names").toBe(true);
-        // MASKED (P43): the token is in no markup.
-        expect(mine).not.toContain(ours);
-
-        const theirs = await issuance("elsewhereOwner", SLUG.elsewhere);
-        expect(shows(theirs, ours), "on another operator's page").toBe(false);
-        expect(theirs).not.toContain(`href="${INVITE_LINK_ROUTE}"`);
-        expect(theirs).not.toContain(maskIssuedInviteLink(ours, authEnv().AUTH_URL));
-        // Left alone: the page cannot write a cookie, and does not need to.
-        expect(who.jar.get("fiamora_invite_link")).toBe(ours);
-
-        // THE POSITIVE CONTROL: the other operator's page does show a link to ITS venue.
-        const elsewhere = linkTo(VENUE.elsewhere.slug);
-        who.jar.set("fiamora_invite_link", elsewhere);
-        expect(shows(await issuance("elsewhereOwner", SLUG.elsewhere), elsewhere)).toBe(true);
-        expect(shows(await issuance("owner"), elsewhere)).toBe(false);
-      } finally {
-        who.jar.clear();
-      }
-    });
-  });
 });
-
-/** The first form's action in a section's tree — reached through its children, as Next would render them. */
-function findAction(node: ReactNode): (body: FormData) => Promise<void> {
-  const found = searchAction(node);
-  if (!found) throw new Error("the section rendered no form with an action");
-  return found;
-}
-
-function searchAction(node: ReactNode): ((body: FormData) => Promise<void>) | null {
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const hit = searchAction(child);
-      if (hit) return hit;
-    }
-    return null;
-  }
-  if (!isValidElement(node)) return null;
-  const element = node as ReactElement<{ children?: ReactNode; action?: unknown }>;
-  if (element.type === "form" && typeof element.props.action === "function") {
-    return element.props.action as (body: FormData) => Promise<void>;
-  }
-  return searchAction(element.props.children ?? null);
-}

@@ -8,6 +8,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
+/** THE ONE EXPIRY RULE (desk chore 4): an invitation's page judges *expired* by the rule the redeem refuses by. */
+export { judgeExpiry };
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
 import {
   assets,
@@ -570,6 +572,40 @@ function isTokenised<T extends { onChainAssetId: number | null }>(chain: T | nul
   return chain !== null && chain !== undefined && chain.onChainAssetId !== null;
 }
 
+/** What a card is read from: the asset and its issuer of record. */
+const CARD_COLUMNS = {
+  id: assets.id,
+  name: assets.name,
+  instrumentType: assets.instrumentType,
+  totalSupply: assets.totalSupply,
+  issuerOfRecord: legalEntities.legalName,
+};
+
+/** ONE CARD, MADE ONE WAY (rule 9): the Desk's cards and the entity page's both. */
+function cardOf(
+  row: {
+    id: string;
+    name: string;
+    instrumentType: (typeof assets.$inferSelect)["instrumentType"];
+    totalSupply: bigint;
+    issuerOfRecord: string;
+  },
+  onChain: Awaited<ReturnType<ChainSeam["chainAssetsByAsset"]>>,
+  seats: readonly DeskSeat[],
+): DeskCard {
+  const chain = onChain.get(row.id);
+  const tokenised = isTokenised(chain);
+  return {
+    assetId: row.id,
+    name: row.name,
+    issuerOfRecord: row.issuerOfRecord,
+    instrument: INSTRUMENT_WORDS[row.instrumentType],
+    supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
+    chain: tokenised ? { onChainAssetId: chain.onChainAssetId, code: chain.code } : null,
+    roles: SEAT_ROLES.filter((role) => seats.some((held) => held.assetId === row.id && held.role === role)),
+  };
+}
+
 /**
  * What a desk renders by: one card per asset the person holds a seat on in
  * this operator, oldest asset first — the asset's name, its issuer of record
@@ -607,13 +643,7 @@ export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
 
   const rows = await withTenant(input.tenantId, (tx) =>
     tx
-      .select({
-        id: assets.id,
-        name: assets.name,
-        instrumentType: assets.instrumentType,
-        totalSupply: assets.totalSupply,
-        issuerOfRecord: legalEntities.legalName,
-      })
+      .select(CARD_COLUMNS)
       .from(assets)
       .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
       .where(inArray(assets.id, assetIds))
@@ -622,22 +652,32 @@ export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
   if (rows.length !== assetIds.length) throw new DeskRefusal();
 
   const onChain = await new ChainSeam().chainAssetsByAsset(input.tenantId);
+  return rows.map((row) => cardOf(row, onChain, input.seats));
+}
 
-  return rows.map((row) => {
-    const chain = onChain.get(row.id);
-    const tokenised = isTokenised(chain);
-    return {
-      assetId: row.id,
-      name: row.name,
-      issuerOfRecord: row.issuerOfRecord,
-      instrument: INSTRUMENT_WORDS[row.instrumentType],
-      supply: formatTokenAmount(row.totalSupply, tokenised ? chain.decimals : 0),
-      chain: tokenised ? { onChainAssetId: chain.onChainAssetId, code: chain.code } : null,
-      roles: SEAT_ROLES.filter((role) =>
-        input.seats.some((held) => held.assetId === row.id && held.role === role),
-      ),
-    };
-  });
+/**
+ * EVERY ASSET OF THE OPERATOR AS A CARD (desk chore 4, addendum 1 §1.2): the
+ * entity page's cards, for the owner or an admin — every asset, not only
+ * those a seat is on — by name, the menu's order, each with the person's own
+ * roles on it, possibly none. Anyone else is refused in the one sentence:
+ * the operator's every asset is the owner's or an admin's view. Built by the
+ * Desk's own mapper under the desk's tenant, so a card is made one way
+ * (rule 9) and the chain facts arrive through `chain`'s seam as there.
+ */
+export async function listAssetCards(desk: Desk): Promise<DeskCard[]> {
+  const input = parse(deskSchema, desk);
+  if (!ownsOrAdministers(input)) throw new DeskRefusal();
+
+  const rows = await withTenant(input.tenantId, (tx) =>
+    tx
+      .select(CARD_COLUMNS)
+      .from(assets)
+      .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
+      .orderBy(assets.name, assets.id),
+  );
+
+  const onChain = await new ChainSeam().chainAssetsByAsset(input.tenantId);
+  return rows.map((row) => cardOf(row, onChain, input.seats));
 }
 
 /** An operator the person holds a live seat or a membership at, and what they hold there. */
@@ -947,6 +987,12 @@ export interface AssetDesk extends DeskCard {
   /** For `chainPanelFor`, as the issuance page (`o/[slug]/issuance/page.tsx`) feeds it. */
   legalEntityId: string;
   totalSupply: bigint;
+  /**
+   * The asset's own denomination (ADR-0012 invariant 4: every offering of it
+   * prices in this currency) — read from its column for the Overview's line
+   * (desk chore 4, addendum 3), never assumed to be the default.
+   */
+  denominationCurrency: string;
 }
 
 /**
@@ -994,6 +1040,7 @@ export async function resolveAsset(desk: Desk, assetId: string): Promise<AssetDe
         name: assets.name,
         instrumentType: assets.instrumentType,
         totalSupply: assets.totalSupply,
+        denominationCurrency: assets.denominationCurrency,
         legalEntityId: assets.legalEntityId,
         issuerOfRecord: legalEntities.legalName,
       })
@@ -1017,6 +1064,7 @@ export async function resolveAsset(desk: Desk, assetId: string): Promise<AssetDe
     membership: input.membership,
     legalEntityId: row.legalEntityId,
     totalSupply: row.totalSupply,
+    denominationCurrency: row.denominationCurrency,
   };
 }
 
@@ -1090,6 +1138,14 @@ export interface AssetOffering {
   status: (typeof offerings.$inferSelect)["status"];
   /** The mediator requirement as published (SPEC-0005 W1); null on a draft, whose requirement is chosen when it publishes. */
   requirement: OfferingRequirement | null;
+  /** The ruleset version it pinned at publication (ADR-0016); null on a draft (desk chore 4: the Offerings tab's row, *Rulesets in use*). */
+  rulesetVersion: string | null;
+  /** The price per token in minor units of `currency` — the row's price, through the ledger's formatter. */
+  pricePerTokenMinor: bigint;
+  /** ISO 4217, from the column. */
+  currency: string;
+  /** The tokens it offers: an allocation from the asset's supply. */
+  tokensOffered: bigint;
 }
 
 /** Who pinned a requirement and when — the `OfferingPublished` event's actor and clock. */
@@ -1159,6 +1215,10 @@ export async function listAssetOfferings(desk: Desk, assetId: string): Promise<A
         status: offerings.status,
         mediatorRequired: offerings.mediatorRequired,
         mediatorRequirementReason: offerings.mediatorRequirementReason,
+        rulesetVersion: offerings.rulesetVersion,
+        pricePerTokenMinor: offerings.pricePerTokenMinor,
+        currency: offerings.currency,
+        tokensOffered: offerings.tokensOffered,
       })
       .from(offerings)
       .innerJoin(marketplaces, eq(marketplaces.id, offerings.marketplaceId))
@@ -1176,40 +1236,61 @@ export async function listAssetOfferings(desk: Desk, assetId: string): Promise<A
   }));
 }
 
-/** The tabs, in the order the page shows them. */
-export const ASSET_TABS = ["issue", "mediate", "audit"] as const;
+/** The tabs, in the order the page shows them (desk chore 4, §3). */
+export const ASSET_TABS = ["overview", "offerings", "orders", "settlements", "mediate", "audit"] as const;
 export type AssetTabId = (typeof ASSET_TABS)[number];
+
+/** Why a tab is a ghost where it is one: the issuer's tabs, the operator's, a seat's. */
+export type GhostReason = "issuer-or-admin" | "owner-or-admin" | "no-seat";
 
 export interface AssetTab {
   id: AssetTabId;
-  /** The seat that makes it live. */
-  role: SeatRole;
   live: boolean;
+  /** Why it is a ghost when it is one — fixed per tab; null for Overview, which never is. */
+  reason: GhostReason | null;
 }
 
 export interface AssetTabs {
   tabs: AssetTab[];
-  /** The tab the page opens on: the requested one if it is live, else the first live one, else none. */
-  open: AssetTabId | null;
+  /** The tab the page opens on: the requested one if it is live, else Overview, which always is. */
+  open: AssetTabId;
 }
 
-/** Which seat makes which tab live — in the tabs' order, which is the roles' order. */
-const TAB_ROLE: Record<AssetTabId, SeatRole> = { issue: "issuer", mediate: "mediator", audit: "auditor" };
+/** What opens a tab: the person's seats on this asset, and whether they hold the operator (its owner or an admin). */
+export interface AssetStanding {
+  roles: readonly SeatRole[];
+  holdsOperator: boolean;
+}
 
 /**
- * The tab rule (SPEC-0005 C1c): Issue · Mediate · Audit, in that order, each
- * live when the person holds that role on this asset and a ghost otherwise;
- * the page opens on the first live tab. A tab asked for by name opens when it
- * is live; a ghost asked for by name — a ghost is not a link, so only a typed
- * address can ask — opens the default instead, and so does anything that is
- * not a tab's name. A person with no live tab has nothing open: the page says
- * why. Framework-free, so the rule is one function the tests pin.
+ * EACH TAB'S RULE AND ITS REASON (desk chore 4, §3), in the tabs' order:
+ * Overview for anyone the page admits; Offerings and Orders for the owner, an
+ * admin or the issuer seat — `admitIssuerOrAdmin`'s rule as a predicate on
+ * the standing; Settlements, the queue of others' settlements raised in the
+ * asset, for the owner or an admin; Mediate and Audit by their seats.
  */
-export function tabsFor(roles: readonly SeatRole[], requested?: string | null): AssetTabs {
-  const tabs = ASSET_TABS.map((id) => ({ id, role: TAB_ROLE[id], live: roles.includes(TAB_ROLE[id]) }));
+const TAB_RULES: Record<AssetTabId, { live: (standing: AssetStanding) => boolean; reason: GhostReason | null }> = {
+  overview: { live: () => true, reason: null },
+  offerings: { live: (standing) => standing.holdsOperator || standing.roles.includes("issuer"), reason: "issuer-or-admin" },
+  orders: { live: (standing) => standing.holdsOperator || standing.roles.includes("issuer"), reason: "issuer-or-admin" },
+  settlements: { live: (standing) => standing.holdsOperator, reason: "owner-or-admin" },
+  mediate: { live: (standing) => standing.roles.includes("mediator"), reason: "no-seat" },
+  audit: { live: (standing) => standing.roles.includes("auditor"), reason: "no-seat" },
+};
+
+/**
+ * The tab rule (SPEC-0005 C1c; desk chore 4, §3): the six tabs in their
+ * order, each live by its rule and a ghost otherwise, saying why. The page
+ * opens on Overview, which is always live — so every person the page admits
+ * has a tab open. A tab asked for by name opens when it is live; a ghost asked
+ * for by name — a ghost is not a link, so only a typed address can ask — opens
+ * Overview instead, and so does a retired tab (`issue`) and anything that is
+ * not a tab's name. Framework-free, so the rule is one function the tests pin.
+ */
+export function tabsFor(standing: AssetStanding, requested?: string | null): AssetTabs {
+  const tabs = ASSET_TABS.map((id) => ({ id, live: TAB_RULES[id].live(standing), reason: TAB_RULES[id].reason }));
   const asked = tabs.find((tab) => tab.id === requested && tab.live);
-  const first = tabs.find((tab) => tab.live);
-  return { tabs, open: (asked ?? first)?.id ?? null };
+  return { tabs, open: asked?.id ?? "overview" };
 }
 
 /* ------------------------------------------------------------------ */
@@ -4676,6 +4757,48 @@ export interface OfferingSummary {
   rulesetVersion: string | null;
 }
 
+/** A live offering as the ruleset library names it under a version: the offering and its asset (desk chore 4). */
+export interface PinnedOffering {
+  offeringId: string;
+  offeringName: string;
+  assetId: string;
+  assetName: string;
+}
+
+/**
+ * WHO USES EACH VERSION (desk chore 4, the founder's ruling of 24 October):
+ * the non-draft offerings pinned to each ruleset version, each with its asset,
+ * keyed by the version, oldest offering first. A draft pins nothing, and a
+ * version no live offering pins is simply absent — the library says *not yet
+ * pinned* for it. Read under the tenant, so another operator's tranche at the
+ * same version string is not a row here. `rulesets` are `compliance`'s and
+ * `offerings` `platform`'s: the join is on the version string this module
+ * already holds, never on compliance's table.
+ */
+export async function listOfferingsByRuleset(tenantId: string): Promise<Map<string, PinnedOffering[]>> {
+  const input = parse(z.string().uuid(), tenantId);
+  const rows = await withTenant(input, (tx) =>
+    tx
+      .select({
+        version: offerings.rulesetVersion,
+        offeringId: offerings.id,
+        offeringName: offerings.name,
+        assetId: offerings.assetId,
+        assetName: assets.name,
+      })
+      .from(offerings)
+      .innerJoin(assets, eq(assets.id, offerings.assetId))
+      .where(sql`${offerings.status} <> 'draft' and ${offerings.rulesetVersion} is not null`)
+      .orderBy(offerings.createdAt, offerings.id),
+  );
+  const pinned = new Map<string, PinnedOffering[]>();
+  for (const { version, ...offering } of rows) {
+    if (version === null) continue;
+    pinned.set(version, [...(pinned.get(version) ?? []), offering]);
+  }
+  return pinned;
+}
+
 /**
  * The tenant's offerings, drafts included (B4).
  *
@@ -5329,6 +5452,66 @@ export async function createInvitation(request: unknown): Promise<CreateInvitati
   });
 
   return { invitationId, token, expiresAt };
+}
+
+/** An investor invitation as the Invitations page lists it (desk chore 4): who, to which venue, and what became of it. */
+export interface InvitationRow {
+  id: string;
+  /** The marketplace's name. */
+  marketplace: string;
+  email: string;
+  /** As stored — `pending` or `redeemed`. *Expired* is read against the clock where it is shown, never stored. */
+  status: "pending" | "redeemed";
+  expiresAt: Date;
+  redeemedAt: Date | null;
+  /** Who redeemed it, by display name else address; null while it is not. */
+  redeemedBy: string | null;
+  /** Who invited, by display name else address. */
+  invitedBy: string;
+  createdAt: Date;
+}
+
+/**
+ * THE OPERATOR'S INVESTOR INVITATIONS, NEWEST FIRST (desk chore 4): every
+ * invitation its marketplaces have minted, with the venue's name, and who
+ * invited and who redeemed by name else address (`peopleNamed`, the one
+ * home for that). Read under the tenant — another operator's invitations,
+ * to the same address or not, are not rows here. The status as stored:
+ * *expired* is the page's word, read against the clock.
+ *
+ * NO TOKEN: only its hash is stored, and nothing here reads even that.
+ */
+export async function listInvitations(tenantId: string): Promise<InvitationRow[]> {
+  const input = parse(z.string().uuid(), tenantId);
+  const rows = await withTenant(input, (tx) =>
+    tx
+      .select({
+        id: invitations.id,
+        marketplace: marketplaces.name,
+        email: invitations.email,
+        status: invitations.status,
+        expiresAt: invitations.expiresAt,
+        redeemedAt: invitations.redeemedAt,
+        redeemedById: invitations.redeemedBy,
+        invitedById: invitations.invitedBy,
+        createdAt: invitations.createdAt,
+      })
+      .from(invitations)
+      .innerJoin(marketplaces, eq(marketplaces.id, invitations.marketplaceId))
+      .orderBy(desc(invitations.createdAt), desc(invitations.id)),
+  );
+  const named = await peopleNamed(rows.flatMap((row) => (row.redeemedById === null ? [row.invitedById] : [row.invitedById, row.redeemedById])));
+  // Unreachable while both columns keep their FK to `users`: loud, never blank.
+  const nameOf = (userId: string): string => {
+    const name = named.get(userId);
+    if (name === undefined) throw new Error(`listInvitations: no user ${userId} for an invitation's person`);
+    return name;
+  };
+  return rows.map(({ redeemedById, invitedById, ...row }) => ({
+    ...row,
+    redeemedBy: redeemedById === null ? null : nameOf(redeemedById),
+    invitedBy: nameOf(invitedById),
+  }));
 }
 
 export interface InvitationSummary {

@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { deskSentence, inboxFor, readDeskOperator } from "@/modules/platform";
 import { deskAt, deskCardsAt } from "../../_components/offering-desk";
-import { issuanceAt } from "../../_components/operator-form";
+import { entitiesPath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
 import {
   ASSET_WORDS,
@@ -136,7 +136,9 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
             <p className="text-sm text-neutral-600">{ASSET_WORDS.none}</p>
           )}
           <p className="text-sm">
-            <a href={issuanceAt(operator.slug)} className="underline underline-offset-4">
+            {/* TO THE ENTITIES (desk chore 4, addendum 1 ruling 1): after the split the queue is per asset,
+                and the way to an asset is through its entity. */}
+            <a href={entitiesPath(operator.slug)} className="underline underline-offset-4">
               {`${INBOX_WORDS.strangers}: ${inbox.strangers ?? 0}`}
             </a>
           </p>

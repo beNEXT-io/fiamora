@@ -291,7 +291,8 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
     expect(b).toContain(`revert · 25 tokens · ${truncate(S.sB2.ref)} · block 8000400 · refusal without a completed revert — sender: no revert job · open`);
 
     // A'S EXCEPTIONS, PINNED TO THE LINE: its own supply readback and nothing else.
-    const a = auditOf(await open("tom", slug(), W.assets.a.id));
+    // ASKED FOR BY NAME: the page opens on Overview since desk chore 4, whatever seats are held.
+    const a = auditOf(await open("tom", slug(), W.assets.a.id, { tab: "audit" }));
     expect(a.slice(a.indexOf("Exceptions"))).toEqual([
       "Exceptions",
       "1 open",

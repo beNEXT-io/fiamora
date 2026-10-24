@@ -34,8 +34,10 @@ const LABEL: Record<State, string> = {
  * into the DOM, never into a prop.
  *
  * WITHOUT SCRIPT it is a link to that route: the browser shows the JSON, and the
- * operator copies the link from there. Slower, and still not on the issuance
- * page. `no-client-js.test.ts` names this file with that story.
+ * operator copies the link from there. Slower, and still not on the page.
+ * `no-client-js.test.ts` names this file with that story, and the one piece
+ * that draws it (`IssuedInviteLink`, desk chore 4 — moved here from the
+ * issuance page's components when the Invitations page took the mask).
  *
  * After a failure the anchor stops intercepting itself, so a second click
  * takes the no-script path rather than failing the same way twice.

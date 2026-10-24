@@ -1,89 +1,37 @@
 import type { Metadata } from "next";
-import { notFound, redirect } from "next/navigation";
+import { notFound, permanentRedirect, redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import { assertCurrency, formatMoney } from "@/modules/ledger";
-import { listOrdersForOffering } from "@/modules/platform";
-import { deskAt, offeringAt, offeringTrail } from "../../../_components/offering-desk";
-import { PageHeader } from "../../../_components/page-header";
-import { ISSUER_WORDS } from "../../../_components/words";
+import { deskAt, offeringAt } from "../../../_components/offering-desk";
+import { offeringPath } from "../../../_components/operator-form";
 
 /**
- * An offering's orders, for its operator (SPEC-0003 step 6).
+ * AN OFFERING'S OLD ADDRESS (SPEC-0005 desk chore 4, §2.5): the page moved
+ * beneath its asset — `/assets/[assetId]/offerings/[offeringId]` — so this is
+ * a permanent redirect there (308), kept so a bookmark, an old picture or an
+ * old link still lands.
  *
- * THE TENANT IS THE DESK'S (desk chore 1): `deskAt` binds the operator the URL
- * names against the person's own standing, and `offeringAt` reads the offering
- * under it and admits the owner, an admin, or the issuer seat on its asset.
- * The `offeringId` in the URL is a lookup key
- * with no authority attached: an id belonging to another tenant reads nothing
- * under the desk and lands on `notFound()`, as every refusal does. An admitted
- * reader's offering with no orders is a page that says so (addendum 1, item 8).
+ * RESOLVED BEFORE IT REDIRECTS — the hole the order forbids is a redirect
+ * before the gate. The desk the URL names, the offering read under it, and
+ * the reader admitted to it exactly as the page admits (`offeringAt`): only
+ * then is the asset's id known, and only to a reader the page would show it
+ * to. Everyone else — another operator's, nobody's, not an id, a seat the page
+ * refuses — meets the one `notFound()` in the segment's sentence, at the same
+ * status as before: a redirect discloses nothing the page would not.
  *
- * ITS HEAD (desk chore 3, §5; addendum 1): the offering's name, once; for
- * the issuer seat the crumb *the asset* above it, a link, for the owner or an
- * admin none — the offering sits one level below Issuance in their menu. *Orders* is a section beneath.
- *
- * A route rather than a section on the issuance page: this is a list per
- * offering, and the issuance page is already five sections about creating
- * things. Reading what happened is a different job from making more of it.
+ * Rendered on demand, never indexed, as every desk page.
  */
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
-export default async function OfferingOrdersPage({
-  params,
-}: {
-  params: Promise<{ slug: string; offeringId: string }>;
-}) {
+export default async function OldOfferingAddress({ params }: { params: Promise<{ slug: string; offeringId: string }> }) {
   const session = await getSession();
   if (!session) redirect("/sign-in");
 
-  // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
+  // DECIDED OUTSIDE ANY `try`: `notFound()` and `permanentRedirect()` work by throwing (Framework traps).
   const { slug, offeringId } = await params;
   const desk = await deskAt(session.userId, slug);
   const at = desk ? await offeringAt(desk, offeringId) : null;
   if (!at) notFound();
-  const page = await listOrdersForOffering(at.desk.tenantId, offeringId);
-
-  return (
-    <main className="flex flex-col gap-4">
-      <PageHeader crumb={offeringTrail(at, offeringId, "offering")} title={at.offering.name} />
-      <h2 className="text-lg font-semibold tracking-tight">Orders</h2>
-      {page.rows.length === 0 ? <p className="text-sm text-neutral-600">{ISSUER_WORDS.noOrders}</p> : null}
-
-      <ul className="flex flex-col gap-2 text-sm">
-        {page.rows.map((order) => (
-          <li
-            key={order.id}
-            className="flex flex-wrap items-baseline justify-between gap-3 rounded border border-neutral-300 p-3"
-          >
-            <span className="font-medium">{order.status}</span>
-            <span className="text-neutral-600">{order.investorEmail}</span>
-            <span className="text-neutral-600">
-              {order.tokens.toString()} ·{" "}
-              {formatMoney({
-                amount: order.amountMinor,
-                currency: assertCurrency(order.currency),
-              })}
-            </span>
-            <a
-              href={`${at.operatorAt}/orders/${order.id}`}
-              className="underline underline-offset-4"
-            >
-              Evidence
-            </a>
-          </li>
-        ))}
-      </ul>
-
-      {/* NO SILENT CAPS — see `ORDER_PAGE_SIZE`. On an audit surface a list that
-          quietly stops is the whole failure: the operator reads "these are the
-          orders" and it is not true. */}
-      {page.truncated ? (
-        <p className="text-xs text-neutral-500">
-          Showing the {page.rows.length} most recent orders for this offering.
-        </p>
-      ) : null}
-    </main>
-  );
+  permanentRedirect(offeringPath(at.operator.slug, at.offering.assetId, offeringId));
 }

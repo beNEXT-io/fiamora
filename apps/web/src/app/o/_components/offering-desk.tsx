@@ -4,7 +4,9 @@ import {
   type DeskOffering,
   type DeskOperator,
   DeskRefusal,
+  listAssets,
   listDeskCards,
+  listLegalEntities,
   listStanding,
   ownsOrAdministers,
   readDeskOperator,
@@ -12,7 +14,8 @@ import {
   resolveDesk,
 } from "@/modules/platform";
 import type { Crumb } from "./crumbs";
-import { admitted } from "./operator-form";
+import { admitted, assetPath, entitiesPath, entityPath, offeringPath } from "./operator-form";
+import { ISSUER_WORDS } from "./words";
 
 /**
  * THE TWO ORDERS PAGES' COMMON GROUND (desk chore 1): an offering's orders and
@@ -58,6 +61,17 @@ export const standingAt = cache((userId: string) => listStanding(userId));
  */
 export const deskCardsAt = cache((desk: Desk) => listDeskCards(desk));
 
+/**
+ * THE OPERATOR'S ENTITIES AND ITS ASSETS, ONCE PER REQUEST (desk chore 4,
+ * §1): the menu's tree for the owner or an admin, and the pages that list the
+ * same rows, are one read of each. Keyed by the desk itself, as
+ * `deskCardsAt` is, and read under its tenant — asked for only once the
+ * caller has seen `ownsOrAdministers`. By name, the lists' own order: the
+ * tree does not sort them again.
+ */
+export const entitiesAt = cache((desk: Desk) => listLegalEntities(desk.tenantId));
+export const assetsAt = cache((desk: Desk) => listAssets(desk.tenantId));
+
 /** What an admitted reader's orders page is drawn from. */
 export interface OfferingAt {
   desk: Desk;
@@ -65,25 +79,41 @@ export interface OfferingAt {
   operator: DeskOperator;
   /** `/o/<slug>`, encoded once. */
   operatorAt: string;
-  /** The owner or an admin — who is offered the issuance page; a seat is not. */
+  /** The owner or an admin — whose menu draws the tree; a seat's does not. */
   holdsOperator: boolean;
+  /** The asset's issuer of record, for the owner's or an admin's crumb (desk chore 4); null for a seat, whose trail starts at the asset. */
+  entity: { id: string; name: string } | null;
 }
 
 /**
  * The offering, read under `desk`, for a reader admitted to it — or null for
  * an offering that is another operator's, nobody's or not an id, and for a
  * reader the gate refuses: one refusal for all of them.
+ *
+ * FOR THE OWNER OR AN ADMIN, ITS ASSET'S ENTITY TOO (desk chore 4): the
+ * tree's two reads, the shell's own (`assetsAt`, `entitiesAt`), so the crumb
+ * can name the asset's ancestors. A same-tenant key, so the entity is always
+ * there — and if it ever is not, the one refusal, never a 500 (the order §11).
  */
 export async function offeringAt(desk: Desk, offeringId: string): Promise<OfferingAt | null> {
   const offering = await readOffering(desk, offeringId);
   if (!offering || !admitted(desk, offering.assetId)) return null;
-  const operator = await readDeskOperator(desk);
+  const holdsOperator = ownsOrAdministers(desk);
+  const [operator, assets, entities] = await Promise.all([
+    readDeskOperator(desk),
+    holdsOperator ? assetsAt(desk) : Promise.resolve([]),
+    holdsOperator ? entitiesAt(desk) : Promise.resolve([]),
+  ]);
+  const legalEntityId = assets.find((asset) => asset.id === offering.assetId)?.legalEntityId;
+  const entity = entities.find((row) => row.id === legalEntityId);
+  if (holdsOperator && !entity) return null;
   return {
     desk,
     offering,
     operator,
     operatorAt: `/o/${encodeURIComponent(operator.slug)}`,
-    holdsOperator: ownsOrAdministers(desk),
+    holdsOperator,
+    entity: entity ? { id: entity.id, name: entity.legalName } : null,
   };
 }
 
@@ -91,22 +121,24 @@ export async function offeringAt(desk: Desk, offeringId: string): Promise<Offeri
 export type OfferingPage = "offering" | "order";
 
 /**
- * THE PAGE'S ANCESTORS BELOW ITS SECTION (desk chore 3, §5 and addendum 1),
+ * THE PAGE'S ANCESTORS (desk chore 3, §5 and addendum 1; desk chore 4, §2.5),
  * which the page's header takes as its crumb — every step a link, and never
- * the page itself, whose name is its heading. For the owner or an admin an
- * offering sits beneath Issuance in the menu, so an offering's page has no
- * ancestor there (`[]`, no crumb) and an order's has its offering. For the
- * issuer seat, whose menu has no Issuance and whose YOUR ASSETS the layout
- * cannot mark here, the asset leads: the asset on an offering's page, the
- * asset and the offering on an order's.
- *
- * It replaces desk chore 1's `OfferingCrumbs`, which drew *Desk › Issuance ›*
- * or *Desk › the asset ›* ahead of the page's own name: the header draws the
- * trail now, and the name once, as the title.
+ * the page itself, whose name is its heading. The two pages sit beneath their
+ * asset now, so the trail is the tree's: for the owner or an admin *Legal
+ * entities › the entity › the asset* on an offering's page, and the offering
+ * after them on an order's; for the issuer seat, whose way in is the menu's
+ * YOUR ASSETS, the asset alone, and the offering after it on an order's.
+ * `offeringTrail` grew a level and lost nothing.
  */
 export function offeringTrail(at: OfferingAt, offeringId: string, page: OfferingPage): Crumb[] {
-  const asset: Crumb[] = at.holdsOperator
-    ? []
-    : [{ text: at.offering.assetName, href: `${at.operatorAt}/assets/${at.offering.assetId}` }];
-  return page === "order" ? [...asset, { text: at.offering.name, href: `${at.operatorAt}/offerings/${offeringId}` }] : asset;
+  const slug = at.operator.slug;
+  const asset: Crumb = { text: at.offering.assetName, href: assetPath(slug, at.offering.assetId) };
+  const ancestors: Crumb[] = at.entity
+    ? [
+        { text: ISSUER_WORDS.legalEntities, href: entitiesPath(slug) },
+        { text: at.entity.name, href: entityPath(slug, at.entity.id) },
+        asset,
+      ]
+    : [asset];
+  return page === "order" ? [...ancestors, { text: at.offering.name, href: offeringPath(slug, at.offering.assetId, offeringId) }] : ancestors;
 }

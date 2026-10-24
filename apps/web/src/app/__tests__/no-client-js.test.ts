@@ -40,13 +40,41 @@ import { SRC, code, filesMatching } from "@/test/source-scan";
  * This remains a phase 0a property, not a permanent vow. The list is where a
  * later slice takes more of it, deliberately, one entry at a time.
  */
-const ENHANCEMENTS: Record<string, string> = {
-  "app/o/[slug]/issuance/_components/clear-flash.tsx":
-    "takes a shown ?msg= back out of the URL after the banner renders; without it " +
-    "the flash re-shows on reload, which is the pre-P41 behaviour and nothing more",
-  "app/o/[slug]/issuance/_components/copy-invite-link.tsx":
-    "fetches the issued invitation link on click and copies it; without it the " +
-    "control is a plain link to the route that answers with the link",
+/**
+ * AND EVERY FILE THAT MOUNTS ONE (desk chore 4, the order §0.8). The two
+ * stopped being one page's when that page split into the tree: each is a
+ * shared piece now, so each names the files that draw it — asked of the tree
+ * (rule 15) by the component's own element, `<Name`, so an import alone is not
+ * a mount. A file that starts drawing one fails here until it is named, and a
+ * named file that stops fails until it is unnamed: where script runs on a desk
+ * page is a list somebody decided, not a list that grew.
+ */
+const ENHANCEMENTS: Record<string, { component: string; story: string; mountedBy: readonly string[] }> = {
+  "app/o/_components/clear-flash.tsx": {
+    component: "ClearFlash",
+    story:
+      "takes a shown ?msg= back out of the URL after the banner renders; without it " +
+      "the flash re-shows on reload, which is the pre-P41 behaviour and nothing more",
+    mountedBy: [
+      "app/o/[slug]/assets/[assetId]/offerings/new/page.tsx",
+      "app/o/[slug]/assets/[assetId]/page.tsx",
+      "app/o/[slug]/entities/[entityId]/assets/new/page.tsx",
+      "app/o/[slug]/entities/[entityId]/page.tsx",
+      "app/o/[slug]/entities/new/page.tsx",
+      "app/o/[slug]/entities/page.tsx",
+      "app/o/[slug]/invitations/new/page.tsx",
+      "app/o/[slug]/invitations/page.tsx",
+      "app/o/[slug]/rulesets/new/page.tsx",
+      "app/o/[slug]/rulesets/page.tsx",
+    ],
+  },
+  "app/o/_components/copy-invite-link.tsx": {
+    component: "CopyInviteLink",
+    story:
+      "fetches the issued invitation link on click and copies it; without it the " +
+      "control is a plain link to the route that answers with the link",
+    mountedBy: ["app/o/_components/issued-invite-link.tsx"],
+  },
 };
 
 const named = Object.keys(ENHANCEMENTS).sort();
@@ -100,6 +128,19 @@ describe("app runs without client JavaScript", () => {
    * the source of every named file, so an enhancement cannot grow a form
    * quietly.
    */
+  it("names every file that mounts an enhancement, and only those — asked of the tree", async () => {
+    for (const [file, { component, mountedBy }] of Object.entries(ENHANCEMENTS)) {
+      const mounting = await filesMatching(new RegExp(`<${component}\\b`), {
+        excluding: (found) => found.includes("__tests__") || notThisFile(found),
+      });
+      // THE WALK IS PINNED: a scan that found nothing would agree with an empty list.
+      expect(mounting.length, `${component} is mounted somewhere`).toBeGreaterThan(0);
+      expect(mounting, `the files that draw ${component} (${file}) — name a new one, unname one that stopped`).toEqual(
+        [...mountedBy].sort(),
+      );
+    }
+  });
+
   it("gives no enhancement a form or a server action", async () => {
     expect(named.length, "the list must not be empty while the two enhancements exist").toBeGreaterThan(0);
     for (const file of named) {

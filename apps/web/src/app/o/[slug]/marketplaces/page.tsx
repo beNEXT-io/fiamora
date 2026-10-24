@@ -1,73 +1,30 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
-import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
-import {
-  InvalidRequestError,
-  SlugTakenError,
-  createMarketplace,
-  listMarketplaces,
-  ownsOrAdministers,
-  readDeskOperator,
-} from "@/modules/platform";
+import { listMarketplaces, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
 import { deskAt } from "../../_components/offering-desk";
+import { newMarketplacePath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
-import { marketplacesAt, operatorFrom } from "../../_components/operator-form";
+import { actionClass } from "../../_components/shared";
 import { ISSUER_WORDS } from "../../_components/words";
 
 /**
- * The operator's marketplaces, and the form that creates one (SPEC-0001 step
- * 6, demo beat 2) — under the desk since desk chore 1: `/o/[slug]/marketplaces`,
- * for the operator's owner or an admin, beside the shell's menu, its own
- * heading and no crumb (desk chore 3). Its old root, and the tenant-less visitor's state it
- * kept for a stranded invitee, are gone: the gate admits no tenant-less
- * visitor, and the chooser's empty state is where such a person lands now.
+ * THE OPERATOR'S MARKETPLACES (SPEC-0001 step 6, demo beat 2) — under the
+ * desk since desk chore 1, for the operator's owner or an admin, beside the
+ * shell's menu with its own heading and no crumb (desk chore 3). Since desk
+ * chore 4 (§5) THE LIST AND NOTHING ELSE: its form is a page of its own,
+ * `/marketplaces/new`, opened from *New marketplace* in the head, and its
+ * answers are that page's — here only *Marketplace created.* after one, from
+ * `?created=1` (the page's query-code style, kept — the brief §8).
  *
- * ONE NAME, ONE MEANING (addendum 1, item 4): the operator travels in the
- * hidden `slug`, as on every desk form; the new venue's public address is the
- * form's `venue` field.
- *
- * Deliberately a server action rather than a JSON route handler — the form
- * works without client JavaScript, and there is no API surface here without a
- * consumer. A9/A10 are therefore realised as a 303 back to this page with a
- * clean banner, never a 500 and never a Postgres message.
- */
-
-const BANNERS = {
-  slug_taken: "That address is already in use. Choose a different one.",
-  slug_exists: "You already have a marketplace at that address.",
-  invalid:
-    "Check the form: the address must be 1–63 lowercase letters, digits or hyphens; the logo must be an https:// URL; the colour must be a hex value such as #1a2b3c.",
-  // What the creation form's action answers when the operator it names is
-  // refused (desk chore 1): the page's own gate answers that address first, so
-  // this is seldom seen — but a refusal is emitted, so it has its words.
-  no_tenant: "No tenant found for this user — provisioning did not complete.",
-  // Says "the same address" deliberately: resubmitting the same slug is what
-  // repairs a MarketplaceCreated event lost to a crash. See createMarketplace.
-  failed: "Something went wrong. Try again with the same address.",
-} as const;
-
-type BannerCode = keyof typeof BANNERS;
-
-/**
- * Query params are request input, so they are parsed like any other boundary.
- *
- * Not a nicety: indexing a plain object with an unvalidated key reaches
- * `Object.prototype`, so `?error=__proto__` and `?error=toString` returned a
- * non-string, React refused to render it, and the page 500'd — the exact
- * failure A9 says must not happen. Next also types these as `string |
- * string[]`, which the previous signature quietly mis-declared.
+ * Query params are request input, parsed like any other boundary: indexing
+ * with an unvalidated key once reached `Object.prototype` and 500'd the page.
+ * An old `?error=` is ignored — the list no longer says the form's answers.
  */
 const searchParamsSchema = z.object({
-  // DERIVED FROM THE MAP above, never listed again — see `sign-in/page.tsx`
-  // for what the second list cost when the two drifted.
-  error: z.enum(Object.keys(BANNERS) as [BannerCode, ...BannerCode[]]).optional(),
   created: z.literal("1").optional(),
 });
-
-/** Where the creation form sends a refused post: this page, whose gate answers. */
-const marketplacesRefused = (slug: string): string => `${marketplacesAt(slug)}?error=no_tenant`;
 
 export const dynamic = "force-dynamic";
 
@@ -85,173 +42,48 @@ export default async function MarketplacesPage({
 
   // THE OPERATOR THE URL NAMES, FOR ITS OWNER OR AN ADMIN (desk chore 1),
   // decided outside any `try`: `notFound()` works by throwing. The shell's own
-  // read (`deskAt`, memoised per request), then the role, asked here (W3,
-  // addendum 1 ruling 11); the action keeps `ownerOrAdminDesk`.
+  // read (`deskAt`, memoised per request), then the role, asked here.
   const { slug } = await params;
   const desk = await deskAt(session.userId, slug);
   if (!desk || !ownsOrAdministers(desk)) notFound();
 
   const parsed = searchParamsSchema.safeParse(await searchParams);
-  const { error, created } = parsed.success ? parsed.data : {};
+  const created = parsed.success ? parsed.data.created : undefined;
   const [operator, marketplaces] = await Promise.all([readDeskOperator(desk), listMarketplaces(desk.tenantId)]);
-  // Shown next to the slug field so the whole URL reads as one line. Host only:
-  // the scheme is noise in a form field.
-  const publicOrigin = new URL(process.env.AUTH_URL ?? "http://localhost:3000").host;
-
-  async function create(formData: FormData) {
-    "use server";
-
-    const actor = await getSession();
-    if (!actor) redirect("/sign-in");
-
-    // The operator the form names, proven against the person's own standing
-    // and role (desk chore 1) — never trusted, never closed over: these names
-    // shadow the page's on purpose. A `tenantId` field is simply not looked at.
-    const { desk, slug } = await operatorFrom(formData, actor.userId, marketplacesRefused);
-
-    let outcome: { created: boolean };
-    try {
-      outcome = await createMarketplace({
-        tenantId: desk.tenantId,
-        actorUserId: actor.userId,
-        name: String(formData.get("name") ?? ""),
-        // The venue's address, from its own field (addendum 1, item 4).
-        slug: String(formData.get("venue") ?? ""),
-        logoUrl: String(formData.get("logoUrl") ?? ""),
-        primaryColor: String(formData.get("primaryColor") ?? ""),
-      });
-    } catch (cause) {
-      if (cause instanceof SlugTakenError) redirect(`${marketplacesAt(slug)}?error=slug_taken`);
-      if (cause instanceof InvalidRequestError) redirect(`${marketplacesAt(slug)}?error=invalid`);
-      // Narrowed rather than logged whole — see `logDriverError` for what the
-      // narrowing keeps out of the log, and why it is one function now.
-      logDriverError("platform", "createMarketplace", cause);
-      redirect(`${marketplacesAt(slug)}?error=failed`);
-    }
-
-    // The module is idempotent for the caller's own slug so a crashed attempt
-    // can repair its event; at the UI that is still a duplicate, and says so.
-    redirect(outcome.created ? `${marketplacesAt(slug)}?created=1` : `${marketplacesAt(slug)}?error=slug_exists`);
-  }
 
   return (
     <main className="flex max-w-xl flex-col gap-4">
-      {/* THE PAGE'S HEAD (desk chore 3, §5): its title and nothing above it —
-          Marketplaces is a section of the menu, so no crumb stands between
-          them, and the way to the Desk and Issuance is the menu's. */}
-      <PageHeader title={ISSUER_WORDS.marketplaces} />
+      {/* THE PAGE'S HEAD (desk chore 3, §5): its title and nothing above it — Marketplaces is a section of the menu. */}
+      <PageHeader
+        title={ISSUER_WORDS.marketplaces}
+        actions={
+          <a href={newMarketplacePath(operator.slug)} className={actionClass}>
+            {ISSUER_WORDS.newMarketplace}
+          </a>
+        }
+      />
 
-      {created ? (
-        <p className="rounded border border-neutral-300 p-3 text-sm">Marketplace created.</p>
-      ) : null}
+      {created ? <p className="rounded border border-neutral-300 p-3 text-sm">{ISSUER_WORDS.marketplaceCreated}</p> : null}
 
-      {error ? (
-        <p className="rounded border border-red-300 p-3 text-sm text-red-700">
-          {BANNERS[error]}
-        </p>
-      ) : null}
-
-      {/* THE OPERATOR'S HALF — the whole page now: the gate admits nobody else
-          (desk chore 1). Kept at the nesting it had under the branch that used to
-          choose it, so the file's history follows it (addendum 1, item 15). */}
-      {
-        <>
-          <h2 className="mt-4 text-lg font-semibold tracking-tight">Marketplaces</h2>
-          {marketplaces.length > 0 ? (
-            <ul className="flex flex-col gap-2 text-sm">
-              {marketplaces.map((marketplace) => (
-                <li
-                  key={marketplace.id}
-                  className="flex items-center gap-3 rounded border border-neutral-300 p-3"
-                >
-                  <span
-                    aria-hidden
-                    className="size-4 rounded-full border border-neutral-300"
-                    style={{ backgroundColor: marketplace.primaryColor ?? "transparent" }}
-                  />
-                  <span className="flex-1">{marketplace.name}</span>
-                  <a
-                    href={`/m/${marketplace.slug}`}
-                    className="font-mono text-xs text-neutral-600 underline underline-offset-4"
-                  >
-                    /m/{marketplace.slug}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-neutral-600">None yet.</p>
-          )}
-
-          <h2 className="mt-4 text-lg font-semibold tracking-tight">New marketplace</h2>
-          <form action={create} className="flex flex-col gap-3">
-            <input type="hidden" name="slug" value={operator.slug} />
-            <label htmlFor="name" className="text-sm text-neutral-600">
-              Name
-            </label>
-            <input
-              id="name"
-              name="name"
-              required
-              maxLength={200}
-              className="rounded border border-neutral-300 p-2"
-            />
-
-            <label htmlFor="venue" className="text-sm text-neutral-600">
-              Public address
-            </label>
-            {/* The prefix is shown rather than described. "Address /m/…" assumed
-                the reader already knew /m/ was the public route, which is the
-                one thing a first-time user does not know. */}
-            <div className="flex items-stretch rounded border border-neutral-300">
-              <span className="flex items-center bg-neutral-100 px-2 font-mono text-xs text-neutral-600">
-                {publicOrigin}/m/
-              </span>
-              <input
-                id="venue"
-                name="venue"
-                required
-                maxLength={63}
-                pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
-                className="min-w-0 flex-1 rounded-r p-2 font-mono"
+      {marketplaces.length > 0 ? (
+        <ul className="flex flex-col gap-2 text-sm">
+          {marketplaces.map((marketplace) => (
+            <li key={marketplace.id} className="flex items-center gap-3 rounded border border-neutral-300 p-3">
+              <span
+                aria-hidden
+                className="size-4 rounded-full border border-neutral-300"
+                style={{ backgroundColor: marketplace.primaryColor ?? "transparent" }}
               />
-            </div>
-            <p className="-mt-1 text-xs text-neutral-500">
-              Lowercase letters, numbers and hyphens. Anyone can visit this page — and it cannot
-              be changed later without breaking every link you have shared.
-            </p>
-
-            <label htmlFor="logoUrl" className="text-sm text-neutral-600">
-              Logo URL (https)
-            </label>
-            <input
-              id="logoUrl"
-              name="logoUrl"
-              type="url"
-              required
-              maxLength={2048}
-              className="rounded border border-neutral-300 p-2"
-            />
-
-            <label htmlFor="primaryColor" className="text-sm text-neutral-600">
-              Primary colour
-            </label>
-            <input
-              id="primaryColor"
-              name="primaryColor"
-              type="color"
-              required
-              defaultValue="#1a2b3c"
-              className="h-10 w-20 rounded border border-neutral-300 p-1"
-            />
-
-            <button type="submit" className="rounded bg-neutral-900 p-2 text-white">
-              Create marketplace
-            </button>
-          </form>
-        </>
-      }
+              <span className="flex-1">{marketplace.name}</span>
+              <a href={`/m/${marketplace.slug}`} className="font-mono text-xs text-neutral-600 underline underline-offset-4">
+                /m/{marketplace.slug}
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-neutral-600">None yet.</p>
+      )}
     </main>
   );
 }
-
