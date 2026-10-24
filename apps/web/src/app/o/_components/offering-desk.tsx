@@ -4,7 +4,9 @@ import {
   type DeskOffering,
   type DeskOperator,
   DeskRefusal,
+  listAssets,
   listDeskCards,
+  listLegalEntities,
   listStanding,
   ownsOrAdministers,
   readDeskOperator,
@@ -57,6 +59,17 @@ export const standingAt = cache((userId: string) => listStanding(userId));
  * first's answer. `listDeskCards` reads nothing but the desk it is given.
  */
 export const deskCardsAt = cache((desk: Desk) => listDeskCards(desk));
+
+/**
+ * THE OPERATOR'S ENTITIES AND ITS ASSETS, ONCE PER REQUEST (desk chore 4,
+ * §1): the menu's tree for the owner or an admin, and the pages that list the
+ * same rows, are one read of each. Keyed by the desk itself, as
+ * `deskCardsAt` is, and read under its tenant — asked for only once the
+ * caller has seen `ownsOrAdministers`. By name, the lists' own order: the
+ * tree does not sort them again.
+ */
+export const entitiesAt = cache((desk: Desk) => listLegalEntities(desk.tenantId));
+export const assetsAt = cache((desk: Desk) => listAssets(desk.tenantId));
 
 /** What an admitted reader's orders page is drawn from. */
 export interface OfferingAt {

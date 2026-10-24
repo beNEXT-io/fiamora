@@ -26,6 +26,34 @@ export function issuanceAt(slug: string): string {
   return `/o/${encodeURIComponent(slug)}/issuance`;
 }
 
+/**
+ * THE TREE'S ADDRESSES (desk chore 4): where an operator's pages sit, each
+ * segment spelled once, here — the menu builds its words and its marks from
+ * them, and the pages and their actions their links and their redirects.
+ * Named `…Path`, not `…At`: `entitiesAt` and `assetsAt` are the reads.
+ */
+export function operatorPath(slug: string): string {
+  return `/o/${encodeURIComponent(slug)}`;
+}
+
+/** The legal entities list. */
+export const entitiesPath = (slug: string): string => `${operatorPath(slug)}/entities`;
+
+/** An entity's page. */
+export const entityPath = (slug: string, entityId: string): string => `${entitiesPath(slug)}/${entityId}`;
+
+/** Where every asset's page sits — the prefix *Legal entities* stays bold beneath. */
+export const assetsPrefix = (slug: string): string => `${operatorPath(slug)}/assets/`;
+
+/** An asset's page. */
+export const assetPath = (slug: string, assetId: string): string => `${assetsPrefix(slug)}${assetId}`;
+
+/** The ruleset library. */
+export const rulesetsPath = (slug: string): string => `${operatorPath(slug)}/rulesets`;
+
+/** The operator's investor invitations. */
+export const invitationsPath = (slug: string): string => `${operatorPath(slug)}/invitations`;
+
 /** The marketplaces page's address for an operator. */
 export function marketplacesAt(slug: string): string {
   return `/o/${encodeURIComponent(slug)}/marketplaces`;

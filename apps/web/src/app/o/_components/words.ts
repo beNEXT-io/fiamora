@@ -166,15 +166,16 @@ export const ASSET_WORDS = {
  * THE SHELL'S WORDS (W3's row; desk chore 3's side menu, §2 and §4): *Desk*
  * for everyone with standing — the crumb's own word, read rather than typed
  * again — and the section labels: *Issuance* and *Marketplaces* for the owner
- * or an admin (the words beneath them are `ISSUER_WORDS`'), *Your assets* for
- * everyone else. The profile block's words: its summary's label, the
- * operators' heading and *Sign out*, written here once (moved from
- * `desk-header.tsx`). W3's *Inbox* went with the Inbox, which the Desk absorbed.
+ * or an admin, read from `ISSUER_WORDS` as the tree's words beneath them are
+ * (desk chore 4), *Your assets* for everyone else. The profile block's words:
+ * its summary's label, the operators' heading and *Sign out*, written here
+ * once (moved from `desk-header.tsx`). W3's *Inbox* went with the Inbox,
+ * which the Desk absorbed.
  */
 export const SHELL_WORDS = {
   desk: ASSET_WORDS.desk,
-  issuanceSection: "Issuance",
-  marketplacesSection: "Marketplaces",
+  issuanceSection: ISSUER_WORDS.issuance,
+  marketplacesSection: ISSUER_WORDS.marketplaces,
   yourAssets: "Your assets",
   operator: "Operator",
   signOut: "Sign out",
