@@ -296,6 +296,25 @@ let output = "";
  * one name is being asked for.
  */
 const issuedCookies = new Set();
+/**
+ * THE DEV SERVER'S HEAP, PINNED (desk chore 4, after CI run 40122686833).
+ * `next dev` sizes its server's V8 heap at half the machine's memory unless
+ * NODE_OPTIONS names one (`cli/next-dev.js`), and after every request it
+ * restarts itself once the used heap passes 80% of that limit
+ * (`server/lib/start-server.js`): the request after it then fails as *fetch
+ * failed*. The smoke compiles every page it walks into one dev server, and
+ * with the tree's pages it crossed that line on CI's runner, near its end.
+ * On this 32 GB Mac the limit is 16 GB and could never be reached, so the
+ * local run could not see it (rule 21's shape: the same steps, a different
+ * machine). Measured here: the server peaked at 2,580 MB under a 3,584 MB
+ * limit and passed; under 2,560 MB it reached 0.79, restarted, and failed
+ * exactly as CI did. One limit on every machine, about twice that peak — a
+ * caller's own limit in NODE_OPTIONS is kept.
+ */
+const DEV_SERVER_HEAP_MB = 6144;
+const devServerNodeOptions = (given = "") =>
+  /--max[-_]old[-_]space[-_]size/.test(given) ? given : `${given} --max-old-space-size=${DEV_SERVER_HEAP_MB}`.trim();
+
 const server = spawn(
   "pnpm",
   ["exec", "next", MODE, ...(HTTPS ? ["--experimental-https"] : []), "-p", String(PORT)],
@@ -311,6 +330,7 @@ const server = spawn(
       AUTH_URL: ORIGIN,
       AUTH_PROVIDER: "stub",
       AUTH_SESSION_RENEW_AFTER_SECONDS: "0",
+      NODE_OPTIONS: devServerNodeOptions(process.env.NODE_OPTIONS),
     },
     stdio: ["ignore", "pipe", "pipe"],
   },
