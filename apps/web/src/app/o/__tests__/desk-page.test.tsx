@@ -52,6 +52,12 @@
  * six cases moved here from `inbox-page.test.tsx`, on W3's Inbox world in
  * that file's namespace, which this file now holds beside its own.
  *
+ * DESK CHORE 4 (addendum 1 §1.1): the strangers' line leads to the entities
+ * list, where each asset's card says *Settlements awaiting · n* and leads to
+ * its Settlements tab — the refusal queue is per asset now, and the long
+ * issuance page that held it answers a redirect. The Desk's words do not
+ * change; the address does.
+ *
  * This file's own namespaces (rule 27): ids `de5cde5c-…`, slugs `desk-page-…`,
  * addresses `…@desk-page.invalid`, the chain code `DESKPAGE`; and, for the
  * Inbox's cases, ids and key bytes `1b0cba9e-…`, slugs `w3-inbox-page-…`,
@@ -303,8 +309,8 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     const OWNERS = [INBOX_WORDS.invitations, ASSET_WORDS.none, `${INBOX_WORDS.strangers}: 0`];
     expect(words(html)).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, ...OWNERS, DESK_WORDS.seats, EMPTY_DESK]);
     expect(html).not.toContain("<li");
-    // THE ONE LINK: the strangers' line, to the issuance page where that act lives (an act-link, not wayfinding).
-    expect(anchors(html)).toEqual([[`/o/${SLUG.here}/issuance`, `${INBOX_WORDS.strangers}: 0`]]);
+    // THE ONE LINK: the strangers' line, to the entities list whose cards lead to each asset's Settlements tab (an act-link, not wayfinding — desk chore 4).
+    expect(anchors(html)).toEqual([[`/o/${SLUG.here}/entities`, `${INBOX_WORDS.strangers}: 0`]]);
     expect(html).not.toContain(EMAIL.member);
   });
 
@@ -313,7 +319,7 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
       const html = await open(person, SLUG.here);
       const owner = person === "member" || person === "admin";
       expect(anchors(html).filter(([href]) => !href.includes("/assets/")), person).toEqual(
-        owner ? [[`/o/${SLUG.here}/issuance`, `${INBOX_WORDS.strangers}: 0`]] : [],
+        owner ? [[`/o/${SLUG.here}/entities`, `${INBOX_WORDS.strangers}: 0`]] : [],
       );
       expect(words(html), person).not.toContain(ISSUER_WORDS.issuance);
       expect(words(html), person).not.toContain(ISSUER_WORDS.marketplaces);
@@ -455,7 +461,7 @@ describe("/o/[slug]/desk — what awaits you, the Inbox absorbed (W3 (b); desk c
       [caseAt(W.assets.e.id, S.sInboxE.id), expect.stringMatching(new RegExp(`^${W.assets.e.name} · issuance · pending · `))],
       [caseAt(W.assets.a.id, S.sA1.id), expect.stringMatching(new RegExp(`^${W.assets.a.name} · issuance · pending · `))],
       [assetAt(W.assets.b.id), invitationLine],
-      [`/o/${H.slug}/issuance`, strangersLine],
+      [`/o/${H.slug}/entities`, strangersLine],
       ...(["a", "b", "d", "e"] as const).map((asset): [string, string] => [assetAt(W.assets[asset].id), W.assets[asset].name]),
     ]);
     // The token's hash and the invitation's id are no reader's business.

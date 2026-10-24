@@ -600,6 +600,19 @@ function isTokenised<T extends { onChainAssetId: number | null }>(chain: T | nul
  * A chain row whose `on_chain_asset_id` is still null — the burst not yet
  * through — reads as not yet tokenised: there is no number to print.
  */
+/**
+ * EVERY ASSET OF THE OPERATOR AS A CARD (desk chore 4, addendum 1 §1.2): the
+ * entity page's cards, for the owner or an admin — by name, the menu's order,
+ * each with the person's own roles on it (possibly none). Built by the same
+ * mapper as `listDeskCards`, so the card line is made one way (rule 9).
+ *
+ * COMMITTED RED behind this throwing stub (desk chore 4, commit 1): the
+ * signature is real, so `typecheck` is green and the red is the tests' own.
+ */
+export async function listAssetCards(desk: Desk): Promise<DeskCard[]> {
+  throw new Error(`desk chore 4: listAssetCards is not built (tenant ${desk.tenantId})`);
+}
+
 export async function listDeskCards(desk: Desk): Promise<DeskCard[]> {
   const input = parse(deskSchema, desk);
   const assetIds = [...new Set(input.seats.map((held) => held.assetId))];
@@ -4676,6 +4689,25 @@ export interface OfferingSummary {
   rulesetVersion: string | null;
 }
 
+/** A live offering as the ruleset library names it under a version: the offering and its asset (desk chore 4). */
+export interface PinnedOffering {
+  offeringId: string;
+  offeringName: string;
+  assetId: string;
+  assetName: string;
+}
+
+/**
+ * WHO USES EACH VERSION (desk chore 4, the founder's ruling of 24 October):
+ * the non-draft offerings pinned to each ruleset version, each with its asset,
+ * keyed by the version. `rulesets` are `compliance`'s and `offerings`
+ * `platform`'s, so the join is here; a version no live offering pins is
+ * simply absent. COMMITTED RED behind this throwing stub (commit 1).
+ */
+export async function listOfferingsByRuleset(tenantId: string): Promise<Map<string, PinnedOffering[]>> {
+  throw new Error(`desk chore 4: listOfferingsByRuleset is not built (tenant ${tenantId})`);
+}
+
 /**
  * The tenant's offerings, drafts included (B4).
  *
@@ -5329,6 +5361,32 @@ export async function createInvitation(request: unknown): Promise<CreateInvitati
   });
 
   return { invitationId, token, expiresAt };
+}
+
+/** An investor invitation as the Invitations page lists it (desk chore 4): who, to which venue, and what became of it. */
+export interface InvitationRow {
+  id: string;
+  /** The marketplace's name. */
+  marketplace: string;
+  email: string;
+  /** As stored — `pending` or `redeemed`. *Expired* is read against the clock where it is shown, never stored. */
+  status: "pending" | "redeemed";
+  expiresAt: Date;
+  redeemedAt: Date | null;
+  /** Who redeemed it, by display name else address; null while it is not. */
+  redeemedBy: string | null;
+  /** Who invited, by display name else address. */
+  invitedBy: string;
+  createdAt: Date;
+}
+
+/**
+ * THE OPERATOR'S INVESTOR INVITATIONS, NEWEST FIRST (desk chore 4): every
+ * invitation its marketplaces have minted, with the venue's name and the
+ * people by name. COMMITTED RED behind this throwing stub (commit 1).
+ */
+export async function listInvitations(tenantId: string): Promise<InvitationRow[]> {
+  throw new Error(`desk chore 4: listInvitations is not built (tenant ${tenantId})`);
 }
 
 export interface InvitationSummary {

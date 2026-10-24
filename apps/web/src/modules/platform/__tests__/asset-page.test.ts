@@ -20,6 +20,19 @@
  * signatures and throw "C1c: not built", so `typecheck` is green and the only
  * red is these tests' own. Commit 4 turns them green without an edit here.
  *
+ * DESK CHORE 4 (the order §0.2, §0.3, §3; addendum 1 §2): the tab rule
+ * becomes a STANDING's rule — the seats and the membership — and the tabs six:
+ * Overview for anyone the page admits; Offerings and Orders for the owner, an
+ * admin or the issuer seat; Settlements for the owner or an admin; Mediate and
+ * Audit by their seats. Each tab carries the reason it is a ghost where it is
+ * one, and the page opens on the requested live tab, else Overview — which is
+ * live for everyone admitted, so nothing is ever left closed. Tests 3 and 4
+ * pin it; test 7 pins `listAssetOfferings`' new fields (the pinned version,
+ * the price, the currency, the tokens offered — what the Offerings tab's row
+ * and the Overview's *Rulesets in use* read). `tabsFor` is called through the
+ * new signature's type until commit 4 gives it that signature, so `typecheck`
+ * stays green and the red is the call's own.
+ *
  * THIS FILE'S OWN NAMESPACE (rule 27): every id begins `a55e7c1c-`, every slug
  * `c1c-asset-`, every address ends `@c1c-asset.invalid`; the chain code is
  * `C1CASSET`, the asset names carry a `C1c ` prefix. The design page's fixture
@@ -55,6 +68,27 @@ import {
 } from "../index";
 
 const id = (group: string, n: string) => `a55e7c1c-${group}-4000-8000-0000000000${n}`;
+
+/**
+ * THE TAB RULE BY STANDING (desk chore 4, §0.2): the seats on this asset and
+ * whether the person holds the operator. Typed as commit 4 makes it; until
+ * then the call reaches the seats-only rule and fails by its own hand.
+ */
+type Standing = { roles: readonly ("issuer" | "mediator" | "auditor")[]; holdsOperator: boolean };
+type TabsByStanding = (standing: Standing, requested?: string | null) => {
+  tabs: { id: string; live: boolean; reason: string | null }[];
+  open: string;
+};
+const tabsByStanding = tabsFor as unknown as TabsByStanding;
+/** The six tabs in their order, each with the reason it is a ghost where it is one (desk chore 4). */
+const SIX = (live: Record<"overview" | "offerings" | "orders" | "settlements" | "mediate" | "audit", boolean>) => [
+  { id: "overview", live: live.overview, reason: null },
+  { id: "offerings", live: live.offerings, reason: "issuer-or-admin" },
+  { id: "orders", live: live.orders, reason: "issuer-or-admin" },
+  { id: "settlements", live: live.settlements, reason: "owner-or-admin" },
+  { id: "mediate", live: live.mediate, reason: "no-seat" },
+  { id: "audit", live: live.audit, reason: "no-seat" },
+];
 
 // ABC takes the lower id; Halford is the older operator.
 const TENANT = { abc: id("0001", "01"), halford: id("0001", "02") };
@@ -304,7 +338,7 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
     });
   });
 
-  it("3 · a membership opens the page with no seat — Ade on C: no roles, three ghosts, no tab open", async () => {
+  it("3 · a membership opens the page with no seat — Ade on C: no roles; as the owner, Overview, Offerings, Orders and Settlements live, the two seats' tabs ghosts (desk chore 4)", async () => {
     const adeAtAbc = await resolveDesk(PERSON.ade, SLUG.abc);
     expect(adeAtAbc.seats).toEqual([]);
 
@@ -321,13 +355,14 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       legalEntityId: ENTITY.cinecity,
       totalSupply: 100000n,
     });
-    expect(tabsFor([])).toEqual({
-      tabs: [
-        { id: "issue", role: "issuer", live: false },
-        { id: "mediate", role: "mediator", live: false },
-        { id: "audit", role: "auditor", live: false },
-      ],
-      open: null,
+    expect(tabsByStanding({ roles: [], holdsOperator: true })).toEqual({
+      tabs: SIX({ overview: true, offerings: true, orders: true, settlements: true, mediate: false, audit: false }),
+      open: "overview",
+    });
+    // A PLAIN MEMBER — standing, no seat, not the operator's owner or an admin: Overview alone, and it is open.
+    expect(tabsByStanding({ roles: [], holdsOperator: false })).toEqual({
+      tabs: SIX({ overview: true, offerings: false, orders: false, settlements: false, mediate: false, audit: false }),
+      open: "overview",
     });
   });
 
@@ -347,22 +382,21 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       legalEntityId: ENTITY.riverside,
       totalSupply: 1000n,
     });
-    expect(tabsFor(b.roles)).toEqual({
-      tabs: [
-        { id: "issue", role: "issuer", live: false },
-        { id: "mediate", role: "mediator", live: true },
-        { id: "audit", role: "auditor", live: true },
-      ],
-      open: "mediate",
+    // A MEDIATOR AND AUDITOR ON B, no membership: Overview, Mediate and Audit; the issuer's and the operator's tabs ghosts.
+    const priyaOnB = { roles: b.roles, holdsOperator: false };
+    expect(tabsByStanding(priyaOnB)).toEqual({
+      tabs: SIX({ overview: true, offerings: false, orders: false, settlements: false, mediate: true, audit: true }),
+      open: "overview",
     });
-    // Asked for by name: a live tab opens; a ghost or nonsense falls back.
-    expect(tabsFor(b.roles, "audit").open).toBe("audit");
-    expect(tabsFor(b.roles, "issue").open).toBe("mediate");
-    expect(tabsFor(b.roles, "nonsense").open).toBe("mediate");
-    expect(tabsFor(b.roles, null).open).toBe("mediate");
+    // Asked for by name: a live tab opens; a ghost, a retired tab or nonsense falls back to Overview.
+    expect(tabsByStanding(priyaOnB, "audit").open).toBe("audit");
+    expect(tabsByStanding(priyaOnB, "settlements").open).toBe("overview");
+    expect(tabsByStanding(priyaOnB, "issue").open).toBe("overview");
+    expect(tabsByStanding(priyaOnB, "nonsense").open).toBe("overview");
+    expect(tabsByStanding(priyaOnB, null).open).toBe("overview");
 
     // Martin was granted mediator on A BEFORE issuer: the roles read in the
-    // order of the roles, and Issue — the first live tab — is the default.
+    // order of the roles. He owns Halford, so the operator's tabs are his too.
     const martinAtHalford = await resolveDesk(PERSON.martin, SLUG.halford);
     const a = await resolveAsset(martinAtHalford, ASSET.walkthrough);
     expect(a).toMatchObject({
@@ -373,17 +407,22 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       totalSupply: 5000n,
       legalEntityId: ENTITY.walkthrough,
     });
-    expect(tabsFor(a.roles)).toEqual({
-      tabs: [
-        { id: "issue", role: "issuer", live: true },
-        { id: "mediate", role: "mediator", live: true },
-        { id: "audit", role: "auditor", live: false },
-      ],
-      open: "issue",
+    expect(tabsByStanding({ roles: a.roles, holdsOperator: true })).toEqual({
+      tabs: SIX({ overview: true, offerings: true, orders: true, settlements: true, mediate: true, audit: false }),
+      open: "overview",
     });
-    // One seat, one live tab, and it is the default.
-    expect(tabsFor(["auditor"])).toMatchObject({ open: "audit" });
-    expect(tabsFor(["issuer", "mediator", "auditor"]).tabs.every((tab) => tab.live)).toBe(true);
+    expect(tabsByStanding({ roles: a.roles, holdsOperator: true }, "offerings").open).toBe("offerings");
+    // THE ISSUER SEAT ALONE — not the operator's: Offerings and Orders, never Settlements.
+    expect(tabsByStanding({ roles: ["issuer"], holdsOperator: false })).toEqual({
+      tabs: SIX({ overview: true, offerings: true, orders: true, settlements: false, mediate: false, audit: false }),
+      open: "overview",
+    });
+    // The auditor alone: Overview and Audit. Every seat and the operator: all six.
+    expect(tabsByStanding({ roles: ["auditor"], holdsOperator: false }).tabs.filter((tab) => tab.live).map((tab) => tab.id)).toEqual([
+      "overview",
+      "audit",
+    ]);
+    expect(tabsByStanding({ roles: ["issuer", "mediator", "auditor"], holdsOperator: true }).tabs.every((tab) => tab.live)).toBe(true);
   });
 });
 
@@ -456,13 +495,34 @@ describe("the strip and the Issue tab's reads", () => {
     );
     expect(both.rows).toEqual([{ asset_id: ASSET.walkthrough }, { asset_id: ASSET.riverside }]);
 
+    // DESK CHORE 4 (the order §0.3): the pinned version, and the price and tokens the Offerings tab's row shows.
     expect(await listAssetOfferings(priyaAtHalford, ASSET.riverside)).toEqual([
-      // A DRAFT STATES NO REQUIREMENT YET (W1): it is chosen when it publishes.
-      { id: OFFERING.b, name: "C1c B Tranche", marketplace: VENUE.halford.name, status: "draft", requirement: null },
+      // A DRAFT STATES NO REQUIREMENT YET (W1): it is chosen when it publishes — and pins no version.
+      {
+        id: OFFERING.b,
+        name: "C1c B Tranche",
+        marketplace: VENUE.halford.name,
+        status: "draft",
+        requirement: null,
+        rulesetVersion: null,
+        pricePerTokenMinor: 250n,
+        currency: "GBP",
+        tokensOffered: 10n,
+      },
     ]);
     expect(await listAssetOfferings(priyaAtHalford, ASSET.walkthrough)).toEqual([
       // LIVE SINCE BEFORE W1: its columns at their defaults, so it stated none.
-      { id: OFFERING.a, name: "C1c A Tranche", marketplace: VENUE.halford.name, status: "live", requirement: { kind: "before-w1" } },
+      {
+        id: OFFERING.a,
+        name: "C1c A Tranche",
+        marketplace: VENUE.halford.name,
+        status: "live",
+        requirement: { kind: "before-w1" },
+        rulesetVersion: "c1c.1",
+        pricePerTokenMinor: 150n,
+        currency: "GBP",
+        tokensOffered: 100n,
+      },
     ]);
     const zaraAtAbc = await resolveDesk(PERSON.zara, SLUG.abc);
     expect(await listAssetOfferings(zaraAtAbc, ASSET.cinecity)).toEqual([]);

@@ -87,6 +87,59 @@ export const ISSUER_WORDS = {
   marketplaces: "Marketplaces",
   noOrders: "No orders yet.",
   tokens: "tokens",
+  // DESK CHORE 4 — the tree under ISSUANCE and MARKETPLACES: its pages' titles, which are the menu's words too.
+  legalEntities: "Legal entities",
+  rulesets: "Rulesets",
+  invitations: "Invitations",
+  // …each form a page of its own, opened from its owner's head, with its one way back.
+  newEntity: "New legal entity",
+  newAsset: "New asset",
+  newOffering: "New offering",
+  compileRuleset: "Compile a ruleset",
+  newMarketplace: "New marketplace",
+  newInvitation: "New invitation",
+  cancel: "Cancel",
+  /** The asset form's issuer, fixed by where you are: "Issued by <the entity>". */
+  issuedBy: "Issued by",
+  noAssets: "No assets yet.",
+  /** The entities list's count: "Assets · n", as the cards count their children. */
+  assets: "Assets",
+  // An investor invitation's line on the Invitations page: the seat invitations' words, and the one state they lack.
+  redeemedBy: "redeemed by",
+  /** The Marketplaces list after its form page created one (`?created=1`). */
+  marketplaceCreated: "Marketplace created.",
+  /** An entity's card: the third of its three counts, a link to the asset's Settlements tab. */
+  settlementsAwaiting: "Settlements awaiting",
+  // The Overview's line and the library's column (the founder's ruling of 24 October).
+  rulesetsInUse: "Rulesets in use",
+  pinnedBy: "pinned by",
+  notYetPinned: "not yet pinned",
+  /** A ruleset version compiled without a label (the library said this before the split). */
+  unlabelled: "Unlabelled",
+  settlementsExplainer:
+    "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
+} as const;
+
+/**
+ * THE MARKETPLACE FORM'S ANSWERS (desk chore 4): its `?error=` codes and
+ * their sentences, which the form page says and the list no longer does. A
+ * map of its own, keyed as the banner guard reads a map, so the form page
+ * derives its enum from it (`banner-codes.test.ts`); a page file may export
+ * nothing but the page, so the words live here. Their text is the
+ * Marketplaces page's, unchanged.
+ */
+export const MARKETPLACE_ERRORS = {
+  slug_taken: "That address is already in use. Choose a different one.",
+  slug_exists: "You already have a marketplace at that address.",
+  invalid:
+    "Check the form: the address must be 1–63 lowercase letters, digits or hyphens; the logo must be an https:// URL; the colour must be a hex value such as #1a2b3c.",
+  // What the form's action answers when the operator it names is refused
+  // (desk chore 1): the form page's own gate answers that address first, so
+  // this is seldom seen — but a refusal is emitted, so it has its words.
+  no_tenant: "No tenant found for this user — provisioning did not complete.",
+  // Says "the same address" deliberately: resubmitting the same slug is what
+  // repairs a MarketplaceCreated event lost to a crash. See createMarketplace.
+  failed: "Something went wrong. Try again with the same address.",
 } as const;
 
 /** The asset page's words (SPEC-0005 C1c): the crumbs, the strip, the tabs, their bodies. */
@@ -97,6 +150,9 @@ export const ASSET_WORDS = {
   seatsOnAsset: "Seats on this asset",
   none: "none",
   noSeat: "no seat",
+  // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
+  issuerOrAdmin: "issuer seat or admin",
+  ownerOrAdmin: "owner or admin",
   hideGhosts: "hide ghosts",
   showGhosts: "show ghosts",
   noSeatOnAsset: "You belong to this operator but hold no seat on this asset.",

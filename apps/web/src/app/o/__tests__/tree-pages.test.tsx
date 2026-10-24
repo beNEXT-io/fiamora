@@ -1,0 +1,834 @@
+/**
+ * SPEC-0005 DESK CHORE 4 — THE TREE'S NEW PAGES, RENDERED, AND THEIR FORMS,
+ * POSTED (the order §2, §5; addendum 1): the entities list and an entity's
+ * page; the four form pages that were sections of the long issuance page —
+ * a legal entity, an asset (its issuer fixed by the address), an offering
+ * (its asset fixed by the address) and a ruleset — and the marketplace's and
+ * the invitation's; the ruleset library with *pinned by*; the Invitations list
+ * with the issued link's mask (W3's R-26, moved here with the mask).
+ *
+ * Every page is the owner's or an admin's: `deskAt`, then the role, and the
+ * one refusal for everyone else — the segment saying the owner-or-admin
+ * sentence. Every form carries the operator in its hidden field and its
+ * action proves it from the form (`operatorFrom`): a refusal lands on the FORM
+ * page, whose own gate answers; a success on the page that lists what was
+ * made, each with its banner. A form posted with a forged operator acts
+ * nowhere — the issuance page's (g), moved here with the entity's form.
+ *
+ * REACHED AT THEIR FUTURE PATHS BY A RUNTIME `import()`, as desk chore 1's
+ * moved pages were: each test fails by name until its page exists, and
+ * `typecheck` stays green with nothing at the destination.
+ *
+ * THREE THINGS ARE STOOD IN FOR, and only these: the session, `next/navigation`
+ * (whose `redirect()` and `notFound()` throw, as Next's do, and whose
+ * `useSearchParams` the flash-clearer asks for) and the cookie store — a jar,
+ * so the invitation's link a post sets is the link the list then masks.
+ * `@/modules/*` and the database are the real ones.
+ *
+ * THE PAIRS THAT DIVERGE (rules 16, 20): two operators, each with an entity,
+ * an asset, a venue and a ruleset pinned at the SAME version string, so a page
+ * that read under the wrong tenant shows the other's names; two entities here,
+ * one with no asset; a ruleset pinned by two live offerings, one pinned by
+ * none, one archived and still pinned — a shelf, not a bin; a draft pinned to
+ * nothing; three invitations in three states, the expired one still stored
+ * `pending`.
+ *
+ * Its regressions WRITE (rule 10): the sweep is broader than the delete —
+ * every row under this file's names, in any tenant.
+ *
+ * This file's own namespace (rule 27): ids `d4c4ee00-…`, slugs `dc4-pages-…`,
+ * addresses `…@dc4-pages.invalid`, names beginning `DC4 Pages`, ruleset
+ * versions `dc4p.…`.
+ */
+import type { Pool } from "pg";
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ownerPool } from "@/db/__tests__/helpers";
+import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
+import { authEnv } from "@/auth/env";
+import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
+// THE COPY CONTROL'S ROUTE, read from the control (rule 15); the control moves to `_components` in commit 5, and this line with it.
+import { INVITE_LINK_ROUTE } from "../[slug]/issuance/_components/copy-invite-link";
+import { BANNERS } from "../_components/shared";
+import { ASSET_WORDS, ISSUER_WORDS, MARKETPLACE_ERRORS, SEAT_WORDS, cardLine } from "../_components/words";
+
+const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
+
+vi.mock("@/auth", () => ({
+  getSession: async () =>
+    who.userId === null
+      ? null
+      : { userId: who.userId, subject: "dc4-pages", email: who.email, issuer: "urn:fiamora:test", absoluteExpiry: 0, issuedAt: 0 },
+}));
+
+vi.mock("next/navigation", () => ({
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
+  redirect: (to: string) => {
+    throw new Error(`NEXT_REDIRECT ${to}`);
+  },
+  permanentRedirect: (to: string) => {
+    throw new Error(`NEXT_PERMANENT_REDIRECT ${to}`);
+  },
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("next/headers", () => ({
+  // BY BASE NAME: over https the store is asked for `__Host-…`, over http for the bare name (W3, R-26).
+  cookies: async () => ({
+    get: (name: string) => {
+      const value = who.jar.get(name.replace(/^__Host-/, ""));
+      return value === undefined ? undefined : { name, value };
+    },
+    set: (name: string, value: string) => {
+      who.jar.set(name.replace(/^__Host-/, ""), value);
+    },
+  }),
+}));
+
+/** A page, a not-found or an actions module, at its future path under `app/o/[slug]/`. */
+async function moved<M>(path: string): Promise<M> {
+  const specifier = `@/app/o/[slug]/${path}`;
+  return (await import(/* @vite-ignore */ specifier)) as M;
+}
+
+type Query = Record<string, string | string[] | undefined>;
+type Page<P> = (props: { params: Promise<P>; searchParams: Promise<Query> }) => Promise<ReactElement>;
+type Action = (body: FormData) => Promise<void>;
+
+const id = (group: string, n: string) => `d4c4ee00-${group}-4000-8000-0000000000${n}`;
+
+const T0 = Date.parse("2026-10-20T09:00:00.000Z");
+const at = (hours: number) => new Date(T0 + hours * 3_600_000);
+/** `2026-10-20 09:00` — every stamp on the desk. */
+const stamp = (when: Date) => when.toISOString().slice(0, 16).replace("T", " ");
+
+const TENANT = { here: id("0001", "01"), elsewhere: id("0001", "02") };
+const SLUG = { here: "dc4-pages-here", elsewhere: "dc4-pages-elsewhere", nowhere: "dc4-pages-nowhere" };
+const NAME = { here: "DC4 Pages Here Ltd", elsewhere: "DC4 Pages Elsewhere Operator Ltd" };
+const PERSON = {
+  owner: id("0002", "01"),
+  admin: id("0002", "02"),
+  member: id("0002", "03"),
+  // The issuer seat on X, and nothing else here.
+  issuer: id("0002", "04"),
+  investor: id("0002", "05"),
+  elsewhereOwner: id("0002", "06"),
+  stranger: id("0002", "07"),
+};
+type Person = keyof typeof PERSON;
+const EMAIL = Object.fromEntries(Object.keys(PERSON).map((name) => [name, `${name.toLowerCase()}@dc4-pages.invalid`])) as Record<Person, string>;
+const DISPLAY: Record<Person, string | null> = {
+  owner: "Olga O.",
+  admin: null,
+  member: null,
+  issuer: null,
+  investor: "Ivan I.",
+  elsewhereOwner: null,
+  stranger: null,
+};
+const ENTITY = { here: id("0003", "01"), empty: id("0003", "02"), elsewhere: id("0003", "03") };
+const ENTITY_NAME = { here: "DC4 Pages Issuer Ltd", empty: "DC4 Pages Empty Holdings Ltd", elsewhere: "DC4 Pages Elsewhere Ltd" };
+const ASSET = { x: id("0004", "01"), y: id("0004", "02"), z: id("0004", "03") };
+const ASSET_NAME = { x: "DC4 Pages X Ordinaries", y: "DC4 Pages Y Notes", z: "DC4 Pages Z Units" };
+const VENUE = {
+  here: { id: id("0005", "01"), slug: "dc4-pages-market", name: "DC4 Pages Market" },
+  elsewhere: { id: id("0005", "02"), slug: "dc4-pages-elsewhere-market", name: "DC4 Pages Elsewhere Market" },
+};
+const RULESET = {
+  professional: { version: "dc4p.1", label: "DC4 Pages Professional" },
+  unpinned: { version: "dc4p.2", label: null },
+  shelved: { version: "dc4p.3", label: "DC4 Pages Shelved" },
+};
+const OFFERING = { x: id("0006", "01"), quiet: id("0006", "02"), draft: id("0006", "03"), y: id("0006", "04"), z: id("0006", "05") };
+const OFFERING_NAME = {
+  x: "DC4 Pages X Tranche",
+  quiet: "DC4 Pages X Quiet Tranche",
+  draft: "DC4 Pages X Draft",
+  y: "DC4 Pages Y Tranche",
+  z: "DC4 Pages Z Tranche",
+};
+const INVITATION = { redeemed: id("0007", "01"), expired: id("0007", "02"), pending: id("0007", "03"), elsewhere: id("0007", "04") };
+const PARTICIPATION = { here: id("0008", "01"), elsewhere: id("0008", "02") };
+const ORDER = { x1: id("0009", "01"), x2: id("0009", "02"), y1: id("0009", "03"), z1: id("0009", "04") };
+const TENANTS = Object.values(TENANT);
+const PEOPLE = Object.values(PERSON);
+
+/** Every one the gates refuse at this operator. */
+const REFUSED: readonly Person[] = ["member", "issuer", "elsewhereOwner", "stranger"];
+
+const TAB = ASSET_WORDS.tabs as Record<string, string>;
+
+let owner: Pool;
+
+async function sweep(): Promise<void> {
+  for (const table of [
+    "events",
+    "orders",
+    "participations",
+    "invitations",
+    "offerings",
+    "rulesets",
+    "marketplaces",
+    "seats",
+    "assets",
+    "legal_entities",
+    "memberships",
+  ]) {
+    await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
+  }
+  await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
+  await owner.query(`delete from users where id = any($1::uuid[])`, [PEOPLE]);
+}
+
+function as(person: Person | null): void {
+  who.userId = person === null ? null : PERSON[person];
+  who.email = person === null ? "" : EMAIL[person];
+}
+
+/** Renders a page at its future path as `person` and returns its markup. */
+async function open<P>(path: string, person: Person | null, params: P, query: Query = {}): Promise<string> {
+  const { default: render } = await moved<{ default: Page<P> }>(path);
+  as(person);
+  return renderToStaticMarkup(await render({ params: Promise.resolve(params), searchParams: Promise.resolve(query) }));
+}
+
+/** What a segment's `not-found.tsx` renders — the one sentence. */
+async function refusal(path: string): Promise<string[]> {
+  const { default: NotFound } = await moved<{ default: () => ReactElement }>(path);
+  return words(renderToStaticMarkup(createElement(NotFound)));
+}
+
+/** Posts `fields` to an action as `person`, and returns where it sent them. */
+async function post(person: Person, action: Action, fields: Record<string, string | string[]>): Promise<string> {
+  as(person);
+  const body = new FormData();
+  for (const [name, value] of Object.entries(fields)) {
+    for (const one of Array.isArray(value) ? value : [value]) body.append(name, one);
+  }
+  try {
+    await action(body);
+  } catch (cause) {
+    const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+    if (match) return match[1] as string;
+    throw cause;
+  }
+  throw new Error("the action returned instead of redirecting");
+}
+
+const words = (html: string) =>
+  html
+    .replace(/<script\b[\s\S]*?<\/script>/g, "")
+    .replace(/<[^>]+>/g, "\n")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+const anchors = (html: string) =>
+  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [
+    (m[1] ?? "").replaceAll("&amp;", "&"),
+    (m[2] ?? "").replaceAll("&#x27;", "'").replaceAll("&amp;", "&"),
+  ]);
+
+const actionForms = (html: string) =>
+  html
+    .split("<form")
+    .slice(1)
+    .map((rest) => rest.slice(0, rest.indexOf("</form>")));
+
+const hidden = (form: string): Record<string, string> =>
+  Object.fromEntries([...form.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map((m) => [m[1] ?? "", m[2] ?? ""]));
+
+/** The crumb's anchors, and only the crumb's. */
+const crumbOf = (html: string) => {
+  const start = html.indexOf('<nav aria-label="Breadcrumb"');
+  return start < 0 ? [] : anchors(html.slice(start, html.indexOf("</nav>", start)));
+};
+
+const path = (rest: string, slug: string = SLUG.here) => `/o/${slug}/${rest}`;
+const banner = (code: keyof typeof BANNERS) => BANNERS[code].text;
+
+async function rowsNamed(table: string, column: string, value: string): Promise<string[]> {
+  const { rows } = await owner.query(`select tenant_id from ${table} where ${column} = $1`, [value]);
+  return rows.map((row: { tenant_id: string }) => row.tenant_id);
+}
+
+describe("desk chore 4 — the tree's new pages and their forms", () => {
+  beforeAll(async () => {
+    owner = ownerPool();
+    await sweep();
+
+    await owner.query(`insert into tenants (id, name, slug) values ($1, $2, $3), ($4, $5, $6)`, [
+      TENANT.here,
+      NAME.here,
+      SLUG.here,
+      TENANT.elsewhere,
+      NAME.elsewhere,
+      SLUG.elsewhere,
+    ]);
+    for (const [name, userId] of Object.entries(PERSON) as [Person, string][]) {
+      await owner.query(`insert into users (id, email, display_name) values ($1, $2, $3)`, [userId, EMAIL[name], DISPLAY[name]]);
+    }
+    for (const [tenantId, userId, role] of [
+      [TENANT.here, PERSON.owner, "owner"],
+      [TENANT.here, PERSON.admin, "admin"],
+      [TENANT.here, PERSON.member, "member"],
+      [TENANT.elsewhere, PERSON.elsewhereOwner, "owner"],
+    ] as const) {
+      await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, $3)`, [tenantId, userId, role]);
+    }
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+       values ($1, $2, $3, 'company', 'GB', 'DC4P0001'), ($4, $2, $5, 'fund', 'IE', 'DC4P0002'), ($6, $7, $8, 'company', 'GB', 'DC4P0003')`,
+      [ENTITY.here, TENANT.here, ENTITY_NAME.here, ENTITY.empty, ENTITY_NAME.empty, ENTITY.elsewhere, TENANT.elsewhere, ENTITY_NAME.elsewhere],
+    );
+    await owner.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply, created_at)
+       values ($1, $2, $3, $4, 'equity_share', 5000, $5), ($6, $2, $3, $7, 'bond_note', 1000, $8), ($9, $10, $11, $12, 'fund_unit', 100, $13)`,
+      [ASSET.x, TENANT.here, ENTITY.here, ASSET_NAME.x, at(0), ASSET.y, ASSET_NAME.y, at(1), ASSET.z, TENANT.elsewhere, ENTITY.elsewhere, ASSET_NAME.z, at(0)],
+    );
+    await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'issuer', $4)`, [
+      TENANT.here,
+      ASSET.x,
+      PERSON.issuer,
+      PERSON.owner,
+    ]);
+    await owner.query(`insert into marketplaces (id, tenant_id, name, slug) values ($1, $2, $3, $4), ($5, $6, $7, $8)`, [
+      VENUE.here.id,
+      TENANT.here,
+      VENUE.here.name,
+      VENUE.here.slug,
+      VENUE.elsewhere.id,
+      TENANT.elsewhere,
+      VENUE.elsewhere.name,
+      VENUE.elsewhere.slug,
+    ]);
+    const definition = JSON.stringify({
+      allowedJurisdictions: ["GB"],
+      investorCategories: ["professional"],
+      minInvestment: { minor: "1", currency: "GBP" },
+      maxInvestment: { minor: "100000000", currency: "GBP" },
+    });
+    for (const [tenantId, version, label, status, hours] of [
+      [TENANT.here, RULESET.professional.version, RULESET.professional.label, "available", 10],
+      [TENANT.here, RULESET.unpinned.version, RULESET.unpinned.label, "available", 11],
+      [TENANT.here, RULESET.shelved.version, RULESET.shelved.label, "archived", 12],
+      // THE SAME VERSION STRING ELSEWHERE, pinned there: a library that read across tenants would say so.
+      [TENANT.elsewhere, RULESET.professional.version, "DC4 Pages Elsewhere Rules", "available", 9],
+    ] as const) {
+      await owner.query(`insert into rulesets (tenant_id, version, definition, status, label, created_at) values ($1, $2, $3::jsonb, $4, $5, $6)`, [
+        tenantId,
+        version,
+        definition,
+        status,
+        label,
+        at(hours),
+      ]);
+    }
+    await owner.query(
+      `insert into offerings (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version, created_at)
+       values ($1, $2, $3, $4, $5, 'live', 150, 'GBP', 1000, $6, $7),
+              ($8, $2, $3, $4, $9, 'live', 150, 'GBP', 500, $6, $10),
+              ($11, $2, $3, $4, $12, 'draft', 150, 'GBP', 10, null, $13),
+              ($14, $2, $15, $4, $16, 'live', 250, 'GBP', 100, $17, $18),
+              ($19, $20, $21, $22, $23, 'live', 100, 'GBP', 100, $6, $24)`,
+      [
+        OFFERING.x, TENANT.here, ASSET.x, VENUE.here.id, OFFERING_NAME.x, RULESET.professional.version, at(2),
+        OFFERING.quiet, OFFERING_NAME.quiet, at(3),
+        OFFERING.draft, OFFERING_NAME.draft, at(4),
+        OFFERING.y, ASSET.y, OFFERING_NAME.y, RULESET.shelved.version, at(5),
+        OFFERING.z, TENANT.elsewhere, ASSET.z, VENUE.elsewhere.id, OFFERING_NAME.z, at(1),
+      ],
+    );
+    // THREE INVITATIONS HERE IN THREE STATES — the investor's redeemed, Otto's past its expiry and still stored pending, Nina's current —
+    // and one elsewhere, the newest of all, redeemed by the same investor: a list read across tenants would show it first.
+    for (const [invitationId, tenantId, venueId, email, expiresAt, invitedBy, status, redeemedAt, createdAt] of [
+      [INVITATION.redeemed, TENANT.here, VENUE.here.id, EMAIL.investor, at(200), PERSON.owner, "redeemed", at(1.5), at(1)],
+      [INVITATION.expired, TENANT.here, VENUE.here.id, "otto@dc4-pages.invalid", at(2.5), PERSON.admin, "pending", null, at(2)],
+      [INVITATION.pending, TENANT.here, VENUE.here.id, "nina@dc4-pages.invalid", new Date(Date.now() + 7 * 86_400_000), PERSON.owner, "pending", null, at(3)],
+      [INVITATION.elsewhere, TENANT.elsewhere, VENUE.elsewhere.id, EMAIL.investor, at(300), PERSON.elsewhereOwner, "redeemed", at(4.5), at(4)],
+    ] as const) {
+      await owner.query(
+        `insert into invitations (id, tenant_id, marketplace_id, email, token_hash, expires_at, invited_by, status, redeemed_at, redeemed_by, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [invitationId, tenantId, venueId, email, `dc4-pages-${invitationId}`, expiresAt, invitedBy, status, redeemedAt, redeemedAt === null ? null : PERSON.investor, createdAt],
+      );
+    }
+    for (const [participationId, tenantId, venueId, invitationId] of [
+      [PARTICIPATION.here, TENANT.here, VENUE.here.id, INVITATION.redeemed],
+      [PARTICIPATION.elsewhere, TENANT.elsewhere, VENUE.elsewhere.id, INVITATION.elsewhere],
+    ] as const) {
+      await owner.query(`insert into participations (id, tenant_id, marketplace_id, user_id, invitation_id) values ($1, $2, $3, $4, $5)`, [
+        participationId,
+        tenantId,
+        venueId,
+        PERSON.investor,
+        invitationId,
+      ]);
+    }
+    for (const [orderId, tenantId, offeringId, participationId, tokens, hours] of [
+      [ORDER.x1, TENANT.here, OFFERING.x, PARTICIPATION.here, 100, 6],
+      [ORDER.x2, TENANT.here, OFFERING.x, PARTICIPATION.here, 50, 7],
+      [ORDER.y1, TENANT.here, OFFERING.y, PARTICIPATION.here, 7, 8],
+      [ORDER.z1, TENANT.elsewhere, OFFERING.z, PARTICIPATION.elsewhere, 3, 9],
+    ] as const) {
+      await owner.query(
+        `insert into orders (id, tenant_id, offering_id, participation_id, tokens, price_per_token_minor, currency, client_ref, created_at)
+         values ($1, $2, $3, $4, $5, 150, 'GBP', $6, $7)`,
+        [orderId, tenantId, offeringId, participationId, tokens, `dc4-pages-${orderId}`, at(hours)],
+      );
+    }
+  });
+
+  afterAll(async () => {
+    try {
+      await sweep();
+      // Broader than the delete (rule 10): this file's names, in ANY tenant — what a regressed gate would have written elsewhere.
+      const { rows } = await owner.query(
+        `select (select count(*) from tenants where slug like 'dc4-pages-%' or id::text like 'd4c4ee00-%')::int as tenants,
+                (select count(*) from users where email like '%@dc4-pages.invalid' or id::text like 'd4c4ee00-%')::int as users,
+                (select count(*) from legal_entities where legal_name like 'DC4 Pages%' or registration_ref like 'DC4P%')::int as entities,
+                (select count(*) from assets where name like 'DC4 Pages%')::int as assets,
+                (select count(*) from offerings where name like 'DC4 Pages%')::int as offerings,
+                (select count(*) from rulesets where version like 'dc4p.%' or label like 'DC4 Pages%')::int as rulesets,
+                (select count(*) from marketplaces where slug like 'dc4-pages-%' or name like 'DC4 Pages%')::int as venues,
+                (select count(*) from invitations where email like '%@dc4-pages.invalid')::int as invitations`,
+      );
+      expect(rows, "this file leaves nothing behind").toEqual([
+        { tenants: 0, users: 0, entities: 0, assets: 0, offerings: 0, rulesets: 0, venues: 0, invitations: 0 },
+      ]);
+    } finally {
+      await owner.end();
+    }
+  });
+
+  describe("/o/[slug]/entities — the legal entities list", () => {
+    const list = (person: Person | null, slug: string = SLUG.here, query: Query = {}) => open("entities/page", person, { slug }, query);
+
+    it("sends a visitor with no session to sign in", async () => {
+      await expect(list(null)).rejects.toThrow("NEXT_REDIRECT /sign-in");
+    });
+
+    it("lists the operator's entities by name — each a link to its page, its kind, jurisdiction and registration, its asset count and its verification as a plain label — with New legal entity in the head and no form on the page", async () => {
+      for (const person of ["owner", "admin"] as const) {
+        const html = await list(person);
+        const said = words(html);
+        expect(html, person).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.legalEntities}</h1>`));
+        expect(html, person).not.toContain("Breadcrumb");
+        // BY NAME: Empty Holdings before Issuer.
+        expect(said.indexOf(ENTITY_NAME.empty), person).toBeLessThan(said.indexOf(ENTITY_NAME.here));
+        expect(anchors(html), person).toEqual(
+          expect.arrayContaining([
+            [path("entities/new"), ISSUER_WORDS.newEntity],
+            [path(`entities/${ENTITY.empty}`), ENTITY_NAME.empty],
+            [path(`entities/${ENTITY.here}`), ENTITY_NAME.here],
+          ]),
+        );
+        expect(said, person).toEqual(expect.arrayContaining(["company", "GB · DC4P0001", `${ISSUER_WORDS.assets} · 2`, "fund", "IE · DC4P0002", `${ISSUER_WORDS.assets} · 0`, "unverified"]));
+        expect(actionForms(html), person).toEqual([]);
+        expect(html, person).not.toContain(ENTITY_NAME.elsewhere);
+      }
+    });
+
+    it("refuses a member, a seat holder, another operator's owner and a stranger in the owner-or-admin sentence — as a slug that is nobody's", async () => {
+      for (const person of REFUSED) await expect(list(person), person).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(list("owner", SLUG.nowhere)).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("entities/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+  });
+
+  describe("/o/[slug]/entities/[entityId] — an entity's page", () => {
+    const entity = (person: Person | null, entityId: string, slug: string = SLUG.here) => open("entities/[entityId]/page", person, { slug, entityId });
+
+    it("is headed by the legal name with Legal entities as its crumb, its facts beneath and New asset in its head; its assets as cards — the Desk's card line, and three counts each a link to the asset's tab", async () => {
+      const html = await entity("owner", ENTITY.here);
+      const said = words(html);
+      expect(crumbOf(html)).toEqual([[path("entities"), ISSUER_WORDS.legalEntities]]);
+      // THE HEAD'S ORDER (`PageHeader`): the crumb, the heading, the actions, then the facts — kind · jurisdiction · registration · status (the brief §2).
+      expect(said.slice(0, 4)).toEqual([ISSUER_WORDS.legalEntities, ENTITY_NAME.here, ISSUER_WORDS.newAsset, "company · GB · DC4P0001 · unverified"]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ENTITY_NAME.here}</h1>`));
+      expect(anchors(html)).toContainEqual([path(`entities/${ENTITY.here}/assets/new`), ISSUER_WORDS.newAsset]);
+
+      // THE CARDS, BY NAME, each the Desk's own line (rule 9 — read from its home, never retyped).
+      const card = (assetId: string, name: string, supply: string, instrument: string) =>
+        cardLine({ assetId, name, issuerOfRecord: ENTITY_NAME.here, instrument, supply, chain: null, roles: [] });
+      expect(said).toEqual(
+        expect.arrayContaining([ASSET_NAME.x, card(ASSET.x, ASSET_NAME.x, "5,000", "ordinary shares"), ASSET_NAME.y, card(ASSET.y, ASSET_NAME.y, "1,000", "loan notes")]),
+      );
+      // X: three offerings (two live, one draft), two orders, nothing awaiting; Y: one, one, none.
+      expect(anchors(html)).toEqual(
+        expect.arrayContaining([
+          [path(`assets/${ASSET.x}`), ASSET_NAME.x],
+          [path(`assets/${ASSET.x}?tab=offerings`), `${TAB.offerings} · 3`],
+          [path(`assets/${ASSET.x}?tab=orders`), `${TAB.orders} · 2`],
+          [path(`assets/${ASSET.x}?tab=settlements`), `${ISSUER_WORDS.settlementsAwaiting} · 0`],
+          [path(`assets/${ASSET.y}`), ASSET_NAME.y],
+          [path(`assets/${ASSET.y}?tab=offerings`), `${TAB.offerings} · 1`],
+          [path(`assets/${ASSET.y}?tab=orders`), `${TAB.orders} · 1`],
+          [path(`assets/${ASSET.y}?tab=settlements`), `${ISSUER_WORDS.settlementsAwaiting} · 0`],
+        ]),
+      );
+      expect(html).not.toContain(ASSET_NAME.z);
+      expect(actionForms(html)).toEqual([]);
+    });
+
+    it("says an entity with no assets has none", async () => {
+      const said = words(await entity("admin", ENTITY.empty));
+      expect(said).toContain(ENTITY_NAME.empty);
+      expect(said).toContain(ISSUER_WORDS.noAssets);
+    });
+
+    it("refuses another operator's entity, an id that is nobody's and an id that is not one — and every reader the list refuses", async () => {
+      for (const missing of [ENTITY.elsewhere, id("0003", "ee"), "not-an-id"]) {
+        await expect(entity("owner", missing), missing).rejects.toThrow("NEXT_NOT_FOUND");
+      }
+      for (const person of REFUSED) await expect(entity(person, ENTITY.here), person).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("entities/[entityId]/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+  });
+
+  describe("/o/[slug]/entities/new — a legal entity's form page, and its action", () => {
+    const form = (person: Person | null, query: Query = {}, slug: string = SLUG.here) => open("entities/new/page", person, { slug }, query);
+    const action = async () => (await moved<{ recordEntity: Action }>("entities/new/actions")).recordEntity;
+    const entity = (legalName: string, registrationRef: string, jurisdiction = "GB") => ({ legalName, entityKind: "company", jurisdiction, registrationRef });
+
+    it("draws the form beneath its crumb — the operator hidden, four fields, Record legal entity, and Cancel back to the list", async () => {
+      const html = await form("owner");
+      expect(crumbOf(html)).toEqual([[path("entities"), ISSUER_WORDS.legalEntities]]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.newEntity}</h1>`));
+      const [only, ...rest] = actionForms(html);
+      expect(rest).toEqual([]);
+      expect(hidden(only as string)).toEqual({ slug: SLUG.here });
+      for (const field of ["legalName", "entityKind", "jurisdiction", "registrationRef"]) expect(only, field).toMatch(new RegExp(`name="${field}"`));
+      expect(anchors(html)).toContainEqual([path("entities"), ISSUER_WORDS.cancel]);
+      for (const person of REFUSED) await expect(form(person), person).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("entities/new/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+
+    it("records the entity under the operator the form names and lands on the list with its banner; the same again is a success that changed nothing", async () => {
+      const recordEntity = await action();
+      expect(await post("owner", recordEntity, { slug: SLUG.here, ...entity("DC4 Pages Forms Ltd", "DC4PF001") })).toBe(path("entities?msg=entity_created"));
+      expect(await rowsNamed("legal_entities", "legal_name", "DC4 Pages Forms Ltd")).toEqual([TENANT.here]);
+      expect(await post("admin", recordEntity, { slug: SLUG.here, ...entity("DC4 Pages Forms Ltd", "DC4PF001") })).toBe(path("entities?msg=entity_exists"));
+      expect(words(await open("entities/page", "owner", { slug: SLUG.here }, { msg: "entity_created" }))).toContain(banner("entity_created"));
+    });
+
+    it("sends a refusal back to the FORM page with its banner — a conflicting registration, a jurisdiction that is not one", async () => {
+      const recordEntity = await action();
+      expect(await post("owner", recordEntity, { slug: SLUG.here, ...entity("DC4 Pages Imposter Ltd", "DC4P0001") })).toBe(path("entities/new?msg=entity_conflict"));
+      expect(await post("owner", recordEntity, { slug: SLUG.here, ...entity("DC4 Pages Nowhere Ltd", "DC4PF002", "G1") })).toBe(path("entities/new?msg=entity_invalid"));
+      expect(await rowsNamed("legal_entities", "legal_name", "DC4 Pages Imposter Ltd")).toEqual([]);
+      expect(words(await form("owner", { msg: "entity_conflict" }))).toContain(banner("entity_conflict"));
+    });
+
+    it("refuses a forged operator, a member and a seat holder — sent to that operator's form page, whose own gate answers — and writes nothing anywhere (the issuance page's (g), moved)", async () => {
+      const recordEntity = await action();
+      expect(await post("owner", recordEntity, { slug: SLUG.elsewhere, ...entity("DC4 Pages Forged Ltd", "DC4PF003") })).toBe(
+        path("entities/new?msg=no_tenant", SLUG.elsewhere),
+      );
+      for (const [person, ref] of [
+        ["member", "DC4PF004"],
+        ["issuer", "DC4PF005"],
+      ] as const) {
+        expect(await post(person, recordEntity, { slug: SLUG.here, ...entity(`DC4 Pages Member Ltd ${ref}`, ref) }), person).toBe(path("entities/new?msg=no_tenant"));
+        expect(await rowsNamed("legal_entities", "legal_name", `DC4 Pages Member Ltd ${ref}`), person).toEqual([]);
+      }
+      expect(await rowsNamed("legal_entities", "legal_name", "DC4 Pages Forged Ltd")).toEqual([]);
+      expect(words(await form("owner", { msg: "no_tenant" }))).toContain(banner("no_tenant"));
+    });
+  });
+
+  describe("/o/[slug]/entities/[entityId]/assets/new — an asset's form page, its issuer fixed by the address", () => {
+    const form = (person: Person | null, entityId: string, query: Query = {}) => open("entities/[entityId]/assets/new/page", person, { slug: SLUG.here, entityId }, query);
+    const action = async () => (await moved<{ recordAsset: Action }>("entities/[entityId]/assets/new/actions")).recordAsset;
+    const fields = (legalEntityId: string, name: string, totalSupply = "250") => ({ slug: SLUG.here, legalEntityId, name, instrumentType: "equity_share", totalSupply });
+
+    it("names the issuer as text and carries it hidden — no picker, no code, no decimals — beneath Legal entities › the entity, with Cancel back to the entity", async () => {
+      const html = await form("owner", ENTITY.here);
+      expect(crumbOf(html)).toEqual([
+        [path("entities"), ISSUER_WORDS.legalEntities],
+        [path(`entities/${ENTITY.here}`), ENTITY_NAME.here],
+      ]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.newAsset}</h1>`));
+      expect(words(html)).toContain(`${ISSUER_WORDS.issuedBy} ${ENTITY_NAME.here}`);
+      const [only] = actionForms(html);
+      expect(hidden(only as string)).toEqual({ slug: SLUG.here, legalEntityId: ENTITY.here });
+      expect(only).not.toMatch(/<select[^>]*name="legalEntityId"/);
+      for (const absent of ["code", "decimals"]) expect(only, absent).not.toMatch(new RegExp(`name="${absent}"`));
+      expect(anchors(html)).toContainEqual([path(`entities/${ENTITY.here}`), ISSUER_WORDS.cancel]);
+      await expect(form("owner", ENTITY.elsewhere)).rejects.toThrow("NEXT_NOT_FOUND");
+      for (const person of REFUSED) await expect(form(person, ENTITY.here), person).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("entities/[entityId]/assets/new/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+
+    it("records the asset under the entity and lands on the entity's page with its banner; a supply that is not one goes back to the form", async () => {
+      const recordAsset = await action();
+      expect(await post("owner", recordAsset, fields(ENTITY.here, "DC4 Pages New Shares"))).toBe(path(`entities/${ENTITY.here}?msg=asset_created`));
+      expect(await rowsNamed("assets", "name", "DC4 Pages New Shares")).toEqual([TENANT.here]);
+      expect(await post("owner", recordAsset, fields(ENTITY.here, "DC4 Pages Bad Supply", "0"))).toBe(path(`entities/${ENTITY.here}/assets/new?msg=asset_invalid`));
+      expect(words(await open("entities/[entityId]/page", "owner", { slug: SLUG.here, entityId: ENTITY.here }, { msg: "asset_created" }))).toContain(
+        banner("asset_created"),
+      );
+    });
+
+    it("refuses an entity that is not this desk's — the other operator's — as asset_unknown_entity, on the list, writing nothing", async () => {
+      const recordAsset = await action();
+      expect(await post("owner", recordAsset, fields(ENTITY.elsewhere, "DC4 Pages Smuggled Shares"))).toBe(path("entities?msg=asset_unknown_entity"));
+      expect(await rowsNamed("assets", "name", "DC4 Pages Smuggled Shares")).toEqual([]);
+    });
+  });
+
+  describe("/o/[slug]/assets/[assetId]/offerings/new — an offering's form page, its asset fixed by the address", () => {
+    const form = (person: Person | null, assetId: string, query: Query = {}) => open("assets/[assetId]/offerings/new/page", person, { slug: SLUG.here, assetId }, query);
+    const action = async () => (await moved<{ draftOffering: Action }>("assets/[assetId]/offerings/new/actions")).draftOffering;
+    const fields = (assetId: string, name: string, marketplaceId = VENUE.here.id, tokensOffered = "10") => ({
+      slug: SLUG.here,
+      assetId,
+      marketplaceId,
+      name,
+      pricePerToken: "1.50",
+      tokensOffered,
+    });
+
+    it("names the asset as text and carries it hidden beneath Legal entities › the entity › the asset; the marketplace a choice; Cancel back to the Offerings tab; the owner's or an admin's", async () => {
+      const html = await form("admin", ASSET.x);
+      expect(crumbOf(html)).toEqual([
+        [path("entities"), ISSUER_WORDS.legalEntities],
+        [path(`entities/${ENTITY.here}`), ENTITY_NAME.here],
+        [path(`assets/${ASSET.x}`), ASSET_NAME.x],
+      ]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.newOffering}</h1>`));
+      const [only] = actionForms(html);
+      expect(hidden(only as string)).toEqual({ slug: SLUG.here, assetId: ASSET.x });
+      expect(only).not.toMatch(/<select[^>]*name="assetId"/);
+      expect(only).toMatch(/<select[^>]*name="marketplaceId"/);
+      expect(anchors(html)).toContainEqual([path(`assets/${ASSET.x}?tab=offerings`), ISSUER_WORDS.cancel]);
+      // THE ISSUER SEAT READS THE OFFERINGS AND WRITES NONE (the brief §6.5): the form page refuses it.
+      for (const person of REFUSED) await expect(form(person, ASSET.x), person).rejects.toThrow("NEXT_NOT_FOUND");
+      await expect(form("owner", ASSET.z)).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("assets/[assetId]/offerings/new/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+
+    it("drafts the offering on the asset and lands on its Offerings tab with the banner; a refusal goes back to the form", async () => {
+      const draftOffering = await action();
+      expect(await post("owner", draftOffering, fields(ASSET.y, "DC4 Pages Y Second"))).toBe(path(`assets/${ASSET.y}?tab=offerings&msg=offering_created`));
+      expect(await rowsNamed("offerings", "name", "DC4 Pages Y Second")).toEqual([TENANT.here]);
+      expect(await post("owner", draftOffering, fields(ASSET.y, "DC4 Pages Y Zero", VENUE.here.id, "0"))).toBe(path(`assets/${ASSET.y}/offerings/new?msg=offering_invalid`));
+      expect(await post("owner", draftOffering, fields(ASSET.y, "DC4 Pages Y Abroad", VENUE.elsewhere.id))).toBe(
+        path(`assets/${ASSET.y}/offerings/new?msg=offering_unknown_marketplace`),
+      );
+      expect(await rowsNamed("offerings", "name", "DC4 Pages Y Abroad")).toEqual([]);
+      expect(words(await form("owner", ASSET.y, { msg: "offering_unknown_marketplace" }))).toContain(banner("offering_unknown_marketplace"));
+    });
+
+    it("refuses an asset that is not this desk's — the other operator's — as offering_unknown_asset, on the entities list, writing nothing: its own form page would only say the page is not here", async () => {
+      const draftOffering = await action();
+      expect(await post("owner", draftOffering, fields(ASSET.z, "DC4 Pages Smuggled Tranche"))).toBe(path("entities?msg=offering_unknown_asset"));
+      expect(await rowsNamed("offerings", "name", "DC4 Pages Smuggled Tranche")).toEqual([]);
+      expect(words(await open("entities/page", "owner", { slug: SLUG.here }, { msg: "offering_unknown_asset" }))).toContain(banner("offering_unknown_asset"));
+    });
+  });
+
+  describe("/o/[slug]/rulesets — the ruleset library, with pinned by", () => {
+    const library = (person: Person | null, query: Query = {}) => open("rulesets/page", person, { slug: SLUG.here }, query);
+    /** One version's entry: the `<li id="<version>">` and everything in it. */
+    const entry = (html: string, version: string) => {
+      const start = html.indexOf(`id="${version}"`);
+      expect(start, `the entry for ${version}`).toBeGreaterThanOrEqual(0);
+      return html.slice(start, html.indexOf("</li>", html.indexOf(`id="${version}"`)) + "</li>".length);
+    };
+
+    it("lists every version — each an anchor the asset's Overview can point at — with its status, label, definition and acts, and Compile a ruleset in the head", async () => {
+      const html = await library("owner");
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.rulesets}</h1>`));
+      expect(anchors(html)).toContainEqual([path("rulesets/new"), ISSUER_WORDS.compileRuleset]);
+      for (const version of Object.values(RULESET).map((ruleset) => ruleset.version)) expect(html, version).toMatch(new RegExp(`<li[^>]*id="${version}"`));
+      expect(words(entry(html, RULESET.professional.version))).toEqual(expect.arrayContaining([RULESET.professional.label, RULESET.professional.version]));
+      expect(words(entry(html, RULESET.unpinned.version))).toContain(ISSUER_WORDS.unlabelled);
+      // ARCHIVE ON AN AVAILABLE VERSION, UNARCHIVE ON A SHELVED ONE — the operator and the version hidden.
+      const forms = actionForms(html);
+      expect(forms.map(hidden)).toEqual(
+        expect.arrayContaining([
+          { slug: SLUG.here, version: RULESET.professional.version },
+          { slug: SLUG.here, version: RULESET.shelved.version },
+        ]),
+      );
+      expect(html).not.toContain("DC4 Pages Elsewhere Rules");
+    });
+
+    it("says who uses each version — its live offerings, each named with its asset and a link to it beneath the asset — or that nothing pins it; an archived version still pinned says so too", async () => {
+      const html = await library("admin");
+      const professional = entry(html, RULESET.professional.version);
+      expect(words(professional)).toContain(ISSUER_WORDS.pinnedBy);
+      expect(anchors(professional)).toEqual([
+        [path(`assets/${ASSET.x}/offerings/${OFFERING.x}`), `${OFFERING_NAME.x} · ${ASSET_NAME.x}`],
+        [path(`assets/${ASSET.x}/offerings/${OFFERING.quiet}`), `${OFFERING_NAME.quiet} · ${ASSET_NAME.x}`],
+      ]);
+      // THE DRAFT pins nothing; ANOTHER OPERATOR's tranche at the same version string is not this library's.
+      expect(professional).not.toContain(OFFERING_NAME.draft);
+      expect(professional).not.toContain(OFFERING_NAME.z);
+      expect(words(entry(html, RULESET.unpinned.version))).toContain(ISSUER_WORDS.notYetPinned);
+      expect(anchors(entry(html, RULESET.shelved.version))).toEqual([[path(`assets/${ASSET.y}/offerings/${OFFERING.y}`), `${OFFERING_NAME.y} · ${ASSET_NAME.y}`]]);
+    });
+
+    it("archives and unarchives through its acts, landing back on the library with the banner", async () => {
+      const { archiveVersion, unarchiveVersion } = await moved<{ archiveVersion: Action; unarchiveVersion: Action }>("rulesets/actions");
+      expect(await post("owner", archiveVersion, { slug: SLUG.here, version: RULESET.unpinned.version })).toBe(path("rulesets?msg=ruleset_archived"));
+      expect(await post("owner", unarchiveVersion, { slug: SLUG.here, version: RULESET.unpinned.version })).toBe(path("rulesets?msg=ruleset_unarchived"));
+      expect(await post("member", archiveVersion, { slug: SLUG.here, version: RULESET.unpinned.version })).toBe(path("rulesets?msg=no_tenant"));
+      expect(words(await library("owner", { msg: "ruleset_archived" }))).toContain(banner("ruleset_archived"));
+    });
+
+    it("refuses everyone but the owner or an admin", async () => {
+      for (const person of REFUSED) await expect(library(person), person).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("rulesets/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+  });
+
+  describe("/o/[slug]/rulesets/new — the compiler's form page", () => {
+    const form = (person: Person | null, query: Query = {}) => open("rulesets/new/page", person, { slug: SLUG.here }, query);
+    const action = async () => (await moved<{ compileVersion: Action }>("rulesets/new/actions")).compileVersion;
+    const choices = (label: string, jurisdictions: string[]) => ({
+      slug: SLUG.here,
+      label,
+      allowedJurisdictions: jurisdictions,
+      investorCategories: ["professional"],
+      minInvestment: "500.00",
+      maxInvestment: "100000.00",
+    });
+
+    it("draws the form beneath Rulesets, with Cancel back to the library", async () => {
+      const html = await form("owner");
+      expect(crumbOf(html)).toEqual([[path("rulesets"), ISSUER_WORDS.rulesets]]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.compileRuleset}</h1>`));
+      expect(hidden(actionForms(html)[0] as string)).toEqual({ slug: SLUG.here });
+      expect(anchors(html)).toContainEqual([path("rulesets"), ISSUER_WORDS.cancel]);
+      for (const person of REFUSED) await expect(form(person), person).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("rulesets/new/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+
+    it("compiles a version into the library and lands there; the same choices again find it; a choice that is not one goes back to the form", async () => {
+      const compileVersion = await action();
+      expect(await post("owner", compileVersion, choices("DC4 Pages Irish", ["IE"]))).toBe(path("rulesets?msg=ruleset_compiled"));
+      expect(await post("owner", compileVersion, choices("DC4 Pages Irish again", ["IE"]))).toBe(path("rulesets?msg=ruleset_exists"));
+      expect(await post("owner", compileVersion, choices("DC4 Pages Nowhere", []))).toBe(path("rulesets/new?msg=ruleset_invalid"));
+      expect(words(await form("owner", { msg: "ruleset_invalid" }))).toContain(banner("ruleset_invalid"));
+    });
+  });
+
+  describe("/o/[slug]/marketplaces/new — the marketplace's form page", () => {
+    const form = (person: Person | null, query: Query = {}) => open("marketplaces/new/page", person, { slug: SLUG.here }, query);
+    const action = async () => (await moved<{ createVenue: Action }>("marketplaces/new/actions")).createVenue;
+    const venue = (slug: string) => ({ slug: SLUG.here, name: "DC4 Pages Second Market", venue: slug, logoUrl: "https://cdn.example.com/logo.svg", primaryColor: "#0b6e4f" });
+
+    it("draws the form beneath Marketplaces — the venue's address in its own field, the operator once, in the hidden one — with Cancel back to the list", async () => {
+      const html = await form("owner");
+      expect(crumbOf(html)).toEqual([[path("marketplaces"), ISSUER_WORDS.marketplaces]]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.newMarketplace}</h1>`));
+      const [only] = actionForms(html);
+      expect(hidden(only as string)).toEqual({ slug: SLUG.here });
+      expect(only).toMatch(/<input[^>]*name="venue"/);
+      expect((only as string).match(/name="slug"/g) ?? []).toHaveLength(1);
+      expect(anchors(html)).toContainEqual([path("marketplaces"), ISSUER_WORDS.cancel]);
+      for (const person of REFUSED) await expect(form(person), person).rejects.toThrow("NEXT_NOT_FOUND");
+    });
+
+    it("creates the venue and lands on the list with ?created=1, said there; an address another operator holds goes back to the form with ?error=slug_taken, said there", async () => {
+      const createVenue = await action();
+      expect(await post("owner", createVenue, venue("dc4-pages-second"))).toBe(path("marketplaces?created=1"));
+      expect(await rowsNamed("marketplaces", "slug", "dc4-pages-second")).toEqual([TENANT.here]);
+      expect(words(await open("marketplaces/page", "owner", { slug: SLUG.here }, { created: "1" }))).toContain(ISSUER_WORDS.marketplaceCreated);
+      expect(await post("owner", createVenue, venue(VENUE.elsewhere.slug))).toBe(path("marketplaces/new?error=slug_taken"));
+      expect(await rowsNamed("marketplaces", "name", "DC4 Pages Second Market")).toEqual([TENANT.here]);
+      // THE FORM PAGE SAYS ITS OWN ANSWERS — the list says none of them now.
+      expect(words(await form("owner", { error: "slug_taken" }))).toContain(MARKETPLACE_ERRORS.slug_taken);
+      expect(words(await open("marketplaces/page", "owner", { slug: SLUG.here }, { error: "slug_taken" }))).not.toContain(MARKETPLACE_ERRORS.slug_taken);
+    });
+  });
+
+  describe("/o/[slug]/invitations — the investor invitations, listed, with the issued link's mask", () => {
+    const list = (person: Person | null, slug: string = SLUG.here, query: Query = {}) => open("invitations/page", person, { slug }, query);
+    /** A link as the invitation's action mints one: to a venue, with a token of the mint's shape. */
+    const linkTo = (venueSlug: string) => `/m/${venueSlug}/join?invite=${"r26".padEnd(43, "Q")}`;
+    const shows = (html: string, link: string) => html.includes(maskIssuedInviteLink(link, authEnv().AUTH_URL)) && html.includes(`href="${INVITE_LINK_ROUTE}"`);
+
+    it("lists the operator's invitations newest first, each its venue, its address and what became of it — expired read against the clock, never stored — with New invitation in the head", async () => {
+      const html = await list("owner");
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.invitations}</h1>`));
+      expect(anchors(html)).toContainEqual([path("invitations/new"), ISSUER_WORDS.newInvitation]);
+      // IN THE SEAT INVITATIONS' WORDS (`stripInvitationLine`): who invited and when, then how long a pending one has left.
+      expect(words(html).filter((line) => line.startsWith(`${VENUE.here.name} · `))).toEqual([
+        `${VENUE.here.name} · nina@dc4-pages.invalid · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} Olga O. · ${stamp(at(3))} UTC · ${SEAT_WORDS.expiresIn} 7 days`,
+        `${VENUE.here.name} · otto@dc4-pages.invalid · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${EMAIL.admin} · ${stamp(at(2))} UTC`,
+        `${VENUE.here.name} · ${EMAIL.investor} · ${ISSUER_WORDS.redeemedBy} Ivan I. · ${stamp(at(1.5))} UTC`,
+      ]);
+      expect(html).not.toContain(VENUE.elsewhere.name);
+      expect(actionForms(html)).toEqual([]);
+      for (const person of REFUSED) await expect(list(person), person).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("invitations/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+
+    it("shows the mask and the copy control where the link's venue is this operator's — and nothing on another operator's page in the same browser, the cookie left alone (R-26, moved)", async () => {
+      const ours = linkTo(VENUE.here.slug);
+      try {
+        who.jar.set("fiamora_invite_link", ours);
+        const mine = await list("owner");
+        expect(shows(mine, ours), "on the operator whose venue it names").toBe(true);
+        expect(mine).not.toContain(ours);
+        const theirs = await list("elsewhereOwner", SLUG.elsewhere);
+        expect(shows(theirs, ours), "on another operator's page").toBe(false);
+        expect(theirs).not.toContain(`href="${INVITE_LINK_ROUTE}"`);
+        expect(who.jar.get("fiamora_invite_link")).toBe(ours);
+        // THE POSITIVE CONTROL: the other operator's page does show a link to ITS venue.
+        const elsewhere = linkTo(VENUE.elsewhere.slug);
+        who.jar.set("fiamora_invite_link", elsewhere);
+        expect(shows(await list("elsewhereOwner", SLUG.elsewhere), elsewhere)).toBe(true);
+        expect(shows(await list("owner"), elsewhere)).toBe(false);
+      } finally {
+        who.jar.clear();
+      }
+    });
+  });
+
+  describe("/o/[slug]/invitations/new — the invitation's form page, and its action", () => {
+    const form = (person: Person | null, query: Query = {}) => open("invitations/new/page", person, { slug: SLUG.here }, query);
+    const action = async () => (await moved<{ inviteInvestor: Action }>("invitations/new/actions")).inviteInvestor;
+
+    it("draws the two fields beneath Invitations, the operator hidden, with Cancel back to the list", async () => {
+      const html = await form("owner");
+      expect(crumbOf(html)).toEqual([[path("invitations"), ISSUER_WORDS.invitations]]);
+      expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.newInvitation}</h1>`));
+      const [only] = actionForms(html);
+      expect(hidden(only as string)).toEqual({ slug: SLUG.here });
+      expect(only).toMatch(/name="email"/);
+      expect(only).toMatch(/<select[^>]*name="marketplaceId"/);
+      expect(anchors(html)).toContainEqual([path("invitations"), ISSUER_WORDS.cancel]);
+      for (const person of REFUSED) await expect(form(person), person).rejects.toThrow("NEXT_NOT_FOUND");
+      expect(await refusal("invitations/new/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+
+    it("mints the invitation, sets the link's cookie and lands on the list — which then shows the mask; a venue that is not this operator's goes back to the form", async () => {
+      const inviteInvestor = await action();
+      try {
+        expect(await post("owner", inviteInvestor, { slug: SLUG.here, email: "nova@dc4-pages.invalid", marketplaceId: VENUE.here.id })).toBe(
+          path("invitations?msg=invite_created"),
+        );
+        const minted = who.jar.get("fiamora_invite_link");
+        expect(minted, "the link's cookie").toMatch(new RegExp(`^/m/${VENUE.here.slug}/join\\?invite=`));
+        const listed = await open("invitations/page", "owner", { slug: SLUG.here }, { msg: "invite_created" });
+        expect(listed).toContain(maskIssuedInviteLink(minted as string, authEnv().AUTH_URL));
+        expect(words(listed)).toContain(banner("invite_created"));
+        expect(await post("owner", inviteInvestor, { slug: SLUG.here, email: "nemo@dc4-pages.invalid", marketplaceId: VENUE.elsewhere.id })).toBe(
+          path("invitations/new?msg=invite_unknown_marketplace"),
+        );
+      } finally {
+        who.jar.clear();
+      }
+    });
+  });
+});
