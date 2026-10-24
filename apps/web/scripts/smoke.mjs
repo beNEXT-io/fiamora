@@ -44,6 +44,7 @@ import {
   assert,
   assertActionsUnbound,
   createHarness,
+  idLinkedAs,
   optionValueByLabel,
   selectMarkup,
 } from "./_harness.mjs";
@@ -119,15 +120,45 @@ function sentenceFrom(relative, pattern) {
 }
 /** As React writes it into markup: the apostrophe escaped. */
 const asMarkup = (text) => text.replaceAll("&", "&amp;").replaceAll("'", "&#x27;");
+/**
+ * A REFUSAL ASKED OF THE PAGE'S SOURCE, NEVER ITS MARKUP ALONE (desk chore 4;
+ * rule 30). A 404 under `/o` carries no markup under `next dev`: Next sends
+ * the segment's sentence — and, for a person with standing, the shell around
+ * it — in the Flight payload only, and draws them on the client. Measured on
+ * desk chore 4: a person with standing refused at a missing asset had the
+ * menu in the payload as `"aria-label":"Menu"` and nowhere in the markup. So
+ * a search of the markup for the menu on a 404 passes whether or not the menu
+ * is drawn — which the stranger checks at the Desk did from W3 until this —
+ * and a sentence with an apostrophe is in the payload unescaped, never as
+ * `asMarkup` writes it. Both read the decoded source, in either form.
+ */
+const sourceSays = (html, text) => {
+  const source = pageSource(html, MODE);
+  return source.includes(text) || source.includes(asMarkup(text));
+};
+const drawsMenu = (html) => {
+  const source = pageSource(html, MODE);
+  return source.includes('aria-label="Menu"') || source.includes('"aria-label":"Menu"');
+};
 /** The chooser's empty state, and the operator pages' one refusal (desk chore 1). */
 const chooserNothing = sentenceFrom("../src/app/o/_components/words.ts", /^ {2}nothing: "([^"]+)",$/m);
 const ownerOrAdminOnly = sentenceFrom("../src/modules/platform/index.ts", /^export const OWNER_OR_ADMIN_ONLY = "([^"]+)";$/m);
-/** The side menu's words (desk chore 3 §2), read from the words' home: Desk, then Issuance and Marketplaces. */
+/**
+ * The side menu's pages every owner's or admin's menu lists (desk chore 3 §2;
+ * desk chore 4 §1), keyed by their address beneath the slug and read from the
+ * words' home: Desk, then Legal entities and Rulesets under ISSUANCE,
+ * Marketplaces and Invitations under MARKETPLACES. The tree's entities and
+ * assets between them are the run's own, asserted where a page names them.
+ */
 const MENU = {
   desk: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}desk: "([^"]+)",$/m),
-  issuance: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}issuance: "([^"]+)",$/m),
+  entities: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}legalEntities: "([^"]+)",$/m),
+  rulesets: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}rulesets: "([^"]+)",$/m),
   marketplaces: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}marketplaces: "([^"]+)",$/m),
+  invitations: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}invitations: "([^"]+)",$/m),
 };
+/** The menu's two section labels (desk chore 4): words, never links — there is no Issuance page, its address redirects. */
+const SECTIONS = [sentenceFrom("../src/app/o/_components/words.ts", /^ {2}issuance: "([^"]+)",$/m), MENU.marketplaces];
 /** The menu's other words (desk chore 3 §2, §4): a seat holder's section, the profile block's label, its tick. */
 const SHELL = {
   yourAssets: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}yourAssets: "([^"]+)",$/m),
@@ -165,23 +196,31 @@ const SEAT = {
 const literally = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * THE SHELL (W3 §4.1; desk chore 3 §1–§4, §8), read over HTTP, where it is a
- * fact: the middleware hands the layout the request's pathname and `cache()`
- * shares one desk read between the layout and the page — neither of which a
- * test that calls the layout as a function can see.
+ * THE SHELL (W3 §4.1; desk chore 3 §1–§4, §8; desk chore 4 §1), read over
+ * HTTP, where it is a fact: the middleware hands the layout the request's
+ * pathname and `cache()` shares one desk read between the layout and the page
+ * — neither of which a test that calls the layout as a function can see.
  *
  * The side menu, `<nav aria-label="Menu">`, with the profile block at its top
- * and the one Sign out inside it; the page's own word as text, every other
- * word a plain anchor; *Desk* carrying the count above zero. `current` is null
- * on a page beneath a section (an asset, an offering, an order), where the
- * owner's *Issuance* stays a link marked as the way back. A seat holder's menu
- * has *Your assets* instead of the operator's two pages — `asset` names the
- * one marked, on its own page.
+ * and the one Sign out inside it. For the owner or an admin: *Desk*, its
+ * count above zero; the two section labels, words and never links; *Legal
+ * entities*, *Rulesets*, *Marketplaces* and *Invitations*, each the page's
+ * own word as text where it is the page (`current`) and a plain anchor
+ * everywhere else. `here` is a tree word that is the page itself — an
+ * entity's or an asset's. EVERY ANCESTOR is bold, a link, `aria-current=
+ * "true"` — exactly `back`, in the menu's order (*Legal entities*, the
+ * entity, the asset). A seat holder's menu has *Your assets* instead of the
+ * operator's pages: its asset the page on its own page, bold beneath it.
  *
- * AND THE BODY: no link from the page to another menu page, save the
- * act-links — the menu is the way between them.
+ * AND THE BODY (addendum 1 §1.4): the crumb skipped; the Desk's body may link
+ * anywhere; from every other page a link to the Desk or to a section's root —
+ * Legal entities, Rulesets, Marketplaces, Invitations, and the retired
+ * Issuance — is a stray unless the page sits beneath that root, the link is
+ * an act-link, or it is the one cross-reference to a root: *Rulesets in use*,
+ * the Overview's `/rulesets#<version>`. *Pinned by* leads beneath an asset,
+ * never to a root, so it needs no exemption.
  */
-function assertShell(html, url, slug, current, { owner = true, awaiting = 0, asset = null } = {}) {
+function assertShell(html, url, slug, current, { owner = true, awaiting = 0, here = null, back = [] } = {}) {
   const signOuts = html.match(/action="\/api\/auth\/sign-out"/g) ?? [];
   assert(signOuts.length === 1, `${url}: ${signOuts.length} Sign out forms on the page, not the shell's one`);
   const start = html.indexOf('<nav aria-label="Menu"');
@@ -194,7 +233,7 @@ function assertShell(html, url, slug, current, { owner = true, awaiting = 0, ass
     // THE COUNT RIDES THE DESK'S WORD, `Desk · n`, above zero only.
     const word = page === "desk" && awaiting > 0 ? `${plain} · ${awaiting}` : plain;
     const anchor = new RegExp(`<a [^>]*href="/o/${slug}/${page}"[^>]*>${literally(word)}</a>`).exec(menu);
-    // A SEAT HOLDER'S MENU has no Issuance and no Marketplaces: those two pages would refuse them.
+    // A SEAT HOLDER'S MENU has none of the operator's pages: they would refuse them.
     if (!owner && page !== "desk") {
       assert(!menu.includes(`href="/o/${slug}/${page}"`), `${url}: the menu offers ${word} to a person who is not the owner or an admin`);
       continue;
@@ -204,23 +243,33 @@ function assertShell(html, url, slug, current, { owner = true, awaiting = 0, ass
       assert(new RegExp(`aria-current="page"[^>]*>${literally(word)}</span>`).test(menu), `${url}: the menu does not mark ${word} as the page it is on`);
     } else {
       assert(anchor !== null, `${url}: the menu carries no link to ${word}`);
-      if (owner && page === "issuance" && current === null) {
-        assert(anchor[0].includes('aria-current="true"'), `${url}: beneath Issuance, the menu does not mark Issuance as the way back`);
-      }
     }
   }
-  if (!owner) {
+  if (owner) {
+    for (const label of SECTIONS) assert(new RegExp(`<p[^>]*>${literally(label)}</p>`).test(menu), `${url}: the menu has no ${label} section`);
+    assert(!menu.includes(`href="/o/${slug}/issuance"`), `${url}: the menu links the retired issuance page`);
+  } else {
     assert(menu.includes(`>${SHELL.yourAssets}<`), `${url}: a seat holder's menu has no ${SHELL.yourAssets}`);
-    if (asset !== null) {
-      assert(
-        new RegExp(`aria-current="page"[^>]*>${literally(asMarkup(asset))}</span>`).test(menu),
-        `${url}: the menu does not mark ${asset} as the page it is on`,
-      );
-    }
   }
-  const strays = [...html.slice(end).matchAll(new RegExp(`<a [^>]*href="/o/${slug}/(desk|issuance|marketplaces)(?:[?#][^"]*)?"[^>]*>([\\s\\S]*?)</a>`, "g"))]
-    .filter((match) => match[1] !== current)
-    .map((match) => match[2].replace(/<[^>]+>/g, "").replaceAll("&#x27;", "'").replaceAll("&amp;", "&").trim())
+  if (here !== null) {
+    assert(new RegExp(`aria-current="page"[^>]*>${literally(asMarkup(here))}</span>`).test(menu), `${url}: the menu does not mark ${here} as the page it is on`);
+  }
+  const marked = [...menu.matchAll(/<a [^>]*aria-current="true"[^>]*>([^<]*)<\/a>/g)].map((match) => match[1]);
+  assert(
+    JSON.stringify(marked) === JSON.stringify(back.map(asMarkup)),
+    `${url}: the menu marks ${JSON.stringify(marked)} as the way back, not ${JSON.stringify(back)}`,
+  );
+
+  if (current === "desk") return;
+  const path = url.split(/[?#]/)[0];
+  const crumb = html.indexOf('<nav aria-label="Breadcrumb"', end);
+  const body = crumb === -1 ? html.slice(end) : html.slice(end, crumb) + html.slice(html.indexOf("</nav>", crumb) + "</nav>".length);
+  const roots = ["desk", "entities", "rulesets", "marketplaces", "invitations", "issuance"];
+  const strays = [...body.matchAll(new RegExp(`<a [^>]*href="/o/${slug}/(${roots.join("|")})([?#][^"]*)?"[^>]*>([\\s\\S]*?)</a>`, "g"))]
+    .filter(([, root]) => path !== `/o/${slug}/${root}` && !path.startsWith(`/o/${slug}/${root}/`))
+    // THE ONE CROSS-REFERENCE TO A ROOT: Rulesets in use, to a version's own entry.
+    .filter(([, root, rest]) => !(root === "rulesets" && (rest ?? "").startsWith("#")))
+    .map(([, , , text]) => text.replace(/<[^>]+>/g, "").replaceAll("&#x27;", "'").replaceAll("&amp;", "&").trim())
     .filter((text) => !ACT_LINKS.some((act) => text.startsWith(act)));
   assert(strays.length === 0, `${url}: the page's body links to another menu page — ${JSON.stringify(strays)}`);
 }
@@ -392,24 +441,33 @@ try {
     log("the profile block lists the operators the person stands in — this one, ticked (desk chore 3)");
   }
   // 7. Create a marketplace through the form, exactly as a browser with no
-  //    JavaScript would (SPEC-0001 step 6) — on the operator's marketplaces
-  //    page, under the desk since desk chore 1. The server action is reachable
-  //    no other way, so nothing else in the suite covers it. THE VENUE'S
-  //    ADDRESS IS ITS `venue` FIELD (addendum 1, item 4); the operator rides in
-  //    the form's own hidden `slug`, which `submitForm` carries as a browser
-  //    does — never supplied here.
+  //    JavaScript would (SPEC-0001 step 6) — on its own page beneath the
+  //    operator's marketplaces since desk chore 4 (§5), the list beside it
+  //    carrying none. The server action is reachable no other way, so nothing
+  //    else in the suite covers it. THE VENUE'S ADDRESS IS ITS `venue` FIELD
+  //    (addendum 1, item 4); the operator rides in the form's own hidden
+  //    `slug`, which `submitForm` carries as a browser does — never supplied.
   const marketplacesUrl = `/o/${encodeURIComponent(tenantSlug)}/marketplaces`;
+  const newMarketplaceUrl = `${marketplacesUrl}/new`;
   const marketplacesHtml = await (await fetch(`${ORIGIN}${marketplacesUrl}`, { headers: { cookie } })).text();
   assertActionsUnbound(marketplacesHtml, marketplacesUrl);
   assertShell(marketplacesHtml, marketplacesUrl, tenantSlug, "marketplaces");
-  log("the marketplaces page wears the shell, Marketplaces its current word");
+  assert(!marketplacesHtml.includes("$ACTION_ID_"), `${marketplacesUrl} still carries a form — it is its own page now`);
+  log("the marketplaces page wears the shell, Marketplaces its current word, and carries no form (desk chore 4)");
+  const readNewMarketplace = async (jar = cookie) => {
+    const html = await (await fetch(`${ORIGIN}${newMarketplaceUrl}`, { headers: { cookie: jar } })).text();
+    assertActionsUnbound(html, newMarketplaceUrl);
+    return html;
+  };
+  const newMarketplaceHtml = await readNewMarketplace();
+  assertShell(newMarketplaceHtml, newMarketplaceUrl, tenantSlug, null, { back: [MENU.marketplaces] });
   const slug = `smoke-market-${randomUUID().slice(0, 8)}`;
   const branding = { logoUrl: "https://cdn.example.com/logo.svg", primaryColor: "#0b6e4f" };
   const created = await submitForm(
-    marketplacesHtml,
+    newMarketplaceHtml,
     cookie,
     { name: "Smoke Market", venue: slug, ...branding },
-    marketplacesUrl,
+    newMarketplaceUrl,
   );
   assert(
     created.location.endsWith(`${marketplacesUrl}?created=1`),
@@ -421,28 +479,28 @@ try {
   assert(listedHtml.includes(slug), `the created marketplace is not listed on ${marketplacesUrl}`);
   log(`marketplace created and listed: /m/${slug}`);
 
-  // 8. A10 at the surface: a clean redirect with a banner, not a 500.
+  // 8. A10 at the surface: a clean redirect back to the form with its answer, not a 500.
   const invalid = await submitForm(
-    listedHtml,
+    await readNewMarketplace(),
     cookie,
     { name: "Bad", venue: "Not A Slug!", ...branding },
-    marketplacesUrl,
+    newMarketplaceUrl,
   );
   assert(
-    invalid.location.endsWith(`${marketplacesUrl}?error=invalid`),
-    `an invalid slug redirected to ${invalid.location || "(nothing)"} instead of ?error=invalid`,
+    invalid.location.endsWith(`${newMarketplaceUrl}?error=invalid`),
+    `an invalid slug redirected to ${invalid.location || "(nothing)"} instead of the form's ?error=invalid`,
   );
 
   // The caller's own slug is idempotent in the module and a duplicate at the UI.
   const ownDuplicate = await submitForm(
-    listedHtml,
+    await readNewMarketplace(),
     cookie,
     { name: "Smoke Market Again", venue: slug, ...branding },
-    marketplacesUrl,
+    newMarketplaceUrl,
   );
   assert(
-    ownDuplicate.location.endsWith(`${marketplacesUrl}?error=slug_exists`),
-    `re-submitting an own slug redirected to ${ownDuplicate.location} instead of ?error=slug_exists`,
+    ownDuplicate.location.endsWith(`${newMarketplaceUrl}?error=slug_exists`),
+    `re-submitting an own slug redirected to ${ownDuplicate.location} instead of the form's ?error=slug_exists`,
   );
 
   // 9. A9 proper — a slug held by ANOTHER tenant. This needs a second signed-in
@@ -452,17 +510,17 @@ try {
   const { cookie: other, location: otherLanding } = await signInAs("smoke-other@example.com");
   const otherSlug = /\/o\/([^/?#]+)\/desk$/.exec(otherLanding)?.[1];
   assert(otherSlug !== undefined, `the second sign-in landed on ${otherLanding || "(nothing)"}, not a desk`);
-  const otherMarketplacesUrl = `/o/${otherSlug}/marketplaces`;
-  const otherHtml = await (await fetch(`${ORIGIN}${otherMarketplacesUrl}`, { headers: { cookie: other } })).text();
+  const otherNewMarketplaceUrl = `/o/${otherSlug}/marketplaces/new`;
+  const otherHtml = await (await fetch(`${ORIGIN}${otherNewMarketplaceUrl}`, { headers: { cookie: other } })).text();
   const taken = await submitForm(
     otherHtml,
     other,
     { name: "Squatter", venue: slug, ...branding },
-    otherMarketplacesUrl,
+    otherNewMarketplaceUrl,
   );
   assert(
-    taken.location.endsWith(`${otherMarketplacesUrl}?error=slug_taken`),
-    `another tenant's slug redirected to ${taken.location || "(nothing)"} instead of ?error=slug_taken`,
+    taken.location.endsWith(`${otherNewMarketplaceUrl}?error=slug_taken`),
+    `another tenant's slug redirected to ${taken.location || "(nothing)"} instead of the form's ?error=slug_taken`,
   );
   assert(taken.status < 500, `a taken slug returned ${taken.status} — A9 forbids a 500`);
 
@@ -484,18 +542,22 @@ try {
   const strangerAtDesk = await fetch(`${ORIGIN}${deskUrl}`, { headers: { cookie: other }, redirect: "manual" });
   const strangerHtml = await strangerAtDesk.text();
   assert(strangerAtDesk.status === 404, `${deskUrl} answered ${strangerAtDesk.status} to a person with no standing there`);
-  assert(strangerHtml.includes(asMarkup(noSeatHere)), `${deskUrl} did not say the one sentence to a person with no standing`);
-  assert(!strangerHtml.includes('action="/api/auth/sign-out"'), `${deskUrl} drew the shell's menu for a person with no standing`);
+  assert(sourceSays(strangerHtml, noSeatHere), `${deskUrl} did not say the one sentence to a person with no standing`);
+  // THE SOURCE, NOT THE MARKUP (desk chore 4): a 404's shell would be in the payload alone.
+  assert(!drawsMenu(strangerHtml), `${deskUrl} drew the shell's menu for a person with no standing`);
   assert(!strangerHtml.includes(">smoke<"), `${deskUrl} named its operator to a person with no standing`);
   log("a person with no standing at a desk reads its one sentence, 404, and no menu (W3)");
 
   // 10. Unvalidated query params must not reach an object index — `__proto__`
-  //     and `toString` both 500'd the page before they were parsed.
-  for (const hostile of ["__proto__", "toString", "constructor", "nope"]) {
-    const response = await fetch(`${ORIGIN}${marketplacesUrl}?error=${hostile}`, { headers: { cookie } });
-    assert(response.status === 200, `${marketplacesUrl}?error=${hostile} returned ${response.status}`);
+  //     and `toString` both 500'd the page before they were parsed. The form
+  //     page reads `?error=` now; the list ignores it — both asked.
+  for (const page of [newMarketplaceUrl, marketplacesUrl]) {
+    for (const hostile of ["__proto__", "toString", "constructor", "nope"]) {
+      const response = await fetch(`${ORIGIN}${page}?error=${hostile}`, { headers: { cookie } });
+      assert(response.status === 200, `${page}?error=${hostile} returned ${response.status}`);
+    }
   }
-  log("hostile ?error values render rather than crash");
+  log("hostile ?error values render rather than crash, on the form page and the list");
 
   // 11. Demo beat 2: the public page, fetched with NO cookie at all. This is
   //     the assertion that the RLS widening in migration 0005 actually works
@@ -519,10 +581,31 @@ try {
   log(`/m/${slug} renders branding for an anonymous visitor, with no ids on the wire`);
 
   // 12. Demo beat 3: entity -> asset -> ruleset -> offering, driven through the
-  //     real forms with no browser and no JavaScript. This is the demo script
-  //     executing itself; if it passes, beat 3 can be performed live.
-  // The operator's issuance page, under its desk since desk chore 1.
-  const issuanceUrl = `/o/${encodeURIComponent(tenantSlug)}/issuance`;
+  //     real forms with no browser and no JavaScript — each on the page where
+  //     its noun sits since desk chore 4, the long issuance page retired. This
+  //     is the demo script executing itself; if it passes, beat 3 can be
+  //     performed live.
+  const operatorAt = `/o/${encodeURIComponent(tenantSlug)}`;
+  const entitiesUrl = `${operatorAt}/entities`;
+  const newEntityUrl = `${entitiesUrl}/new`;
+  const rulesetsUrl = `${operatorAt}/rulesets`;
+  const newRulesetUrl = `${rulesetsUrl}/new`;
+  const invitationsUrl = `${operatorAt}/invitations`;
+  const newInvitationUrl = `${invitationsUrl}/new`;
+  // THE LONG PAGE'S OLD ADDRESS (desk chore 4, §0.6): a permanent redirect to
+  // the entities list, after the session check and nothing else — the first
+  // of the chore's three redirects, each asserted by its status and its
+  // Location, never followed blind.
+  {
+    const issuanceUrl = `${operatorAt}/issuance`;
+    const retired = await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie }, redirect: "manual" });
+    assert(retired.status === 308, `${issuanceUrl} answered ${retired.status}, not a permanent redirect`);
+    assert(
+      (retired.headers.get("location") ?? "").endsWith(entitiesUrl),
+      `${issuanceUrl} redirected to ${retired.headers.get("location") || "(nothing)"}, not ${entitiesUrl}`,
+    );
+  }
+  log("the issuance page's old address answers 308 to the entities list (desk chore 4)");
   // Every fixture below is unique to this run. Shared names made the <select>
   // lookups ambiguous across runs — the asset attached to a previous run's
   // entity, and B17 then correctly refused it as a duplicate.
@@ -530,26 +613,31 @@ try {
   const entityName = `Smoke Holdings ${runId} Ltd`;
   const assetName = `Ordinary Shares ${runId}`;
   const offeringName = `Smoke Series A ${runId}`;
-  const readIssuance = async () => {
-    const response = await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } });
+  /**
+   * One page of the tree, as the owner reads it — swept on EVERY read: these
+   * pages grow and shrink forms as the chain fills in, and the smoke reads
+   * them in many states, so a bound action or a session value reaching a
+   * page's source is caught in whichever state shows it.
+   */
+  const readPage = async (url) => {
+    const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie } });
+    assert(response.status === 200, `${url} answered ${response.status}`);
     const html = await response.text();
-    // Swept on EVERY read rather than once at the end: this page grows and
-    // shrinks forms as the chain fills in, and smoke reads it in eight different
-    // states. Putting the sweep here covers all eight for free.
-    assertActionsUnbound(html, issuanceUrl);
-    // P44, on the same footing: no session value this page could have held
-    // reaches its source.
-    assertNoSessionValue(html, sessionValuesOf(response, cookie), issuanceUrl);
+    assertActionsUnbound(html, url);
+    // P44, on the same footing: no session value this page could have held reaches its source.
+    assertNoSessionValue(html, sessionValuesOf(response, cookie), url);
     return html;
   };
 
-  let issuance = await readIssuance();
-  assert(issuance.includes("Legal entities"), "the issuance page did not render");
-  assertShell(issuance, issuanceUrl, tenantSlug, "issuance");
-  log("the issuance page wears the shell, Issuance its current word");
+  let entities = await readPage(entitiesUrl);
+  assert(entities.includes(MENU.entities), "the entities list did not render");
+  assertShell(entities, entitiesUrl, tenantSlug, "entities");
+  log("the entities list wears the shell, Legal entities its current word");
 
+  const entityForm = await readPage(newEntityUrl);
+  assertShell(entityForm, newEntityUrl, tenantSlug, null, { back: [MENU.entities] });
   const entityDone = await submitForm(
-    issuance,
+    entityForm,
     cookie,
     {
       legalName: entityName,
@@ -561,43 +649,47 @@ try {
       // fails on an assertion about creation rather than on a real defect.
       registrationRef: `SMOKE${runId}`,
     },
-    issuanceUrl,
-    { near: "Record legal entity" },
+    newEntityUrl,
   );
   assert(
-    entityDone.location.includes("msg=entity_created"),
-    `creating a legal entity redirected to ${entityDone.location}`,
+    entityDone.location.includes("msg=entity_created") && entityDone.location.split("?")[0].endsWith(entitiesUrl),
+    `creating a legal entity redirected to ${entityDone.location}, not the list with its banner`,
   );
 
-  issuance = await readIssuance();
-  assert(issuance.includes(entityName), "the legal entity is not listed");
+  entities = await readPage(entitiesUrl);
+  assert(entities.includes(entityName), "the legal entity is not listed");
+  const entityId = idLinkedAs(entities, `${entitiesUrl}/`, entityName);
+  const entityUrl = `${entitiesUrl}/${entityId}`;
+  const newAssetUrl = `${entityUrl}/assets/new`;
 
+  const assetForm = await readPage(newAssetUrl);
+  assertShell(assetForm, newAssetUrl, tenantSlug, null, { back: [MENU.entities, entityName] });
+  // THE ISSUER FIXED BY WHERE YOU ARE (desk chore 4, §2): named as text and
+  // carried hidden, never a picker — so it cannot be answered by accident.
+  assert(!/<select[^>]*name="legalEntityId"/.test(assetForm), "the asset form still offers an issuer picker");
+  // The form posts no currency field, so the page states the module's default
+  // — and the offering published below prices in it, which is the whole of
+  // ADR-0012 invariant 4 executing rather than being asserted about.
+  assert(assetForm.includes("GBP (£)"), "the asset form does not state the currency its offerings must be priced in");
   const assetDone = await submitForm(
-    issuance,
+    assetForm,
     cookie,
-    {
-      legalEntityId: optionValueByLabel(issuance, "legalEntityId", entityName),
-      name: assetName,
-      instrumentType: "equity_share",
-      totalSupply: "1000000",
-    },
-    issuanceUrl,
-    { near: "Record asset" },
+    { name: assetName, instrumentType: "equity_share", totalSupply: "1000000" },
+    newAssetUrl,
   );
   assert(
-    assetDone.location.includes("msg=asset_created"),
-    `creating an asset redirected to ${assetDone.location}`,
+    assetDone.location.includes("msg=asset_created") && assetDone.location.split("?")[0].endsWith(entityUrl),
+    `creating an asset redirected to ${assetDone.location}, not its entity's page with the banner`,
   );
 
-  issuance = await readIssuance();
-  assert(issuance.includes(assetName), "the asset is not listed");
-  // The form posts no currency field, so this is the module's default arriving
-  // on the page — and the offering published below prices in it, which is the
-  // whole of ADR-0012 invariant 4 executing rather than being asserted about.
-  assert(
-    issuance.includes("GBP (£)"),
-    "the asset did not show the currency its offerings must be priced in",
-  );
+  const entityPage = await readPage(entityUrl);
+  assertShell(entityPage, entityUrl, tenantSlug, null, { here: entityName, back: [MENU.entities] });
+  assert(entityPage.includes(assetName), "the asset is not on its entity's page");
+  // THE ID THE PAGE ITSELF CARRIES, read the way every other step reads one: the card's link.
+  const assetId = idLinkedAs(entityPage, `${operatorAt}/assets/`, assetName);
+  const assetUrl = `${operatorAt}/assets/${assetId}`;
+  const offeringsUrl = `${assetUrl}?tab=offerings`;
+  const newOfferingUrl = `${assetUrl}/offerings/new`;
 
   // RULING 21 — THE CHAIN MINTS WHAT THE DOMAIN DECLARES, and a posted supply
   // is ignored BY CONSTRUCTION.
@@ -611,18 +703,20 @@ try {
   // The stray value is deliberately SMALL and legal. A malformed one would be
   // rejected by something, somewhere, and the test would pass without proving
   // anything; 1 is a number the old code would have happily minted.
-  // The id the page itself carries, read the way every other step reads one.
-  const assetId = optionValueByLabel(issuance, "assetId", assetName);
+  //
+  // ON THE ASSET'S OVERVIEW since desk chore 4 (§3): the owner's Tokenize, beside the panel's place.
+  const overview = await readPage(assetUrl);
+  assertShell(overview, assetUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
   const tokenizeDone = await submitForm(
-    issuance,
+    overview,
     cookie,
     { tokenizeAssetId: assetId, tokenizeSupply: "1" },
-    issuanceUrl,
-    { near: "Tokenize" },
+    assetUrl,
+    { near: 'name="tokenizeAssetId"' },
   );
   assert(
-    tokenizeDone.location.includes("msg=asset_tokenize_queued"),
-    `tokenize redirected to ${tokenizeDone.location}`,
+    tokenizeDone.location.includes("tab=overview") && tokenizeDone.location.includes("msg=asset_tokenize_queued"),
+    `tokenize redirected to ${tokenizeDone.location}, not the Overview with its banner`,
   );
 
   const [tokenizeJob] = await sql(
@@ -641,7 +735,7 @@ try {
   // if the input were still rendered and merely unread, which is a weaker
   // property: a rendered field invites a value nobody honours.
   assert(
-    !issuance.includes('name="tokenizeSupply"'),
+    !overview.includes('name="tokenizeSupply"'),
     "the tokenize form still renders a supply input — ruling 21 removes it, it does not ignore it",
   );
 
@@ -654,11 +748,13 @@ try {
   //
   // WHAT IT ACTUALLY PROVES, and why it earns its place: the refusal form is
   // rendered ONLY when a settlement is awaiting one, so without a planted row
-  // the section shows "None awaiting a verdict" and `assertActionsUnbound`
-  // never sees the form at all. Its server action's closure discipline would be
+  // the tab shows "None awaiting a verdict" and `assertActionsUnbound` never
+  // sees the form at all. Its server action's closure discipline would be
   // entirely unverified — and a bound action is the trap that has fired THREE
-  // times in this repo. `readIssuance()` runs that guard on every read, so the
-  // plant is what puts this form inside its reach.
+  // times in this repo. `readPage()` runs that guard on every read, so the
+  // plant is what puts this form inside its reach. ON THE ASSET'S SETTLEMENTS
+  // TAB since desk chore 4 (§3): the queue is per asset now.
+  const settlementsUrl = `${assetUrl}?tab=settlements`;
   const [smokeChainAsset] = await sql(
     `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
      select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
@@ -681,42 +777,43 @@ try {
       [smokeChainAsset.tenant_id, planted.id, "cd".repeat(32), "ef".repeat(32)],
     );
 
-    issuance = await readIssuance();
+    let settlements = await readPage(settlementsUrl);
+    assertShell(settlements, settlementsUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
     assert(
-      issuance.includes("Settlements raised by others"),
-      "the ingested-settlements section did not render",
+      settlements.includes("Settlements raised by others"),
+      "the ingested-settlements section did not render on the asset's Settlements tab",
     );
     // THE FORM ITSELF, not merely the heading. A section that renders its title
     // and no form would pass a heading check while offering the operator
     // nothing — and would keep the action out of the unbound guard's reach,
     // which is the whole reason this plant exists.
     assert(
-      issuance.includes('name="refuseSettlementId"'),
+      settlements.includes('name="refuseSettlementId"'),
       "the refusal form did not render for a settlement awaiting a verdict",
     );
     // AND IT SAYS WHO IS ON THE LEGS IN WORDS. Both parties here are strangers,
     // which is R2's whole case; an operator must be told that rather than shown
     // a raw key.
     assert(
-      issuance.includes("someone not on your books"),
+      settlements.includes("someone not on your books"),
       "the legs do not say, in plain words, that a party is not one of ours",
     );
-    log("✓ a stranger's settlement is listed, and the page offers its refusal");
+    log("✓ a stranger's settlement is listed on its asset's Settlements tab, and the tab offers its refusal");
 
     // KEPT, so the stale-form window below has genuinely stale markup to post.
     // Re-reading the page would produce markup that already carries the mark,
     // which is a different case and the easier one.
-    const beforeRefusal = issuance;
+    const beforeRefusal = settlements;
 
-    // Driven as a browser drives it — the hidden field travels from the markup,
-    // never supplied by this harness. A test that hands a form its own answer
-    // is asserting against itself.
-    const refusalDone = await submitForm(issuance, cookie, {}, issuanceUrl, {
+    // Driven as a browser drives it — the hidden fields travel from the markup,
+    // the asset beside the settlement, never supplied by this harness. A test
+    // that hands a form its own answer is asserting against itself.
+    const refusalDone = await submitForm(settlements, cookie, {}, settlementsUrl, {
       near: 'name="refuseSettlementId"',
     });
     assert(
-      refusalDone.location.includes("msg=settlement_refused"),
-      `refusing redirected to ${refusalDone.location}`,
+      refusalDone.location.includes("tab=settlements") && refusalDone.location.includes("msg=settlement_refused"),
+      `refusing redirected to ${refusalDone.location}, not the Settlements tab with its banner`,
     );
     const [verdict] = await sql(
       `select action, allowed, subject_id, ruleset_version from verdicts
@@ -742,13 +839,13 @@ try {
     // spoken) AND it now says our half is done, AND its form is gone — the mark
     // REPLACES the invitation, because an operator offered the same button
     // twice cannot tell whether the first press worked.
-    issuance = await readIssuance();
+    settlements = await readPage(settlementsUrl);
     assert(
-      issuance.includes("Refusal recorded"),
+      settlements.includes("Refusal recorded"),
       "a recorded refusal is not marked on the settlement it was recorded for",
     );
     assert(
-      !issuance.includes('name="refuseSettlementId"'),
+      !settlements.includes('name="refuseSettlementId"'),
       "the refusal form is still offered for a settlement already refused",
     );
 
@@ -756,7 +853,7 @@ try {
     // markup predates the fact. Driven from the EARLIER page, deliberately: a
     // form painted before the first click landed is exactly what an operator
     // holds in a second tab. It must say "already recorded" and converge.
-    const secondRefusal = await submitForm(beforeRefusal, cookie, {}, issuanceUrl, {
+    const secondRefusal = await submitForm(beforeRefusal, cookie, {}, settlementsUrl, {
       near: 'name="refuseSettlementId"',
     });
     assert(
@@ -776,8 +873,11 @@ try {
     log("✓ refusing twice converges — one verdict, one signature instruction");
   }
 
+  // THE COMPILER, on its own page beneath the library (desk chore 4, §4).
+  const rulesetForm = await readPage(newRulesetUrl);
+  assertShell(rulesetForm, newRulesetUrl, tenantSlug, null, { back: [MENU.rulesets] });
   const rulesetDone = await submitForm(
-    issuance,
+    rulesetForm,
     cookie,
     {
       label: `Professional only ${runId}`,
@@ -786,113 +886,128 @@ try {
       minInvestment: "500.00",
       maxInvestment: "100000.00",
     },
-    issuanceUrl,
-    // A field name, not the button label: "Compile" also appears in the
-    // section's hint text ABOVE this form, so the marker matched the asset
-    // form's action and submitted a ruleset to createAsset.
-    { near: 'name="label"' },
+    newRulesetUrl,
   );
   assert(
-    rulesetDone.location.includes("msg=ruleset_compiled"),
-    `compiling a ruleset redirected to ${rulesetDone.location}`,
+    rulesetDone.location.includes("msg=ruleset_compiled") && rulesetDone.location.split("?")[0].endsWith(rulesetsUrl),
+    `compiling a ruleset redirected to ${rulesetDone.location}, not the library with its banner`,
   );
 
-  issuance = await readIssuance();
+  let library = await readPage(rulesetsUrl);
+  assertShell(library, rulesetsUrl, tenantSlug, "rulesets");
   // AVAILABLE, not ACTIVE: compiling adds to the library and puts nothing in
   // force. Publishing is where a ruleset is chosen (ADR-0016).
-  assert(issuance.includes("AVAILABLE"), "the compiled ruleset is not shown as available");
+  assert(library.includes("AVAILABLE"), "the compiled ruleset is not shown as available");
   assert(
-    issuance.includes(`Professional only ${runId}`),
+    library.includes(`Professional only ${runId}`),
     "the ruleset's label is not shown — it is what makes the publish picker meaningful",
   );
   // The limits render through the currency registry, so this is also the
   // assertion that £5.00-style formatting is not string interpolation.
-  assert(issuance.includes("£500.00"), "the ruleset's minimum did not render as pounds");
+  assert(library.includes("£500.00"), "the ruleset's minimum did not render as pounds");
   // Grouped, because the reason for grouping was always what a person sees:
-  // this line sits beside "1,000,000 tokens", and ungrouped money next to
-  // grouped counts is how a six-figure limit gets misread on a stage.
-  assert(
-    issuance.includes("£100,000.00"),
-    "the ruleset's maximum did not render with thousands separators",
-  );
+  // ungrouped money next to grouped counts is how a six-figure limit gets
+  // misread on a stage.
+  assert(library.includes("£100,000.00"), "the ruleset's maximum did not render with thousands separators");
+  // NOT YET PINNED: nothing has published under it (the founder's ruling of 24 October).
+  assert(library.includes(">not yet pinned<"), "the library does not say the new version is not yet pinned");
 
-  // The other half of "a default is only honest when exactly one valid value
-  // exists": right here there IS exactly one asset and one marketplace, so the
-  // preselect states a fact and a placeholder would be ceremony. Asserted
-  // before the second of each is created below, because this is the only
-  // moment in the run when it can be.
-  for (const [field, placeholder] of [
-    ["legalEntityId", "Select an issuer…"],
-    ["assetId", "Select an asset…"],
-    ["marketplaceId", "Select a marketplace…"],
-  ]) {
-    assert(
-      !(selectMarkup(issuance, field) ?? "").includes(placeholder),
-      `${field} shows "${placeholder}" with only one option — there is no choice ` +
-        "to make, so demanding one is ceremony",
-    );
-  }
-  log("with one of each, all three pickers preselect rather than demand a choice");
+  // THE OFFERING FORM, beneath its asset (desk chore 4, §3): the asset fixed
+  // by the address — never a picker — and the marketplace a choice. The other
+  // half of "a default is only honest when exactly one valid value exists":
+  // right here there IS exactly one marketplace, so its preselect states a
+  // fact and a placeholder would be ceremony — asserted before a second exists
+  // below, because this is the only moment in the run when it can be.
+  let offeringForm = await readPage(newOfferingUrl);
+  assertShell(offeringForm, newOfferingUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
+  assert(!/<select[^>]*name="assetId"/.test(offeringForm), "the offering form still offers an asset picker");
+  assert(offeringForm.includes(`name="assetId" value="${assetId}"`), "the offering form does not carry its asset from the address");
+  assert(
+    !(selectMarkup(offeringForm, "marketplaceId") ?? "").includes("Select a marketplace…"),
+    'marketplaceId shows "Select a marketplace…" with only one option — there is no choice to make, so demanding one is ceremony',
+  );
+  log("with one marketplace its picker preselects; the issuer and the asset need no picker — the address fixes them");
 
   const offeringDone = await submitForm(
-    issuance,
+    offeringForm,
     cookie,
     {
-      assetId: optionValueByLabel(issuance, "assetId", assetName),
-      marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+      marketplaceId: optionValueByLabel(offeringForm, "marketplaceId", "Smoke Market"),
       name: offeringName,
       pricePerToken: "12.50",
       tokensOffered: "100000",
     },
-    issuanceUrl,
-    { near: "Draft offering" },
+    newOfferingUrl,
   );
   assert(
-    offeringDone.location.includes("msg=offering_created"),
-    `drafting an offering redirected to ${offeringDone.location}`,
+    offeringDone.location.includes("tab=offerings") && offeringDone.location.includes("msg=offering_created"),
+    `drafting an offering redirected to ${offeringDone.location}, not the Offerings tab with its banner`,
   );
 
-  issuance = await readIssuance();
-  assert(issuance.includes(offeringName), "the draft offering is not listed");
-  assert(issuance.includes("DRAFT"), "the offering is not shown as a draft");
+  let offeringsTab = await readPage(offeringsUrl);
+  assertShell(offeringsTab, offeringsUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
+  assert(offeringsTab.includes(offeringName), "the draft offering is not listed on its asset's Offerings tab");
+  // The pill says the status in the record's own lowercase word (desk chore 4).
+  assert(offeringsTab.includes(">draft<"), "the offering is not shown as a draft");
   // Entered as 12.50 pounds, stored as 1250 pence, rendered back through the
   // registry. Iron rule #1 and ADR-0011, visible on a page.
-  assert(issuance.includes("£12.50"), "the offering price did not render as pounds");
+  assert(offeringsTab.includes("£12.50"), "the offering price did not render as pounds");
 
   // Located by the hidden field unique to this form. The button's label is on
   // its own JSX line, so ">Publish<" never appears contiguously in the output —
   // and the offering's own id has to be posted anyway.
   const publishDone = await submitForm(
-    issuance,
+    offeringsTab,
     cookie,
     {
-      offeringId: offeringIdFrom(issuance),
+      offeringId: offeringIdFrom(offeringsTab),
       // Explicit, because publishing selects rather than inherits.
-      rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", `Professional only ${runId}`),
+      rulesetVersion: optionValueByLabel(offeringsTab, "rulesetVersion", `Professional only ${runId}`),
       // And the requirement beside it (SPEC-0005 W1): stated, as a person states it.
       mediatorRequired: "false",
       mediatorRequirementReason: "this tranche's regime asks for no review of a subscription",
     },
-    issuanceUrl,
+    offeringsUrl,
     { near: 'name="offeringId"' },
   );
   assert(
-    publishDone.location.includes("msg=offering_published"),
-    `publishing redirected to ${publishDone.location}`,
+    publishDone.location.includes("tab=offerings") && publishDone.location.includes("msg=offering_published"),
+    `publishing redirected to ${publishDone.location}, not the Offerings tab with its banner`,
   );
 
-  issuance = await readIssuance();
-  assert(issuance.includes("LIVE"), "the published offering is not shown as live");
-  // React separates adjacent text and interpolation with an empty HTML comment,
-  // so `ruleset {version}` reaches the wire as `ruleset <!-- -->2026-08-15.1`.
-  // Stripping those is the difference between asserting the rendered text and
+  offeringsTab = await readPage(offeringsUrl);
+  assert(offeringsTab.includes(">live<"), "the published offering is not shown as live");
+  // React separates adjacent text and interpolation with an empty HTML comment;
+  // stripping those is the difference between asserting the rendered text and
   // asserting React's serialisation.
-  const rendered = issuance.replace(/<!--\s*-->/g, "");
+  const rendered = offeringsTab.replace(/<!--\s*-->/g, "");
   assert(
     /ruleset \d{4}-\d{2}-\d{2}\.\d+/.test(rendered),
     "the live offering does not show the ruleset version it was published against",
   );
-  log("beat 3: entity -> asset -> ruleset -> offering, published and priced in pounds");
+  log("beat 3: entity -> asset -> ruleset -> offering, published and priced in pounds, each on its own page");
+
+  // RULESETS IN USE, on the Overview (the founder's ruling of 24 October): the
+  // version the live offering pins, a link to its entry in the library — the
+  // one cross-reference to a section's root the body may carry. And PINNED BY
+  // in the library, the other way: the offering, with its asset, a link beneath it.
+  {
+    const pinnedVersion = /ruleset (\d{4}-\d{2}-\d{2}\.\d+)/.exec(rendered)?.[1];
+    const inUse = await readPage(assetUrl);
+    assert(
+      inUse.includes(`href="${rulesetsUrl}#${pinnedVersion}"`),
+      `the Overview's Rulesets in use does not link the pinned version ${pinnedVersion} to its entry in the library`,
+    );
+    assertShell(inUse, assetUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
+    library = await readPage(rulesetsUrl);
+    assert(library.includes(`id="${pinnedVersion}"`), `the library's entry for ${pinnedVersion} is no anchor`);
+    assert(library.includes(">pinned by<"), "the library does not say who pins the version");
+    assert(
+      library.includes(asMarkup(`${offeringName} · ${assetName}`)),
+      "the library's pinned by does not name the offering with its asset",
+    );
+  }
+  log("Rulesets in use leads from the Overview to the library, and pinned by back beneath the asset (desk chore 4)");
 
   // 12a. ADR-0016's reason for existing, executed rather than described: one
   //      asset, two tranches, two investor classes. Under the old model this
@@ -900,9 +1015,8 @@ try {
   //      offering at once, so a professional round and a retail round could not
   //      coexist. It is also the demo's regulation-as-configuration moment.
   const widerLabel = `UK retail ${runId}`;
-  issuance = await readIssuance();
   await submitForm(
-    issuance,
+    await readPage(newRulesetUrl),
     cookie,
     {
       label: widerLabel,
@@ -911,42 +1025,39 @@ try {
       minInvestment: "100.00",
       maxInvestment: "5000.00",
     },
-    issuanceUrl,
-    { near: 'name="label"' },
+    newRulesetUrl,
   );
 
-  issuance = await readIssuance();
+  offeringForm = await readPage(newOfferingUrl);
   const secondOffering = await submitForm(
-    issuance,
+    offeringForm,
     cookie,
     {
-      assetId: optionValueByLabel(issuance, "assetId", assetName),
-      marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+      marketplaceId: optionValueByLabel(offeringForm, "marketplaceId", "Smoke Market"),
       name: `${offeringName} retail tranche`,
       pricePerToken: "12.50",
       tokensOffered: "50000",
     },
-    issuanceUrl,
-    { near: "Draft offering" },
+    newOfferingUrl,
   );
   assert(
     secondOffering.location.includes("msg=offering_created"),
     `drafting the second tranche redirected to ${secondOffering.location}`,
   );
 
-  issuance = await readIssuance();
+  offeringsTab = await readPage(offeringsUrl);
   const secondPublish = await submitForm(
-    issuance,
+    offeringsTab,
     cookie,
     {
-      offeringId: offeringIdFrom(issuance),
+      offeringId: offeringIdFrom(offeringsTab),
       // The OTHER ruleset. The whole point: two live offerings of one asset,
       // each pinned to different rules.
-      rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", widerLabel),
+      rulesetVersion: optionValueByLabel(offeringsTab, "rulesetVersion", widerLabel),
       mediatorRequired: "false",
       mediatorRequirementReason: "this tranche's regime asks for no review of a subscription",
     },
-    issuanceUrl,
+    offeringsUrl,
     { near: 'name="offeringId"' },
   );
   assert(
@@ -954,8 +1065,8 @@ try {
     `publishing the second tranche redirected to ${secondPublish.location}`,
   );
 
-  issuance = await readIssuance();
-  const pins = [...issuance.replace(/<!--\s*-->/g, "").matchAll(/ruleset (\d{4}-\d{2}-\d{2}\.\d+)/g)]
+  offeringsTab = await readPage(offeringsUrl);
+  const pins = [...offeringsTab.replace(/<!--\s*-->/g, "").matchAll(/ruleset (\d{4}-\d{2}-\d{2}\.\d+)/g)]
     .map((m) => m[1]);
   assert(
     new Set(pins).size === 2,
@@ -967,21 +1078,20 @@ try {
   // prove invisible. Without one, the "no draft reaches an investor" assertion
   // would pass against an empty set and say nothing.
   const draftName = `${offeringName} unpublished`;
+  offeringForm = await readPage(newOfferingUrl);
   await submitForm(
-    issuance,
+    offeringForm,
     cookie,
     {
-      assetId: optionValueByLabel(issuance, "assetId", assetName),
-      marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+      marketplaceId: optionValueByLabel(offeringForm, "marketplaceId", "Smoke Market"),
       name: draftName,
       pricePerToken: "12.50",
       tokensOffered: "1000",
     },
-    issuanceUrl,
-    { near: "Draft offering" },
+    newOfferingUrl,
   );
-  issuance = await readIssuance();
-  assert(issuance.includes(draftName), "the never-published draft was not created");
+  offeringsTab = await readPage(offeringsUrl);
+  assert(offeringsTab.includes(draftName), "the never-published draft was not created");
 
   // 12c. The library's archive/unarchive actions, driven for real — and the
   //      server console checked, because a page can return 200 while its render
@@ -989,52 +1099,52 @@ try {
   //      these buttons, and without the log check a broken action renders a
   //      button that silently does nothing.
   const beforeLibrary = output.length;
-  issuance = await readIssuance();
-  assertNoServerErrors(beforeLibrary, "rendering the issuance page with rulesets in the library");
+  library = await readPage(rulesetsUrl);
+  assertNoServerErrors(beforeLibrary, "rendering the ruleset library with versions in it");
 
   const archived = await submitForm(
-    issuance,
+    library,
     cookie,
-    { version: rulesetVersionFrom(issuance) },
-    issuanceUrl,
+    { version: rulesetVersionFrom(library) },
+    rulesetsUrl,
     { near: 'name="version"' },
   );
   assert(
-    archived.location.includes("msg=ruleset_archived"),
-    `archiving a ruleset redirected to ${archived.location}`,
+    archived.location.includes("msg=ruleset_archived") && archived.location.split("?")[0].endsWith(rulesetsUrl),
+    `archiving a ruleset redirected to ${archived.location}, not the library with its banner`,
   );
 
-  issuance = await readIssuance();
-  assert(issuance.includes("ARCHIVED"), "the archived ruleset is not shown as archived");
+  library = await readPage(rulesetsUrl);
+  assert(library.includes("ARCHIVED"), "the archived ruleset is not shown as archived");
 
   const unarchived = await submitForm(
-    issuance,
+    library,
     cookie,
-    { version: rulesetVersionFrom(issuance) },
-    issuanceUrl,
+    { version: rulesetVersionFrom(library) },
+    rulesetsUrl,
     { near: 'name="version"' },
   );
   assert(
     unarchived.location.includes("msg=ruleset_unarchived"),
     `unarchiving redirected to ${unarchived.location}`,
   );
-  log("a ruleset archives and unarchives, and the page renders without server errors");
+  log("a ruleset archives and unarchives, and the library renders without server errors");
 
   // 12b. A default is only honest when exactly one valid value exists.
   //
-  //      Everything above runs with one asset and one marketplace, where a
-  //      `<select>`'s preselect states a fact. Add a second of each and the
-  //      form would otherwise arrive already answered — with an answer that is
-  //      alphabetical accident, which `required` cannot refuse because
-  //      something is always selected. Submitting without looking would then
-  //      create an offering against the wrong asset, silently.
+  //      Everything above runs with one marketplace, where a `<select>`'s
+  //      preselect states a fact. Add a second and the form would otherwise
+  //      arrive already answered — with an answer that is alphabetical
+  //      accident, which `required` cannot refuse because something is always
+  //      selected. Submitting without looking would then make an offering on
+  //      the wrong venue, silently.
   //
-  //      Placed after the beat-3 assertions so nothing above depends on these
-  //      counts, and a second asset is the founder's off-script demo flourish
-  //      anyway: it has to just work.
+  //      A second asset and a second entity too, as before: they are the
+  //      founder's off-script flourish, and they have to just work — though
+  //      since desk chore 4 they face no picker, the address fixing both.
   const secondMarket = `smoke-market-2-${randomUUID().slice(0, 8)}`;
   await submitForm(
-    await (await fetch(`${ORIGIN}${marketplacesUrl}`, { headers: { cookie } })).text(),
+    await readNewMarketplace(),
     cookie,
     // NOT "Smoke Market Two". `optionValueByLabel` matches by SUBSTRING, and
     // "Smoke Market Two" contains "Smoke Market" — so a lookup meaning the
@@ -1043,28 +1153,19 @@ try {
     // with no offerings in it, and nothing noticed because the invite flow
     // works fine at an empty venue.
     { name: "Overflow Venue", venue: secondMarket, ...branding },
-    marketplacesUrl,
+    newMarketplaceUrl,
   );
 
-  issuance = await readIssuance();
-  await submitForm(
-    issuance,
+  const secondAsset = await submitForm(
+    await readPage(newAssetUrl),
     cookie,
-    {
-      legalEntityId: optionValueByLabel(issuance, "legalEntityId", entityName),
-      name: `${assetName} II`,
-      instrumentType: "bond_note",
-      totalSupply: "500000",
-    },
-    issuanceUrl,
-    { near: "Record asset" },
+    { name: `${assetName} II`, instrumentType: "bond_note", totalSupply: "500000" },
+    newAssetUrl,
   );
+  assert(secondAsset.location.includes("msg=asset_created"), `the second asset redirected to ${secondAsset.location}`);
 
-  // A second legal entity, so the issuer picker on the asset form faces the
-  // same choice the two offering pickers now do.
-  issuance = await readIssuance();
-  await submitForm(
-    issuance,
+  const secondEntity = await submitForm(
+    await readPage(newEntityUrl),
     cookie,
     {
       legalName: `${entityName} Two`,
@@ -1072,45 +1173,40 @@ try {
       jurisdiction: "GB",
       registrationRef: `SMOKE${runId}B`,
     },
-    issuanceUrl,
-    { near: "Record legal entity" },
+    newEntityUrl,
   );
+  assert(secondEntity.location.includes("msg=entity_created"), `the second entity redirected to ${secondEntity.location}`);
 
-  issuance = await readIssuance();
-  for (const [field, placeholder] of [
-    ["legalEntityId", "Select an issuer…"],
-    ["assetId", "Select an asset…"],
-    ["marketplaceId", "Select a marketplace…"],
+  for (const [url, label] of [
+    [newOfferingUrl, "the offering form"],
+    [newInvitationUrl, "the invitation form"],
   ]) {
-    const select = selectMarkup(issuance, field);
-    assert(select, `the ${field} select disappeared once a second value existed`);
+    const select = selectMarkup(await readPage(url), "marketplaceId");
+    assert(select, `${label}'s marketplace select disappeared once a second marketplace existed`);
     assert(
-      select.includes(placeholder),
-      `${field} has two values but no "${placeholder}" placeholder — the form ` +
+      select.includes("Select a marketplace…"),
+      `${label} has two marketplaces but no "Select a marketplace…" placeholder — the form ` +
         "arrives pre-answered with whichever option sorts first",
     );
     // The placeholder must be BOTH empty-valued and disabled: empty so
     // `required` rejects it, disabled so it cannot be chosen deliberately.
     assert(
       /<option[^>]*value=""[^>]*disabled|<option[^>]*disabled[^>]*value=""/.test(select),
-      `${field}'s placeholder is not both empty-valued and disabled, so \`required\` ` +
+      `${label}'s placeholder is not both empty-valued and disabled, so \`required\` ` +
         "would accept it as an answer",
     );
   }
-  log("with a second of each, all three pickers demand an explicit choice");
+  log("with a second marketplace both its pickers demand an explicit choice; the second asset and entity need none");
 
   // W3 — A SEAT INVITATION, END TO END (the brief's clicks 3–6; the order §2,
   // §4.6–4.7): minted by the owner from the asset's strip, the link shown once
   // by its route and never by the page, opened cold by an invitee who signs in
   // marked for the seat and lands on the asset holding it — no tenant made —
   // then a second use answered by its state, another address refused, a forged
-  // post refused, and the seat revoked. The asset's id is read off the
-  // issuance page's own select; the token is read off the cookie the action
-  // set, as the browser that minted it holds it — never supplied.
+  // post refused, and the seat revoked. The asset's id is the one its entity's
+  // card carried; the token is read off the cookie the action set, as the
+  // browser that minted it holds it — never supplied.
   {
-    const assetIdOf = optionValueByLabel(issuance, "assetId", assetName);
-    assert(assetIdOf, `the issuance page offers no option for ${assetName}`);
-    const assetUrl = `/o/${tenantSlug}/assets/${assetIdOf}`;
     const seatEmail = `smoke-seat-${runId.toLowerCase()}@example.com`;
     const stripOf = async (jar) => {
       const response = await fetch(`${ORIGIN}${assetUrl}`, { headers: { cookie: jar } });
@@ -1121,7 +1217,7 @@ try {
     };
 
     const before = await stripOf(cookie);
-    assertShell(before, assetUrl, tenantSlug, null);
+    assertShell(before, assetUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
     const invited = await submitForm(before, cookie, { email: seatEmail, role: "auditor" }, assetUrl, { near: SEAT.inviteTitle });
     assert(invited.location.endsWith(assetUrl), `inviting to a seat redirected to ${invited.location}, not the asset's page`);
     const linkCookie = cookieNamed(invited.cookies, "fiamora_seat_link");
@@ -1138,7 +1234,7 @@ try {
     assert(masked.includes('href="/o/seat-link"'), `${assetUrl} offers no way to the link's route`);
     {
       // THE SOURCE AS THE PAGE MEANS IT (P43, rule 19): markup and payload re-joined, Next's dev-only
-      // cookie-jar rows carved out exactly as for the issuance page's link (`pageSource`'s measurement) —
+      // cookie-jar rows carved out exactly as for the invitations page's link (`pageSource`'s measurement) —
       // so a token rendered into markup or serialised as a prop still fails. And the carve-out must not
       // have eaten the mask, or the negative is vacuous.
       const source = pageSource(masked, MODE);
@@ -1188,7 +1284,7 @@ try {
     assert((await tenantCount()) === tenantsBeforeSeat, "accepting a seat invitation provisioned a TENANT");
     const seated = await stripOf(seatSession);
     assert(seated.includes("Your seats: auditor"), "the invitee landed without the seat");
-    assertShell(seated, assetUrl, tenantSlug, null, { owner: false, asset: assetName });
+    assertShell(seated, assetUrl, tenantSlug, null, { owner: false, here: assetName });
     log("the invitee signs in marked for the seat, the redeem decides, and they land on the asset holding it — no tenant (W3)");
 
     // A SECOND USE, answered by its state; ANOTHER ADDRESS, refused — each on the chooser, nothing written.
@@ -1429,21 +1525,22 @@ try {
   //     they cannot: whether a real sign-in through real forms hands an invitee
   //     a tenant. That is invariant 1, and the failure mode is silent — a tenant
   //     appears and nothing complains.
-  issuance = await readIssuance();
+  //     On its own page beneath the operator's Invitations since desk chore 4 (§5).
+  const inviteForm = await readPage(newInvitationUrl);
+  assertShell(inviteForm, newInvitationUrl, tenantSlug, null, { back: [MENU.invitations] });
   const inviteEmail = `smoke-investor-${runId}@example.com`;
   const invited = await submitForm(
-    issuance,
+    inviteForm,
     cookie,
     {
       email: inviteEmail,
-      marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+      marketplaceId: optionValueByLabel(inviteForm, "marketplaceId", "Smoke Market"),
     },
-    issuanceUrl,
-    { near: 'id="inviteEmail"' },
+    newInvitationUrl,
   );
   assert(
-    invited.location.includes("msg=invite_created"),
-    `creating an invitation redirected to ${invited.location}`,
+    invited.location.includes("msg=invite_created") && invited.location.split("?")[0].endsWith(invitationsUrl),
+    `creating an invitation redirected to ${invited.location}, not the Invitations list with its banner`,
   );
 
   // 18a. THE REFUSAL SURVIVES ITS OWN TRY.
@@ -1461,11 +1558,10 @@ try {
   //      about.
   const unknownVenueCursor = output.length;
   const unknownVenue = await submitForm(
-    await readIssuance(),
+    await readPage(newInvitationUrl),
     cookie,
     { email: `smoke-unknown-venue-${runId}@example.com`, marketplaceId: randomUUID() },
-    issuanceUrl,
-    { near: 'id="inviteEmail"' },
+    newInvitationUrl,
   );
   assert(
     unknownVenue.location.includes("msg=invite_unknown_marketplace"),
@@ -1515,9 +1611,12 @@ try {
     html.includes("Copy this now") && html.includes(maskedTail) && html.includes("Copy link");
 
   const issuedPage = await (
-    await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie: `${cookie}; ${linkJar}` } })
+    await fetch(`${ORIGIN}${invitationsUrl}`, { headers: { cookie: `${cookie}; ${linkJar}` } })
   ).text();
-  assert(showsBox(issuedPage), "the issuance page did not show the issued link's box, mask and copy control");
+  assert(showsBox(issuedPage), "the Invitations page did not show the issued link's box, mask and copy control");
+  assertShell(issuedPage, invitationsUrl, tenantSlug, "invitations");
+  // AND THE INVITATION LISTED, in the seat invitations' words: pending, invited, and how long it has left (desk chore 4).
+  assert(issuedPage.includes(inviteEmail.toLowerCase()), "the Invitations page does not list the invitation it just showed the link of");
 
   // AND THE TOKEN IS NOWHERE IN THE SOURCE (rule 19). Not in the markup, and
   // not in the RSC payload as a prop to the copy control — a client component's
@@ -1528,9 +1627,9 @@ try {
   const issuedSource = pageSource(issuedPage, MODE);
   assert(
     !issuedSource.includes(token),
-    "the full invitation token reached the issuance page's source — masked on screen, published in the payload",
+    "the full invitation token reached the Invitations page's source — masked on screen, published in the payload",
   );
-  assert(!issuedSource.includes(link), "the full invitation link reached the issuance page's source");
+  assert(!issuedSource.includes(link), "the full invitation link reached the Invitations page's source");
   // The carve-out must not have eaten the box, or the negatives above are vacuous.
   assert(showsBox(issuedSource), "the dev cookie-jar carve-out removed more than cookie rows");
   if (MODE === "dev") {
@@ -1563,11 +1662,11 @@ try {
   const noSession = await fetch(linkRoute, { redirect: "manual" });
   assert(noSession.status === 401, `the link route answered ${noSession.status} to no session, expected 401`);
 
-  // AND it survives another section's flash message. That papercut is what
+  // AND it survives another page's flash message. That papercut is what
   // surfaced the whole defect: with one query-string slot, drafting an offering
   // destroyed the operator's only chance to copy the invitation.
   const clobbered = await (
-    await fetch(`${ORIGIN}${issuanceUrl}?msg=offering_created`, {
+    await fetch(`${ORIGIN}${invitationsUrl}?msg=offering_created`, {
       headers: { cookie: `${cookie}; ${linkJar}` },
     })
   ).text();
@@ -1580,11 +1679,11 @@ try {
   // `HttpOnly` stops a SCRIPT reading the cookie; it stops nothing setting one,
   // so a crafted value is exactly as reachable as the crafted `?link=` the old
   // check existed to refuse. An absolute URL is the case that matters: rendered
-  // unchecked, the operator's own issuance page would show an off-site address
+  // unchecked, the operator's own Invitations page would show an off-site address
   // in the place they have been trained to copy a link from.
   const phishing = `fiamora_invite_link=${encodeURIComponent("https://evil.example/phish")}`;
   const crafted = await (
-    await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie: `${cookie}; ${phishing}` } })
+    await fetch(`${ORIGIN}${invitationsUrl}`, { headers: { cookie: `${cookie}; ${phishing}` } })
   ).text();
   assert(
     !crafted.includes("Copy this now"),
@@ -1751,17 +1850,16 @@ try {
   //      sweep structurally cannot see the second, and a single check claiming
   //      both would be a guard that looks like coverage and is not.
   {
-    const hatchIssuance = await readIssuance();
+    const hatchForm = await readPage(newInvitationUrl);
     const hatchEmail = `smoke-hatch-${runId}@example.com`;
     const hatchInvite = await submitForm(
-      hatchIssuance,
+      hatchForm,
       cookie,
       {
         email: hatchEmail,
-        marketplaceId: optionValueByLabel(hatchIssuance, "marketplaceId", "Smoke Market"),
+        marketplaceId: optionValueByLabel(hatchForm, "marketplaceId", "Smoke Market"),
       },
-      issuanceUrl,
-      { near: 'id="inviteEmail"' },
+      newInvitationUrl,
     );
     const hatchLinkJar = cookieNamed(hatchInvite.cookies, "fiamora_invite_link").split(";")[0];
     const hatchLink = decodeURIComponent(hatchLinkJar.slice(hatchLinkJar.indexOf("=") + 1));
@@ -2196,7 +2294,7 @@ try {
     );
     // P39 — THE OPERATOR'S VOCABULARY NEVER REACHES THE INVESTOR, and the
     // vocabulary is READ FROM ITS ONE HOME rather than retyped here (rule 15):
-    // `CHAIN_STATUS_WORDS` in the issuance sections' shared.tsx, and the
+    // `CHAIN_STATUS_WORDS` in the desk's shared.tsx, and the
     // `SettlementState` union in the chain module's views. A sweep over a copied
     // list would agree with the copy forever, including about a fifth word.
     //
@@ -2258,13 +2356,22 @@ try {
     log("✓ an investor is told their settlement in plain words, and nothing more");
   }
 
-  // The OPERATOR's half: from the offering to its orders to the evidence chain.
-  const operatorOrders = await (
-    await fetch(`${ORIGIN}/o/${encodeURIComponent(tenantSlug)}/offerings/${orderRow.offering_id}`, { headers: { cookie } })
-  ).text();
+  // The OPERATOR's half: from the offering to its orders to the evidence chain
+  // — each beneath its asset since desk chore 4 (§2.5). THE OLD ADDRESSES are
+  // the chore's other two redirects: 308, to the same page beneath the asset,
+  // only after the page's own resolution (the offering under the desk, the
+  // reader admitted) — asserted by status and Location, never followed blind.
+  const movedOrders = await fetch(`${ORIGIN}${operatorAt}/offerings/${orderRow.offering_id}`, { headers: { cookie }, redirect: "manual" });
+  const offeringPageUrl = `${assetUrl}/offerings/${orderRow.offering_id}`;
+  assert(movedOrders.status === 308, `an offering's old address answered ${movedOrders.status}, not a permanent redirect`);
+  assert(
+    (movedOrders.headers.get("location") ?? "").endsWith(offeringPageUrl),
+    `an offering's old address redirected to ${movedOrders.headers.get("location") || "(nothing)"}, not ${offeringPageUrl}`,
+  );
+  const operatorOrders = await readPage(offeringPageUrl);
   assertNoServerErrors(operatorOrders, "the operator's order list");
-  assertShell(operatorOrders, "the operator's order list", tenantSlug, null);
-  log("an offering's orders wear the shell, every menu word a link, Issuance marked as the way back");
+  assertShell(operatorOrders, offeringPageUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
+  log("an offering's old address answers 308 beneath its asset; its orders wear the shell, the asset, its entity and Legal entities bold");
   // Lowercased, because that is what the page renders: `getOrCreateUserFromOidc`
   // normalises an address on the way in, so the stored value is not the string
   // this script typed. Asserting the typed form matched only when the run id
@@ -2274,9 +2381,17 @@ try {
     "the operator's order list did not name the investor who placed it",
   );
 
-  const evidence = await (
-    await fetch(`${ORIGIN}/o/${encodeURIComponent(tenantSlug)}/orders/${orderRow.id}`, { headers: { cookie } })
-  ).text();
+  const movedEvidence = await fetch(`${ORIGIN}${operatorAt}/orders/${orderRow.id}`, { headers: { cookie }, redirect: "manual" });
+  const evidenceUrl = `${assetUrl}/orders/${orderRow.id}`;
+  assert(movedEvidence.status === 308, `an order's old address answered ${movedEvidence.status}, not a permanent redirect`);
+  assert(
+    (movedEvidence.headers.get("location") ?? "").endsWith(evidenceUrl),
+    `an order's old address redirected to ${movedEvidence.headers.get("location") || "(nothing)"}, not ${evidenceUrl}`,
+  );
+  // AND THE ORDER LIST LINKS THE EVIDENCE BENEATH THE ASSET, never by the old address.
+  assert(operatorOrders.includes(`href="${evidenceUrl}"`), "the order list's Evidence does not link beneath the asset");
+  const evidence = await readPage(evidenceUrl);
+  assertShell(evidence, evidenceUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
   assertNoServerErrors(evidence, "the operator's evidence screen");
   assert(evidence.includes("Verdict"), "the evidence screen showed no verdict block");
   assert(evidence.includes("Allowed"), "the accepted order's verdict did not read as allowed");
@@ -2288,6 +2403,51 @@ try {
   );
   assert(evidence.includes("OrderAccepted"), "the evidence screen showed no event stream");
   log("the operator sees the whole evidence chain on one screen");
+
+  // THE STRANGER AT THE TREE'S PAGES (desk chore 4, the order §8): the second
+  // operator's person — no standing at this operator — at every page the split
+  // made, and at the two old addresses that resolve before they redirect. Each
+  // answers 404 with its segment's one sentence and draws no menu: a person
+  // with no standing is shown nothing of an operator (W3 §2). The tree's pages
+  // say the operator pages' sentence, each segment its own; the asset page
+  // keeps the Desk's (C1a), whatever tab is asked for. And `/issuance` decides
+  // nothing — it sends anyone signed in to the list, which refuses.
+  {
+    const refusedAt = [
+      [entitiesUrl, ownerOrAdminOnly],
+      [newEntityUrl, ownerOrAdminOnly],
+      [entityUrl, ownerOrAdminOnly],
+      [newAssetUrl, ownerOrAdminOnly],
+      [rulesetsUrl, ownerOrAdminOnly],
+      [newRulesetUrl, ownerOrAdminOnly],
+      [marketplacesUrl, ownerOrAdminOnly],
+      [newMarketplaceUrl, ownerOrAdminOnly],
+      [invitationsUrl, ownerOrAdminOnly],
+      [newInvitationUrl, ownerOrAdminOnly],
+      [assetUrl, noSeatHere],
+      [`${assetUrl}?tab=settlements`, noSeatHere],
+      [newOfferingUrl, ownerOrAdminOnly],
+      [offeringPageUrl, ownerOrAdminOnly],
+      [evidenceUrl, ownerOrAdminOnly],
+      [`${operatorAt}/offerings/${orderRow.offering_id}`, ownerOrAdminOnly],
+      [`${operatorAt}/orders/${orderRow.id}`, ownerOrAdminOnly],
+    ];
+    for (const [url, sentence] of refusedAt) {
+      const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie: other }, redirect: "manual" });
+      const html = await response.text();
+      assert(response.status === 404, `${url} answered ${response.status} to a person with no standing there`);
+      assert(sourceSays(html, sentence), `${url} did not say its one sentence to a person with no standing`);
+      assert(!drawsMenu(html), `${url} drew the shell for a person with no standing`);
+      const source = pageSource(html, MODE);
+      assert(!source.includes(entityName) && !source.includes(assetName), `${url} named this operator's entity or asset to a stranger`);
+    }
+    const retired = await fetch(`${ORIGIN}${operatorAt}/issuance`, { headers: { cookie: other }, redirect: "manual" });
+    assert(
+      retired.status === 308 && new URL(retired.headers.get("location") ?? "", ORIGIN).pathname === entitiesUrl,
+      `${operatorAt}/issuance answered ${retired.status} → ${retired.headers.get("location") || "(nothing)"} to a stranger, not 308 to the list`,
+    );
+    log(`a stranger at the tree's ${refusedAt.length} pages reads each one sentence, 404, no menu; /issuance sends them to the list (desk chore 4)`);
+  }
 
   /* ---- B26 / demo beat 5: the refusal, and its evidence -------------------- */
 
@@ -2391,40 +2551,34 @@ try {
     const reviewedName = `${offeringName} reviewed tranche`;
     const reviewReason = "every subscription to this tranche is reviewed by its mediator";
 
-    issuance = await readIssuance();
-    // THE ASSET THIS RUN TOKENIZED, chosen by its id: two assets carry its name
-    // as a prefix by now, and a label lookup matches by substring.
-    assert(
-      (selectMarkup(issuance, "assetId") ?? "").includes(`value="${assetId}"`),
-      "the draft form does not offer the asset this run tokenized",
-    );
+    // THE ASSET THIS RUN TOKENIZED, fixed by the form page's address — its own id in the hidden field.
+    const reviewedForm = await readPage(newOfferingUrl);
+    assert(reviewedForm.includes(`name="assetId" value="${assetId}"`), "the draft form is not the asset this run tokenized");
     const drafted = await submitForm(
-      issuance,
+      reviewedForm,
       cookie,
       {
-        assetId,
-        marketplaceId: optionValueByLabel(issuance, "marketplaceId", "Smoke Market"),
+        marketplaceId: optionValueByLabel(reviewedForm, "marketplaceId", "Smoke Market"),
         name: reviewedName,
         pricePerToken: "12.50",
         tokensOffered: "1000",
       },
-      issuanceUrl,
-      { near: "Draft offering" },
+      newOfferingUrl,
     );
     assert(drafted.location.includes("msg=offering_created"), `drafting the reviewed tranche redirected to ${drafted.location}`);
     const [reviewed] = await sql(`select id from offerings where name = $1`, [reviewedName]);
     assert(reviewed, "the reviewed tranche's draft is not in the database");
 
-    issuance = await readIssuance();
+    const reviewedTab = await readPage(offeringsUrl);
     const published = await submitForm(
-      issuance,
+      reviewedTab,
       cookie,
       {
-        rulesetVersion: optionValueByLabel(issuance, "rulesetVersion", `Professional only ${runId}`),
+        rulesetVersion: optionValueByLabel(reviewedTab, "rulesetVersion", `Professional only ${runId}`),
         mediatorRequired: "true",
         mediatorRequirementReason: reviewReason,
       },
-      issuanceUrl,
+      offeringsUrl,
       // THE DRAFT'S OWN FORM, by its own id: the never-published draft above
       // carries a publish form too.
       { near: `name="offeringId" value="${reviewed.id}"` },
@@ -2484,8 +2638,8 @@ try {
     const strangerAwaiting = await fetch(`${ORIGIN}${deskUrl}`, { headers: { cookie: other }, redirect: "manual" });
     const strangerAwaitingHtml = await strangerAwaiting.text();
     assert(strangerAwaiting.status === 404, `${deskUrl} answered ${strangerAwaiting.status} to a person with no standing there`);
-    assert(strangerAwaitingHtml.includes(asMarkup(noSeatHere)), `${deskUrl} did not say the one sentence to a stranger`);
-    assert(!strangerAwaitingHtml.includes('aria-label="Menu"'), `${deskUrl} drew the shell for a stranger`);
+    assert(sourceSays(strangerAwaitingHtml, noSeatHere), `${deskUrl} did not say the one sentence to a stranger`);
+    assert(!drawsMenu(strangerAwaitingHtml), `${deskUrl} drew the shell for a stranger`);
     log("a stranger at the Desk reads its one sentence, 404, and no menu (W3)");
 
     // WHAT THE GATEWAY WOULD WRITE, planted: the settlement `settle` raises,
@@ -2861,16 +3015,15 @@ try {
     const invitedAddress = `smoke-refused-invitee-${runId}@example.com`;
     const wrongAddress = `smoke-refused-other-${runId}@example.com`;
 
-    const refusalIssuance = await readIssuance();
+    const refusalForm = await readPage(newInvitationUrl);
     const refusalInvite = await submitForm(
-      refusalIssuance,
+      refusalForm,
       cookie,
       {
         email: invitedAddress,
-        marketplaceId: optionValueByLabel(refusalIssuance, "marketplaceId", "Smoke Market"),
+        marketplaceId: optionValueByLabel(refusalForm, "marketplaceId", "Smoke Market"),
       },
-      issuanceUrl,
-      { near: 'id="inviteEmail"' },
+      newInvitationUrl,
     );
     const refusalLinkJar = cookieNamed(refusalInvite.cookies, "fiamora_invite_link").split(";")[0];
     const refusalLink = decodeURIComponent(
@@ -3189,10 +3342,10 @@ function assertNoServerErrors(from, context) {
 
 
 
-/** The offering id carried by the publish form's hidden field. */
+/** The offering id carried by the first publish form's hidden field — the Offerings tab's first draft. */
 function offeringIdFrom(html) {
   const match = html.match(/name="offeringId" value="([0-9a-f-]{36})"/);
-  if (!match) throw new Error("no publish form on the issuance page");
+  if (!match) throw new Error("no publish form on the Offerings tab");
   return match[1];
 }
 
@@ -3214,7 +3367,7 @@ function offeringIdFrom(html) {
 /** The version carried by the first archive/unarchive form on the page. */
 function rulesetVersionFrom(html) {
   const match = html.match(/name="version" value="([^"]+)"/);
-  if (!match) throw new Error("no archive/unarchive form on the issuance page");
+  if (!match) throw new Error("no archive/unarchive form in the library");
   return match[1];
 }
 

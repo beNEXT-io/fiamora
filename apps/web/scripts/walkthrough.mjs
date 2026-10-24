@@ -49,7 +49,7 @@ import {
   assert,
   assertActionsUnbound,
   createHarness,
-  optionValueByLabel,
+  idLinkedAs,
 } from "./_harness.mjs";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
@@ -273,22 +273,28 @@ try {
   }
   const runIdOf = resumed ? resumed.name.slice(-8) : runId;
   const { cookie, location: landing } = await signInAs(`walkthrough-${runIdOf.toLowerCase()}@fiamora.test`);
-  // THE ISSUANCE PAGE IS THE OPERATOR'S, beside the desk sign-in landed on
-  // (desk chore 1): a stranger is provisioned an operator and lands on its desk,
-  // and a resumed run's person lands on the same one.
+  // THE OPERATOR'S PAGES sit beside the desk sign-in landed on (desk chore 1):
+  // a stranger is provisioned an operator and lands on its desk, and a resumed
+  // run's person lands on the same one. Each act on the page where its noun
+  // sits since desk chore 4 — the entity's form, the asset's beneath its
+  // entity, Tokenize and the panel on the asset's Overview.
   const landedDesk = /\/o\/([^/?#]+)\/desk$/.exec(landing ?? "");
   assert(landedDesk, `sign-in landed on ${landing || "(nothing)"}, not a desk`);
-  const issuanceUrl = `/o/${landedDesk[1]}/issuance`;
-  let issuance;
+  const operatorAt = `/o/${landedDesk[1]}`;
+  const entitiesUrl = `${operatorAt}/entities`;
+  /** A page of the operator's, read as the owner — and swept for a bound action on every read. */
+  const readPage = async (url) => {
+    const html = await (await fetch(`${ORIGIN}${url}`, { headers: { cookie } })).text();
+    assertActionsUnbound(html, url);
+    return html;
+  };
   let asset;
   let mark3;
   if (!resumed) {
     // The legacy branch that posted the old root's form when this page was
-    // missing its sections is gone (desk chore 1, addendum 1 item 24): the
-    // owner's issuance page always renders them, and the branch was dead.
-    issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-    assert(issuance.includes("Legal entities"), "the issuance page did not render");
-    assertActionsUnbound(issuance, issuanceUrl);
+    // missing its sections is gone (desk chore 1, addendum 1 item 24).
+    const entityForm = await readPage(`${entitiesUrl}/new`);
+    assert(entityForm.includes("Record legal entity"), "the legal entity's form page did not render");
     log(`✓ signed in, tenant ready`);
 
     // ── MARK 1 ──────────────────────────────────────────────────────────────
@@ -300,7 +306,7 @@ try {
     // ── 1 · a NEW legal entity, chain-silent ────────────────────────────────
     beat("1 ·", "a new legal entity — and the chain stays silent");
     const entityDone = await submitForm(
-      issuance,
+      entityForm,
       cookie,
       {
         legalName: entityName,
@@ -308,15 +314,15 @@ try {
         jurisdiction: "GB",
         registrationRef: `WALK${runId}`,
       },
-      issuanceUrl,
-      { near: "Record legal entity" },
+      `${entitiesUrl}/new`,
     );
     assert(
       entityDone.location.includes("msg=entity_created"),
       `creating a legal entity redirected to ${entityDone.location}`,
     );
-    issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-    assert(issuance.includes(entityName), "the legal entity is not listed");
+    const entities = await readPage(entitiesUrl);
+    assert(entities.includes(entityName), "the legal entity is not listed");
+    const entityUrl = `${entitiesUrl}/${idLinkedAs(entities, `${entitiesUrl}/`, entityName)}`;
     log(`created ${entityName}`);
     assertSilent("creating a legal entity", mark1, signerState(), rows1, await chainRowCounts());
 
@@ -324,24 +330,22 @@ try {
     beat("2 ·", "a new asset — and the chain stays silent");
     const mark2 = signerState();
     const rows2 = await chainRowCounts();
+    // THE ISSUER IS THE ENTITY IN THE ADDRESS: the form carries it hidden, never a picker.
     const assetDone = await submitForm(
-      issuance,
+      await readPage(`${entityUrl}/assets/new`),
       cookie,
       {
-        legalEntityId: optionValueByLabel(issuance, "legalEntityId", entityName),
         name: assetName,
         instrumentType: "equity_share",
         totalSupply: String(SUPPLY),
       },
-      issuanceUrl,
-      { near: "Record asset" },
+      `${entityUrl}/assets/new`,
     );
     assert(
       assetDone.location.includes("msg=asset_created"),
       `creating an asset redirected to ${assetDone.location}`,
     );
-    issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-    assert(issuance.includes(assetName), "the asset is not listed");
+    assert((await readPage(entityUrl)).includes(assetName), "the asset is not on its entity's page");
     log(`created ${assetName}`);
     assertSilent("creating an asset", mark2, signerState(), rows2, await chainRowCounts());
 
@@ -361,11 +365,11 @@ try {
     // script chose. A harness that supplied the number under test would be
     // asserting against itself.
     const tokenizeDone = await submitForm(
-      issuance,
+      await readPage(`${operatorAt}/assets/${asset.id}`),
       cookie,
       { tokenizeAssetId: asset.id },
-      issuanceUrl,
-      { near: "Tokenize" },
+      `${operatorAt}/assets/${asset.id}`,
+      { near: 'name="tokenizeAssetId"' },
     );
     assert(
       tokenizeDone.location.includes("msg=asset_tokenize_queued"),
@@ -450,7 +454,6 @@ try {
       log(`resuming the burst: draining job ${job.id} (${job.state}) — the persisted id makes this safe`);
       gateway(["drain-once", job.id]);
     }
-    issuance = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
   }
 
   // ── 4 · the evidence, and what the panel shows ──────────────────────────
@@ -541,8 +544,8 @@ try {
 
   // THE PANEL ITSELF, rendered. Everything above is the database; this is what
   // the founder will look at.
-  const panel = await (await fetch(`${ORIGIN}${issuanceUrl}`, { headers: { cookie } })).text();
-  assertActionsUnbound(panel, issuanceUrl);
+  // ON THE ASSET'S OVERVIEW since desk chore 4, where the panel lives for a tokenised asset.
+  const panel = await readPage(`${operatorAt}/assets/${asset.id}`);
   for (const [what, needle] of [
     ["the neutral code", chainAsset.code],
     ["the on-chain asset id", String(chainAsset.on_chain_asset_id)],
