@@ -1,35 +1,31 @@
 import { ASSET_WORDS } from "./words";
 
-/** One step of a crumb trail: a link, or — the last, the page itself — plain text. */
+/** One step of a crumb trail: an ancestor of the page, and the way to it. */
 export interface Crumb {
   text: string;
-  href?: string;
+  href: string;
 }
 
 /**
- * THE CRUMB TRAIL the operator's own pages draw under the desk's header (desk
- * chore 1, §2): *Desk › Issuance*, *Desk › Marketplaces*, *Desk › Issuance ›
- * the offering*, and for a seat-only issuer *Desk › the asset › the
- * offering*. The asset page's *Desk › asset* has the same shape and keeps its
- * own (C1c); the shell with crumbs on every page is W3's.
+ * THE CRUMB TRAIL (desk chore 1, §2; desk chore 3, §5 and addendum 1): the
+ * page's ANCESTORS below its section in the side menu, every step a link,
+ * joined by `›`. The page's own name is never a step: it appears once, as the
+ * page's heading, beneath the trail. An empty trail — a page directly beneath
+ * its section — draws nothing.
  *
- * PLAIN ANCHORS, as the chooser and the desk use: a full navigation, and
- * nothing for a test that renders the page as a function to stand in for. The
- * step that is the page itself is text, not a link to where the reader is.
+ * PLAIN ANCHORS, as the menu uses: a full navigation, and nothing for a test
+ * that renders the page as a function to stand in for.
  */
 export function Crumbs({ trail }: { trail: readonly Crumb[] }) {
+  if (trail.length === 0) return null;
   return (
     <nav aria-label="Breadcrumb" className="text-sm text-neutral-600">
       {trail.map((crumb, index) => (
-        <span key={`${index}-${crumb.text}`}>
+        <span key={`${index}-${crumb.href}`}>
           {index > 0 ? ` ${ASSET_WORDS.crumb} ` : null}
-          {crumb.href ? (
-            <a href={crumb.href} className="underline underline-offset-4">
-              {crumb.text}
-            </a>
-          ) : (
-            <span className="font-semibold text-neutral-900">{crumb.text}</span>
-          )}
+          <a href={crumb.href} className="underline underline-offset-4">
+            {crumb.text}
+          </a>
         </span>
       ))}
     </nav>

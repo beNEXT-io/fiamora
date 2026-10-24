@@ -122,13 +122,29 @@ const asMarkup = (text) => text.replaceAll("&", "&amp;").replaceAll("'", "&#x27;
 /** The chooser's empty state, and the operator pages' one refusal (desk chore 1). */
 const chooserNothing = sentenceFrom("../src/app/o/_components/words.ts", /^ {2}nothing: "([^"]+)",$/m);
 const ownerOrAdminOnly = sentenceFrom("../src/modules/platform/index.ts", /^export const OWNER_OR_ADMIN_ONLY = "([^"]+)";$/m);
-/** The shell's row (W3 §4.2), read from the words' home: Desk · Inbox, then Issuance · Marketplaces. */
-const ROW = {
+/** The side menu's words (desk chore 3 §2), read from the words' home: Desk, then Issuance and Marketplaces. */
+const MENU = {
   desk: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}desk: "([^"]+)",$/m),
-  inbox: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}inbox: "([^"]+)",$/m),
   issuance: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}issuance: "([^"]+)",$/m),
   marketplaces: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}marketplaces: "([^"]+)",$/m),
 };
+/** The menu's other words (desk chore 3 §2, §4): a seat holder's section, the profile block's label, its tick. */
+const SHELL = {
+  yourAssets: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}yourAssets: "([^"]+)",$/m),
+  profile: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}profile: "([^"]+)",$/m),
+  tick: sentenceFrom("../src/app/o/_components/words.ts", /^export const PROFILE_TICK = "([^"]+)";$/m),
+};
+/**
+ * THE ACT-LINKS (desk chore 3 §8): the only links a page's body may carry to
+ * a menu page — each the way to where an act lives, not wayfinding. The
+ * strangers' line on the Desk, the Issue tab's link to the issuance page, the
+ * issuance page's way to create a marketplace first. Read from their homes.
+ */
+const ACT_LINKS = [
+  sentenceFrom("../src/app/o/_components/words.ts", /^ {2}strangers: "([^"]+)",$/m),
+  sentenceFrom("../src/app/o/_components/words.ts", /ASSET_WORDS = \{[\s\S]*?\n {2}issuance: "([^"]+)",$/m),
+  sentenceFrom("../src/app/o/[slug]/issuance/_components/offering-section.tsx", /^\s*(Back to marketplaces)$/m),
+];
 const noSeatHere = sentenceFrom("../src/modules/platform/index.ts", /^export const NO_SEAT_HERE = "([^"]+)";$/m);
 /** The Inbox's sentence for nothing waiting (W3), read from its own map — `nothing:` alone is the chooser's too. */
 const inboxNothing = sentenceFrom("../src/app/o/_components/words.ts", /INBOX_WORDS = \{\n {2}nothing: "([^"]+)",$/m);
@@ -144,33 +160,68 @@ const SEAT = {
   ownerOnly: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_owner_only: "([^"]+)",$/m),
 };
 
+/** A string as a regular expression matches it, literally. */
+const literally = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /**
- * THE SHELL (W3 §4.1–4.2), read over HTTP, where it is a fact: the middleware
- * hands the layout the request's pathname and `cache()` shares one desk read
- * between the layout and the page — neither of which a test that calls the
- * layout as a function can see. One header (one Sign out), and the row: the
- * page's own word as text, every other word a plain anchor. `current` is null
- * on a page off the row (an asset, an offering, an order).
+ * THE SHELL (W3 §4.1; desk chore 3 §1–§4, §8), read over HTTP, where it is a
+ * fact: the middleware hands the layout the request's pathname and `cache()`
+ * shares one desk read between the layout and the page — neither of which a
+ * test that calls the layout as a function can see.
+ *
+ * The side menu, `<nav aria-label="Menu">`, with the profile block at its top
+ * and the one Sign out inside it; the page's own word as text, every other
+ * word a plain anchor; *Desk* carrying the count above zero. `current` is null
+ * on a page beneath a section (an asset, an offering, an order), where the
+ * owner's *Issuance* stays a link marked as the way back. A seat holder's menu
+ * has *Your assets* instead of the operator's two pages — `asset` names the
+ * one marked, on its own page.
+ *
+ * AND THE BODY: no link from the page to another menu page, save the
+ * act-links — the menu is the way between them.
  */
-function assertShell(html, url, slug, current, { owner = true, awaiting = 0 } = {}) {
+function assertShell(html, url, slug, current, { owner = true, awaiting = 0, asset = null } = {}) {
   const signOuts = html.match(/action="\/api\/auth\/sign-out"/g) ?? [];
   assert(signOuts.length === 1, `${url}: ${signOuts.length} Sign out forms on the page, not the shell's one`);
-  for (const [page, plain] of Object.entries(ROW)) {
-    // THE COUNT RIDES THE INBOX'S WORD, the design page's `Inbox · n`, above zero only.
-    const word = page === "inbox" && awaiting > 0 ? `${plain} · ${awaiting}` : plain;
-    const linked = new RegExp(`<a [^>]*href="/o/${slug}/${page}"[^>]*>${word}</a>`).test(html);
-    // A SEAT HOLDER'S ROW stops at Inbox: the operator's two pages would refuse them.
-    if (!owner && (page === "issuance" || page === "marketplaces")) {
-      assert(!linked, `${url}: the row offers ${word} to a person who is not the owner or an admin`);
+  const start = html.indexOf('<nav aria-label="Menu"');
+  assert(start >= 0, `${url}: no side menu`);
+  const end = html.indexOf("</nav>", start) + "</nav>".length;
+  const menu = html.slice(start, end);
+  assert(new RegExp(`<summary[^>]*aria-label="${SHELL.profile}"`).test(menu), `${url}: the menu has no profile block`);
+  assert(menu.includes('action="/api/auth/sign-out"'), `${url}: the one Sign out is not the menu's`);
+  for (const [page, plain] of Object.entries(MENU)) {
+    // THE COUNT RIDES THE DESK'S WORD, `Desk · n`, above zero only.
+    const word = page === "desk" && awaiting > 0 ? `${plain} · ${awaiting}` : plain;
+    const anchor = new RegExp(`<a [^>]*href="/o/${slug}/${page}"[^>]*>${literally(word)}</a>`).exec(menu);
+    // A SEAT HOLDER'S MENU has no Issuance and no Marketplaces: those two pages would refuse them.
+    if (!owner && page !== "desk") {
+      assert(!menu.includes(`href="/o/${slug}/${page}"`), `${url}: the menu offers ${word} to a person who is not the owner or an admin`);
       continue;
     }
     if (page === current) {
-      assert(!linked, `${url}: the row links ${word}, the page it is on`);
-      assert(new RegExp(`aria-current="page"[^>]*>${word}</span>`).test(html), `${url}: the row does not mark ${word} as the page it is on`);
+      assert(anchor === null, `${url}: the menu links ${word}, the page it is on`);
+      assert(new RegExp(`aria-current="page"[^>]*>${literally(word)}</span>`).test(menu), `${url}: the menu does not mark ${word} as the page it is on`);
     } else {
-      assert(linked, `${url}: the row carries no link to ${word}`);
+      assert(anchor !== null, `${url}: the menu carries no link to ${word}`);
+      if (owner && page === "issuance" && current === null) {
+        assert(anchor[0].includes('aria-current="true"'), `${url}: beneath Issuance, the menu does not mark Issuance as the way back`);
+      }
     }
   }
+  if (!owner) {
+    assert(menu.includes(`>${SHELL.yourAssets}<`), `${url}: a seat holder's menu has no ${SHELL.yourAssets}`);
+    if (asset !== null) {
+      assert(
+        new RegExp(`aria-current="page"[^>]*>${literally(asMarkup(asset))}</span>`).test(menu),
+        `${url}: the menu does not mark ${asset} as the page it is on`,
+      );
+    }
+  }
+  const strays = [...html.slice(end).matchAll(new RegExp(`<a [^>]*href="/o/${slug}/(desk|issuance|marketplaces)(?:[?#][^"]*)?"[^>]*>([\\s\\S]*?)</a>`, "g"))]
+    .filter((match) => match[1] !== current)
+    .map((match) => match[2].replace(/<[^>]+>/g, "").replaceAll("&#x27;", "'").replaceAll("&amp;", "&").trim())
+    .filter((text) => !ACT_LINKS.some((act) => text.startsWith(act)));
+  assert(strays.length === 0, `${url}: the page's body links to another menu page — ${JSON.stringify(strays)}`);
 }
 
 const log = (message) => console.log(`  ${message}`);
@@ -322,7 +373,23 @@ try {
   assert(deskHtml.includes(">smoke<"), `${deskUrl} did not name the provisioned operator`);
   log("the desk renders the identity under the provisioned operator");
   assertShell(deskHtml, deskUrl, tenantSlug, "desk");
-  log("the desk wears the shell (W3): one header, the owner's row, Desk its current word");
+  log("the desk wears the shell: the side menu, the owner's sections, Desk its current word (W3; desk chore 3)");
+  // THE PROFILE BLOCK'S OPERATORS (desk chore 3 §4, §8): every operator the
+  // person stands in, this one text and ticked, every other a plain anchor to
+  // its Desk. The rows sit in the markup whether the block is open or not —
+  // `smoke:webkit` opens it by its summary; here they are read.
+  {
+    const block = deskHtml.slice(deskHtml.indexOf("<details"), deskHtml.indexOf("</details>"));
+    const ticked = [...block.matchAll(/aria-current="true"[^>]*>([^<]*)</g)].map((match) => match[1]);
+    const others = [...block.matchAll(/<a [^>]*href="([^"]*)"/g)].map((match) => match[1]);
+    assert(
+      ticked.length === 1 && ticked[0] === `smoke ${SHELL.tick}`,
+      `${deskUrl}: the profile block ticks ${JSON.stringify(ticked)}, not this operator alone`,
+    );
+    // This run's person stands in the one operator it provisioned: no other row.
+    assert(others.length === 0, `${deskUrl}: the profile block lists operators the person does not stand in: ${JSON.stringify(others)}`);
+    log("the profile block lists the operators the person stands in — this one, ticked (desk chore 3)");
+  }
   // 7. Create a marketplace through the form, exactly as a browser with no
   //    JavaScript would (SPEC-0001 step 6) — on the operator's marketplaces
   //    page, under the desk since desk chore 1. The server action is reachable
@@ -417,9 +484,9 @@ try {
   const strangerHtml = await strangerAtDesk.text();
   assert(strangerAtDesk.status === 404, `${deskUrl} answered ${strangerAtDesk.status} to a person with no standing there`);
   assert(strangerHtml.includes(asMarkup(noSeatHere)), `${deskUrl} did not say the one sentence to a person with no standing`);
-  assert(!strangerHtml.includes('action="/api/auth/sign-out"'), `${deskUrl} drew the shell's header for a person with no standing`);
+  assert(!strangerHtml.includes('action="/api/auth/sign-out"'), `${deskUrl} drew the shell's menu for a person with no standing`);
   assert(!strangerHtml.includes(">smoke<"), `${deskUrl} named its operator to a person with no standing`);
-  log("a person with no standing at a desk reads its one sentence, 404, and no header (W3)");
+  log("a person with no standing at a desk reads its one sentence, 404, and no menu (W3)");
 
   // 10. Unvalidated query params must not reach an object index — `__proto__`
   //     and `toString` both 500'd the page before they were parsed.
@@ -1120,7 +1187,7 @@ try {
     assert((await tenantCount()) === tenantsBeforeSeat, "accepting a seat invitation provisioned a TENANT");
     const seated = await stripOf(seatSession);
     assert(seated.includes("Your seats: auditor"), "the invitee landed without the seat");
-    assertShell(seated, assetUrl, tenantSlug, null, { owner: false });
+    assertShell(seated, assetUrl, tenantSlug, null, { owner: false, asset: assetName });
     log("the invitee signs in marked for the seat, the redeem decides, and they land on the asset holding it — no tenant (W3)");
 
     // A SECOND USE, answered by its state; ANOTHER ADDRESS, refused — each on the chooser, nothing written.
@@ -2196,7 +2263,7 @@ try {
   ).text();
   assertNoServerErrors(operatorOrders, "the operator's order list");
   assertShell(operatorOrders, "the operator's order list", tenantSlug, null);
-  log("an offering's orders wear the shell, every word of the row a link");
+  log("an offering's orders wear the shell, every menu word a link, Issuance marked as the way back");
   // Lowercased, because that is what the page renders: `getOrCreateUserFromOidc`
   // normalises an address on the way in, so the stored value is not the string
   // this script typed. Asserting the typed form matched only when the run id
@@ -2390,27 +2457,35 @@ try {
     assert(referred?.outcome === "referred", `the order on a tranche that requires a mediator was not referred: ${JSON.stringify(referred)}`);
     log("a tranche published as requiring a mediator refers the order placed on it");
 
-    // W3 — THE INBOX, EMPTY: the owner mediates nothing yet, so nothing waits;
-    // the shell's row marks the Inbox as the page it is on, and counts nothing.
-    const inboxUrl = `/o/${tenantSlug}/inbox`;
-    const readInbox = async () => {
-      const response = await fetch(`${ORIGIN}${inboxUrl}`, { headers: { cookie } });
-      assert(response.status === 200, `${inboxUrl} answered ${response.status}`);
+    // W3, ON THE DESK SINCE DESK CHORE 3 — WHAT AWAITS YOU, EMPTY: the owner
+    // mediates nothing yet, so nothing waits; the menu marks the Desk as the
+    // page it is on, and counts nothing.
+    const readAwaiting = async () => {
+      const response = await fetch(`${ORIGIN}${deskUrl}`, { headers: { cookie } });
+      assert(response.status === 200, `${deskUrl} answered ${response.status}`);
       const html = await response.text();
-      assertNoServerErrors(html, inboxUrl);
+      assertNoServerErrors(html, deskUrl);
       return html;
     };
-    const empty = await readInbox();
-    assert(empty.includes(asMarkup(inboxNothing)), `${inboxUrl} did not say nothing is waiting`);
-    assertShell(empty, inboxUrl, tenantSlug, "inbox");
-    log("the Inbox, empty: nothing is waiting, and the row counts nothing (W3)");
-    // …AND TO A PERSON WITH NO STANDING AT THE OPERATOR, the desk's one sentence, 404, and no header.
-    const strangerInbox = await fetch(`${ORIGIN}${inboxUrl}`, { headers: { cookie: other }, redirect: "manual" });
-    const strangerInboxHtml = await strangerInbox.text();
-    assert(strangerInbox.status === 404, `${inboxUrl} answered ${strangerInbox.status} to a person with no standing there`);
-    assert(strangerInboxHtml.includes(asMarkup(noSeatHere)), `${inboxUrl} did not say the one sentence to a stranger`);
-    assert(!strangerInboxHtml.includes('action="/api/auth/sign-out"'), `${inboxUrl} drew the shell for a stranger`);
-    log("a stranger at the Inbox reads the desk's one sentence, 404, and no header (W3)");
+    const empty = await readAwaiting();
+    assert(empty.includes(asMarkup(inboxNothing)), `${deskUrl} did not say nothing is waiting`);
+    assertShell(empty, deskUrl, tenantSlug, "desk");
+    log("the Desk, nothing awaiting: it says so, and the menu counts nothing (W3; desk chore 3)");
+    // THE INBOX'S OLD ADDRESS, a permanent redirect to the Desk — for anyone signed in; the Desk decides the rest.
+    const inboxUrl = `/o/${tenantSlug}/inbox`;
+    for (const jar of [cookie, other]) {
+      const moved = await fetch(`${ORIGIN}${inboxUrl}`, { headers: { cookie: jar }, redirect: "manual" });
+      assert(moved.status === 308, `${inboxUrl} answered ${moved.status}, not a permanent redirect`);
+      assert(new URL(moved.headers.get("location") ?? "", ORIGIN).pathname === deskUrl, `${inboxUrl} sent the reader to ${moved.headers.get("location")}, not the Desk`);
+    }
+    log("/inbox redirects to the Desk, permanently — 308, whoever asks (desk chore 3)");
+    // …AND TO A PERSON WITH NO STANDING AT THE OPERATOR, the desk's one sentence, 404, and no menu.
+    const strangerAwaiting = await fetch(`${ORIGIN}${deskUrl}`, { headers: { cookie: other }, redirect: "manual" });
+    const strangerAwaitingHtml = await strangerAwaiting.text();
+    assert(strangerAwaiting.status === 404, `${deskUrl} answered ${strangerAwaiting.status} to a person with no standing there`);
+    assert(strangerAwaitingHtml.includes(asMarkup(noSeatHere)), `${deskUrl} did not say the one sentence to a stranger`);
+    assert(!strangerAwaitingHtml.includes('aria-label="Menu"'), `${deskUrl} drew the shell for a stranger`);
+    log("a stranger at the Desk reads its one sentence, 404, and no menu (W3)");
 
     // WHAT THE GATEWAY WOULD WRITE, planted: the settlement `settle` raises,
     // pending and carrying no verdict. And the seat: this run's issuer, made the
@@ -2437,14 +2512,15 @@ try {
     assertActionsUnbound(caseHtml, caseUrl);
     log("✓ a referred case's file offers the act, and its forms carry their action id");
 
-    // W3 — THE INBOX, FULL: the referred case is the owner's to decide now, a
-    // row linking to its case file, and the row counts it on every page.
-    const full = await readInbox();
-    assert(full.includes(`?tab=mediate&amp;case=${planted.id}`), `${inboxUrl} does not list the referred case`);
-    assert(!full.includes(asMarkup(inboxNothing)), `${inboxUrl} says nothing is waiting beside a waiting case`);
-    assertShell(full, inboxUrl, tenantSlug, "inbox", { awaiting: 1 });
-    assertShell(await (await fetch(`${ORIGIN}${deskUrl}`, { headers: { cookie } })).text(), deskUrl, tenantSlug, "desk", { awaiting: 1 });
-    log("the Inbox, full: the referred case listed, a link to its file, and Inbox · 1 on every page (W3)");
+    // W3, ON THE DESK — WHAT AWAITS YOU, ONE CASE: the referred case is the
+    // owner's to decide now, a row linking to its case file, and the menu
+    // counts it on every page.
+    const full = await readAwaiting();
+    assert(full.includes(`?tab=mediate&amp;case=${planted.id}`), `${deskUrl} does not list the referred case`);
+    assert(!full.includes(asMarkup(inboxNothing)), `${deskUrl} says nothing is waiting beside a waiting case`);
+    assertShell(full, deskUrl, tenantSlug, "desk", { awaiting: 1 });
+    assertShell(await (await fetch(`${ORIGIN}${marketplacesUrl}`, { headers: { cookie } })).text(), marketplacesUrl, tenantSlug, "marketplaces", { awaiting: 1 });
+    log("the Desk, one case awaiting: listed, a link to its file, and Desk · 1 on every page (W3; desk chore 3)");
 
     // A HOLD, DRIVEN as a browser drives it: the operator, the asset, the case
     // and the act travel from the markup; the reason and the hours are chosen.
@@ -2479,11 +2555,22 @@ try {
       near: 'name="act" value="affirm"',
     });
     assert(affirmed.location === `${caseUrl}&msg=affirmed`, `affirming the case redirected to ${affirmed.location}`);
-    // DECIDED, THE CASE LEAVES THE INBOX AND THE COUNT (W3): nothing is waiting again.
-    const decidedInbox = await readInbox();
-    assert(!decidedInbox.includes(planted.id) && decidedInbox.includes(asMarkup(inboxNothing)), `${inboxUrl} still lists a decided case`);
-    assertShell(decidedInbox, inboxUrl, tenantSlug, "inbox");
-    log("decided, the case leaves the Inbox and the count (W3)");
+    // DECIDED, THE CASE LEAVES WHAT AWAITS AND THE COUNT (W3): nothing is waiting again.
+    // R-30 (desk chore 3, commit 0): TWO ASSERTIONS, EACH NAMED. Run 38622532731
+    // attempt 2 failed the joined one and could not say which half missed; the
+    // first now prints the cases the Desk still lists when it fails.
+    const decided = await readAwaiting();
+    const listed = [...new Set([...decided.matchAll(/case=([0-9a-f-]{36})/g)].map((match) => match[1]))];
+    assert(
+      !decided.includes(planted.id),
+      `${deskUrl} still lists the decided case ${planted.id} — the cases it lists: ${JSON.stringify(listed)}`,
+    );
+    assert(
+      decided.includes(asMarkup(inboxNothing)),
+      `${deskUrl} no longer lists the decided case, but does not say nothing is waiting`,
+    );
+    assertShell(decided, deskUrl, tenantSlug, "desk");
+    log("decided, the case leaves the Desk's queue and the count (W3; desk chore 3)");
     await sql(`delete from chain_jobs where kind = 'mediate' and settlement_id = $1`, [planted.id]);
     const owing = await (await fetch(`${ORIGIN}${caseUrl}`, { headers: { cookie } })).text();
     assert(owing.includes('name="act" value="complete"'), "a decision that still owes its raise offered no way to complete it");

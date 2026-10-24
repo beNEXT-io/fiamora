@@ -17,6 +17,11 @@
  *   fragment of two or three words (*shown once*, *withdrawn by*) is not a
  *   sentence.
  *
+ * DESK CHORE 3 (the order §2, §4, §6): the shell's words follow the side menu
+ * — the three section labels, the profile block's label, *Operator* and
+ * *Sign out* — and `SHELL_WORDS.inbox` goes with the Inbox; the Desk's two
+ * headings, `DESK_WORDS`, join the words read by name.
+ *
  * ASKED OF GIT'S OWN LIST (rule 15, rule 32), the walk pinned by a sentinel.
  * Red until the pages that read the words exist; green at commit 6.
  */
@@ -25,7 +30,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { REPO_ROOT, code } from "@/test/source-scan";
-import { AUDIT_WORDS, INBOX_WORDS, SEAT_WORDS, SHELL_WORDS } from "../_components/words";
+import { AUDIT_WORDS, DESK_WORDS, INBOX_WORDS, SEAT_WORDS, SHELL_WORDS } from "../_components/words";
 
 const HOME = "apps/web/src/app/o/_components/words.ts";
 
@@ -42,7 +47,16 @@ function readers(): { file: string; text: string }[] {
 
 describe("W3 (i) — the words: one home, read from it, typed nowhere else", () => {
   it("holds the brief's and the order's sentences, verbatim", () => {
-    expect(SHELL_WORDS).toEqual({ desk: "Desk", inbox: "Inbox" });
+    expect(SHELL_WORDS).toEqual({
+      desk: "Desk",
+      issuanceSection: "Issuance",
+      marketplacesSection: "Marketplaces",
+      yourAssets: "Your assets",
+      operator: "Operator",
+      signOut: "Sign out",
+      profile: "Profile",
+    });
+    expect(DESK_WORDS).toEqual({ awaiting: "Awaiting you", seats: "Your seats, by asset" });
     expect(INBOX_WORDS).toEqual({
       nothing: "nothing is waiting for you",
       invitations: "seat invitations pending",
@@ -81,6 +95,7 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
     const unread = [
       ...Object.keys(SHELL_WORDS).map((key) => `SHELL_WORDS.${key}`),
       ...Object.keys(INBOX_WORDS).map((key) => `INBOX_WORDS.${key}`),
+      ...Object.keys(DESK_WORDS).map((key) => `DESK_WORDS.${key}`),
       ...Object.keys(SEAT_WORDS)
         .filter((key) => !key.startsWith("seat_"))
         .map((key) => `SEAT_WORDS.${key}`),

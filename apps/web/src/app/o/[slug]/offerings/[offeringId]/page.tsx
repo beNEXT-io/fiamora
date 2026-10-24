@@ -3,8 +3,8 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import { listOrdersForOffering } from "@/modules/platform";
-import { OfferingCrumbs, deskAt, offeringAt } from "../../../_components/offering-desk";
-import { issuanceAt } from "../../../_components/operator-form";
+import { deskAt, offeringAt, offeringTrail } from "../../../_components/offering-desk";
+import { PageHeader } from "../../../_components/page-header";
 import { ISSUER_WORDS } from "../../../_components/words";
 
 /**
@@ -17,6 +17,10 @@ import { ISSUER_WORDS } from "../../../_components/words";
  * with no authority attached: an id belonging to another tenant reads nothing
  * under the desk and lands on `notFound()`, as every refusal does. An admitted
  * reader's offering with no orders is a page that says so (addendum 1, item 8).
+ *
+ * ITS HEAD (desk chore 3, §5; addendum 1): the offering's name, once; for
+ * the issuer seat the crumb *the asset* above it, a link, for the owner or an
+ * admin none — the offering sits one level below Issuance in their menu. *Orders* is a section beneath.
  *
  * A route rather than a section on the issuance page: this is a list per
  * offering, and the issuance page is already five sections about creating
@@ -43,13 +47,8 @@ export default async function OfferingOrdersPage({
 
   return (
     <main className="flex flex-col gap-4">
-      <OfferingCrumbs at={at} offeringId={offeringId} />
-      {at.holdsOperator ? (
-        <a href={issuanceAt(at.operator.slug)} className="text-sm underline underline-offset-4">
-          ← Issuance
-        </a>
-      ) : null}
-      <h1 className="text-2xl font-semibold tracking-tight">Orders</h1>
+      <PageHeader crumb={offeringTrail(at, offeringId, "offering")} title={at.offering.name} />
+      <h2 className="text-lg font-semibold tracking-tight">Orders</h2>
       {page.rows.length === 0 ? <p className="text-sm text-neutral-600">{ISSUER_WORDS.noOrders}</p> : null}
 
       <ul className="flex flex-col gap-2 text-sm">

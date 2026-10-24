@@ -4,14 +4,15 @@ import {
   type DeskOffering,
   type DeskOperator,
   DeskRefusal,
+  listDeskCards,
+  listStanding,
   ownsOrAdministers,
   readDeskOperator,
   readOffering,
   resolveDesk,
 } from "@/modules/platform";
-import { Crumbs } from "./crumbs";
-import { admitted, issuanceAt } from "./operator-form";
-import { ASSET_WORDS, ISSUER_WORDS } from "./words";
+import type { Crumb } from "./crumbs";
+import { admitted } from "./operator-form";
 
 /**
  * THE TWO ORDERS PAGES' COMMON GROUND (desk chore 1): an offering's orders and
@@ -39,6 +40,23 @@ export const deskAt = cache(async (userId: string, slug: string): Promise<Desk |
     throw cause;
   }),
 );
+
+/**
+ * THE PERSON'S STANDING, ONCE PER REQUEST (desk chore 3, §1): the profile
+ * block's operators, read by the shell on every page under the slug —
+ * `listStanding` reads the person's own rows under `withUser`, then each
+ * operator under its own context. Memoised as `deskAt` is, by the user id.
+ */
+export const standingAt = cache((userId: string) => listStanding(userId));
+
+/**
+ * THE DESK'S CARDS, ONCE PER REQUEST (desk chore 3, §1): the shell's YOUR
+ * ASSETS and the Desk page's cards are one read. Keyed by the desk ITSELF —
+ * `cache` compares arguments by identity, and `deskAt` hands the layout and
+ * the page the same object within a request, so the second call is the
+ * first's answer. `listDeskCards` reads nothing but the desk it is given.
+ */
+export const deskCardsAt = cache((desk: Desk) => listDeskCards(desk));
 
 /** What an admitted reader's orders page is drawn from. */
 export interface OfferingAt {
@@ -69,24 +87,26 @@ export async function offeringAt(desk: Desk, offeringId: string): Promise<Offeri
   };
 }
 
+/** Which of the two orders pages a trail leads to: an offering's own, or one of its orders. */
+export type OfferingPage = "offering" | "order";
+
 /**
- * *Desk › Issuance › the offering* for the owner or an admin; *Desk › the
- * asset › the offering* for the issuer seat, to whom the issuance page would
- * say no. On an order's page the offering is a link and the order follows.
+ * THE PAGE'S ANCESTORS BELOW ITS SECTION (desk chore 3, §5 and addendum 1),
+ * which the page's header takes as its crumb — every step a link, and never
+ * the page itself, whose name is its heading. For the owner or an admin an
+ * offering sits beneath Issuance in the menu, so an offering's page has no
+ * ancestor there (`[]`, no crumb) and an order's has its offering. For the
+ * issuer seat, whose menu has no Issuance and whose YOUR ASSETS the layout
+ * cannot mark here, the asset leads: the asset on an offering's page, the
+ * asset and the offering on an order's.
+ *
+ * It replaces desk chore 1's `OfferingCrumbs`, which drew *Desk › Issuance ›*
+ * or *Desk › the asset ›* ahead of the page's own name: the header draws the
+ * trail now, and the name once, as the title.
  */
-export function OfferingCrumbs({ at, offeringId, order }: { at: OfferingAt; offeringId: string; order?: string }) {
-  return (
-    <Crumbs
-      trail={[
-        { text: ASSET_WORDS.desk, href: `${at.operatorAt}/desk` },
-        at.holdsOperator
-          ? { text: ISSUER_WORDS.issuance, href: issuanceAt(at.operator.slug) }
-          : { text: at.offering.assetName, href: `${at.operatorAt}/assets/${at.offering.assetId}` },
-        order === undefined
-          ? { text: at.offering.name }
-          : { text: at.offering.name, href: `${at.operatorAt}/offerings/${offeringId}` },
-        ...(order === undefined ? [] : [{ text: order }]),
-      ]}
-    />
-  );
+export function offeringTrail(at: OfferingAt, offeringId: string, page: OfferingPage): Crumb[] {
+  const asset: Crumb[] = at.holdsOperator
+    ? []
+    : [{ text: at.offering.assetName, href: `${at.operatorAt}/assets/${at.offering.assetId}` }];
+  return page === "order" ? [...asset, { text: at.offering.name, href: `${at.operatorAt}/offerings/${offeringId}` }] : asset;
 }

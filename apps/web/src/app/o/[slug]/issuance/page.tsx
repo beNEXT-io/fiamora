@@ -19,12 +19,12 @@ import {
   refuseIngestedSettlement,
   SettlementNotRefusableError,
 } from "@/modules/platform";
-import { Crumbs } from "../../_components/crumbs";
 import { IngestedSection } from "../../_components/ingested-section";
 import { deskAt } from "../../_components/offering-desk";
-import { issuanceAt, issuanceRefused, marketplacesAt, operatorFrom } from "../../_components/operator-form";
+import { PageHeader } from "../../_components/page-header";
+import { issuanceAt, issuanceRefused, operatorFrom } from "../../_components/operator-form";
 import { Banner, issuanceSearchParams } from "../../_components/shared";
-import { ASSET_WORDS, ISSUER_WORDS } from "../../_components/words";
+import { ISSUER_WORDS } from "../../_components/words";
 import { AssetSection } from "./_components/asset-section";
 import { ClearFlash } from "./_components/clear-flash";
 import { ChainSeam } from "@/modules/chain";
@@ -38,7 +38,7 @@ import { RulesetSection } from "./_components/ruleset-section";
  *
  * UNDER THE DESK SINCE DESK CHORE 1: `/o/[slug]/issuance`, the operator the
  * URL names, for its owner or an admin (`deskAt`, then `ownsOrAdministers`),
- * under the shell's header and row (W3) and the crumb *Desk › Issuance*. Every section is handed the
+ * beside the shell's menu, its own heading and no crumb (desk chore 3). Every section is handed the
  * operator's slug for its forms' hidden field; every action reads it back
  * from the form and proves it again (`operator-form.ts`). The sections' reads
  * and words did not change.
@@ -228,17 +228,10 @@ export default async function IssuancePage({
 
   return (
     <main className="flex flex-col gap-6">
-      {/* THE CRUMB; the header and the row are the shell's (W3). The way to
-          the marketplaces kept — a PLAIN ANCHOR, so the shell runs again
-          (a soft navigation would leave its row stale; the order §2). */}
-      <Crumbs
-        trail={[{ text: ASSET_WORDS.desk, href: `/o/${encodeURIComponent(operator.slug)}/desk` }, { text: ISSUER_WORDS.issuance }]}
-      />
-      <p className="text-sm">
-        <a href={marketplacesAt(operator.slug)} className="underline underline-offset-4">
-          {ISSUER_WORDS.marketplaces}
-        </a>
-      </p>
+      {/* THE PAGE'S HEAD (desk chore 3, §5): its title and nothing above it —
+          Issuance is a section of the menu, so no crumb stands between them,
+          and the way to the Desk and the Marketplaces is the menu's. */}
+      <PageHeader title={ISSUER_WORDS.issuance} />
 
       {msg === "no_tenant" || msg === "failed" ? <Banner code={msg} /> : null}
       {/* SHOWN ONCE (P41): the banner has rendered from `msg` by the time this

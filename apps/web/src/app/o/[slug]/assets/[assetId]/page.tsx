@@ -27,6 +27,7 @@ import { actOnAudit, actOnCase, actOnSeats } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { ChainPanel } from "../../../_components/chain-panel";
 import { deskAt } from "../../../_components/offering-desk";
+import { PageHeader } from "../../../_components/page-header";
 import { MediateTab } from "../../../_components/mediate-tab";
 import { issuanceAt } from "../../../_components/operator-form";
 import {
@@ -52,7 +53,8 @@ import {
 } from "../../../_components/words";
 
 /**
- * An asset's page (SPEC-0005 C1c; charter I-1): crumbs Desk › asset, a strip
+ * An asset's page (SPEC-0005 C1c; charter I-1): its name and card line as
+ * its heading (desk chore 3 — no crumb, the menu is the way back), a strip
  * of who holds which seat on it, and three tabs — Issue · Mediate · Audit —
  * each live only where the person holds that seat and a ghost that says *no
  * seat* where they do not; a link hides and shows the ghosts. The Issue tab
@@ -265,13 +267,10 @@ export default async function AssetPage({
   return (
     <main className="flex max-w-xl flex-col gap-4">
 
-      <nav aria-label="Breadcrumb" className="text-sm text-neutral-600">
-        <a href={`/o/${encodeURIComponent(operator.slug)}/desk`} className="underline underline-offset-4">
-          {ASSET_WORDS.desk}
-        </a>
-        {` ${ASSET_WORDS.crumb} `}
-        <span className="font-semibold text-neutral-900">{asset.name}</span>
-      </nav>
+      {/* THE PAGE'S HEAD (desk chore 3, §5): the asset's name, the Desk's card
+          line beneath it — no crumb: the way back is the menu's, Issuance
+          marked for the owner or an admin, the asset's own word for a seat. */}
+      <PageHeader title={asset.name} facts={cardLine(asset)} />
 
       {/* WHAT THE ACT CAME BACK TO (W1), on whichever tab opened: a seat elsewhere on the asset reads its refusal too. */}
       {message ? (

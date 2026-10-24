@@ -39,6 +39,7 @@ import type {
   InboxInvitation,
   InboxRow,
   MediationRow,
+  MembershipRole,
   OperatorStanding,
   SeatRole,
   StripInvitation,
@@ -49,6 +50,15 @@ import type {
 /** The charter's sentence (SPEC-0005 §1, the brief's click 3): what decides a desk. */
 export const DESK_SENTENCE =
   "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
+
+/**
+ * THE DESK'S TWO HEADINGS (desk chore 3, §6): what awaits the person — the
+ * Inbox's queue, moved onto the Desk — and then their seats, the cards.
+ */
+export const DESK_WORDS = {
+  awaiting: "Awaiting you",
+  seats: "Your seats, by asset",
+} as const;
 
 export const CARD_WORDS = {
   supply: "supply",
@@ -97,15 +107,26 @@ export const ASSET_WORDS = {
 } as const;
 
 /**
- * THE SHELL'S ROW (SPEC-0005 W3 §4.1–4.2): *Desk · Inbox* for everyone with
- * standing, *Issuance · Marketplaces* after them for the owner or an admin —
- * those two are `ISSUER_WORDS`', and *Desk* is the crumb's own word, read
- * rather than typed again.
+ * THE SHELL'S WORDS (W3's row; desk chore 3's side menu, §2 and §4): *Desk*
+ * for everyone with standing — the crumb's own word, read rather than typed
+ * again — and the section labels: *Issuance* and *Marketplaces* for the owner
+ * or an admin (the words beneath them are `ISSUER_WORDS`'), *Your assets* for
+ * everyone else. The profile block's words: its summary's label, the
+ * operators' heading and *Sign out*, written here once (moved from
+ * `desk-header.tsx`). W3's *Inbox* went with the Inbox, which the Desk absorbed.
  */
 export const SHELL_WORDS = {
   desk: ASSET_WORDS.desk,
-  inbox: "Inbox",
+  issuanceSection: "Issuance",
+  marketplacesSection: "Marketplaces",
+  yourAssets: "Your assets",
+  operator: "Operator",
+  signOut: "Sign out",
+  profile: "Profile",
 } as const;
+
+/** The tick beside the operator the person is in, in the profile block's list (desk chore 3, §4). */
+export const PROFILE_TICK = "✓";
 
 /**
  * THE INBOX'S WORDS (W3 §4.8–4.9). A row is the Mediate tab's own line with
@@ -826,6 +847,17 @@ export function offeringLine(offering: AssetOffering): string {
   if (requirement.kind === "not-required") return `${line} · mediator: not required — "${requirement.reason}"`;
   const pinned = requirement.pin ? ` by ${requirement.pin.by}, ${stamp(requirement.pin.at)} UTC` : "";
   return `${line} · mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
+}
+
+/**
+ * THE PROFILE BLOCK'S ROLE HERE (desk chore 3, §4): *owner* or *admin* from
+ * the membership; otherwise the seat roles the cards carry, once each, in the
+ * pills' order; and for a member who holds no seat, the membership's own word.
+ */
+export function profileRole(membership: MembershipRole | null, cards: readonly Pick<DeskCard, "roles">[]): string {
+  if (membership === "owner" || membership === "admin") return membership;
+  const held = ROLE_ORDER.filter((role) => cards.some((card) => card.roles.includes(role)));
+  return held.length > 0 ? held.join(" · ") : (membership ?? "");
 }
 
 /** A chooser row's line: the membership, then the seats by role — or "no seat". */

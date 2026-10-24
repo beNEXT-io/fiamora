@@ -5,7 +5,8 @@ import { getSession } from "@/auth";
 import { readVerdict } from "@/modules/compliance";
 import { assertCurrency, formatMoney, readPostingGroup, readStream } from "@/modules/ledger";
 import { orderAcceptedReference, orderRefusedReference, readOrderForOperator } from "@/modules/platform";
-import { OfferingCrumbs, deskAt, offeringAt } from "../../../_components/offering-desk";
+import { deskAt, offeringAt, offeringTrail } from "../../../_components/offering-desk";
+import { PageHeader } from "../../../_components/page-header";
 import { ISSUER_WORDS } from "../../../_components/words";
 
 /**
@@ -28,8 +29,10 @@ import { ISSUER_WORDS } from "../../../_components/words";
  * offering's asset read under it too (`readOffering`); and the reader the
  * owner, an admin, or the issuer seat on that asset (`admitted`). A foreign,
  * missing or ill-formed `orderId`, and every refusal, is the one
- * `notFound()`. Its crumb by what the reader holds, as the offering's page:
- * *Desk › Issuance* or *Desk › the asset*, then the offering, then the order.
+ * `notFound()`. Its crumb is its ancestors by what the reader holds
+ * (`offeringTrail`, desk chore 3 and its addendum 1): *the offering*, or *the
+ * asset › the offering*, each a link — and the order's own words once, as the
+ * title.
  *
  * A RETURNED ORDER SHOWS BOTH GROUPS (SPEC-0005 W1, addendum 4 #2): a person's
  * refusal after acceptance posts the acceptance's mirror under
@@ -95,23 +98,16 @@ export default async function OrderEvidencePage({
 
   const money = (amount: bigint) =>
     formatMoney({ amount, currency: assertCurrency(order.currency) });
+  const title = `${order.tokens.toString()} ${ISSUER_WORDS.tokens} · ${order.createdAt.toISOString().slice(0, 10)}`;
 
   return (
     <main className="flex flex-col gap-6">
-      <OfferingCrumbs
-        at={at}
-        offeringId={order.offeringId}
-        order={`${order.tokens.toString()} ${ISSUER_WORDS.tokens} · ${order.createdAt.toISOString().slice(0, 10)}`}
-      />
-      <a
-        href={`${at.operatorAt}/offerings/${order.offeringId}`}
-        className="text-sm underline underline-offset-4"
-      >
-        ← Orders
-      </a>
+      {/* THE PAGE'S HEAD (desk chore 3, §5; addendum 1): the order's own words
+          as its title, once, its status in a pill beside them; above, its
+          ancestors by what the reader holds. The facts beneath, unchanged. */}
+      <PageHeader crumb={offeringTrail(at, order.offeringId, "order")} title={title} status={order.status} />
 
       <section className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">{order.status}</h1>
         <p className="text-sm text-neutral-600">
           {order.offeringName} · {order.investorEmail}
         </p>
