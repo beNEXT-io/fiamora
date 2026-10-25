@@ -880,12 +880,20 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
         const [only, ...rest] = actionForms(html);
         expect(rest, person).toEqual([]);
         expect(hidden(only as string), person).toEqual({ slug: SLUG.here, offeringId: OFFERING.draft, assetId: ASSET.x });
-        // THE SHELF: the available versions, and never the archived one (ADR-0016).
+        // THE SHELF: the available versions, read from the database at this test's state — the compiler's block above adds one —
+        // and never the archived one (ADR-0016).
+        const { rows: shelf } = await owner.query<{ version: string }>(`select version from rulesets where tenant_id = $1 and status = 'available'`, [
+          TENANT.here,
+        ]);
         const offered = [...(only as string).matchAll(/<option[^>]*value="([^"]+)"/g)].map((m) => m[1]).sort();
-        expect(offered, person).toEqual([RULESET.professional.version, RULESET.unpinned.version].sort());
+        expect(offered, person).toEqual(shelf.map((row) => row.version).sort());
+        expect(offered, person).toEqual(expect.arrayContaining([RULESET.professional.version, RULESET.unpinned.version]));
+        expect(offered, person).not.toContain(RULESET.shelved.version);
         expect(only, person).toMatch(/<input[^>]*type="radio"[^>]*name="mediatorRequired"[^>]*value="true"/);
         expect(only, person).toMatch(/<input[^>]*type="radio"[^>]*name="mediatorRequired"[^>]*value="false"/);
-        expect(only, person).toMatch(/<input[^>]*name="mediatorRequirementReason"[^>]*maxlength="500"/i);
+        // THE REASON, BOUNDED — asked of its own tag, whatever the order React writes its attributes in.
+        const reason = (only as string).match(/<input\b[^>]*name="mediatorRequirementReason"[^>]*>/)?.[0] ?? "";
+        expect(reason, person).toMatch(/maxlength="500"/i);
         expect(only, person).toMatch(/<button[^>]*type="submit"[^>]*>Publish<\/button>/);
         expect(anchors(html), person).toContainEqual([path(`assets/${ASSET.x}?tab=offerings`), ISSUER_WORDS.cancel]);
       }

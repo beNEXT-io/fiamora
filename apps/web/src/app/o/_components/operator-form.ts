@@ -65,12 +65,8 @@ export const orderPath = (slug: string, assetId: string, orderId: string): strin
  * A DRAFT'S PUBLISH FORM, a page of its own beneath its offering (desk chore 5,
  * §3.5; the charter's §2a rule 2): an act is never inline on a reading page.
  */
-export const publishPath = (slug: string, assetId: string, offeringId: string): string => {
-  void slug;
-  void assetId;
-  void offeringId;
-  throw new Error("desk chore 5: publishPath arrives at commit 4");
-};
+export const publishPath = (slug: string, assetId: string, offeringId: string): string =>
+  `${offeringPath(slug, assetId, offeringId)}/publish`;
 
 /** The ruleset library. */
 export const rulesetsPath = (slug: string): string => `${operatorPath(slug)}/rulesets`;

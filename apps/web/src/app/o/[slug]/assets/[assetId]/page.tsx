@@ -28,7 +28,7 @@ import {
   resolveAsset,
   tabsFor,
 } from "@/modules/platform";
-import { actOnAudit, actOnCase, actOnSeats, publishDraft, refuseSettlement, tokenizeAsset } from "./actions";
+import { actOnAudit, actOnCase, actOnSeats, refuseSettlement, tokenizeAsset } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { ClearFlash } from "../../../_components/clear-flash";
 import { IngestedSection } from "../../../_components/ingested-section";
@@ -46,6 +46,7 @@ import {
   newRulesetPath,
   offeringPath,
   orderPath,
+  publishPath,
   rulesetsPath,
 } from "../../../_components/operator-form";
 import { Banner, bannerCodeOf, bannerFor } from "../../../_components/shared";
@@ -60,7 +61,7 @@ import {
   cardLine,
   caseFileView,
   ghostLabel,
-  offeringRowLine,
+  offeringCells,
   orderRowLine,
   ordersCutLine,
   queueRowLine,
@@ -335,7 +336,7 @@ export default async function AssetPage({
     }));
   }
 
-  // THE OFFERINGS TAB'S WRITES, a holder's: the versions on the shelf, and whether a marketplace exists to offer on.
+  // WHAT THE OFFERINGS TAB SAYS COMES FIRST, a holder's: whether the shelf holds a version to pin, and a marketplace exists to offer on.
   const shelf = open === "offerings" && holdsOperator ? (await listRulesets(desk.tenantId)).filter((ruleset) => ruleset.status === "available") : [];
   const venues = open === "offerings" && holdsOperator ? await listMarketplaces(desk.tenantId) : [];
 
@@ -538,24 +539,13 @@ export default async function AssetPage({
           <Banner code={bannerFor(banner, "offering_") ?? pageWide} />
           <OfferingsTab
             rows={offerings.map((offering) => ({
-              id: offering.id,
-              status: offering.status,
-              draft: offering.status === "draft",
-              name: offering.name,
-              // A LIVE OFFERING IS A LINK TO ITS ORDERS, beneath the asset; a draft has none, so no link to an empty page.
-              href: offering.status === "draft" ? null : offeringPath(operator.slug, asset.assetId, offering.id),
-              line: offeringRowLine(offering),
+              key: offering.id,
+              cells: offeringCells(offering, {
+                href: offeringPath(operator.slug, asset.assetId, offering.id),
+                // A DRAFT'S ACT, ITS OWN PAGE (desk chore 5): a holder of the operator's; the issuer seat reads and does not write.
+                publishHref: holdsOperator && offering.status === "draft" ? publishPath(operator.slug, asset.assetId, offering.id) : null,
+              }),
             }))}
-            publish={
-              holdsOperator
-                ? {
-                    action: publishDraft,
-                    slug: operator.slug,
-                    assetId: asset.assetId,
-                    rulesets: shelf.map((ruleset) => ({ version: ruleset.version, label: ruleset.label ?? null })),
-                  }
-                : null
-            }
             newOffering={holdsOperator && venues.length > 0 ? newOfferingPath(operator.slug, asset.assetId) : null}
             compileFirst={
               holdsOperator && shelf.length === 0 && offerings.some((offering) => offering.status === "draft") ? newRulesetPath(operator.slug) : null

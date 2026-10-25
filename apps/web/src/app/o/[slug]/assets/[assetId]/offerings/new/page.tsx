@@ -101,7 +101,7 @@ export default async function NewOfferingPage({
 
       {venues.length === 0 ? (
         <Blocked>
-          Create a marketplace first — an offering is made somewhere.{" "}
+          {ISSUER_WORDS.marketplaceFirst}{" "}
           <a href={newMarketplacePath(operator.slug)} className="underline underline-offset-4">
             {ISSUER_WORDS.newMarketplace}
           </a>

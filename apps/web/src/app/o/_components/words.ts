@@ -40,6 +40,7 @@ import type {
   GhostReason,
   OfferingRequirement,
   OperatorOrder,
+  RequirementPin,
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
@@ -124,6 +125,12 @@ export const ISSUER_WORDS = {
   notYetPinned: "not yet pinned",
   /** A ruleset version compiled without a label (the library said this before the split). */
   unlabelled: "Unlabelled",
+  // WHERE A WRITE CANNOT HAPPEN YET, what comes first — each sentence spelled once, said on two pages (desk chore 5).
+  /** A draft waits and nothing is on the shelf to pin: the Offerings tab and the publish page, beside the way to the compiler. */
+  compileFirst:
+    "Compile a ruleset first — publishing needs rules to pin. A live offering records the version it was judged against, and that record is permanent.",
+  /** No marketplace yet: the Offerings tab and the offering's form page, beside the way to the marketplace's form. */
+  marketplaceFirst: "Create a marketplace first — an offering is made somewhere.",
   settlementsExplainer:
     "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
 } as const;
@@ -1070,37 +1077,6 @@ export function ghostLabel(tab: AssetTab): string {
 }
 
 /**
- * An offering's mediator requirement as published (SPEC-0005 W1), in one of
- * three forms — required, with its reason and who pinned it when; not
- * required, with its reason; or not required (before W1), for an offering
- * that stated none. A draft's requirement is chosen when it publishes, so a
- * draft has none: null. Once the Issue tab's line's tail; the Offerings tab's
- * row's now (desk chore 4).
- */
-export function offeringRequirementWords(offering: AssetOffering): string | null {
-  const requirement = offering.requirement;
-  if (requirement === null) return null;
-  if (requirement.kind === "before-w1") return "mediator: not required (before W1)";
-  if (requirement.kind === "not-required") return `mediator: not required — "${requirement.reason}"`;
-  const pinned = requirement.pin ? ` by ${requirement.pin.by}, ${clock(requirement.pin.at)}` : "";
-  return `mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
-}
-
-/**
- * AN OFFERING'S ROW ON THE OFFERINGS TAB (desk chore 4, §3), beside its
- * status and its name: the marketplace, the price × the tokens offered, the
- * ruleset version it pinned (*—* for a draft, which pins none), and the
- * requirement as published (W1). The price through the ledger's formatter
- * (ADR-0011): the currency is the column's, the scale the registry's.
- */
-export function offeringRowLine(offering: AssetOffering): string {
-  const price = formatMoney({ amount: offering.pricePerTokenMinor, currency: assertCurrency(offering.currency) });
-  const pin = offering.rulesetVersion === null ? "—" : `ruleset ${offering.rulesetVersion}`;
-  const requirement = offeringRequirementWords(offering);
-  return `${offering.marketplace} · ${price} × ${offering.tokensOffered.toLocaleString("en-GB")} · ${pin}${requirement === null ? "" : ` · ${requirement}`}`;
-}
-
-/**
  * ONE LINE OF *RULESETS IN USE* ON THE OVERVIEW (desk chore 4; the founder's
  * ruling of 24 October): a version this asset's live offerings pin — its
  * label, or *Unlabelled* — and the offerings under it.
@@ -1165,10 +1141,24 @@ export function tabLabel(id: AssetTabId, count: number | null): string {
   throw notYet("tabLabel", 5);
 }
 
-/** THE OFFERINGS TAB'S MEDIATOR CELL (§3.5): the requirement without its reason — the Offerings tab. */
+/** Who pinned a requirement and when — `pinned at publication by Martin H., 6 Oct 2026, 08:52 UTC` — or that it was pinned, where no event names who. */
+function pinnedWords(pin: RequirementPin | null): string {
+  return pin ? `pinned at publication by ${pin.by}, ${clock(pin.at)}` : "pinned at publication";
+}
+
+/**
+ * THE OFFERINGS TAB'S MEDIATOR CELL (desk chore 5, §3.5): an offering's
+ * mediator requirement as published (SPEC-0005 W1) WITHOUT ITS REASON —
+ * summary first, the reason on the offering's page (`requirementLine`).
+ * Required, pinned by whom and when; not required; not required (before W1),
+ * for an offering that stated none; *—* for a draft, whose requirement is
+ * chosen when it publishes. The Offerings tab.
+ */
 export function mediatorCell(requirement: OfferingRequirement | null): string {
-  void requirement;
-  throw notYet("mediatorCell", 4);
+  if (requirement === null) return "—";
+  if (requirement.kind === "before-w1") return "not required (before W1)";
+  if (requirement.kind === "not-required") return "not required";
+  return `required — ${pinnedWords(requirement.pin)}`;
 }
 
 /** THE REQUIREMENT WITH ITS REASON (§3.6): the Terms card's mediator row — the offering's page. */
@@ -1190,10 +1180,9 @@ export function offeringMeta(offering: { marketplace: string }, assetName: strin
   throw notYet("offeringMeta", 5);
 }
 
-/** THE PUBLISH PAGE'S HEADING (§3.5): `Publish <the offering's name>` — the publish page. */
+/** THE PUBLISH PAGE'S HEADING (desk chore 5, §3.5): `Publish ⟨the offering's name⟩` — the publish page. */
 export function publishTitle(offeringName: string): string {
-  void offeringName;
-  throw notYet("publishTitle", 4);
+  return `${TABLE_WORDS.publish} ${offeringName}`;
 }
 
 /** THE OFFERING PAGE'S ORDERS ASIDE (§3.6): `newest first · 4` — the offering's page. */
@@ -1207,9 +1196,21 @@ export function ordersAside(shown: number): string {
  * · price · tokens · ruleset · mediator · the draft's *Publish* — the Offerings tab.
  */
 export function offeringCells(offering: AssetOffering, links: { href: string; publishHref: string | null }): Cell[] {
-  void offering;
-  void links;
-  throw notYet("offeringCells", 4);
+  const draft = offering.status === "draft";
+  return [
+    { pill: offering.status },
+    // A DRAFT'S NAME IS NO LINK: it has no orders, so its page would be empty.
+    draft ? offering.name : { text: offering.name, href: links.href },
+    offering.marketplace,
+    // THE PRICE THROUGH THE LEDGER'S FORMATTER (ADR-0011): the currency the column's, the scale the registry's.
+    formatMoney({ amount: offering.pricePerTokenMinor, currency: assertCurrency(offering.currency) }),
+    num(offering.tokensOffered),
+    // A DRAFT PINS NOTHING YET — its pin is the publication's, whatever the column holds before it.
+    draft ? "—" : (offering.rulesetVersion ?? "—"),
+    mediatorCell(offering.requirement),
+    // THE ACT IS A PAGE OF ITS OWN (the charter's §2a rule 2) — a holder of the operator's, on a draft; empty otherwise.
+    draft && links.publishHref ? { text: TABLE_WORDS.publish, href: links.publishHref } : "",
+  ];
 }
 
 /** AN ORDER'S ROW ON THE ORDERS TAB (§3.7): placed · offering · investor · tokens · amount · status — the Orders tab. */

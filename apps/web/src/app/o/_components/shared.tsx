@@ -313,6 +313,26 @@ export function Section({
   );
 }
 
+/**
+ * A CARD WITH A HEAD ROW (SPEC-0005 desk chore 5, the drawings): its title at
+ * the left and, at the right, what belongs beside it — the card's act (*New
+ * offering*), its aside (*newest first · …*) or the record's stored word in a
+ * pill (the Terms card). `Section` puts its hint beneath the title; a card's
+ * aside sits beside it, as the pictures draw it. Labelled by its title, as
+ * the tabs' sections were.
+ */
+export function Card({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section aria-label={title} className="flex flex-col gap-3 rounded border border-neutral-200 p-5 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+        {aside ? <div className="text-neutral-600">{aside}</div> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
 /** Shown where a section cannot act yet, instead of a dead form. */
 export function Blocked({ children }: { children: React.ReactNode }) {
   return <p className="rounded bg-neutral-50 p-3 text-sm text-neutral-600">{children}</p>;
