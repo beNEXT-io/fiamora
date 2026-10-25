@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-4/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-5/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -123,6 +123,21 @@
  * and one order beneath B, with their crumbs; and Priya on B's Overview — the
  * panel is a seat's too, Tokenize is not. From the order's addendum 3 every
  * Overview carries the asset's denomination, above Rulesets in use.
+ * FROM DESK CHORE 5, CUMULATIVE INTO `docs/gates/desk-chore-5/` (the order
+ * §7): every picture re-taken in the chore's words — every clock in a page's
+ * body the body's (`29 Sep 2026, 09:30 UTC`), every status the one grey pill
+ * with the stored word lower-case, a live list tab carrying its count, the
+ * column at its one width — and the Offerings and Orders tabs and an
+ * offering's page TABLES, read as `body`'s text reads a table: a row a line,
+ * its cells a tab apart. The chore's own, `dc5-…`, the brief's §5 ten — eight
+ * of them pictures this script already took, renamed into the set and listed
+ * in the PR by their old names, and the publish page new: A's Offerings (one
+ * live: the fixture plants one; the brief's two are the walkthrough's), B's
+ * with the draft's Publish link, the draft's publish page, B's Orders, Series
+ * 2's page with its Terms, a case file's clocks on the Mediate tab, the
+ * library's pills, the entities' pills, the Desk at the new width, Tom's
+ * ghosts without counts. The run writes nothing it did not before: the
+ * publish page is photographed, not posted.
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
  * short of the settlements by 200, five evidence steps missing, the sender's
@@ -209,7 +224,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-4", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-5", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -229,8 +244,8 @@ const INVITATIONS_PENDING = "seat invitations pending";
 const STRANGERS_NONE = "settlements raised by others awaiting your verdict: 0";
 /** The fixture's W3 rows on ABC's C (the order §4.14): Ade's invitation for Priya as auditor, and Tom's revoked seat. */
 const PRIYA_INVITED = /^Cinecity Fund units · priya@halford\.demo · auditor · invited by Ade O\. · age \d+ (d|h|min)$/;
-const C_PENDING = /^priya@halford\.demo · auditor · pending · invited by Ade O\. · 2026-09-29 09:50 UTC · expires in [1-7] days?$/;
-const C_REVOKED = 'Tom R. · auditor · revoked by Ade O. · 2026-09-29 09:49 UTC — "engagement ended"';
+const C_PENDING = /^priya@halford\.demo · auditor · pending · invited by Ade O\. · 29 Sep 2026, 09:50 UTC · expires in [1-7] days?$/;
+const C_REVOKED = 'Tom R. · auditor · revoked by Ade O. · 29 Sep 2026, 09:49 UTC — "engagement ended"';
 /**
  * The invite form's lines, as `body`'s text reads them (W3 §4.6): its title,
  * the address's label, the role's label, the button. A `<select>` standing on
@@ -242,15 +257,15 @@ const INVITE_FORM = ["invite to a seat on this asset", "address", "role", "invit
 const REVOCABLE = (line) => [line, "reason", "revoke"];
 /** A's strip as its owner reads it: the fixture's four live seats on A, oldest grant first, each with its revoke, then the invite form. */
 const STRIP_A_OWNER = [
-  ...REVOCABLE("Martin H. · issuer · granted by Martin H. · 2026-09-29 09:30 UTC"),
-  ...REVOCABLE("Martin H. · mediator · granted by Martin H. · 2026-09-29 09:31 UTC"),
-  ...REVOCABLE("Priya S. · mediator · granted by Martin H. · 2026-09-29 09:33 UTC"),
-  ...REVOCABLE("Tom R. · auditor · granted by Martin H. · 2026-09-29 09:37 UTC"),
+  ...REVOCABLE("Martin H. · issuer · granted by Martin H. · 29 Sep 2026, 09:30 UTC"),
+  ...REVOCABLE("Martin H. · mediator · granted by Martin H. · 29 Sep 2026, 09:31 UTC"),
+  ...REVOCABLE("Priya S. · mediator · granted by Martin H. · 29 Sep 2026, 09:33 UTC"),
+  ...REVOCABLE("Tom R. · auditor · granted by Martin H. · 29 Sep 2026, 09:37 UTC"),
   ...INVITE_FORM,
 ];
 /** C's strip as its owner reads it (W3 §4.6): Priya's live seat with its revoke, the invite form, then the records with the pending one's withdraw. */
 const STRIP_C_OWNER = [
-  ...REVOCABLE("Priya S. · mediator · granted by Ade O. · 2026-09-29 09:36 UTC"),
+  ...REVOCABLE("Priya S. · mediator · granted by Ade O. · 29 Sep 2026, 09:36 UTC"),
   ...INVITE_FORM,
   "invitations",
   C_PENDING,
@@ -290,9 +305,34 @@ const REF = "0x[0-9a-f]{8}…[0-9a-f]{6}";
 const TRANCHE = "Walkthrough Ordinaries — Tranche 1";
 /** The fixture's one ruleset version, which Tranche 1 pins. */
 const VERSION = "2026-09-29.1";
-// LIVE SINCE BEFORE W1: the Offerings tab's row beside its name (desk chore 4) —
-// the venue, price × tokens, the pin, and the requirement's third form.
-const TRANCHE_LINE = `Halford Demo · £1.50 × 1,000 · ruleset ${VERSION} · mediator: not required (before W1)`;
+/**
+ * A TABLE'S ROW AS `body`'S TEXT READS IT (desk chore 5, §3.4): one line, its
+ * cells a tab apart — an empty last cell leaving nothing, as the line is trimmed.
+ */
+const ROW = (...cells) => cells.join("\t").trimEnd();
+/** The Offerings table's head: seven labels, the eighth column — a draft's Publish — unlabelled. */
+const OFFERINGS_HEAD = ROW("Status", "Offering", "Marketplace", "Price", "Tokens", "Ruleset", "Mediator", "");
+/** The Orders tab's head, and an offering's own page's, which has no Offering column. */
+const ORDERS_HEAD = ROW("Placed", "Offering", "Investor", "Tokens", "Amount", "Status");
+const OFFERING_ORDERS_HEAD = ROW("Placed", "Investor", "Tokens", "Amount", "Status");
+// LIVE SINCE BEFORE W1: the Offerings table's row (desk chore 5) — the pill, the
+// name, the venue, the price, the tokens, the pin, the requirement's third form.
+const TRANCHE_ROW = ROW("live", TRANCHE, "Halford Demo", "£1.50", "1,000", VERSION, "not required (before W1)", "");
+/** An offering's Terms card (desk chore 5, §3.6), as `body`'s text reads it: its title and stored word, then each row's key above its value. */
+const TERMS = (status, price, tokens, ruleset, mediator) => [
+  "Terms",
+  status,
+  "marketplace",
+  "Halford Demo",
+  "price",
+  `${price} per token`,
+  "tokens offered",
+  tokens,
+  "ruleset",
+  ruleset,
+  "mediator",
+  mediator,
+];
 /** The fixture's one ruleset as the library labels it (C1a), and the line *Rulesets in use* gives it on A (desk chore 4). */
 const LABEL = "Halford Demo — professional investors in GB";
 const IN_USE_A = `${LABEL} · ${VERSION} — ${TRANCHE}`;
@@ -346,14 +386,21 @@ const CRUMB = (...steps) => ["Legal entities", ...steps].join(" › ");
  * each ghost saying why. The ghosts' toggle last.
  */
 const SEAT_GHOSTS = ["Offerings · issuer seat or admin", "Orders · issuer seat or admin", "Settlements · owner or admin"];
-const OWNER_TABS = ["Overview", "Offerings", "Orders", "Settlements"];
+/**
+ * THE OPERATOR'S FOUR, A LIVE LIST TAB CARRYING ITS COUNT (desk chore 5,
+ * §3.7) — the fixture's numbers at the run's state, read off its rows by SQL
+ * when this was written: A holds Tranche 1 and no orders on either layer; B
+ * none on the platform layer, and on the chain layer the draft tranche and
+ * W1's offering with Tom's six orders; C none. A ghost carries no count.
+ */
+const OWNER_TABS = (offerings, orders) => ["Overview", `Offerings · ${offerings}`, `Orders · ${orders}`, "Settlements"];
 const TABS = {
   priyaOnB: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit", "hide ghosts"],
   priyaOnA: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit · no seat", "hide ghosts"],
   tomOnA: ["Overview", ...SEAT_GHOSTS, "Mediate · no seat", "Audit", "hide ghosts"],
-  martinOnA: [...OWNER_TABS, "Mediate", "Audit · no seat", "hide ghosts"],
-  martinOnB: [...OWNER_TABS, "Mediate", "Audit · no seat", "hide ghosts"],
-  adeOnC: [...OWNER_TABS, "Mediate · no seat", "Audit · no seat", "hide ghosts"],
+  martinOnA: [...OWNER_TABS(1, 0), "Mediate", "Audit · no seat", "hide ghosts"],
+  martinOnB: [...(CHAIN_RUN ? OWNER_TABS(2, 6) : OWNER_TABS(0, 0)), "Mediate", "Audit · no seat", "hide ghosts"],
+  adeOnC: [...OWNER_TABS(0, 0), "Mediate · no seat", "Audit · no seat", "hide ghosts"],
 };
 /** The Desk's head, every reader's (desk chore 3 §5): its title and the charter's sentence. */
 const DESK_HEAD = ["Desk", SENTENCE];
@@ -411,6 +458,8 @@ const ID = {
   offeringA: null,
   offeringB: null,
   orderB: null,
+  // Desk chore 5: B's draft tranche, learned from its Publish link.
+  draftB: null,
   // Desk chore 4: an entity's page, learned from the entities list's link.
   walkthrough: null,
 };
@@ -535,7 +584,7 @@ const PEOPLE = [
         name: "w3-04-priya-asset-c-records",
         path: at("abc-fintech", "C"),
         status: 200,
-        contains: ["invitations", "priya@halford.demo · auditor · pending · invited by Ade O. · 2026-09-29 09:50 UTC", "revoked seats", C_REVOKED, DENOMINATED],
+        contains: ["invitations", "priya@halford.demo · auditor · pending · invited by Ade O. · 29 Sep 2026, 09:50 UTC", "revoked seats", C_REVOKED, DENOMINATED],
         never: [...HALFORD_ASSETS, "invite to a seat on this asset"],
       },
       // Click 1 — B's Mediate tab, by its link: since desk chore 4 every page
@@ -664,8 +713,9 @@ const PEOPLE = [
       // Invitations. On the page what awaits him — nothing, on the platform
       // layer — no seat invitation pending at Halford, the strangers' line a
       // link to the entities list (ruling 1), then his cards.
+      // DESK CHORE 5 (was `dc4-01-martin-desk-tree`): the brief's dc5-09, the Desk at the column's one width.
       {
-        name: "dc4-01-martin-desk-tree",
+        name: "dc5-09-martin-desk-width",
         path: () => "/o/halford-demo/desk",
         status: 200,
         says: [
@@ -696,8 +746,9 @@ const PEOPLE = [
       // The legal entities, the tree's first page (was the issuance page's
       // first section): each entity a row and a link, New legal entity in the
       // head, no form on the page — Legal entities the menu's current word.
+      // DESK CHORE 5 (was `dc4-02-martin-entities`): the brief's dc5-08, each verification the one pill.
       {
-        name: "dc4-02-martin-entities",
+        name: "dc5-08-martin-entities-pills",
         path: () => "/o/halford-demo/entities",
         status: 200,
         says: [
@@ -763,13 +814,15 @@ const PEOPLE = [
         anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_A]],
         never: [...ABC_ONLY, "Chain asset id", "/issuance"],
       },
-      // A's Offerings tab: Tranche 1, live, a link to its orders beneath the
-      // asset, its row in the tab's words; New offering beside it.
+      // A's Offerings tab, A TABLE (desk chore 5; was `dc4-05-martin-asset-a-offerings`,
+      // the brief's dc5-01): the card, New offering in its head, the table's
+      // head and Tranche 1's row — live, its name a link to its page beneath
+      // the asset — and no form on the tab.
       {
-        name: "dc4-05-martin-asset-a-offerings",
+        name: "dc5-01-martin-asset-a-offerings-table",
         path: () => `${at("halford-demo", "A")()}?tab=offerings`,
         status: 200,
-        says: [...MARTIN_ON_A(), "live", TRANCHE, TRANCHE_LINE, "New offering"],
+        says: [...MARTIN_ON_A(), "Offerings", "New offering", OFFERINGS_HEAD, TRANCHE_ROW],
         never: [...ABC_ONLY, "/issuance"],
         // …and Tranche 1, live, a link to its orders beneath its asset: its id learned here, never typed.
         learn: (html, where) => {
@@ -832,21 +885,31 @@ const PEOPLE = [
           return `${at("halford-demo", "A")()}/offerings/${ID.offeringA}`;
         },
         status: 200,
-        says: [...MARTIN_AT_HALFORD(), CRUMB(WALKTHROUGH, A), TRANCHE, "Orders", "No orders yet."],
+        // DESK CHORE 5: the offering first — its facts line and its Terms — then its orders, none here.
+        says: [
+          ...MARTIN_AT_HALFORD(),
+          CRUMB(WALKTHROUGH, A),
+          TRANCHE,
+          `an offering of ${A} on Halford Demo`,
+          ...TERMS("live", "£1.50", "1,000", VERSION, "not required (before W1)"),
+          "Orders",
+          "No orders yet.",
+        ],
         htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"', '<nav aria-label="Breadcrumb"'],
         never: [...ABC_ONLY, "← Issuance"],
       },
       // The library with *pinned by* (the order §8): each version an anchor,
       // its entry naming the live offerings that pin it, each with its asset.
+      // DESK CHORE 5 (was `dc4-09-martin-rulesets-pinned-by`): the brief's dc5-07, the status the one pill, lower-case as stored.
       {
-        name: "dc4-09-martin-rulesets-pinned-by",
+        name: "dc5-07-martin-rulesets-pills",
         path: () => "/o/halford-demo/rulesets",
         status: 200,
         says: [
           ...MARTIN_AT_HALFORD(),
           "Rulesets",
           "Compile a ruleset",
-          "AVAILABLE",
+          "available",
           LABEL,
           VERSION,
           "Archive",
@@ -911,10 +974,10 @@ const PEOPLE = [
           // THE MASK, this desk's venue's: the token cut to the ellipsis and its tail (P43).
           new RegExp(`^${literal(`${ORIGIN}/m/halford-demo/join?invite=……`)}[A-Za-z0-9_-]{6}$`),
           "Copy link",
-          new RegExp(`^Halford Demo · ${literal(MINTED)} · pending · invited by Martin H\\. · \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC · expires in 14 days$`),
+          new RegExp(`^Halford Demo · ${literal(MINTED)} · pending · invited by Martin H\\. · \\d+ [A-Z][a-z]{2} \\d{4}, \\d{2}:\\d{2} UTC · expires in 14 days$`),
         ],
         // …and the fixture's own, oldest: Tom's, redeemed.
-        contains: ["Halford Demo · tom@halford.demo · redeemed by Tom R. · 2026-09-29 09:42 UTC"],
+        contains: ["Halford Demo · tom@halford.demo · redeemed by Tom R. · 29 Sep 2026, 09:42 UTC"],
         anchorsInclude: [["/o/invite-link", "Copy link"]],
         // THE LINK ITSELF NOWHERE IN THE SOURCE (R-26): `invite=` followed by anything but the mask's ellipsis is a token published.
         never: [...ABC_ONLY, /join\?invite=(?!……)/],
@@ -940,8 +1003,9 @@ const PEOPLE = [
       // the operator's ghosts saying why, Mediate a ghost, Audit his — no
       // Tokenize (he is not the operator), and Rulesets in use as words alone:
       // the library is the operator's, and would refuse him.
+      // DESK CHORE 5 (was `dc4-12-tom-asset-a-overview`): the brief's dc5-10, his ghosts without counts.
       {
-        name: "dc4-12-tom-asset-a-overview",
+        name: "dc5-10-tom-asset-a-ghosts",
         path: at("halford-demo", "A"),
         status: 200,
         says: [
@@ -1160,7 +1224,7 @@ const ON_B = (row) => new RegExp(`^${literal(B)} · ${row.source.slice(1)}`);
 /** The strangers' line on the chain layer: its count is the fixture's, read, not typed. */
 const STRANGERS_ANY = /^settlements raised by others awaiting your verdict: \d+$/;
 /** An order's own words, as its page's title writes them — once, never in its crumb (desk chore 3 §5; addendum 1). */
-const ORDER_TITLE = "\\d+ tokens · \\d{4}-\\d{2}-\\d{2}";
+const ORDER_TITLE = "[\\d,]+ tokens? · \\d+ [A-Z][a-z]{2} \\d{4}";
 /** B's Mediate tab, as Priya opens it: the menu, the asset's head, the strip, the tabs. */
 const PRIYA_ON_B = [
   ...PRIYA_AT_HALFORD(2),
@@ -1172,9 +1236,9 @@ const PRIYA_ON_B = [
 ];
 /** B's strip as its owner reads it (W3): the fixture's three live seats on B, oldest grant first, each with its revoke, then the invite form. */
 const STRIP_B_OWNER = [
-  ...REVOCABLE("Martin H. · mediator · granted by Martin H. · 2026-09-29 09:32 UTC"),
-  ...REVOCABLE("Priya S. · mediator · granted by Martin H. · 2026-09-29 09:34 UTC"),
-  ...REVOCABLE("Priya S. · auditor · granted by Martin H. · 2026-09-29 09:35 UTC"),
+  ...REVOCABLE("Martin H. · mediator · granted by Martin H. · 29 Sep 2026, 09:32 UTC"),
+  ...REVOCABLE("Priya S. · mediator · granted by Martin H. · 29 Sep 2026, 09:34 UTC"),
+  ...REVOCABLE("Priya S. · auditor · granted by Martin H. · 29 Sep 2026, 09:35 UTC"),
   ...INVITE_FORM,
 ];
 /** B's head as its owner reads it on the chain layer (desk chore 4): Desk · 2, B's ancestors as its crumb, its name, its card line, the seats, the strip, the tabs. */
@@ -1192,15 +1256,17 @@ const MARTIN_ON_B = [
 const PANEL = ["IDENTITY", "Chain asset id", "SUPPLY, TWICE", "the domain and the chain agree", "THE BURST, AS EVIDENCE", "KEYS AND SEATS", "SERVICE HEALTH", "SETTLEMENTS"];
 /** B's one live offering's version under *Rulesets in use* — the draft tranche pins one too, and a draft is not in use. */
 const IN_USE_B = `${LABEL} · ${VERSION} — ${W1_OFFERING}`;
-/** An order's row on B's Orders tab (desk chore 4 §3): the offering, the investor, the tokens, the status, the day. */
-const ORDER_ROW = (offering, tokens, status) => `${offering} · tom@halford.demo · ${tokens} tokens · ${status} · 2026-09-29`;
+/** An order's row on B's Orders tab, a table's (desk chore 5, §3.7): placed, the offering, the investor, the tokens, the amount at £1.00 a token, the stored word. */
+const ORDER_ROW = (offering, tokens, status) => ROW("29 Sep 2026", offering, "tom@halford.demo", `${tokens}`, `£${tokens}.00`, status);
+/** The same order on its offering's own page, which has no Offering column. */
+const OFFERING_ORDER_ROW = (tokens, status) => ROW("29 Sep 2026", "tom@halford.demo", `${tokens}`, `£${tokens}.00`, status);
 const B_TRANCHE = "Riverside Loan Notes — Tranche 1";
 /** One of the operator's refusals on the Settlements tab, as its history prints it — the references the fixture's, matched, never typed. */
 const REFUSED = (raised, tokens) => [
   "unauthorized settlement attempted — refused",
   new RegExp(`^${REF}$`),
   "asset RIVERB · on-chain 1",
-  `raised 2026-09-29 ${raised} UTC (our clock — no block time on this row)`,
+  `raised 29 Sep 2026, ${raised} UTC (our clock — no block time on this row)`,
   `leg 0 · ${tokens} tokens`,
   "grounds: UNKNOWN_COUNTERPARTY",
   new RegExp(`^rejected on chain · open on subscan · block hash ${REF}$`),
@@ -1252,7 +1318,7 @@ const CHAIN_PEOPLE = [
         name: "07-martin-asset-a-audit-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=audit`,
         status: 200,
-        contains: [A_LINE, "Your seats: issuer · mediator", ...OWNER_TABS, "Mediate", "Audit · no seat", DENOMINATED, "Rulesets in use"],
+        contains: [A_LINE, "Your seats: issuer · mediator", ...OWNER_TABS(1, 0), "Mediate", "Audit · no seat", DENOMINATED, "Rulesets in use"],
         never: [...ABC_ONLY, CAP_TABLE, "Supply check"],
       },
       // DESK CHORE 4 — B'S OVERVIEW ON THE CHAIN LAYER: the chain panel the
@@ -1269,48 +1335,84 @@ const CHAIN_PEOPLE = [
       },
       // DESK CHORE 1, clicks 4 and 5, BENEATH THE ASSET SINCE DESK CHORE 4 —
       // on the chain layer, where W1's live offering on B carries Tom's orders:
-      // B's Offerings (the order §8, with a publish form — the chain layer's
-      // draft tranche, which has no orders and so no link), B's Orders, its
-      // Settlements with the queue, the offering's orders page and one order's
-      // evidence — each id learned from the link before it, never typed.
+      // B's Offerings, B's Orders, its Settlements with the queue, the
+      // offering's orders page and one order's evidence — each id learned from
+      // the link before it, never typed.
+      //
+      // DESK CHORE 5 — B's OFFERINGS, A TABLE (was
+      // `dc4-16-martin-asset-b-offerings-publish-form`, the brief's dc5-02): the
+      // chain layer's draft tranche — its name no link, — for its pin and its
+      // mediator, and PUBLISH, a link to its own page — then W1's live
+      // offering, the requirement without its reason. No form on the tab.
       {
-        name: "dc4-16-martin-asset-b-offerings-publish-form",
+        name: "dc5-02-martin-asset-b-offerings-draft-publish",
         path: () => `${at("halford-demo", "B")()}?tab=offerings`,
         status: 200,
         says: [
           ...MARTIN_ON_B,
-          // THE DRAFT, ITS PUBLISH FORM BENEATH IT: the ruleset (a select, whose options are no part of the page's text), the requirement, Publish.
-          "draft",
-          B_TRANCHE,
-          `Halford Demo · £1.00 × 500 · ruleset ${VERSION}`,
-          "Mediator",
-          "a mediator is required",
-          "not required",
-          "Publish",
-          // …AND W1'S LIVE OFFERING, its requirement as published.
-          "live",
-          W1_OFFERING,
-          `Halford Demo · £1.00 × 400 · ruleset ${VERSION} · mediator: required — "${W1_REASON}" · pinned at publication by Martin H., 2026-09-29 10:39 UTC`,
+          "Offerings",
           "New offering",
+          OFFERINGS_HEAD,
+          ROW("draft", B_TRANCHE, "Halford Demo", "£1.00", "500", "—", "—", "Publish"),
+          ROW("live", W1_OFFERING, "Halford Demo", "£1.00", "400", VERSION, "required — pinned at publication by Martin H., 29 Sep 2026, 10:39 UTC", ""),
         ],
-        htmlIncludes: ['name="rulesetVersion"', 'name="mediatorRequired"', 'name="mediatorRequirementReason"'],
-        never: ABC_ONLY,
+        // NO FORM ON THE TAB. (Not a sweep for W1's reason: under `next dev` the payload carries the rows the page AWAITED,
+        // reason and all — debug data, measured here — so its absence from the row is the `says` above, asked of what is drawn.)
+        never: [...ABC_ONLY, 'name="rulesetVersion"'],
         learn: (html, where) => {
           const link = anchorsOf(html).find(([, text]) => text === W1_OFFERING);
           assert(link, `${where}: ${W1_OFFERING}'s name is not a link to its orders`);
           ID.offeringB = beneathB("offerings/([0-9a-f-]{36})").exec(link[0])?.[1] ?? null;
           assert(ID.offeringB !== null, `${where}: ${W1_OFFERING}'s link is ${link[0]}, not its orders beneath B`);
-          // A DRAFT IS NO LINK to its orders page.
+          // A DRAFT IS NO LINK to its orders page — its one link is its Publish, to its own page beneath it.
           assert(!anchorsOf(html).some(([, text]) => text === B_TRANCHE), `${where}: the draft tranche's name is a link`);
+          const publish = anchorsOf(html).filter(([, text]) => text === "Publish");
+          assert(publish.length === 1, `${where}: the Publish links are ${JSON.stringify(publish)}, expected the draft's one`);
+          ID.draftB = beneathB("offerings/([0-9a-f-]{36})/publish").exec(publish[0][0])?.[1] ?? null;
+          assert(ID.draftB !== null, `${where}: the draft's Publish is ${publish[0][0]}, not its publish page beneath B`);
         },
       },
+      // DESK CHORE 5 — THE DRAFT'S PUBLISH PAGE (the brief's dc5-03; new): beneath
+      // Legal entities › the entity › the asset, headed Publish ⟨the draft⟩; the
+      // form the tab carried — the ruleset (a select, whose options are no part
+      // of the page's text), the requirement's two choices and its reason,
+      // Publish — and Cancel back to the tab. Photographed, not posted.
       {
-        name: "dc4-17-martin-asset-b-orders",
+        name: "dc5-03-martin-asset-b-draft-publish-page",
+        path: () => {
+          assert(ID.draftB !== null, "the draft's id was not learned from B's Offerings tab before its publish page was opened");
+          return `${at("halford-demo", "B")()}/offerings/${ID.draftB}/publish`;
+        },
+        status: 200,
+        says: [
+          ...MARTIN_AT_HALFORD(2),
+          CRUMB(RIVERSIDE, B),
+          `Publish ${B_TRANCHE}`,
+          "Mediator",
+          "a mediator is required",
+          "not required",
+          "Publish",
+          "Cancel",
+        ],
+        htmlIncludes: ['name="rulesetVersion"', 'name="mediatorRequired"', 'name="mediatorRequirementReason"', '<nav aria-label="Breadcrumb"'],
+        never: ABC_ONLY,
+        // CANCEL, BACK TO THE TAB IT CAME FROM — B's id learned, so asked once the page is read.
+        learn: (html, where) => {
+          const cancel = anchorsOf(html).find(([, text]) => text === "Cancel");
+          assert(cancel?.[0] === `${at("halford-demo", "B")()}?tab=offerings`, `${where}: Cancel leads to ${cancel?.[0]}, not B's Offerings tab`);
+        },
+      },
+      // DESK CHORE 5 — B's ORDERS, A TABLE (was `dc4-17-martin-asset-b-orders`, the brief's dc5-04).
+      {
+        name: "dc5-04-martin-asset-b-orders-table",
         path: () => `${at("halford-demo", "B")()}?tab=orders`,
         status: 200,
         // NEWEST FIRST, ACROSS B'S OFFERINGS: W1's four, then the chain layer's tranche's two (its orders carry the verdicts that name its ruleset).
         says: [
           ...MARTIN_ON_B,
+          "Orders",
+          "newest first · every order across the asset's offerings",
+          ORDERS_HEAD,
           ORDER_ROW(W1_OFFERING, 20, "accepted"),
           ORDER_ROW(W1_OFFERING, 30, "accepted"),
           ORDER_ROW(W1_OFFERING, 60, "returned"),
@@ -1320,10 +1422,10 @@ const CHAIN_PEOPLE = [
         ],
         never: ABC_ONLY,
         learn: (html, where) => {
-          // EVERY ROW A LINK TO ITS EVIDENCE BENEATH B; the newest's id learned for the nested picture.
-          const rows = anchorsOf(html).filter(([, text]) => text.includes(" · tom@halford.demo · "));
+          // EVERY ROW'S PLACED DAY A LINK TO ITS ORDER'S OWN PAGE BENEATH B (addendum 2 §1); the newest's id learned for the nested picture.
+          const rows = anchorsOf(html).filter(([, text]) => text === "29 Sep 2026");
           const astray = rows.filter(([href]) => !beneathB("orders/[0-9a-f-]{36}").test(href));
-          assert(rows.length === 6 && astray.length === 0, `${where}: the order rows link ${JSON.stringify(rows)}, expected six beneath B`);
+          assert(rows.length === 6 && astray.length === 0, `${where}: the Placed links are ${JSON.stringify(rows)}, expected six beneath B`);
           ID.orderB = rows[0][0].split("/").pop();
         },
       },
@@ -1345,11 +1447,13 @@ const CHAIN_PEOPLE = [
         ],
         never: ABC_ONLY,
       },
-      // The offering's orders page (was `dc1-07-martin-tranche-b-orders`):
-      // titled by the offering, its ancestors as its crumb, each Evidence link
-      // beneath the asset.
+      // The offering's page (was `dc1-07-martin-tranche-b-orders`, then
+      // `dc4-19-martin-offering-series-2-beneath-asset`; the brief's dc5-05):
+      // titled by the offering, its ancestors as its crumb; its facts line and
+      // its Terms — the requirement's reason in quotes — then its orders, a
+      // table, each row's Placed day a link beneath the asset.
       {
-        name: "dc4-19-martin-offering-series-2-beneath-asset",
+        name: "dc5-05-martin-offering-series-2-terms",
         path: () => {
           assert(ID.offeringB !== null, `${W1_OFFERING}'s id was not learned from B's Offerings tab before its orders were opened`);
           return `${at("halford-demo", "B")()}/offerings/${ID.offeringB}`;
@@ -1359,19 +1463,24 @@ const CHAIN_PEOPLE = [
           ...MARTIN_AT_HALFORD(2),
           CRUMB(RIVERSIDE, B),
           W1_OFFERING,
+          `an offering of ${B} on Halford Demo`,
+          ...TERMS("live", "£1.00", "400", VERSION, `required — "${W1_REASON}" · pinned at publication by Martin H., 29 Sep 2026, 10:39 UTC`),
           "Orders",
-          ...["accepted", "tom@halford.demo", "20 · £20.00", "Evidence"],
-          ...["accepted", "tom@halford.demo", "30 · £30.00", "Evidence"],
-          ...["returned", "tom@halford.demo", "60 · £60.00", "Evidence"],
-          ...["accepted", "tom@halford.demo", "100 · £100.00", "Evidence"],
+          "newest first · 4",
+          OFFERING_ORDERS_HEAD,
+          OFFERING_ORDER_ROW(20, "accepted"),
+          OFFERING_ORDER_ROW(30, "accepted"),
+          OFFERING_ORDER_ROW(60, "returned"),
+          OFFERING_ORDER_ROW(100, "accepted"),
         ],
         htmlIncludes: ['<nav aria-label="Breadcrumb"'],
         never: [...ABC_ONLY, "← Issuance"],
         learn: (html, where) => {
-          const evidence = anchorsOf(html).filter(([, text]) => text === "Evidence");
-          assert(evidence.length > 0, `${where}: no order's Evidence link on the orders page`);
-          const astray = evidence.filter(([href]) => !beneathB("orders/[0-9a-f-]{36}").test(href));
-          assert(astray.length === 0, `${where}: Evidence links not beneath B: ${JSON.stringify(astray)}`);
+          // EACH ROW'S PLACED DAY, A LINK TO ITS ORDER'S OWN PAGE BENEATH B (addendum 2 §1).
+          const placed = anchorsOf(html).filter(([, text]) => text === "29 Sep 2026");
+          assert(placed.length === 4, `${where}: the Placed links are ${JSON.stringify(placed)}, expected one per order`);
+          const astray = placed.filter(([href]) => !beneathB("orders/[0-9a-f-]{36}").test(href));
+          assert(astray.length === 0, `${where}: Placed links not beneath B: ${JSON.stringify(astray)}`);
         },
       },
       // A NESTED ORDER WITH ITS CRUMB (the order §8; was
@@ -1480,7 +1589,7 @@ const CHAIN_PEOPLE = [
           "raised by others — the operator's to refuse",
           // W2 §4.10: the exceptions on this settlement — the revert Priya explained (§7), and the step never notarised.
           "exceptions on this settlement",
-          `revert · explained · refusal without a completed revert — sender · explained by Priya S. (auditor), 2026-09-29 12:40 UTC — "${REVERT_NOTE}"`,
+          `revert · explained · refusal without a completed revert — sender · explained by Priya S. (auditor), 29 Sep 2026, 12:40 UTC — "${REVERT_NOTE}"`,
           "evidence · open · evidence missing: sender_affirmation",
         ],
         never: [...ABC_ASSETS, "Chain asset id", "Returned"],
@@ -1495,7 +1604,7 @@ const CHAIN_PEOPLE = [
         status: 200,
         contains: [
           "Case file · issuance · pending",
-          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}" — pinned at publication by Martin H. (issuer), 2026-09-29 10:39 UTC`,
+          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}" — pinned at publication by Martin H. (issuer), 29 Sep 2026, 10:39 UTC`,
           // THE SECOND RUN IS THE DECISION'S (addendum 3, #4).
           "settlement-time verdict: not yet judged — runs when a decision is made",
           "holds: none",
@@ -1538,16 +1647,18 @@ const CHAIN_PEOPLE = [
         never: [...ABC_ASSETS, "Chain asset id"],
       },
       // W1 — A DECISION RECORDED: Priya's affirmation, the verdict the key signed
-      // against, and the block the signature landed in.
+      // against, and the block the signature landed in. DESK CHORE 5 (was
+      // `11-priya-asset-b-case-affirmed-decision`, the brief's dc5-06): the
+      // referral's pin and the decision in the body's clock.
       {
-        name: "11-priya-asset-b-case-affirmed-decision",
+        name: "dc5-06-priya-asset-b-case-affirmed-clocks",
         path: atCase("halford-demo", "B", "caseAffirmed"),
         status: 200,
         contains: [
           "Case file · issuance · settled",
-          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}" — pinned at publication by Martin H. (issuer), 2026-09-29 10:39 UTC`,
+          `referred: ${W1_OFFERING} requires a mediator — "${W1_REASON}" — pinned at publication by Martin H. (issuer), 29 Sep 2026, 10:39 UTC`,
           "settlement-time verdict: SETTLE · allowed · reasons: none · ruleset ",
-          'decision recorded: affirmed by Priya S. (mediator) · reviewed — no concern · "checked against the register" · 2026-09-29 10:45 UTC · verdict ',
+          'decision recorded: affirmed by Priya S. (mediator) · reviewed — no concern · "checked against the register" · 29 Sep 2026, 10:45 UTC · verdict ',
           "the mediator's affirmation: signed at block 1010",
           "holds: none",
           // W2 §7 — ITS `SettlementDecided` LEFT UNWRITTEN ON PURPOSE: the exception, and the one control that completes it (R-22).
@@ -1565,7 +1676,7 @@ const CHAIN_PEOPLE = [
         status: 200,
         contains: [
           "Case file · issuance · reverted",
-          'decision recorded: refused by Priya S. (mediator) · source of funds unclear · "the source of funds was not shown" · 2026-09-29 11:04 UTC · verdict ',
+          'decision recorded: refused by Priya S. (mediator) · source of funds unclear · "the source of funds was not shown" · 29 Sep 2026, 11:04 UTC · verdict ',
           "the mediator's refusal: signed at block 1016",
           "the money's return: posted — order.refused:",
           "sender_revert_affirmation · block 1017",
@@ -1598,7 +1709,7 @@ const CHAIN_PEOPLE = [
           `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
           "no holders yet — 1,000 unissued",
           // W2 §4.9: against what Priya attested at block 2000 — nobody came or went, and the unissued stood.
-          "since the attestation at block 2000 (2026-09-29 13:00 UTC): unissued unchanged · no holder gone, none new",
+          "since the attestation at block 2000 (29 Sep 2026, 13:00 UTC): unissued unchanged · no holder gone, none new",
           "Supply check",
           "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 300 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
           "Verdict coverage",
@@ -1635,7 +1746,7 @@ const CHAIN_PEOPLE = [
           // …THE STRANGER'S REVERT EXPLAINED BY PRIYA (§7): who, when and why, and close and reopen beside it.
           new RegExp(
             `^revert · 50 tokens · ${REF} · ${literal(
-              `block ${CURSOR} · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · explained · explained by Priya S. (auditor) · 2026-09-29 12:40 UTC — "${REVERT_NOTE}"`,
+              `block ${CURSOR} · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · explained · explained by Priya S. (auditor) · 29 Sep 2026, 12:40 UTC — "${REVERT_NOTE}"`,
             )}$`,
           ),
           ...EXPLAINED_ACTS,
@@ -1658,7 +1769,7 @@ const CHAIN_PEOPLE = [
           // PRIYA'S ONE ATTESTATION (§7), in click 5's line, with its file and its sum — the sum checked against the file below.
           new RegExp(
             `^${literal(
-              'attested by Priya S. (auditor) · block 2000 · period 2026-09-01 – 2026-09-29 · 2026-09-29 13:00 UTC · supply: the four do not agree · coverage: 2 settled · 2 carry the decision that signed them · refusals: 3 — 2 reverts completed, 1 not · evidence: 8 settlements · 31 steps expected · 24 present · exceptions in scope: 10 (9 open, 1 explained) · "first attestation of Riverside Loan Notes: one exception, explained" · file · sha256 ',
+              'attested by Priya S. (auditor) · block 2000 · period 1 Sep 2026 – 29 Sep 2026 · 29 Sep 2026, 13:00 UTC · supply: the four do not agree · coverage: 2 settled · 2 carry the decision that signed them · refusals: 3 — 2 reverts completed, 1 not · evidence: 8 settlements · 31 steps expected · 24 present · exceptions in scope: 10 (9 open, 1 explained) · "first attestation of Riverside Loan Notes: one exception, explained" · file · sha256 ',
             )}[0-9a-f]{64}$`,
           ),
           "from",
@@ -1860,7 +1971,9 @@ async function check(page, shot, where, status) {
     // carries the investor's "Returned" as a substring) — no `g` flag, so
     // `test` keeps no state between pictures.
     const found = phrase instanceof RegExp ? phrase.test(source) : source.includes(phrase);
-    assert(!found, `${where}: "${phrase}" is in the page's source, and must not be`);
+    // WHERE IT WAS FOUND, said beside the failure: a sweep that names the word and not its place leaves a hunt.
+    const at = found ? (phrase instanceof RegExp ? source.search(phrase) : source.indexOf(phrase)) : -1;
+    assert(!found, `${where}: "${phrase}" is in the page's source, and must not be — …${source.slice(Math.max(0, at - 240), at + 120)}…`);
   }
   for (const [href, text] of shot.anchorsInclude ?? []) {
     assert(

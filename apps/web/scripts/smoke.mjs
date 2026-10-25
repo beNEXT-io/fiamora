@@ -930,8 +930,9 @@ try {
   let library = await readPage(rulesetsUrl);
   assertShell(library, rulesetsUrl, tenantSlug, "rulesets");
   // AVAILABLE, not ACTIVE: compiling adds to the library and puts nothing in
-  // force. Publishing is where a ruleset is chosen (ADR-0016).
-  assert(library.includes("AVAILABLE"), "the compiled ruleset is not shown as available");
+  // force. Publishing is where a ruleset is chosen (ADR-0016). THE ONE PILL,
+  // the stored word as stored (desk chore 5, §6.2), asked of the markup.
+  assert(library.includes(">available</span>"), "the compiled ruleset is not shown as available");
   assert(
     library.includes(`Professional only ${runId}`),
     "the ruleset's label is not shown — it is what makes the publish picker meaningful",
@@ -980,28 +981,33 @@ try {
 
   let offeringsTab = await readPage(offeringsUrl);
   assertShell(offeringsTab, offeringsUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
-  assert(offeringsTab.includes(offeringName), "the draft offering is not listed on its asset's Offerings tab");
-  // The pill says the status in the record's own lowercase word (desk chore 4).
-  assert(offeringsTab.includes(">draft<"), "the offering is not shown as a draft");
+  // THE TAB IS A TABLE (desk chore 5, §3.5), ASKED OF ITS CELLS: under `next dev` a server component's props
+  // are in the payload drawn or not (R-33), and the rows travel to the table as props — so a bare `includes`
+  // would find the name whether or not a cell draws it.
+  assert(offeringsTab.includes(`>${asMarkup(offeringName)}</td>`), "the draft offering is not listed on its asset's Offerings tab");
+  // The pill says the status in the record's own lowercase word (desk chore 4), in the one pill (desk chore 5).
+  assert(offeringsTab.includes(">draft</span>"), "the offering is not shown as a draft");
   // Entered as 12.50 pounds, stored as 1250 pence, rendered back through the
   // registry. Iron rule #1 and ADR-0011, visible on a page.
-  assert(offeringsTab.includes("£12.50"), "the offering price did not render as pounds");
+  assert(offeringsTab.includes(">£12.50</td>"), "the offering price did not render as pounds");
 
-  // Located by the hidden field unique to this form. The button's label is on
-  // its own JSX line, so ">Publish<" never appears contiguously in the output —
-  // and the offering's own id has to be posted anyway.
+  // THE PUBLISH FORM IS A PAGE OF ITS OWN (desk chore 5, §3.5): the draft's Publish link on the tab, then its
+  // page, then the post — the form's hidden fields (the operator, the offering, the asset) carried from the
+  // page's own markup, as a browser carries them.
+  const publishUrl = publishHrefFrom(offeringsTab);
+  const publishPage = await readPage(publishUrl);
+  assertShell(publishPage, publishUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
   const publishDone = await submitForm(
-    offeringsTab,
+    publishPage,
     cookie,
     {
-      offeringId: offeringIdFrom(offeringsTab),
       // Explicit, because publishing selects rather than inherits.
-      rulesetVersion: optionValueByLabel(offeringsTab, "rulesetVersion", `Professional only ${runId}`),
+      rulesetVersion: optionValueByLabel(publishPage, "rulesetVersion", `Professional only ${runId}`),
       // And the requirement beside it (SPEC-0005 W1): stated, as a person states it.
       mediatorRequired: "false",
       mediatorRequirementReason: "this tranche's regime asks for no review of a subscription",
     },
-    offeringsUrl,
+    publishUrl,
     { near: 'name="offeringId"' },
   );
   assert(
@@ -1010,13 +1016,11 @@ try {
   );
 
   offeringsTab = await readPage(offeringsUrl);
-  assert(offeringsTab.includes(">live<"), "the published offering is not shown as live");
-  // React separates adjacent text and interpolation with an empty HTML comment;
-  // stripping those is the difference between asserting the rendered text and
-  // asserting React's serialisation.
-  const rendered = offeringsTab.replace(/<!--\s*-->/g, "");
+  assert(offeringsTab.includes(">live</span>"), "the published offering is not shown as live");
+  // THE PINNED VERSION, ITS OWN CELL (desk chore 5): the Ruleset column, asked of the markup.
+  const rendered = offeringsTab;
   assert(
-    /ruleset \d{4}-\d{2}-\d{2}\.\d+/.test(rendered),
+    /<td[^>]*>\d{4}-\d{2}-\d{2}\.\d+<\/td>/.test(rendered),
     "the live offering does not show the ruleset version it was published against",
   );
   log("beat 3: entity -> asset -> ruleset -> offering, published and priced in pounds, each on its own page");
@@ -1026,7 +1030,7 @@ try {
   // one cross-reference to a section's root the body may carry. And PINNED BY
   // in the library, the other way: the offering, with its asset, a link beneath it.
   {
-    const pinnedVersion = /ruleset (\d{4}-\d{2}-\d{2}\.\d+)/.exec(rendered)?.[1];
+    const pinnedVersion = /<td[^>]*>(\d{4}-\d{2}-\d{2}\.\d+)<\/td>/.exec(rendered)?.[1];
     const inUse = await readPage(assetUrl);
     assert(
       inUse.includes(`href="${rulesetsUrl}#${pinnedVersion}"`),
@@ -1080,18 +1084,20 @@ try {
   );
 
   offeringsTab = await readPage(offeringsUrl);
+  // FROM ITS OWN PAGE, by the one Publish link the tab carries now — the first tranche is live.
+  const secondPublishUrl = publishHrefFrom(offeringsTab);
+  const secondPublishPage = await readPage(secondPublishUrl);
   const secondPublish = await submitForm(
-    offeringsTab,
+    secondPublishPage,
     cookie,
     {
-      offeringId: offeringIdFrom(offeringsTab),
       // The OTHER ruleset. The whole point: two live offerings of one asset,
       // each pinned to different rules.
-      rulesetVersion: optionValueByLabel(offeringsTab, "rulesetVersion", widerLabel),
+      rulesetVersion: optionValueByLabel(secondPublishPage, "rulesetVersion", widerLabel),
       mediatorRequired: "false",
       mediatorRequirementReason: "this tranche's regime asks for no review of a subscription",
     },
-    offeringsUrl,
+    secondPublishUrl,
     { near: 'name="offeringId"' },
   );
   assert(
@@ -1100,8 +1106,7 @@ try {
   );
 
   offeringsTab = await readPage(offeringsUrl);
-  const pins = [...offeringsTab.replace(/<!--\s*-->/g, "").matchAll(/ruleset (\d{4}-\d{2}-\d{2}\.\d+)/g)]
-    .map((m) => m[1]);
+  const pins = [...offeringsTab.matchAll(/<td[^>]*>(\d{4}-\d{2}-\d{2}\.\d+)<\/td>/g)].map((m) => m[1]);
   assert(
     new Set(pins).size === 2,
     `two tranches of one asset must pin two different rulesets, saw ${JSON.stringify(pins)}`,
@@ -1125,7 +1130,7 @@ try {
     newOfferingUrl,
   );
   offeringsTab = await readPage(offeringsUrl);
-  assert(offeringsTab.includes(draftName), "the never-published draft was not created");
+  assert(offeringsTab.includes(`>${asMarkup(draftName)}</td>`), "the never-published draft was not created");
 
   // 12c. The library's archive/unarchive actions, driven for real — and the
   //      server console checked, because a page can return 200 while its render
@@ -1149,7 +1154,7 @@ try {
   );
 
   library = await readPage(rulesetsUrl);
-  assert(library.includes("ARCHIVED"), "the archived ruleset is not shown as archived");
+  assert(library.includes(">archived</span>"), "the archived ruleset is not shown as archived");
 
   const unarchived = await submitForm(
     library,
@@ -2541,6 +2546,35 @@ try {
   );
   log("a refusal is recorded with its grounds, and moves nothing");
 
+  // THE ORDERS TAB, A TABLE (desk chore 5, §3.7): this run's orders on its asset — its own world's, never the
+  // fixture's nine — counted by SQL, then asked of the MARKUP (R-33): the tab's label in its link, one <tr> per
+  // order in the table's body, each row's Placed day a link to the order's own page (addendum 2 §1), and each
+  // stored word in its pill.
+  {
+    const ordersUrl = `${assetUrl}?tab=orders`;
+    const placed = await sql(
+      `select o.id, o.status from orders o join offerings f on f.id = o.offering_id where f.asset_id = $1`,
+      [assetId],
+    );
+    assert(new Set(placed.map((order) => order.status)).size > 1, `this run's asset carries ${JSON.stringify(placed)}; the check needs two statuses`);
+    const ordersTab = await readPage(ordersUrl);
+    assertShell(ordersTab, ordersUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
+    assert(
+      ordersTab.includes(`>Orders · ${placed.length}</a>`),
+      `the Orders tab's label is not Orders · ${placed.length}, this run's orders on its asset`,
+    );
+    const table = ordersTab.slice(ordersTab.indexOf("<tbody"), ordersTab.indexOf("</tbody>"));
+    const rows = table.match(/<tr\b/g) ?? [];
+    assert(rows.length === placed.length, `the Orders table draws ${rows.length} rows for this run's ${placed.length} orders`);
+    for (const order of placed) {
+      assert(table.includes(`href="${assetUrl}/orders/${order.id}"`), `order ${order.id}'s row does not lead to its own page`);
+    }
+    for (const status of new Set(placed.map((order) => order.status))) {
+      assert(table.includes(`>${status}</span>`), `the Orders table does not draw ${status} in the one pill`);
+    }
+    log(`the Orders tab is a table — Orders · ${placed.length}, one row an order, each a step from its own page (desk chore 5)`);
+  }
+
   // THE NEGATIVES, each asserted rather than assumed.
   assert(!invest.includes(draftName), "a DRAFT offering reached a verified investor");
   assert(!invest.includes(entityName), "a legal entity reached a verified investor");
@@ -2603,18 +2637,18 @@ try {
     const [reviewed] = await sql(`select id from offerings where name = $1`, [reviewedName]);
     assert(reviewed, "the reviewed tranche's draft is not in the database");
 
-    const reviewedTab = await readPage(offeringsUrl);
+    // THE DRAFT'S OWN PAGE, by its own id: the never-published draft above carries a Publish link too.
+    const reviewedUrl = publishHrefFrom(await readPage(offeringsUrl), reviewed.id);
+    const reviewedPage = await readPage(reviewedUrl);
     const published = await submitForm(
-      reviewedTab,
+      reviewedPage,
       cookie,
       {
-        rulesetVersion: optionValueByLabel(reviewedTab, "rulesetVersion", `Professional only ${runId}`),
+        rulesetVersion: optionValueByLabel(reviewedPage, "rulesetVersion", `Professional only ${runId}`),
         mediatorRequired: "true",
         mediatorRequirementReason: reviewReason,
       },
-      offeringsUrl,
-      // THE DRAFT'S OWN FORM, by its own id: the never-published draft above
-      // carries a publish form too.
+      reviewedUrl,
       { near: `name="offeringId" value="${reviewed.id}"` },
     );
     assert(published.location.includes("msg=offering_published"), `publishing the reviewed tranche redirected to ${published.location}`);
@@ -3376,11 +3410,19 @@ function assertNoServerErrors(from, context) {
 
 
 
-/** The offering id carried by the first publish form's hidden field — the Offerings tab's first draft. */
-function offeringIdFrom(html) {
-  const match = html.match(/name="offeringId" value="([0-9a-f-]{36})"/);
-  if (!match) throw new Error("no publish form on the Offerings tab");
-  return match[1];
+/**
+ * A DRAFT'S PUBLISH PAGE, read off the Offerings tab's own link (desk chore 5,
+ * §3.5): the draft's last cell is *Publish*, a link to the form's page beneath
+ * the offering — the address the page carries, never assembled. Without an id,
+ * the one draft that carries the link; with one, that draft's.
+ */
+function publishHrefFrom(html, offeringId) {
+  const links = [...html.matchAll(/href="([^"]*\/offerings\/([0-9a-f-]{36})\/publish)"/g)];
+  const chosen = offeringId ? links.filter(([, , id]) => id === offeringId) : links;
+  if (chosen.length !== 1) {
+    throw new Error(`expected one Publish link${offeringId ? ` for ${offeringId}` : ""} on the Offerings tab, saw ${links.length}`);
+  }
+  return chosen[0][1];
 }
 
 /**
