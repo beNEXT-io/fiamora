@@ -140,6 +140,19 @@ describe("the helpers (§3.2)", () => {
     );
   });
 
+  // THE HELPERS REFUSE WHAT THEY CANNOT SAY (the review's finding 3): a fraction, a number past exact, an invalid date,
+  // a stored day that is not one — never "NaN undefined NaN" or "1.5" on a page.
+  it("num refuses a fraction and a number past exact; day an invalid date; attestationPeriod a stored day that is not one", () => {
+    expect(() => num(1.5)).toThrow(RangeError);
+    expect(() => num(Number.MAX_SAFE_INTEGER + 2)).toThrow(RangeError);
+    expect(() => num(Number.NaN)).toThrow(RangeError);
+    expect(() => count(1.5, "order")).toThrow(RangeError);
+    expect(() => day(new Date(Number.NaN))).toThrow(RangeError);
+    expect(() => clock(new Date(Number.NaN))).toThrow(RangeError);
+    expect(() => attestationPeriod("2026-13-01", "2026-10-25")).toThrow(RangeError);
+    expect(() => attestationPeriod("1 Oct 2026", "2026-10-25")).toThrow(RangeError);
+  });
+
   it("ageWords is unchanged — the Mediate table's age", () => {
     const now = utc(2026, 10, 25, 12, 0);
     const back = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
@@ -308,6 +321,17 @@ describe("the Orders tables (§3.6, §3.7)", () => {
     ]);
   });
 
+  // THE PAIR THAT DIVERGES (rule 20; the review's finding 2): an amount in a currency whose scale and sign are not GBP's —
+  // JPY with no fraction, KWD with three and no Latin symbol — so a cell that formatted in GBP could not pass.
+  it.each([
+    ["JPY", 1250n, "¥1,250"],
+    ["KWD", 12345n, "KWD 12.345"],
+    ["EUR", 125000n, "€1,250.00"],
+  ] as const)("the amount in its own currency, %s, through the ledger's formatter: %s → %s", (currency, amountMinor, said) => {
+    expect(orderCells(order({ currency, amountMinor }), { offeringHref: PAGE, evidenceHref: EVIDENCE })[4]).toBe(said);
+    expect(offeringOrderCells(order({ currency, amountMinor }), { evidenceHref: EVIDENCE })[3]).toBe(said);
+  });
+
   it("the tables' columns", () => {
     expect(TABLE_WORDS.orders).toEqual(["Placed", "Offering", "Investor", "Tokens", "Amount", "Status"]);
     expect(TABLE_WORDS.offeringOrders).toEqual(["Placed", "Investor", "Tokens", "Amount", "Status"]);
@@ -326,8 +350,12 @@ describe("the Orders tables (§3.6, §3.7)", () => {
 });
 
 describe("the offering's page (§3.6) and the publish page (§3.5)", () => {
-  it("the price per token, through the ledger's formatter", () => {
+  it("the price per token, through the ledger's formatter — in its own currency, never GBP's by assumption", () => {
     expect(pricePerToken({ pricePerTokenMinor: 150n, currency: "GBP" })).toBe("£1.50 per token");
+    expect(pricePerToken({ pricePerTokenMinor: 150n, currency: "JPY" })).toBe("¥150 per token");
+    expect(pricePerToken({ pricePerTokenMinor: 1500n, currency: "KWD" })).toBe("KWD 1.500 per token");
+    // …and the Offerings row's price cell the same way.
+    expect(offeringCells(offering({ pricePerTokenMinor: 150n, currency: "JPY" }), { href: PAGE, publishHref: null })[3]).toBe("¥150");
   });
 
   it("the facts line beneath the offering's name", () => {

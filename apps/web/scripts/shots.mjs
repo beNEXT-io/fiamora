@@ -1256,10 +1256,10 @@ const MARTIN_ON_B = [
 const PANEL = ["IDENTITY", "Chain asset id", "SUPPLY, TWICE", "the domain and the chain agree", "THE BURST, AS EVIDENCE", "KEYS AND SEATS", "SERVICE HEALTH", "SETTLEMENTS"];
 /** B's one live offering's version under *Rulesets in use* — the draft tranche pins one too, and a draft is not in use. */
 const IN_USE_B = `${LABEL} · ${VERSION} — ${W1_OFFERING}`;
-/** An order's row on B's Orders tab, a table's (desk chore 5, §3.7): placed, the offering, the investor, the tokens, the amount at £1.00 a token, the stored word. */
-const ORDER_ROW = (offering, tokens, status) => ROW("29 Sep 2026", offering, "tom@halford.demo", `${tokens}`, `£${tokens}.00`, status);
+/** An order's row on B's Orders tab, a table's (desk chore 5, §3.7): placed, the offering, the investor, the tokens, the amount as the page prints it — a literal, never built here — the stored word. */
+const ORDER_ROW = (offering, tokens, amount, status) => ROW("29 Sep 2026", offering, "tom@halford.demo", `${tokens}`, amount, status);
 /** The same order on its offering's own page, which has no Offering column. */
-const OFFERING_ORDER_ROW = (tokens, status) => ROW("29 Sep 2026", "tom@halford.demo", `${tokens}`, `£${tokens}.00`, status);
+const OFFERING_ORDER_ROW = (tokens, amount, status) => ROW("29 Sep 2026", "tom@halford.demo", `${tokens}`, amount, status);
 const B_TRANCHE = "Riverside Loan Notes — Tranche 1";
 /** One of the operator's refusals on the Settlements tab, as its history prints it — the references the fixture's, matched, never typed. */
 const REFUSED = (raised, tokens) => [
@@ -1413,12 +1413,12 @@ const CHAIN_PEOPLE = [
           "Orders",
           "newest first · every order across the asset's offerings",
           ORDERS_HEAD,
-          ORDER_ROW(W1_OFFERING, 20, "accepted"),
-          ORDER_ROW(W1_OFFERING, 30, "accepted"),
-          ORDER_ROW(W1_OFFERING, 60, "returned"),
-          ORDER_ROW(W1_OFFERING, 100, "accepted"),
-          ORDER_ROW(B_TRANCHE, 200, "accepted"),
-          ORDER_ROW(B_TRANCHE, 100, "accepted"),
+          ORDER_ROW(W1_OFFERING, 20, "£20.00", "accepted"),
+          ORDER_ROW(W1_OFFERING, 30, "£30.00", "accepted"),
+          ORDER_ROW(W1_OFFERING, 60, "£60.00", "returned"),
+          ORDER_ROW(W1_OFFERING, 100, "£100.00", "accepted"),
+          ORDER_ROW(B_TRANCHE, 200, "£200.00", "accepted"),
+          ORDER_ROW(B_TRANCHE, 100, "£100.00", "accepted"),
         ],
         never: ABC_ONLY,
         learn: (html, where) => {
@@ -1468,10 +1468,10 @@ const CHAIN_PEOPLE = [
           "Orders",
           "newest first · 4",
           OFFERING_ORDERS_HEAD,
-          OFFERING_ORDER_ROW(20, "accepted"),
-          OFFERING_ORDER_ROW(30, "accepted"),
-          OFFERING_ORDER_ROW(60, "returned"),
-          OFFERING_ORDER_ROW(100, "accepted"),
+          OFFERING_ORDER_ROW(20, "£20.00", "accepted"),
+          OFFERING_ORDER_ROW(30, "£30.00", "accepted"),
+          OFFERING_ORDER_ROW(60, "£60.00", "returned"),
+          OFFERING_ORDER_ROW(100, "£100.00", "accepted"),
         ],
         htmlIncludes: ['<nav aria-label="Breadcrumb"'],
         never: [...ABC_ONLY, "← Issuance"],

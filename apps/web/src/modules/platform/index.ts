@@ -916,6 +916,8 @@ export interface DeskOffering {
   name: string;
   assetId: string;
   assetName: string;
+  /** Its status — a draft is the one publishable state, and the publish act answers anything past it on the tab (desk chore 5). */
+  status: (typeof offerings.$inferSelect)["status"];
 }
 
 /**
@@ -932,7 +934,7 @@ export async function readOffering(desk: Desk, offeringId: string): Promise<Desk
   if (!id.success) return null;
   const [row] = await withTenant(input.tenantId, (tx) =>
     tx
-      .select({ name: offerings.name, assetId: offerings.assetId, assetName: assets.name })
+      .select({ name: offerings.name, assetId: offerings.assetId, assetName: assets.name, status: offerings.status })
       .from(offerings)
       .innerJoin(assets, eq(assets.id, offerings.assetId))
       .where(and(eq(offerings.tenantId, input.tenantId), eq(offerings.id, id.data))),

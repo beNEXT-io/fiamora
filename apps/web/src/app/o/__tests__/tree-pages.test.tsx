@@ -955,6 +955,10 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       // A SECOND PRESS — a double submit — is no refusal; and the page, the offering live, is the one refusal.
       expect(await post("owner", publishDraft, fields())).toBe(offeringsTab(ASSET.x, "offering_published"));
       await expect(page("owner", ASSET.x, OFFERING.draft)).rejects.toThrow("NEXT_NOT_FOUND");
+      // …SO NOTHING IS ANSWERED THERE ANY MORE (the review's finding 1): a stale form with an archived version, or with the
+      // requirement unstated, posted against the offering now live — each on the tab, the module's answer to a live one.
+      expect(await post("owner", publishDraft, fields({ rulesetVersion: RULESET.shelved.version }))).toBe(offeringsTab(ASSET.x, "offering_published"));
+      expect(await post("owner", publishDraft, fields({ mediatorRequirementReason: "" }))).toBe(offeringsTab(ASSET.x, "offering_published"));
     });
   });
 });
