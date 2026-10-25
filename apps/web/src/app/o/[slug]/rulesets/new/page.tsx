@@ -15,6 +15,7 @@ import {
   Banner,
   bannerFor,
   cancelClass,
+  formClass,
   inputClass,
   issuanceSearchParams,
   labelClass,
@@ -93,7 +94,7 @@ export default async function NewRulesetPage({
         Who may invest, and how much. Compiled versions accumulate in the library; publishing an offering selects and pins one.
       </p>
 
-      <form action={compileVersion} className="flex flex-col gap-3">
+      <form action={compileVersion} className={formClass}>
         <input type="hidden" name="slug" value={operator.slug} />
         <label htmlFor="rulesetLabel" className={labelClass}>
           Label (optional)

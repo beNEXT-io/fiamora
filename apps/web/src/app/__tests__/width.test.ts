@@ -49,6 +49,17 @@ describe("the shell's width is set once", () => {
     expect(mains.length).toBeGreaterThan(15);
   });
 
+  it("a form page's form keeps its own measure — no form laid out as a flex column without one; formClass carries it, and the form pages read it", async () => {
+    // A FLEX COLUMN STRETCHES EVERY FIELD TO ITS CONTAINER: with the page caps gone, a form with no measure of its
+    // own runs the 960 px column — the fields the pictures showed stretched (desk chore 5, commit 6b).
+    const stretching = await filesMatching(/<form\b[^>]*className="(?![^"]*\bmax-w-)[^"]*\bflex-col\b/, { within, excluding: notATest });
+    expect(stretching, "forms laid out as a flex column with no measure of their own — give them formClass").toEqual([]);
+    const shared = code(await readFile(path.join(SRC, "app", "o", "_components", "shared.tsx"), "utf8"));
+    expect(shared).toMatch(/export const formClass = "[^"]*\bmax-w-xl\b[^"]*\bflex-col\b[^"]*";/);
+    // THE WALK IS PINNED: the seven form pages read it, so a scan that found none would not agree with an empty list.
+    expect((await filesMatching(/<form\b[^>]*className=\{formClass\}/, { within, excluding: notATest })).length).toBe(7);
+  });
+
   it("the layout carries max-w-5xl exactly once, on the shell's column", async () => {
     const source = code(await readFile(path.join(SRC, LAYOUT), "utf8"));
     expect(source.match(/\bmax-w-5xl\b/g), LAYOUT).toHaveLength(1);

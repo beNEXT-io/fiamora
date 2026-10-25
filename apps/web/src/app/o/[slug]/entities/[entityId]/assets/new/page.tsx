@@ -11,6 +11,7 @@ import {
   Banner,
   bannerFor,
   cancelClass,
+  formClass,
   inputClass,
   issuanceSearchParams,
   labelClass,
@@ -84,7 +85,7 @@ export default async function NewAssetPage({
         A class of security an entity has issued. Total supply is how much exists; offerings allocate from it.
       </p>
 
-      <form action={recordAsset} className="flex flex-col gap-3">
+      <form action={recordAsset} className={formClass}>
         <input type="hidden" name="slug" value={operator.slug} />
         <input type="hidden" name="legalEntityId" value={entity.id} />
         <p className="text-sm">{`${ISSUER_WORDS.issuedBy} ${entity.legalName}`}</p>

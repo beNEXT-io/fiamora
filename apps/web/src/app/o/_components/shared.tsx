@@ -361,6 +361,14 @@ export const emptyClass = "text-sm text-neutral-600";
 export const actionClass = "rounded bg-neutral-900 px-3 py-1 text-white";
 /** A form page's way back: *Cancel*, a link to the page it came from. */
 export const cancelClass = "text-sm underline underline-offset-4";
+/**
+ * A FORM PAGE'S FORM, AT ITS OWN MEASURE (desk chore 5, §3.8): the column's
+ * width is the shell's now, set once, and a form keeps the width its fields
+ * had — a flex column stretches every field to its container, so without a
+ * measure of its own a form would run the 960 px column. Once, here: seven
+ * form pages read it (rule 9).
+ */
+export const formClass = "flex max-w-xl flex-col gap-3";
 
 /**
  * A DEFAULT IS ONLY HONEST WHEN EXACTLY ONE VALID VALUE EXISTS.

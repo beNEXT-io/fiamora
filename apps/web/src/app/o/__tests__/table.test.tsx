@@ -29,8 +29,9 @@ describe("the table", () => {
     ]);
     expect(html).toMatch(/^<div class="overflow-x-auto"><table class="w-full text-sm">/);
     expect(html.match(/<col\b/g)).toHaveLength(4);
-    expect(html).toContain('<col style="width:60px"/>');
-    expect(html).toContain('<col style="width:220px"/>');
+    // EACH COLUMN ITS CONTENT'S WIDTH AND THE CELL'S OWN PADDING — where the drawings put it.
+    expect(html).toContain('<col style="width:calc(60px + 1rem)"/>');
+    expect(html).toContain('<col style="width:calc(220px + 1rem)"/>');
     expect(html.match(/<th scope="col"/g)).toHaveLength(4);
     const heads = [...html.matchAll(/<th scope="col"[^>]*>([^<]*)<\/th>/g)].map((m) => m[1]);
     expect(heads).toEqual(["Status", "Offering", "Note", ""]);

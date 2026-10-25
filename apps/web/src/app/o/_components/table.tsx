@@ -7,7 +7,7 @@ import { Pill, type PillWord } from "./pill";
  */
 export type Cell = string | { text: string; href: string } | { pill: PillWord } | { muted: string } | ReactNode;
 
-/** A column: its label (empty for an unlabelled one) and its width, a CSS length on its `<col>`. */
+/** A column: its label (empty for an unlabelled one) and its content's width, a CSS length — the `<col>` adds the cell's own padding. */
 export interface TableColumn {
   label: string;
   width?: string;
@@ -45,12 +45,14 @@ function drawn(cell: Cell): ReactNode {
  * is mono. The Offerings tab, the Orders tab and the offering's page draw it;
  * chores 6, 8 and 9 take it from here.
  *
- * THE WIDTHS ARE EACH COLUMN'S, on its `<col>` as an inline `style` — a CSS
- * length the page gives, in the pictures' proportions — and not a `w-[…]`
- * class: Tailwind v4 generates only the classes it finds spelled out in the
- * source, and a width that arrives as data is one it never saw (addendum 2
- * §2.2; the marketplace colours are styled inline for the same reason). A
- * column without a width takes the rest.
+ * THE WIDTHS ARE EACH COLUMN'S, on its `<col>` as an inline `style` — and not
+ * a `w-[…]` class: Tailwind v4 generates only the classes it finds spelled
+ * out in the source, and a width that arrives as data is one it never saw
+ * (addendum 2 §2.2; the marketplace colours are styled inline for the same
+ * reason). A page gives each column its CONTENT's width, the order's numbers
+ * (§0.9); the `<col>` adds the cell's own right padding (`pr-4`, 1rem), so
+ * the columns sit where the drawings put them — measured, each drawn column
+ * is its number and 16 px. A column without a width takes the rest.
  *
  * A TABLE WIDER THAN ITS COLUMN SCROLLS INSIDE ITS CARD (the order §11): its
  * wrapper is `overflow-x-auto`, which scrolls only when the table does not
@@ -67,7 +69,7 @@ export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: read
       <table className="w-full text-sm">
         <colgroup>
           {cols.map((col, index) => (
-            <col key={index} style={col.width ? { width: col.width } : undefined} />
+            <col key={index} style={col.width ? { width: `calc(${col.width} + 1rem)` } : undefined} />
           ))}
         </colgroup>
         <thead>

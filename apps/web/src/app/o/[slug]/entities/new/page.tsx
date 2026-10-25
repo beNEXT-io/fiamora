@@ -12,6 +12,7 @@ import {
   Banner,
   bannerFor,
   cancelClass,
+  formClass,
   inputClass,
   issuanceSearchParams,
   labelClass,
@@ -67,7 +68,7 @@ export default async function NewEntityPage({
         The company, fund or person that issues an asset. Verification is recorded by compliance, not here.
       </p>
 
-      <form action={recordEntity} className="flex flex-col gap-3">
+      <form action={recordEntity} className={formClass}>
         <input type="hidden" name="slug" value={operator.slug} />
         <label htmlFor="legalName" className={labelClass}>
           Legal name

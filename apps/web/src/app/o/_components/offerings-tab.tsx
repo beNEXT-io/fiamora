@@ -4,11 +4,14 @@ import { ASSET_WORDS, ISSUER_WORDS, TABLE_WORDS } from "./words";
 
 /**
  * The Offerings table's columns (desk chore 5, §3.5; the order §0.9): the
- * picture's proportions in px — status, offering, marketplace, price, tokens,
- * ruleset, then the Mediator column taking the rest, and the unlabelled last
- * column, a draft's *Publish*, the eighth the order's seven did not size.
+ * order's widths in px — status, offering, marketplace, price, tokens,
+ * ruleset — then the Mediator column taking the rest. The unlabelled last
+ * column, a draft's *Publish*, the eighth the order's seven did not size,
+ * takes no width of its own: empty on every row it shrinks to its padding, as
+ * the drawing (which has no draft) shows no eighth column, and with a draft
+ * it is as wide as its one word.
  */
-const WIDTHS = ["60px", "220px", "100px", "60px", "60px", "110px", undefined, "70px"] as const;
+const WIDTHS = ["60px", "220px", "100px", "60px", "60px", "110px", undefined, undefined] as const;
 const COLUMNS = TABLE_WORDS.offerings.map((label, index) => ({ label, width: WIDTHS[index] }));
 
 /**

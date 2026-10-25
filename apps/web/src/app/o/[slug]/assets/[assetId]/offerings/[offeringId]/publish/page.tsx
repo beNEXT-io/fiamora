@@ -10,10 +10,11 @@ import { assetPath, entitiesPath, entityPath, newRulesetPath } from "../../../..
 import { PageHeader } from "../../../../../../_components/page-header";
 import {
   Banner,
-  Blocked,
   bannerFor,
+  Blocked,
   cancelClass,
   choiceOf,
+  formClass,
   inputClass,
   issuanceSearchParams,
   submitClass,
@@ -104,7 +105,7 @@ export default async function PublishOfferingPage({
           </a>
         </Blocked>
       ) : (
-        <form action={publishDraft} className="flex flex-col gap-3">
+        <form action={publishDraft} className={formClass}>
           <input type="hidden" name="slug" value={operator.slug} />
           <input type="hidden" name="offeringId" value={offering.id} />
           <input type="hidden" name="assetId" value={asset.id} />

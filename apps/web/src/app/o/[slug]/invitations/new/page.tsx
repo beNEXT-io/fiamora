@@ -9,10 +9,11 @@ import { invitationsPath, newMarketplacePath } from "../../../_components/operat
 import { PageHeader } from "../../../_components/page-header";
 import {
   Banner,
-  Blocked,
   bannerFor,
+  Blocked,
   cancelClass,
   choiceOf,
+  formClass,
   inputClass,
   issuanceSearchParams,
   labelClass,
@@ -73,7 +74,7 @@ export default async function NewInvitationPage({
           </a>
         </Blocked>
       ) : (
-        <form action={inviteInvestor} className="flex flex-col gap-3">
+        <form action={inviteInvestor} className={formClass}>
           <input type="hidden" name="slug" value={operator.slug} />
           <label htmlFor="inviteEmail" className={labelClass}>
             Investor email

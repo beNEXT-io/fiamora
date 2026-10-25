@@ -6,7 +6,7 @@ import { ownsOrAdministers, readDeskOperator } from "@/modules/platform";
 import { deskAt } from "../../../_components/offering-desk";
 import { marketplacesPath } from "../../../_components/operator-form";
 import { PageHeader } from "../../../_components/page-header";
-import { cancelClass, inputClass, labelClass, submitClass } from "../../../_components/shared";
+import { cancelClass, formClass, inputClass, labelClass, submitClass } from "../../../_components/shared";
 import { ISSUER_WORDS, MARKETPLACE_ERRORS } from "../../../_components/words";
 import { createVenue } from "./actions";
 
@@ -62,7 +62,7 @@ export default async function NewMarketplacePage({
 
       {error ? <p className="rounded border border-red-300 p-3 text-sm text-red-700">{MARKETPLACE_ERRORS[error]}</p> : null}
 
-      <form action={createVenue} className="flex flex-col gap-3">
+      <form action={createVenue} className={formClass}>
         <input type="hidden" name="slug" value={operator.slug} />
         <label htmlFor="name" className={labelClass}>
           Name
