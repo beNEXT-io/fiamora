@@ -11,6 +11,7 @@ import {
   type AssetTabId,
   DeskRefusal,
   ORDER_PAGE_SIZE,
+  countOrdersForAsset,
   listAssetOfferings,
   listAssetSeats,
   listAttestations,
@@ -49,10 +50,12 @@ import {
   publishPath,
   rulesetsPath,
 } from "../../../_components/operator-form";
-import { Banner, bannerCodeOf, bannerFor } from "../../../_components/shared";
+import { Banner, Card, bannerCodeOf, bannerFor } from "../../../_components/shared";
+import { Table } from "../../../_components/table";
 import {
   ASSET_WORDS,
   ISSUER_WORDS,
+  TABLE_WORDS,
   actMessageOf,
   auditAttestations,
   auditLines,
@@ -62,7 +65,7 @@ import {
   caseFileView,
   ghostLabel,
   offeringCells,
-  orderRowLine,
+  orderCells,
   ordersCutLine,
   queueRowLine,
   denominationLine,
@@ -74,8 +77,13 @@ import {
   stripInvitationLine,
   stripRevokedLine,
   stripSeatLine,
+  tabLabel,
   yourSeatsLine,
 } from "../../../_components/words";
+
+/** The Orders table's columns (desk chore 5, §3.7; the order §0.9): Placed · Offering · Investor · Tokens · Amount · Status, in the picture's px. */
+const ORDER_WIDTHS = ["120px", "240px", "170px", "60px", "100px", "100px"] as const;
+const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: ORDER_WIDTHS[index] }));
 
 /**
  * An asset's page (SPEC-0005 C1c; charter I-1; desk chore 4, §3): its name
@@ -342,9 +350,15 @@ export default async function AssetPage({
 
   // THE ORDERS TAB: every order across the offerings, one list, newest first.
   const orderRows = orderPages
-    .flatMap(({ offering, page }) => page.rows.map((row) => ({ ...row, offeringName: offering.name })))
+    .flatMap(({ offering, page }) => page.rows.map((row) => ({ ...row, offeringId: offering.id, offeringName: offering.name })))
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
   const ordersCut = orderPages.some(({ page }) => page.truncated);
+
+  // THE COUNTS ON THE LIVE LIST TABS (desk chore 5, §3.7): the offerings already read; the orders a count of their
+  // own — every order, never the list's page — read only where the Orders tab is live, never for a ghost.
+  const ordersLive = tabs.some((tab) => tab.id === "orders" && tab.live);
+  const ordersCount = ordersLive ? await countOrdersForAsset(desk.tenantId, asset.assetId) : null;
+  const countOf = (id: AssetTabId): number | null => (id === "offerings" ? offerings.length : id === "orders" ? ordersCount : null);
 
   // THE SETTLEMENTS TAB: the operator's queue and its history, this asset's alone.
   const [awaiting, judged] =
@@ -501,7 +515,7 @@ export default async function AssetPage({
                       : "underline underline-offset-4"
                   }
                 >
-                  {ASSET_WORDS.tabs[tab.id]}
+                  {tabLabel(tab.id, countOf(tab.id))}
                 </a>
               ) : (
                 // A GHOST IS NOT A LINK: it says why it is not live, and that is all.
@@ -554,23 +568,25 @@ export default async function AssetPage({
           />
         </>
       ) : open === "orders" ? (
-        <section aria-label={ASSET_WORDS.tabs.orders} className="flex flex-col gap-2 text-sm">
+        // THE ORDERS TAB (desk chore 5, §3.7): a card, its aside in its head where there is a table to describe.
+        <Card title={ASSET_WORDS.tabs.orders} aside={orderRows.length > 0 ? TABLE_WORDS.ordersAside : null}>
           {orderRows.length === 0 ? (
             <p className="text-neutral-600">{ISSUER_WORDS.noOrders}</p>
           ) : (
-            <ul className="flex flex-col gap-1">
-              {orderRows.map((row) => (
-                <li key={row.id}>
-                  <a href={orderPath(operator.slug, asset.assetId, row.id)} className="underline underline-offset-4">
-                    {orderRowLine(row)}
-                  </a>
-                </li>
-              ))}
-            </ul>
+            <Table
+              cols={ORDER_COLUMNS}
+              rows={orderRows.map((row) => ({
+                key: row.id,
+                cells: orderCells(row, {
+                  offeringHref: offeringPath(operator.slug, asset.assetId, row.offeringId),
+                  evidenceHref: orderPath(operator.slug, asset.assetId, row.id),
+                }),
+              }))}
+            />
           )}
           {/* A LIST CUT SHORT SAYS SO: one that quietly stops reads as "these are the orders", and it is not true. */}
           {ordersCut ? <p className="text-xs text-neutral-500">{ordersCutLine(ORDER_PAGE_SIZE)}</p> : null}
-        </section>
+        </Card>
       ) : open === "settlements" ? (
         <section aria-label={ASSET_WORDS.tabs.settlements} className="flex flex-col gap-3 text-sm">
           <p className="text-neutral-600">{ISSUER_WORDS.settlementsExplainer}</p>

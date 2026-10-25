@@ -7200,11 +7200,25 @@ export interface OperatorOrder extends OwnOrder {
  * the Orders tab's label. One `count(*)` over the asset's orders under the
  * tenant — not the list's cap: an asset with 73 orders says 73 while its list
  * shows each offering's first page and says it was cut.
+ *
+ * THE TENANT IS THE DESK'S, as `listOrdersForOffering`'s is: the caller
+ * passes the tenant `resolveDesk` bound, never one a request carried. The
+ * asset is the JOIN's condition, not a filter applied after: a sibling
+ * asset's orders in the same tenant are rows under this context and must not
+ * be counted, and another operator's are not rows here at all (the policy).
+ * Every status counts — the tab lists every status.
  */
 export async function countOrdersForAsset(tenantId: string, assetId: string): Promise<number> {
-  void tenantId;
-  void assetId;
-  throw new Error("desk chore 5: countOrdersForAsset arrives at commit 5");
+  const tenant = parse(z.string().uuid(), tenantId);
+  const asset = parse(z.string().uuid(), assetId);
+  const [row] = await withTenant(tenant, (tx) =>
+    tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(orders)
+      .innerJoin(offerings, and(eq(offerings.tenantId, orders.tenantId), eq(offerings.id, orders.offeringId)))
+      .where(and(eq(orders.tenantId, tenant), eq(offerings.assetId, asset))),
+  );
+  return row?.n ?? 0;
 }
 
 /**

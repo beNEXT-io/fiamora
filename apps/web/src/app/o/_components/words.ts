@@ -1097,19 +1097,12 @@ export function denominationLine(currency: string): string {
   return `Denominated in ${currency} (${currencyLabel(currency)}) — ${ASSET_WORDS.denominated}`;
 }
 
-/** AN ORDER'S ROW ON THE ORDERS TAB (desk chore 4, §3): its offering, the investor's address, the tokens, the status, the day. */
-export function orderRowLine(order: { offeringName: string; investorEmail: string; tokens: bigint; status: string; createdAt: Date }): string {
-  return `${order.offeringName} · ${order.investorEmail} · ${tokensWords(order.tokens)} · ${order.status} · ${day(order.createdAt)}`;
-}
-
 /** Beneath the Orders tab when an offering had more orders than one page holds: the list is not all there is. */
 export function ordersCutLine(pageSize: number): string {
   return `Showing each offering's ${pageSize} most recent orders; more exist.`;
 }
 
-// ─── DESK CHORE 5 — the clocks, the helpers and the tables' sentences (commit 1's stubs) ───
-
-const notYet = (name: string, commit: number) => new Error(`desk chore 5: ${name} arrives at commit ${commit}`);
+// ─── DESK CHORE 5 — the tables' sentences: the tabs, the requirement, the offering's page, the rows ───
 
 /** AN ORDER'S OWN WORDS, ITS TITLE (a row the brief did not give, §11): `100 tokens · 9 Oct 2026` — the order's page. */
 export function orderTitle(order: { tokens: bigint; createdAt: Date }): string {
@@ -1130,15 +1123,17 @@ export function attestationPeriod(from: string, to: string): string {
 
 /** BENEATH AN OFFERING'S ORDERS WHEN ITS PAGE WAS CUT (§11): the offering page's own sentence, moved here — the offering's page. */
 export function offeringOrdersCutLine(pageSize: number): string {
-  void pageSize;
-  throw notYet("offeringOrdersCutLine", 5);
+  return `Showing the ${num(pageSize)} most recent orders for this offering.`;
 }
 
-/** A LIVE TAB'S LABEL (§3.7): its name, and the count of what it opens where it opens a list — the asset page. */
+/**
+ * A LIVE TAB'S LABEL (desk chore 5, §3.7; §6.3): its name, and — where it
+ * opens a list — the count of what it opens, a zero told too: `Offerings · 2`,
+ * `Orders · 0`, `Overview`. A ghost's label is `ghostLabel`'s, with no count.
+ * The asset page.
+ */
 export function tabLabel(id: AssetTabId, count: number | null): string {
-  void id;
-  void count;
-  throw notYet("tabLabel", 5);
+  return count === null ? ASSET_WORDS.tabs[id] : `${ASSET_WORDS.tabs[id]} · ${num(count)}`;
 }
 
 /** Who pinned a requirement and when — `pinned at publication by Martin H., 6 Oct 2026, 08:52 UTC` — or that it was pinned, where no event names who. */
@@ -1161,23 +1156,28 @@ export function mediatorCell(requirement: OfferingRequirement | null): string {
   return `required — ${pinnedWords(requirement.pin)}`;
 }
 
-/** THE REQUIREMENT WITH ITS REASON (§3.6): the Terms card's mediator row — the offering's page. */
+/**
+ * THE REQUIREMENT WITH ITS REASON (desk chore 5, §3.6): the Terms card's
+ * mediator row — the issuer's words in quotes, and for a required one who
+ * pinned it and when; not required (before W1) for an offering that stated
+ * none; *—* for a draft (a row the brief did not give, §11). The offering's
+ * page, where the reason lives once the Offerings row has let it go.
+ */
 export function requirementLine(requirement: OfferingRequirement | null): string {
-  void requirement;
-  throw notYet("requirementLine", 5);
+  if (requirement === null) return "—";
+  if (requirement.kind === "before-w1") return "not required (before W1)";
+  if (requirement.kind === "not-required") return `not required — "${requirement.reason}"`;
+  return `required — "${requirement.reason}" · ${pinnedWords(requirement.pin)}`;
 }
 
-/** THE PRICE PER TOKEN (§3.6): `£1.50 per token` — the offering's page. */
+/** THE PRICE PER TOKEN (desk chore 5, §3.6): `£1.50 per token`, through the ledger's formatter — the offering's page. */
 export function pricePerToken(offering: { pricePerTokenMinor: bigint; currency: string }): string {
-  void offering;
-  throw notYet("pricePerToken", 5);
+  return `${formatMoney({ amount: offering.pricePerTokenMinor, currency: assertCurrency(offering.currency) })} per token`;
 }
 
-/** THE OFFERING'S FACTS LINE (§3.6): `an offering of <asset> on <marketplace>` — the offering's page. */
+/** THE OFFERING'S FACTS LINE (desk chore 5, §3.6): `an offering of ⟨the asset⟩ on ⟨the marketplace⟩` — beneath its name, the offering's page. */
 export function offeringMeta(offering: { marketplace: string }, assetName: string): string {
-  void offering;
-  void assetName;
-  throw notYet("offeringMeta", 5);
+  return `an offering of ${assetName} on ${offering.marketplace}`;
 }
 
 /** THE PUBLISH PAGE'S HEADING (desk chore 5, §3.5): `Publish ⟨the offering's name⟩` — the publish page. */
@@ -1185,10 +1185,9 @@ export function publishTitle(offeringName: string): string {
   return `${TABLE_WORDS.publish} ${offeringName}`;
 }
 
-/** THE OFFERING PAGE'S ORDERS ASIDE (§3.6): `newest first · 4` — the offering's page. */
+/** THE OFFERING PAGE'S ORDERS ASIDE (desk chore 5, §3.6): `newest first · 4`, the orders the table shows — the offering's page. */
 export function ordersAside(shown: number): string {
-  void shown;
-  throw notYet("ordersAside", 5);
+  return `newest first · ${num(shown)}`;
 }
 
 /**
@@ -1218,16 +1217,28 @@ export function orderCells(
   order: OperatorOrder & { offeringName: string },
   links: { offeringHref: string; evidenceHref: string },
 ): Cell[] {
-  void order;
-  void links;
-  throw notYet("orderCells", 5);
+  return [
+    // THE ORDER'S OWN PAGE IS ONE STEP AWAY (addendum 2 §1; the charter's §2a rule 1): the Placed day is its link.
+    { text: day(order.createdAt), href: links.evidenceHref },
+    { text: order.offeringName, href: links.offeringHref },
+    order.investorEmail,
+    num(order.tokens),
+    // WHAT THE ORDER CAME TO, through the ledger's formatter (iron rule 1).
+    formatMoney({ amount: order.amountMinor, currency: assertCurrency(order.currency) }),
+    { pill: order.status },
+  ];
 }
 
 /** AN ORDER'S ROW ON ITS OFFERING'S PAGE (§3.6): placed · investor · tokens · amount · status — the offering's page. */
 export function offeringOrderCells(order: OperatorOrder, links: { evidenceHref: string }): Cell[] {
-  void order;
-  void links;
-  throw notYet("offeringOrderCells", 5);
+  return [
+    // THE ORDER'S OWN PAGE, ONE STEP AWAY (addendum 2 §1): the Placed day is its link.
+    { text: day(order.createdAt), href: links.evidenceHref },
+    order.investorEmail,
+    num(order.tokens),
+    formatMoney({ amount: order.amountMinor, currency: assertCurrency(order.currency) }),
+    { pill: order.status },
+  ];
 }
 
 /**
