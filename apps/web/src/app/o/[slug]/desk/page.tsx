@@ -6,6 +6,7 @@ import { deskSentence, inboxFor, readDeskOperator } from "@/modules/platform";
 import { deskAt, deskCardsAt } from "../../_components/offering-desk";
 import { entitiesPath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
+import { Pill } from "../../_components/pill";
 import {
   ASSET_WORDS,
   DESK_SENTENCE,
@@ -160,7 +161,7 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
                 {card.roles.map((role, index) => (
                   <Fragment key={role}>
                     {index > 0 ? " · " : null}
-                    <span className="rounded-full border border-neutral-300 px-2 py-1">{role}</span>
+                    <Pill word={role} />
                   </Fragment>
                 ))}
               </p>

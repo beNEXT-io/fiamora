@@ -1,3 +1,5 @@
+import type { AssetOffering } from "@/modules/platform";
+import { Pill } from "./pill";
 import { Blocked, choiceOf, emptyClass } from "./shared";
 import { ASSET_WORDS, ISSUER_WORDS } from "./words";
 
@@ -13,8 +15,8 @@ export interface PublishView {
 /** One offering's row, its words finished on the server. */
 export interface OfferingRowView {
   id: string;
-  /** The status, as the pill says it. */
-  status: string;
+  /** The status, the stored word the pill says. */
+  status: AssetOffering["status"];
   draft: boolean;
   name: string;
   /** Its orders' page beneath the asset — a live one's; a draft has no orders, so no link. */
@@ -62,15 +64,7 @@ export function OfferingsTab({
         <ul className="flex flex-col gap-2">
           {rows.map((row) => (
             <li key={row.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded border border-neutral-300 p-3">
-              <span
-                className={
-                  row.draft
-                    ? "rounded bg-neutral-100 px-2 py-0.5 text-xs text-neutral-600"
-                    : "rounded bg-neutral-900 px-2 py-0.5 text-xs text-white"
-                }
-              >
-                {row.status}
-              </span>
+              <Pill word={row.status} />
               {row.href ? (
                 <a href={row.href} className="font-medium underline underline-offset-4">
                   {row.name}

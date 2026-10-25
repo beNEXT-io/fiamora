@@ -7,6 +7,7 @@ import { ClearFlash } from "../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../_components/offering-desk";
 import { entityPath, newEntityPath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
+import { Pill } from "../../_components/pill";
 import { Banner, actionClass, bannerFor, emptyClass, issuanceSearchParams } from "../../_components/shared";
 import { ISSUER_WORDS, entityKind, entityRegister, entityStatus } from "../../_components/words";
 
@@ -85,7 +86,7 @@ export default async function EntitiesPage({
               <span className="text-xs text-neutral-600">{entityKind(entity)}</span>
               <span className="font-mono text-xs text-neutral-600">{entityRegister(entity)}</span>
               <span className="text-xs text-neutral-600">{`${ISSUER_WORDS.assets} · ${assetCount(entity.id)}`}</span>
-              <span className="rounded bg-neutral-100 px-2 py-0.5 text-xs text-neutral-600">{entityStatus(entity)}</span>
+              <Pill word={entityStatus(entity)} />
             </li>
           ))}
         </ul>

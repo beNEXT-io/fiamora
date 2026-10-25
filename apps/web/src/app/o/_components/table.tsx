@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import type { PillWord } from "./pill";
+import { isValidElement, type ReactNode } from "react";
+import { Pill, type PillWord } from "./pill";
 
 /**
  * A TABLE'S CELL (SPEC-0005 desk chore 5, §3.4): a string as text; a link;
@@ -19,9 +19,71 @@ export interface TableRow {
   cells: readonly Cell[];
 }
 
-/** ONE TABLE, from one component (desk chore 5, commit 3). */
+/** One of the three cell shapes this component draws itself — never an element, a list or a promise, which are nodes. */
+const shaped = (cell: Cell): cell is { text: string; href: string } | { pill: PillWord } | { muted: string } =>
+  typeof cell === "object" && cell !== null && !isValidElement(cell) && !Array.isArray(cell) && ("href" in cell || "pill" in cell || "muted" in cell);
+
+/** A cell as the reader sees it: a link underlined as every link is, a pill, a muted aside — or the text or node itself. */
+function drawn(cell: Cell): ReactNode {
+  if (!shaped(cell)) return cell as ReactNode;
+  if ("href" in cell) {
+    return (
+      <a href={cell.href} className="underline underline-offset-4">
+        {cell.text}
+      </a>
+    );
+  }
+  if ("pill" in cell) return <Pill word={cell.pill} />;
+  return <span className="text-neutral-600">{cell.muted}</span>;
+}
+
+/**
+ * ONE TABLE, FROM ONE COMPONENT (SPEC-0005 desk chore 5, §3.4; the charter's
+ * §2a rule 8): a list of records with more than one fact per row is a real
+ * `<table>` — a `<thead>` with one `<th scope="col">` per column, a `<tbody>`
+ * with one `<tr>` per row — and its digits line up (`tabular-nums`). Nothing
+ * is mono. The Offerings tab, the Orders tab and the offering's page draw it;
+ * chores 6, 8 and 9 take it from here.
+ *
+ * THE WIDTHS ARE EACH COLUMN'S, on its `<col>` as an inline `style` — a CSS
+ * length the page gives, in the pictures' proportions — and not a `w-[…]`
+ * class: Tailwind v4 generates only the classes it finds spelled out in the
+ * source, and a width that arrives as data is one it never saw (addendum 2
+ * §2.2; the marketplace colours are styled inline for the same reason). A
+ * column without a width takes the rest.
+ *
+ * AN EMPTY LIST DRAWS NO TABLE: the page keeps its one sentence (*No orders
+ * yet.*, *None yet.*). No sorting, no paging, no script.
+ */
 export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: readonly TableRow[] }): ReactNode {
-  void cols;
-  void rows;
-  throw new Error("desk chore 5: the table arrives at commit 3");
+  if (rows.length === 0) return null;
+  return (
+    <table className="w-full text-sm">
+      <colgroup>
+        {cols.map((col, index) => (
+          <col key={index} style={col.width ? { width: col.width } : undefined} />
+        ))}
+      </colgroup>
+      <thead>
+        <tr>
+          {cols.map((col, index) => (
+            <th key={index} scope="col" className="border-b border-neutral-300 py-1.5 pr-4 text-left text-xs font-semibold tracking-wide text-neutral-600">
+              {col.label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr key={row.key} className="border-b border-neutral-200">
+            {row.cells.map((cell, index) => (
+              <td key={index} className="py-2 pr-4 align-top tabular-nums">
+                {drawn(cell)}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }

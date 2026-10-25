@@ -11,6 +11,7 @@ import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
+import type { Shown } from "./pill";
 import type { Cell } from "./table";
 import type {
   CaseException,
@@ -51,6 +52,7 @@ import type {
   StripInvitation,
   StripRevoked,
   StripSeat,
+  VerificationStatus,
 } from "@/modules/platform";
 
 /** The charter's sentence (SPEC-0005 §1, the brief's click 3): what decides a desk. */
@@ -161,7 +163,14 @@ export const TABLE_WORDS = {
 export const entityKind = (entity: LegalEntitySummary): string => entity.entityKind.replace("_", " ");
 export const entityRegister = (entity: LegalEntitySummary): string =>
   entity.registrationRef ? `${entity.jurisdiction} · ${entity.registrationRef}` : entity.jurisdiction;
-export const entityStatus = (entity: LegalEntitySummary): string => entity.verificationStatus.replace("_", " ");
+/** Each verification word as shown — `in_progress` as `in progress` — checked word for word against the schema's by its type (desk chore 5, the pill's vocabulary). */
+const VERIFICATION_SHOWN: { [K in VerificationStatus]: Shown<K> } = {
+  unverified: "unverified",
+  in_progress: "in progress",
+  verified: "verified",
+  rejected: "rejected",
+};
+export const entityStatus = (entity: LegalEntitySummary): Shown<VerificationStatus> => VERIFICATION_SHOWN[entity.verificationStatus];
 /** The entity page's facts line: kind · jurisdiction · registration · status. */
 export const entityFacts = (entity: LegalEntitySummary): string =>
   `${entityKind(entity)} · ${entityRegister(entity)} · ${entityStatus(entity)}`;

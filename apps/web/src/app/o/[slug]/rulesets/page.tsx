@@ -9,6 +9,7 @@ import { ClearFlash } from "../../_components/clear-flash";
 import { deskAt } from "../../_components/offering-desk";
 import { newRulesetPath, offeringPath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
+import { Pill } from "../../_components/pill";
 import { Banner, actionClass, bannerFor, emptyClass, issuanceSearchParams } from "../../_components/shared";
 import { ISSUER_WORDS } from "../../_components/words";
 import { archiveVersion, unarchiveVersion } from "./actions";
@@ -82,15 +83,7 @@ export default async function RulesetsPage({
             return (
               <li key={ruleset.version} id={ruleset.version} className="flex flex-col gap-2 rounded border border-neutral-300 p-3">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <span
-                    className={
-                      ruleset.status === "available"
-                        ? "rounded bg-neutral-900 px-2 py-0.5 text-xs text-white"
-                        : "rounded border border-neutral-400 px-2 py-0.5 text-xs text-neutral-600"
-                    }
-                  >
-                    {ruleset.status.toUpperCase()}
-                  </span>
+                  <Pill word={ruleset.status} />
                   {/* Label before version: choosing between two dates is meaningless, between two policies a decision. */}
                   <span className="flex-1 font-medium">{ruleset.label ?? ISSUER_WORDS.unlabelled}</span>
                   <span className="font-mono text-xs text-neutral-600">{ruleset.version}</span>

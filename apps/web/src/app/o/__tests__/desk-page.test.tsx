@@ -270,6 +270,10 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
       "·",
       "auditor",
     ]);
+    // THE SEAT ROLES IN THE ONE PILL (desk chore 5; the charter's §2a rule 5): the stored word, one style — the Desk's pill is the pill.
+    for (const role of ["mediator", "auditor"]) {
+      expect(html, role).toContain(`<span class="rounded-full bg-neutral-100 px-2 py-0.5 text-xs text-neutral-900">${role}</span>`);
+    }
     // NO HEADER OF ITS OWN (W3): the operator's name and Sign out are the shell's.
     expect(html).not.toContain(SIGN_OUT_FORM);
     expect(html).not.toContain(NAME.here);
