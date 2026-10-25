@@ -7,7 +7,7 @@ import { assertCurrency, formatMoney, readPostingGroup, readStream } from "@/mod
 import { orderAcceptedReference, orderRefusedReference, readOrderForOperator } from "@/modules/platform";
 import { deskAt, offeringAt, offeringTrail } from "../../../../../_components/offering-desk";
 import { PageHeader } from "../../../../../_components/page-header";
-import { ISSUER_WORDS } from "../../../../../_components/words";
+import { orderTitle } from "../../../../../_components/words";
 
 /**
  * THE EVIDENCE CHAIN, on one screen (SPEC-0003 step 6).
@@ -103,7 +103,8 @@ export default async function OrderEvidencePage({
 
   const money = (amount: bigint) =>
     formatMoney({ amount, currency: assertCurrency(order.currency) });
-  const title = `${order.tokens.toString()} ${ISSUER_WORDS.tokens} · ${order.createdAt.toISOString().slice(0, 10)}`;
+  // THE ORDER'S OWN WORDS, its title: the tokens counted, the day the body's (desk chore 5).
+  const title = orderTitle(order);
 
   return (
     <main className="flex flex-col gap-6">

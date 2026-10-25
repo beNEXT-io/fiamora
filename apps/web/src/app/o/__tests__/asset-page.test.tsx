@@ -71,7 +71,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import { tableOf } from "@/test/markup";
-import { ASSET_WORDS, ISSUER_WORDS, SEAT_WORDS, TABLE_WORDS } from "../_components/words";
+import { ASSET_WORDS, ISSUER_WORDS, SEAT_WORDS, TABLE_WORDS, clock } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -202,18 +202,18 @@ const GHOST = {
   audit: () => ghost("audit", ASSET_WORDS.noSeat),
 };
 
-/** `2026-10-02 09:00` — the strip's stamp, as every stamp on the desk. */
-const stamp = (iso: string) => iso.slice(0, 16).replace("T", " ");
+/** The strip's clock, the body's (desk chore 5): `2 Oct 2026, 09:00 UTC`. */
+const clockAt = (iso: string) => clock(new Date(iso));
 /** W3 — a live seat as the owner or an admin reads it on the strip: who, the role, who granted it and when, then its revoke form's words. */
 const revocable = (name: string, role: string, by: string, hours: number) => [
-  `${name} · ${role} · ${SEAT_WORDS.grantedBy} ${by} · ${stamp(at(hours))} UTC`,
+  `${name} · ${role} · ${SEAT_WORDS.grantedBy} ${by} · ${clockAt(at(hours))}`,
   SEAT_WORDS.reason,
   SEAT_WORDS.revoke,
 ];
 /** W3 — the invite form's words, the owner's or an admin's. */
 const INVITE_FORM = [SEAT_WORDS.inviteTitle, SEAT_WORDS.address, SEAT_WORDS.role, "issuer", "mediator", "auditor", SEAT_WORDS.invite];
 /** W3 — Rex's seat on B, revoked before W3 by Martin, with no reason recorded: history, under its heading. */
-const REX_HISTORY = [SEAT_WORDS.revoked, `${EMAIL.rex} · auditor · ${SEAT_WORDS.revokedBy} ${EMAIL.martin} · ${stamp(at(59))} UTC`];
+const REX_HISTORY = [SEAT_WORDS.revoked, `${EMAIL.rex} · auditor · ${SEAT_WORDS.revokedBy} ${EMAIL.martin} · ${clockAt(at(59))}`];
 
 let owner: Pool;
 

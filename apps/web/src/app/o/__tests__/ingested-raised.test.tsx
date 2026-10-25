@@ -10,7 +10,8 @@
  * the word UTC inside the clock's own string.
  */
 import { describe, expect, it } from "vitest";
-import { raisedLine } from "../_components/ingested-section";
+// ITS HOME SINCE DESK CHORE 5: the desk's words, beside `clock`.
+import { raisedLine } from "../_components/words";
 
 describe("the ingested settlement's raised line", () => {
   const recorded = new Date("2026-09-08T23:59:00Z");
