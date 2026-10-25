@@ -74,6 +74,18 @@
  * operator from the form — and W3's R-26 mask moved with the forms and the
  * mask to `tree-pages.test.tsx`.
  *
+ * DESK CHORE 5 (the brief §3.6, §3.7; the order §4, §6, §11): an offering's
+ * page states the offering first — beneath its name the facts line, then a
+ * *Terms* card, its stored word in a pill and five rows: marketplace, price
+ * per token, tokens offered, the ruleset (a link to the library for a holder
+ * of the operator, the words alone for the issuer seat), the mediator
+ * requirement with its reason — then its orders as a table, each row's
+ * evidence one step away (asked by its link, whichever cell carries it). An
+ * order's page is titled in the body's day. A fourth offering on X, BUSY,
+ * holds fifty-one orders: its page shows fifty and says it was cut, and the
+ * asset's Orders tab counts every order while it lists each offering's page —
+ * the count and the list disagree, and the cut line says why.
+ *
  * This file's own namespace (rule 27): ids `dc1a9e5e-…`, slugs `dc1-pages-…`,
  * addresses `…@dc1-pages.invalid`, names beginning `DC1 Pages`.
  */
@@ -83,7 +95,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
-import { ASSET_WORDS, ISSUER_WORDS } from "../_components/words";
+import { hrefsOf, tableOf } from "@/test/markup";
+import { ASSET_WORDS, ISSUER_WORDS, TABLE_WORDS } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
 
@@ -167,8 +180,17 @@ const VENUE = {
   here: { id: id("0005", "01"), slug: "dc1-pages-market", name: "DC1 Pages Market" },
   elsewhere: { id: id("0005", "02"), slug: "dc1-pages-elsewhere-market", name: "DC1 Pages Elsewhere Market" },
 };
-const OFFERING = { x: id("0006", "01"), quiet: id("0006", "02"), y: id("0006", "03"), z: id("0006", "04"), nobody: id("0006", "ee") };
-const OFFERING_NAME = { x: "DC1 Pages X Tranche", quiet: "DC1 Pages X Quiet Tranche", y: "DC1 Pages Y Tranche", z: "DC1 Pages Z Tranche" };
+const OFFERING = { x: id("0006", "01"), quiet: id("0006", "02"), y: id("0006", "03"), z: id("0006", "04"), busy: id("0006", "05"), nobody: id("0006", "ee") };
+const OFFERING_NAME = {
+  x: "DC1 Pages X Tranche",
+  quiet: "DC1 Pages X Quiet Tranche",
+  y: "DC1 Pages Y Tranche",
+  z: "DC1 Pages Z Tranche",
+  // DESK CHORE 5: one order more than a page holds (`ORDER_PAGE_SIZE` 50).
+  busy: "DC1 Pages X Busy Tranche",
+};
+/** BUSY's orders: one more than a page holds, placed a minute apart from 1 October, the n-th for n tokens. */
+const BUSY_ORDERS = 51;
 const INVITATION = { here: id("0007", "01"), elsewhere: id("0007", "02") };
 const PARTICIPATION = { here: id("0008", "01"), elsewhere: id("0008", "02") };
 const ORDER = { x: id("0009", "01"), y: id("0009", "02"), z: id("0009", "03"), nobody: id("0009", "ee") };
@@ -303,14 +325,16 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
     await owner.query(
       `insert into offerings (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version)
        values ($1, $2, $3, $4, $5, 'live', 150, 'GBP', 1000, 'dc1.1'),
-              ($6, $2, $3, $4, $7, 'live', 150, 'GBP', 1000, 'dc1.1'),
+              ($6, $2, $3, $4, $7, 'live', 175, 'GBP', 500, 'dc1.1'),
               ($8, $2, $9, $4, $10, 'live', 250, 'GBP', 100, 'dc1.1'),
-              ($11, $12, $13, $14, $15, 'live', 100, 'GBP', 100, 'dc1.1')`,
+              ($11, $12, $13, $14, $15, 'live', 100, 'GBP', 100, 'dc1.1'),
+              ($16, $2, $3, $4, $17, 'live', 150, 'GBP', 1000, 'dc1.1')`,
       [
         OFFERING.x, TENANT.here, ASSET.x, VENUE.here.id, OFFERING_NAME.x,
         OFFERING.quiet, OFFERING_NAME.quiet,
         OFFERING.y, ASSET.y, OFFERING_NAME.y,
         OFFERING.z, TENANT.elsewhere, ASSET.z, VENUE.elsewhere.id, OFFERING_NAME.z,
+        OFFERING.busy, OFFERING_NAME.busy,
       ],
     );
     for (const [venue, tenantId, invitation, participation, invitedBy] of [
@@ -339,6 +363,13 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
         [orderId, tenantId, offeringId, participationId, tokens, ref],
       );
     }
+    // BUSY'S FIFTY-ONE (desk chore 5), all older than X's one order: the n-th placed n minutes after 1 October 09:00, for n tokens.
+    await owner.query(
+      `insert into orders (tenant_id, offering_id, participation_id, tokens, price_per_token_minor, currency, client_ref, created_at)
+       select $1, $2, $3, n, 150, 'GBP', 'dc1-pages-busy-' || n, '2026-10-01T09:00:00Z'::timestamptz + n * interval '1 minute'
+         from generate_series(1, $4::int) as n`,
+      [TENANT.here, OFFERING.busy, PARTICIPATION.here, BUSY_ORDERS],
+    );
   });
 
   afterAll(async () => {
@@ -385,8 +416,32 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       open("assets/[assetId]/offerings/[offeringId]/page", person, { slug, assetId, offeringId });
     const order = (person: Person | null, assetId: string, orderId: string, slug: string = SLUG.here) =>
       open("assets/[assetId]/orders/[orderId]/page", person, { slug, assetId, orderId });
-    const evidenceLine = `100 ${ISSUER_WORDS.tokens} · 2026-10-09`;
+    // THE ORDER'S OWN WORDS, ITS TITLE — the tokens counted, the day the body's (desk chore 5).
+    const evidenceLine = `100 ${ISSUER_WORDS.tokens} · 9 Oct 2026`;
     const assetAt = (assetId: string) => `/o/${SLUG.here}/assets/${assetId}`;
+    /**
+     * AN OFFERING'S TERMS AS A READER READS THEM (desk chore 5, §3.6): the
+     * card's title and the stored word in its head, then its five rows. X and
+     * Quiet differ in price and tokens, and X is the asset's first offering
+     * under the read's own order — so a page that picked the asset's first
+     * row rather than its own would print X's terms on Quiet's page.
+     */
+    const termsOf = (price: string, tokens: string) => [
+      TABLE_WORDS.termsTitle,
+      "live",
+      TABLE_WORDS.terms[0],
+      VENUE.here.name,
+      TABLE_WORDS.terms[1],
+      `${price} per token`,
+      TABLE_WORDS.terms[2],
+      tokens,
+      TABLE_WORDS.terms[3],
+      "dc1.1",
+      TABLE_WORDS.terms[4],
+      "not required (before W1)",
+    ];
+    const TERMS = { x: termsOf("£1.50", "1,000"), quiet: termsOf("£1.75", "500") };
+    const metaOf = (assetName: string) => `an offering of ${assetName} on ${VENUE.here.name}`;
     /** The crumb's anchors, and nothing else on the page. */
     const crumbOf = (html: string) => {
       const start = html.indexOf('<nav aria-label="Breadcrumb"');
@@ -399,41 +454,75 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       [assetAt(ASSET.x), ASSET_NAME.x],
     ];
 
-    it("(b) the owner's and an admin's offering page: its ancestors as its crumb — Legal entities › the entity › the asset, each a link — its name once as the h1, Orders beneath, each Evidence a link beneath the asset", async () => {
+    it("(b) the owner's and an admin's offering page: its ancestors as its crumb — Legal entities › the entity › the asset, each a link — its name once as the h1, the facts line, the Terms card, then its orders as a table, each row's evidence one step away beneath the asset (desk chore 5)", async () => {
       for (const person of ["owner", "admin"] as const) {
         const html = await offering(person, ASSET.x, OFFERING.x);
         const said = words(html);
         expect(crumbOf(html), person).toEqual(OWNERS_TRAIL);
-        expect(said.slice(0, 7), person).toEqual([
+        // THE OFFERING FIRST — summary first (the charter's §2a rule 1): its name, its facts, its terms; then what it produced.
+        expect(said.slice(0, 7 + TERMS.x.length + 2), person).toEqual([
           ISSUER_WORDS.legalEntities,
           ASSET_WORDS.crumb,
           ENTITY_NAME.here,
           ASSET_WORDS.crumb,
           ASSET_NAME.x,
           OFFERING_NAME.x,
+          metaOf(ASSET_NAME.x),
+          ...TERMS.x,
           "Orders",
+          "newest first · 1",
         ]);
         expect(said.filter((line) => line === OFFERING_NAME.x), person).toHaveLength(1);
         expect(html, person).toMatch(new RegExp(`<h1[^>]*>${OFFERING_NAME.x}</h1>`));
         expect(html.match(/<h1\b/g), person).toHaveLength(1);
-        expect(said, person).toContain(EMAIL.investor);
-        const links = anchors(html);
-        expect(links, person).toContainEqual([`${assetAt(ASSET.x)}/orders/${ORDER.x}`, "Evidence"]);
-        expect(links.filter(([href]) => href.endsWith("/desk") || href.includes("/issuance")), person).toEqual([]);
+        // THE RULESET, A LINK TO ITS ENTRY IN THE LIBRARY — the owner's or an admin's, as Rulesets in use does it.
+        expect(anchors(html), person).toContainEqual([`/o/${SLUG.here}/rulesets#dc1.1`, "dc1.1"]);
+        // ITS ORDERS, A TABLE — placed · investor · tokens · amount · status — the amount through the ledger.
+        const table = tableOf(html);
+        expect(table?.heads, person).toEqual([...TABLE_WORDS.offeringOrders]);
+        expect(table?.rows.map((row) => row.cells), person).toEqual([["9 Oct 2026", EMAIL.investor, "100", "£150.00", "submitted"]]);
+        expect(hrefsOf(table!.rows[0]!.html), person).toContain(`${assetAt(ASSET.x)}/orders/${ORDER.x}`);
+        expect(anchors(html).filter(([href]) => href.endsWith("/desk") || href.includes("/issuance")), person).toEqual([]);
         expect(html, person).not.toContain(OFFERING_NAME.y);
       }
     });
 
-    it("(b) the issuer seat's offering page: the asset alone as its crumb, a link; the offering's name once; nothing on the page leads to a page that refuses the reader", async () => {
+    it("(b) the issuer seat's offering page: the asset alone as its crumb, a link; the offering's name once, its facts and terms — the ruleset as words; nothing on the page leads to a page that refuses the reader", async () => {
       const html = await offering("issuer", ASSET.x, OFFERING.x);
       const said = words(html);
       expect(crumbOf(html)).toEqual([[assetAt(ASSET.x), ASSET_NAME.x]]);
-      expect(said.slice(0, 2)).toEqual([ASSET_NAME.x, OFFERING_NAME.x]);
+      expect(said.slice(0, 3 + TERMS.x.length)).toEqual([ASSET_NAME.x, OFFERING_NAME.x, metaOf(ASSET_NAME.x), ...TERMS.x]);
       expect(said.filter((line) => line === OFFERING_NAME.x)).toHaveLength(1);
       expect(said).toContain(EMAIL.investor);
       const links = anchors(html);
-      expect(links.filter(([href]) => href.endsWith("/desk") || href.includes("/issuance") || href.includes("/entities")), "a link to a page that refuses the reader").toEqual([]);
-      expect(links).toContainEqual([`${assetAt(ASSET.x)}/orders/${ORDER.x}`, "Evidence"]);
+      // THE LIBRARY WOULD REFUSE THE SEAT: its ruleset is the words alone.
+      expect(
+        links.filter(([href]) => href.endsWith("/desk") || href.includes("/issuance") || href.includes("/entities") || href.includes("/rulesets")),
+        "a link to a page that refuses the reader",
+      ).toEqual([]);
+      expect(hrefsOf(tableOf(html)!.rows[0]!.html)).toContain(`${assetAt(ASSET.x)}/orders/${ORDER.x}`);
+    });
+
+    it("(b) a list cut at its page says so beneath the table — the offering's fifty newest of fifty-one — and the asset's Orders tab counts every order while it lists each offering's page: the count and the list disagree, and the cut line says why (desk chore 5; the order §11)", async () => {
+      const busy = await offering("owner", ASSET.x, OFFERING.busy);
+      const table = tableOf(busy);
+      expect(table?.rows, "the offering's first page").toHaveLength(50);
+      // NEWEST FIRST: the fifty-first placed leads; the first placed is the one cut.
+      expect(table?.rows[0]?.cells[2]).toBe(String(BUSY_ORDERS));
+      expect(table?.rows[49]?.cells[2]).toBe("2");
+      expect(words(busy)).toContain("Showing the 50 most recent orders for this offering.");
+      expect(busy.indexOf("Showing the 50 most recent orders")).toBeGreaterThan(busy.indexOf("</table>"));
+
+      // THE ASSET'S TAB: the count from the database, every order of X's — the list each offering's first page.
+      const { rows } = await owner.query<{ n: number }>(
+        `select count(*)::int as n from orders o join offerings f on f.id = o.offering_id where f.asset_id = $1`,
+        [ASSET.x],
+      );
+      expect(rows[0]!.n, "X's orders: BUSY's and X Tranche's one").toBe(BUSY_ORDERS + 1);
+      const tab = await open("assets/[assetId]/page", "owner", { slug: SLUG.here, assetId: ASSET.x }, { tab: "orders" });
+      expect(tab).toContain(`>${ASSET_WORDS.tabs.orders} · ${rows[0]!.n}</a>`);
+      expect(tableOf(tab)?.rows, "BUSY's first page and X Tranche's one").toHaveLength(50 + 1);
+      expect(words(tab)).toContain("Showing each offering's 50 most recent orders; more exist.");
     });
 
     it("(b) the issuer seat is the seat on THAT asset — the seat on Y opens Y's offering and Y's order, and neither of X's", async () => {
@@ -482,11 +571,18 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
       }
     });
 
-    it("(b) an admitted reader's offering with no orders is a page that says so — not a refusal", async () => {
+    it("(b) an admitted reader's offering with no orders is a page that says so — its own terms, then the sentence, and no table — not a refusal", async () => {
       for (const person of ["owner", "issuer"] as const) {
-        const said = words(await offering(person, ASSET.x, OFFERING.quiet));
+        const html = await offering(person, ASSET.x, OFFERING.quiet);
+        const said = words(html);
         expect(said, person).toContain(OFFERING_NAME.quiet);
+        // QUIET'S OWN TERMS, never the asset's first offering's (the decoy above).
+        const at = said.indexOf(TABLE_WORDS.termsTitle);
+        expect(said.slice(at, at + TERMS.quiet.length), person).toEqual(TERMS.quiet);
         expect(said, person).toContain(ISSUER_WORDS.noOrders);
+        expect(tableOf(html), person).toBeNull();
+        // AN ASIDE DESCRIBES A TABLE: with none, the card says its one sentence and nothing about an order.
+        expect(said.filter((line) => line.startsWith("newest first")), person).toEqual([]);
       }
     });
 

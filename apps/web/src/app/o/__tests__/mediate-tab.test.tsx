@@ -51,7 +51,7 @@ import { truncate } from "../_components/shared";
 import { code, SRC } from "@/test/source-scan";
 import { mediationWorld, plantMediationWorld, sweepMediationWorld } from "@/test/mediation-world";
 import type { CaseFile, CaseVerdict } from "@/modules/platform";
-import { caseFileView } from "../_components/words";
+import { caseFileView, clock } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -270,9 +270,9 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     expect(panel).toEqual([
       "Case file · issuance · settled",
       `reference ${truncate(S.sB1.ref)}`,
-      `raised ${stamp(S.sB1.createdAt)} UTC (our clock — no block time on this row)`,
+      `raised ${clock(S.sB1.createdAt)} (our clock — no block time on this row)`,
       "chain status: none published yet",
-      `order: 40 tokens · £100.00 · by ${W.people.ivy.email} · placed ${stamp(W.orders.oB1.createdAt)} UTC`,
+      `order: 40 tokens · £100.00 · by ${W.people.ivy.email} · placed ${clock(W.orders.oB1.createdAt)}`,
       "order-time verdict: INVEST · allowed · reasons: none · ruleset c2.1",
       "settlement-time verdict: SETTLE · allowed · reasons: none · ruleset c2.2",
       "drift: the ruleset changed, c2.1 to c2.2",

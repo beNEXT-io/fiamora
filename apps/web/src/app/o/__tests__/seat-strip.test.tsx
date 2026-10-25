@@ -46,7 +46,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { SEAT_ACCEPTED_NOTE } from "@/modules/platform";
-import { ASSET_WORDS, SEAT_WORDS } from "../_components/words";
+import { ASSET_WORDS, SEAT_WORDS, clock } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
 
@@ -125,8 +125,8 @@ const SEAT = {
 const INVITATION = { accepted: id("0006", "01"), withdrawn: id("0006", "02"), expired: id("0006", "03"), pending: id("0006", "04"), toWithdraw: id("0006", "05") };
 const T0 = Date.parse("2026-10-12T09:00:00.000Z");
 const at = (hours: number) => new Date(T0 + hours * 3_600_000);
-/** `2026-10-12 09:00` — the desk's stamp. */
-const stamp = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
+/** The body's clock as a pattern (desk chore 5): `12 Oct 2026, 09:00 UTC`. */
+const CLOCK = String.raw`\d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC`;
 const page = (slug: string, assetId: string) => `/o/${slug}/assets/${assetId}`;
 
 let owner: Pool;
@@ -296,23 +296,23 @@ describe("W3 (d), (f) — the seat strip on the asset page: read, and its three 
   /** B's invitations and history, as anyone who opens B reads them — the owner's acts aside. */
   const B_RECORD = (withdraw: boolean) => [
     SEAT_WORDS.invitations,
-    `${EMAIL.nina} · auditor · ${SEAT_WORDS.acceptedBy} Nina N. · ${stamp(at(4))} UTC`,
-    `quin@w3-strip.invalid · mediator · ${SEAT_WORDS.withdrawnBy} Rae R. · ${stamp(at(5))} UTC — "sent to the wrong address"`,
-    `pat@w3-strip.invalid · issuer · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} Rae R. · ${stamp(at(5.5))} UTC`,
+    `${EMAIL.nina} · auditor · ${SEAT_WORDS.acceptedBy} Nina N. · ${clock(at(4))}`,
+    `quin@w3-strip.invalid · mediator · ${SEAT_WORDS.withdrawnBy} Rae R. · ${clock(at(5))} — "sent to the wrong address"`,
+    `pat@w3-strip.invalid · issuer · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} Rae R. · ${clock(at(5.5))}`,
     ...(withdraw ? [SEAT_WORDS.reason, SEAT_WORDS.withdraw] : []),
-    `oli@w3-strip.invalid · auditor · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} Martin H. · ${stamp(at(6.5))} UTC · ${SEAT_WORDS.expiresIn} 7 days`,
+    `oli@w3-strip.invalid · auditor · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} Martin H. · ${clock(at(6.5))} · ${SEAT_WORDS.expiresIn} 7 days`,
     ...(withdraw ? [SEAT_WORDS.reason, SEAT_WORDS.withdraw] : []),
     SEAT_WORDS.revoked,
-    `Sam S. · auditor · ${SEAT_WORDS.revokedBy} Martin H. · ${stamp(at(6))} UTC — "engagement ended"`,
+    `Sam S. · auditor · ${SEAT_WORDS.revokedBy} Martin H. · ${clock(at(6))} — "engagement ended"`,
   ];
 
   it("(d)(f) the owner reads the strip — each live seat with revoke, the invite form, the invitations in their four states with withdraw where pending, the revoked seats as history", async () => {
     const html = await open("martin", SLUG.halford, ASSET.b);
     expect(words(html)).toContain(`${ASSET_WORDS.seatsOnAsset}: Priya S. · mediator, auditor · Nina N. · auditor`);
     expect(strip(html)).toEqual([
-      `Priya S. · mediator · ${SEAT_WORDS.grantedBy} Martin H. · ${stamp(at(2))} UTC`, SEAT_WORDS.reason, SEAT_WORDS.revoke,
-      `Priya S. · auditor · ${SEAT_WORDS.grantedBy} Martin H. · ${stamp(at(3))} UTC`, SEAT_WORDS.reason, SEAT_WORDS.revoke,
-      `Nina N. · auditor · ${SEAT_WORDS.grantedBy} Martin H. ${SEAT_WORDS.onAcceptance} · ${stamp(at(4))} UTC`, SEAT_WORDS.reason, SEAT_WORDS.revoke,
+      `Priya S. · mediator · ${SEAT_WORDS.grantedBy} Martin H. · ${clock(at(2))}`, SEAT_WORDS.reason, SEAT_WORDS.revoke,
+      `Priya S. · auditor · ${SEAT_WORDS.grantedBy} Martin H. · ${clock(at(3))}`, SEAT_WORDS.reason, SEAT_WORDS.revoke,
+      `Nina N. · auditor · ${SEAT_WORDS.grantedBy} Martin H. ${SEAT_WORDS.onAcceptance} · ${clock(at(4))}`, SEAT_WORDS.reason, SEAT_WORDS.revoke,
       SEAT_WORDS.inviteTitle, SEAT_WORDS.address, SEAT_WORDS.role, "issuer", "mediator", "auditor", SEAT_WORDS.invite,
       ...B_RECORD(true),
     ]);
@@ -408,7 +408,7 @@ describe("W3 (d), (f) — the seat strip on the asset page: read, and its three 
     expect(words(after).find((line) => line.startsWith(`${ASSET_WORDS.seatsOnAsset}:`))).not.toContain("Vic V.");
     expect(strip(after)).toContain(SEAT_WORDS.revoked);
     expect(strip(after).find((line) => line.startsWith("Vic V."))).toMatch(
-      new RegExp(`^Vic V\\. · auditor · ${SEAT_WORDS.revokedBy} Martin H\\. · \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC — "engagement ended"$`),
+      new RegExp(`^Vic V\\. · auditor · ${SEAT_WORDS.revokedBy} Martin H\\. · ${CLOCK} — "engagement ended"$`),
     );
     expect(await post("martin", carried, { reason: "again" })).toBe(`${page(SLUG.halford, ASSET.a)}?msg=seat_not_live`);
     // HIS DESK REFUSES HIM NOW: the seat was his only standing.

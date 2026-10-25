@@ -4677,13 +4677,20 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
   };
 }
 
+/**
+ * An entity's verification as stored — compliance's label, shown and never
+ * edited here (B15). The schema's own enum, exported so the desk's pill can
+ * name its words without a copy (desk chore 5).
+ */
+export type VerificationStatus = (typeof legalEntities.$inferSelect)["verificationStatus"];
+
 export interface LegalEntitySummary {
   id: string;
   legalName: string;
   entityKind: string;
   jurisdiction: string;
   registrationRef: string | null;
-  verificationStatus: string;
+  verificationStatus: VerificationStatus;
 }
 
 /**
@@ -7186,6 +7193,18 @@ export interface OperatorOrder extends OwnOrder {
   verdictId: string | null;
   decidedAt: Date | null;
   investorEmail: string;
+}
+
+/**
+ * HOW MANY ORDERS AN ASSET HAS, across all its offerings (desk chore 5, §3.7):
+ * the Orders tab's label. One `count(*)` over the asset's orders under the
+ * tenant — not the list's cap: an asset with 73 orders says 73 while its list
+ * shows each offering's first page and says it was cut.
+ */
+export async function countOrdersForAsset(tenantId: string, assetId: string): Promise<number> {
+  void tenantId;
+  void assetId;
+  throw new Error("desk chore 5: countOrdersForAsset arrives at commit 5");
 }
 
 /**

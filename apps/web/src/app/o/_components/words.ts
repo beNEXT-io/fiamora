@@ -12,6 +12,7 @@ import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
+import type { Cell } from "./table";
 import type {
   CaseException,
   AssetOffering,
@@ -37,6 +38,8 @@ import type {
   DeskCard,
   ExceptionStatus,
   GhostReason,
+  OfferingRequirement,
+  OperatorOrder,
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
@@ -122,6 +125,31 @@ export const ISSUER_WORDS = {
   unlabelled: "Unlabelled",
   settlementsExplainer:
     "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
+} as const;
+
+/**
+ * THE TABLES' WORDS (SPEC-0005 desk chore 5, §3.5–§3.7): each table's column
+ * labels in their order — the Offerings tab's last column unlabelled, holding
+ * the draft's *Publish* — the cards' titles, the Orders cards' asides, the
+ * Terms card's rows, and the empty list's sentence. Read by the pages and
+ * the tests alike, never retyped.
+ */
+export const TABLE_WORDS = {
+  /** The Offerings tab. */
+  offerings: ["Status", "Offering", "Marketplace", "Price", "Tokens", "Ruleset", "Mediator", ""],
+  /** The Orders tab: every order across the asset's offerings. */
+  orders: ["Placed", "Offering", "Investor", "Tokens", "Amount", "Status"],
+  /** The offering's own page: its orders. */
+  offeringOrders: ["Placed", "Investor", "Tokens", "Amount", "Status"],
+  /** The offering's Terms card, row by row. */
+  terms: ["marketplace", "price", "tokens offered", "ruleset", "mediator"],
+  termsTitle: "Terms",
+  /** A draft's act in its row, and the act's page's verb. */
+  publish: "Publish",
+  /** The Orders tab's aside. */
+  ordersAside: "newest first · every order across the asset's offerings",
+  /** An empty list of offerings. */
+  noneYet: "None yet.",
 } as const;
 
 /**
@@ -431,7 +459,7 @@ export function reasonWords(code: string): string {
 }
 
 /** `14:05`, the hour and minute of a stamp — UTC, as every clock on the desk. */
-const hhmm = (d: Date): string => stamp(d).slice(11);
+export const hhmm = (d: Date): string => stamp(d).slice(11);
 
 /** How long a case has waited, in the largest whole unit: `12 min`, `9 h`, `3 d`. Never rounded up. */
 export function ageWords(raisedAt: Date, now: Date): string {
@@ -1002,6 +1030,132 @@ export function orderRowLine(order: { offeringName: string; investorEmail: strin
 /** Beneath the Orders tab when an offering had more orders than one page holds: the list is not all there is. */
 export function ordersCutLine(pageSize: number): string {
   return `Showing each offering's ${pageSize} most recent orders; more exist.`;
+}
+
+// ─── DESK CHORE 5 — the clocks, the helpers and the tables' sentences (commit 1's stubs) ───
+
+const notYet = (name: string, commit: number) => new Error(`desk chore 5: ${name} arrives at commit ${commit}`);
+
+/** THE BODY'S CLOCK (§3.1; the charter's §2a rule 6): `13 Oct 2026, 17:57 UTC` — every body page. */
+export function clock(d: Date): string {
+  void d;
+  throw notYet("clock", 2);
+}
+
+/** THE BODY'S DAY: `13 Oct 2026` — the orders' tables and the attestation's period. */
+export function day(d: Date): string {
+  void d;
+  throw notYet("day", 2);
+}
+
+/** A NUMBER, its thousands grouped (§3.2): `1,000`, `1,234,567` — every page. */
+export function num(n: bigint | number): string {
+  void n;
+  throw notYet("num", 2);
+}
+
+/** A COUNT IN WORDS (§3.2): `no orders`, `1 order`, `9 orders` — every page. */
+export function count(n: bigint | number, noun: string, plural = `${noun}s`): string {
+  void n;
+  void noun;
+  void plural;
+  throw notYet("count", 2);
+}
+
+/** A LIST IN WORDS (§3.2; §6.5, no serial comma): `A, B and C` — *Rulesets in use*. */
+export function listOf(names: readonly string[]): string {
+  void names;
+  throw notYet("listOf", 2);
+}
+
+/** AN ORDER'S OWN WORDS, ITS TITLE (§11, a row the brief did not give): `100 tokens · 9 Oct 2026` — the order's page. */
+export function orderTitle(order: { tokens: bigint; createdAt: Date }): string {
+  void order;
+  throw notYet("orderTitle", 2);
+}
+
+/** AN ATTESTATION'S PERIOD (§11): its two stored days in the body's day, `1 Oct 2026 – 25 Oct 2026` — the Audit tab. */
+export function attestationPeriod(from: string, to: string): string {
+  void from;
+  void to;
+  throw notYet("attestationPeriod", 2);
+}
+
+/** BENEATH AN OFFERING'S ORDERS WHEN ITS PAGE WAS CUT (§11): the offering page's own sentence, moved here — the offering's page. */
+export function offeringOrdersCutLine(pageSize: number): string {
+  void pageSize;
+  throw notYet("offeringOrdersCutLine", 5);
+}
+
+/** A LIVE TAB'S LABEL (§3.7): its name, and the count of what it opens where it opens a list — the asset page. */
+export function tabLabel(id: AssetTabId, count: number | null): string {
+  void id;
+  void count;
+  throw notYet("tabLabel", 5);
+}
+
+/** THE OFFERINGS TAB'S MEDIATOR CELL (§3.5): the requirement without its reason — the Offerings tab. */
+export function mediatorCell(requirement: OfferingRequirement | null): string {
+  void requirement;
+  throw notYet("mediatorCell", 4);
+}
+
+/** THE REQUIREMENT WITH ITS REASON (§3.6): the Terms card's mediator row — the offering's page. */
+export function requirementLine(requirement: OfferingRequirement | null): string {
+  void requirement;
+  throw notYet("requirementLine", 5);
+}
+
+/** THE PRICE PER TOKEN (§3.6): `£1.50 per token` — the offering's page. */
+export function pricePerToken(offering: { pricePerTokenMinor: bigint; currency: string }): string {
+  void offering;
+  throw notYet("pricePerToken", 5);
+}
+
+/** THE OFFERING'S FACTS LINE (§3.6): `an offering of <asset> on <marketplace>` — the offering's page. */
+export function offeringMeta(offering: { marketplace: string }, assetName: string): string {
+  void offering;
+  void assetName;
+  throw notYet("offeringMeta", 5);
+}
+
+/** THE PUBLISH PAGE'S HEADING (§3.5): `Publish <the offering's name>` — the publish page. */
+export function publishTitle(offeringName: string): string {
+  void offeringName;
+  throw notYet("publishTitle", 4);
+}
+
+/** THE OFFERING PAGE'S ORDERS ASIDE (§3.6): `newest first · 4` — the offering's page. */
+export function ordersAside(shown: number): string {
+  void shown;
+  throw notYet("ordersAside", 5);
+}
+
+/**
+ * AN OFFERING'S ROW ON THE OFFERINGS TAB (§3.5): status · offering · marketplace
+ * · price · tokens · ruleset · mediator · the draft's *Publish* — the Offerings tab.
+ */
+export function offeringCells(offering: AssetOffering, links: { href: string; publishHref: string | null }): Cell[] {
+  void offering;
+  void links;
+  throw notYet("offeringCells", 4);
+}
+
+/** AN ORDER'S ROW ON THE ORDERS TAB (§3.7): placed · offering · investor · tokens · amount · status — the Orders tab. */
+export function orderCells(
+  order: OperatorOrder & { offeringName: string },
+  links: { offeringHref: string; evidenceHref: string },
+): Cell[] {
+  void order;
+  void links;
+  throw notYet("orderCells", 5);
+}
+
+/** AN ORDER'S ROW ON ITS OFFERING'S PAGE (§3.6): placed · investor · tokens · amount · status — the offering's page. */
+export function offeringOrderCells(order: OperatorOrder, links: { evidenceHref: string }): Cell[] {
+  void order;
+  void links;
+  throw notYet("offeringOrderCells", 5);
 }
 
 /**

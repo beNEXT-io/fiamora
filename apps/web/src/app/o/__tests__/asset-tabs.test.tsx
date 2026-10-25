@@ -14,6 +14,12 @@
  *   to differ from it: grouped by offering, the same orders read in another
  *   order (rule 16 — the decoy is shown to win).
  *
+ *   DESK CHORE 5 (the brief §3.7): the list is a TABLE — Placed · Offering ·
+ *   Investor · Tokens · Amount · Status — every cell checked against the
+ *   database row it came from, the amount through the ledger's formatter, and
+ *   each row's evidence one step away; the tab carries the count of all B's
+ *   orders, from the database.
+ *
  *   THE SETTLEMENTS TAB: the operator's queue for THIS asset — the settlements
  *   others raised in it awaiting a verdict, with the refusal form carrying the
  *   asset beside the settlement, and the judged ones beneath — and none of
@@ -32,9 +38,11 @@ import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
+import { formatMoney, moneyFromMinorUnits, multiplyMoney } from "@/modules/ledger";
 import { listIngestedForRefusal, listJudgedExternal } from "@/modules/platform";
+import { hrefsOf, tableOf } from "@/test/markup";
 import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
-import { ASSET_WORDS, ISSUER_WORDS } from "../_components/words";
+import { ASSET_WORDS, ISSUER_WORDS, TABLE_WORDS, day, num } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -130,10 +138,23 @@ describe("desk chore 4 — the asset's Orders and Settlements tabs, on the media
     }
   });
 
-  it("the Orders tab lists every order across B's offerings, newest first — one list, not one per offering — each a link to its page beneath the asset", async () => {
-    // THE TRUTH, FROM THE DATABASE: B's orders across all its offerings, newest first.
-    const { rows } = await owner.query<{ id: string; offering: string }>(
-      `select o.id, o.offering_id as offering from orders o join offerings f on f.id = o.offering_id
+  it("the Orders tab is a table of every order across B's offerings, newest first — one list, not one per offering — each row its evidence one step away, and the tab says how many (desk chore 4; desk chore 5)", async () => {
+    // THE TRUTH, FROM THE DATABASE: B's orders across all its offerings, newest first, with what each row says.
+    const { rows } = await owner.query<{
+      id: string;
+      offering: string;
+      name: string;
+      email: string;
+      tokens: string;
+      price: string;
+      currency: string;
+      status: string;
+      created_at: Date;
+    }>(
+      `select o.id, o.offering_id as offering, f.name, u.email, o.tokens::text as tokens, o.price_per_token_minor::text as price,
+              o.currency, o.status, o.created_at
+         from orders o join offerings f on f.id = o.offering_id
+         join participations p on p.id = o.participation_id join users u on u.id = p.user_id
         where f.asset_id = $1 order by o.created_at desc, o.id desc`,
       [B.id],
     );
@@ -142,14 +163,30 @@ describe("desk chore 4 — the asset's Orders and Settlements tabs, on the media
     // THE DECOY WINS UNLESS THE TAB MERGES: grouped by offering, the same orders read in another order.
     const grouped = [...offerings].flatMap((offering) => rows.filter((row) => row.offering === offering).map((row) => row.id));
     expect(grouped, "a per-offering read would differ from the merged one").not.toEqual(rows.map((row) => row.id));
+    // AND THE STATUSES DIVERGE: more than one stored word among them, so a pill that printed one word for all would say so.
+    expect(new Set(rows.map((row) => row.status)).size, "B's orders carry more than one status").toBeGreaterThan(1);
 
     const html = await open("martin", B.id, { tab: "orders" });
-    const links = anchors(body(html)).filter(([href]) => href.includes("/orders/"));
-    expect(links.map(([href]) => href)).toEqual(rows.map((row) => orderAt(B.id, row.id)));
-    // EACH ROW SAYS what it is: the offering, the investor's address, the tokens, the status, the day.
-    for (const [, text] of links) {
-      expect(text).toMatch(new RegExp(`^${W.ns.name} [^·]+ · [^·]+@${W.ns.domain.replaceAll(".", "\\.")} · \\d+ ${ISSUER_WORDS.tokens} · [a-z]+ · \\d{4}-\\d{2}-\\d{2}$`));
+    // THE COUNT ON THE TAB, from the database — every order of B's, never the list's page.
+    expect(html).toContain(`>${TAB.orders} · ${rows.length}</a>`);
+    const table = tableOf(body(html));
+    expect(table?.heads, "the Orders table's columns").toEqual([...TABLE_WORDS.orders]);
+    // EACH ROW SAYS what it is: placed (the day), the offering, the investor's address, the tokens, the amount through the ledger, the stored word.
+    expect(table?.rows.map((row) => row.cells)).toEqual(
+      rows.map((row) => [
+        day(row.created_at),
+        row.name,
+        row.email,
+        num(BigInt(row.tokens)),
+        formatMoney(multiplyMoney(moneyFromMinorUnits(BigInt(row.price), row.currency), BigInt(row.tokens))),
+        row.status,
+      ]),
+    );
+    // EACH ROW'S EVIDENCE IS ONE STEP AWAY, and its offering's page beside it (the charter's §2a rule 1).
+    for (const [i, row] of rows.entries()) {
+      expect(hrefsOf(table!.rows[i]!.html), row.id).toEqual(expect.arrayContaining([orderAt(B.id, row.id), `/o/${H.slug}/assets/${B.id}/offerings/${row.offering}`]));
     }
+    expect(table?.rows.map((row) => row.html).join("")).not.toContain("font-mono");
     // Nothing of another asset's orders: A's referred order is A's.
     expect(html).not.toContain(W.orders.oA1.id);
   });
