@@ -4,7 +4,9 @@
  * `<th scope="col">` per column, one `<tr>` per row, and the cell kinds — a
  * string, a link, a pill, a muted aside, a node as itself. An empty list
  * draws no table: the page keeps its one sentence. No script: the existing
- * no-client-JavaScript test stands unchanged.
+ * no-client-JavaScript test stands unchanged. Its wrapper scrolls a table
+ * wider than its column inside the card, so the page never scrolls sideways
+ * (the order §11; desk chore 5 commit 6).
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -25,7 +27,7 @@ describe("the table", () => {
       { key: "a", cells: [{ pill: "live" }, "Series A", "first", ""] },
       { key: "b", cells: [{ pill: "draft" }, "Tranche 2", "second", ""] },
     ]);
-    expect(html).toMatch(/^<table class="w-full text-sm">/);
+    expect(html).toMatch(/^<div class="overflow-x-auto"><table class="w-full text-sm">/);
     expect(html.match(/<col\b/g)).toHaveLength(4);
     expect(html).toContain('<col style="width:60px"/>');
     expect(html).toContain('<col style="width:220px"/>');

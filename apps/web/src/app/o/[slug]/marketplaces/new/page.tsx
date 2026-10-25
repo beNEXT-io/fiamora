@@ -57,7 +57,7 @@ export default async function NewMarketplacePage({
   const publicOrigin = new URL(process.env.AUTH_URL ?? "http://localhost:3000").host;
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader crumb={[{ text: ISSUER_WORDS.marketplaces, href: marketplacesPath(operator.slug) }]} title={ISSUER_WORDS.newMarketplace} />
 
       {error ? <p className="rounded border border-red-300 p-3 text-sm text-red-700">{MARKETPLACE_ERRORS[error]}</p> : null}

@@ -52,38 +52,45 @@ function drawn(cell: Cell): ReactNode {
  * §2.2; the marketplace colours are styled inline for the same reason). A
  * column without a width takes the rest.
  *
+ * A TABLE WIDER THAN ITS COLUMN SCROLLS INSIDE ITS CARD (the order §11): its
+ * wrapper is `overflow-x-auto`, which scrolls only when the table does not
+ * fit — the pictures' tables fit the 960 px column — so on a narrow window
+ * the page itself never scrolls sideways.
+ *
  * AN EMPTY LIST DRAWS NO TABLE: the page keeps its one sentence (*No orders
  * yet.*, *None yet.*). No sorting, no paging, no script.
  */
 export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: readonly TableRow[] }): ReactNode {
   if (rows.length === 0) return null;
   return (
-    <table className="w-full text-sm">
-      <colgroup>
-        {cols.map((col, index) => (
-          <col key={index} style={col.width ? { width: col.width } : undefined} />
-        ))}
-      </colgroup>
-      <thead>
-        <tr>
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <colgroup>
           {cols.map((col, index) => (
-            <th key={index} scope="col" className="border-b border-neutral-300 py-1.5 pr-4 text-left text-xs font-semibold tracking-wide text-neutral-600">
-              {col.label}
-            </th>
+            <col key={index} style={col.width ? { width: col.width } : undefined} />
           ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.key} className="border-b border-neutral-200">
-            {row.cells.map((cell, index) => (
-              <td key={index} className="py-2 pr-4 align-top tabular-nums">
-                {drawn(cell)}
-              </td>
+        </colgroup>
+        <thead>
+          <tr>
+            {cols.map((col, index) => (
+              <th key={index} scope="col" className="border-b border-neutral-300 py-1.5 pr-4 text-left text-xs font-semibold tracking-wide text-neutral-600">
+                {col.label}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key} className="border-b border-neutral-200">
+              {row.cells.map((cell, index) => (
+                <td key={index} className="py-2 pr-4 align-top tabular-nums">
+                  {drawn(cell)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

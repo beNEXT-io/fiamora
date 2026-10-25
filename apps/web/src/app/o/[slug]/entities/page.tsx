@@ -60,7 +60,7 @@ export default async function EntitiesPage({
   const assetCount = (entityId: string) => assets.filter((asset) => asset.legalEntityId === entityId).length;
 
   return (
-    <main className="flex max-w-3xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader
         title={ISSUER_WORDS.legalEntities}
         actions={

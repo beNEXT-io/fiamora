@@ -52,7 +52,7 @@ export default async function MarketplacesPage({
   const [operator, marketplaces] = await Promise.all([readDeskOperator(desk), listMarketplaces(desk.tenantId)]);
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       {/* THE PAGE'S HEAD (desk chore 3, §5): its title and nothing above it — Marketplaces is a section of the menu. */}
       <PageHeader
         title={ISSUER_WORDS.marketplaces}

@@ -379,7 +379,7 @@ export default async function AssetPage({
   const anyGhost = tabs.some((tab) => !tab.live);
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
 
       {/* THE PAGE'S HEAD (desk chore 3, §5; desk chore 4): the asset's name, the
           Desk's card line beneath it, and for the owner or an admin its

@@ -11,8 +11,14 @@ import { profileRole, standingLine } from "../_components/words";
  * THE DESK'S SHELL (SPEC-0005 W3 §4.1; desk chore 3, §1): a side menu down
  * the left — the profile block, *Desk*, the sections — and the page beside it
  * in the working pane, around every page under `/o/[slug]/`. The pages keep
- * their own `<main>`, their own widths and their own heading; the shell draws
- * no `h1` and no `<header>`.
+ * their own `<main>` and their own heading; the shell draws no `h1` and no
+ * `<header>`.
+ *
+ * THE WIDTH IS THE SHELL'S, SET ONCE (desk chore 5, §3.8; the charter's §2a
+ * rule 8): the column is at most `max-w-5xl` — 1,024 px with its padding,
+ * 960 px of content, the drawings' main column — and no page beneath it caps
+ * itself (`width.test.ts` asks the tree). A table wider than a narrower
+ * column scrolls inside its card; the page never scrolls sideways.
  *
  * IT NEVER REFUSES (W3's order §2; the Builder's Q1). A `notFound()` thrown in
  * a layout is caught by an ancestor's boundary, never by its own segment's —
@@ -85,7 +91,7 @@ export default async function DeskShell({ children, params }: { children: ReactN
         current={requested.get(PATHNAME_HEADER)}
         profile={profile}
       />
-      <div className="min-w-0 flex-1 p-8">{children}</div>
+      <div className="min-w-0 max-w-5xl flex-1 p-8">{children}</div>
     </div>
   );
 }

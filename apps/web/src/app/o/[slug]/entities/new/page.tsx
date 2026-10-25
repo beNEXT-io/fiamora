@@ -54,7 +54,7 @@ export default async function NewEntityPage({
   const operator = await readDeskOperator(desk);
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader crumb={[{ text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) }]} title={ISSUER_WORDS.newEntity} />
 
       <Banner code={bannerFor(msg, "entity_")} />

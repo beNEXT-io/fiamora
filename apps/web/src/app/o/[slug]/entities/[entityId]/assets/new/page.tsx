@@ -65,7 +65,7 @@ export default async function NewAssetPage({
   const msg = parsed.success ? parsed.data.msg : undefined;
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader
         crumb={[
           { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },

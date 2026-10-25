@@ -54,7 +54,7 @@ export default async function NewInvitationPage({
   const venue = choiceOf(marketplaces.length, "Select a marketplace…");
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader crumb={[{ text: ISSUER_WORDS.invitations, href: invitationsPath(operator.slug) }]} title={ISSUER_WORDS.newInvitation} />
 
       <Banner code={bannerFor(msg, "invite_")} />

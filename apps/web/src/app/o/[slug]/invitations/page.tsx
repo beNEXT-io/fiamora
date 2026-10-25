@@ -67,7 +67,7 @@ export default async function InvitationsPage({
   const now = new Date();
 
   return (
-    <main className="flex max-w-3xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader
         title={ISSUER_WORDS.invitations}
         actions={

@@ -80,7 +80,7 @@ export default async function NewRulesetPage({
   const operator = await readDeskOperator(desk);
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader crumb={[{ text: ISSUER_WORDS.rulesets, href: rulesetsPath(operator.slug) }]} title={ISSUER_WORDS.compileRuleset} />
 
       <Banner code={bannerFor(msg, "ruleset_")} />

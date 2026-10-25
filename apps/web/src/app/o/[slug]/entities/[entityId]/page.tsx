@@ -88,7 +88,7 @@ export default async function EntityPage({
   };
 
   return (
-    <main className="flex max-w-3xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader
         crumb={[{ text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) }]}
         title={entity.legalName}

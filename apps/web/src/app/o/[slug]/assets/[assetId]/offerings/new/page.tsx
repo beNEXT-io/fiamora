@@ -79,7 +79,7 @@ export default async function NewOfferingPage({
   const back = assetPath(operator.slug, asset.id, "offerings");
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader
         crumb={[
           { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
