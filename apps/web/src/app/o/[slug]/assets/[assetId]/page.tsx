@@ -93,7 +93,8 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * TABS BY STANDING: Overview for anyone the page admits; Offerings and Orders
  * for the owner, an admin or the issuer seat; Settlements for the owner or
  * an admin; Mediate and Audit by their seats — each a ghost saying why where
- * it is not live; a link hides and shows the ghosts. The Overview carries
+ * it is not live, and every ghost always in the row: the drawing has no
+ * toggle (desk chore 5, addendum 3). The Overview carries
  * the chain panel, Tokenize or the burst's word for a holder of the
  * operator, and *Rulesets in use*; the Offerings tab the asset's offerings,
  * the publish form on a draft and *New offering* for a holder; the Orders
@@ -132,9 +133,9 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * cannot be used to learn which assets exist.
  *
  * NO CLIENT JAVASCRIPT but the named enhancement (the house rule its tests
- * enforce): the tabs and the ghost toggle are plain links carrying `?tab=`
- * and `?ghosts=hidden`; the page opens on Overview, which is always live; a
- * ghost, a retired tab or anything else asked for by address opens it too.
+ * enforce): the tabs are plain links carrying `?tab=`; the page opens on
+ * Overview, which is always live; a ghost, a retired tab or anything else
+ * asked for by address opens it too.
  * `ClearFlash` takes a shown `?msg=` back out of the URL (P41) — the forms'
  * banner codes and the act's, the auditor's and the strip's keys alike. The
  * words are finished on the server (`_components/words.ts`, rule 19), so
@@ -156,18 +157,18 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 /**
  * Parsed, not indexed (the sibling pages' rule: `?msg=__proto__` reached
- * Object.prototype once): a tab by name, and whether the ghosts are hidden.
- * Anything else in the query is ignored, not refused — it is a view's state,
- * not an instruction.
+ * Object.prototype once): a tab by name, and each tab's own keys. Anything
+ * else in the query is ignored, not refused — it is a view's state, not an
+ * instruction. `?ghosts=hidden`, an old picture's toggle, is among it: the
+ * ghosts always stand (desk chore 5, addendum 3), and the parse drops it.
  */
 const assetSearchParams = z.object({
   // A STRING, NOT AN ENUM (desk chore 4, addendum 1): an old picture's
-  // `?tab=issue` must cost the reader the tab alone, not their ghosts and
+  // `?tab=issue` must cost the reader the tab alone, not their message and
   // their case — `tabsFor` decides whether it names a live tab.
   tab: z.string().optional(),
-  ghosts: z.enum(["hidden"]).optional(),
   // A STRING, NOT A UUID, HERE: an ill-formed case must not cost the reader
-  // their tab and their ghosts by failing the whole parse. `readCaseFile`
+  // their tab and their message by failing the whole parse. `readCaseFile`
   // decides whether it names one of this asset's settlements.
   case: z.string().optional(),
   // THE CAP TABLE'S BLOCK (C3), a string for the same reason: digits are a
@@ -205,7 +206,6 @@ export default async function AssetPage({
   const { slug, assetId } = await params;
   const query = assetSearchParams.safeParse(await searchParams);
   const requested = query.success ? query.data.tab : undefined;
-  const ghostsHidden = query.success && query.data.ghosts === "hidden";
   const requestedCase = query.success ? query.data.case : undefined;
   const requestedBlock = query.success ? blockOf(query.data.block) : null;
 
@@ -366,17 +366,10 @@ export default async function AssetPage({
       ? await Promise.all([listIngestedForRefusal(desk.tenantId), listJudgedExternal(desk.tenantId)])
       : [[], []];
 
-  // The page's own address, and the links that change its view: a tab by
-  // name, the ghosts hidden or shown, each carrying the other's state.
+  // The page's own address, and the links that change its view: a tab by name, a case by its id.
   const here = assetPath(operator.slug, asset.assetId);
-  const href = (tab: AssetTabId | null, hidden: boolean): string => {
-    const parts = [tab ? `tab=${tab}` : null, hidden ? "ghosts=hidden" : null].filter((part) => part !== null);
-    return parts.length > 0 ? `${here}?${parts.join("&")}` : here;
-  };
-  const caseHref = (settlementId: string): string =>
-    `${here}?tab=mediate&case=${settlementId}${ghostsHidden ? "&ghosts=hidden" : ""}`;
-  const shown = tabs.filter((tab) => tab.live || !ghostsHidden);
-  const anyGhost = tabs.some((tab) => !tab.live);
+  const href = (tab: AssetTabId): string => `${here}?tab=${tab}`;
+  const caseHref = (settlementId: string): string => `${here}?tab=mediate&case=${settlementId}`;
 
   return (
     <main className="flex flex-col gap-4">
@@ -501,36 +494,32 @@ export default async function AssetPage({
         ) : null}
       </section>
 
+      {/* THE TABS ROW AS THE DRAWING (desk chore 5, addendum 3; the brief's
+          desk-chore-5-offerings.png, measured): one 1-px neutral-300 rule
+          beneath the whole row; every label a block padded 8 px to sit on it;
+          the open tab semibold over its 2-px rule, directly above the row's;
+          the other live tabs plain text links; a ghost grey; the labels 24 px
+          apart. EVERY GHOST STANDS: the drawing has no toggle, and the row is
+          the same for every query. */}
       <nav aria-label="Tabs" className="text-sm">
-        <ul className="flex flex-wrap gap-4">
-          {shown.map((tab) => (
+        <ul className="flex flex-wrap gap-6 border-b border-neutral-300">
+          {tabs.map((tab) => (
             <li key={tab.id}>
               {tab.live ? (
                 <a
-                  href={href(tab.id, ghostsHidden)}
+                  href={href(tab.id)}
                   aria-current={tab.id === open ? "page" : undefined}
-                  className={
-                    tab.id === open
-                      ? "border-b-2 border-neutral-900 font-semibold"
-                      : "underline underline-offset-4"
-                  }
+                  className={tab.id === open ? "block border-b-2 border-neutral-900 pb-2 font-semibold" : "block pb-2"}
                 >
                   {tabLabel(tab.id, countOf(tab.id))}
                 </a>
               ) : (
                 // A GHOST IS NOT A LINK: it says why it is not live, and that is all.
-                <span className="text-neutral-400">{ghostLabel(tab)}</span>
+                <span className="block pb-2 text-neutral-400">{ghostLabel(tab)}</span>
               )}
             </li>
           ))}
         </ul>
-        {anyGhost ? (
-          <p className="mt-1 text-xs">
-            <a href={href(open, !ghostsHidden)} className="underline underline-offset-4">
-              {ghostsHidden ? ASSET_WORDS.showGhosts : ASSET_WORDS.hideGhosts}
-            </a>
-          </p>
-        ) : null}
       </nav>
 
       {open === "overview" ? (
@@ -606,7 +595,7 @@ export default async function AssetPage({
           exceptionsLine={openExceptionsLine(queue.openExceptions)}
           casePanel={
             caseFile
-              ? { ...caseFileView(caseFile), closeHref: `${here}?tab=mediate${ghostsHidden ? "&ghosts=hidden" : ""}` }
+              ? { ...caseFileView(caseFile), closeHref: href("mediate") }
               : null
           }
           target={{ action: actOnCase, slug: operator.slug, assetId: asset.assetId }}

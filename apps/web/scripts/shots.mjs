@@ -383,7 +383,8 @@ const CRUMB = (...steps) => ["Legal entities", ...steps].join(" › ");
  * THE SIX TABS BY STANDING (desk chore 4 §3), as the strip of links and ghosts
  * reads: Overview for anyone; Offerings and Orders the issuer seat's or the
  * operator's; Settlements the operator's; Mediate and Audit by their seats —
- * each ghost saying why. The ghosts' toggle last.
+ * each ghost saying why. Every ghost stands: the toggle is gone, and no
+ * picture asks for `?ghosts=hidden` (desk chore 5, addendum 3).
  */
 const SEAT_GHOSTS = ["Offerings · issuer seat or admin", "Orders · issuer seat or admin", "Settlements · owner or admin"];
 /**
@@ -395,12 +396,12 @@ const SEAT_GHOSTS = ["Offerings · issuer seat or admin", "Orders · issuer seat
  */
 const OWNER_TABS = (offerings, orders) => ["Overview", `Offerings · ${offerings}`, `Orders · ${orders}`, "Settlements"];
 const TABS = {
-  priyaOnB: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit", "hide ghosts"],
-  priyaOnA: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit · no seat", "hide ghosts"],
-  tomOnA: ["Overview", ...SEAT_GHOSTS, "Mediate · no seat", "Audit", "hide ghosts"],
-  martinOnA: [...OWNER_TABS(1, 0), "Mediate", "Audit · no seat", "hide ghosts"],
-  martinOnB: [...(CHAIN_RUN ? OWNER_TABS(2, 6) : OWNER_TABS(0, 0)), "Mediate", "Audit · no seat", "hide ghosts"],
-  adeOnC: [...OWNER_TABS(0, 0), "Mediate · no seat", "Audit · no seat", "hide ghosts"],
+  priyaOnB: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit"],
+  priyaOnA: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit · no seat"],
+  tomOnA: ["Overview", ...SEAT_GHOSTS, "Mediate · no seat", "Audit"],
+  martinOnA: [...OWNER_TABS(1, 0), "Mediate", "Audit · no seat"],
+  martinOnB: [...(CHAIN_RUN ? OWNER_TABS(2, 6) : OWNER_TABS(0, 0)), "Mediate", "Audit · no seat"],
+  adeOnC: [...OWNER_TABS(0, 0), "Mediate · no seat", "Audit · no seat"],
 };
 /** The Desk's head, every reader's (desk chore 3 §5): its title and the charter's sentence. */
 const DESK_HEAD = ["Desk", SENTENCE];
@@ -630,7 +631,8 @@ const PEOPLE = [
         ],
         never: [...ABC_ASSETS, "Legal entities", "Breadcrumb", 'name="tokenizeAssetId"'],
       },
-      // Click 2 — Audit by its link; the ghosts hidden; shown again.
+      // Click 2 — Audit by its link. (Its two toggle pictures, the ghosts hidden
+      // and shown again, went with the toggle — desk chore 5, addendum 3.)
       {
         name: "02-priya-asset-b-audit",
         path: () => `${at("halford-demo", "B")()}?tab=audit`,
@@ -646,36 +648,6 @@ const PEOPLE = [
           NOT_TOKENISED,
         ],
         never: [...ABC_ASSETS, ...RETIRED],
-      },
-      {
-        name: "02b-priya-asset-b-audit-ghosts-hidden",
-        path: () => `${at("halford-demo", "B")()}?tab=audit&ghosts=hidden`,
-        status: 200,
-        says: [
-          ...PRIYA_AT_HALFORD(),
-          B,
-          B_LINE,
-          "Your seats: mediator · auditor",
-          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-          "Overview",
-          "Mediate",
-          "Audit",
-          "show ghosts",
-          CAP_TABLE,
-          NOT_TOKENISED,
-        ],
-        // THE GHOST LABELS, not the bare words: the payload carries the
-        // segment's not-found boundary pre-rendered — "You hold no seat
-        // here." — on every page under /o, by Next's design, so "no seat"
-        // alone is in every source. What must be gone is the ghost.
-        never: [...ABC_ASSETS, ...SEAT_GHOSTS, "Mediate · no seat", "Audit · no seat"],
-      },
-      {
-        name: "02c-priya-asset-b-audit-ghosts-shown",
-        path: () => `${at("halford-demo", "B")()}?tab=audit`,
-        status: 200,
-        contains: [...SEAT_GHOSTS, "hide ghosts", CAP_TABLE],
-        never: ABC_ASSETS,
       },
       // Click 3 — A: mediator only; the issuer's, the operator's and Audit
       // ghosts. From C2 the tab is A's queue, by its link — empty on the

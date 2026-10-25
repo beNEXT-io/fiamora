@@ -233,7 +233,8 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       ["martin", W.tenants.halford.slug, W.assets.b.id, W.byAgeOnB.map((name) => S[name])],
       ["ade", W.tenants.abc.slug, W.assets.c.id, [S.sC1]],
     ] as const) {
-      for (const query of [{}, { tab: "mediate" }, { tab: "mediate", case: own[0]!.id }] as Record<string, string>[]) {
+      // `ghosts: "hidden"` beside them (desk chore 5, addendum 3): the ghost stands whatever the query asks.
+      for (const query of [{}, { tab: "mediate" }, { tab: "mediate", case: own[0]!.id }, { tab: "mediate", ghosts: "hidden" }] as Record<string, string>[]) {
         const html = await open(person, slug, asset, query);
         expect(words(html)).toContain("Mediate · no seat");
         expect(html).not.toMatch(/<a [^>]*>Mediate<\/a>/);

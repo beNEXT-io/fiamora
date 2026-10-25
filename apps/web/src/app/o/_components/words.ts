@@ -215,8 +215,6 @@ export const ASSET_WORDS = {
   // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
   issuerOrAdmin: "issuer seat or admin",
   ownerOrAdmin: "owner or admin",
-  hideGhosts: "hide ghosts",
-  showGhosts: "show ghosts",
   // DESK CHORE 4 — SIX TABS BY STANDING; Issue retired, its panel the Overview's and its list the Offerings tab's.
   tabs: {
     overview: "Overview",
