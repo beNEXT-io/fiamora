@@ -1,5 +1,14 @@
 import type { IngestDisposition, IngestedForRefusal, JudgedExternal } from "@/modules/platform";
 import { Banner, type BannerCode, ChainStatus, bannerFor, truncate } from "./shared";
+import { judgedPhrase, raisedLine } from "./words";
+
+/**
+ * THE ISO STAMP, re-exported for the attestation document, which is untouched
+ * (desk chore 5): `stamp`, `raisedLine` and `judgedPhrase` moved to `words.ts`
+ * — the desk's words live once (rule 9) — so this file and that one stop
+ * importing each other.
+ */
+export { stamp } from "./words";
 
 /**
  * INGESTED SETTLEMENTS AWAITING A VERDICT — SPEC-0004 R2, ruling 31.
@@ -56,41 +65,6 @@ const INGEST_WORDS: Record<IngestDisposition, string> = {
   unindexed: "A party is not indexed by the chain, and will not be. Recorded from what the chain published.",
   cleared: "Already closed on chain when it was read. Recorded from the harvest as history.",
 };
-
-/** `2026-09-08 21:04`, to the minute, in UTC. Exported for the Mediate tab's case file (SPEC-0005 C2): one stamp. */
-export function stamp(d: Date): string {
-  return d.toISOString().slice(0, 16).replace("T", " ");
-}
-
-/**
- * THE "RAISED" LINE NAMES ITS CLOCK (P33). The chain's block time when the
- * harvest carries it, zone-marked; our own record's time otherwise, and it says
- * so rather than passing one clock off as the other.
- */
-export function raisedLine(raisedAt: Date | null, createdAt: Date): string {
-  return raisedAt
-    ? `raised ${stamp(raisedAt)} UTC`
-    : `raised ${stamp(createdAt)} UTC (our clock — no block time on this row)`;
-}
-
-/**
- * THE SPEC'S PHRASE, verbatim — SPEC-0004 §PR 9a: "the panel showing
- * 'unauthorized settlement attempted — refused'". The spec's spelling.
- */
-const REFUSED_PHRASE = "unauthorized settlement attempted — refused";
-
-/**
- * 9a ruling 1.3: the panel KNOWS `allowed`, so it says it — C48a cuts both ways.
- * Exported for the Mediate tab's case file (SPEC-0005 C2): the refused one reads
- * there exactly as it reads here.
- */
-export function judgedPhrase(allowed: boolean | null): string {
-  if (allowed === true) return "verdict recorded — allowed, not a refusal";
-  if (allowed === false) return REFUSED_PHRASE;
-  // Unrepresentable — `(verdict_id is null) = (verdict_allowed is null)` is a
-  // CHECK — but a surface that cannot show a thing says so (C48a).
-  return "verdict recorded — outcome not recorded";
-}
 
 /** The grounds as the verdict recorded them; the codes are the operator's citation (9a ruling 1.4). */
 function groundsLine(grounds: readonly string[] | null): string {

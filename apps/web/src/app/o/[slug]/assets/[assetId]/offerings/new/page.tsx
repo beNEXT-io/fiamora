@@ -10,10 +10,11 @@ import { assetPath, entitiesPath, entityPath, newMarketplacePath } from "../../.
 import { PageHeader } from "../../../../../_components/page-header";
 import {
   Banner,
-  Blocked,
   bannerFor,
+  Blocked,
   cancelClass,
   choiceOf,
+  formClass,
   inputClass,
   issuanceSearchParams,
   labelClass,
@@ -79,7 +80,7 @@ export default async function NewOfferingPage({
   const back = assetPath(operator.slug, asset.id, "offerings");
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
       <PageHeader
         crumb={[
           { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
@@ -101,13 +102,13 @@ export default async function NewOfferingPage({
 
       {venues.length === 0 ? (
         <Blocked>
-          Create a marketplace first — an offering is made somewhere.{" "}
+          {ISSUER_WORDS.marketplaceFirst}{" "}
           <a href={newMarketplacePath(operator.slug)} className="underline underline-offset-4">
             {ISSUER_WORDS.newMarketplace}
           </a>
         </Blocked>
       ) : (
-        <form action={draftOffering} className="flex flex-col gap-3">
+        <form action={draftOffering} className={formClass}>
           <input type="hidden" name="slug" value={operator.slug} />
           <input type="hidden" name="assetId" value={asset.id} />
 

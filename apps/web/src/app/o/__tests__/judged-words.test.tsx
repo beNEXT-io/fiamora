@@ -202,7 +202,7 @@ describe("the panel's history of refused external settlements (9a)", () => {
     const html = line([judged()]);
     expect(html).toContain("0xea2601eb…cce673");
     expect(html).toContain("asset ZZPROBE001 · on-chain 38");
-    expect(html).toContain("raised 2026-09-12 17:31 UTC");
+    expect(html).toContain("raised 12 Sep 2026, 17:31 UTC");
     expect(html).toContain("leg 0 · 7 tokens");
   });
 

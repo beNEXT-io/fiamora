@@ -351,9 +351,10 @@ async function assertFlashClears(page) {
   // chore 4 moved the entity's form to a page of its own, so the case lives
   // where a form still redirects to its own page (what it does not prove is in
   // the docblock above, MW2). The two versions are compiled first, on the
-  // compiler's page; the count of ARCHIVED pills is what says each navigation
-  // landed before the URL is looked at. Each `goto` through `gotoSettled`, and
-  // the reload last.
+  // compiler's page; the count of *archived* pills is what says each navigation
+  // landed before the URL is looked at — the stored word in the one pill since
+  // desk chore 5, counted as pills, since the banner says "archived" too. Each
+  // `goto` through `gotoSettled`, and the reload last.
   for (const [jurisdiction, from] of [["GB", null], ["IE", "GB"]]) {
     await gotoSettled(page, `${ORIGIN}${operatorPath}/rulesets/new`);
     if (from) {
@@ -368,7 +369,9 @@ async function assertFlashClears(page) {
   const archived = "Ruleset archived. Offerings already pinned to it are unaffected.";
   for (const count of [1, 2]) {
     await page.getByRole("button", { name: "Archive", exact: true }).first().click();
-    await page.waitForFunction((n) => document.body.innerText.split("ARCHIVED").length - 1 === n, count, { timeout: 15_000 });
+    await page.waitForFunction((n) => [...document.querySelectorAll("span")].filter((el) => el.textContent === "archived").length === n, count, {
+      timeout: 15_000,
+    });
     await page.getByText(archived).waitFor({ timeout: 15_000 });
     await cleared(`the library, after archiving version ${count}`);
   }

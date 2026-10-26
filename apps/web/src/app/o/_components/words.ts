@@ -7,11 +7,12 @@
  * render. The asset page's sentences are the brief's, verbatim, and its page
  * test asserts them as the brief has them.
  */
-import { judgedPhrase, raisedLine, stamp } from "./ingested-section";
 import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
+import type { Shown } from "./pill";
+import type { Cell } from "./table";
 import type {
   CaseException,
   AssetOffering,
@@ -37,6 +38,9 @@ import type {
   DeskCard,
   ExceptionStatus,
   GhostReason,
+  OfferingRequirement,
+  OperatorOrder,
+  RequirementPin,
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
@@ -49,6 +53,7 @@ import type {
   StripInvitation,
   StripRevoked,
   StripSeat,
+  VerificationStatus,
 } from "@/modules/platform";
 
 /** The charter's sentence (SPEC-0005 §1, the brief's click 3): what decides a desk. */
@@ -120,8 +125,39 @@ export const ISSUER_WORDS = {
   notYetPinned: "not yet pinned",
   /** A ruleset version compiled without a label (the library said this before the split). */
   unlabelled: "Unlabelled",
+  // WHERE A WRITE CANNOT HAPPEN YET, what comes first — each sentence spelled once, said on two pages (desk chore 5).
+  /** A draft waits and nothing is on the shelf to pin: the Offerings tab and the publish page, beside the way to the compiler. */
+  compileFirst:
+    "Compile a ruleset first — publishing needs rules to pin. A live offering records the version it was judged against, and that record is permanent.",
+  /** No marketplace yet: the Offerings tab and the offering's form page, beside the way to the marketplace's form. */
+  marketplaceFirst: "Create a marketplace first — an offering is made somewhere.",
   settlementsExplainer:
     "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
+} as const;
+
+/**
+ * THE TABLES' WORDS (SPEC-0005 desk chore 5, §3.5–§3.7): each table's column
+ * labels in their order — the Offerings tab's last column unlabelled, holding
+ * the draft's *Publish* — the cards' titles, the Orders cards' asides, the
+ * Terms card's rows, and the empty list's sentence. Read by the pages and
+ * the tests alike, never retyped.
+ */
+export const TABLE_WORDS = {
+  /** The Offerings tab. */
+  offerings: ["Status", "Offering", "Marketplace", "Price", "Tokens", "Ruleset", "Mediator", ""],
+  /** The Orders tab: every order across the asset's offerings. */
+  orders: ["Placed", "Offering", "Investor", "Tokens", "Amount", "Status"],
+  /** The offering's own page: its orders. */
+  offeringOrders: ["Placed", "Investor", "Tokens", "Amount", "Status"],
+  /** The offering's Terms card, row by row. */
+  terms: ["marketplace", "price", "tokens offered", "ruleset", "mediator"],
+  termsTitle: "Terms",
+  /** A draft's act in its row, and the act's page's verb. */
+  publish: "Publish",
+  /** The Orders tab's aside. */
+  ordersAside: "newest first · every order across the asset's offerings",
+  /** An empty list of offerings. */
+  noneYet: "None yet.",
 } as const;
 
 /**
@@ -134,7 +170,14 @@ export const ISSUER_WORDS = {
 export const entityKind = (entity: LegalEntitySummary): string => entity.entityKind.replace("_", " ");
 export const entityRegister = (entity: LegalEntitySummary): string =>
   entity.registrationRef ? `${entity.jurisdiction} · ${entity.registrationRef}` : entity.jurisdiction;
-export const entityStatus = (entity: LegalEntitySummary): string => entity.verificationStatus.replace("_", " ");
+/** Each verification word as shown — `in_progress` as `in progress` — checked word for word against the schema's by its type (desk chore 5, the pill's vocabulary). */
+const VERIFICATION_SHOWN: { [K in VerificationStatus]: Shown<K> } = {
+  unverified: "unverified",
+  in_progress: "in progress",
+  verified: "verified",
+  rejected: "rejected",
+};
+export const entityStatus = (entity: LegalEntitySummary): Shown<VerificationStatus> => VERIFICATION_SHOWN[entity.verificationStatus];
 /** The entity page's facts line: kind · jurisdiction · registration · status. */
 export const entityFacts = (entity: LegalEntitySummary): string =>
   `${entityKind(entity)} · ${entityRegister(entity)} · ${entityStatus(entity)}`;
@@ -172,8 +215,6 @@ export const ASSET_WORDS = {
   // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
   issuerOrAdmin: "issuer seat or admin",
   ownerOrAdmin: "owner or admin",
-  hideGhosts: "hide ghosts",
-  showGhosts: "show ghosts",
   // DESK CHORE 4 — SIX TABS BY STANDING; Issue retired, its panel the Overview's and its list the Offerings tab's.
   tabs: {
     overview: "Overview",
@@ -309,7 +350,7 @@ function daysLeft(expiresAt: Date, now: Date): string {
 /** A live seat on the strip, as the owner or an admin reads it: who, the role, who granted it — on acceptance where an invitation became it — and when. */
 export function stripSeatLine(seat: StripSeat): string {
   const granted = `${SEAT_WORDS.grantedBy} ${seat.grantedBy}${seat.onAcceptance ? ` ${SEAT_WORDS.onAcceptance}` : ""}`;
-  return `${seat.name} · ${seat.role} · ${granted} · ${stamp(seat.grantedAt)} UTC`;
+  return `${seat.name} · ${seat.role} · ${granted} · ${clock(seat.grantedAt)}`;
 }
 
 /** A seat invitation on the strip, in its state (W3 §4.6; the brief's clicks 3–5). */
@@ -317,19 +358,19 @@ export function stripInvitationLine(invitation: StripInvitation, now: Date): str
   const lead = `${invitation.email} · ${invitation.role}`;
   switch (invitation.state) {
     case "pending":
-      return `${lead} · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.invitedAt)} UTC · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
+      return `${lead} · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${clock(invitation.invitedAt)} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
     case "expired":
-      return `${lead} · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.invitedAt)} UTC`;
+      return `${lead} · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${clock(invitation.invitedAt)}`;
     case "accepted":
-      return `${lead} · ${SEAT_WORDS.acceptedBy} ${invitation.acceptedBy ?? "—"} · ${invitation.acceptedAt ? stamp(invitation.acceptedAt) : "—"} UTC`;
+      return `${lead} · ${SEAT_WORDS.acceptedBy} ${invitation.acceptedBy ?? "—"} · ${invitation.acceptedAt ? clock(invitation.acceptedAt) : "—"}`;
     case "withdrawn":
-      return `${lead} · ${SEAT_WORDS.withdrawnBy} ${invitation.withdrawnBy ?? "—"} · ${invitation.withdrawnAt ? stamp(invitation.withdrawnAt) : "—"} UTC — "${invitation.withdrawnReason ?? ""}"`;
+      return `${lead} · ${SEAT_WORDS.withdrawnBy} ${invitation.withdrawnBy ?? "—"} · ${invitation.withdrawnAt ? clock(invitation.withdrawnAt) : "—"} — "${invitation.withdrawnReason ?? ""}"`;
   }
 }
 
 /** A revoked seat, the strip's history: who, the role, who revoked it and when — and why, where a reason was recorded. */
 export function stripRevokedLine(seat: StripRevoked): string {
-  return `${seat.name} · ${seat.role} · ${SEAT_WORDS.revokedBy} ${seat.revokedBy} · ${stamp(seat.revokedAt)} UTC${seat.reason ? ` — "${seat.reason}"` : ""}`;
+  return `${seat.name} · ${seat.role} · ${SEAT_WORDS.revokedBy} ${seat.revokedBy} · ${clock(seat.revokedAt)}${seat.reason ? ` — "${seat.reason}"` : ""}`;
 }
 
 /** ONE ROW OF THE INBOX (W3 §4.9): the asset's name, then the Mediate tab's own line, word for word — one builder, one set of words. */
@@ -353,9 +394,9 @@ export function inboxInvitationLine(invitation: InboxInvitation, now: Date): str
 export function investorInvitationLine(invitation: InvitationRow, now: Date): string {
   const lead = `${invitation.marketplace} · ${invitation.email}`;
   if (invitation.status === "redeemed") {
-    return `${lead} · ${ISSUER_WORDS.redeemedBy} ${invitation.redeemedBy ?? "—"} · ${invitation.redeemedAt ? stamp(invitation.redeemedAt) : "—"} UTC`;
+    return `${lead} · ${ISSUER_WORDS.redeemedBy} ${invitation.redeemedBy ?? "—"} · ${invitation.redeemedAt ? clock(invitation.redeemedAt) : "—"}`;
   }
-  const invited = `${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${stamp(invitation.createdAt)} UTC`;
+  const invited = `${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${clock(invitation.createdAt)}`;
   return judgeExpiry(invitation.expiresAt, now) === "expired"
     ? `${lead} · ${SEAT_WORDS.expired} · ${invited}`
     : `${lead} · ${SEAT_WORDS.pending} · ${invited} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
@@ -430,8 +471,99 @@ export function reasonWords(code: string): string {
   return Object.hasOwn(REASON_WORDS, code) ? REASON_WORDS[code as keyof typeof REASON_WORDS] : code;
 }
 
-/** `14:05`, the hour and minute of a stamp — UTC, as every clock on the desk. */
-const hhmm = (d: Date): string => stamp(d).slice(11);
+/**
+ * `2026-09-08 21:04`, to the minute, in UTC — THE ISO STAMP, which the
+ * evidence rows and the attestation file keep (the charter's §2a rule 6); a
+ * clock a person reads in a page's body is `clock`'s. Moved here from
+ * `ingested-section.tsx` with `raisedLine` and `judgedPhrase` (desk chore 5),
+ * so the two files stop importing each other; that file re-exports it for the
+ * attestation document, which is untouched.
+ */
+export function stamp(d: Date): string {
+  return d.toISOString().slice(0, 16).replace("T", " ");
+}
+
+/** `14:05`, the hour and minute of a stamp — UTC, as every clock on the desk — where the sentence has already named the day. */
+export const hhmm = (d: Date): string => stamp(d).slice(11);
+
+/** The body's months, by UTC month: a fixed English table, no `Intl` — so the sentence is the same on every machine (desk chore 5, §3.1). */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/**
+ * THE BODY'S DAY (desk chore 5, §3.1; the charter's §2a rule 6): `13 Oct 2026`
+ * — the UTC day without a leading zero, the month from the fixed table. The
+ * orders' tables, the order's page, the attestation's period. An invalid date
+ * refuses, as `stamp`'s does — never "NaN undefined NaN" on a page.
+ */
+export function day(d: Date): string {
+  if (Number.isNaN(d.getTime())) throw new RangeError("day: not a date");
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+/**
+ * THE BODY'S CLOCK (desk chore 5, §3.1; the charter's §2a rule 6): `13 Oct
+ * 2026, 17:57 UTC` — the day, then the hour and minute in two digits each, and
+ * the word UTC inside its own string so no caller appends it. Every clock a
+ * person reads in a page's body; evidence and documents keep `stamp`.
+ */
+export function clock(d: Date): string {
+  return `${day(d)}, ${hhmm(d)} UTC`;
+}
+
+/**
+ * A NUMBER, ITS THOUSANDS GROUPED (desk chore 5, §3.2): `0` · `999` · `1,000`
+ * · `1,234,567` — a bigint or a whole number, grouped by a regex rather than a
+ * locale so it reads the same on every machine. A fraction refuses: no number
+ * the desk counts has one, and money is the ledger's to format.
+ */
+export function num(n: bigint | number): string {
+  if (typeof n === "number" && !Number.isSafeInteger(n)) throw new RangeError(`num: ${n} is not a whole number`);
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/** A COUNT IN WORDS (desk chore 5, §3.2): `no orders` · `1 order` · `9 orders` · `1,250 orders` — the plural given where English needs it (`entities`). */
+export function count(n: bigint | number, noun: string, plural = `${noun}s`): string {
+  const whole = typeof n === "bigint" ? n : BigInt(n);
+  if (whole === 0n) return `no ${plural}`;
+  if (whole === 1n) return `1 ${noun}`;
+  return `${num(n)} ${plural}`;
+}
+
+/** A LIST IN WORDS (desk chore 5, §3.2; §6.5, no serial comma — the house's English is British): `` · `A` · `A and B` · `A, B and C`. */
+export function listOf(names: readonly string[]): string {
+  if (names.length < 2) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * THE "RAISED" LINE NAMES ITS CLOCK (P33). The chain's block time when the
+ * harvest carries it, zone-marked; our own record's time otherwise, and it says
+ * so rather than passing one clock off as the other. The body's clock since
+ * desk chore 5, and its home here since then (moved from `ingested-section.tsx`).
+ */
+export function raisedLine(raisedAt: Date | null, createdAt: Date): string {
+  return raisedAt ? `raised ${clock(raisedAt)}` : `raised ${clock(createdAt)} (our clock — no block time on this row)`;
+}
+
+/**
+ * THE SPEC'S PHRASE, verbatim — SPEC-0004 §PR 9a: "the panel showing
+ * 'unauthorized settlement attempted — refused'". The spec's spelling.
+ */
+const REFUSED_PHRASE = "unauthorized settlement attempted — refused";
+
+/**
+ * 9a ruling 1.3: the panel KNOWS `allowed`, so it says it — C48a cuts both ways.
+ * Exported for the Mediate tab's case file (SPEC-0005 C2): the refused one reads
+ * there exactly as it reads here. Its home here since desk chore 5 (moved from
+ * `ingested-section.tsx`, whose Settlements list reads it from here).
+ */
+export function judgedPhrase(allowed: boolean | null): string {
+  if (allowed === true) return "verdict recorded — allowed, not a refusal";
+  if (allowed === false) return REFUSED_PHRASE;
+  // Unrepresentable — `(verdict_id is null) = (verdict_allowed is null)` is a
+  // CHECK — but a surface that cannot show a thing says so (C48a).
+  return "verdict recorded — outcome not recorded";
+}
 
 /** How long a case has waited, in the largest whole unit: `12 min`, `9 h`, `3 d`. Never rounded up. */
 export function ageWords(raisedAt: Date, now: Date): string {
@@ -448,9 +580,9 @@ export function partyWords(party: CaseParty): string {
   return party.kind === "unknown" ? MEDIATE_WORDS.unknownParty : party.name;
 }
 
-/** `40 tokens`, `1 token`. */
+/** `40 tokens`, `1 token`, `1,000 tokens` — a count of tokens, `count`'s words (desk chore 5, §3.2). */
 export function tokensWords(tokens: bigint): string {
-  return `${tokens.toString()} token${tokens === 1n ? "" : "s"}`;
+  return count(tokens, "token");
 }
 
 /** A verdict's reasons as its codes — the operator's citation — or that it gave none. */
@@ -672,7 +804,7 @@ function referralWords(referral: CaseReferral): string {
   if (referral.kind === "external") return CASE_WORDS.referralExternal;
   const requirement = referral.requirement;
   if (requirement.kind === "before-w1") return `cleared: ${referral.offering} does not require a mediator (before W1)`;
-  const pinned = requirement.pin ? ` — pinned at publication by ${requirement.pin.by} (issuer), ${stamp(requirement.pin.at)} UTC` : "";
+  const pinned = requirement.pin ? ` — pinned at publication by ${requirement.pin.by} (issuer), ${clock(requirement.pin.at)}` : "";
   return referral.kind === "referred"
     ? `referred: ${referral.offering} requires a mediator — "${requirement.reason}"${pinned}`
     : `cleared: ${referral.offering} does not require a mediator — "${requirement.reason}"${pinned}`;
@@ -681,10 +813,10 @@ function referralWords(referral: CaseReferral): string {
 /** One hold, as it stands — for a party, without its reason or its note (addendum 3, #8). */
 function holdWords(hold: CaseHold): string {
   if (hold.reasonCode === null) {
-    return `hold by ${hold.by} (mediator) · ${stamp(hold.from)} – ${stamp(hold.until)} UTC · ${hold.status} — ${PARTY_WORDS.reason}`;
+    return `hold by ${hold.by} (mediator) · ${clock(hold.from)} – ${clock(hold.until)} · ${hold.status} — ${PARTY_WORDS.reason}`;
   }
   const note = hold.note ? ` · "${hold.note}"` : "";
-  return `hold by ${hold.by} (mediator) · ${reasonWords(hold.reasonCode)}${note} · ${stamp(hold.from)} – ${stamp(hold.until)} UTC · ${holdStatusWords(hold)}`;
+  return `hold by ${hold.by} (mediator) · ${reasonWords(hold.reasonCode)}${note} · ${clock(hold.from)} – ${clock(hold.until)} · ${holdStatusWords(hold)}`;
 }
 
 /** A hold's status in words — the fourth, W2's, with the decision's clock (§4.12). */
@@ -722,7 +854,7 @@ function caseExceptionDetail(x: CaseException): string | null {
  */
 function caseExceptionLine(x: CaseException): string {
   const detail = caseExceptionDetail(x);
-  const acted = x.act && x.by && x.at ? ` · ${x.act} by ${x.by} (auditor), ${stamp(x.at)} UTC — "${x.note ?? ""}"` : "";
+  const acted = x.act && x.by && x.at ? ` · ${x.act} by ${x.by} (auditor), ${clock(x.at)} — "${x.note ?? ""}"` : "";
   return `${x.kind} · ${x.status}${detail ? ` · ${detail}` : ""}${acted}`;
 }
 
@@ -767,9 +899,9 @@ function jobWords(decision: CaseDecision): string {
  */
 function completionLine(completion: NonNullable<CaseFile["completion"]>): string {
   if (completion.owed.raise || completion.owed.money) {
-    return `last attempt ${stamp(completion.at)} UTC — ${boundedLine(completion.why ?? "still owed")}`;
+    return `last attempt ${clock(completion.at)} — ${boundedLine(completion.why ?? "still owed")}`;
   }
-  return `completed ${stamp(completion.completedAt ?? completion.at)} UTC`;
+  return `completed ${clock(completion.completedAt ?? completion.at)}`;
 }
 
 /** A person's decision, what it still owes, and the latest attempt to complete it — the decision section's lines (W1). */
@@ -779,7 +911,7 @@ function decisionLines(decision: CaseDecision, completion: CaseFile["completion"
   const lines = [
     decision.reasonCode === null
       ? PARTY_WORDS.decision
-      : `decision recorded: ${verb} by ${decision.by} (mediator) · ${reasonWords(decision.reasonCode)}${note} · ${stamp(decision.decidedAt)} UTC · verdict ${decision.verdictId}`,
+      : `decision recorded: ${verb} by ${decision.by} (mediator) · ${reasonWords(decision.reasonCode)}${note} · ${clock(decision.decidedAt)} · verdict ${decision.verdictId}`,
     `the mediator's ${decision.act === "affirm" ? "affirmation" : "refusal"}: ${jobWords(decision)}`,
   ];
   if (decision.money) {
@@ -808,7 +940,7 @@ export function caseFileView(file: CaseFile): CaseFileView {
   if (file.kind === "issuance") {
     facts.push(
       file.order
-        ? `order: ${tokensWords(file.order.tokens)} · ${formatMoney({ amount: file.order.consideration.amountMinor, currency: assertCurrency(file.order.consideration.currency) })} · by ${file.order.investor} · placed ${stamp(file.order.placedAt)} UTC`
+        ? `order: ${tokensWords(file.order.tokens)} · ${formatMoney({ amount: file.order.consideration.amountMinor, currency: assertCurrency(file.order.consideration.currency) })} · by ${file.order.investor} · placed ${clock(file.order.placedAt)}`
         : "order: not recorded",
       file.orderVerdict ? `order-time verdict: ${verdictWords(file.orderVerdict)}` : "order-time verdict: not recorded",
       file.settlementVerdict
@@ -817,7 +949,7 @@ export function caseFileView(file: CaseFile): CaseFileView {
             // To a party, that it is recorded and nothing of it (W2 addendum 2, nit a) — as their decision line is.
             file.party
             ? PARTY_WORDS.settlementVerdict
-            : `settlement-time verdict: ${verdictWords(file.settlementVerdict)} · recorded ${stamp(file.settlementVerdict.recordedAt)} UTC by an attempt that did not complete — this run binds any decision (R-21)`
+            : `settlement-time verdict: ${verdictWords(file.settlementVerdict)} · recorded ${clock(file.settlementVerdict.recordedAt)} by an attempt that did not complete — this run binds any decision (R-21)`
           : `settlement-time verdict: ${verdictWords(file.settlementVerdict)}`
         : file.referral.kind === "referred"
           ? CASE_WORDS.notJudgedReferred
@@ -943,43 +1075,12 @@ export function ghostLabel(tab: AssetTab): string {
 }
 
 /**
- * An offering's mediator requirement as published (SPEC-0005 W1), in one of
- * three forms — required, with its reason and who pinned it when; not
- * required, with its reason; or not required (before W1), for an offering
- * that stated none. A draft's requirement is chosen when it publishes, so a
- * draft has none: null. Once the Issue tab's line's tail; the Offerings tab's
- * row's now (desk chore 4).
- */
-export function offeringRequirementWords(offering: AssetOffering): string | null {
-  const requirement = offering.requirement;
-  if (requirement === null) return null;
-  if (requirement.kind === "before-w1") return "mediator: not required (before W1)";
-  if (requirement.kind === "not-required") return `mediator: not required — "${requirement.reason}"`;
-  const pinned = requirement.pin ? ` by ${requirement.pin.by}, ${stamp(requirement.pin.at)} UTC` : "";
-  return `mediator: required — "${requirement.reason}" · pinned at publication${pinned}`;
-}
-
-/**
- * AN OFFERING'S ROW ON THE OFFERINGS TAB (desk chore 4, §3), beside its
- * status and its name: the marketplace, the price × the tokens offered, the
- * ruleset version it pinned (*—* for a draft, which pins none), and the
- * requirement as published (W1). The price through the ledger's formatter
- * (ADR-0011): the currency is the column's, the scale the registry's.
- */
-export function offeringRowLine(offering: AssetOffering): string {
-  const price = formatMoney({ amount: offering.pricePerTokenMinor, currency: assertCurrency(offering.currency) });
-  const pin = offering.rulesetVersion === null ? "—" : `ruleset ${offering.rulesetVersion}`;
-  const requirement = offeringRequirementWords(offering);
-  return `${offering.marketplace} · ${price} × ${offering.tokensOffered.toLocaleString("en-GB")} · ${pin}${requirement === null ? "" : ` · ${requirement}`}`;
-}
-
-/**
  * ONE LINE OF *RULESETS IN USE* ON THE OVERVIEW (desk chore 4; the founder's
  * ruling of 24 October): a version this asset's live offerings pin — its
  * label, or *Unlabelled* — and the offerings under it.
  */
 export function rulesetInUseLine(label: string | null, version: string, offeringNames: readonly string[]): string {
-  return `${label ?? ISSUER_WORDS.unlabelled} · ${version} — ${offeringNames.join(", ")}`;
+  return `${label ?? ISSUER_WORDS.unlabelled} · ${version} — ${listOf(offeringNames)}`;
 }
 
 /**
@@ -994,14 +1095,148 @@ export function denominationLine(currency: string): string {
   return `Denominated in ${currency} (${currencyLabel(currency)}) — ${ASSET_WORDS.denominated}`;
 }
 
-/** AN ORDER'S ROW ON THE ORDERS TAB (desk chore 4, §3): its offering, the investor's address, the tokens, the status, the day. */
-export function orderRowLine(order: { offeringName: string; investorEmail: string; tokens: bigint; status: string; createdAt: Date }): string {
-  return `${order.offeringName} · ${order.investorEmail} · ${tokensWords(order.tokens)} · ${order.status} · ${order.createdAt.toISOString().slice(0, 10)}`;
-}
-
 /** Beneath the Orders tab when an offering had more orders than one page holds: the list is not all there is. */
 export function ordersCutLine(pageSize: number): string {
   return `Showing each offering's ${pageSize} most recent orders; more exist.`;
+}
+
+// ─── DESK CHORE 5 — the tables' sentences: the tabs, the requirement, the offering's page, the rows ───
+
+/** AN ORDER'S OWN WORDS, ITS TITLE (a row the brief did not give, §11): `100 tokens · 9 Oct 2026` — the order's page. */
+export function orderTitle(order: { tokens: bigint; createdAt: Date }): string {
+  return `${tokensWords(order.tokens)} · ${day(order.createdAt)}`;
+}
+
+/** A stored day — a `date` column's `YYYY-MM-DD` — as the instant it names, UTC midnight; anything else refuses. */
+function storedDay(value: string): Date {
+  const at = new Date(`${value}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(at.getTime())) throw new RangeError(`not a stored day: ${value}`);
+  return at;
+}
+
+/** AN ATTESTATION'S PERIOD (a row the brief did not give, §11): its two stored days in the body's day, `1 Oct 2026 – 25 Oct 2026` — the Audit tab's attestation line. */
+export function attestationPeriod(from: string, to: string): string {
+  return `${day(storedDay(from))} – ${day(storedDay(to))}`;
+}
+
+/** BENEATH AN OFFERING'S ORDERS WHEN ITS PAGE WAS CUT (§11): the offering page's own sentence, moved here — the offering's page. */
+export function offeringOrdersCutLine(pageSize: number): string {
+  return `Showing the ${num(pageSize)} most recent orders for this offering.`;
+}
+
+/**
+ * A LIVE TAB'S LABEL (desk chore 5, §3.7; §6.3): its name, and — where it
+ * opens a list — the count of what it opens, a zero told too: `Offerings · 2`,
+ * `Orders · 0`, `Overview`. A ghost's label is `ghostLabel`'s, with no count.
+ * The asset page.
+ */
+export function tabLabel(id: AssetTabId, count: number | null): string {
+  return count === null ? ASSET_WORDS.tabs[id] : `${ASSET_WORDS.tabs[id]} · ${num(count)}`;
+}
+
+/** Who pinned a requirement and when — `pinned at publication by Martin H., 6 Oct 2026, 08:52 UTC` — or that it was pinned, where no event names who. */
+function pinnedWords(pin: RequirementPin | null): string {
+  return pin ? `pinned at publication by ${pin.by}, ${clock(pin.at)}` : "pinned at publication";
+}
+
+/**
+ * THE OFFERINGS TAB'S MEDIATOR CELL (desk chore 5, §3.5): an offering's
+ * mediator requirement as published (SPEC-0005 W1) WITHOUT ITS REASON —
+ * summary first, the reason on the offering's page (`requirementLine`).
+ * Required, pinned by whom and when; not required; not required (before W1),
+ * for an offering that stated none; *—* for a draft, whose requirement is
+ * chosen when it publishes. The Offerings tab.
+ */
+export function mediatorCell(requirement: OfferingRequirement | null): string {
+  if (requirement === null) return "—";
+  if (requirement.kind === "before-w1") return "not required (before W1)";
+  if (requirement.kind === "not-required") return "not required";
+  return `required — ${pinnedWords(requirement.pin)}`;
+}
+
+/**
+ * THE REQUIREMENT WITH ITS REASON (desk chore 5, §3.6): the Terms card's
+ * mediator row — the issuer's words in quotes, and for a required one who
+ * pinned it and when; not required (before W1) for an offering that stated
+ * none; *—* for a draft (a row the brief did not give, §11). The offering's
+ * page, where the reason lives once the Offerings row has let it go.
+ */
+export function requirementLine(requirement: OfferingRequirement | null): string {
+  if (requirement === null) return "—";
+  if (requirement.kind === "before-w1") return "not required (before W1)";
+  if (requirement.kind === "not-required") return `not required — "${requirement.reason}"`;
+  return `required — "${requirement.reason}" · ${pinnedWords(requirement.pin)}`;
+}
+
+/** THE PRICE PER TOKEN (desk chore 5, §3.6): `£1.50 per token`, through the ledger's formatter — the offering's page. */
+export function pricePerToken(offering: { pricePerTokenMinor: bigint; currency: string }): string {
+  return `${formatMoney({ amount: offering.pricePerTokenMinor, currency: assertCurrency(offering.currency) })} per token`;
+}
+
+/** THE OFFERING'S FACTS LINE (desk chore 5, §3.6): `an offering of ⟨the asset⟩ on ⟨the marketplace⟩` — beneath its name, the offering's page. */
+export function offeringMeta(offering: { marketplace: string }, assetName: string): string {
+  return `an offering of ${assetName} on ${offering.marketplace}`;
+}
+
+/** THE PUBLISH PAGE'S HEADING (desk chore 5, §3.5): `Publish ⟨the offering's name⟩` — the publish page. */
+export function publishTitle(offeringName: string): string {
+  return `${TABLE_WORDS.publish} ${offeringName}`;
+}
+
+/** THE OFFERING PAGE'S ORDERS ASIDE (desk chore 5, §3.6): `newest first · 4`, the orders the table shows — the offering's page. */
+export function ordersAside(shown: number): string {
+  return `newest first · ${num(shown)}`;
+}
+
+/**
+ * AN OFFERING'S ROW ON THE OFFERINGS TAB (§3.5): status · offering · marketplace
+ * · price · tokens · ruleset · mediator · the draft's *Publish* — the Offerings tab.
+ */
+export function offeringCells(offering: AssetOffering, links: { href: string; publishHref: string | null }): Cell[] {
+  const draft = offering.status === "draft";
+  return [
+    { pill: offering.status },
+    // A DRAFT'S NAME IS NO LINK: it has no orders, so its page would be empty.
+    draft ? offering.name : { text: offering.name, href: links.href },
+    offering.marketplace,
+    // THE PRICE THROUGH THE LEDGER'S FORMATTER (ADR-0011): the currency the column's, the scale the registry's.
+    formatMoney({ amount: offering.pricePerTokenMinor, currency: assertCurrency(offering.currency) }),
+    num(offering.tokensOffered),
+    // A DRAFT PINS NOTHING YET — its pin is the publication's, whatever the column holds before it.
+    draft ? "—" : (offering.rulesetVersion ?? "—"),
+    mediatorCell(offering.requirement),
+    // THE ACT IS A PAGE OF ITS OWN (the charter's §2a rule 2) — a holder of the operator's, on a draft; empty otherwise.
+    draft && links.publishHref ? { text: TABLE_WORDS.publish, href: links.publishHref } : "",
+  ];
+}
+
+/** AN ORDER'S ROW ON THE ORDERS TAB (§3.7): placed · offering · investor · tokens · amount · status — the Orders tab. */
+export function orderCells(
+  order: OperatorOrder & { offeringName: string },
+  links: { offeringHref: string; evidenceHref: string },
+): Cell[] {
+  return [
+    // THE ORDER'S OWN PAGE IS ONE STEP AWAY (addendum 2 §1; the charter's §2a rule 1): the Placed day is its link.
+    { text: day(order.createdAt), href: links.evidenceHref },
+    { text: order.offeringName, href: links.offeringHref },
+    order.investorEmail,
+    num(order.tokens),
+    // WHAT THE ORDER CAME TO, through the ledger's formatter (iron rule 1).
+    formatMoney({ amount: order.amountMinor, currency: assertCurrency(order.currency) }),
+    { pill: order.status },
+  ];
+}
+
+/** AN ORDER'S ROW ON ITS OFFERING'S PAGE (§3.6): placed · investor · tokens · amount · status — the offering's page. */
+export function offeringOrderCells(order: OperatorOrder, links: { evidenceHref: string }): Cell[] {
+  return [
+    // THE ORDER'S OWN PAGE, ONE STEP AWAY (addendum 2 §1): the Placed day is its link.
+    { text: day(order.createdAt), href: links.evidenceHref },
+    order.investorEmail,
+    num(order.tokens),
+    formatMoney({ amount: order.amountMinor, currency: assertCurrency(order.currency) }),
+    { pill: order.status },
+  ];
 }
 
 /**
@@ -1329,12 +1564,12 @@ function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLine
     const last = latestOf(x.history);
     if (!x.latest || !last) return [];
     const act = exceptionActOf(last);
-    return [`${act} by ${x.latest.by} (auditor) · ${stamp(x.latest.at)} UTC${act === "recorded" ? "" : ` — "${x.latest.note}"`}`];
+    return [`${act} by ${x.latest.by} (auditor) · ${clock(x.latest.at)}${act === "recorded" ? "" : ` — "${x.latest.note}"`}`];
   };
   const items: AuditExceptionItem[] = view.exceptions.map((x) => ({
     key: x.key,
     line: [x.kind, subject(x), x.block === null ? "block not recorded" : `block ${x.block.toString()}`, detail(x), x.status, ...latestWords(x)].join(" · "),
-    history: x.history.length > 1 ? x.history.map((row) => `${exceptionActOf(row)} ${stamp(row.at)} UTC`).join(" · ") : null,
+    history: x.history.length > 1 ? x.history.map((row) => `${exceptionActOf(row)} ${clock(row.at)}`).join(" · ") : null,
     acts: ACTS_BY_STATUS[x.status].map((act) => ({ act, label: AUDIT_WORDS.acts[act] })),
   }));
   const counted = (status: ExceptionStatus) => view.exceptions.filter((x) => x.status === status).length;
@@ -1347,7 +1582,7 @@ function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLine
           ...(counted("closed") > 0 ? [`${counted("closed")} closed`] : []),
         ].join(" · ");
   const history = view.exceptionHistory.map(
-    (row) => `${row.key} · ${row.status} by ${row.by} · ${stamp(row.at)} UTC — "${row.note}" · ${AUDIT_WORDS.noLongerRaised}`,
+    (row) => `${row.key} · ${row.status} by ${row.by} · ${clock(row.at)} — "${row.note}" · ${AUDIT_WORDS.noLongerRaised}`,
   );
   const subjects = [
     ...view.subjects.settlements.map((s) => ({ value: `settlement:${s.id}`, label: `${ref(s.settlementRef)} · ${s.id.slice(0, 8)}` })),
@@ -1385,7 +1620,7 @@ function sinceLine(since: CapTableDiff, fmt: (amount: bigint) => string): string
   });
   const unissued = since.unissued === 0n ? "unissued unchanged" : `unissued ${moved(since.unissued)}`;
   const nobody = since.rows.every((row) => row.before !== null && row.after !== null) ? ["no holder gone, none new"] : [];
-  return `since the attestation at block ${since.block.toString()} (${stamp(since.at)} UTC): ${[...parts, unissued, ...nobody].join(" · ")}`;
+  return `since the attestation at block ${since.block.toString()} (${clock(since.at)}): ${[...parts, unissued, ...nobody].join(" · ")}`;
 }
 
 /** The attestations section (W2 §4.13): newest first, each in click 5's line with its file and its sum; the form, or why there is none. */
@@ -1412,15 +1647,16 @@ export function auditAttestations(
 ): AuditAttestationsBlock | null {
   if (!view.tokenised) return null;
   const fmt = tokenFigure(view.decimals);
-  const day = (d: Date) => d.toISOString().slice(0, 10);
+  // THE FORM'S TWO DAYS ARE A DATE INPUT'S VALUES, NOT SENTENCES (desk chore 5): `YYYY-MM-DD`, the one form the input takes.
+  const isoDay = (d: Date) => d.toISOString().slice(0, 10);
   return {
     heading: AUDIT_WORDS.attestations,
     empty: list.length === 0 ? AUDIT_WORDS.noAttestations : null,
     items: list.map((a) => ({ line: attestationLine(a, fmt), href: fileHref(a.id), sha256: a.documentSha256 })),
     form: view.cursor
       ? {
-          from: day(view.tokenisedAt ?? now),
-          to: day(now),
+          from: isoDay(view.tokenisedAt ?? now),
+          to: isoDay(now),
           cursor: `at block ${view.cursor.block.toString()} — the projection's cursor, ${ageWords(view.cursor.at, now)} ago`,
         }
       : { refusal: AUDIT_REFUSALS["no-cursor"] },
@@ -1446,8 +1682,8 @@ function attestationLine(a: AttestationLine, fmt: (amount: bigint) => string): s
   return [
     `attested by ${a.by} (auditor)`,
     `block ${a.block.toString()}`,
-    `period ${a.periodFrom} – ${a.periodTo}`,
-    `${stamp(a.at)} UTC`,
+    `period ${attestationPeriod(a.periodFrom, a.periodTo)}`,
+    clock(a.at),
     `supply: ${supply}`,
     `coverage: ${r.coverage.settled === 0 ? "none settled" : coveragePhrase(r.coverage.settled, r.coverage.covered)}`,
     `refusals: ${r.refusals.length === 0 ? "none" : `${r.refusals.length} — ${refusalsPhrase(r.refusals.map((row) => row.revert))}`}`,

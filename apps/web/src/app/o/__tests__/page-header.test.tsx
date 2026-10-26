@@ -45,6 +45,8 @@ describe("PageHeader — the crumb, the title with its status, the actions, the 
     expect(at("<h1")).toBeGreaterThan(at('aria-label="Breadcrumb"'));
     expect(html).toMatch(/<h1[^>]*>250 tokens · 2026-10-14<\/h1>/);
     expect(at(">accepted<")).toBeGreaterThan(at("<h1"));
+    // THE STATUS IN THE ONE PILL (desk chore 5, §3.3): the stored word, one style.
+    expect(html).toContain('<span class="rounded-full bg-neutral-100 px-2 py-0.5 text-xs text-neutral-900">accepted</span>');
     expect(at('href="/o/x/act"')).toBeGreaterThan(at(">accepted<"));
     expect(at("Series A · tom@example.invalid")).toBeGreaterThan(at('href="/o/x/act"'));
     expect(html.match(/<h1\b/g)).toHaveLength(1);

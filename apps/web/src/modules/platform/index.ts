@@ -916,6 +916,8 @@ export interface DeskOffering {
   name: string;
   assetId: string;
   assetName: string;
+  /** Its status — a draft is the one publishable state, and the publish act answers anything past it on the tab (desk chore 5). */
+  status: (typeof offerings.$inferSelect)["status"];
 }
 
 /**
@@ -932,7 +934,7 @@ export async function readOffering(desk: Desk, offeringId: string): Promise<Desk
   if (!id.success) return null;
   const [row] = await withTenant(input.tenantId, (tx) =>
     tx
-      .select({ name: offerings.name, assetId: offerings.assetId, assetName: assets.name })
+      .select({ name: offerings.name, assetId: offerings.assetId, assetName: assets.name, status: offerings.status })
       .from(offerings)
       .innerJoin(assets, eq(assets.id, offerings.assetId))
       .where(and(eq(offerings.tenantId, input.tenantId), eq(offerings.id, id.data))),
@@ -4677,13 +4679,20 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
   };
 }
 
+/**
+ * An entity's verification as stored — compliance's label, shown and never
+ * edited here (B15). The schema's own enum, exported so the desk's pill can
+ * name its words without a copy (desk chore 5).
+ */
+export type VerificationStatus = (typeof legalEntities.$inferSelect)["verificationStatus"];
+
 export interface LegalEntitySummary {
   id: string;
   legalName: string;
   entityKind: string;
   jurisdiction: string;
   registrationRef: string | null;
-  verificationStatus: string;
+  verificationStatus: VerificationStatus;
 }
 
 /**
@@ -7186,6 +7195,32 @@ export interface OperatorOrder extends OwnOrder {
   verdictId: string | null;
   decidedAt: Date | null;
   investorEmail: string;
+}
+
+/**
+ * HOW MANY ORDERS AN ASSET HAS, across all its offerings (desk chore 5, §3.7):
+ * the Orders tab's label. One `count(*)` over the asset's orders under the
+ * tenant — not the list's cap: an asset with 73 orders says 73 while its list
+ * shows each offering's first page and says it was cut.
+ *
+ * THE TENANT IS THE DESK'S, as `listOrdersForOffering`'s is: the caller
+ * passes the tenant `resolveDesk` bound, never one a request carried. The
+ * asset is the JOIN's condition, not a filter applied after: a sibling
+ * asset's orders in the same tenant are rows under this context and must not
+ * be counted, and another operator's are not rows here at all (the policy).
+ * Every status counts — the tab lists every status.
+ */
+export async function countOrdersForAsset(tenantId: string, assetId: string): Promise<number> {
+  const tenant = parse(z.string().uuid(), tenantId);
+  const asset = parse(z.string().uuid(), assetId);
+  const [row] = await withTenant(tenant, (tx) =>
+    tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(orders)
+      .innerJoin(offerings, and(eq(offerings.tenantId, orders.tenantId), eq(offerings.id, orders.offeringId)))
+      .where(and(eq(orders.tenantId, tenant), eq(offerings.assetId, asset))),
+  );
+  return row?.n ?? 0;
 }
 
 /**

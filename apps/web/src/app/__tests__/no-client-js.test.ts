@@ -56,6 +56,8 @@ const ENHANCEMENTS: Record<string, { component: string; story: string; mountedBy
       "takes a shown ?msg= back out of the URL after the banner renders; without it " +
       "the flash re-shows on reload, which is the pre-P41 behaviour and nothing more",
     mountedBy: [
+      // DESK CHORE 5: the draft's publish form, a page of its own — a refusal comes back to it with its banner.
+      "app/o/[slug]/assets/[assetId]/offerings/[offeringId]/publish/page.tsx",
       "app/o/[slug]/assets/[assetId]/offerings/new/page.tsx",
       "app/o/[slug]/assets/[assetId]/page.tsx",
       "app/o/[slug]/entities/[entityId]/assets/new/page.tsx",

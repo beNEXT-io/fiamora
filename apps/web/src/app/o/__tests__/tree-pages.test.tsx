@@ -36,6 +36,17 @@
  * Its regressions WRITE (rule 10): the sweep is broader than the delete —
  * every row under this file's names, in any tenant.
  *
+ * DESK CHORE 5 (the brief §3.1, §3.3, §3.5; the order §3, §6): the
+ * Invitations list's clocks are the body's (`clock`); the library's status
+ * and an entity's verification are the one pill, the stored word as stored;
+ * and the draft's publish form is a PAGE of its own beneath its offering —
+ * the owner's or an admin's, the offering proved the address's asset's and a
+ * draft, the one refusal for anyone and anything else; with nothing on the
+ * shelf, the sentence and no form; a form refusal back to the page with its
+ * banner, the asset proved before the form is judged, success to the
+ * Offerings tab. That block runs LAST: its success publishes the draft that
+ * the library's *pinned by* reads above.
+ *
  * This file's own namespace (rule 27): ids `d4c4ee00-…`, slugs `dc4-pages-…`,
  * addresses `…@dc4-pages.invalid`, names beginning `DC4 Pages`, ruleset
  * versions `dc4p.…`.
@@ -51,7 +62,7 @@ import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
 // THE COPY CONTROL'S ROUTE, read from the control (rule 15).
 import { INVITE_LINK_ROUTE } from "../_components/copy-invite-link";
 import { BANNERS } from "../_components/shared";
-import { ASSET_WORDS, ISSUER_WORDS, MARKETPLACE_ERRORS, SEAT_WORDS, cardLine } from "../_components/words";
+import { ASSET_WORDS, ISSUER_WORDS, MARKETPLACE_ERRORS, SEAT_WORDS, cardLine, clock } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
 
@@ -102,8 +113,8 @@ const id = (group: string, n: string) => `d4c4ee00-${group}-4000-8000-0000000000
 
 const T0 = Date.parse("2026-10-20T09:00:00.000Z");
 const at = (hours: number) => new Date(T0 + hours * 3_600_000);
-/** `2026-10-20 09:00` — every stamp on the desk. */
-const stamp = (when: Date) => when.toISOString().slice(0, 16).replace("T", " ");
+/** The one pill (desk chore 5, §3.3): the stored word, lower-case as stored, in its one style. */
+const pill = (word: string) => `<span class="rounded-full bg-neutral-100 px-2 py-0.5 text-xs text-neutral-900">${word}</span>`;
 
 const TENANT = { here: id("0001", "01"), elsewhere: id("0001", "02") };
 const SLUG = { here: "dc4-pages-here", elsewhere: "dc4-pages-elsewhere", nowhere: "dc4-pages-nowhere" };
@@ -431,6 +442,8 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
           ]),
         );
         expect(said, person).toEqual(expect.arrayContaining(["company", "GB · DC4P0001", `${ISSUER_WORDS.assets} · 2`, "fund", "IE · DC4P0002", `${ISSUER_WORDS.assets} · 0`, "unverified"]));
+        // THE VERIFICATION IS THE ONE PILL (desk chore 5) — the stored word as `entityStatus` shows it.
+        expect(html.split(pill("unverified")).length - 1, person).toBe(2);
         expect(actionForms(html), person).toEqual([]);
         expect(html, person).not.toContain(ENTITY_NAME.elsewhere);
       }
@@ -651,6 +664,9 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       for (const version of Object.values(RULESET).map((ruleset) => ruleset.version)) expect(html, version).toMatch(new RegExp(`<li[^>]*id="${version}"`));
       expect(words(entry(html, RULESET.professional.version))).toEqual(expect.arrayContaining([RULESET.professional.label, RULESET.professional.version]));
       expect(words(entry(html, RULESET.unpinned.version))).toContain(ISSUER_WORDS.unlabelled);
+      // THE STATUS IS THE ONE PILL, LOWER-CASE AS STORED (desk chore 5, §6.2) — *available* and *archived* alike, the word carrying the meaning.
+      expect(entry(html, RULESET.professional.version)).toContain(pill("available"));
+      expect(entry(html, RULESET.shelved.version)).toContain(pill("archived"));
       // ARCHIVE ON AN AVAILABLE VERSION, UNARCHIVE ON A SHELVED ONE — the operator and the version hidden.
       const forms = actionForms(html);
       expect(forms.map(hidden)).toEqual(
@@ -762,11 +778,11 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       const html = await list("owner");
       expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.invitations}</h1>`));
       expect(anchors(html)).toContainEqual([path("invitations/new"), ISSUER_WORDS.newInvitation]);
-      // IN THE SEAT INVITATIONS' WORDS (`stripInvitationLine`): who invited and when, then how long a pending one has left.
+      // IN THE SEAT INVITATIONS' WORDS (`stripInvitationLine`): who invited and when — the body's clock (desk chore 5) — then how long a pending one has left.
       expect(words(html).filter((line) => line.startsWith(`${VENUE.here.name} · `))).toEqual([
-        `${VENUE.here.name} · nina@dc4-pages.invalid · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} Olga O. · ${stamp(at(3))} UTC · ${SEAT_WORDS.expiresIn} 7 days`,
-        `${VENUE.here.name} · otto@dc4-pages.invalid · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${EMAIL.admin} · ${stamp(at(2))} UTC`,
-        `${VENUE.here.name} · ${EMAIL.investor} · ${ISSUER_WORDS.redeemedBy} Ivan I. · ${stamp(at(1.5))} UTC`,
+        `${VENUE.here.name} · nina@dc4-pages.invalid · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} Olga O. · ${clock(at(3))} · ${SEAT_WORDS.expiresIn} 7 days`,
+        `${VENUE.here.name} · otto@dc4-pages.invalid · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${EMAIL.admin} · ${clock(at(2))}`,
+        `${VENUE.here.name} · ${EMAIL.investor} · ${ISSUER_WORDS.redeemedBy} Ivan I. · ${clock(at(1.5))}`,
       ]);
       expect(html).not.toContain(VENUE.elsewhere.name);
       expect(actionForms(html)).toEqual([]);
@@ -830,6 +846,119 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       } finally {
         who.jar.clear();
       }
+    });
+  });
+
+  // LAST — its success publishes X's draft, which the library's *pinned by* above reads as pinning nothing.
+  describe("/o/[slug]/assets/[assetId]/offerings/[offeringId]/publish — a draft's publish form, a page of its own (desk chore 5)", () => {
+    const page = (person: Person | null, assetId: string, offeringId: string, query: Query = {}) =>
+      open("assets/[assetId]/offerings/[offeringId]/publish/page", person, { slug: SLUG.here, assetId, offeringId }, query);
+    const action = async () => (await moved<{ publishDraft: Action }>("assets/[assetId]/actions")).publishDraft;
+    /** The draft's publish page, and the Offerings tab the act answers on. */
+    const publishPage = (query = "") => path(`assets/${ASSET.x}/offerings/${OFFERING.draft}/publish${query}`);
+    const offeringsTab = (assetId: string, msg: string) => path(`assets/${assetId}?tab=offerings&msg=${msg}`);
+    const fields = (over: Record<string, string> = {}) => ({
+      slug: SLUG.here,
+      assetId: ASSET.x,
+      offeringId: OFFERING.draft,
+      rulesetVersion: RULESET.professional.version,
+      mediatorRequired: "false",
+      mediatorRequirementReason: "DC4 Pages: this offering's regime asks for no review of a subscription",
+      ...over,
+    });
+
+    it("draws the form for the owner and an admin beneath Legal entities › the entity › the asset, headed Publish ⟨the draft⟩ — the operator, the offering and the asset hidden; the shelf's available versions only; the requirement's two choices and its reason; Publish; Cancel back to the Offerings tab", async () => {
+      for (const person of ["owner", "admin"] as const) {
+        const html = await page(person, ASSET.x, OFFERING.draft);
+        expect(crumbOf(html), person).toEqual([
+          [path("entities"), ISSUER_WORDS.legalEntities],
+          [path(`entities/${ENTITY.here}`), ENTITY_NAME.here],
+          [path(`assets/${ASSET.x}`), ASSET_NAME.x],
+        ]);
+        expect(html, person).toMatch(new RegExp(`<h1[^>]*>Publish ${OFFERING_NAME.draft}</h1>`));
+        expect(html.match(/<h1\b/g), person).toHaveLength(1);
+        const [only, ...rest] = actionForms(html);
+        expect(rest, person).toEqual([]);
+        expect(hidden(only as string), person).toEqual({ slug: SLUG.here, offeringId: OFFERING.draft, assetId: ASSET.x });
+        // THE SHELF: the available versions, read from the database at this test's state — the compiler's block above adds one —
+        // and never the archived one (ADR-0016).
+        const { rows: shelf } = await owner.query<{ version: string }>(`select version from rulesets where tenant_id = $1 and status = 'available'`, [
+          TENANT.here,
+        ]);
+        const offered = [...(only as string).matchAll(/<option[^>]*value="([^"]+)"/g)].map((m) => m[1]).sort();
+        expect(offered, person).toEqual(shelf.map((row) => row.version).sort());
+        expect(offered, person).toEqual(expect.arrayContaining([RULESET.professional.version, RULESET.unpinned.version]));
+        expect(offered, person).not.toContain(RULESET.shelved.version);
+        expect(only, person).toMatch(/<input[^>]*type="radio"[^>]*name="mediatorRequired"[^>]*value="true"/);
+        expect(only, person).toMatch(/<input[^>]*type="radio"[^>]*name="mediatorRequired"[^>]*value="false"/);
+        // THE REASON, BOUNDED — asked of its own tag, whatever the order React writes its attributes in.
+        const reason = (only as string).match(/<input\b[^>]*name="mediatorRequirementReason"[^>]*>/)?.[0] ?? "";
+        expect(reason, person).toMatch(/maxlength="500"/i);
+        expect(only, person).toMatch(/<button[^>]*type="submit"[^>]*>Publish<\/button>/);
+        expect(anchors(html), person).toContainEqual([path(`assets/${ASSET.x}?tab=offerings`), ISSUER_WORDS.cancel]);
+      }
+    });
+
+    it("is the one refusal for everyone and everything else — the issuer seat, a member, another operator's owner, a stranger; the draft under another asset's address, a live offering, another operator's, nobody's, an id that is not one", async () => {
+      await expect(page(null, ASSET.x, OFFERING.draft)).rejects.toThrow("NEXT_REDIRECT /sign-in");
+      for (const person of REFUSED) await expect(page(person, ASSET.x, OFFERING.draft), person).rejects.toThrow("NEXT_NOT_FOUND");
+      for (const [assetId, offeringId, why] of [
+        [ASSET.y, OFFERING.draft, "the draft under another asset's address"],
+        [ASSET.x, OFFERING.x, "a live offering"],
+        [ASSET.z, OFFERING.z, "another operator's offering"],
+        [ASSET.x, id("0006", "ee"), "an id that is nobody's"],
+        [ASSET.x, "not-an-id", "an id that is not one"],
+      ] as const) {
+        await expect(page("owner", assetId, offeringId), why).rejects.toThrow("NEXT_NOT_FOUND");
+      }
+      // THE OPERATOR'S OWN PAGES' SENTENCE, as its neighbours say it — the issuer seat it refuses does hold a seat.
+      expect(await refusal("assets/[assetId]/offerings/[offeringId]/publish/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
+    });
+
+    it("with nothing on the shelf, says compile a ruleset first — with the way to it — and draws no form", async () => {
+      const { rows } = await owner.query<{ version: string }>(
+        `update rulesets set status = 'archived' where tenant_id = $1 and status = 'available' returning version`,
+        [TENANT.here],
+      );
+      try {
+        expect(rows.length, "the shelf held versions to take off").toBeGreaterThan(0);
+        const html = await page("owner", ASSET.x, OFFERING.draft);
+        expect(words(html).join("\n")).toContain("Compile a ruleset first");
+        expect(anchors(html)).toContainEqual([path("rulesets/new"), ISSUER_WORDS.compileRuleset]);
+        expect(actionForms(html)).toEqual([]);
+      } finally {
+        await owner.query(`update rulesets set status = 'available' where tenant_id = $1 and version = any($2::text[])`, [
+          TENANT.here,
+          rows.map((row) => row.version),
+        ]);
+      }
+    });
+
+    it("sends a form refusal back to the page with its banner, the asset proved before the form is judged; publishes on success and lands on the Offerings tab — and a second press is the same answer, the page then the one refusal", async () => {
+      const publishDraft = await action();
+      // THE SHELF'S REFUSAL — an archived version — and the requirement unstated: back to the page, each said there.
+      expect(await post("owner", publishDraft, fields({ rulesetVersion: RULESET.shelved.version }))).toBe(publishPage("?msg=offering_ruleset_archived"));
+      expect(words(await page("owner", ASSET.x, OFFERING.draft, { msg: "offering_ruleset_archived" }))).toContain(banner("offering_ruleset_archived"));
+      expect(await post("owner", publishDraft, fields({ mediatorRequirementReason: "" }))).toBe(publishPage("?msg=offering_no_requirement"));
+      expect(words(await page("owner", ASSET.x, OFFERING.draft, { msg: "failed" }))).toContain(banner("failed"));
+      // THE ASSET FIRST: the draft under Y's address, its requirement unstated, is refused as not Y's — on Y's tab, never on a publish page that would only 404.
+      expect(await post("owner", publishDraft, fields({ assetId: ASSET.y, mediatorRequirementReason: "" }))).toBe(offeringsTab(ASSET.y, "offering_not_on_asset"));
+      // A MEMBER: the operator's gate speaks first, on the tab.
+      expect(await post("member", publishDraft, fields())).toBe(offeringsTab(ASSET.x, "no_tenant"));
+      expect((await owner.query(`select status from offerings where id = $1`, [OFFERING.draft])).rows, "still a draft").toEqual([{ status: "draft" }]);
+
+      // THE SUCCESS: published under the version chosen, and the Offerings tab says so.
+      expect(await post("owner", publishDraft, fields())).toBe(offeringsTab(ASSET.x, "offering_published"));
+      expect((await owner.query(`select status, ruleset_version from offerings where id = $1`, [OFFERING.draft])).rows).toEqual([
+        { status: "live", ruleset_version: RULESET.professional.version },
+      ]);
+      // A SECOND PRESS — a double submit — is no refusal; and the page, the offering live, is the one refusal.
+      expect(await post("owner", publishDraft, fields())).toBe(offeringsTab(ASSET.x, "offering_published"));
+      await expect(page("owner", ASSET.x, OFFERING.draft)).rejects.toThrow("NEXT_NOT_FOUND");
+      // …SO NOTHING IS ANSWERED THERE ANY MORE (the review's finding 1): a stale form with an archived version, or with the
+      // requirement unstated, posted against the offering now live — each on the tab, the module's answer to a live one.
+      expect(await post("owner", publishDraft, fields({ rulesetVersion: RULESET.shelved.version }))).toBe(offeringsTab(ASSET.x, "offering_published"));
+      expect(await post("owner", publishDraft, fields({ mediatorRequirementReason: "" }))).toBe(offeringsTab(ASSET.x, "offering_published"));
     });
   });
 });

@@ -303,8 +303,9 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
       "declared 5,000 (the platform) · chain-reported not yet read back · settled 0 (the asset's settled platform settlements) · in positions 0 · not agreed — the chain's figure is not yet read back",
     );
 
-    // MARTIN ISSUES AND MEDIATES A, and audits nothing: the ghost, asked for by address or not.
-    for (const query of [{}, { tab: "audit" }, { tab: "audit", block: "8000200" }] as Record<string, string>[]) {
+    // MARTIN ISSUES AND MEDIATES A, and audits nothing: the ghost, asked for by address or not — and standing
+    // whatever the query asks (`ghosts: "hidden"`, desk chore 5, addendum 3).
+    for (const query of [{}, { tab: "audit" }, { tab: "audit", block: "8000200" }, { tab: "audit", ghosts: "hidden" }] as Record<string, string>[]) {
       const html = await open("martin", slug(), W.assets.a.id, query);
       expect(words(html)).toContain("Audit · no seat");
       expect(html).not.toMatch(/<a [^>]*>Audit<\/a>/);

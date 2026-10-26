@@ -36,6 +36,12 @@
  * commit 1b as addendum 2 words them): the desk's rows are migration 0058's
  * and the words commit 6's; commits 2–6 turn it green and edit nothing here.
  *
+ * DESK CHORE 5 (the brief §3.1, §3.5, §3.6): every clock in the body is
+ * `clock`'s — the referral's pin, a hold's from – until, the decision, the
+ * completion — while the evidence rows keep the ISO stamp and the hold's
+ * *until* keeps `hhmm`; the requirement is the Offerings tab's Mediator cell
+ * without its reason, and the offering's page's Terms card with it.
+ *
  * This file's own namespace (rule 27): ids and key bytes `dec1de02-…`, slugs
  * `w1-words-…`, addresses `…@w1-words.invalid`, chain codes `W1WRDS…`, names
  * `W1 Words …`.
@@ -52,8 +58,9 @@ import { HOLD_REASON_CODES, decide, readCaseFile, resolveDesk } from "@/modules/
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { code, SRC } from "@/test/source-scan";
+import { tableOf } from "@/test/markup";
 import { mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
-import { REASON_WORDS } from "../_components/words";
+import { REASON_WORDS, TABLE_WORDS, clock } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -76,6 +83,8 @@ vi.mock("next/navigation", () => ({
 import { SERVER_ERROR_SENTINEL } from "@/log";
 import { actOnCase } from "../[slug]/assets/[assetId]/actions";
 import AssetPage from "../[slug]/assets/[assetId]/page";
+// DESK CHORE 5: the offering's page carries its terms — the requirement with its reason among them.
+import OfferingPage from "../[slug]/assets/[assetId]/offerings/[offeringId]/page";
 // BENEATH ITS ASSET since desk chore 4 (§2.5): the old address is a redirect now.
 import OrderEvidencePage from "../[slug]/assets/[assetId]/orders/[orderId]/page";
 
@@ -185,24 +194,38 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     }
   });
 
-  it("the Offerings tab: the requirement in its three forms — required, pinned by its issuer at its clock; not required, with its reason; before W1 (desk chore 4: the row beside the offering's name, the Issue tab retired)", async () => {
+  it("the Offerings tab: the requirement in its three forms in the Mediator cell — required, pinned by its issuer at its clock; not required; before W1 — the reason left to the offering's page (desk chore 4; desk chore 5, §3.5)", async () => {
     await ready();
-    const lines = words(await open("martin", { tab: "offerings" }));
-    const venue = W.venue.name;
-    /** The row's line beside an offering's name: its marketplace first, its requirement last. */
-    const lineBeside = (name: string) => lines[lines.indexOf(name) + 1] ?? "";
-    for (const [name, requirement] of [
-      [
-        D.offerings.required.name,
-        `mediator: required — "${REQUIRED_REASON}" · pinned at publication by ${nameOf("martin")}, ${stamp(D.offerings.required.publishedAt)} UTC`,
-      ],
-      [D.offerings.notRequired.name, `mediator: not required — "${NO_REVIEW}"`],
-      [W.offerings.b.name, "mediator: not required (before W1)"],
-    ] as const) {
-      expect(lines, name).toContain(name);
-      expect(lineBeside(name).startsWith(`${venue} · `), `${name}: ${lineBeside(name)}`).toBe(true);
-      expect(lineBeside(name).endsWith(` · ${requirement}`), `${name}: ${lineBeside(name)}`).toBe(true);
-    }
+    const tab = await open("martin", { tab: "offerings" });
+    const rows = tableOf(tab)?.rows ?? [];
+    /** The Mediator cell of the row naming an offering — the table's seventh column. */
+    const mediatorOf = (name: string) => {
+      const found = rows.filter((row) => row.cells[1] === name);
+      expect(found, `one row for ${name}`).toHaveLength(1);
+      return found[0]!.cells[6];
+    };
+    expect(mediatorOf(D.offerings.required.name)).toBe(`required — pinned at publication by ${nameOf("martin")}, ${clock(D.offerings.required.publishedAt)}`);
+    expect(mediatorOf(D.offerings.notRequired.name)).toBe("not required");
+    expect(mediatorOf(W.offerings.b.name)).toBe("not required (before W1)");
+    // SUMMARY FIRST: the reasons are the offering's page's, never the row's.
+    expect(tab).not.toContain(REQUIRED_REASON);
+    expect(tab).not.toContain(NO_REVIEW);
+  });
+
+  it("the offering's page: the requirement in its three forms on the Terms card's mediator row, the reason in quotes where one was stated (desk chore 5, §3.6)", async () => {
+    await ready();
+    /** The Terms card's mediator row on an offering's page: the word after its key. */
+    const mediatorRowOf = async (offeringId: string) => {
+      who.userId = W.people.martin.id;
+      who.email = W.people.martin.email;
+      const said = words(renderToStaticMarkup(await OfferingPage({ params: Promise.resolve({ slug: SLUG, assetId: B, offeringId }) })));
+      return said[said.indexOf(TABLE_WORDS.terms[4]) + 1];
+    };
+    expect(await mediatorRowOf(D.offerings.required.id)).toBe(
+      `required — "${REQUIRED_REASON}" · pinned at publication by ${nameOf("martin")}, ${clock(D.offerings.required.publishedAt)}`,
+    );
+    expect(await mediatorRowOf(D.offerings.notRequired.id)).toBe(`not required — "${NO_REVIEW}"`);
+    expect(await mediatorRowOf(W.offerings.b.id)).toBe("not required (before W1)");
   });
 
   it("the queue: three ground shapes, the hold column's three states, the decided rows — and the expired hold at the top", async () => {
@@ -232,7 +255,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
   it("the case file: referral, holds and decision — and the act offered where, and only where, the gates admit it", async () => {
     await ready();
     const martin = nameOf("martin");
-    const pinned = `pinned at publication by ${martin} (issuer), ${stamp(D.offerings.required.publishedAt)} UTC`;
+    const pinned = `pinned at publication by ${martin} (issuer), ${clock(D.offerings.required.publishedAt)}`;
 
     const referred = await open("priya", { tab: "mediate", case: S.sReferred.id });
     expect(words(referred)).toEqual(
@@ -248,15 +271,15 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
 
     const live = D.holds.live;
     const heldFile = words(await open("priya", { tab: "mediate", case: S.sHeld.id }));
-    expect(heldFile).toContain(`hold by Priya P. (mediator) · awaiting documents · "${live.note}" · ${stamp(live.createdAt)} – ${stamp(live.expiresAt)} UTC · in force`);
+    expect(heldFile).toContain(`hold by Priya P. (mediator) · awaiting documents · "${live.note}" · ${clock(live.createdAt)} – ${clock(live.expiresAt)} · in force`);
     const gone = D.holds.expired;
     const expiredFile = words(await open("priya", { tab: "mediate", case: S.sHoldExpired.id }));
-    expect(expiredFile).toContain(`hold by Priya P. (mediator) · awaiting counterparty · "${gone.note}" · ${stamp(gone.createdAt)} – ${stamp(gone.expiresAt)} UTC · expired`);
+    expect(expiredFile).toContain(`hold by Priya P. (mediator) · awaiting counterparty · "${gone.note}" · ${clock(gone.createdAt)} – ${clock(gone.expiresAt)} · expired`);
 
     const affirmed = await open("priya", { tab: "mediate", case: S.sAffirmed.id });
     expect(words(affirmed)).toEqual(
       expect.arrayContaining([
-        `decision recorded: affirmed by Priya P. (mediator) · reviewed — no concern · "${D.decisions.sAffirmed.note}" · ${stamp(D.decisions.sAffirmed.decidedAt)} UTC · verdict ${D.verdicts.vDecideAffirmed.id}`,
+        `decision recorded: affirmed by Priya P. (mediator) · reviewed — no concern · "${D.decisions.sAffirmed.note}" · ${clock(D.decisions.sAffirmed.decidedAt)} · verdict ${D.verdicts.vDecideAffirmed.id}`,
         // ITS MEDIATOR STEP'S BLOCK (the six steps from 8,300,040: the fourth).
         "the mediator's affirmation: signed at block 8300043",
       ]),
@@ -266,7 +289,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     const refused = await open("priya", { tab: "mediate", case: S.sRefused.id });
     expect(words(refused)).toEqual(
       expect.arrayContaining([
-        `decision recorded: refused by Priya P. (mediator) · source of funds unclear · "${D.decisions.sRefused.note}" · ${stamp(D.decisions.sRefused.decidedAt)} UTC · verdict ${D.verdicts.vDecideRefused.id}`,
+        `decision recorded: refused by Priya P. (mediator) · source of funds unclear · "${D.decisions.sRefused.note}" · ${clock(D.decisions.sRefused.decidedAt)} · verdict ${D.verdicts.vDecideRefused.id}`,
         "the mediator's refusal: signed at block 8300103",
         `the money's return: posted — order.refused:${D.orders.oRefused.id}`,
       ]),
@@ -276,7 +299,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     for (const [key, referral, sentence] of [
       [
         "sCleared",
-        `cleared: ${D.offerings.notRequired.name} does not require a mediator — "${NO_REVIEW}" — pinned at publication by ${martin} (issuer), ${stamp(D.offerings.notRequired.publishedAt)} UTC`,
+        `cleared: ${D.offerings.notRequired.name} does not require a mediator — "${NO_REVIEW}" — pinned at publication by ${martin} (issuer), ${clock(D.offerings.notRequired.publishedAt)}`,
         REFUSALS.cleared,
       ],
       ["sClearedPreW1", `cleared: ${W.offerings.b.name} does not require a mediator (before W1)`, REFUSALS.cleared],
@@ -326,7 +349,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     const owed = await file("sRefusedOwed");
     expect(owed).toEqual(
       expect.arrayContaining([
-        `decision recorded: refused by Priya P. (mediator) · sanctions concern · "${D.decisions.sRefusedOwed.note}" · ${stamp(D.decisions.sRefusedOwed.decidedAt)} UTC · verdict ${D.verdicts.vDecideRefusedOwed.id}`,
+        `decision recorded: refused by Priya P. (mediator) · sanctions concern · "${D.decisions.sRefusedOwed.note}" · ${clock(D.decisions.sRefusedOwed.decidedAt)} · verdict ${D.verdicts.vDecideRefusedOwed.id}`,
         "the mediator's refusal: signed at block 8300133",
         `the money's return: owed — "complete the decision" returns it`,
       ]),
@@ -506,7 +529,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     const raisedFile = await banner(S.sAffirmedUnraised.id, "completed-affirmation");
     expect(raisedFile).toContain("completed: the mediator's affirmation raised");
     // THE ATTEMPT, DATED, IN THE DECISION'S LINES (addendum 4, #5): it owed nothing after.
-    expect(raisedFile.some((line) => /^completed \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/.test(line)), "completed ⟨stamp⟩ UTC").toBe(true);
+    expect(raisedFile.some((line) => /^completed \d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC$/.test(line)), "completed ⟨stamp⟩ UTC").toBe(true);
 
     const posted = await post("priya", S.sRefusedOwed.id, "complete");
     expect(posted).toBe(`${caseUrl(S.sRefusedOwed.id)}&msg=completed-money`);
@@ -526,7 +549,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     expect(stuckFile).toContain("still owed — the decision's lines below say what and why");
     expect(stuckFile.join("\n")).not.toContain("still owed: ");
     expect(
-      stuckFile.some((line) => /^last attempt \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — Cannot combine GBP with EUR: amounts sum only within one currency\.$/.test(line)),
+      stuckFile.some((line) => /^last attempt \d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC — Cannot combine GBP with EUR: amounts sum only within one currency\.$/.test(line)),
       "last attempt ⟨stamp⟩ UTC — ⟨why⟩",
     ).toBe(true);
 

@@ -313,6 +313,26 @@ export function Section({
   );
 }
 
+/**
+ * A CARD WITH A HEAD ROW (SPEC-0005 desk chore 5, the drawings): its title at
+ * the left and, at the right, what belongs beside it — the card's act (*New
+ * offering*), its aside (*newest first · …*) or the record's stored word in a
+ * pill (the Terms card). `Section` puts its hint beneath the title; a card's
+ * aside sits beside it, as the pictures draw it. Labelled by its title, as
+ * the tabs' sections were.
+ */
+export function Card({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section aria-label={title} className="flex flex-col gap-3 rounded border border-neutral-200 p-5 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+        {aside ? <div className="text-neutral-600">{aside}</div> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
 /** Shown where a section cannot act yet, instead of a dead form. */
 export function Blocked({ children }: { children: React.ReactNode }) {
   return <p className="rounded bg-neutral-50 p-3 text-sm text-neutral-600">{children}</p>;
@@ -341,6 +361,14 @@ export const emptyClass = "text-sm text-neutral-600";
 export const actionClass = "rounded bg-neutral-900 px-3 py-1 text-white";
 /** A form page's way back: *Cancel*, a link to the page it came from. */
 export const cancelClass = "text-sm underline underline-offset-4";
+/**
+ * A FORM PAGE'S FORM, AT ITS OWN MEASURE (desk chore 5, §3.8): the column's
+ * width is the shell's now, set once, and a form keeps the width its fields
+ * had — a flex column stretches every field to its container, so without a
+ * measure of its own a form would run the 960 px column. Once, here: seven
+ * form pages read it (rule 9).
+ */
+export const formClass = "flex max-w-xl flex-col gap-3";
 
 /**
  * A DEFAULT IS ONLY HONEST WHEN EXACTLY ONE VALID VALUE EXISTS.

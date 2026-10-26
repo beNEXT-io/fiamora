@@ -66,7 +66,7 @@ vi.mock("next/navigation", () => ({
 
 import AssetPage from "../[slug]/assets/[assetId]/page";
 import { actOnAudit } from "../[slug]/assets/[assetId]/actions";
-import { ACT_MESSAGES, AUDIT_MESSAGES, auditAttestations } from "../_components/words";
+import { ACT_MESSAGES, AUDIT_MESSAGES, auditAttestations, clock, day } from "../_components/words";
 
 const W = mediationWorld(
   { prefix: "a7e57a04", slug: "w2-words", domain: "w2-words.invalid", code: "W2WRD", name: "W2 Words" },
@@ -82,6 +82,9 @@ const nameOf = (person: Person) => W.people[person].display ?? W.people[person].
 /** `2026-09-08 21:04`, the panels' stamp, in UTC. */
 const stamp = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
 const hhmm = (d: Date) => stamp(d).slice(11);
+/** The body's clock as a pattern (desk chore 5): `13 Oct 2026, 17:57 UTC`. */
+const CLOCK = String.raw`\d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC`;
+const esc = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const hex = (bytes: Buffer) => `0x${bytes.toString("hex")}`;
 
 /** The four sentences C2 and C3 left for W2 — each must retire. */
@@ -183,7 +186,7 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     const audit = sectionOf(await open("tom", W.assets.d.id, { tab: "audit" }), "Audit");
     const line = words(audit).find((l) => l.startsWith("finding · "));
     expect(line).toBe(
-      `finding · 40 tokens · ${truncate(W.settlements.sD1.ref)} · block ${CURSOR.toString()} · "screen the investor's next subscription before acceptance" · open · recorded by ${nameOf("tom")} (auditor) · ${stamp(rows[0]!.created_at)} UTC`,
+      `finding · 40 tokens · ${truncate(W.settlements.sD1.ref)} · block ${CURSOR.toString()} · "screen the investor's next subscription before acceptance" · open · recorded by ${nameOf("tom")} (auditor) · ${clock(rows[0]!.created_at)}`,
     );
     expect(buttonsIn(audit)).toEqual(expect.arrayContaining(["explain", "close"]));
     expect(buttonsIn(audit)).not.toContain("reopen");
@@ -216,7 +219,7 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     });
     const withOne = words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sHeld.id }), "Case file"));
     expect(withOne).toContain("exceptions on this settlement");
-    expect(withOne.some((l) => l.startsWith(`finding · open · recorded by ${nameOf("ivy")} (auditor), `) && l.endsWith(`UTC — "the counterparty is new to this asset"`))).toBe(true);
+    expect(withOne.some((l) => new RegExp(`^finding · open · recorded by ${esc(nameOf("ivy"))} \\(auditor\\), ${CLOCK} — "the counterparty is new to this asset"$`).test(l))).toBe(true);
     expect(words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sCleared.id }), "Case file"))).toContain("exceptions on this settlement: none");
     // TOM ORDERED sHeld.
     const party = words(sectionOf(await open("tom", W.assets.b.id, { tab: "mediate", case: DS.sHeld.id }), "Case file"));
@@ -252,7 +255,7 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
       [W.tenants.halford.id, DS.sDeadAttempt.id, settlementJudgmentReference(DS.sDeadAttempt.id)],
     );
     const dead = words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sDeadAttempt.id }), "Case file"));
-    expect(dead.some((l) => l.startsWith("settlement-time verdict: SETTLE · allowed · reasons: none · ruleset ") && l.endsWith(`· recorded ${stamp(rows[0]!.created_at)} UTC by an attempt that did not complete — this run binds any decision (R-21)`))).toBe(true);
+    expect(dead.some((l) => l.startsWith("settlement-time verdict: SETTLE · allowed · reasons: none · ruleset ") && l.endsWith(`· recorded ${clock(rows[0]!.created_at)} by an attempt that did not complete — this run binds any decision (R-21)`))).toBe(true);
     expect(dead.join("\n")).not.toContain("if decided now");
   });
 
@@ -314,8 +317,8 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     // EVERY ROW IN ITS OWN WORD, beneath the line — and the line ends on the latest.
     const lines = words(sectionOf(await open("tom", D, { tab: "audit" }), "Audit"));
     const line = lines.find((l) => l.startsWith("finding · the asset · "));
-    expect(line).toMatch(/^finding · the asset · block 8000400 · "the register is thin — two holders" · open · reopened by .+ \(auditor\) · \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — "a third holder appeared"$/);
-    expect(lines[lines.indexOf(line!) + 1]).toMatch(/^recorded \S+ \S+ UTC · explained \S+ \S+ UTC · closed \S+ \S+ UTC · reopened \S+ \S+ UTC$/);
+    expect(line).toMatch(new RegExp(`^finding · the asset · block 8000400 · "the register is thin — two holders" · open · reopened by .+ \\(auditor\\) · ${CLOCK} — "a third holder appeared"$`));
+    expect(lines[lines.indexOf(line!) + 1]).toMatch(new RegExp(`^recorded ${CLOCK} · explained ${CLOCK} · closed ${CLOCK} · reopened ${CLOCK}$`));
 
     // REFUSED BY KEY, NOTHING WRITTEN.
     const written = (await rowsOn(D)).length;
@@ -362,12 +365,12 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     const tab = sectionOf(html, "Audit");
     const items = [...tab.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g)].map((m) => words(m[1]!).join(" "));
     expect(items.filter((item) => item.startsWith("attested by "))).toEqual([
-      `attested by ${nameOf("tom")} (auditor) · block ${CURSOR} · period 2026-10-01 – ${today} · ${stamp(row.created_at)} UTC · supply: the four agree at 65 · coverage: 2 settled · 2 carry the decision that signed them · refusals: none · evidence: 2 settlements · 12 steps expected · 12 present · exceptions in scope: 2 (open) · "first attestation of D: two settled, both covered" · file · sha256 ${row.document_sha256}`,
+      `attested by ${nameOf("tom")} (auditor) · block ${CURSOR} · period 1 Oct 2026 – ${day(new Date(`${today}T00:00:00Z`))} · ${clock(row.created_at)} · supply: the four agree at 65 · coverage: 2 settled · 2 carry the decision that signed them · refusals: none · evidence: 2 settlements · 12 steps expected · 12 present · exceptions in scope: 2 (open) · "first attestation of D: two settled, both covered" · file · sha256 ${row.document_sha256}`,
     ]);
     expect(tab).toContain(`href="/o/${SLUG}/assets/${D}/attestations/${id}"`);
     // NOTHING MOVED SINCE: every holder unchanged, and so said.
     expect(words(tab)).toContain(
-      `since the attestation at block ${CURSOR} (${stamp(row.created_at)} UTC): ${nameOf("tom")} unchanged · a holder known only by key ${truncate(hex(W.keys.stranger))} unchanged · unissued unchanged · no holder gone, none new`,
+      `since the attestation at block ${CURSOR} (${clock(row.created_at)}): ${nameOf("tom")} unchanged · a holder known only by key ${truncate(hex(W.keys.stranger))} unchanged · unissued unchanged · no holder gone, none new`,
     );
     // THE BLOCK IS THE RECORD'S: an id that is no attestation of this asset's says none.
     expect(words(await open("tom", D, { tab: "audit", msg: "attested", attestation: W.settlements.sD1.id }))).toContain(AUDIT_MESSAGES.attested);
@@ -376,6 +379,10 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     const view = await readAudit(await resolveDesk(W.people.tom.id, SLUG), D);
     expect(auditAttestations({ ...view, cursor: null } as AuditView, [], new Date(), () => "")).toMatchObject({ form: { refusal: AUDIT_REFUSALS["no-cursor"] } });
     expect(auditAttestations(view, [], new Date(), () => "")?.form).toHaveProperty("cursor");
+    // THE FORM'S TWO DAYS ARE A DATE INPUT'S VALUES, NOT SENTENCES (desk chore 5): ISO, the one form a browser takes there.
+    const form = auditAttestations(view, [], new Date(Date.UTC(2026, 9, 25, 12, 0)), () => "")?.form as { from: string; to: string };
+    expect(form.to).toBe("2026-10-25");
+    expect(form.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   it("a row on a key the checks no longer raise is history — under its own heading, in §4.14's line", async () => {
@@ -392,6 +399,6 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     );
     const lines = words(sectionOf(await open("tom", D, { tab: "audit" }), "Audit"));
     expect(lines).toContain("no longer raised by the checks");
-    expect(lines).toContain(`${key} · explained by ${nameOf("tom")} · ${stamp(rows[0]!.created_at)} UTC — "the claim landed late" · no longer raised by the checks`);
+    expect(lines).toContain(`${key} · explained by ${nameOf("tom")} · ${clock(rows[0]!.created_at)} — "the claim landed late" · no longer raised by the checks`);
   });
 });

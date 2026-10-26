@@ -11,6 +11,7 @@ import {
   type AssetTabId,
   DeskRefusal,
   ORDER_PAGE_SIZE,
+  countOrdersForAsset,
   listAssetOfferings,
   listAssetSeats,
   listAttestations,
@@ -28,7 +29,7 @@ import {
   resolveAsset,
   tabsFor,
 } from "@/modules/platform";
-import { actOnAudit, actOnCase, actOnSeats, publishDraft, refuseSettlement, tokenizeAsset } from "./actions";
+import { actOnAudit, actOnCase, actOnSeats, refuseSettlement, tokenizeAsset } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { ClearFlash } from "../../../_components/clear-flash";
 import { IngestedSection } from "../../../_components/ingested-section";
@@ -46,12 +47,15 @@ import {
   newRulesetPath,
   offeringPath,
   orderPath,
+  publishPath,
   rulesetsPath,
 } from "../../../_components/operator-form";
-import { Banner, bannerCodeOf, bannerFor } from "../../../_components/shared";
+import { Banner, Card, bannerCodeOf, bannerFor } from "../../../_components/shared";
+import { Table } from "../../../_components/table";
 import {
   ASSET_WORDS,
   ISSUER_WORDS,
+  TABLE_WORDS,
   actMessageOf,
   auditAttestations,
   auditLines,
@@ -60,8 +64,8 @@ import {
   cardLine,
   caseFileView,
   ghostLabel,
-  offeringRowLine,
-  orderRowLine,
+  offeringCells,
+  orderCells,
   ordersCutLine,
   queueRowLine,
   denominationLine,
@@ -73,8 +77,13 @@ import {
   stripInvitationLine,
   stripRevokedLine,
   stripSeatLine,
+  tabLabel,
   yourSeatsLine,
 } from "../../../_components/words";
+
+/** The Orders table's columns (desk chore 5, §3.7; the order §0.9): Placed · Offering · Investor · Tokens · Amount · Status, in the picture's px. */
+const ORDER_WIDTHS = ["120px", "240px", "170px", "60px", "100px", "100px"] as const;
+const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: ORDER_WIDTHS[index] }));
 
 /**
  * An asset's page (SPEC-0005 C1c; charter I-1; desk chore 4, §3): its name
@@ -84,7 +93,8 @@ import {
  * TABS BY STANDING: Overview for anyone the page admits; Offerings and Orders
  * for the owner, an admin or the issuer seat; Settlements for the owner or
  * an admin; Mediate and Audit by their seats — each a ghost saying why where
- * it is not live; a link hides and shows the ghosts. The Overview carries
+ * it is not live, and every ghost always in the row: the drawing has no
+ * toggle (desk chore 5, addendum 3). The Overview carries
  * the chain panel, Tokenize or the burst's word for a holder of the
  * operator, and *Rulesets in use*; the Offerings tab the asset's offerings,
  * the publish form on a draft and *New offering* for a holder; the Orders
@@ -123,9 +133,9 @@ import {
  * cannot be used to learn which assets exist.
  *
  * NO CLIENT JAVASCRIPT but the named enhancement (the house rule its tests
- * enforce): the tabs and the ghost toggle are plain links carrying `?tab=`
- * and `?ghosts=hidden`; the page opens on Overview, which is always live; a
- * ghost, a retired tab or anything else asked for by address opens it too.
+ * enforce): the tabs are plain links carrying `?tab=`; the page opens on
+ * Overview, which is always live; a ghost, a retired tab or anything else
+ * asked for by address opens it too.
  * `ClearFlash` takes a shown `?msg=` back out of the URL (P41) — the forms'
  * banner codes and the act's, the auditor's and the strip's keys alike. The
  * words are finished on the server (`_components/words.ts`, rule 19), so
@@ -147,18 +157,18 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 /**
  * Parsed, not indexed (the sibling pages' rule: `?msg=__proto__` reached
- * Object.prototype once): a tab by name, and whether the ghosts are hidden.
- * Anything else in the query is ignored, not refused — it is a view's state,
- * not an instruction.
+ * Object.prototype once): a tab by name, and each tab's own keys. Anything
+ * else in the query is ignored, not refused — it is a view's state, not an
+ * instruction. `?ghosts=hidden`, an old picture's toggle, is among it: the
+ * ghosts always stand (desk chore 5, addendum 3), and the parse drops it.
  */
 const assetSearchParams = z.object({
   // A STRING, NOT AN ENUM (desk chore 4, addendum 1): an old picture's
-  // `?tab=issue` must cost the reader the tab alone, not their ghosts and
+  // `?tab=issue` must cost the reader the tab alone, not their message and
   // their case — `tabsFor` decides whether it names a live tab.
   tab: z.string().optional(),
-  ghosts: z.enum(["hidden"]).optional(),
   // A STRING, NOT A UUID, HERE: an ill-formed case must not cost the reader
-  // their tab and their ghosts by failing the whole parse. `readCaseFile`
+  // their tab and their message by failing the whole parse. `readCaseFile`
   // decides whether it names one of this asset's settlements.
   case: z.string().optional(),
   // THE CAP TABLE'S BLOCK (C3), a string for the same reason: digits are a
@@ -196,7 +206,6 @@ export default async function AssetPage({
   const { slug, assetId } = await params;
   const query = assetSearchParams.safeParse(await searchParams);
   const requested = query.success ? query.data.tab : undefined;
-  const ghostsHidden = query.success && query.data.ghosts === "hidden";
   const requestedCase = query.success ? query.data.case : undefined;
   const requestedBlock = query.success ? blockOf(query.data.block) : null;
 
@@ -335,15 +344,21 @@ export default async function AssetPage({
     }));
   }
 
-  // THE OFFERINGS TAB'S WRITES, a holder's: the versions on the shelf, and whether a marketplace exists to offer on.
+  // WHAT THE OFFERINGS TAB SAYS COMES FIRST, a holder's: whether the shelf holds a version to pin, and a marketplace exists to offer on.
   const shelf = open === "offerings" && holdsOperator ? (await listRulesets(desk.tenantId)).filter((ruleset) => ruleset.status === "available") : [];
   const venues = open === "offerings" && holdsOperator ? await listMarketplaces(desk.tenantId) : [];
 
   // THE ORDERS TAB: every order across the offerings, one list, newest first.
   const orderRows = orderPages
-    .flatMap(({ offering, page }) => page.rows.map((row) => ({ ...row, offeringName: offering.name })))
+    .flatMap(({ offering, page }) => page.rows.map((row) => ({ ...row, offeringId: offering.id, offeringName: offering.name })))
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
   const ordersCut = orderPages.some(({ page }) => page.truncated);
+
+  // THE COUNTS ON THE LIVE LIST TABS (desk chore 5, §3.7): the offerings already read; the orders a count of their
+  // own — every order, never the list's page — read only where the Orders tab is live, never for a ghost.
+  const ordersLive = tabs.some((tab) => tab.id === "orders" && tab.live);
+  const ordersCount = ordersLive ? await countOrdersForAsset(desk.tenantId, asset.assetId) : null;
+  const countOf = (id: AssetTabId): number | null => (id === "offerings" ? offerings.length : id === "orders" ? ordersCount : null);
 
   // THE SETTLEMENTS TAB: the operator's queue and its history, this asset's alone.
   const [awaiting, judged] =
@@ -351,20 +366,13 @@ export default async function AssetPage({
       ? await Promise.all([listIngestedForRefusal(desk.tenantId), listJudgedExternal(desk.tenantId)])
       : [[], []];
 
-  // The page's own address, and the links that change its view: a tab by
-  // name, the ghosts hidden or shown, each carrying the other's state.
+  // The page's own address, and the links that change its view: a tab by name, a case by its id.
   const here = assetPath(operator.slug, asset.assetId);
-  const href = (tab: AssetTabId | null, hidden: boolean): string => {
-    const parts = [tab ? `tab=${tab}` : null, hidden ? "ghosts=hidden" : null].filter((part) => part !== null);
-    return parts.length > 0 ? `${here}?${parts.join("&")}` : here;
-  };
-  const caseHref = (settlementId: string): string =>
-    `${here}?tab=mediate&case=${settlementId}${ghostsHidden ? "&ghosts=hidden" : ""}`;
-  const shown = tabs.filter((tab) => tab.live || !ghostsHidden);
-  const anyGhost = tabs.some((tab) => !tab.live);
+  const href = (tab: AssetTabId): string => `${here}?tab=${tab}`;
+  const caseHref = (settlementId: string): string => `${here}?tab=mediate&case=${settlementId}`;
 
   return (
-    <main className="flex max-w-xl flex-col gap-4">
+    <main className="flex flex-col gap-4">
 
       {/* THE PAGE'S HEAD (desk chore 3, §5; desk chore 4): the asset's name, the
           Desk's card line beneath it, and for the owner or an admin its
@@ -486,36 +494,32 @@ export default async function AssetPage({
         ) : null}
       </section>
 
+      {/* THE TABS ROW AS THE DRAWING (desk chore 5, addendum 3; the brief's
+          desk-chore-5-offerings.png, measured): one 1-px neutral-300 rule
+          beneath the whole row; every label a block padded 8 px to sit on it;
+          the open tab semibold over its 2-px rule, directly above the row's;
+          the other live tabs plain text links; a ghost grey; the labels 24 px
+          apart. EVERY GHOST STANDS: the drawing has no toggle, and the row is
+          the same for every query. */}
       <nav aria-label="Tabs" className="text-sm">
-        <ul className="flex flex-wrap gap-4">
-          {shown.map((tab) => (
+        <ul className="flex flex-wrap gap-6 border-b border-neutral-300">
+          {tabs.map((tab) => (
             <li key={tab.id}>
               {tab.live ? (
                 <a
-                  href={href(tab.id, ghostsHidden)}
+                  href={href(tab.id)}
                   aria-current={tab.id === open ? "page" : undefined}
-                  className={
-                    tab.id === open
-                      ? "border-b-2 border-neutral-900 font-semibold"
-                      : "underline underline-offset-4"
-                  }
+                  className={tab.id === open ? "block border-b-2 border-neutral-900 pb-2 font-semibold" : "block pb-2"}
                 >
-                  {ASSET_WORDS.tabs[tab.id]}
+                  {tabLabel(tab.id, countOf(tab.id))}
                 </a>
               ) : (
                 // A GHOST IS NOT A LINK: it says why it is not live, and that is all.
-                <span className="text-neutral-400">{ghostLabel(tab)}</span>
+                <span className="block pb-2 text-neutral-400">{ghostLabel(tab)}</span>
               )}
             </li>
           ))}
         </ul>
-        {anyGhost ? (
-          <p className="mt-1 text-xs">
-            <a href={href(open, !ghostsHidden)} className="underline underline-offset-4">
-              {ghostsHidden ? ASSET_WORDS.showGhosts : ASSET_WORDS.hideGhosts}
-            </a>
-          </p>
-        ) : null}
       </nav>
 
       {open === "overview" ? (
@@ -538,24 +542,13 @@ export default async function AssetPage({
           <Banner code={bannerFor(banner, "offering_") ?? pageWide} />
           <OfferingsTab
             rows={offerings.map((offering) => ({
-              id: offering.id,
-              status: offering.status,
-              draft: offering.status === "draft",
-              name: offering.name,
-              // A LIVE OFFERING IS A LINK TO ITS ORDERS, beneath the asset; a draft has none, so no link to an empty page.
-              href: offering.status === "draft" ? null : offeringPath(operator.slug, asset.assetId, offering.id),
-              line: offeringRowLine(offering),
+              key: offering.id,
+              cells: offeringCells(offering, {
+                href: offeringPath(operator.slug, asset.assetId, offering.id),
+                // A DRAFT'S ACT, ITS OWN PAGE (desk chore 5): a holder of the operator's; the issuer seat reads and does not write.
+                publishHref: holdsOperator && offering.status === "draft" ? publishPath(operator.slug, asset.assetId, offering.id) : null,
+              }),
             }))}
-            publish={
-              holdsOperator
-                ? {
-                    action: publishDraft,
-                    slug: operator.slug,
-                    assetId: asset.assetId,
-                    rulesets: shelf.map((ruleset) => ({ version: ruleset.version, label: ruleset.label ?? null })),
-                  }
-                : null
-            }
             newOffering={holdsOperator && venues.length > 0 ? newOfferingPath(operator.slug, asset.assetId) : null}
             compileFirst={
               holdsOperator && shelf.length === 0 && offerings.some((offering) => offering.status === "draft") ? newRulesetPath(operator.slug) : null
@@ -564,23 +557,25 @@ export default async function AssetPage({
           />
         </>
       ) : open === "orders" ? (
-        <section aria-label={ASSET_WORDS.tabs.orders} className="flex flex-col gap-2 text-sm">
+        // THE ORDERS TAB (desk chore 5, §3.7): a card, its aside in its head where there is a table to describe.
+        <Card title={ASSET_WORDS.tabs.orders} aside={orderRows.length > 0 ? TABLE_WORDS.ordersAside : null}>
           {orderRows.length === 0 ? (
             <p className="text-neutral-600">{ISSUER_WORDS.noOrders}</p>
           ) : (
-            <ul className="flex flex-col gap-1">
-              {orderRows.map((row) => (
-                <li key={row.id}>
-                  <a href={orderPath(operator.slug, asset.assetId, row.id)} className="underline underline-offset-4">
-                    {orderRowLine(row)}
-                  </a>
-                </li>
-              ))}
-            </ul>
+            <Table
+              cols={ORDER_COLUMNS}
+              rows={orderRows.map((row) => ({
+                key: row.id,
+                cells: orderCells(row, {
+                  offeringHref: offeringPath(operator.slug, asset.assetId, row.offeringId),
+                  evidenceHref: orderPath(operator.slug, asset.assetId, row.id),
+                }),
+              }))}
+            />
           )}
           {/* A LIST CUT SHORT SAYS SO: one that quietly stops reads as "these are the orders", and it is not true. */}
           {ordersCut ? <p className="text-xs text-neutral-500">{ordersCutLine(ORDER_PAGE_SIZE)}</p> : null}
-        </section>
+        </Card>
       ) : open === "settlements" ? (
         <section aria-label={ASSET_WORDS.tabs.settlements} className="flex flex-col gap-3 text-sm">
           <p className="text-neutral-600">{ISSUER_WORDS.settlementsExplainer}</p>
@@ -600,7 +595,7 @@ export default async function AssetPage({
           exceptionsLine={openExceptionsLine(queue.openExceptions)}
           casePanel={
             caseFile
-              ? { ...caseFileView(caseFile), closeHref: `${here}?tab=mediate${ghostsHidden ? "&ghosts=hidden" : ""}` }
+              ? { ...caseFileView(caseFile), closeHref: href("mediate") }
               : null
           }
           target={{ action: actOnCase, slug: operator.slug, assetId: asset.assetId }}

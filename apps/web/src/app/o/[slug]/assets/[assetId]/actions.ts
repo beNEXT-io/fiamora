@@ -35,7 +35,7 @@ import {
   withdrawSeatInvitation,
 } from "@/modules/platform";
 import { renderAttestation } from "../../../_components/attestation-document";
-import { assetPath, entitiesPath, operatorFrom } from "../../../_components/operator-form";
+import { assetPath, entitiesPath, operatorFrom, publishPath } from "../../../_components/operator-form";
 import type { ActMessage, AuditMessage, SeatMessage } from "../../../_components/words";
 
 /**
@@ -397,10 +397,24 @@ export async function tokenizeAsset(formData: FormData): Promise<void> {
 }
 
 /**
- * PUBLISH A DRAFT — from the Offerings tab, the owner's or an admin's: it
- * pins the ruleset version and the mediator requirement (W1), and enforces
- * the supply invariant. B8's successors and P42 answered in their own codes,
- * as on the issuance page.
+ * PUBLISH A DRAFT — the owner's or an admin's: it pins the ruleset version and
+ * the mediator requirement (W1), and enforces the supply invariant. B8's
+ * successors and P42 answered in their own codes, as on the issuance page.
+ *
+ * ITS FORM IS A PAGE OF ITS OWN since desk chore 5 (§3.5), beneath the
+ * offering (`publishPath`), and a REFUSAL OF THE FORM GOES BACK TO IT, with
+ * its banner — chore 4's rule: a refusal to the form page, success to the
+ * owner's page, here the Offerings tab. That page exists only for a draft of
+ * this asset, so the offering is proved FIRST, before the form is judged:
+ * one that is not this asset's — another asset's, another operator's,
+ * nobody's — is answered on the tab, as is a person the form does not admit;
+ * one PAST DRAFT — a second press, a stale tab, a crafted post — is answered
+ * on the tab too, whatever the form says: live, in the module's own answer
+ * to a live offering; paused or completed, by its pill there. And a refusal
+ * from the act itself is said on the publish page only while the offering
+ * is still a draft (`refusedAt`): if another press landed first, or the
+ * publish committed before its event did (`publishOffering` records the
+ * event after its transaction), that page is gone and the tab says it.
  */
 export async function publishDraft(formData: FormData): Promise<void> {
   const session = await getSession();
@@ -412,15 +426,23 @@ export async function publishDraft(formData: FormData): Promise<void> {
   const { desk, slug } = await operatorFrom(formData, session.userId, tabRefused(assetId, "offerings"));
   const offeringsTab = assetPath(slug, assetId, "offerings");
 
-  // THE REQUIREMENT, STATED (SPEC-0005 W1): the issuer's switch and the regime in words, both required.
-  const switched = formData.get("mediatorRequired");
-  const reason = String(formData.get("mediatorRequirementReason") ?? "").trim();
-  if ((switched !== "true" && switched !== "false") || reason === "") redirect(`${offeringsTab}&msg=offering_no_requirement`);
-
-  // THE OFFERING IS THIS ASSET'S, read under the desk — another asset's, another operator's or nobody's is refused before the act.
+  // THE OFFERING IS THIS ASSET'S, read under the desk — FIRST (desk chore 5): another asset's, another operator's
+  // or nobody's is refused before the act, on the tab, for it has no publish page here.
   const offeringId = String(formData.get("offeringId") ?? "");
   const offering = await readOffering(desk, offeringId);
   if (!offering || offering.assetId !== assetId) redirect(`${offeringsTab}&msg=offering_not_on_asset`);
+  // PAST DRAFT, ITS PUBLISH PAGE IS GONE: answered on the tab, whatever the form says, and nothing written.
+  if (offering.status !== "draft") redirect(offering.status === "live" ? `${offeringsTab}&msg=offering_published` : offeringsTab);
+  // THE FORM'S OWN PAGE: a refusal of the form goes back to it.
+  const formPage = publishPath(slug, assetId, offeringId);
+  // …A REFUSAL FROM THE ACT, WHILE THE OFFERING IS STILL A DRAFT — read again, once, on the refusal's own path; else the tab.
+  const refusedAt = async (onPage: string, onTab: string): Promise<string> =>
+    (await readOffering(desk, offeringId).catch(() => null))?.status === "draft" ? onPage : onTab;
+
+  // THE REQUIREMENT, STATED (SPEC-0005 W1): the issuer's switch and the regime in words, both required.
+  const switched = formData.get("mediatorRequired");
+  const reason = String(formData.get("mediatorRequirementReason") ?? "").trim();
+  if ((switched !== "true" && switched !== "false") || reason === "") redirect(`${formPage}?msg=offering_no_requirement`);
 
   try {
     await publishOffering({
@@ -434,13 +456,13 @@ export async function publishDraft(formData: FormData): Promise<void> {
   } catch (cause) {
     // B8's three successors under ADR-0016, told apart because they send an
     // operator to three different places.
-    if (cause instanceof RulesetNotSelectedError) redirect(`${offeringsTab}&msg=offering_no_ruleset`);
-    if (cause instanceof UnknownRulesetError) redirect(`${offeringsTab}&msg=offering_unknown_ruleset`);
-    if (cause instanceof RulesetNotSelectableError) redirect(`${offeringsTab}&msg=offering_ruleset_archived`);
-    if (cause instanceof SupplyExceededError) redirect(`${offeringsTab}&msg=offering_supply`);
+    if (cause instanceof RulesetNotSelectedError) redirect(await refusedAt(`${formPage}?msg=offering_no_ruleset`, `${offeringsTab}&msg=offering_no_ruleset`));
+    if (cause instanceof UnknownRulesetError) redirect(await refusedAt(`${formPage}?msg=offering_unknown_ruleset`, `${offeringsTab}&msg=offering_unknown_ruleset`));
+    if (cause instanceof RulesetNotSelectableError) redirect(await refusedAt(`${formPage}?msg=offering_ruleset_archived`, `${offeringsTab}&msg=offering_ruleset_archived`));
+    if (cause instanceof SupplyExceededError) redirect(await refusedAt(`${formPage}?msg=offering_supply`, `${offeringsTab}&msg=offering_supply`));
     // P42 — a decision about a name, not a supply problem and not a fault.
-    if (cause instanceof OfferingNameTakenError) redirect(`${offeringsTab}&msg=offering_name_taken`);
-    if (cause instanceof InvalidRequestError) redirect(`${offeringsTab}&msg=offering_invalid`);
+    if (cause instanceof OfferingNameTakenError) redirect(await refusedAt(`${formPage}?msg=offering_name_taken`, `${offeringsTab}&msg=offering_name_taken`));
+    if (cause instanceof InvalidRequestError) redirect(await refusedAt(`${formPage}?msg=offering_invalid`, `${offeringsTab}&msg=offering_invalid`));
     // ADR-0012 invariant 4: a DECISION, logged as a refusal with its own
     // fields — never through `logServerError`, whose sentinel the smoke fails
     // a run on (#92, defect 1) — and its own banner.
@@ -450,10 +472,10 @@ export async function publishDraft(formData: FormData): Promise<void> {
         offeringCurrency: cause.offeringCurrency,
         denominationCurrency: cause.denominationCurrency,
       });
-      redirect(`${offeringsTab}&msg=offering_currency_mismatch`);
+      redirect(await refusedAt(`${formPage}?msg=offering_currency_mismatch`, `${offeringsTab}&msg=offering_currency_mismatch`));
     }
     logDriverError("platform", "publishOffering", cause);
-    redirect(`${offeringsTab}&msg=failed`);
+    redirect(await refusedAt(`${formPage}?msg=failed`, `${offeringsTab}&msg=failed`));
   }
   redirect(`${offeringsTab}&msg=offering_published`);
 }
