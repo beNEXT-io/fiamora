@@ -72,27 +72,14 @@ export const publishPath = (slug: string, assetId: string, offeringId: string): 
  * AN ASSET'S SEATS PAGE (desk chore 6, §3.3, §3.8), beneath its asset: three
  * tables and the invite form — where seats are administered.
  */
-export const seatsPath = (slug: string, assetId: string): string => {
-  void slug;
-  void assetId;
-  throw new Error("desk chore 6: seatsPath arrives at commit 2");
-};
+export const seatsPath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/seats`;
 
 /** A LIVE SEAT'S REVOKE PAGE (§3.5), beneath its asset's seats page: an act on a page of its own. */
-export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => {
-  void slug;
-  void assetId;
-  void seatId;
-  throw new Error("desk chore 6: revokeSeatPath arrives at commit 2");
-};
+export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => `${seatsPath(slug, assetId)}/${seatId}/revoke`;
 
 /** A PENDING OR EXPIRED INVITATION'S WITHDRAW PAGE (§3.6), beneath its asset's seats page. */
-export const withdrawInvitationPath = (slug: string, assetId: string, invitationId: string): string => {
-  void slug;
-  void assetId;
-  void invitationId;
-  throw new Error("desk chore 6: withdrawInvitationPath arrives at commit 2");
-};
+export const withdrawInvitationPath = (slug: string, assetId: string, invitationId: string): string =>
+  `${seatsPath(slug, assetId)}/invitations/${invitationId}/withdraw`;
 
 /** The ruleset library. */
 export const rulesetsPath = (slug: string): string => `${operatorPath(slug)}/rulesets`;
