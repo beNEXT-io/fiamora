@@ -89,7 +89,10 @@
  *
  * Riverside Loan Notes (B) tokenised: its `chain_assets` row, the one seat
  * the tokenise job records (index 0, the platform key as mediator AND
- * auditor), an issuer account for its legal entity and an investor account
+ * auditor), the burst's four steps as evidence anchored to that row —
+ * `register_accounts`, `create_asset`, `register_account_assets`,
+ * `mint_asset` (desk chore 7, so the evidence page has a burst to show), an
+ * issuer account for its legal entity and an investor account
  * for Tom's Halford participation, a draft tranche on B that exists only in
  * this layer, and FOUR SETTLEMENTS — pending·platform, settled·platform,
  * rejected·external (its revert job failed three times on "no recorded
@@ -144,8 +147,9 @@
  * `OrderReturned`, and the events of B's auditor's two rows. No ledger row in
  * the platform layer, and none in the chain layer but W1's (below). In the chain layer: no
  * `chain_events` (the watcher's harvest), no `chain_holdings_events` (the
- * projection's), no asset-anchored burst evidence, no claim or counter update
- * after the C1d settled settlement.
+ * projection's), no claim or counter update after the C1d settled
+ * settlement. (The burst's evidence, anchored to B's row, it plants since
+ * desk chore 7.)
  *
  * # W1 — B's second offering, at required (SPEC-0005 W1, decoy (i))
  *
@@ -349,6 +353,23 @@ export function deskFixture({
       completedAt: at(61),
     },
     seat: { id: id("0011", "01"), index: 0, accountKey: bytes("seat:account"), encryptionKey: bytes("seat:encryption"), observedAt: at(61) },
+    // THE BURST, AS EVIDENCE (desk chore 7; addendum 1, A1 (i)): the four
+    // extrinsics the tokenise job submits, in the order it submits them, each
+    // recorded as `record_evidence` records one — anchored to B's chain row,
+    // never to a settlement. Between the row's creation (60) and its
+    // completion (61), the mint observed in the completion's own minute; a
+    // block each, below the settlements' first (1001). A burst has no
+    // reference on chain: `ref` is the layer's own, in the fixture's
+    // namespace, for its evidence's bytes alone.
+    burst: {
+      ref: namespaced("dc07", 1),
+      steps: [
+        { id: id("0026", "01"), step: "register_accounts", block: 997, events: "AccountRegistered", observedAt: at(60.25) },
+        { id: id("0026", "02"), step: "create_asset", block: 998, events: "AssetCreated", observedAt: at(60.5) },
+        { id: id("0026", "03"), step: "register_account_assets", block: 999, events: "AccountAssetRegistered", observedAt: at(60.75) },
+        { id: id("0026", "04"), step: "mint_asset", block: 1000, events: "AssetMinted", observedAt: at(61) },
+      ],
+    },
     issuerAccount: {
       id: id("0012", "01"),
       entity: "riverside",
@@ -1350,6 +1371,25 @@ export async function plantPlatformLayer(client, fixture) {
  * (settlement, step) — so a second run finds every row and plants none.
  * Returns `{ planted, found, rows, onChainAssetId, largest }`.
  */
+/**
+ * AN EVIDENCE ROW'S BYTES, as the layer builds every one — a settlement's
+ * steps (C1d, W1) and B's burst (desk chore 7): the first twenty-eight bytes
+ * of its anchor's reference, which open with the fixture's id prefix, then
+ * the block number in four. No chain will ever emit one, no two blocks share
+ * one, and the sweep's check broader than its delete finds every one by its
+ * first four bytes. The extrinsic hash is the same bytes. ONE CONSTRUCTION
+ * (rule 9): the burst would have been its third copy.
+ */
+const evidenceBytes = (ref, block) => Buffer.from(`${ref.toString("hex").slice(0, 56)}${block.toString(16).padStart(8, "0")}`, "hex");
+
+/**
+ * AN INCLUDED EXTRINSIC'S EVENTS, as the gateway's line carries them: the fee
+ * withdrawn, the pallet's own event — the one that says the step happened —
+ * the fee deposited and paid, and success.
+ */
+const eventsLine = (event) =>
+  `Balances(Withdraw, ConfidentialAssets(${event}, Balances(Deposit, TransactionPayment(TransactionFeePaid, System(ExtrinsicSuccess`;
+
 export async function plantChainLayer(client, fixture) {
   const report = { planted: [], found: [], rows: [], onChainAssetId: null, largest: null };
   const one = async (text, values) => (await client.query(text, values)).rows[0];
@@ -1414,6 +1454,22 @@ export async function plantChainLayer(client, fixture) {
        values ($1, $2, $3, $4, $5, $6, true, true, $7, $7)`,
       [chain.seat.id, halford.id, chain.asset.id, chain.seat.index, chain.seat.accountKey, chain.seat.encryptionKey, chain.seat.observedAt],
     );
+  }
+
+  // 2b · THE BURST, AS EVIDENCE (desk chore 7): its four steps, each as
+  // `record_evidence` writes one — anchored to B's chain row, found again by
+  // its step on that row.
+  for (const row of chain.burst.steps) {
+    const seen = await one(`select id from chain_evidence where chain_asset_id = $1 and step = $2`, [chain.asset.id, row.step]);
+    if (settle(row, seen, `evidence ${row.step} of the burst on ${chain.asset.code}, block ${row.block}`)) {
+      const block = evidenceBytes(chain.burst.ref, row.block);
+      await client.query(
+        `insert into chain_evidence
+           (id, tenant_id, chain_asset_id, step, extrinsic_hash, block_number, block_hash, events, observed_at, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
+        [row.id, halford.id, chain.asset.id, row.step, block, row.block, block, eventsLine(row.events), row.observedAt],
+      );
+    }
   }
 
   // 3 · THE ACCOUNTS — the issuer's for B's legal entity, Tom's for his place here.
@@ -1610,7 +1666,7 @@ export async function plantChainLayer(client, fixture) {
     for (const row of s.evidence) {
       const seen = await one(`select id from chain_evidence where settlement_id = $1 and step = $2`, [s.id, row.step]);
       if (settle(row, seen, `evidence ${row.step} on the ${name} settlement`)) {
-        const block = Buffer.from(`${s.ref.toString("hex").slice(0, 56)}${row.block.toString(16).padStart(8, "0")}`, "hex");
+        const block = evidenceBytes(s.ref, row.block);
         await client.query(
           `insert into chain_evidence
              (id, tenant_id, settlement_id, step, extrinsic_hash, block_number, block_hash, events, observed_at, created_at)
@@ -1623,7 +1679,7 @@ export async function plantChainLayer(client, fixture) {
             block,
             row.block,
             block,
-            `Balances(Withdraw, ConfidentialAssets(${row.events}, Balances(Deposit, TransactionPayment(TransactionFeePaid, System(ExtrinsicSuccess`,
+            eventsLine(row.events),
             row.observedAt,
           ],
         );
@@ -1830,14 +1886,14 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
     for (const row of c.evidence) {
       const seen = await one(`select id from chain_evidence where settlement_id = $1 and step = $2`, [c.id, row.step]);
       if (settle(row, seen, `evidence ${row.step} on the ${name} settlement`)) {
-        const block = Buffer.from(`${c.ref.toString("hex").slice(0, 56)}${row.block.toString(16).padStart(8, "0")}`, "hex");
+        const block = evidenceBytes(c.ref, row.block);
         await client.query(
           `insert into chain_evidence
              (id, tenant_id, settlement_id, step, extrinsic_hash, block_number, block_hash, events, observed_at, created_at)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
           [
             row.id, halford.id, c.id, row.step, block, row.block, block,
-            `Balances(Withdraw, ConfidentialAssets(${row.events}, Balances(Deposit, TransactionPayment(TransactionFeePaid, System(ExtrinsicSuccess`,
+            eventsLine(row.events),
             row.observedAt,
           ],
         );
