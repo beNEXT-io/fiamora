@@ -8,7 +8,7 @@
     "start": "next start",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "lint": "next lint --dir src --dir scripts",
+    "lint": "next lint --max-warnings 0 --dir src --dir scripts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:replay": "node scripts/db-replay.mjs",
