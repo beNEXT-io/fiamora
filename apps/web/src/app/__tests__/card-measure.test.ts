@@ -10,9 +10,17 @@ import { SRC, code, sourceFiles } from "@/test/source-scan";
  * 14 px above and below, 16 px at the sides and 10 px from its head to its
  * body; the tree's `Card` had 20 px, neutral-200 and 12. One constant now
  * carries the drawings' measure — `cardClass` in `shared.tsx` — and `Card`
- * reads it, and so do the two boxes the brief names as cards: the Desk's asset
- * cards and the library's entries. `Section`, a second bordered box with the
- * old measure that nothing drew, is gone.
+ * reads it, and so do the boxes that are cards: the Desk's asset cards and the
+ * library's entries, as the brief named them; and, by the founder's word when
+ * this parser found them, the entity page's asset cards and the entities and
+ * marketplaces lists' entries. `Section`, a second bordered box with the old
+ * measure that nothing drew, is gone.
+ *
+ * THE COUNT IS THE PARSER'S, NOT THE READING'S: the reading named seventeen
+ * bordered boxes, from a search cut at forty lines; this parser found
+ * twenty-seven at commit 2. Of those, the chain panel's went with it, three
+ * read `cardClass`, the marketplaces page's *created* line is the one
+ * `StatusLine` (rule 9), and twenty-two are named below.
  *
  * ASKED OF THE TREE (rule 15), by TypeScript's own parser: every JSX element
  * under `app/o` whose `className` is a literal carrying both `rounded` and
@@ -30,11 +38,14 @@ import { SRC, code, sourceFiles } from "@/test/source-scan";
  */
 const MEASURE = "flex flex-col gap-2.5 rounded border border-neutral-300 px-4 py-3.5 text-sm";
 
-/** The files that read `cardClass` — `Card` itself, and the two boxes the brief names as cards (§3.5). */
+/** The files that read `cardClass` — `Card` itself, the two boxes the brief names as cards (§3.5), and the three the founder named. */
 const READERS: Record<string, string> = {
   "app/o/_components/shared.tsx": "Card — every card on the desk",
   "app/o/[slug]/desk/page.tsx": "the Desk's asset cards",
   "app/o/[slug]/rulesets/page.tsx": "the library's entries",
+  "app/o/[slug]/entities/[entityId]/page.tsx": "the entity page's asset cards — the same card as the Desk's",
+  "app/o/[slug]/entities/page.tsx": "the entities list's entries — entries as the library's are",
+  "app/o/[slug]/marketplaces/page.tsx": "the marketplaces list's entries — entries as the library's are",
 };
 
 /** Bordered boxes that are not cards, file by file — how many, and why (addendum 1, A8). */
@@ -47,11 +58,7 @@ const NOT_CARDS: Record<string, { count: number; why: string }> = {
   "app/o/_components/mediate-tab.tsx": { count: 3, why: "chore 8's — the Mediate tab's case file and its two forms (§3.8 keeps them out of this chore)" },
   "app/o/_components/audit-tab.tsx": { count: 3, why: "chore 8's — the Audit tab's three forms" },
   "app/o/_components/ingested-section.tsx": { count: 2, why: "chore 8's — the Settlements tab's two boxes" },
-  // THE READING'S COUNT WAS SHORT BY TEN — its search was cut at forty lines; this parser found them. Named here,
-  // unchanged, until the architect's word on which are cards: the brief named the Desk's and the library's, not these.
-  "app/o/[slug]/entities/page.tsx": { count: 1, why: "the entities list's entries — a record per entity, as the library's are; pending the architect's word" },
-  "app/o/[slug]/entities/[entityId]/page.tsx": { count: 1, why: "the entity page's asset cards — card-shaped, as the Desk's are; pending the architect's word" },
-  "app/o/[slug]/marketplaces/page.tsx": { count: 2, why: "the created line, a status line; and the list's entries — pending the architect's word" },
+  // FOUND BY THIS PARSER, MISSED BY THE READING'S SEARCH (cut at forty lines) — and not cards:
   "app/o/[slug]/invitations/page.tsx": { count: 1, why: "the investor invitations' rows — a line each, as the awaiting rows" },
   "app/o/[slug]/assets/[assetId]/orders/[orderId]/page.tsx": { count: 2, why: "the order's page — its verdict's box and its event stream's rows" },
   "app/o/[slug]/marketplaces/new/page.tsx": { count: 2, why: "the form's refusal, a banner; and the address field's frame, a control" },
