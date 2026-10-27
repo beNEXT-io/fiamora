@@ -7234,6 +7234,18 @@ export async function countOrdersForAsset(tenantId: string, assetId: string): Pr
 }
 
 /**
+ * EVERY ORDER ID OF AN ASSET, across all its offerings (SPEC-0005 desk chore
+ * 7; addendum 1, A7): what the On chain card and the evidence page hand the
+ * chain seam for the asset's settlements — ids only, never cut. Commit 1's
+ * stub, with its real signature: the read arrives at commit 3.
+ */
+export async function listOrderIdsForAsset(tenantId: string, assetId: string): Promise<string[]> {
+  void tenantId;
+  void assetId;
+  throw new Error("desk chore 7: listOrderIdsForAsset arrives at commit 3");
+}
+
+/**
  * One offering's orders, for its operator (SPEC-0003 step 6).
  *
  * THE TENANT IS THE DESK'S, PROVEN BEFORE THIS RUNS (desk chore 1). The caller

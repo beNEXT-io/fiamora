@@ -314,6 +314,13 @@ export function Section({
 }
 
 /**
+ * A CARD'S ONE MEASURE (desk chore 7, R-35; addendum 1, A8) — commit 1's
+ * stub, with its real type: the tree's measure until commit 2 takes the
+ * drawings'.
+ */
+export const cardClass: string = "flex flex-col gap-3 rounded border border-neutral-200 p-5 text-sm";
+
+/**
  * A CARD WITH A HEAD ROW (SPEC-0005 desk chore 5, the drawings): its title at
  * the left and, at the right, what belongs beside it — the card's act (*New
  * offering*), its aside (*newest first · …*) or the record's stored word in a

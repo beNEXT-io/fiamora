@@ -74,6 +74,28 @@ export const publishPath = (slug: string, assetId: string, offeringId: string): 
  */
 export const seatsPath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/seats`;
 
+/**
+ * AN ASSET'S EVIDENCE (desk chore 7, §3.2), beneath its asset: what the chain
+ * recorded for it, with full precision — the page the On chain card links to.
+ * Commit 1's stub, with its real signature: it arrives at commit 3.
+ */
+export const evidencePath = (slug: string, assetId: string): string => {
+  void slug;
+  void assetId;
+  throw new Error("desk chore 7: evidencePath arrives at commit 3");
+};
+
+/**
+ * AN ASSET'S TOKENIZE PAGE (desk chore 7, §3.4), beneath its asset: the act on
+ * a page of its own. Commit 1's stub, with its real signature: it arrives at
+ * commit 3, where the card links to it.
+ */
+export const tokenizePath = (slug: string, assetId: string): string => {
+  void slug;
+  void assetId;
+  throw new Error("desk chore 7: tokenizePath arrives at commit 3");
+};
+
 /** A LIVE SEAT'S REVOKE PAGE (§3.5), beneath its asset's seats page: an act on a page of its own. */
 export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => `${seatsPath(slug, assetId)}/${seatId}/revoke`;
 
