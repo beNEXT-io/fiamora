@@ -62,15 +62,17 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
       invitations: "seat invitations pending",
       strangers: "settlements raised by others awaiting your verdict",
     });
+    // DESK CHORE 6 (the brief §3.9): the invite card's title and button take the seats page's words; the strip's
+    // *granted by* and *revoked by* retire with its lines — the Granted and Revoked cells say *by ⟨who⟩* under their heads.
     expect(SEAT_WORDS).toMatchObject({
-      inviteTitle: "invite to a seat on this asset",
-      invite: "invite",
+      inviteTitle: "Invite to a seat",
+      invite: "Invite",
       withdraw: "withdraw",
       revoke: "revoke",
       pending: "pending",
       expired: "expired",
       withdrawnBy: "withdrawn by",
-      revokedBy: "revoked by",
+      by: "by",
       shownOnce: "shown once",
       linkFor: "the link, for",
       showLink: "show the link",
@@ -102,8 +104,14 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
       "AUDIT_WORDS.notShownYet",
     ].filter((reference) => !new RegExp(`${reference.replace(".", "\\.")}\\b`).test(sources));
     expect(unread, "W3's words no page reads by name").toEqual([]);
-    // THE ?msg= KEYS ARE READ BY THE KEY A REDIRECT CARRIES, on the two pages that answer them.
-    for (const page of ["apps/web/src/app/o/page.tsx", "apps/web/src/app/o/[slug]/assets/[assetId]/page.tsx"]) {
+    // THE ?msg= KEYS ARE READ BY THE KEY A REDIRECT CARRIES, on the pages that answer them: the chooser the redeem's,
+    // and since desk chore 6 the seats page and its two act pages the seats' acts' — the asset page answers none of them.
+    for (const page of [
+      "apps/web/src/app/o/page.tsx",
+      "apps/web/src/app/o/[slug]/assets/[assetId]/seats/page.tsx",
+      "apps/web/src/app/o/[slug]/assets/[assetId]/seats/[seatId]/revoke/page.tsx",
+      "apps/web/src/app/o/[slug]/assets/[assetId]/seats/invitations/[invitationId]/withdraw/page.tsx",
+    ]) {
       expect(readFileSync(path.join(REPO_ROOT, page), "utf8"), page).toMatch(/SEAT_WORDS\[/);
     }
   });

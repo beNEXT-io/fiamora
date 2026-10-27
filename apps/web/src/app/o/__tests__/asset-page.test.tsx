@@ -24,11 +24,14 @@
  * one labelled and one not, B's and C's are drafts, so a list that read a
  * sibling's row would say so.
  *
- * W3 (the order §4.1, §4.6): the strip, for the owner or an admin, carries
- * each live seat with its revoke form and the invite form beneath the live
- * line; for anyone who can open the page, the asset's invitations and its
- * revoked seats as history. Rex's seat on B, revoked before W3, is that
- * history here; it is never on the live line.
+ * W3 (the order §4.1, §4.6) put a strip of seats above the tabs, its forms
+ * inline; DESK CHORE 6 (§3.1, §3.2) retired it. The Overview opens with a
+ * two-column row — the Seats card, one row per person, oldest grant first,
+ * the roles joined in their order, *· you* on the reader's own row, *Manage
+ * seats* or *All seats* by standing; beside it the panel, the Tokenize form
+ * or the burst's word (5) — and the asset page carries no seat form and
+ * answers no seat key (11). Rex's seat on B, revoked before W3, is never on
+ * the card. D holds no seat: *No seats yet.*
  *
  * DESK CHORE 3: the page's head is `PageHeader` — the asset's name its one
  * `h1`, the card's line its facts.
@@ -78,7 +81,7 @@ import { ownerPool } from "@/db/__tests__/helpers";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import { tableOf } from "@/test/markup";
 import { BANNERS } from "../_components/shared";
-import { ASSET_WORDS, ISSUER_WORDS, SEAT_WORDS, TABLE_WORDS, clock } from "../_components/words";
+import { ASSET_WORDS, ISSUER_WORDS, SEAT_WORDS, TABLE_WORDS } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -154,8 +157,14 @@ const ENTITY_NAME = {
   riverside: "C1c Page Riverside Developments Ltd",
   cinecity: "C1c Page Cinecity Fund LP",
 };
-const ASSET = { a: id("0004", "0a"), b: id("0004", "0b"), c: id("0004", "0c"), nobody: id("0004", "ee") };
-const ASSET_NAME = { a: "C1c Page Walkthrough Ordinaries", b: "C1c Page Riverside Loan Notes", c: "C1c Page Cinecity Fund units" };
+// D (desk chore 6): Halford's, nobody's seat — the Seats card's one sentence.
+const ASSET = { a: id("0004", "0a"), b: id("0004", "0b"), c: id("0004", "0c"), d: id("0004", "0d"), nobody: id("0004", "ee") };
+const ASSET_NAME = {
+  a: "C1c Page Walkthrough Ordinaries",
+  b: "C1c Page Riverside Loan Notes",
+  c: "C1c Page Cinecity Fund units",
+  d: "C1c Page Quiet Units",
+};
 const VENUE = {
   halford: { id: id("0005", "01"), slug: "c1c-asset-page-market", name: "C1c Page Halford Market" },
   abc: { id: id("0005", "02"), slug: "c1c-asset-page-abc-market", name: "C1c Page ABC Market" },
@@ -209,18 +218,38 @@ const GHOST = {
   audit: () => ghost("audit", ASSET_WORDS.noSeat),
 };
 
-/** The strip's clock, the body's (desk chore 5): `2 Oct 2026, 09:00 UTC`. */
-const clockAt = (iso: string) => clock(new Date(iso));
-/** W3 — a live seat as the owner or an admin reads it on the strip: who, the role, who granted it and when, then its revoke form's words. */
-const revocable = (name: string, role: string, by: string, hours: number) => [
-  `${name} · ${role} · ${SEAT_WORDS.grantedBy} ${by} · ${clockAt(at(hours))}`,
-  SEAT_WORDS.reason,
-  SEAT_WORDS.revoke,
-];
-/** W3 — the invite form's words, the owner's or an admin's. */
-const INVITE_FORM = [SEAT_WORDS.inviteTitle, SEAT_WORDS.address, SEAT_WORDS.role, "issuer", "mediator", "auditor", SEAT_WORDS.invite];
-/** W3 — Rex's seat on B, revoked before W3 by Martin, with no reason recorded: history, under its heading. */
-const REX_HISTORY = [SEAT_WORDS.revoked, `${EMAIL.rex} · auditor · ${SEAT_WORDS.revokedBy} ${EMAIL.martin} · ${clockAt(at(59))}`];
+/**
+ * THE OVERVIEW'S SEATS CARD (desk chore 6, §3.1), as a reader reads it: its
+ * rows — the person, the roles — the link in its head, and its one sentence
+ * where nobody holds a seat. Asked of the markup, never of a prop (R-33).
+ */
+function seatsCard(html: string): { rows: string[][]; link: [string, string] | undefined; empty: string | null } {
+  const start = html.indexOf('<section aria-label="Seats"');
+  expect(start, "the Seats card").toBeGreaterThan(-1);
+  const card = html.slice(start, html.indexOf("</section>", start));
+  const table = tableOf(card);
+  return { rows: table ? table.rows.map((row) => row.cells) : [], link: anchors(card)[0], empty: table ? null : (words(card).at(-1) ?? null) };
+}
+
+/**
+ * THE OVERVIEW'S ROW (desk chore 6, §3.1; the order §4; addendum 1, A4): a
+ * two-column grid that opens the tab, the Seats card its first cell — and
+ * what stands in its second, up to the denomination line beneath the row.
+ * ALIGNED TO ITS TOP, each cell its own height (`items-start`): the drawing's
+ * two cards share a top and not a bottom — the Seats card 198 px tall, On
+ * chain 230 (`desk-chore-6-overview-seats.png`, measured) — where a stretched
+ * row drew the Seats card the chain panel's full height.
+ */
+function overviewRow(html: string): { right: string } {
+  const opening = '<div class="grid items-start gap-5 md:grid-cols-2">';
+  const grid = html.indexOf(opening);
+  expect(grid, "the Overview's row").toBeGreaterThan(-1);
+  expect(html.indexOf('<section aria-label="Seats"', grid), "the Seats card opens the row").toBe(grid + opening.length);
+  const cardEnd = html.indexOf("</section>", grid) + "</section>".length;
+  const denomination = html.lastIndexOf("<p", html.indexOf(">Denominated in ", cardEnd));
+  expect(denomination, "the denomination line, beneath the row").toBeGreaterThan(cardEnd);
+  return { right: html.slice(cardEnd, denomination) };
+}
 
 let owner: Pool;
 
@@ -341,11 +370,13 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
       `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply, denomination_currency, created_at)
        values ($1, $2, $3, $4, 'equity_share', 5000, 'GBP', $5),
               ($6, $2, $7, $8, 'bond_note', 1000, 'GBP', $9),
-              ($10, $11, $12, $13, 'fund_unit', 100000, 'EUR', $14)`,
+              ($10, $11, $12, $13, 'fund_unit', 100000, 'EUR', $14),
+              ($15, $2, $3, $16, 'equity_share', 300, 'GBP', $17)`,
       [
         ASSET.a, TENANT.halford, ENTITY.walkthrough, ASSET_NAME.a, at(0),
         ASSET.b, ENTITY.riverside, ASSET_NAME.b, at(1),
         ASSET.c, TENANT.abc, ENTITY.cinecity, ASSET_NAME.c, at(2),
+        ASSET.d, ASSET_NAME.d, at(3),
       ],
     );
     // B is on the chain; C's burst is in flight (a row, no id — R-6: nothing a gateway could read); A has none.
@@ -600,6 +631,8 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(tokenize[0]).not.toMatch(/name="tokenizeSupply"/);
     expect(words(body(a))).toContain("5,000");
     expect(a).not.toContain("Chain asset id");
+    // THE ROW (desk chore 6, §3.1, §6.1): the Seats card first, the Tokenize form in the right cell, as the tab drew it.
+    expect(overviewRow(a).right).toMatch(/name="tokenizeAssetId"/);
 
     // B, TOKENISED — the owner and a seat alike: the panel, no form.
     for (const person of ["martin", "priya"] as const) {
@@ -607,6 +640,7 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
       expect(words(body(b)), person).toContain("Chain asset id");
       expect(words(body(b)), person).toContain(String(CHAIN.onChainAssetId));
       expect(b, person).not.toContain('name="tokenizeAssetId"');
+      expect(words(overviewRow(b).right), person).toContain("Chain asset id");
     }
 
     // C, IN FLIGHT — the owner: the burst's own word, no form (addendum 1, B3: never Tokenize mid-burst).
@@ -614,6 +648,7 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(words(body(c))).toContain("tokenizing — creating");
     expect(c).not.toContain('name="tokenizeAssetId"');
     expect(c).not.toContain("Chain asset id");
+    expect(words(overviewRow(c).right)).toEqual(["tokenizing — creating"]);
 
     // A SEAT ON AN UNTOKENISED ASSET — Tom on A, Martin's seat on C: no form, no in-flight word; the head says "not yet tokenised".
     for (const [person, slug, assetId] of [
@@ -623,6 +658,8 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
       const seat = await open(person, slug, assetId);
       expect(seat, person).not.toContain('name="tokenizeAssetId"');
       expect(words(body(seat)).join("\n"), person).not.toContain("tokenizing");
+      // THE RIGHT CELL EMPTY, the two columns kept (addendum 1, A4): the card the same width for every reader.
+      expect(words(overviewRow(seat).right), person).toEqual([]);
     }
   });
 
@@ -769,29 +806,51 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(anchors(audit).filter(([href]) => href.includes("ghosts"))).toEqual([]);
   });
 
-  it("11 · the strip — the person's own seats first, then every live seat oldest grant first, by name else address; the owner's acts beside them; a revoked seat as history, never on the live line (W3)", async () => {
-    const b = words(await open("priya", SLUG.halford, ASSET.b));
-    expect(b).toContain("Your seats: mediator · auditor");
-    expect(b).toContain(`Seats on this asset: ${EMAIL.martin} · issuer · Priya P. · mediator, auditor`);
-    expect(b.filter((line) => line.startsWith(ASSET_WORDS.seatsOnAsset)).join("\n")).not.toContain(EMAIL.rex);
-    expect(b.filter((line) => line.includes(EMAIL.rex))).toEqual([REX_HISTORY[1]]);
-    expect(b.join("\n")).not.toContain("Tom T.");
+  it("11 · the Overview's Seats card — one row per person, oldest grant first, the roles in their order, · you on the reader's own row and nowhere else, the link's word by standing; No seats yet. where nobody holds one; a revoked seat never on it; and nothing of the old strip left on the page (desk chore 6, §3.1, §3.2)", async () => {
+    const seatsPage = (slug: string, assetId: string) => `${here(slug, assetId)}/seats`;
+    // A SEAT HOLDER — Priya on B: her own row marked, All seats; Rex's revoked seat nowhere on the page.
+    const b = await open("priya", SLUG.halford, ASSET.b);
+    expect(seatsCard(b)).toEqual({
+      rows: [[EMAIL.martin, "issuer"], ["Priya P. · you", "mediator · auditor"]],
+      link: [seatsPage(SLUG.halford, ASSET.b), SEAT_WORDS.allSeats],
+      empty: null,
+    });
+    expect(b).not.toContain(EMAIL.rex);
+    // TOM ON A: Martin's mediator seat was granted before his issuer seat — the roles still read issuer · mediator.
+    expect(seatsCard(await open("tom", SLUG.halford, ASSET.a))).toEqual({
+      rows: [[EMAIL.martin, "issuer · mediator"], ["Tom T. · you", "auditor"]],
+      link: [seatsPage(SLUG.halford, ASSET.a), SEAT_WORDS.allSeats],
+      empty: null,
+    });
+    // THE OWNER WHO HOLDS SEATS — Martin on A: his own row marked; Manage seats.
+    expect(seatsCard(await open("martin", SLUG.halford, ASSET.a))).toEqual({
+      rows: [[`${EMAIL.martin} · you`, "issuer · mediator"], ["Tom T.", "auditor"]],
+      link: [seatsPage(SLUG.halford, ASSET.a), SEAT_WORDS.manageSeats],
+      empty: null,
+    });
+    // THE OWNER WITH NO SEAT — Ade on C: nobody marked.
+    expect(seatsCard(await open("ade", SLUG.abc, ASSET.c))).toEqual({
+      rows: [["Priya P.", "mediator"], [EMAIL.martin, "issuer"]],
+      link: [seatsPage(SLUG.abc, ASSET.c), SEAT_WORDS.manageSeats],
+      empty: null,
+    });
+    // D HOLDS NO SEAT: the one sentence and no table, the link still in the head.
+    expect(seatsCard(await open("martin", SLUG.halford, ASSET.d))).toEqual({
+      rows: [],
+      link: [seatsPage(SLUG.halford, ASSET.d), SEAT_WORDS.manageSeats],
+      empty: SEAT_WORDS.noSeats,
+    });
 
-    const a = words(await open("tom", SLUG.halford, ASSET.a));
-    expect(a).toContain("Your seats: auditor");
-    // Martin's mediator seat was granted before his issuer seat: the roles still read issuer, mediator.
-    expect(a).toContain(`Seats on this asset: ${EMAIL.martin} · issuer, mediator · Tom T. · auditor`);
-
-    // THE OWNER'S STRIP — Ade on C: each live seat with its revoke form, then the invite form.
-    const c = words(await open("ade", SLUG.abc, ASSET.c));
-    const strip = c.slice(c.indexOf("Your seats: none"), c.indexOf(TAB.overview));
-    expect(strip).toEqual([
-      "Your seats: none",
-      `Seats on this asset: Priya P. · mediator · ${EMAIL.martin} · issuer`,
-      ...revocable("Priya P.", "mediator", "Ade A.", 20),
-      ...revocable(EMAIL.martin, "issuer", "Ade A.", 21),
-      ...INVITE_FORM,
-    ]);
+    // NOTHING OF THE STRIP (§3.2): no seat form on any tab, no live line — and a seat key is answered by nobody here.
+    for (const tab of ["overview", "offerings", "orders", "settlements", "mediate"] as const) {
+      const html = await open("martin", SLUG.halford, ASSET.a, { tab });
+      expect(html, tab).not.toMatch(/name="act" value="(invite|withdraw|revoke)"/);
+      expect(html, tab).not.toMatch(/name="(seatId|invitationId)"/);
+      expect(words(html).join("\n"), tab).not.toMatch(/^(Your seats|Seats on this asset):/m);
+    }
+    for (const key of ["seat_pending", "seat_held", "seat_reason", "seat_not_live", "seat_not_pending", "seat_owner_only", "seat_invalid", "seat_failed"] as const) {
+      expect(words(await open("martin", SLUG.halford, ASSET.a, { msg: key })), key).not.toContain(SEAT_WORDS[key]);
+    }
   });
 
   it("12 · the negative sweep — nothing of the other operator on a page, and no id planted here but the page's own and its links' own", async () => {

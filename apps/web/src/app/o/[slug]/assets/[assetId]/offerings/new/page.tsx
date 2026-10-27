@@ -127,7 +127,7 @@ export default async function NewOfferingPage({
           <label htmlFor="offeringName" className={labelClass}>
             Offering name
           </label>
-          <input id="offeringName" name="name" required maxLength={200} defaultValue="Series A" className={inputClass} />
+          <input id="offeringName" name="name" required maxLength={200} className={inputClass} />
 
           <label htmlFor="pricePerToken" className={labelClass}>
             Price per token ({PRICE_SYMBOL})
@@ -137,7 +137,6 @@ export default async function NewOfferingPage({
             name="pricePerToken"
             required
             inputMode="decimal"
-            defaultValue="12.50"
             className={`${inputClass} font-mono`}
           />
           <p className="-mt-1 text-xs text-neutral-500">

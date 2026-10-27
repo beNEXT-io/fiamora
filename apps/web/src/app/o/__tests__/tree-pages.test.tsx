@@ -621,6 +621,9 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       expect(hidden(only as string)).toEqual({ slug: SLUG.here, assetId: ASSET.x });
       expect(only).not.toMatch(/<select[^>]*name="assetId"/);
       expect(only).toMatch(/<select[^>]*name="marketplaceId"/);
+      // THE FIELDS OPEN EMPTY (desk chore 6, §6.8; addendum 1, A8): no name, no price pre-filled — a default renders as `value=`.
+      expect(only).toMatch(/<input(?=[^>]*\bname="name")(?![^>]*\bvalue=)[^>]*>/);
+      expect(only).toMatch(/<input(?=[^>]*\bname="pricePerToken")(?![^>]*\bvalue=)[^>]*>/);
       expect(anchors(html)).toContainEqual([path(`assets/${ASSET.x}?tab=offerings`), ISSUER_WORDS.cancel]);
       // THE ISSUER SEAT READS THE OFFERINGS AND WRITES NONE (the brief §6.5): the form page refuses it.
       for (const person of REFUSED) await expect(form(person, ASSET.x), person).rejects.toThrow("NEXT_NOT_FOUND");
@@ -778,7 +781,7 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       const html = await list("owner");
       expect(html).toMatch(new RegExp(`<h1[^>]*>${ISSUER_WORDS.invitations}</h1>`));
       expect(anchors(html)).toContainEqual([path("invitations/new"), ISSUER_WORDS.newInvitation]);
-      // IN THE SEAT INVITATIONS' WORDS (`stripInvitationLine`): who invited and when — the body's clock (desk chore 5) — then how long a pending one has left.
+      // IN THE SEAT INVITATIONS' WORDS (`SEAT_WORDS`' pending, expired, invited by, expires in): who invited and when — the body's clock (desk chore 5) — then how long a pending one has left.
       expect(words(html).filter((line) => line.startsWith(`${VENUE.here.name} · `))).toEqual([
         `${VENUE.here.name} · nina@dc4-pages.invalid · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} Olga O. · ${clock(at(3))} · ${SEAT_WORDS.expiresIn} 7 days`,
         `${VENUE.here.name} · otto@dc4-pages.invalid · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${EMAIL.admin} · ${clock(at(2))}`,

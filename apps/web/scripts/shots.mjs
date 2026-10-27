@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-5/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-6/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -138,6 +138,28 @@
  * library's pills, the entities' pills, the Desk at the new width, Tom's
  * ghosts without counts. The run writes nothing it did not before: the
  * publish page is photographed, not posted.
+ * FROM DESK CHORE 6, CUMULATIVE INTO `docs/gates/desk-chore-6/` (the order
+ * §6): every picture re-taken where the asset page moved — the strip's two
+ * lines and its forms gone from every head, and every Overview opening on
+ * its row of two with the SEATS CARD on the left: a row per person, the
+ * reader's own marked *· you*, *Manage seats* for the operator and *All
+ * seats* for a seat. The chore's own, `dc6-…`, the brief's §5 nine: A's
+ * Overview as Martin and B's as Priya (`dc4-04` and `dc4-08`, renamed into
+ * the set and listed in the PR by their old names); C's seats page as Ade,
+ * its owner — Priya's live seat with *revoke*, the invite form, the
+ * fixture's pending invitation with *withdraw*, Tom's revoked seat with its
+ * reason — and as Priya, a seat holder, with no act (`w3-04`, renamed); A's
+ * seats page after an invite minted THROUGH ITS FORM, the mask beneath it;
+ * Priya's mediator seat's revoke page on B; C's invitation's withdraw page;
+ * B's seats page with a refusal's sentence — an invite of an address already
+ * seated, posted through the form, which writes nothing; and an asset nobody
+ * holds a seat on, *No seats yet.* — planted for its one picture beneath
+ * Walkthrough, in the fixture's id namespace, deleted as soon as it is taken
+ * and its absence checked by its id and its name (addendum 1, A7). The
+ * run's seat invitation writes `SeatInvited`, which no run can take back
+ * (`events` is append-only), so once photographed it is withdrawn through
+ * its own page, as an owner withdraws one: nothing pending is left for the
+ * owner's Desk to count, and the chain run's first picture asks.
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
  * short of the settlements by 200, five evidence steps missing, the sender's
@@ -207,6 +229,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { webkit } from "@playwright/test";
+import pg from "pg";
 import { holdCursor } from "./_gateway-live.mjs";
 
 import { databaseName } from "./_gate-target.mjs";
@@ -224,7 +247,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-5", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-6", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -242,38 +265,8 @@ const SEATS_HEADING = "Your seats, by asset";
 const NOTHING_WAITING = "nothing is waiting for you";
 const INVITATIONS_PENDING = "seat invitations pending";
 const STRANGERS_NONE = "settlements raised by others awaiting your verdict: 0";
-/** The fixture's W3 rows on ABC's C (the order §4.14): Ade's invitation for Priya as auditor, and Tom's revoked seat. */
+/** The fixture's W3 invitation on ABC's C (the order §4.14), on Ade's Desk: his invitation for Priya as auditor. */
 const PRIYA_INVITED = /^Cinecity Fund units · priya@halford\.demo · auditor · invited by Ade O\. · age \d+ (d|h|min)$/;
-const C_PENDING = /^priya@halford\.demo · auditor · pending · invited by Ade O\. · 29 Sep 2026, 09:50 UTC · expires in [1-7] days?$/;
-const C_REVOKED = 'Tom R. · auditor · revoked by Ade O. · 29 Sep 2026, 09:49 UTC — "engagement ended"';
-/**
- * The invite form's lines, as `body`'s text reads them (W3 §4.6): its title,
- * the address's label, the role's label, the button. A `<select>` standing on
- * its own gives `innerText` no line — the chosen role shows in its box — so
- * the three choices are the page test's to pin, read from the markup.
- */
-const INVITE_FORM = ["invite to a seat on this asset", "address", "role", "invite"];
-/** A live seat on the strip, with its revoke form's two words — the owner's or an admin's reading. */
-const REVOCABLE = (line) => [line, "reason", "revoke"];
-/** A's strip as its owner reads it: the fixture's four live seats on A, oldest grant first, each with its revoke, then the invite form. */
-const STRIP_A_OWNER = [
-  ...REVOCABLE("Martin H. · issuer · granted by Martin H. · 29 Sep 2026, 09:30 UTC"),
-  ...REVOCABLE("Martin H. · mediator · granted by Martin H. · 29 Sep 2026, 09:31 UTC"),
-  ...REVOCABLE("Priya S. · mediator · granted by Martin H. · 29 Sep 2026, 09:33 UTC"),
-  ...REVOCABLE("Tom R. · auditor · granted by Martin H. · 29 Sep 2026, 09:37 UTC"),
-  ...INVITE_FORM,
-];
-/** C's strip as its owner reads it (W3 §4.6): Priya's live seat with its revoke, the invite form, then the records with the pending one's withdraw. */
-const STRIP_C_OWNER = [
-  ...REVOCABLE("Priya S. · mediator · granted by Ade O. · 29 Sep 2026, 09:36 UTC"),
-  ...INVITE_FORM,
-  "invitations",
-  C_PENDING,
-  "reason",
-  "withdraw",
-  "revoked seats",
-  C_REVOKED,
-];
 const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
 /** The Mediate tab (C2, as W1 words it): the lead, the order, and an empty queue's line. */
 const LEAD =
@@ -405,17 +398,8 @@ const TABS = {
 };
 /** The Desk's head, every reader's (desk chore 3 §5): its title and the charter's sentence. */
 const DESK_HEAD = ["Desk", SENTENCE];
-/** A's head as its owner reads it (desk chore 4): the menu, A's ancestors as its crumb, its name, its card line, the seats, the strip, the tabs. */
-const MARTIN_ON_A = () => [
-  ...MARTIN_AT_HALFORD(),
-  CRUMB(WALKTHROUGH),
-  A,
-  A_LINE,
-  "Your seats: issuer · mediator",
-  "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
-  ...STRIP_A_OWNER,
-  ...TABS.martinOnA,
-];
+/** A's head as its owner reads it (desk chore 4): the menu, A's ancestors as its crumb, its name, its card line, the tabs — the seats on a page of their own since desk chore 6. */
+const MARTIN_ON_A = () => [...MARTIN_AT_HALFORD(), CRUMB(WALKTHROUGH), A, A_LINE, ...TABS.martinOnA];
 /** An entity's row on the list (desk chore 4 §2), as `body`'s text reads it: its name, kind, register, its assets counted, its status. */
 const ENTITY_ROW = (name, registration) => [name, "company", `GB · ${registration}`, "Assets · 1", "unverified"];
 
@@ -436,10 +420,138 @@ const ASSET_NAMES = ["Walkthrough", "Riverside", "Cinecity"];
 /** A text to match exactly inside a RegExp beside the fixture's matched values. */
 const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/**
+ * DESK CHORE 6 — THE SEATS (the brief §3; the order §0.9): the strip's
+ * constants become the Seats card's rows and the seats page's.
+ *
+ * THE OVERVIEW'S SEATS CARD, as `body`'s text reads it: its title, its link
+ * by standing, then a row per person — a table no column labels, so no head
+ * (§0.1) — the person, *· you* on the reader's own, and their roles in the
+ * roles' order. The fixture's seats, the earliest grant first.
+ */
+const SEATS_CARD = (link, ...rows) => ["Seats", link, ...rows];
+const SEATS_A_MARTIN = SEATS_CARD("Manage seats", ROW("Martin H. · you", "issuer · mediator"), ROW("Priya S.", "mediator"), ROW("Tom R.", "auditor"));
+const SEATS_A_TOM = SEATS_CARD("All seats", ROW("Martin H.", "issuer · mediator"), ROW("Priya S.", "mediator"), ROW("Tom R. · you", "auditor"));
+const SEATS_B_PRIYA = SEATS_CARD("All seats", ROW("Martin H.", "mediator"), ROW("Priya S. · you", "mediator · auditor"));
+const SEATS_B_MARTIN = SEATS_CARD("Manage seats", ROW("Martin H. · you", "mediator"), ROW("Priya S.", "mediator · auditor"));
+const SEATS_C_ADE = SEATS_CARD("Manage seats", ROW("Priya S.", "mediator"));
+/**
+ * THE SEATS PAGE (§3.3): *Seats on ⟨the asset⟩* and its sentence, then each
+ * table in its card — its title, its head, its rows, the act column a holder
+ * of the operator's *revoke* or *withdraw* and empty for a seat. The invite
+ * card gives its title and its button — an input and a `<select>` give
+ * `innerText` no line; the role's three choices are the page test's to pin,
+ * from the markup — and its helper.
+ */
+const SEATS_ON = (asset) => `Seats on ${asset}`;
+const SEATS_SENTENCE = "Granted and revoked by the operator's owner or an admin; every change keeps who, when and why.";
+const LIVE_HEAD = ROW("Person", "Role", "Granted", "");
+const INVITATIONS_HEAD = ROW("Address", "Role", "State", "When", "");
+const REVOKED_HEAD = ROW("Person", "Role", "Revoked", "Reason");
+const INVITE_CARD = [
+  "Invite to a seat",
+  "Invite",
+  "The link is shown once to you, here, and sent by hand — no e-mail in M3. A pending invitation runs seven days.",
+];
+/** The fixture's live seats on each asset, the earliest grant first; `act` is the owner's *revoke*, nothing for a seat. */
+const LIVE_A = (act = "") => [
+  ROW("Martin H. · martin@halford.demo", "issuer", "by Martin H. · 29 Sep 2026, 09:30 UTC", act),
+  ROW("Martin H. · martin@halford.demo", "mediator", "by Martin H. · 29 Sep 2026, 09:31 UTC", act),
+  ROW("Priya S. · priya@halford.demo", "mediator", "by Martin H. · 29 Sep 2026, 09:33 UTC", act),
+  ROW("Tom R. · tom@halford.demo", "auditor", "by Martin H. · 29 Sep 2026, 09:37 UTC", act),
+];
+const LIVE_B = (act = "") => [
+  ROW("Martin H. · martin@halford.demo", "mediator", "by Martin H. · 29 Sep 2026, 09:32 UTC", act),
+  ROW("Priya S. · priya@halford.demo", "mediator", "by Martin H. · 29 Sep 2026, 09:34 UTC", act),
+  ROW("Priya S. · priya@halford.demo", "auditor", "by Martin H. · 29 Sep 2026, 09:35 UTC", act),
+];
+const LIVE_C = (act = "") => [ROW("Priya S. · priya@halford.demo", "mediator", "by Ade O. · 29 Sep 2026, 09:36 UTC", act)];
+/**
+ * C'S RECORDS, THE FIXTURE'S (the order §0.9), read off its rows: Ade's
+ * invitation for Priya as auditor, invited at 09:50 and pending — its expiry
+ * the fixture's `now() + 7 days`, refreshed on every plant, so *expires in 7
+ * days* on a run just after one; matched from 1 to 7, never typed — and
+ * Tom's auditor seat, revoked by Ade at 09:49, "engagement ended".
+ */
+const PENDING_C = (act = "") =>
+  new RegExp(
+    `^${literal("priya@halford.demo\tauditor\tpending · invited by Ade O. · expires in ")}[1-7] days?${literal(`\t29 Sep 2026, 09:50 UTC${act ? `\t${act}` : ""}`)}$`,
+  );
+const REVOKED_C = ROW("Tom R. · tom@halford.demo", "auditor", "by Ade O. · 29 Sep 2026, 09:49 UTC", '"engagement ended"');
+
+/**
+ * A SEATS PAGE'S ROW'S ACT (desk chore 6): the row found by its cells' words
+ * in the markup — exactly one — and the address its *revoke* or *withdraw*
+ * leads to, beneath the seats page. Learned, never typed.
+ */
+function rowAct(html, cells, act, where) {
+  const rows = html
+    .split("<tr")
+    .map((row) => row.split("</tr>")[0])
+    .filter((row) => cells.every((cell) => row.includes(`>${cell}<`)));
+  assert(rows.length === 1, `${where}: ${rows.length} rows carry ${JSON.stringify(cells)}, expected one`);
+  const href = new RegExp(`href="([^"]*/seats/(?:invitations/)?[0-9a-f-]{36}/${act})"`).exec(rows[0])?.[1];
+  assert(href !== undefined, `${where}: the row ${JSON.stringify(cells)} carries no ${act} link`);
+  return href;
+}
+
+/**
+ * AN ASSET NOBODY HOLDS A SEAT ON (dc6-09; addendum 1, A7): planted for its
+ * one picture, in the fixture's id namespace, beneath Halford's Walkthrough
+ * Holdings — the operator found by its slug and the entity by its name,
+ * never typed — and deleted as soon as the picture is taken, its absence
+ * then checked BROADER THAN THE DELETE (rule 10): no asset by its id or by
+ * its name, under any operator. Nothing permanent in the fixture for a
+ * picture. The run plants it, so its id is the run's own to know.
+ */
+const QUIET = { id: "de5cf1a7-0005-4000-8000-00000000000d", name: "Walkthrough Revenue Share", instrument: "revenue_share", supply: "300" };
+const QUIET_LINE = `${WALKTHROUGH} · revenue share · supply 300 · not yet tokenised`;
+
+/** One connection as the migration role — the fixture's own — for the plant and its removal; closed whatever happens. */
+async function withDatabase(work) {
+  const client = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+  await client.connect();
+  try {
+    return await work(client);
+  } finally {
+    await client.end();
+  }
+}
+
+async function plantQuiet() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `select t.id as tenant_id, e.id as entity_id
+         from tenants t join legal_entities e on e.tenant_id = t.id
+        where t.slug = 'halford-demo' and e.legal_name = $1`,
+      [WALKTHROUGH],
+    );
+    assert(rows.length === 1, `no single ${WALKTHROUGH} at halford-demo to plant ${QUIET.name} beneath — is the fixture planted?`);
+    await client.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, $4, $5, $6)`,
+      [QUIET.id, rows[0].tenant_id, rows[0].entity_id, QUIET.name, QUIET.instrument, QUIET.supply],
+    );
+  });
+  log(`planted ${QUIET.name} beneath ${WALKTHROUGH}, for its one picture`);
+}
+
+/** Deletes the planted asset by its id, then asks for it by its id OR its name — broader than the delete. Returns the rows the delete took. */
+async function unplantQuiet() {
+  return withDatabase(async (client) => {
+    const { rowCount } = await client.query(`delete from assets where id = $1`, [QUIET.id]);
+    const { rows } = await client.query(`select id from assets where id = $1 or lower(name) = lower($2)`, [QUIET.id, QUIET.name]);
+    assert(rows.length === 0, `${QUIET.name} outlived its picture: ${rows.length} asset(s) by its id or its name`);
+    return rowCount ?? 0;
+  });
+}
+
 // One address nobody has used: the stranger of C1b's click 7.
 const STRANGER = `stranger-${randomUUID().slice(0, 6)}@halford.demo`;
 // One address an invitation is minted to in the run (desk chore 4): nobody's, so nothing is redeemed.
 const MINTED = `invitee-${randomUUID().slice(0, 6)}@halford.demo`;
+// One address a seat invitation is minted to in the run (desk chore 6): nobody's — and withdrawn through its own page once photographed.
+const MINTED_SEAT = `seat-${randomUUID().slice(0, 6)}@halford.demo`;
+const ENDED = "photographed by the shots; nobody holds this address";
 
 /**
  * THE IDS, LEARNED FROM THE DESK. Filled by the `learn` hooks on Priya's two
@@ -463,6 +575,10 @@ const ID = {
   draftB: null,
   // Desk chore 4: an entity's page, learned from the entities list's link.
   walkthrough: null,
+  // Desk chore 6: the act pages, each learned from its row's link on a seats page.
+  withdrawC: null,
+  revokePriyaB: null,
+  withdrawMinted: null,
 };
 const at = (slug, which) => () => {
   assert(ID[which] !== null, `the id of ${which} was not learned from a desk's card before its page was opened`);
@@ -579,14 +695,30 @@ const PEOPLE = [
         anchorsInclude: [["/o/abc-fintech/desk", "ABC Fintech Ltd"]],
         never: ABC_ASSETS,
       },
-      // W3 — C'S RECORDS AS A SEAT HOLDER READS THEM: the invitation pending and
-      // the revoked seat — nothing is hidden — and none of the owner's acts.
+      // DESK CHORE 6 — C'S SEATS PAGE AS A SEAT HOLDER READS IT (the brief's
+      // dc6-04; was `w3-04-priya-asset-c-records`): her live seat, the
+      // invitation pending — for her, as auditor — and Tom's revoked seat with
+      // its reason: nothing is hidden. No crumb (she has no tree), no invite
+      // form, and the act column empty: no form and no act's page in the source.
       {
-        name: "w3-04-priya-asset-c-records",
-        path: at("abc-fintech", "C"),
+        name: "dc6-04-priya-asset-c-seats-no-acts",
+        path: () => `${at("abc-fintech", "C")()}/seats`,
         status: 200,
-        contains: ["invitations", "priya@halford.demo · auditor · pending · invited by Ade O. · 29 Sep 2026, 09:50 UTC", "revoked seats", C_REVOKED, DENOMINATED],
-        never: [...HALFORD_ASSETS, "invite to a seat on this asset"],
+        says: [
+          ...PRIYA_AT_ABC,
+          SEATS_ON(C),
+          SEATS_SENTENCE,
+          "Live seats",
+          LIVE_HEAD,
+          ...LIVE_C(),
+          "Invitations",
+          INVITATIONS_HEAD,
+          PENDING_C(),
+          "Revoked seats",
+          REVOKED_HEAD,
+          REVOKED_C,
+        ],
+        never: [...HALFORD_ASSETS, "Breadcrumb", "Invite to a seat", 'name="act"', /\/seats\/[^"]*\/(?:revoke|withdraw)/],
       },
       // Click 1 — B's Mediate tab, by its link: since desk chore 4 every page
       // opens on Overview, and the issuer's and the operator's tabs are ghosts
@@ -600,8 +732,6 @@ const PEOPLE = [
           ...PRIYA_AT_HALFORD(),
           B,
           B_LINE,
-          "Your seats: mediator · auditor",
-          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
           ...TABS.priyaOnB,
           LEAD,
           OPEN_NONE,
@@ -614,22 +744,19 @@ const PEOPLE = [
       // menu with no tree and her page with no crumb — her way in is YOUR
       // ASSETS — opening on B's Overview: the tabs by her standing, and Rulesets
       // in use, none on the demo's database, where B has no live offering.
+      // DESK CHORE 6 (was `dc4-08-priya-asset-b-overview-entity-less`): the
+      // brief's dc6-02 — the Seats card as a seat holder reads it, her own row
+      // *· you* and *All seats* to the same page; the right cell empty for her.
       {
-        name: "dc4-08-priya-asset-b-overview-entity-less",
+        name: "dc6-02-priya-asset-b-overview-all-seats",
         path: at("halford-demo", "B"),
         status: 200,
-        says: [
-          ...PRIYA_AT_HALFORD(),
-          B,
-          B_LINE,
-          "Your seats: mediator · auditor",
-          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-          ...TABS.priyaOnB,
-          DENOMINATED,
-          "Rulesets in use",
-          "none yet",
-        ],
-        never: [...ABC_ASSETS, "Legal entities", "Breadcrumb", 'name="tokenizeAssetId"'],
+        says: [...PRIYA_AT_HALFORD(), B, B_LINE, ...TABS.priyaOnB, ...SEATS_B_PRIYA, DENOMINATED, "Rulesets in use", "none yet"],
+        never: [...ABC_ASSETS, "Legal entities", "Breadcrumb", 'name="tokenizeAssetId"', "Manage seats"],
+        learn: (html, where) => {
+          const href = `${at("halford-demo", "B")()}/seats`;
+          assert(anchorsOf(html).some(([h, t]) => h === href && t === "All seats"), `${where}: no link "All seats" to ${href}`);
+        },
       },
       // Click 2 — Audit by its link. (Its two toggle pictures, the ghosts hidden
       // and shown again, went with the toggle — desk chore 5, addendum 3.)
@@ -641,8 +768,6 @@ const PEOPLE = [
           ...PRIYA_AT_HALFORD(),
           B,
           B_LINE,
-          "Your seats: mediator · auditor",
-          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
           ...TABS.priyaOnB,
           CAP_TABLE,
           NOT_TOKENISED,
@@ -661,8 +786,6 @@ const PEOPLE = [
           ...PRIYA_AT_HALFORD(),
           A,
           A_LINE,
-          "Your seats: mediator",
-          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
           ...TABS.priyaOnA,
           LEAD,
           OPEN_NONE,
@@ -774,17 +897,25 @@ const PEOPLE = [
       },
       // A's Overview (the order §8; was `dc3-05-martin-asset-a-issuance-marked`):
       // its ancestors as its crumb, Legal entities and Walkthrough bold in the
-      // menu; the owner's strip; the six tabs by his standing; Tokenize, the
-      // whole supply shown — A not tokenised on the platform layer, so no
-      // panel — and Rulesets in use, a link to the version's entry.
+      // menu; the six tabs by his standing; Tokenize, the whole supply shown —
+      // A not tokenised on the platform layer, so no panel — and Rulesets in
+      // use, a link to the version's entry.
+      // DESK CHORE 6 (was `dc4-04-martin-asset-a-overview-rulesets-in-use`):
+      // the brief's dc6-01 — the row of two, the SEATS CARD on the left (his
+      // own row *· you*, *Manage seats* to the seats page) and Tokenize on the
+      // right; no seat's form left on the page.
       {
-        name: "dc4-04-martin-asset-a-overview-rulesets-in-use",
+        name: "dc6-01-martin-asset-a-overview-seats-card",
         path: at("halford-demo", "A"),
         status: 200,
-        says: [...MARTIN_ON_A(), ...TOKENIZE("5,000"), DENOMINATED, "Rulesets in use", IN_USE_A],
+        says: [...MARTIN_ON_A(), ...SEATS_A_MARTIN, ...TOKENIZE("5,000"), DENOMINATED, "Rulesets in use", IN_USE_A],
         htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"', 'name="tokenizeAssetId"'],
         anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_A]],
-        never: [...ABC_ONLY, "Chain asset id", "/issuance"],
+        never: [...ABC_ONLY, "Chain asset id", "/issuance", /name="act" value="(?:invite|withdraw|revoke)"/],
+        learn: (html, where) => {
+          const href = `${at("halford-demo", "A")()}/seats`;
+          assert(anchorsOf(html).some(([h, t]) => h === href && t === "Manage seats"), `${where}: no link "Manage seats" to ${href}`);
+        },
       },
       // A's Offerings tab, A TABLE (desk chore 5; was `dc4-05-martin-asset-a-offerings`,
       // the brief's dc5-01): the card, New offering in its head, the table's
@@ -811,7 +942,7 @@ const PEOPLE = [
         name: "11-martin-asset-a-mediate-queue",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
-        // W3 — MARTIN OWNS HALFORD: each live seat with its revoke, and the invite form, in his head.
+        // HIS HEAD SINCE DESK CHORE 6: the asset's and its tabs — the seats and their acts are the seats page's.
         says: [...MARTIN_ON_A(), LEAD, OPEN_NONE, QUEUE, EMPTY_QUEUE],
         never: [...ABC_ONLY, "Settling"],
       },
@@ -954,6 +1085,142 @@ const PEOPLE = [
         // THE LINK ITSELF NOWHERE IN THE SOURCE (R-26): `invite=` followed by anything but the mask's ellipsis is a token published.
         never: [...ABC_ONLY, /join\?invite=(?!……)/],
       },
+      // DESK CHORE 6 — B'S SEATS PAGE WITH A REFUSAL'S SENTENCE (the brief's
+      // dc6-08), the refusal POSTED AS A PERSON POSTS IT: Priya's address and
+      // a role she holds on B, Invite — `seat_held`, its sentence in the status
+      // line above the tables; nothing written. The drawing's frame (*Manage
+      // seats*, Riverside Loan Notes): the owner's crumb, B's three live seats
+      // each with its *revoke*, the invite form — B has no invitation and no
+      // revoked seat on the fixture, so neither table is drawn.
+      {
+        name: "dc6-08-martin-asset-b-seats-refusal",
+        path: () => `${at("halford-demo", "B")()}/seats`,
+        status: 200,
+        submit: { fields: { email: "priya@halford.demo" }, choose: { role: "auditor" }, button: "Invite", lands: "seat_held" },
+        says: [
+          ...MARTIN_AT_HALFORD(),
+          CRUMB(RIVERSIDE, B),
+          SEATS_ON(B),
+          SEATS_SENTENCE,
+          "a seat of that role already exists for this address",
+          "Live seats",
+          LIVE_HEAD,
+          ...LIVE_B("revoke"),
+          ...INVITE_CARD,
+        ],
+        // AFTER A POST THE PAGE IS REMOUNTED IN THE BROWSER, and React writes a hidden input's `value` before its `name`:
+        // the form is asked for by its address field, one attribute, whose order nothing decides.
+        htmlIncludes: ['<nav aria-label="Breadcrumb"', '<p role="status"', 'name="email"'],
+        never: ABC_ONLY,
+        // PRIYA'S MEDIATOR SEAT'S REVOKE PAGE, learned from its row for the next picture — never typed.
+        learn: (html, where) => {
+          ID.revokePriyaB = rowAct(html, ["Priya S. · priya@halford.demo", "mediator"], "revoke", where);
+        },
+      },
+      // DESK CHORE 6 — THE REVOKE PAGE (the brief's dc6-06; the drawing's
+      // *Revoke a seat*): Priya's mediator seat on B, beneath Legal entities ›
+      // its entity › B › Seats; the sentence naming what ends; the seat's
+      // record above the field; the reason, four rows tall and required, its
+      // helper, *Revoke the seat* and Cancel back to the seats page.
+      // Photographed, not posted.
+      {
+        name: "dc6-06-martin-asset-b-revoke-page",
+        path: () => {
+          assert(ID.revokePriyaB !== null, "Priya's mediator seat's revoke page was not learned from B's seats page before it was opened");
+          return ID.revokePriyaB;
+        },
+        status: 200,
+        says: [
+          ...MARTIN_AT_HALFORD(),
+          CRUMB(RIVERSIDE, B, "Seats"),
+          "Revoke a seat",
+          `The mediator seat Priya S. holds on ${B} ends when you revoke it. The record keeps who, when and why.`,
+          "The seat",
+          "person",
+          "Priya S. · priya@halford.demo",
+          "role",
+          "mediator",
+          "granted",
+          "by Martin H. · 29 Sep 2026, 09:34 UTC",
+          "Reason",
+          "Required. Shown under Revoked seats with your name and the clock.",
+          "Revoke the seat",
+          "Cancel",
+        ],
+        htmlIncludes: ['<nav aria-label="Breadcrumb"', 'name="act" value="revoke"', "<textarea", 'name="reason"', 'rows="4"', 'maxlength="1000"'],
+        never: ABC_ONLY,
+        learn: (html, where) => {
+          const cancel = anchorsOf(html).find(([, text]) => text === "Cancel");
+          assert(cancel?.[0] === `${at("halford-demo", "B")()}/seats`, `${where}: Cancel leads to ${cancel?.[0]}, not B's seats page`);
+        },
+      },
+      // DESK CHORE 6 — AN ASSET NOBODY HOLDS A SEAT ON (the brief's dc6-09):
+      // its Overview's card says *No seats yet.*, its link still the owner's
+      // *Manage seats*; Tokenize on the right, the whole supply shown. Planted
+      // for the picture and gone after it (addendum 1, A7) — so the menu's tree
+      // names it beneath Walkthrough here and on no other picture.
+      {
+        name: "dc6-09-martin-asset-no-seats",
+        path: () => `/o/halford-demo/assets/${QUIET.id}`,
+        before: plantQuiet,
+        after: async () => {
+          await unplantQuiet();
+          log(`✓ ${QUIET.name} deleted after its picture, and asked for by its id and its name: gone`);
+        },
+        status: 200,
+        says: [
+          "Halford Demo Ltd",
+          "Martin H.",
+          ...OWNER_MENU(["Legal entities", RIVERSIDE, B, WALKTHROUGH, A, QUIET.name, "Rulesets"]),
+          CRUMB(WALKTHROUGH),
+          QUIET.name,
+          QUIET_LINE,
+          ...OWNER_TABS(0, 0),
+          "Mediate · no seat",
+          "Audit · no seat",
+          ...SEATS_CARD("Manage seats", "No seats yet."),
+          ...TOKENIZE("300"),
+          DENOMINATED,
+          "Rulesets in use",
+          "none yet",
+        ],
+        htmlIncludes: ['name="tokenizeAssetId"'],
+        never: ABC_ONLY,
+      },
+      // DESK CHORE 6 — A'S SEATS PAGE AFTER AN INVITE (the brief's dc6-05),
+      // minted THROUGH ITS FORM as a person mints one — the address typed, a
+      // role chosen, Invite — and back on the same page, the MASK beneath the
+      // form: the address the link is for, and the way to the page that shows
+      // it once. The token nowhere in the source (P43). The run's last seat
+      // write, and its picture its last Martin takes: once photographed, the
+      // invitation is withdrawn through its own page.
+      {
+        name: "dc6-05-martin-asset-a-seats-after-invite",
+        path: () => `${at("halford-demo", "A")()}/seats`,
+        status: 200,
+        submit: { fields: { email: MINTED_SEAT }, choose: { role: "auditor" }, button: "Invite", shows: `the link, for ${MINTED_SEAT} — shown once` },
+        startsWith: [
+          ...MARTIN_AT_HALFORD(),
+          CRUMB(WALKTHROUGH, A),
+          SEATS_ON(A),
+          SEATS_SENTENCE,
+          "Live seats",
+          LIVE_HEAD,
+          ...LIVE_A("revoke"),
+          ...INVITE_CARD,
+          `the link, for ${MINTED_SEAT} — shown once show the link`,
+          "Invitations",
+          INVITATIONS_HEAD,
+        ],
+        // OLDEST FIRST: a database an earlier run photographed holds that run's withdrawn row above this one's.
+        contains: [`${MINTED_SEAT}\tauditor\tpending · invited by Martin H. · expires in 7 days\t`],
+        htmlIncludes: ['href="/o/seat-link"'],
+        never: [...ABC_ONLY, /join\?invite=/],
+        learn: (html, where) => {
+          ID.withdrawMinted = rowAct(html, [MINTED_SEAT, "auditor"], "withdraw", where);
+        },
+        after: (page, where) => withdrawMinted(page, where),
+      },
     ],
   },
   {
@@ -984,9 +1251,8 @@ const PEOPLE = [
           ...TOM_AT_HALFORD,
           A,
           A_LINE,
-          "Your seats: auditor",
-          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
           ...TABS.tomOnA,
+          ...SEATS_A_TOM,
           DENOMINATED,
           "Rulesets in use",
           IN_USE_A,
@@ -1004,8 +1270,6 @@ const PEOPLE = [
           ...TOM_AT_HALFORD,
           A,
           A_LINE,
-          "Your seats: auditor",
-          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
           ...TABS.tomOnA,
           CAP_TABLE,
           NOT_TOKENISED,
@@ -1019,7 +1283,7 @@ const PEOPLE = [
         name: "13-tom-asset-a-mediate-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
-        contains: [A_LINE, "Mediate · no seat", DENOMINATED, "Rulesets in use"],
+        contains: [A_LINE, "Mediate · no seat", ROW("Tom R. · you", "auditor"), DENOMINATED, "Rulesets in use"],
         never: [...ABC_ONLY, "Riverside", LEAD, QUEUE, "not held", "Case file", CAP_TABLE],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
@@ -1092,13 +1356,9 @@ const PEOPLE = [
           CRUMB(CINECITY),
           C,
           C_LINE,
-          "Your seats: none",
-          "Seats on this asset: Priya S. · mediator",
-          // W3 — THE STRIP IN ITS THREE STATES: Ade owns ABC, so each live seat
-          // carries its revoke and the invite form follows; the fixture's
-          // invitation for Priya, pending, with its withdraw; Tom's revoked seat.
-          ...STRIP_C_OWNER,
           ...TABS.adeOnC,
+          // DESK CHORE 6: the strip's three states are the seats page's (dc6-03); here the card, *Manage seats* his by owning ABC.
+          ...SEATS_C_ADE,
           ...TOKENIZE("100,000"),
           DENOMINATED,
           "Rulesets in use",
@@ -1126,6 +1386,77 @@ const PEOPLE = [
           "You belong to this operator but hold no seat on any of its assets.",
         ],
         never: HALFORD_ONLY,
+      },
+      // DESK CHORE 6 — C'S SEATS PAGE AS ITS OWNER READS IT (the brief's
+      // dc6-03): beneath Legal entities › Cinecity › C; Priya's live seat with
+      // its *revoke*; the invite form; the fixture's invitation for Priya,
+      // pending, with its *withdraw*; Tom's revoked seat with its reason in
+      // quotes — the strip's three states, each in its own table.
+      {
+        name: "dc6-03-ade-asset-c-seats-owner",
+        path: () => `${at("abc-fintech", "C")()}/seats`,
+        status: 200,
+        says: [
+          ...ADE_AT_ABC,
+          CRUMB(CINECITY, C),
+          SEATS_ON(C),
+          SEATS_SENTENCE,
+          "Live seats",
+          LIVE_HEAD,
+          ...LIVE_C("revoke"),
+          ...INVITE_CARD,
+          "Invitations",
+          INVITATIONS_HEAD,
+          PENDING_C("withdraw"),
+          "Revoked seats",
+          REVOKED_HEAD,
+          REVOKED_C,
+        ],
+        htmlIncludes: ['<nav aria-label="Breadcrumb"', 'name="act" value="invite"', 'name="email"', 'name="role"'],
+        never: HALFORD_ONLY,
+        // THE PENDING ROW'S WITHDRAW PAGE, learned for the next picture — and Priya's live seat's revoke, asked to be there.
+        learn: (html, where) => {
+          ID.withdrawC = rowAct(html, ["priya@halford.demo", "auditor"], "withdraw", where);
+          rowAct(html, ["Priya S. · priya@halford.demo", "mediator"], "revoke", where);
+        },
+      },
+      // DESK CHORE 6 — THE WITHDRAW PAGE (the brief's dc6-07): the fixture's
+      // invitation for Priya on C, beneath … › C › Seats; the sentence naming
+      // what ends, its link with it; the invitation's record above the field;
+      // the reason, its helper, *Withdraw the invitation* and Cancel.
+      // Photographed, not posted: the fixture's invitation stays pending.
+      {
+        name: "dc6-07-ade-asset-c-withdraw-page",
+        path: () => {
+          assert(ID.withdrawC !== null, "C's invitation's withdraw page was not learned from C's seats page before it was opened");
+          return ID.withdrawC;
+        },
+        status: 200,
+        says: [
+          ...ADE_AT_ABC,
+          CRUMB(CINECITY, C, "Seats"),
+          "Withdraw an invitation",
+          `The invitation to priya@halford.demo for the auditor seat on ${C} ends when you withdraw it, and its link stops working. The record keeps who, when and why.`,
+          "The invitation",
+          "address",
+          "priya@halford.demo",
+          "role",
+          "auditor",
+          "invited",
+          "by Ade O. · 29 Sep 2026, 09:50 UTC",
+          "state",
+          /^pending · expires in [1-7] days?$/,
+          "Reason",
+          "Required. Shown under Invitations with your name and the clock.",
+          "Withdraw the invitation",
+          "Cancel",
+        ],
+        htmlIncludes: ['<nav aria-label="Breadcrumb"', 'name="act" value="withdraw"', "<textarea", 'name="reason"', 'rows="4"', 'maxlength="1000"'],
+        never: HALFORD_ONLY,
+        learn: (html, where) => {
+          const cancel = anchorsOf(html).find(([, text]) => text === "Cancel");
+          assert(cancel?.[0] === `${at("abc-fintech", "C")()}/seats`, `${where}: Cancel leads to ${cancel?.[0]}, not C's seats page`);
+        },
       },
     ],
   },
@@ -1197,33 +1528,10 @@ const ON_B = (row) => new RegExp(`^${literal(B)} · ${row.source.slice(1)}`);
 const STRANGERS_ANY = /^settlements raised by others awaiting your verdict: \d+$/;
 /** An order's own words, as its page's title writes them — once, never in its crumb (desk chore 3 §5; addendum 1). */
 const ORDER_TITLE = "[\\d,]+ tokens? · \\d+ [A-Z][a-z]{2} \\d{4}";
-/** B's Mediate tab, as Priya opens it: the menu, the asset's head, the strip, the tabs. */
-const PRIYA_ON_B = [
-  ...PRIYA_AT_HALFORD(2),
-  B,
-  B_CHAIN_LINE,
-  "Your seats: mediator · auditor",
-  "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-  ...TABS.priyaOnB,
-];
-/** B's strip as its owner reads it (W3): the fixture's three live seats on B, oldest grant first, each with its revoke, then the invite form. */
-const STRIP_B_OWNER = [
-  ...REVOCABLE("Martin H. · mediator · granted by Martin H. · 29 Sep 2026, 09:32 UTC"),
-  ...REVOCABLE("Priya S. · mediator · granted by Martin H. · 29 Sep 2026, 09:34 UTC"),
-  ...REVOCABLE("Priya S. · auditor · granted by Martin H. · 29 Sep 2026, 09:35 UTC"),
-  ...INVITE_FORM,
-];
-/** B's head as its owner reads it on the chain layer (desk chore 4): Desk · 2, B's ancestors as its crumb, its name, its card line, the seats, the strip, the tabs. */
-const MARTIN_ON_B = [
-  ...MARTIN_AT_HALFORD(2),
-  CRUMB(RIVERSIDE),
-  B,
-  B_CHAIN_LINE,
-  "Your seats: mediator",
-  "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
-  ...STRIP_B_OWNER,
-  ...TABS.martinOnB,
-];
+/** B's head as Priya reads it on the chain layer: the menu, the asset's name and card line, the tabs — the seats on a page of their own since desk chore 6. */
+const PRIYA_ON_B = [...PRIYA_AT_HALFORD(2), B, B_CHAIN_LINE, ...TABS.priyaOnB];
+/** B's head as its owner reads it on the chain layer (desk chore 4): Desk · 2, B's ancestors as its crumb, its name, its card line, the tabs. */
+const MARTIN_ON_B = [...MARTIN_AT_HALFORD(2), CRUMB(RIVERSIDE), B, B_CHAIN_LINE, ...TABS.martinOnB];
 /** The chain panel's headings and its agreement (C48), on the Overview since desk chore 4 — the operator's and a seat's alike. */
 const PANEL = ["IDENTITY", "Chain asset id", "SUPPLY, TWICE", "the domain and the chain agree", "THE BURST, AS EVIDENCE", "KEYS AND SEATS", "SERVICE HEALTH", "SETTLEMENTS"];
 /** B's one live offering's version under *Rulesets in use* — the draft tranche pins one too, and a draft is not in use. */
@@ -1290,17 +1598,18 @@ const CHAIN_PEOPLE = [
         name: "07-martin-asset-a-audit-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=audit`,
         status: 200,
-        contains: [A_LINE, "Your seats: issuer · mediator", ...OWNER_TABS(1, 0), "Mediate", "Audit · no seat", DENOMINATED, "Rulesets in use"],
+        contains: [A_LINE, ...OWNER_TABS(1, 0), "Mediate", "Audit · no seat", ROW("Martin H. · you", "issuer · mediator"), DENOMINATED, "Rulesets in use"],
         never: [...ABC_ONLY, CAP_TABLE, "Supply check"],
       },
       // DESK CHORE 4 — B'S OVERVIEW ON THE CHAIN LAYER: the chain panel the
       // Issue tab carried (C48), no Tokenize — B is on chain — and Rulesets in
-      // use, each version a link to its entry in the library.
+      // use, each version a link to its entry in the library. From desk chore
+      // 6 the panel stands in the right cell, beside the Seats card.
       {
         name: "dc4-15-martin-asset-b-overview-panel",
         path: at("halford-demo", "B"),
         status: 200,
-        startsWith: MARTIN_ON_B,
+        startsWith: [...MARTIN_ON_B, ...SEATS_B_MARTIN],
         contains: [...PANEL, DENOMINATED, "Rulesets in use", IN_USE_B],
         anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_B]],
         never: [...ABC_ONLY, 'name="tokenizeAssetId"'],
@@ -1516,7 +1825,7 @@ const CHAIN_PEOPLE = [
         name: "dc4-21-priya-asset-b-overview-panel-no-tokenize",
         path: at("halford-demo", "B"),
         status: 200,
-        startsWith: PRIYA_ON_B,
+        startsWith: [...PRIYA_ON_B, ...SEATS_B_PRIYA],
         contains: [...PANEL, DENOMINATED, "Rulesets in use", IN_USE_B],
         never: [...ABC_ASSETS, 'name="tokenizeAssetId"', "/rulesets#", "Breadcrumb"],
       },
@@ -1673,8 +1982,6 @@ const CHAIN_PEOPLE = [
           ...PRIYA_AT_HALFORD(2),
           B,
           B_CHAIN_LINE,
-          "Your seats: mediator · auditor",
-          "Seats on this asset: Martin H. · mediator · Priya S. · mediator, auditor",
           ...TABS.priyaOnB,
           CAP_TABLE,
           new RegExp(`^as at block ${CURSOR} — the projection's cursor, .+ ago$`),
@@ -1786,8 +2093,6 @@ const CHAIN_PEOPLE = [
           ...TOM_AT_HALFORD,
           A,
           A_LINE,
-          "Your seats: auditor",
-          "Seats on this asset: Martin H. · issuer, mediator · Priya S. · mediator · Tom R. · auditor",
           ...TABS.tomOnA,
           CAP_TABLE,
           NOT_TOKENISED,
@@ -1878,22 +2183,52 @@ async function act(page, { button, reason, note, hours, lands }, where) {
 
 /**
  * ONE FORM, FILLED AND SENT AS A PERSON SENDS IT (desk chore 4): the form
- * whose button reads its name, each field typed, a choice left as the page
- * made it — and the page comes back where the action sends it, with its
- * `?msg=`. The Invitations page's mask exists only after a link is minted, so
- * the picture of it mints one.
+ * whose button reads its name, each field typed, each choice named chosen —
+ * one not named left as the page made it — and the page comes back where the
+ * action sends it. Where it lands is said one of three ways: its `?msg=`
+ * key; a test of the address, where it lands with no key (a withdraw comes
+ * back to the seats page); or `shows`, a status line's words, where the
+ * address does not change at all (an invite comes back to the page it was
+ * sent from — desk chore 6). The Invitations page's mask exists only after a
+ * link is minted, so the picture of it mints one; the seats page's likewise.
  */
-async function submit(page, { fields, button, lands }, where) {
+async function submit(page, { fields, choose = {}, button, lands, shows }, where) {
   const form = page.locator("form", { has: page.locator(`button[type="submit"]:text-is("${button}")`) });
   assert((await form.count()) === 1, `${where}: no single form whose button reads ${button}`);
   for (const [name, value] of Object.entries(fields)) await form.locator(`[name="${name}"]`).fill(value);
-  await Promise.all([
-    page.waitForURL((url) => url.searchParams.get("msg") === lands, { timeout: 15_000 }),
-    form.locator('button[type="submit"]').click(),
-  ]);
+  for (const [name, value] of Object.entries(choose)) await form.locator(`select[name="${name}"]`).selectOption(value);
+  const landed =
+    shows === undefined
+      ? page.waitForURL(typeof lands === "function" ? lands : (url) => url.searchParams.get("msg") === lands, { timeout: 15_000 })
+      : page.getByRole("status").filter({ hasText: shows }).waitFor({ timeout: 15_000 });
+  await Promise.all([landed, form.locator('button[type="submit"]').click()]);
   await page.waitForLoadState("networkidle");
   // The landing's own `<main>`, as `act` waits for it.
   await page.locator("main").waitFor({ timeout: 15_000 });
+}
+
+/**
+ * THE RUN'S SEAT INVITATION, ENDED THROUGH ITS OWN PAGE (desk chore 6). An
+ * invite writes `SeatInvited`, and `events` is append-only, so the run cannot
+ * take back what it made — it withdraws it, as an owner does: the row's
+ * *withdraw*, its page, a reason, the button; back on the seats page, the row
+ * reads withdrawn. Nothing pending is left for the owner's Desk to count.
+ */
+async function withdrawMinted(page, where) {
+  assert(ID.withdrawMinted !== null, `${where}: the run's invitation's withdraw page was not learned from its row`);
+  // IN A PAGE OF ITS OWN, as every picture is taken: the first run sent the seats page on to its withdraw page and
+  // the seats page navigated to itself once more on the way out — the withdraw's navigation was reported interrupted.
+  const own = await page.context().newPage();
+  try {
+    await own.goto(`${ORIGIN}${ID.withdrawMinted}`, { waitUntil: "networkidle" });
+    await submit(own, { fields: { reason: ENDED }, button: "Withdraw the invitation", lands: (url) => url.pathname.endsWith("/seats") }, where);
+    const said = words(await own.locator("body").innerText());
+    const row = `${MINTED_SEAT}\tauditor\twithdrawn by Martin H. — "${ENDED}"`;
+    assert(said.some((line) => line.startsWith(row)), `${where}: the run's invitation does not read withdrawn — the page says ${JSON.stringify(said)}`);
+  } finally {
+    await own.close();
+  }
+  log(`✓ the run's seat invitation withdrawn through its own page — ${MINTED_SEAT}`);
 }
 
 /** The checks every picture passes before it is taken, and the picture. */
@@ -1962,6 +2297,8 @@ const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest(
 let heldCursor = null;
 try {
   mkdirSync(OUT, { recursive: true });
+  // AN ASSET A PICTURE PLANTS, left by a run interrupted before its `finally`, would stand in every owner's menu: removed first, and said.
+  if ((await unplantQuiet()) > 0) log(`removed ${QUIET.name}, left planted by an interrupted run`);
   if (CHAIN_RUN) {
     // THE CURSOR THE AUDIT'S DEFAULT BLOCK READS, planted through the harness — with its refusal of a live gateway.
     heldCursor = await holdCursor({ interpreter: { block: BigInt(CURSOR), at: new Date() } });
@@ -1993,6 +2330,8 @@ try {
     log(`✓ ${person.who} signed in, landed on ${landedPath}`);
 
     for (const shot of person.shots) {
+      // WHAT A PICTURE NEEDS PLANTED FIRST (desk chore 6: an asset nobody holds a seat on), and below, what follows it.
+      await shot.before?.();
       const route = shot.path();
       const page = await context.newPage();
       const response = await page.goto(`${ORIGIN}${route}`, { waitUntil: "networkidle" });
@@ -2035,6 +2374,7 @@ try {
       }
       const file = `${PREFIX}${shot.name}.png`;
       await page.screenshot({ path: path.join(OUT, file), fullPage: true });
+      await shot.after?.(page, at);
       await page.close();
       taken += 1;
       if (shot.refusal) refusals.push({ where: at, status, said: JSON.stringify(lines), file: path.join(OUT, file) });
@@ -2081,6 +2421,11 @@ try {
   await browser?.close();
   shutdown();
   await heldCursor?.release();
+  // …and the asset planted for dc6-09, whatever happened: deleted, and asked for by its id and its name.
+  await unplantQuiet().catch((cause) => {
+    console.error(`✗ ${QUIET.name} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+    process.exitCode = 1;
+  });
   // The stranger — and the tenant sign-in gave them — leave with the run.
   await sweepFixtures({
     url: process.env.MIGRATION_DATABASE_URL,

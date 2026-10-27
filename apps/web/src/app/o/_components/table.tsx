@@ -61,9 +61,15 @@ function drawn(cell: Cell): ReactNode {
  *
  * AN EMPTY LIST DRAWS NO TABLE: the page keeps its one sentence (*No orders
  * yet.*, *None yet.*). No sorting, no paging, no script.
+ *
+ * A TABLE NO COLUMN LABELS IS A LIST OF NAMES, NOT A REGISTER (desk chore 6,
+ * the order §0.1; addendum 1, A1): one condition, here — no `<thead>`, and
+ * its rows unruled and closer (`py-1.5`), as the Overview's Seats card is
+ * drawn. One labelled column is enough to make it a register again.
  */
 export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: readonly TableRow[] }): ReactNode {
   if (rows.length === 0) return null;
+  const labelled = cols.some((col) => col.label !== "");
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
@@ -72,20 +78,22 @@ export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: read
             <col key={index} style={col.width ? { width: `calc(${col.width} + 1rem)` } : undefined} />
           ))}
         </colgroup>
-        <thead>
-          <tr>
-            {cols.map((col, index) => (
-              <th key={index} scope="col" className="border-b border-neutral-300 py-1.5 pr-4 text-left text-xs font-semibold tracking-wide text-neutral-600">
-                {col.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
+        {labelled ? (
+          <thead>
+            <tr>
+              {cols.map((col, index) => (
+                <th key={index} scope="col" className="border-b border-neutral-300 py-1.5 pr-4 text-left text-xs font-semibold tracking-wide text-neutral-600">
+                  {col.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+        ) : null}
         <tbody>
           {rows.map((row) => (
-            <tr key={row.key} className="border-b border-neutral-200">
+            <tr key={row.key} className={labelled ? "border-b border-neutral-200" : undefined}>
               {row.cells.map((cell, index) => (
-                <td key={index} className="py-2 pr-4 align-top tabular-nums">
+                <td key={index} className={`${labelled ? "py-2" : "py-1.5"} pr-4 align-top tabular-nums`}>
                   {drawn(cell)}
                 </td>
               ))}

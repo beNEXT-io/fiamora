@@ -178,6 +178,12 @@ const marked = (html: string) => ({
 });
 /** The working pane: everything after the menu. */
 const pane = (html: string) => html.slice(html.indexOf("</nav>") + "</nav>".length);
+/** An asset's seats page and its two act pages (desk chore 6), as addresses beneath the slug — the ids any of the right shape. */
+const SEATS_PAGES = (assetId: string) => [
+  `assets/${assetId}/seats`,
+  `assets/${assetId}/seats/00000000-0000-4000-8000-000000000000/revoke`,
+  `assets/${assetId}/seats/invitations/00000000-0000-4000-8000-000000000000/withdraw`,
+];
 
 /**
  * THE OWNER'S TREE AT HALFORD (desk chore 4), spelled out in the order a
@@ -284,6 +290,10 @@ describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page be
       back: [legalEntities, walkthrough, W.assets.a.name],
     });
     expect(await marks(`assets/${W.assets.a.id}/offerings/new`)).toEqual({ page: [], back: [legalEntities, walkthrough, W.assets.a.name] });
+    // THE SEATS PAGE AND ITS TWO ACT PAGES (desk chore 6, the order §0.3), beneath the asset's address: the asset bold, a link.
+    for (const page of SEATS_PAGES(W.assets.a.id)) {
+      expect(await marks(page), page).toEqual({ page: [], back: [legalEntities, walkthrough, W.assets.a.name] });
+    }
     expect(await marks("entities/new")).toEqual({ page: [], back: [legalEntities] });
     expect(await marks(`entities/${W.entities.riverside.id}/assets/new`)).toEqual({ page: [], back: [legalEntities, riverside] });
     expect(await marks("rulesets/new")).toEqual({ page: [], back: [rulesets] });
@@ -319,8 +329,9 @@ describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page be
       expect(menu(onB), word).not.toContain(word);
     }
 
-    // BENEATH HER ASSET — an offering's page and an order's, under the asset's address now — her asset's word is bold, a link.
-    for (const page of [`assets/${W.assets.a.id}/offerings/${W.offerings.a.id}`, `assets/${W.assets.a.id}/orders/${W.orders.oA1.id}`]) {
+    // BENEATH HER ASSET — an offering's page and an order's, under the asset's address now — her asset's word is bold, a link;
+    // the seats page and its act pages too (desk chore 6), read as beneath the asset by the pathname alone.
+    for (const page of [`assets/${W.assets.a.id}/offerings/${W.offerings.a.id}`, `assets/${W.assets.a.id}/orders/${W.orders.oA1.id}`, ...SEATS_PAGES(W.assets.a.id)]) {
       const priya = await shell("priya", HALFORD.slug, at(HALFORD.slug, page));
       expect(marked(priya), page).toEqual({ page: [], back: [W.assets.a.name] });
     }

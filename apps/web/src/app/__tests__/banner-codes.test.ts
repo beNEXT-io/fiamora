@@ -93,11 +93,13 @@ const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
  * sentence.
  *
  * THE EIGHTH, AND THE DECISION FOR IT (SPEC-0005 W3; addendum 1, ruling
- * 14): the seat strip's acts — `?msg=${message}` in `actOnSeats`, the same
- * `actions.ts`. The value is typed `SeatMessage`, a key of the strip's own
- * list in `words.ts`, read back by `seatMessageOf` into `SEAT_WORDS`; and
- * `seat-strip.test.tsx` posts each refusal through the action and finds its
- * sentence on the page.
+ * 14; desk chore 6, §3.7): the seats' acts — `?msg=${message}` in
+ * `actOnSeats`, the same `actions.ts`, still ONE emitter: its target decided
+ * before it — the seats page, or for `seat_reason` and `seat_failed` the act
+ * page the form was on. The value is typed `SeatMessage`, a key of the seats'
+ * own list in `words.ts`, read back by `seatMessageOf` into `SEAT_WORDS` on
+ * the seats page and the two act pages; and `seats-page.test.tsx` posts each
+ * refusal through the action and finds its sentence on the page it lands on.
  */
 const EXPECTED_INTERPOLATED = 8;
 

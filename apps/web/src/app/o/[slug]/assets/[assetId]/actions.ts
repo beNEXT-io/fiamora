@@ -35,7 +35,7 @@ import {
   withdrawSeatInvitation,
 } from "@/modules/platform";
 import { renderAttestation } from "../../../_components/attestation-document";
-import { assetPath, entitiesPath, operatorFrom, publishPath } from "../../../_components/operator-form";
+import { assetPath, entitiesPath, operatorFrom, publishPath, revokeSeatPath, seatsPath, withdrawInvitationPath } from "../../../_components/operator-form";
 import type { ActMessage, AuditMessage, SeatMessage } from "../../../_components/words";
 
 /**
@@ -246,25 +246,36 @@ export async function actOnAudit(formData: FormData): Promise<void> {
 }
 
 /**
- * THE SEAT STRIP'S THREE ACTS, POSTED — SPEC-0005 W3 §4.6: invite a
- * professional to a seat on this asset, withdraw a pending invitation, revoke
- * a live seat. One action with an `act`, as the case's and the audit's are.
+ * THE SEATS' THREE ACTS, POSTED — SPEC-0005 W3 §4.6; desk chore 6, §3.7:
+ * invite a professional to a seat on this asset, withdraw a pending or
+ * expired invitation, revoke a live seat. One action with an `act`, as the
+ * case's and the audit's are — its body, its fields and its three platform
+ * calls W3's; what desk chore 6 changed is where it answers.
  *
  * THE OPERATOR FROM THE FORM, PROVEN (`operatorFrom`, desk chore 1's
  * helper): `ownerOrAdminDesk` resolves the slug against the person's own
  * standing and asks for the owner's or an admin's membership there. A person
  * the form does not admit — a seat holder with standing, a stranger, another
- * operator's owner — is sent to this asset's page with the one sentence,
- * where the page's own gate answers a stranger with its 404 (the order §6,
- * click 6). Then the act in `platform`, which reads the asset, the
- * invitation or the seat UNDER THE DESK: another operator's is nothing there
- * — the page again, which refuses it.
+ * operator's owner — is sent to this asset's SEATS PAGE with the one
+ * sentence, which admits a seat holder to read it and answers a stranger
+ * with its 404. Then the act in `platform`, which reads the asset, the
+ * invitation or the seat UNDER THE DESK and, for withdraw and revoke, UNDER
+ * THIS ASSET (addendum 1 §5): another operator's, or another asset's, is
+ * nothing there.
  *
- * NEVER A 500 FOR A REFUSAL: a strip refusal is its key, a malformed field
+ * WHERE IT ANSWERS (§3.7): on the seats page — success with no sentence, the
+ * record itself shows the change (the mask after an invite, the row moved
+ * after the others); every refusal there with its sentence; a `DeskRefusal`
+ * there with none, whose gate answers — save `seat_reason` and `seat_failed`,
+ * which go back to the page the form was on: the revoke page, the withdraw
+ * page, or for an invite the seats page itself. ONE EMITTER, its target
+ * decided before it (`banner-codes.test.ts`'s eighth).
+ *
+ * NEVER A 500 FOR A REFUSAL: a seat refusal is its key, a malformed field
  * `seat_invalid`, a fault `seat_failed` (logged); the redirect decided
  * outside the `try` (CLAUDE.md). After an invite, the link cookie names the
- * invitation, so the page shows its mask once — the token travels nowhere
- * else (addendum 1, ruling 15).
+ * invitation, so the seats page shows its mask once — the token travels
+ * nowhere else (W3 addendum 1, ruling 15).
  */
 const seatFields = z.object({
   slug: z.string().min(1).max(200),
@@ -277,9 +288,9 @@ const seatFields = z.object({
   seatId: z.string().max(64),
 });
 
-/** Where a post the form does not admit is answered: this asset's page, with the one sentence. */
+/** Where a post the form does not admit is answered: this asset's seats page, with the one sentence. */
 const seatRefused = (slug: string, formData: FormData): string =>
-  `/o/${encodeURIComponent(slug)}/assets/${encodeURIComponent(String(formData.get("assetId") ?? ""))}?msg=seat_owner_only`;
+  `${seatsPath(encodeURIComponent(slug), encodeURIComponent(String(formData.get("assetId") ?? "")))}?msg=seat_owner_only`;
 
 export async function actOnSeats(formData: FormData): Promise<void> {
   const session = await getSession();
@@ -301,7 +312,15 @@ export async function actOnSeats(formData: FormData): Promise<void> {
 
   // Decided outside any `try`: the refusal is a redirect, and `redirect()` throws.
   const { desk, slug } = await operatorFrom(formData, session.userId, seatRefused);
-  const page = `/o/${encodeURIComponent(slug)}/assets/${assetId}`;
+  // THE TWO PAGES IT CAN ANSWER ON: the seats page, and the page the form was on — each id encoded, as it came from a form.
+  const at = encodeURIComponent(slug);
+  const seats = seatsPath(at, assetId);
+  const formPage =
+    act === "revoke"
+      ? revokeSeatPath(at, assetId, encodeURIComponent(seatId))
+      : act === "withdraw"
+        ? withdrawInvitationPath(at, assetId, encodeURIComponent(invitationId))
+        : seats;
 
   let message: SeatMessage | null = null;
   let nothingThere = false;
@@ -311,13 +330,13 @@ export async function actOnSeats(formData: FormData): Promise<void> {
       const done = await inviteToSeat(desk, { actorUserId: session.userId, assetId, email, role: role as "issuer" | "mediator" | "auditor" });
       minted = { invitationId: done.invitationId, token: done.token };
     } else if (act === "withdraw") {
-      await withdrawSeatInvitation(desk, { actorUserId: session.userId, invitationId, reason });
+      await withdrawSeatInvitation(desk, { actorUserId: session.userId, assetId, invitationId, reason });
     } else {
-      await revokeSeat(desk, { actorUserId: session.userId, seatId, reason });
+      await revokeSeat(desk, { actorUserId: session.userId, assetId, seatId, reason });
     }
   } catch (cause) {
     if (cause instanceof SeatActRefusal) message = cause.reason === "not-live" ? "seat_not_live" : cause.reason === "not-pending" ? "seat_not_pending" : `seat_${cause.reason}`;
-    // ANOTHER OPERATOR'S ASSET, under this one's slug: nothing there — the page says so in its own way.
+    // ANOTHER OPERATOR'S ASSET, under this one's slug: nothing there — the seats page says so in its own way.
     else if (cause instanceof DeskRefusal) nothingThere = true;
     else if (cause instanceof InvalidRequestError) message = "seat_invalid";
     else {
@@ -326,7 +345,9 @@ export async function actOnSeats(formData: FormData): Promise<void> {
     }
   }
   if (minted) await setSeatLink(minted);
-  redirect(nothingThere || message === null ? page : `${page}?msg=${message}`);
+  // A BLANK REASON, OR A FAULT, BACK TO THE FORM THAT WAS FILLED; everything else on the seats page, where the record shows it.
+  const target = message === "seat_reason" || message === "seat_failed" ? formPage : seats;
+  redirect(nothingThere || message === null ? seats : `${target}?msg=${message}`);
 }
 
 /**

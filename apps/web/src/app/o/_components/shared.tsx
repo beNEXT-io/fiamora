@@ -333,6 +333,38 @@ export function Card({ title, aside, children }: { title: string; aside?: React.
   );
 }
 
+/**
+ * WHAT AN ACT CAME BACK TO, SAID IN ONE LINE (W1; desk chore 6): a
+ * `role="status"` paragraph — the asset page's act and auditor keys, the
+ * seats page's eight and its mask, the act pages' two. Once, here (rule 9):
+ * four pages draw it.
+ */
+export function StatusLine({ children }: { children: React.ReactNode }) {
+  return (
+    <p role="status" className="rounded border border-neutral-300 bg-neutral-50 p-2 text-sm">
+      {children}
+    </p>
+  );
+}
+
+/**
+ * A RECORD, ROW BY ROW (desk chore 5's Terms card; desk chore 6's act pages,
+ * §3.5, §3.6): each key in the column the Terms card measured — `w-28`,
+ * muted — and its value beside it. Once, here (rule 9): three cards read it.
+ */
+export function RecordList({ rows }: { rows: readonly (readonly [string, React.ReactNode])[] }) {
+  return (
+    <dl className="flex flex-col gap-2">
+      {rows.map(([key, value]) => (
+        <div key={key} className="flex gap-4">
+          <dt className="w-28 shrink-0 text-neutral-600">{key}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 /** Shown where a section cannot act yet, instead of a dead form. */
 export function Blocked({ children }: { children: React.ReactNode }) {
   return <p className="rounded bg-neutral-50 p-3 text-sm text-neutral-600">{children}</p>;
@@ -369,6 +401,13 @@ export const cancelClass = "text-sm underline underline-offset-4";
  * form pages read it (rule 9).
  */
 export const formClass = "flex max-w-xl flex-col gap-3";
+/**
+ * A REASON'S FORM, AT ITS CARD'S WIDTH (desk chore 6, §6.6; the order §3): a
+ * reason is prose, not a column of fields, so its field takes the card it
+ * sits in — the revoke and withdraw pages, as drawn. Named beside
+ * `formClass` so `width.test.ts` can tell the two measures apart.
+ */
+export const reasonFormClass = "flex flex-col gap-3";
 
 /**
  * A DEFAULT IS ONLY HONEST WHEN EXACTLY ONE VALID VALUE EXISTS.

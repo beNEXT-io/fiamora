@@ -960,15 +960,25 @@ export async function displayNameOf(userId: string): Promise<string | null> {
  * One read for the desk's new surfaces; the three that predate it
  * (`listAssetSeats`, `caseNames`, `readAudit`) each hold a copy of the same
  * three lines, flagged to converge here (rule 9).
+ *
+ * DESK CHORE 6 (§3.4; the reading's B2, taken): the read is `peopleOf`'s,
+ * which hands back the address beside the name for the seats page that shows
+ * both; this is it, named only — the rule *the display name, else the
+ * address* spelled once, and its eight callers untouched.
  */
 async function peopleNamed(userIds: readonly string[]): Promise<Map<string, string>> {
+  return new Map([...(await peopleOf(userIds))].map(([userId, person]) => [userId, person.name]));
+}
+
+/** People by id: the house's name for each — the display name, else the address — and their address beside it (desk chore 6, §3.4). */
+async function peopleOf(userIds: readonly string[]): Promise<Map<string, { name: string; email: string }>> {
   const wanted = [...new Set(userIds)];
   if (wanted.length === 0) return new Map();
   const rows = await db
     .select({ id: users.id, email: users.email, displayName: users.displayName })
     .from(users)
     .where(inArray(users.id, wanted));
-  return new Map(rows.map((person) => [person.id, person.displayName ?? person.email]));
+  return new Map(rows.map((person) => [person.id, { name: person.displayName ?? person.email, email: person.email }]));
 }
 
 /* ------------------------------------------------------------------ */
@@ -8680,19 +8690,24 @@ const seatEndSchema = z.object({ actorUserId: z.string().uuid(), reason: z.strin
  * (revoke the seat), a withdrawn one is withdrawn — and an id that names no
  * pending row of this operator's is the same answer (`not-pending`), naming
  * nothing.
+ *
+ * THE INVITATION IS THIS ASSET'S (desk chore 6, addendum 1 §5): the act is
+ * posted from an asset's own withdraw page, so the row is ended only under
+ * the asset the post names — one of another asset at the same operator is
+ * nothing here, the same answer, as one of another operator's is.
  */
 export async function withdrawSeatInvitation(
   desk: Desk,
-  request: { actorUserId: string; invitationId: string; reason: string },
+  request: { actorUserId: string; assetId: string; invitationId: string; reason: string },
 ): Promise<void> {
   const tenantId = ownerOrAdminTenant(desk);
-  const input = parse(seatEndSchema.extend({ invitationId: z.string().uuid() }), request);
+  const input = parse(seatEndSchema.extend({ assetId: z.string().uuid(), invitationId: z.string().uuid() }), request);
   const reason = reasonOf(input.reason);
   const [ended] = await withTenant(tenantId, (tx) =>
     tx
       .update(seatInvitations)
       .set({ state: "withdrawn", withdrawnBy: input.actorUserId, withdrawnAt: new Date(), withdrawnReason: reason })
-      .where(and(eq(seatInvitations.id, input.invitationId), eq(seatInvitations.state, "pending")))
+      .where(and(eq(seatInvitations.id, input.invitationId), eq(seatInvitations.assetId, input.assetId), eq(seatInvitations.state, "pending")))
       .returning({ assetId: seatInvitations.assetId }),
   );
   if (!ended) throw new SeatActRefusal("not-pending");
@@ -8714,16 +8729,21 @@ export async function withdrawSeatInvitation(
  * request. A seat no longer live, and a seat of another operator's, are the
  * same answer (`not-live`). An owner may revoke their own seat: seats and
  * memberships are different nouns, and the membership is untouched.
+ *
+ * THE SEAT IS THIS ASSET'S (desk chore 6, addendum 1 §5): posted from an
+ * asset's own revoke page, the seat is ended only under the asset the post
+ * names — a live seat of another asset at the same operator is not live
+ * here, the same answer (`not-live`), as another operator's is.
  */
-export async function revokeSeat(desk: Desk, request: { actorUserId: string; seatId: string; reason: string }): Promise<void> {
+export async function revokeSeat(desk: Desk, request: { actorUserId: string; assetId: string; seatId: string; reason: string }): Promise<void> {
   const tenantId = ownerOrAdminTenant(desk);
-  const input = parse(seatEndSchema.extend({ seatId: z.string().uuid() }), request);
+  const input = parse(seatEndSchema.extend({ assetId: z.string().uuid(), seatId: z.string().uuid() }), request);
   const reason = reasonOf(input.reason);
   const [ended] = await withTenant(tenantId, (tx) =>
     tx
       .update(seats)
       .set({ revokedAt: new Date(), revokedBy: input.actorUserId, note: reason })
-      .where(and(eq(seats.id, input.seatId), isNull(seats.revokedAt)))
+      .where(and(eq(seats.id, input.seatId), eq(seats.assetId, input.assetId), isNull(seats.revokedAt)))
       .returning({ assetId: seats.assetId }),
   );
   if (!ended) throw new SeatActRefusal("not-live");
@@ -8741,6 +8761,8 @@ export async function revokeSeat(desk: Desk, request: { actorUserId: string; sea
 export interface StripSeat {
   seatId: string;
   name: string;
+  /** The person's address, as `users` has it — beside the name on the seats page (desk chore 6, §3.4). */
+  email: string;
   role: SeatRole;
   grantedBy: string;
   grantedAt: Date;
@@ -8768,6 +8790,8 @@ export interface StripInvitation {
 export interface StripRevoked {
   seatId: string;
   name: string;
+  /** The person's address, as `users` has it — beside the name under Revoked seats (desk chore 6, §3.4). */
+  email: string;
   role: SeatRole;
   revokedBy: string;
   revokedAt: Date;
@@ -8787,9 +8811,11 @@ export interface SeatStrip {
  * one by one, oldest grant first; its invitations, oldest first, in their
  * states; its revoked seats, oldest revoke first. Nothing is hidden: the page
  * shows the records to anyone it admits, and the acts to the owner or an
- * admin. People are named as the house names them (`peopleNamed`): the
+ * admin. People are named as the house names them (`peopleOf`): the
  * display name, else the address — an invitee who has never signed in is
- * their address on the row already.
+ * their address on the row already. Since desk chore 6 (§3.4) the seats
+ * page's records — a live seat's and a revoked one's — carry the person's
+ * address beside the name, from the same read.
  */
 export async function readSeatStrip(desk: Desk, assetId: string, now: Date = new Date()): Promise<SeatStrip> {
   const input = parse(deskSchema, desk);
@@ -8813,16 +8839,17 @@ export async function readSeatStrip(desk: Desk, assetId: string, now: Date = new
       .where(eq(seatInvitations.assetId, id))
       .orderBy(asc(seatInvitations.invitedAt), asc(seatInvitations.id)),
   }));
-  const names = await peopleNamed([
+  const people = await peopleOf([
     ...read.seats.flatMap((row) => [row.userId, row.grantedBy, ...(row.revokedBy ? [row.revokedBy] : [])]),
     ...read.invitations.flatMap((row) => [row.invitedBy, ...(row.acceptedBy ? [row.acceptedBy] : []), ...(row.withdrawnBy ? [row.withdrawnBy] : [])]),
   ]);
-  const named = (userId: string): string => {
-    const name = names.get(userId);
+  const person = (userId: string): { name: string; email: string } => {
+    const found = people.get(userId);
     // Unreachable while every column here keeps its FK to `users`: loud, never blank.
-    if (name === undefined) throw new Error("a seat or a seat invitation names a person the identity table does not hold");
-    return name;
+    if (found === undefined) throw new Error("a seat or a seat invitation names a person the identity table does not hold");
+    return found;
   };
+  const named = (userId: string): string => person(userId).name;
   const byClock = <T extends { at: Date; id: string }>(a: T, b: T) => a.at.getTime() - b.at.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   return {
     live: read.seats
@@ -8832,6 +8859,8 @@ export async function readSeatStrip(desk: Desk, assetId: string, now: Date = new
       .map(({ row }) => ({
         seatId: row.id,
         name: named(row.userId),
+        // THE ADDRESS BESIDE THE NAME (desk chore 6, §3.4): the seats page shows both.
+        email: person(row.userId).email,
         role: row.role,
         grantedBy: named(row.grantedBy),
         grantedAt: row.grantedAt,
@@ -8857,6 +8886,8 @@ export async function readSeatStrip(desk: Desk, assetId: string, now: Date = new
       .map(({ row }) => ({
         seatId: row.id,
         name: named(row.userId),
+        // THE ADDRESS BESIDE THE NAME (desk chore 6, §3.4): the seats page shows both.
+        email: person(row.userId).email,
         role: row.role,
         // A seat revoked before W3 may name nobody as its revoker: the address of nobody is said as such.
         revokedBy: row.revokedBy ? named(row.revokedBy) : "—",

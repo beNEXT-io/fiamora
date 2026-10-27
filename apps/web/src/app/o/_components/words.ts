@@ -208,8 +208,6 @@ export const MARKETPLACE_ERRORS = {
 export const ASSET_WORDS = {
   desk: "Desk",
   crumb: "›",
-  yourSeats: "Your seats",
-  seatsOnAsset: "Seats on this asset",
   none: "none",
   noSeat: "no seat",
   // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
@@ -273,23 +271,22 @@ export const INBOX_WORDS = {
  * the asset page, the redeem's five on the chooser (ruling 19).
  */
 export const SEAT_WORDS = {
-  inviteTitle: "invite to a seat on this asset",
+  inviteTitle: "Invite to a seat",
   address: "address",
   role: "role",
-  reason: "reason",
-  invite: "invite",
+  /** The act pages' field's card, and the Revoked seats table's head. */
+  reason: "Reason",
+  invite: "Invite",
   withdraw: "withdraw",
   revoke: "revoke",
-  invitations: "invitations",
-  revoked: "revoked seats",
+  invitations: "Invitations",
+  revoked: "Revoked seats",
   pending: "pending",
   expired: "expired",
   invitedBy: "invited by",
   expiresIn: "expires in",
   acceptedBy: "accepted by",
   withdrawnBy: "withdrawn by",
-  revokedBy: "revoked by",
-  grantedBy: "granted by",
   onAcceptance: "on acceptance",
   /** The link's mask on the strip, for the address it names: `the link, for ⟨address⟩ — shown once`. */
   linkFor: "the link, for",
@@ -297,6 +294,42 @@ export const SEAT_WORDS = {
   showLink: "show the link",
   /** `/o/seat-link`, asked a second time. */
   linkGone: "the link was shown once; it is not shown again",
+  // DESK CHORE 6 — THE SEATS CARD, THE SEATS PAGE AND ITS TWO ACT PAGES (the brief §3.1–§3.6, §3.9).
+  /** The Granted, Revoked and invited cells' join: `by Martin H. · ⟨clock⟩` — the column's head says what happened. */
+  by: "by",
+  /** The Overview's card's title, and an act page's last crumb: the seats page. */
+  seats: "Seats",
+  /** The reader's own row on the card: `Martin H. · you`. */
+  you: "you",
+  /** The card's link, by standing (§6.3): the same page, the acts the operator's alone. */
+  manageSeats: "Manage seats",
+  allSeats: "All seats",
+  /** An asset nobody holds a seat on: the card's sentence, and Live seats'. */
+  noSeats: "No seats yet.",
+  /** The seats page's heading, before the asset's name (`seatsTitle`). */
+  seatsOn: "Seats on",
+  /** The seats page's sentence beneath its heading, for everyone (rule 3, explain at the act). */
+  pageSentence: "Granted and revoked by the operator's owner or an admin; every change keeps who, when and why.",
+  liveSeats: "Live seats",
+  /** Beneath the invite form. */
+  inviteHelper: "The link is shown once to you, here, and sent by hand — no e-mail in M3. A pending invitation runs seven days.",
+  /** The act pages' record cards and their labels — `role` and `address` above serve both. */
+  theSeat: "The seat",
+  theInvitation: "The invitation",
+  person: "person",
+  granted: "granted",
+  invited: "invited",
+  state: "state",
+  /** Both act pages' sentences end so (§3.5, §3.6). */
+  recordKeeps: "The record keeps who, when and why.",
+  revokeTitle: "Revoke a seat",
+  revokePlaceholder: "Why the seat ends — one sentence is enough.",
+  revokeHelper: "Required. Shown under Revoked seats with your name and the clock.",
+  revokeButton: "Revoke the seat",
+  withdrawTitle: "Withdraw an invitation",
+  withdrawPlaceholder: "Why the invitation ends — one sentence is enough.",
+  withdrawHelper: "Required. Shown under Invitations with your name and the clock.",
+  withdrawButton: "Withdraw the invitation",
   // THE STRIP'S REFUSALS (§4.6), on the asset page.
   seat_pending: "an invitation for that address and role is already pending",
   seat_held: "a seat of that role already exists for this address",
@@ -312,6 +345,17 @@ export const SEAT_WORDS = {
   seat_withdrawn: "this invitation was withdrawn",
   seat_expired: "this invitation has expired",
   seat_none: "no invitation is being redeemed",
+} as const;
+
+/**
+ * THE SEATS PAGE'S THREE TABLES' COLUMNS (desk chore 6, §3.3), each table's
+ * heads in its order — the act column unlabelled, holding *revoke* or
+ * *withdraw* for a holder of the operator and nothing for a seat.
+ */
+export const SEAT_COLUMNS = {
+  live: ["Person", "Role", "Granted", ""],
+  invitations: ["Address", "Role", "State", "When", ""],
+  revoked: ["Person", "Role", "Revoked", SEAT_WORDS.reason],
 } as const;
 
 /** The strip's refusals, each the key of its `?msg=` sentence on the asset page (W3 §4.6). */
@@ -347,30 +391,84 @@ function daysLeft(expiresAt: Date, now: Date): string {
   return `${days} day${days === 1 ? "" : "s"}`;
 }
 
-/** A live seat on the strip, as the owner or an admin reads it: who, the role, who granted it — on acceptance where an invitation became it — and when. */
-export function stripSeatLine(seat: StripSeat): string {
-  const granted = `${SEAT_WORDS.grantedBy} ${seat.grantedBy}${seat.onAcceptance ? ` ${SEAT_WORDS.onAcceptance}` : ""}`;
-  return `${seat.name} · ${seat.role} · ${granted} · ${clock(seat.grantedAt)}`;
+// ─── DESK CHORE 6 — the seats' sentences (the brief §3.9) ───
+
+/** The Seats card's row (§3.1), the Overview's: the person — `· you` on the reader's own — and their roles in the roles' order. */
+export function seatsCardRow(seat: AssetSeat, readerUserId: string): { person: string; roles: string } {
+  return {
+    person: seat.userId === readerUserId ? `${seat.name} · ${SEAT_WORDS.you}` : seat.name,
+    roles: ROLE_ORDER.filter((role) => seat.roles.includes(role)).join(" · "),
+  };
 }
 
-/** A seat invitation on the strip, in its state (W3 §4.6; the brief's clicks 3–5). */
-export function stripInvitationLine(invitation: StripInvitation, now: Date): string {
-  const lead = `${invitation.email} · ${invitation.role}`;
+/** The Seats card's link (§3.1, §6.3), to the seats page: *Manage seats* for a holder of the operator, *All seats* for a seat. */
+export function seatsCardLink(holdsOperator: boolean): string {
+  return holdsOperator ? SEAT_WORDS.manageSeats : SEAT_WORDS.allSeats;
+}
+
+/** The seats page's heading (§3.3): *Seats on ⟨the asset⟩*. */
+export function seatsTitle(assetName: string): string {
+  return `${SEAT_WORDS.seatsOn} ${assetName}`;
+}
+
+/** A person on the seats page's tables and the revoke page's record (§3.3): the name and the address — the address alone where the house has no name. */
+export function personCell(name: string, email: string): string {
+  return name === email ? email : `${name} · ${email}`;
+}
+
+/** A live seat's Granted cell (§3.3): by whom and when — *on acceptance* where an invitation became it. */
+export function grantedCell(seat: StripSeat): string {
+  return `${seat.onAcceptance ? SEAT_WORDS.onAcceptance : `${SEAT_WORDS.by} ${seat.grantedBy}`} · ${clock(seat.grantedAt)}`;
+}
+
+/** An invitation's State cell (§3.3): its state with its actor — a pending one's days left. */
+export function invitationStateCell(invitation: StripInvitation, now: Date): string {
   switch (invitation.state) {
     case "pending":
-      return `${lead} · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${clock(invitation.invitedAt)} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
+      return `${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
     case "expired":
-      return `${lead} · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${clock(invitation.invitedAt)}`;
+      return `${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy}`;
     case "accepted":
-      return `${lead} · ${SEAT_WORDS.acceptedBy} ${invitation.acceptedBy ?? "—"} · ${invitation.acceptedAt ? clock(invitation.acceptedAt) : "—"}`;
+      return `${SEAT_WORDS.acceptedBy} ${invitation.acceptedBy ?? "—"}`;
     case "withdrawn":
-      return `${lead} · ${SEAT_WORDS.withdrawnBy} ${invitation.withdrawnBy ?? "—"} · ${invitation.withdrawnAt ? clock(invitation.withdrawnAt) : "—"} — "${invitation.withdrawnReason ?? ""}"`;
+      return `${SEAT_WORDS.withdrawnBy} ${invitation.withdrawnBy ?? "—"}${invitation.withdrawnReason ? ` — "${invitation.withdrawnReason}"` : ""}`;
   }
 }
 
-/** A revoked seat, the strip's history: who, the role, who revoked it and when — and why, where a reason was recorded. */
-export function stripRevokedLine(seat: StripRevoked): string {
-  return `${seat.name} · ${seat.role} · ${SEAT_WORDS.revokedBy} ${seat.revokedBy} · ${clock(seat.revokedAt)}${seat.reason ? ` — "${seat.reason}"` : ""}`;
+/** An invitation's When cell (§3.3, §6.5): the clock of its state's own event — *—* where none is recorded. */
+export function invitationWhen(invitation: StripInvitation): string {
+  const when = invitation.state === "accepted" ? invitation.acceptedAt : invitation.state === "withdrawn" ? invitation.withdrawnAt : invitation.invitedAt;
+  return when ? clock(when) : "—";
+}
+
+/** A revoked seat's Revoked cell (§3.3): by whom and when — *by —* for a seat revoked before W3. */
+export function revokedCell(seat: StripRevoked): string {
+  return `${SEAT_WORDS.by} ${seat.revokedBy} · ${clock(seat.revokedAt)}`;
+}
+
+/** A revoked seat's Reason cell (§3.3): the reason in quotes, or *—* where none was recorded. */
+export function reasonCell(reason: string | null): string {
+  return reason ? `"${reason}"` : "—";
+}
+
+/** The revoke page's sentence beneath its heading (§3.5). */
+export function revokeSentence(seat: StripSeat, assetName: string): string {
+  return `The ${seat.role} seat ${seat.name} holds on ${assetName} ends when you revoke it. ${SEAT_WORDS.recordKeeps}`;
+}
+
+/** The withdraw page's sentence beneath its heading (§3.6). */
+export function withdrawSentence(invitation: StripInvitation, assetName: string): string {
+  return `The invitation to ${invitation.email} for the ${invitation.role} seat on ${assetName} ends when you withdraw it, and its link stops working. ${SEAT_WORDS.recordKeeps}`;
+}
+
+/** The withdraw page's record, *invited* (§3.6): by whom and when — a row §3.9 implies, first in the words table. */
+export function invitedCell(invitation: StripInvitation): string {
+  return `${SEAT_WORDS.by} ${invitation.invitedBy} · ${clock(invitation.invitedAt)}`;
+}
+
+/** The withdraw page's record, *state* (§3.6): *pending · expires in n days*, or *expired* — a row §3.9 implies, first in the words table. */
+export function invitationRecordState(invitation: StripInvitation, now: Date): string {
+  return invitation.state === "expired" ? SEAT_WORDS.expired : `${SEAT_WORDS.pending} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
 }
 
 /** ONE ROW OF THE INBOX (W3 §4.9): the asset's name, then the Mediate tab's own line, word for word — one builder, one set of words. */
@@ -386,7 +484,7 @@ export function inboxInvitationLine(invitation: InboxInvitation, now: Date): str
 /**
  * AN INVESTOR INVITATION ON THE INVITATIONS PAGE (desk chore 4): its venue,
  * its address, and what became of it — in the seat invitations' words
- * (`stripInvitationLine`): *pending*, invited by whom and when, and how long
+ * (`SEAT_WORDS`): *pending*, invited by whom and when, and how long
  * it has left; *expired*, judged against the clock by the rule the redeem
  * refuses by (`judgeExpiry`), never stored; and *redeemed by*, the one state
  * the seats' words lack.
@@ -1050,17 +1148,6 @@ export function cardLine(card: DeskCard): string {
   return `${card.issuerOfRecord} · ${card.instrument} · ${CARD_WORDS.supply} ${card.supply} · ${chain}`;
 }
 
-/** The strip's first line: the person's own roles on this asset, in the roles' order — or none. */
-export function yourSeatsLine(roles: readonly SeatRole[]): string {
-  const held = ROLE_ORDER.filter((role) => roles.includes(role));
-  return `${ASSET_WORDS.yourSeats}: ${held.length > 0 ? held.join(" · ") : ASSET_WORDS.none}`;
-}
-
-/** The strip's second line: every live seat on the asset, oldest grant first — name · roles — or none. */
-export function seatsOnAssetLine(seats: readonly AssetSeat[]): string {
-  const listed = seats.map((seat) => `${seat.name} · ${seat.roles.join(", ")}`);
-  return `${ASSET_WORDS.seatsOnAsset}: ${listed.length > 0 ? listed.join(" · ") : ASSET_WORDS.none}`;
-}
 
 /** Why a ghost is one, in the reader's words — the issuer's tabs, the operator's, a seat's (desk chore 4). */
 const GHOST_WORDS: Record<GhostReason, string> = {
