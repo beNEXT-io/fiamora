@@ -168,7 +168,10 @@
  * *Tokenize* a link in the card's head (was dc6-01); B's Tokenize page; C's
  * Overview in flight, planted for its picture and gone after; B's Overview as
  * Priya, the Terms card with nothing pinned (was dc6-02) — and on the chain
- * run B's Overview as Martin and as Priya (was dc4-15, dc4-21).
+ * run B's Overview as Martin and as Priya (was dc4-15, dc4-21), B's
+ * evidence page with the fixture's burst, and B's card when something needs a
+ * person: a disagreeing supply and a stopped worker, planted for its picture
+ * and put back after it.
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
  * short of the settlements by 200, five evidence steps missing, the sender's
@@ -263,6 +266,20 @@ const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."),
 
 /** C1a's refusal picture, which C1b re-took byte for byte. A drift is printed, not hidden. */
 const REFUSAL_SUM_C1A = "c1e48592b2736cc65c9b403defa3361f547053bb3bc737abcef35cb024ffb1bc";
+
+/**
+ * A CARD'S ONE MEASURE, READ FROM ITS ONE HOME (desk chore 7, R-35; addendum 1,
+ * A8): `cardClass` in `shared.tsx`, never retyped here (rule 15). Every reader
+ * of it renders the constant whole, so a page whose markup carries
+ * `class="<cardClass>"` shows a box at the measure — and the run counts the
+ * pictures that do, rather than a person counting by eye.
+ */
+const CARD_CLASS = (() => {
+  const shared = readFileSync(path.resolve(import.meta.dirname, "..", "src", "app", "o", "_components", "shared.tsx"), "utf8");
+  const found = /^export const cardClass = "([^"]+)";$/m.exec(shared);
+  assert(found, "shared.tsx exports no cardClass — the measure has moved, and this count with it");
+  return found[1];
+})();
 
 const REFUSAL = ["You hold no seat here."];
 /** The operator's own pages' one refusal (desk chore 1, §4.3), as the order has it. */
@@ -1683,6 +1700,101 @@ const B_ON_CHAIN = ON_CHAIN(
   ],
   true,
 );
+
+/**
+ * B'S CARD WHEN SOMETHING NEEDS A PERSON, FOR ITS ONE PICTURE (desk chore 7,
+ * dc7-07; addendum 1, A1 (iii)), planted as `dc6-09` plants QUIET: B's chain
+ * row made to read back a supply the domain disagrees with, and a worker that
+ * reported and then stopped — its heartbeat FIFTEEN MINUTES OLD, past the
+ * card's 120 s and past the ten minutes under which the fixture's guard and
+ * the harness refuse, so a leftover could never refuse either. Both are put
+ * back as soon as the picture is taken — the supply by the row's id, the
+ * worker's row by its instance — and asked for BROADER THAN THE PUT-BACK
+ * (rule 10). A leftover of an interrupted run is put right at the start.
+ *
+ * ONLY ON THE FIXTURE'S OWN B: the watcher bounds its search by each chain
+ * row's read-back supply, so a disagreement planted where a gateway reads the
+ * table is a hazard, not a picture. The plant refuses unless B's chain row is
+ * the fixture's, by its fixed id, and no other asset holds an on-chain id —
+ * the fixture's fifth refusal's own question — besides the harness's refusal
+ * of a live gateway that this run has already passed.
+ */
+const EXCEPTION = { chainRow: "de5cf1a7-0010-4000-8000-000000000001", code: "RIVERB", instance: "shots-dc7-07", block: "2000", reported: "900", minutes: 15 };
+/** The aside, the block it is as of and each finding; the supply row its finding — amber, both. */
+const B_EXCEPTION = ON_CHAIN(
+  `as of block 2,000 · 1 job failing in the operator's queue · no pulse for ${EXCEPTION.minutes} min — is chain-gateway serve running?`,
+  [
+    ["chain asset", /^#\d+ · RIVERB$/],
+    ["supply", "1,000 — the chain reports 900 · a finding: investigate before relying on either number"],
+    ["burst", "complete · 29 Sep 2026, 10:01 UTC"],
+    ["settlements", "6 · 2 settled · 3 pending · 1 reverted"],
+  ],
+  true,
+);
+
+/**
+ * B'S EVIDENCE PAGE AS THE FIXTURE'S CHAIN LAYER READS (desk chore 7, dc7-03;
+ * addendum 1, A1 (i)): a burst step is its name, its block, the block's hash
+ * beneath it, its clock, then its extrinsic and the link to Subscan on one
+ * line — `body`'s text reads the table's stacked cells so; the fixture's
+ * hashes open with its prefix and end with the block. Its events, a line each
+ * beneath the table.
+ */
+const BURST_STEP = (step, block, tail, observed) => [step, block, `block hash 0xde5cf1a7…${tail}`, observed, ROW(`0xde5cf1a7…${tail}`, "subscan")];
+const BURST_EVENTS = (step, event) =>
+  `${step} · Balances(Withdraw, ConfidentialAssets(${event}, Balances(Deposit, TransactionPayment(TransactionFeePaid, System(ExtrinsicSuccess`;
+/** A key's fingerprint, its first four bytes and its last three — read from the fixture's rows, never typed. */
+const KEY = /^0x[0-9a-f]{8}…[0-9a-f]{6}$/;
+/**
+ * A settlement's row: its stored word, the chain's word — blank, since the
+ * fixture's settlements carry no chain status, and the column says nothing
+ * before one — its order and its reference, each as the column shortens it.
+ * The fixture's ids and references differ only in their middles, so every
+ * row's short forms read alike.
+ */
+const EVIDENCE_SETTLEMENT = (status) => ROW(status, "", "de5cf1a7", "0xde5cf1a7…000000");
+
+async function plantException() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `select (select count(*) from chain_assets where id = $1 and code = $2)::int as ours,
+              (select count(*) from chain_assets where on_chain_asset_id is not null and id <> $1)::int as others`,
+      [EXCEPTION.chainRow, EXCEPTION.code],
+    );
+    assert(rows[0].ours === 1, `the chain row of ${B} is not the fixture's ${EXCEPTION.chainRow} — is the fixture's chain layer planted?`);
+    assert(rows[0].others === 0, `${rows[0].others} other asset(s) hold an on-chain id here, so a gateway uses this database — no disagreement is planted where one reads it`);
+    await client.query(`update chain_assets set chain_total_supply = $2 where id = $1`, [EXCEPTION.chainRow, EXCEPTION.reported]);
+    await client.query(
+      `insert into chain_service_status (instance, last_synced_block, root_matches, heartbeat_at, updated_at)
+       values ($1, $2, true, now() - make_interval(mins => $3), now() - make_interval(mins => $3))`,
+      [EXCEPTION.instance, EXCEPTION.block, EXCEPTION.minutes],
+    );
+  });
+  log(`planted the exception on ${B} — the chain reading back ${EXCEPTION.reported}, a worker's heartbeat ${EXCEPTION.minutes} min old — for its one picture`);
+}
+
+/**
+ * Puts B's supply back by its row's id and deletes the worker's row by its
+ * instance; then asks for a disagreeing row of B's by its id, its code or its
+ * asset, and for a worker's row by its instance or its block — broader than
+ * the put-back. Returns what was put right.
+ */
+async function unplantException() {
+  return withDatabase(async (client) => {
+    const supply =
+      (await client.query(`update chain_assets set chain_total_supply = supply where id = $1 and chain_total_supply is distinct from supply`, [EXCEPTION.chainRow]))
+        .rowCount ?? 0;
+    const worker = (await client.query(`delete from chain_service_status where instance = $1`, [EXCEPTION.instance])).rowCount ?? 0;
+    const { rows } = await client.query(
+      `select (select count(*) from chain_assets ca join assets a on a.id = ca.asset_id
+                where (ca.id = $1 or ca.code = $2 or a.name = $3) and ca.chain_total_supply is distinct from ca.supply)::int as supply,
+              (select count(*) from chain_service_status where instance = $4 or last_synced_block = $5)::int as worker`,
+      [EXCEPTION.chainRow, EXCEPTION.code, B, EXCEPTION.instance, EXCEPTION.block],
+    );
+    assert(rows[0].supply === 0 && rows[0].worker === 0, `the exception planted on ${B} outlived its picture: ${JSON.stringify(rows[0])}`);
+    return { supply, worker };
+  });
+}
 /** An order's row on B's Orders tab, a table's (desk chore 5, §3.7): placed, the offering, the investor, the tokens, the amount as the page prints it — a literal, never built here — the stored word. */
 const ORDER_ROW = (offering, tokens, amount, status) => ROW("29 Sep 2026", offering, "tom@halford.demo", `${tokens}`, amount, status);
 /** The same order on its offering's own page, which has no Offering column. */
@@ -1765,6 +1877,74 @@ const CHAIN_PEOPLE = [
           const href = `${at("halford-demo", "B")()}/evidence`;
           assert(anchorsOf(html).some(([h, t]) => h === href && t === "The evidence ›"), `${where}: no link "The evidence ›" to ${href}`);
         },
+      },
+      // DESK CHORE 7 — THE EVIDENCE, A PAGE OF ITS OWN (the brief's dc7-03;
+      // §3.2; addendum 1, A1 (i), A3, §B): what the chain recorded for B, by
+      // the card's link — the crumb to B, the heading naming it, the sentence;
+      // the burst, the fixture's four steps as the drawn table, each line of
+      // its events beneath; the keys, seats and service health; B's
+      // settlements, a row each.
+      {
+        name: "dc7-03-martin-asset-b-evidence",
+        path: () => `${at("halford-demo", "B")()}/evidence`,
+        status: 200,
+        says: [
+          ...MARTIN_AT_HALFORD(2),
+          CRUMB(RIVERSIDE, B),
+          `The evidence for ${B}`,
+          "What the chain recorded for this asset, with full precision, beside what this desk recorded — open any block on Subscan to compare the two.",
+          "The burst",
+          ROW("Step", "Block", "First observed", "Extrinsic"),
+          ...BURST_STEP("register_accounts", "997", "0003e5", "2026-09-29T10:00:15Z"),
+          ...BURST_STEP("create_asset", "998", "0003e6", "2026-09-29T10:00:30Z"),
+          ...BURST_STEP("register_account_assets", "999", "0003e7", "2026-09-29T10:00:45Z"),
+          ...BURST_STEP("mint_asset", "1,000", "0003e8", "2026-09-29T10:01:00Z"),
+          BURST_EVENTS("register_accounts", "AccountRegistered"),
+          BURST_EVENTS("create_asset", "AssetCreated"),
+          BURST_EVENTS("register_account_assets", "AccountAssetRegistered"),
+          BURST_EVENTS("mint_asset", "AssetMinted"),
+          "Keys, seats and service health",
+          "version pair",
+          "not recorded — the service has not reported one yet",
+          "issuer account",
+          KEY,
+          "issuer encryption",
+          KEY,
+          "seat 0",
+          /^mediator \+ auditor · 0x[0-9a-f]{8}…[0-9a-f]{6}$/,
+          "free seats",
+          "1 of 2 free (bring-your-own auditor or regulator)",
+          "worker heartbeat",
+          "not recorded — no worker has ever reported — is `chain-gateway serve` running?",
+          "replica root",
+          "not recorded — the service has not reported on its replica yet",
+          "jobs",
+          "0 queued · 1 failing · nothing queued",
+          "Settlements",
+          ROW("Status", "Chain", "Order", "Reference"),
+          ...["pending", "settled", "settled", "reverted", "pending", "pending"].map(EVIDENCE_SETTLEMENT),
+        ],
+        // EACH STEP'S WITNESS, BY ITS BLOCK NUMBER (PR 10, 3(c)): the link Subscan resolves.
+        anchorsInclude: [997, 998, 999, 1000].map((block) => [`https://polymesh-testnet.subscan.io/block/${block}`, "subscan"]),
+        never: [...ABC_ONLY, 'name="tokenizeAssetId"', "/tokenize"],
+      },
+      // DESK CHORE 7 — THE CARD WHEN SOMETHING NEEDS A PERSON (the brief's
+      // dc7-07; addendum 1, A1 (iii)): B's supply read back as 900 and a
+      // worker whose last pulse was fifteen minutes ago, planted for this
+      // picture and put back after it. The aside the block it is as of, then
+      // each finding, in amber; the supply row its own finding, in amber.
+      {
+        name: "dc7-07-martin-asset-b-overview-exception",
+        path: at("halford-demo", "B"),
+        before: plantException,
+        after: async () => {
+          const put = await unplantException();
+          assert(put.supply === 1 && put.worker === 1, `the exception on ${B} was not the one supply and the one worker put right after its picture: ${JSON.stringify(put)}`);
+          log(`✓ the supply of ${B} put back and the stopped worker's row deleted after its picture — asked for by id, code, asset, instance and block: gone`);
+        },
+        status: 200,
+        startsWith: [...MARTIN_ON_B, ...SEATS_B_MARTIN, ...B_EXCEPTION, ...ASSET_TERMS(RULE(W1_OFFERING))],
+        never: [...ABC_ONLY, 'name="tokenizeAssetId"', "/tokenize"],
       },
       // DESK CHORE 1, clicks 4 and 5, BENEATH THE ASSET SINCE DESK CHORE 4 —
       // on the chain layer, where W1's live offering on B carries Tom's orders:
@@ -2452,6 +2632,9 @@ try {
   if ((await unplantQuiet()) > 0) log(`removed ${QUIET.name}, left planted by an interrupted run`);
   if ((await unplantInFlight()) > 0) log(`removed the chain row planted on ${C}, left by an interrupted run`);
   if (CHAIN_RUN) {
+    // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
+    const put = await unplantException();
+    if (put.supply + put.worker > 0) log(`put right the exception on ${B}, left by an interrupted run: ${JSON.stringify(put)}`);
     // THE CURSOR THE AUDIT'S DEFAULT BLOCK READS, planted through the harness — with its refusal of a live gateway.
     heldCursor = await holdCursor({ interpreter: { block: BigInt(CURSOR), at: new Date() } });
     log(`holding the interpreter's cursor at block ${CURSOR} for the run, through the harness`);
@@ -2462,6 +2645,8 @@ try {
 
   const refusals = [];
   let taken = 0;
+  /** The pictures showing a box at the card's one measure (R-35). */
+  let measured = 0;
 
   for (const person of CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
@@ -2506,6 +2691,7 @@ try {
         await submit(page, shot.submit, at);
       }
       const lines = await check(page, shot, at, shot.act || shot.submit ? undefined : status);
+      const carded = (await page.content()).includes(`class="${CARD_CLASS}"`);
       // THE FILE IS ITS SUM (W2, the brief's click 6): every attestation's file
       // on the page, fetched in this session, its bytes' SHA-256 the one the
       // page prints beside it.
@@ -2529,14 +2715,15 @@ try {
       await shot.after?.(page, at);
       await page.close();
       taken += 1;
+      if (carded) measured += 1;
       if (shot.refusal) refusals.push({ where: at, status, said: JSON.stringify(lines), file: path.join(OUT, file) });
-      log(`✓ ${at} — ${status} — ${lines.slice(0, 4).join(" | ")} → ${SHOWN}/${file}`);
+      log(`✓ ${at} — ${status} — ${lines.slice(0, 4).join(" | ")}${carded ? " [card]" : ""} → ${SHOWN}/${file}`);
     }
     await context.close();
   }
 
   if (CHAIN_RUN) {
-    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — the chain run photographs no refusal\n`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — the chain run photographs no refusal; ${measured} of them show a card at the one measure\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -2563,7 +2750,7 @@ try {
         : `✗ the refusal picture is NOT C1a's (${REFUSAL_SUM_C1A.slice(0, 8)}…) — the one sentence has drifted, or its page has`,
     );
     assert(sum === REFUSAL_SUM_C1A, "the refusal picture differs from C1a's");
-    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/\n`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — ${measured} of them show a card at the one measure\n`);
   }
 } catch (cause) {
   console.error(`\n✗ SHOTS FAILED: ${cause instanceof Error ? cause.message : cause}\n`);
@@ -2578,6 +2765,18 @@ try {
     console.error(`✗ ${QUIET.name} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
     process.exitCode = 1;
   });
+  // …and, as QUIET is (desk chore 7), the chain row planted on C for dc7-06 and B's exception for dc7-07 — a
+  // check that failed between a plant and its picture's `after` leaves nothing for the next run's start to find.
+  await unplantInFlight().catch((cause) => {
+    console.error(`✗ the chain row planted on ${C} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+    process.exitCode = 1;
+  });
+  if (CHAIN_RUN) {
+    await unplantException().catch((cause) => {
+      console.error(`✗ the exception planted on ${B} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+      process.exitCode = 1;
+    });
+  }
   // The stranger — and the tenant sign-in gave them — leave with the run.
   await sweepFixtures({
     url: process.env.MIGRATION_DATABASE_URL,
