@@ -9,7 +9,7 @@ import { ClearFlash } from "../../../../_components/clear-flash";
 import { deskAt, entitiesAt, refusalToNull } from "../../../../_components/offering-desk";
 import { assetPath, entitiesPath, entityPath, revokeSeatPath, withdrawInvitationPath } from "../../../../_components/operator-form";
 import { PageHeader } from "../../../../_components/page-header";
-import { Card, inputClass, submitClass } from "../../../../_components/shared";
+import { Card, StatusLine, inputClass, submitClass } from "../../../../_components/shared";
 import { Table, type TableColumn } from "../../../../_components/table";
 import {
   ISSUER_WORDS,
@@ -137,11 +137,7 @@ export default async function SeatsPage({
       <Suspense fallback={null}>
         <ClearFlash />
       </Suspense>
-      {message ? (
-        <p role="status" className="rounded border border-neutral-300 bg-neutral-50 p-2 text-sm">
-          {SEAT_WORDS[message]}
-        </p>
-      ) : null}
+      {message ? <StatusLine>{SEAT_WORDS[message]}</StatusLine> : null}
 
       <Card title={SEAT_WORDS.liveSeats}>
         {strip.live.length === 0 ? (
@@ -190,12 +186,12 @@ export default async function SeatsPage({
           </form>
           <p className="text-neutral-600">{SEAT_WORDS.inviteHelper}</p>
           {mask ? (
-            <p role="status" className="rounded border border-neutral-300 bg-neutral-50 p-2">
+            <StatusLine>
               {mask}{" "}
               <a href={SEAT_LINK_ROUTE} className="underline underline-offset-4">
                 {SEAT_WORDS.showLink}
               </a>
-            </p>
+            </StatusLine>
           ) : null}
         </Card>
       ) : null}

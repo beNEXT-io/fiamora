@@ -8690,19 +8690,24 @@ const seatEndSchema = z.object({ actorUserId: z.string().uuid(), reason: z.strin
  * (revoke the seat), a withdrawn one is withdrawn — and an id that names no
  * pending row of this operator's is the same answer (`not-pending`), naming
  * nothing.
+ *
+ * THE INVITATION IS THIS ASSET'S (desk chore 6, addendum 1 §5): the act is
+ * posted from an asset's own withdraw page, so the row is ended only under
+ * the asset the post names — one of another asset at the same operator is
+ * nothing here, the same answer, as one of another operator's is.
  */
 export async function withdrawSeatInvitation(
   desk: Desk,
-  request: { actorUserId: string; invitationId: string; reason: string },
+  request: { actorUserId: string; assetId: string; invitationId: string; reason: string },
 ): Promise<void> {
   const tenantId = ownerOrAdminTenant(desk);
-  const input = parse(seatEndSchema.extend({ invitationId: z.string().uuid() }), request);
+  const input = parse(seatEndSchema.extend({ assetId: z.string().uuid(), invitationId: z.string().uuid() }), request);
   const reason = reasonOf(input.reason);
   const [ended] = await withTenant(tenantId, (tx) =>
     tx
       .update(seatInvitations)
       .set({ state: "withdrawn", withdrawnBy: input.actorUserId, withdrawnAt: new Date(), withdrawnReason: reason })
-      .where(and(eq(seatInvitations.id, input.invitationId), eq(seatInvitations.state, "pending")))
+      .where(and(eq(seatInvitations.id, input.invitationId), eq(seatInvitations.assetId, input.assetId), eq(seatInvitations.state, "pending")))
       .returning({ assetId: seatInvitations.assetId }),
   );
   if (!ended) throw new SeatActRefusal("not-pending");
@@ -8724,16 +8729,21 @@ export async function withdrawSeatInvitation(
  * request. A seat no longer live, and a seat of another operator's, are the
  * same answer (`not-live`). An owner may revoke their own seat: seats and
  * memberships are different nouns, and the membership is untouched.
+ *
+ * THE SEAT IS THIS ASSET'S (desk chore 6, addendum 1 §5): posted from an
+ * asset's own revoke page, the seat is ended only under the asset the post
+ * names — a live seat of another asset at the same operator is not live
+ * here, the same answer (`not-live`), as another operator's is.
  */
-export async function revokeSeat(desk: Desk, request: { actorUserId: string; seatId: string; reason: string }): Promise<void> {
+export async function revokeSeat(desk: Desk, request: { actorUserId: string; assetId: string; seatId: string; reason: string }): Promise<void> {
   const tenantId = ownerOrAdminTenant(desk);
-  const input = parse(seatEndSchema.extend({ seatId: z.string().uuid() }), request);
+  const input = parse(seatEndSchema.extend({ assetId: z.string().uuid(), seatId: z.string().uuid() }), request);
   const reason = reasonOf(input.reason);
   const [ended] = await withTenant(tenantId, (tx) =>
     tx
       .update(seats)
       .set({ revokedAt: new Date(), revokedBy: input.actorUserId, note: reason })
-      .where(and(eq(seats.id, input.seatId), isNull(seats.revokedAt)))
+      .where(and(eq(seats.id, input.seatId), eq(seats.assetId, input.assetId), isNull(seats.revokedAt)))
       .returning({ assetId: seats.assetId }),
   );
   if (!ended) throw new SeatActRefusal("not-live");

@@ -49,7 +49,7 @@ import {
   publishPath,
   rulesetsPath,
 } from "../../../_components/operator-form";
-import { Banner, Card, bannerCodeOf, bannerFor } from "../../../_components/shared";
+import { Banner, Card, StatusLine, bannerCodeOf, bannerFor } from "../../../_components/shared";
 import { Table } from "../../../_components/table";
 import {
   ASSET_WORDS,
@@ -376,11 +376,7 @@ export default async function AssetPage({
       </Suspense>
 
       {/* WHAT THE ACT CAME BACK TO (W1), on whichever tab opened: a seat elsewhere on the asset reads its refusal too. */}
-      {message ? (
-        <p role="status" className="rounded border border-neutral-300 bg-neutral-50 p-2 text-sm">
-          {message}
-        </p>
-      ) : null}
+      {message ? <StatusLine>{message}</StatusLine> : null}
 
       <section aria-label="Seats" className="flex flex-col gap-2 rounded border border-neutral-300 p-3 text-sm">
         <p>{yourSeatsLine(asset.roles)}</p>

@@ -6,7 +6,7 @@ import { deskAt, offeringAt, offeringTrail } from "../../../../../_components/of
 import { orderPath, rulesetsPath } from "../../../../../_components/operator-form";
 import { PageHeader } from "../../../../../_components/page-header";
 import { Pill } from "../../../../../_components/pill";
-import { Card } from "../../../../../_components/shared";
+import { Card, RecordList } from "../../../../../_components/shared";
 import { Table } from "../../../../../_components/table";
 import {
   ASSET_WORDS,
@@ -112,14 +112,7 @@ export default async function OfferingOrdersPage({
       <PageHeader crumb={offeringTrail(at, offeringId, "offering")} title={at.offering.name} facts={offeringMeta(offering, at.offering.assetName)} />
 
       <Card title={TABLE_WORDS.termsTitle} aside={<Pill word={offering.status} />}>
-        <dl className="flex flex-col gap-2">
-          {terms.map(([key, value]) => (
-            <div key={key} className="flex gap-4">
-              <dt className="w-28 shrink-0 text-neutral-600">{key}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
+        <RecordList rows={terms} />
       </Card>
 
       <Card title={ASSET_WORDS.tabs.orders} aside={page.rows.length > 0 ? ordersAside(page.rows.length) : null}>

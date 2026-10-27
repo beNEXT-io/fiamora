@@ -24,7 +24,9 @@
  *   (f) Withdraw a pending invitation, revoke a live seat — the owner's or an
  *       admin's, a reason each, an event each. The dead seat is invisible to
  *       `resolveDesk` and gone from `listStanding`; an owner's own seat may
- *       go, and the membership stays.
+ *       go, and the membership stays. Since desk chore 6 (addendum 1 §5)
+ *       each act names its asset, and a row of another asset at the same
+ *       operator is nothing there — refused and untouched, last in the file.
  *
  * Every write is the module's own, read back AS THE OWNER (rule 17: what the
  * database holds is this process's to assert). The constraint proofs — the
@@ -353,7 +355,7 @@ describe("W3 (d), (e), (f) — seat invitations in platform: the mint, the redee
       await expect(redeemSeatInvitation({ token: late.token, userId: PERSON.oli, email: "late@w3-seats.invalid" })).rejects.toMatchObject({ name: "SeatRedeemRefusal", reason: "expired" });
 
       const gone = await mint("martin", ASSET.b, "gone@w3-seats.invalid", "auditor");
-      await withdrawSeatInvitation(await deskOf("martin"), { actorUserId: PERSON.martin, invitationId: gone.invitationId, reason: "sent in error" });
+      await withdrawSeatInvitation(await deskOf("martin"), { actorUserId: PERSON.martin, assetId: ASSET.b, invitationId: gone.invitationId, reason: "sent in error" });
       await expect(redeemSeatInvitation({ token: gone.token, userId: PERSON.oli, email: "gone@w3-seats.invalid" })).rejects.toMatchObject({ name: "SeatRedeemRefusal", reason: "withdrawn" });
 
       await expect(
@@ -381,7 +383,7 @@ describe("W3 (d), (e), (f) — seat invitations in platform: the mint, the redee
   describe("(f) withdraw and revoke", () => {
     it("withdraws a pending invitation with its reason — who, when, why — and its event", async () => {
       const minted = await mint("martin", ASSET.a, "withdrawn@w3-seats.invalid", "mediator");
-      await withdrawSeatInvitation(await deskOf("rae"), { actorUserId: PERSON.rae, invitationId: minted.invitationId, reason: "the engagement fell through" });
+      await withdrawSeatInvitation(await deskOf("rae"), { actorUserId: PERSON.rae, assetId: ASSET.a, invitationId: minted.invitationId, reason: "the engagement fell through" });
       expect(await invitation(minted.invitationId)).toMatchObject({
         state: "withdrawn",
         withdrawn_by: PERSON.rae,
@@ -401,7 +403,7 @@ describe("W3 (d), (e), (f) — seat invitations in platform: the mint, the redee
     it("requires a reason, withdraws only what is pending, and only for the owner or an admin", async () => {
       const minted = await mint("martin", ASSET.a, "unwithdrawn@w3-seats.invalid", "auditor");
       const as = async (person: Person, invitationId: string, reason: string) =>
-        withdrawSeatInvitation(await deskOf(person), { actorUserId: PERSON[person], invitationId, reason });
+        withdrawSeatInvitation(await deskOf(person), { actorUserId: PERSON[person], assetId: ASSET.a, invitationId, reason });
       await expect(as("martin", minted.invitationId, "   ")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "reason" });
       await expect(as("priya", minted.invitationId, "not mine to withdraw")).rejects.toBeInstanceOf(DeskRefusal);
       expect(await invitation(minted.invitationId)).toMatchObject({ state: "pending" });
@@ -413,7 +415,7 @@ describe("W3 (d), (e), (f) — seat invitations in platform: the mint, the redee
 
     it("revokes a live seat with its reason — revoked_at, revoked_by, the note; SeatRevoked — and the seat is dead to resolveDesk and gone from listStanding", async () => {
       expect((await listStanding(PERSON.carl)).operators.map((o) => o.slug)).toEqual([SLUG.halford]);
-      await revokeSeat(await deskOf("martin"), { actorUserId: PERSON.martin, seatId: SEAT.carlA, reason: "engagement ended" });
+      await revokeSeat(await deskOf("martin"), { actorUserId: PERSON.martin, assetId: ASSET.a, seatId: SEAT.carlA, reason: "engagement ended" });
       const { rows } = await owner.query(`select revoked_at, revoked_by, note from seats where id = $1`, [SEAT.carlA]);
       expect(rows).toEqual([{ revoked_at: expect.any(Date), revoked_by: PERSON.martin, note: "engagement ended" }]);
       expect((await eventsOn(`asset:${ASSET.a}`, "SeatRevoked")).filter((e) => e.payload.seatId === SEAT.carlA)).toEqual([
@@ -430,22 +432,42 @@ describe("W3 (d), (e), (f) — seat invitations in platform: the mint, the redee
     });
 
     it("requires a reason, revokes only a live seat of the desk's own operator, and only for the owner or an admin", async () => {
-      const as = async (person: Person, seatId: string, reason: string, slug = SLUG.halford) =>
-        revokeSeat(await deskOf(person, slug), { actorUserId: PERSON[person], seatId, reason });
+      const as = async (person: Person, seatId: string, reason: string, slug = SLUG.halford, assetId: string = ASSET.a) =>
+        revokeSeat(await deskOf(person, slug), { actorUserId: PERSON[person], assetId, seatId, reason });
       await expect(as("martin", SEAT.tomA, "")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "reason" });
       await expect(as("priya", SEAT.tomA, "not mine to revoke")).rejects.toBeInstanceOf(DeskRefusal);
       // Another operator's seat is not live HERE; a revoked one is not live at all.
-      await expect(as("martin", SEAT.adeC, "not ours")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-live" });
+      await expect(as("martin", SEAT.adeC, "not ours", SLUG.halford, ASSET.c)).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-live" });
       await expect(as("martin", SEAT.revokedA, "again")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-live" });
       const { rows } = await owner.query(`select id from seats where id = any($1::uuid[]) and revoked_at is null order by id`, [[SEAT.tomA, SEAT.adeC]]);
       expect(rows.map((row: { id: string }) => row.id)).toEqual([SEAT.tomA, SEAT.adeC].sort());
     });
 
     it("lets an owner revoke their own seat — the membership untouched: seats and memberships are different nouns", async () => {
-      await revokeSeat(await deskOf("martin"), { actorUserId: PERSON.martin, seatId: SEAT.martinA, reason: "handing the issuance on" });
+      await revokeSeat(await deskOf("martin"), { actorUserId: PERSON.martin, assetId: ASSET.a, seatId: SEAT.martinA, reason: "handing the issuance on" });
       const desk = await deskOf("martin");
       expect(desk.membership).toBe("owner");
       expect(desk.seats).toEqual([]);
+    });
+
+    // DESK CHORE 6 (addendum 1 §5): THE THING ACTED ON IS THIS ASSET'S. The acts are posted from an asset's own pages, so
+    // a row of another asset at the same operator — the same authority, the same tenant — is nothing here. Last in the
+    // file: a regression here writes, and no test after it must stand on what it wrote.
+    it("revokes a seat only under its own asset: a live seat of another asset at the same operator is not live here — refused, and untouched", async () => {
+      await expect(
+        revokeSeat(await deskOf("martin"), { actorUserId: PERSON.martin, assetId: ASSET.a, seatId: SEAT.priyaB, reason: "not this asset's" }),
+      ).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-live" });
+      const { rows } = await owner.query(`select revoked_at, revoked_by from seats where id = $1`, [SEAT.priyaB]);
+      expect(rows).toEqual([{ revoked_at: null, revoked_by: null }]);
+    });
+
+    it("withdraws an invitation only under its own asset: a pending one of another asset at the same operator is not pending here — refused, and untouched", async () => {
+      // AN ADDRESS OF ITS OWN (rule 27): (e) leaves elsewhere@ pending on B, and a second mint of it would be refused as pending.
+      const minted = await mint("martin", ASSET.b, "other-asset@w3-seats.invalid", "auditor");
+      await expect(
+        withdrawSeatInvitation(await deskOf("martin"), { actorUserId: PERSON.martin, assetId: ASSET.a, invitationId: minted.invitationId, reason: "not this asset's" }),
+      ).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-pending" });
+      expect(await invitation(minted.invitationId)).toMatchObject({ state: "pending", withdrawn_by: null, withdrawn_reason: null });
     });
   });
 });
