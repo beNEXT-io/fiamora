@@ -127,13 +127,12 @@ export function markupOf(html) {
  * `case=<id>` the markup links, once each, in the order drawn. Not the source:
  * under `next dev` the payload carries the previous request's `searchParams`
  * as debug data, so the decided case's id sat in the Desk's source while no
- * case was listed (desk chore 6's read, 27 October).
- *
- * A THROWING STUB AT COMMIT 1, so the unit that drives it is red for its own
- * reason; commit 2 writes the parse.
+ * case was listed (desk chore 6's read, 27 October). The Desk's rows link a
+ * case as `?tab=mediate&amp;case=<id>`; the parse is the smoke's own, run on
+ * the markup alone.
  */
 export function casesListedOf(html) {
-  throw new Error(`casesListedOf: not written yet (gate chore 3, commit 2) — ${html.length} characters unread`);
+  return [...new Set([...markupOf(html).matchAll(/case=([0-9a-f-]{36})/g)].map((match) => match[1]))];
 }
 
 /**
