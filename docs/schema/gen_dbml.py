@@ -30,7 +30,7 @@ SECURITY = {
  "marketplaces":          dict(born="0000", rls="E+F (0001)", policies=["marketplaces_tenant_isolation", "marketplaces_public_read (0005)"], app="S I U D (0001)", chain="—"),
  "offerings":             dict(born="0000", rls="E+F (0001)", policies=["offerings_tenant_isolation", "offerings_participant_read (0019)"], app="S I U D (0001) — the mediator requirement's two columns frozen once published, and a published offering never back to draft, by trigger (0058)", chain="—"),
  "events":                dict(born="0000", rls="E+F (0001)", policies=["events_tenant_isolation"], app="S I (0001) — append-only by grant", chain="—"),
- "rulesets":              dict(born="0000", rls="E+F (0001)", policies=["rulesets_tenant_isolation"], app="S I U D (0001)", chain="—"),
+ "rulesets":              dict(born="0000", rls="E+F (0001)", policies=["rulesets_tenant_isolation"], app="S I (0001; UPDATE, DELETE revoked 0061), and U of status alone (0061) — archive and unarchive (R-31): never the version, the definition or the label", chain="—"),
  "legal_entities":        dict(born="0007", rls="E+F (0007)", policies=["legal_entities_tenant_isolation"], app="S I U D (0007)", chain="—"),
  "assets":                dict(born="0007", rls="E+F (0007)", policies=["assets_tenant_isolation", "assets_participant_read (0019)"], app="S I U D (0007)", chain="—"),
  "invitations":           dict(born="0016", rls="E+F (0016)", policies=["invitations_tenant_isolation", "invitations_token_read (0016)"], app="S I U D (0016)", chain="—"),

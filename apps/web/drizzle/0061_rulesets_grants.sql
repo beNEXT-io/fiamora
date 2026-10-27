@@ -1,0 +1,45 @@
+-- SPEC-0005 gate chore 3 (R-31) — `rulesets` loses DELETE, and keeps UPDATE on `status` alone.
+--
+-- Custom, because drizzle expresses no grants — same reason 0001 owns the whole
+-- security posture and `schema.ts` stays tables-only.
+--
+-- ---------------------------------------------------------------------------
+-- WHAT WAS WRONG
+--
+-- A ruleset is a shelf, not a bin. The code compiles a version, archives it and
+-- unarchives it, and nothing else: `setRulesetStatus` sets `status` and no other
+-- column, a label is written once at compile, and version resolution never
+-- filters by status — so an offering stays pinned to its version, and a verdict
+-- that cites one stays answerable, for as long as the record is kept.
+--
+-- The grant underneath was 0001 §2's line, the one every table got: SELECT,
+-- INSERT, UPDATE, DELETE. So the runtime role could delete a version an offering
+-- is pinned to and a verdict cites, or rewrite a version's definition under the
+-- verdicts already judged against it — while `verdicts`, `events`,
+-- `ledger_entries` and the desk's records hold SELECT and INSERT alone. Nothing
+-- in the application ever issued either statement; the grant made both possible
+-- (the founder's question on tamper-proofness, decisions record item 63; R-31).
+--
+-- ---------------------------------------------------------------------------
+-- WHAT IT IS NOW
+--
+-- SELECT and INSERT on the table, as before; UPDATE of `status` alone, by a
+-- column grant, which is what archive and unarchive need; no DELETE. The brief's
+-- "status and label" came from its intent rather than the tree, which writes
+-- `label` once and never again (gate chore 3, addendum 1, A4): a chore that edits
+-- a label grants it then.
+--
+-- The table's UPDATE is revoked before the column's is granted: revoking a
+-- table's privilege revokes its columns' too, so the other order would grant and
+-- then take away. Every other writer of `rulesets` is the owner — the suites'
+-- cleanups, the fixture, the sweep — and keeps its rights. No row is touched, and
+-- a migration that grants back reverses this.
+--
+-- `security-substrate.test.ts` pins it in `seat_invitations`' shape: the table's
+-- grants, the column census asserted whole, the privileges asked and never
+-- attempted (rule 3).
+-- ---------------------------------------------------------------------------
+
+REVOKE DELETE ON rulesets FROM fiamora_app;--> statement-breakpoint
+REVOKE UPDATE ON rulesets FROM fiamora_app;--> statement-breakpoint
+GRANT UPDATE (status) ON rulesets TO fiamora_app;
