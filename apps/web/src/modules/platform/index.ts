@@ -7167,7 +7167,7 @@ export interface OwnHolding {
  * its offering is paused.
  *
  * The chain code is deliberately not here: it is the operator's identifier
- * (`chain-panel.tsx` renders it) and the investor's page names the asset as
+ * (the operator's On chain card names it) and the investor's page names the asset as
  * the offering did. Every name resolves — `chain_assets` carries a same-tenant
  * FK to `assets` — and a position without one is a halt, not a blank.
  */
@@ -7236,13 +7236,29 @@ export async function countOrdersForAsset(tenantId: string, assetId: string): Pr
 /**
  * EVERY ORDER ID OF AN ASSET, across all its offerings (SPEC-0005 desk chore
  * 7; addendum 1, A7): what the On chain card and the evidence page hand the
- * chain seam for the asset's settlements — ids only, never cut. Commit 1's
- * stub, with its real signature: the read arrives at commit 3.
+ * chain seam for the asset's settlements — ids only, NEVER CUT. The chain
+ * panel was fed the Orders tab's pages, each offering's newest fifty, so an
+ * asset past fifty orders on an offering had its oldest settlements silently
+ * missing from the panel; the card turns them into a count, which a page may
+ * not shorten. The Orders tab keeps its page and says its cut.
+ *
+ * THE TENANT IS THE DESK'S, as `countOrdersForAsset`'s is, and the asset is
+ * the JOIN's condition: a sibling asset's orders in the same tenant are rows
+ * under this context and must not be read (the test plants one first); another
+ * operator's are not rows here at all (the policy). Oldest first, then by id.
  */
 export async function listOrderIdsForAsset(tenantId: string, assetId: string): Promise<string[]> {
-  void tenantId;
-  void assetId;
-  throw new Error("desk chore 7: listOrderIdsForAsset arrives at commit 3");
+  const tenant = parse(z.string().uuid(), tenantId);
+  const asset = parse(z.string().uuid(), assetId);
+  const rows = await withTenant(tenant, (tx) =>
+    tx
+      .select({ id: orders.id })
+      .from(orders)
+      .innerJoin(offerings, and(eq(offerings.tenantId, orders.tenantId), eq(offerings.id, orders.offeringId)))
+      .where(and(eq(orders.tenantId, tenant), eq(offerings.assetId, asset)))
+      .orderBy(asc(orders.createdAt), asc(orders.id)),
+  );
+  return rows.map((row) => row.id);
 }
 
 /**

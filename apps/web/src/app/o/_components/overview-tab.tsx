@@ -1,17 +1,7 @@
-import type { ChainPanelView } from "@/modules/chain";
-import { ChainPanel } from "./chain-panel";
+import { OnChainCard } from "./on-chain-card";
 import { Card } from "./shared";
 import { Table, type TableColumn } from "./table";
-import { ASSET_WORDS, ISSUER_WORDS, SEAT_WORDS } from "./words";
-
-/** The Tokenize form's facts: the act, the operator and the asset for its hidden fields, and the whole supply shown. */
-export interface TokenizeView {
-  action: (formData: FormData) => Promise<void>;
-  slug: string;
-  assetId: string;
-  /** The declared supply, formatted — shown, never typed (ruling 21). */
-  supply: string;
-}
+import { ASSET_WORDS, ISSUER_WORDS, SEAT_WORDS, type OnChainCardView } from "./words";
 
 /** The Overview's Seats card (desk chore 6, §3.1), all finished words: a row per person — the person, the roles — and the link to the seats page. */
 export interface SeatsCardView {
@@ -36,24 +26,16 @@ export interface RulesetInUseView {
  *   FIRST, A ROW OF TWO (desk chore 6, §3.1, §6.1): the SEATS CARD in the
  *   left cell — one row per person, the person muted and their roles, with
  *   *Manage seats* or *All seats* in its head to the seats page, *No seats
- *   yet.* where nobody holds one — and in the right cell what follows here,
- *   exactly as before. The two columns stand for every reader, the right
- *   cell empty where nothing is in it (addendum 1, A4); chore 7 fills it for
- *   everyone. The cells sit the drawing's 20 px apart (`gap-5`), aligned to
- *   the row's top, each its own height (`items-start`): the drawing's two
- *   cards share a top and not a bottom, and a stretched row drew the Seats
- *   card the chain panel's full height.
- *
- *   THE CHAIN PANEL (C48) where the asset is tokenised — for a seat as for the
- *   operator: supply, the burst's evidence and service health are
- *   professionals' facts (rule 12's line is the investor's).
- *
- *   FOR A HOLDER OF THE OPERATOR, where the asset is not on chain: the
- *   TOKENIZE form where it has no chain row at all, the whole supply shown and
- *   not typed (ruling 21) — or, while a burst is in flight, the watcher's own
- *   word for where it got to (*tokenizing — creating*), never a second
- *   Tokenize mid-burst. A seat sees neither: nobody who is not the operator
- *   sees a form that writes.
+ *   yet.* where nobody holds one — and in the right cell THE ON CHAIN CARD
+ *   (desk chore 7, §3.1), for everyone the page admits: on chain, four rows
+ *   and the evidence one step away; not tokenised, one row and — for a holder
+ *   of the operator — *Tokenize*, a link to the act's own page; in flight, the
+ *   burst's own word, never a Tokenize mid-burst. The right cell is never
+ *   empty (chore 6's addendum 1, A4, closed). The cells sit the drawing's 20
+ *   px apart (`gap-5`), aligned to the row's top, each its own height
+ *   (`items-start`): the drawing's two cards share a top and not a bottom.
+ *   Supply, the burst and the service are professionals' facts, a seat's as
+ *   the operator's (rule 12's line is the investor's); no form here writes.
  *
  *   THE ASSET'S DENOMINATION (addendum 3), for everyone the page admits,
  *   beneath the panel or the form: the currency every offering of it must be
@@ -67,16 +49,13 @@ export interface RulesetInUseView {
  * Handed finished words and the act (rule 19): the translation is the page's.
  */
 export function OverviewTab({
-  panel,
-  tokenize,
-  inFlight,
+  onChain,
   denomination,
   rulesetsInUse,
   seats,
 }: {
-  panel: ChainPanelView | null;
-  tokenize: TokenizeView | null;
-  inFlight: string | null;
+  /** The On chain card's aside, rows and link, finished on the server (rule 19). */
+  onChain: OnChainCardView;
   /** `denominationLine` of the asset's own currency, finished on the server. */
   denomination: string;
   rulesetsInUse: readonly RulesetInUseView[];
@@ -101,27 +80,7 @@ export function OverviewTab({
             <Table cols={SEATS_CARD} rows={seats.rows.map((row) => ({ key: row.key, cells: [{ muted: row.person }, row.roles] }))} />
           )}
         </Card>
-        <div className="flex flex-col gap-3">
-          {panel ? <ChainPanel panel={panel} /> : null}
-          {tokenize ? (
-            <form action={tokenize.action} className="flex w-full items-baseline gap-2">
-              {/* EVERY VALUE FROM THE FORM, never closed over (Framework traps).
-                  NAMED `tokenizeAssetId`, as it always was: a field name is part of
-                  the page's namespace, and the harness selects by it. */}
-              <input type="hidden" name="slug" value={tokenize.slug} />
-              <input type="hidden" name="tokenizeAssetId" value={tokenize.assetId} />
-              <span className="text-xs text-neutral-500">Tokenize</span>
-              <span className="font-mono text-xs text-neutral-900" data-testid={`tokenize-supply-${tokenize.assetId}`}>
-                {tokenize.supply}
-              </span>
-              <span className="text-xs text-neutral-500">tokens</span>
-              <button type="submit" className="rounded bg-neutral-900 px-3 py-1 text-xs text-white">
-                Tokenize
-              </button>
-            </form>
-          ) : null}
-          {inFlight ? <p className="text-xs text-neutral-600">{inFlight}</p> : null}
-        </div>
+        <OnChainCard view={onChain} />
       </div>
       <p className="text-neutral-600">{denomination}</p>
 

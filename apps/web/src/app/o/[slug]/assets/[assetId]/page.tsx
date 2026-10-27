@@ -17,6 +17,7 @@ import {
   listJudgedExternal,
   listMarketplaces,
   listMediationQueue,
+  listOrderIdsForAsset,
   listOrdersForOffering,
   ownsOrAdministers,
   readAudit,
@@ -25,7 +26,7 @@ import {
   resolveAsset,
   tabsFor,
 } from "@/modules/platform";
-import { actOnAudit, actOnCase, refuseSettlement, tokenizeAsset } from "./actions";
+import { actOnAudit, actOnCase, refuseSettlement } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { ClearFlash } from "../../../_components/clear-flash";
 import { IngestedSection } from "../../../_components/ingested-section";
@@ -38,6 +39,7 @@ import {
   assetPath,
   entitiesPath,
   entityPath,
+  evidencePath,
   newMarketplacePath,
   newOfferingPath,
   newRulesetPath,
@@ -46,6 +48,7 @@ import {
   publishPath,
   rulesetsPath,
   seatsPath,
+  tokenizePath,
 } from "../../../_components/operator-form";
 import { Banner, Card, StatusLine, bannerCodeOf, bannerFor } from "../../../_components/shared";
 import { Table } from "../../../_components/table";
@@ -66,6 +69,9 @@ import {
   ordersCutLine,
   queueRowLine,
   denominationLine,
+  onChainCardView,
+  type OnChainCardInput,
+  type OnChainCardView,
   rulesetInUseLine,
   seatsCardLink,
   seatsCardRow,
@@ -85,8 +91,10 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * an admin; Mediate and Audit by their seats — each a ghost saying why where
  * it is not live, and every ghost always in the row: the drawing has no
  * toggle (desk chore 5, addendum 3). The Overview carries, first, a row of
- * two: the Seats card, and the chain panel, Tokenize or the burst's word for
- * a holder of the operator; beneath it the denomination and *Rulesets in
+ * two: the Seats card, and the On chain card (desk chore 7) — on chain, the
+ * asset's four rows and the evidence one step away; not tokenised, the
+ * holder's *Tokenize*, a link to the act's own page; in flight, the burst's
+ * word; beneath it the denomination and *Rulesets in
  * use*; the Offerings tab the asset's offerings,
  * the publish form on a draft and *New offering* for a holder; the Orders
  * tab every order across the offerings, newest first; the Settlements tab
@@ -134,11 +142,14 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * words are finished on the server (`_components/words.ts`, rule 19), so
  * only the reader's line crosses to the markup.
  *
- * THE CHAIN PANEL IS FED AS THE ISSUANCE PAGE FED IT —
- * `chainPanelFor({tenantId, assetId}, totalSupply, legalEntityId, orders)`,
- * the orders from `listOrdersForOffering` over this asset's offerings — and
- * only when the Overview is open and the asset is tokenised; each tab's reads
- * run only when that tab is open: a read nothing renders is a read that
+ * THE ON CHAIN CARD IS FED AS THE PANEL WAS, AND WHOLE (desk chore 7;
+ * addendum 1, A7) — `chainPanelFor({tenantId, assetId}, totalSupply,
+ * legalEntityId, orders)`, the orders EVERY ONE OF THE ASSET'S
+ * (`listOrderIdsForAsset`), never the Orders tab's pages, which drop an
+ * offering's oldest past fifty from a count that may not be short — and only
+ * when the Overview is open and the asset is on chain. In flight, the chain
+ * row and the service's health, for everyone the page admits (A6). Each tab's
+ * reads run only when that tab is open: a read nothing renders is a read that
  * should not run.
  *
  * Rendered on demand, never prerendered: it is one person's view of one
@@ -275,34 +286,41 @@ export default async function AssetPage({
   const banner = bannerCodeOf(msg);
   const pageWide = banner === "failed" || banner === "no_tenant" ? banner : undefined;
 
-  // THE ORDERS THIS ASSET'S OFFERINGS HAVE PRODUCED — the Overview's panel's
-  // and the Orders tab's — resolved here because `orders` and `offerings` are
-  // `platform`'s and the chain seam may not read them (PR 7b).
+  // THE ORDERS TAB'S PAGES — each offering's newest, the cut said beneath the table. The On chain card reads every
+  // order id of the asset instead (desk chore 7, A7): a count may not be cut.
   const orderPages =
-    (open === "overview" && asset.chain) || open === "orders"
+    open === "orders"
       ? await Promise.all(offerings.map(async (offering) => ({ offering, page: await listOrdersForOffering(desk.tenantId, offering.id) })))
       : [];
 
-  // THE OVERVIEW: the panel where tokenised; for a holder, Tokenize or the burst's own word; Rulesets in use.
-  let panel: ChainPanelView | null = null;
-  let tokenizeOpen = false;
-  let inFlight: string | null = null;
+  // THE OVERVIEW: the On chain card — on chain, not tokenised or in flight (desk chore 7, §3.1); Rulesets in use.
+  let onChain: OnChainCardView | null = null;
   let rulesetsInUse: { text: string; href: string | null }[] = [];
   if (open === "overview") {
     const seam = new ChainSeam();
+    let panel: ChainPanelView | null = null;
+    let inFlight: OnChainCardInput["inFlight"] = null;
     if (asset.chain) {
       panel = await seam.chainPanelFor(
         { tenantId: desk.tenantId, assetId: asset.assetId },
         asset.totalSupply,
         asset.legalEntityId,
-        orderPages.flatMap(({ page }) => page.rows.map((row) => row.id)),
+        await listOrderIdsForAsset(desk.tenantId, asset.assetId),
       );
-    } else if (holdsOperator) {
-      // WHAT THE WATCHER HAS WRITTEN (C25): a chain row without its id is a burst in flight.
-      const row = (await seam.chainAssetsByAsset(desk.tenantId)).get(asset.assetId);
-      tokenizeOpen = row === undefined;
-      inFlight = row ? `tokenizing — ${row.burstState}` : null;
+    } else {
+      // WHAT THE WATCHER HAS WRITTEN (C25): a chain row without its id is a burst in flight — its word and the
+      // service's findings, for everyone the page admits (A6): a stopped worker mid-burst needs a person.
+      const row = await seam.chainAssetFor({ tenantId: desk.tenantId, assetId: asset.assetId });
+      if (row) inFlight = { burstState: row.burstState, health: await seam.serviceHealth(desk.tenantId) };
     }
+    onChain = onChainCardView({
+      panel,
+      inFlight,
+      holdsOperator,
+      tokenizeHref: tokenizePath(operator.slug, asset.assetId),
+      evidenceHref: evidencePath(operator.slug, asset.assetId),
+      now,
+    });
     // EACH VERSION THIS ASSET'S LIVE OFFERINGS PIN, in the order they first appear, its label from the library.
     const pinned = new Map<string, string[]>();
     for (const offering of offerings) {
@@ -388,17 +406,11 @@ export default async function AssetPage({
         </ul>
       </nav>
 
-      {open === "overview" ? (
+      {open === "overview" && onChain ? (
         <>
           <Banner code={bannerFor(banner, "asset_") ?? pageWide} />
           <OverviewTab
-            panel={panel}
-            tokenize={
-              tokenizeOpen
-                ? { action: tokenizeAsset, slug: operator.slug, assetId: asset.assetId, supply: asset.totalSupply.toLocaleString("en-GB") }
-                : null
-            }
-            inFlight={inFlight}
+            onChain={onChain}
             denomination={denominationLine(asset.denominationCurrency)}
             rulesetsInUse={rulesetsInUse}
             seats={{

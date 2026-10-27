@@ -18,9 +18,9 @@
  *
  * THE PAIRS THAT DIVERGE (rule 20): the issuer has no display name and the
  * mediator has one, so the strip's fallback to the address is proven both
- * ways; B is tokenised, A is not, and C's burst is in flight, so the chain
- * panel, the Tokenize form and *tokenizing — creating* are each proven where
- * the others are absent; A's offerings are live and pinned to two versions,
+ * ways; B is tokenised, A is not, and C's burst is in flight, so the On
+ * chain card's three states — on chain, *Tokenize*, *tokenizing — creating* —
+ * are each proven where the others are absent; A's offerings are live and pinned to two versions,
  * one labelled and one not, B's and C's are drafts, so a list that read a
  * sibling's row would say so.
  *

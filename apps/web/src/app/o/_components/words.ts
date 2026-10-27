@@ -1924,8 +1924,8 @@ export const TOKENIZE_WORDS = {
 } as const;
 
 /**
- * THE SERVICE'S THREE NUMBERS, the panel's own (`chain-panel.tsx` until
- * desk chore 7): a pulse older than 120 s is stale — generous against a 5 s
+ * THE SERVICE'S THREE NUMBERS, the chain panel's own until desk chore 7
+ * retired it: a pulse older than 120 s is stale — generous against a 5 s
  * beat, so a worker busy mid-burst is not cried wolf over (R-9) — and a
  * curve-tree root perishes after 48 h for an account, 24 h for an asset (C31).
  */
