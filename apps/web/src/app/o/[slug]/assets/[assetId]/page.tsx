@@ -9,7 +9,6 @@ import { ChainSeam, type ChainPanelView } from "@/modules/chain";
 import { listRulesets } from "@/modules/compliance";
 import {
   type AssetTabId,
-  DeskRefusal,
   ORDER_PAGE_SIZE,
   countOrdersForAsset,
   listAssetOfferings,
@@ -33,7 +32,7 @@ import { actOnAudit, actOnCase, actOnSeats, refuseSettlement, tokenizeAsset } fr
 import { AuditTab } from "../../../_components/audit-tab";
 import { ClearFlash } from "../../../_components/clear-flash";
 import { IngestedSection } from "../../../_components/ingested-section";
-import { deskAt, entitiesAt } from "../../../_components/offering-desk";
+import { deskAt, entitiesAt, refusalToNull } from "../../../_components/offering-desk";
 import { OfferingsTab } from "../../../_components/offerings-tab";
 import { OverviewTab } from "../../../_components/overview-tab";
 import { PageHeader } from "../../../_components/page-header";
@@ -184,12 +183,6 @@ const assetSearchParams = z.object({
 
 /** `?block=` as a block, or null for anything that is not one. */
 const blockOf = (value: string | undefined): bigint | null => (value && /^\d{1,19}$/.test(value) ? BigInt(value) : null);
-
-/** A refusal is an answer, not a fault: it becomes the 404. Anything else is rethrown. */
-const refusalToNull = (cause: unknown): null => {
-  if (cause instanceof DeskRefusal) return null;
-  throw cause;
-};
 
 export default async function AssetPage({
   params,

@@ -37,12 +37,18 @@ import { ISSUER_WORDS } from "./words";
  * stays free of React, and the actions call `resolveDesk` themselves, where
  * there is no render to share.
  */
-export const deskAt = cache(async (userId: string, slug: string): Promise<Desk | null> =>
-  resolveDesk(userId, slug).catch((cause: unknown) => {
-    if (cause instanceof DeskRefusal) return null;
-    throw cause;
-  }),
-);
+export const deskAt = cache(async (userId: string, slug: string): Promise<Desk | null> => resolveDesk(userId, slug).catch(refusalToNull));
+
+/**
+ * A REFUSAL IS AN ANSWER, NOT A FAULT: it becomes the page's one 404 — and
+ * anything else is rethrown. Spelled once (desk chore 6; rule 9): the desk's
+ * read above, the asset page's and the seats page's reads of the asset and
+ * the tabs' records.
+ */
+export function refusalToNull(cause: unknown): null {
+  if (cause instanceof DeskRefusal) return null;
+  throw cause;
+}
 
 /**
  * THE PERSON'S STANDING, ONCE PER REQUEST (desk chore 3, §1): the profile
