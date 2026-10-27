@@ -82,7 +82,6 @@ import {
   requirementLine,
   revokedCell,
   revokeSentence,
-  rulesetInUseLine,
   rulesRow,
   seatLinkMask,
   seatsCardLink,
@@ -192,11 +191,12 @@ describe("the helpers (§3.2)", () => {
     expect(tokensWords(tokens)).toBe(said);
   });
 
-  it("rulesetInUseLine names its offerings through listOf (§3.2) — the Overview's Rulesets in use", () => {
-    expect(rulesetInUseLine("Professional", "2026-09-29.1", ["Tranche 1"])).toBe("Professional · 2026-09-29.1 — Tranche 1");
-    expect(rulesetInUseLine(null, "2026-09-29.1", ["Tranche 1", "Series A"])).toBe(`${ISSUER_WORDS.unlabelled} · 2026-09-29.1 — Tranche 1 and Series A`);
-    expect(rulesetInUseLine("Professional", "2026-09-29.1", ["Tranche 1", "Series A", "Series B"])).toBe(
-      "Professional · 2026-09-29.1 — Tranche 1, Series A and Series B",
+  it("rulesRow names its offerings through listOf (§3.2) — the Terms card's rules, where the Overview's Rulesets in use was (desk chore 7)", () => {
+    const applies = (names: string[]) => rulesRow("Professional", "2026-09-29.1", names).explainer;
+    expect(applies(["Tranche 1"])).toBe("applies to Tranche 1 — who may invest, and how much, on every subscription");
+    expect(applies(["Tranche 1", "Series A"])).toBe("applies to Tranche 1 and Series A — who may invest, and how much, on every subscription");
+    expect(applies(["Tranche 1", "Series A", "Series B"])).toBe(
+      "applies to Tranche 1, Series A and Series B — who may invest, and how much, on every subscription",
     );
   });
 

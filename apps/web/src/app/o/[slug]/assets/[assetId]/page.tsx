@@ -68,11 +68,11 @@ import {
   orderCells,
   ordersCutLine,
   queueRowLine,
-  denominationLine,
   onChainCardView,
   type OnChainCardInput,
   type OnChainCardView,
-  rulesetInUseLine,
+  termsCardView,
+  type TermsCardView,
   seatsCardLink,
   seatsCardRow,
   tabLabel,
@@ -94,8 +94,8 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * two: the Seats card, and the On chain card (desk chore 7) — on chain, the
  * asset's four rows and the evidence one step away; not tokenised, the
  * holder's *Tokenize*, a link to the act's own page; in flight, the burst's
- * word; beneath it the denomination and *Rulesets in
- * use*; the Offerings tab the asset's offerings,
+ * word; beneath it the Terms card — denominated in, rules, units (desk chore
+ * 7, §3.3); the Offerings tab the asset's offerings,
  * the publish form on a draft and *New offering* for a holder; the Orders
  * tab every order across the offerings, newest first; the Settlements tab
  * the queue of settlements others raised in it, with the refusal. The Issue
@@ -293,9 +293,9 @@ export default async function AssetPage({
       ? await Promise.all(offerings.map(async (offering) => ({ offering, page: await listOrdersForOffering(desk.tenantId, offering.id) })))
       : [];
 
-  // THE OVERVIEW: the On chain card — on chain, not tokenised or in flight (desk chore 7, §3.1); Rulesets in use.
+  // THE OVERVIEW: the On chain card — on chain, not tokenised or in flight (desk chore 7, §3.1); the Terms card (§3.3).
   let onChain: OnChainCardView | null = null;
-  let rulesetsInUse: { text: string; href: string | null }[] = [];
+  let terms: TermsCardView | null = null;
   if (open === "overview") {
     const seam = new ChainSeam();
     let panel: ChainPanelView | null = null;
@@ -330,11 +330,13 @@ export default async function AssetPage({
     const labels = new Map<string, string | null>(
       pinned.size > 0 ? (await listRulesets(desk.tenantId)).map((ruleset) => [ruleset.version, ruleset.label ?? null]) : [],
     );
-    rulesetsInUse = [...pinned].map(([version, names]) => ({
-      text: rulesetInUseLine(labels.get(version) ?? null, version, names),
+    // THE TERMS CARD (desk chore 7, §3.3): the asset's own currency, its pins with the offerings under them, its units.
+    terms = termsCardView({
+      currency: asset.denominationCurrency,
+      pinned: [...pinned].map(([version, names]) => ({ version, label: labels.get(version) ?? null, offerings: names })),
       // THE LIBRARY'S ENTRY for a holder of the operator; the words alone for a seat, whom the library would refuse.
-      href: holdsOperator ? `${rulesetsPath(operator.slug)}#${version}` : null,
-    }));
+      rulesetHref: holdsOperator ? (version) => `${rulesetsPath(operator.slug)}#${version}` : null,
+    });
   }
 
   // WHAT THE OFFERINGS TAB SAYS COMES FIRST, a holder's: whether the shelf holds a version to pin, and a marketplace exists to offer on.
@@ -406,13 +408,12 @@ export default async function AssetPage({
         </ul>
       </nav>
 
-      {open === "overview" && onChain ? (
+      {open === "overview" && onChain && terms ? (
         <>
           <Banner code={bannerFor(banner, "asset_") ?? pageWide} />
           <OverviewTab
             onChain={onChain}
-            denomination={denominationLine(asset.denominationCurrency)}
-            rulesetsInUse={rulesetsInUse}
+            terms={terms}
             seats={{
               rows: seats.map((seat) => ({ key: seat.userId, ...seatsCardRow(seat, session.userId) })),
               link: { text: seatsCardLink(holdsOperator), href: seatsPath(operator.slug, asset.assetId) },
