@@ -65,8 +65,10 @@ import { actOnSeats } from "../actions";
  *
  * THE COLUMNS ARE THE DRAWING'S (`desk-chore-6-manage-seats.png`, measured):
  * each width the drawn column less the 16 px `Table` adds for the cell's
- * padding (addendum 1, A2); the Invitations table's When left room for its
- * clock, the act column taken from State and When (A3).
+ * padding (addendum 1, A2); the act column taken from the Invitations
+ * table's State and When (A3). WHEN HOLDS ITS CLOCK ON ONE LINE: 176, State
+ * 308, the drawn 192 and 324 (addendum 3) — "29 Sep 2026, 09:50 UTC" is 161
+ * px of ink, and A3's 160 broke it before *UTC*.
  *
  * WHAT AN ACT CAME BACK TO: the seats' eight `?msg=` keys, each its sentence
  * in the status line; `ClearFlash` takes the key back out of the URL (P41).
@@ -84,7 +86,7 @@ const seatsSearchParams = z.object({ msg: z.string().optional() });
 const columns = (labels: readonly string[], widths: readonly (string | undefined)[]): TableColumn[] =>
   labels.map((label, index) => ({ label, width: widths[index] }));
 const LIVE = columns(SEAT_COLUMNS.live, ["300px", "100px", "320px"]);
-const INVITATIONS = columns(SEAT_COLUMNS.invitations, ["200px", "90px", "324px", "160px"]);
+const INVITATIONS = columns(SEAT_COLUMNS.invitations, ["200px", "90px", "308px", "176px"]);
 const REVOKED = columns(SEAT_COLUMNS.revoked, ["200px", "90px", "300px"]);
 
 export default async function SeatsPage({
