@@ -1,7 +1,9 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { readInviteHop } from "@/app/_lib/invite-cookie";
-import { readSeatHop } from "@/app/_lib/seat-hop-cookie";
+import { readSeatHop, seatHopCookie } from "@/app/_lib/seat-hop-cookie";
+import { seatRedeemDestination } from "@/app/o/join/_redeem";
+import { clearCookie } from "@/auth/cookie";
 import { logServerError } from "@/log";
 import { PendingSignInTooLargeError } from "@/auth/pending";
 import {
@@ -302,21 +304,24 @@ export default async function SignInPage({
     const hop = wantsInvite ? await readInviteHop() : null;
     if (wantsInvite && !hop) redirect("/sign-in?error=invite_lost");
     // THE SEAT'S MARKER (SPEC-0005 W3 §2), the same shape: with the seat hop
-    // held, no tenant is provisioned and the completion routes to the one
-    // place that decides, `/o/join/redeem`; with none, `seat_lost` — it never
-    // falls through to the none-at-all branch, which provisions.
+    // held, no tenant is provisioned and the completion decides the redeem
+    // itself, below (gate chore 3, R-36); with none, `seat_lost` — it never
+    // falls through to the none-at-all branch, which provisions. Read once.
     const wantsSeat = marked === "seat";
-    if (wantsSeat && !(await readSeatHop())) redirect("/sign-in?error=seat_lost");
+    const seatToken = wantsSeat ? await readSeatHop() : null;
+    if (wantsSeat && !seatToken) redirect("/sign-in?error=seat_lost");
 
     // Decided inside the `try` because it reads the database, and carried out
     // of it because `redirect()` throws: the one redirect is below the catch.
     // The invite path never reads it — the hop decides — so its first value is
     // only ever a default.
     let landing: Landing = "/o";
+    // The person signing in, carried out of the `try` for a seat's redeem below.
+    let userId = "";
     try {
       // Identical to what the old callback route did, and still unconditional:
       // the user row is idempotent whatever their standing.
-      const { userId } = await getOrCreateUserFromOidc(identity);
+      ({ userId } = await getOrCreateUserFromOidc(identity));
 
       if (!wantsInvite && !wantsSeat) {
         // READ ONCE, DECIDED FROM THAT READ (desk chore 1, addendum 1 item 13):
@@ -372,9 +377,21 @@ export default async function SignInPage({
     // The slug came through `readInviteHop`'s pattern, so it cannot carry a path
     // or a scheme; the encode below is belt to those braces, and matches the join
     // route that wrote it.
-    // A SEAT'S INVITEE goes to the redeem, which decides and lands them on the
-    // asset holding the seat (W3); the redeem reads the hop again itself.
-    redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : wantsSeat ? "/o/join/redeem" : landing);
+    // A SEAT'S INVITEE IS DECIDED HERE, IN ONE HOP (gate chore 3, R-36): the
+    // redeem's decision, spelled once (`seatRedeemDestination`), and the hop
+    // cleared on this same response, beside the session it sets. Handing the
+    // invitee on to `/o/join/redeem` is what a browser never completed: Next
+    // follows an action's same-origin redirect on the server and copies no
+    // `Set-Cookie` back, so the route's clear never reached the browser, the
+    // address bar kept the route's address, and a refresh redeemed a spent
+    // token (measured in WebKit against gate chore 3's commit 1). Outside the
+    // `try`, because `redirect()` throws (Framework traps).
+    if (seatToken) {
+      const destination = await seatRedeemDestination({ token: seatToken, userId, email: identity.email });
+      clearCookie(await cookies(), seatHopCookie());
+      redirect(destination);
+    }
+    redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : landing);
   }
 
   return (

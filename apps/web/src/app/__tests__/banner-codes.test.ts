@@ -100,8 +100,19 @@ const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
  * own list in `words.ts`, read back by `seatMessageOf` into `SEAT_WORDS` on
  * the seats page and the two act pages; and `seats-page.test.tsx` posts each
  * refusal through the action and finds its sentence on the page it lands on.
+ *
+ * THE NINTH, AND THE DECISION FOR IT (gate chore 3, R-36; the order §0.5): a
+ * seat invitation's redeem — `/o?msg=${KEYS[cause.reason]}` in
+ * `o/join/_redeem.ts`, the decision spelled once for the route and for
+ * sign-in's action. Not new: it was the route's `searchParams.set("msg", …)`,
+ * which this scan could not see, and spelling the decision once made it
+ * visible — the point of counting. The value is `KEYS[…]`, typed
+ * `RedeemMessage`, a member of `REDEEM_MESSAGES` in `words.ts`, which the
+ * chooser reads back with `redeemMessageOf` into `SEAT_WORDS[…]`
+ * (`w3-words.test.ts` holds the chooser to reading by key), so a code nothing
+ * can render does not compile.
  */
-const EXPECTED_INTERPOLATED = 8;
+const EXPECTED_INTERPOLATED = 9;
 
 /** Every source file under `src/app` — the only place banners live or travel. */
 async function appSources(): Promise<string[]> {

@@ -1362,12 +1362,13 @@ try {
     const seatPending = cookieNamed(seatAsked.cookies, "fiamora_pending").split(";")[0];
     const seatCode = await waitForCode(seatCursor);
     const seatCodePage = await (await fetch(`${ORIGIN}${seatAsked.location}`, { headers: { cookie: `${seatPending}; ${hopJar}` } })).text();
+    // ONE HOP (gate chore 3, R-36): the sign-in decides the redeem itself and answers the asset, the hop spent on its own
+    // response beside the session — the answer a browser's address bar shows. Handing on to `/o/join/redeem` never
+    // completed in a browser: Next follows an action's redirect on the server and copies no `Set-Cookie` back.
     const seatDone = await submitForm(seatCodePage, `${seatPending}; ${hopJar}`, { code: seatCode });
-    assert(seatDone.location === "/o/join/redeem", `the seat's sign-in ended at ${seatDone.location}, not the redeem`);
+    assert(seatDone.location === assetUrl, `the seat's sign-in ended at ${seatDone.location}, not the asset holding the seat`);
     const seatSession = cookieNamed(seatDone.cookies, "fiamora_session").split(";")[0];
-    const redeemed = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: `${seatSession}; ${hopJar}` }, redirect: "manual" });
-    assert((redeemed.headers.get("location") ?? "").endsWith(assetUrl), `the redeem landed the invitee on ${redeemed.headers.get("location")}`);
-    assert(/Max-Age=0/i.test(cookieNamed(redeemed.headers.getSetCookie(), "fiamora_seat_hop") ?? ""), "the redeem did not spend the hop");
+    assert(/Max-Age=0/i.test(cookieNamed(seatDone.cookies, "fiamora_seat_hop") ?? ""), "the seat's sign-in did not spend the hop");
     assert((await tenantCount()) === tenantsBeforeSeat, "accepting a seat invitation provisioned a TENANT");
     const seated = await pageAs(assetUrl, seatSession);
     // THE OVERVIEW'S SEATS CARD SAYS SO (desk chore 6, §3.1), asked of the markup (R-33): the invitee's own row, marked, with the role.

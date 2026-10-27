@@ -33,9 +33,13 @@
  * SPEC-0005 W3 (decoy (e); the order §2, §4.7; addendum 1, rulings 2 and 7):
  * `flow=seat` is carried through the same five places `invite` is — the
  * marker read back from the form's own hidden field, never supplied here.
- * With the seat hop held, no tenant is provisioned and the completion routes
- * to `/o/join/redeem`, the one place that decides; with none, `seat_lost` —
- * it never falls through to the branch that provisions. And a revoked
+ * With the seat hop held, no tenant is provisioned; with none, `seat_lost` —
+ * it never falls through to the branch that provisions. GATE CHORE 3 (R-36;
+ * addendum 1, A3): the completion decides the redeem itself and answers in ONE
+ * HOP — the asset holding the seat, or the chooser with the refusal's key —
+ * the hop cleared beside the session it sets; handing the invitee on to
+ * `/o/join/redeem` never completed in a browser, which Next answers by
+ * following an action's redirect on the server. And a revoked
  * professional is not a stranger: a person whose only row is a revoked seat
  * signs in plainly and lands on the chooser, provisioned nothing (R-27 keeps
  * the invitation-only case for R1). The seat hop is read through the cookie
@@ -44,6 +48,7 @@
  * This file's own namespace (rule 27): ids `c1b51641-…`, slugs
  * `c1b-signin-…`, addresses `…@c1b-signin.invalid`.
  */
+import { createHash } from "node:crypto";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Pool } from "pg";
@@ -145,6 +150,10 @@ const ENTITY = { halford: id("0003", "01"), abc: id("0003", "02") };
 const ASSET = { walkthrough: id("0004", "01"), cinecity: id("0004", "02") };
 const VENUE = { id: id("0005", "01"), slug: "c1b-signin-abc-market" };
 const INVITATION = id("0006", "01");
+/** A SEAT INVITATION FOR THE SEAT'S INVITEE (gate chore 3, A3): the token the hop carries, its hash the row's. */
+const SEAT_INVITATION = id("0008", "01");
+const SEAT_TOKEN = "c1b-signin-seat-token";
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const PARTICIPATION = id("0007", "01");
 const TENANTS = Object.values(TENANT);
 
@@ -171,7 +180,7 @@ async function sweep(): Promise<void> {
   );
   const provisioned = owned.map((row: { tenant_id: string }) => row.tenant_id);
   const all = [...TENANTS, ...provisioned];
-  for (const table of ["events", "seats", "participations", "invitations", "marketplaces", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["events", "seat_invitations", "seats", "participations", "invitations", "marketplaces", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [all]);
@@ -305,6 +314,11 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
        values ($1, $2, $3, 'auditor', $4, now(), $4, 'engagement ended')`,
       [TENANT.halford, ASSET.walkthrough, PERSON.rex, PERSON.martin],
     );
+    await owner.query(
+      `insert into seat_invitations (id, tenant_id, asset_id, role, email, token_hash, expires_at, state, invited_by)
+       values ($1, $2, $3, 'auditor', $4, $5, now() + interval '7 days', 'pending', $6)`,
+      [SEAT_INVITATION, TENANT.halford, ASSET.walkthrough, EMAIL.seatInvitee, sha256(SEAT_TOKEN), PERSON.martin],
+    );
   });
 
   beforeEach(() => {
@@ -399,15 +413,31 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
     expect(await census()).toEqual(before);
   });
 
-  it("5 · W3 — the seat invitee: the marker carried by the form's own hidden field, the seat hop held, no tenant — and the one place that decides next", async () => {
-    stand.jar.fiamora_seat_hop = "c1b-signin-seat-token";
+  it("5 · W3 — the seat invitee: the marker carried by the form's own hidden field, no tenant — and the seat accepted in ONE HOP, the asset holding it, the hop cleared (gate chore 3, R-36)", async () => {
+    stand.jar.fiamora_seat_hop = SEAT_TOKEN;
     const before = await census();
     const { landed, carried } = await complete(EMAIL.seatInvitee, "seat");
     expect(carried).toEqual({ flow: "seat" });
-    expect(landed).toBe("/o/join/redeem");
+    expect(landed).toBe(`/o/${SLUG.halford}/assets/${ASSET.walkthrough}`);
     expect(await census()).toEqual(before);
-    // The session was issued: the redeem decides under it.
-    expect(stand.cookiesSet).toEqual(["fiamora_session"]);
+    // THE SESSION SET AND THE HOP CLEARED ON THE ONE RESPONSE that ends the acceptance.
+    expect(stand.cookiesSet).toEqual(["fiamora_session", "fiamora_seat_hop"]);
+    const { rows } = await owner.query(
+      `select i.state, s.role, s.user_id = i.accepted_by as the_seat_is_theirs
+         from seat_invitations i join seats s on s.id = i.seat_id
+        where i.id = $1`,
+      [SEAT_INVITATION],
+    );
+    expect(rows).toEqual([{ state: "accepted", role: "auditor", the_seat_is_theirs: true }]);
+  });
+
+  it("5b · gate chore 3 — a seat hop whose token names nothing: the chooser's seat_none in one hop, the hop cleared, nothing written", async () => {
+    stand.jar.fiamora_seat_hop = "c1b-signin-seat-token-nobody-minted";
+    const before = await census();
+    const { landed } = await complete(EMAIL.seatInvitee, "seat");
+    expect(landed).toBe("/o?msg=seat_none");
+    expect(await census()).toEqual(before);
+    expect(stand.cookiesSet).toEqual(["fiamora_session", "fiamora_seat_hop"]);
   });
 
   it("6 · W3 — marked for the seat with no hop held: seat_lost, never the branch that provisions", async () => {
