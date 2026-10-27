@@ -235,9 +235,13 @@ function seatsCard(html: string): { rows: string[][]; link: [string, string] | u
  * THE OVERVIEW'S ROW (desk chore 6, §3.1; the order §4; addendum 1, A4): a
  * two-column grid that opens the tab, the Seats card its first cell — and
  * what stands in its second, up to the denomination line beneath the row.
+ * ALIGNED TO ITS TOP, each cell its own height (`items-start`): the drawing's
+ * two cards share a top and not a bottom — the Seats card 198 px tall, On
+ * chain 230 (`desk-chore-6-overview-seats.png`, measured) — where a stretched
+ * row drew the Seats card the chain panel's full height.
  */
 function overviewRow(html: string): { right: string } {
-  const opening = '<div class="grid gap-5 md:grid-cols-2">';
+  const opening = '<div class="grid items-start gap-5 md:grid-cols-2">';
   const grid = html.indexOf(opening);
   expect(grid, "the Overview's row").toBeGreaterThan(-1);
   expect(html.indexOf('<section aria-label="Seats"', grid), "the Seats card opens the row").toBe(grid + opening.length);

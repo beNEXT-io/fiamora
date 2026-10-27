@@ -39,7 +39,10 @@ export interface RulesetInUseView {
  *   yet.* where nobody holds one — and in the right cell what follows here,
  *   exactly as before. The two columns stand for every reader, the right
  *   cell empty where nothing is in it (addendum 1, A4); chore 7 fills it for
- *   everyone. The cells sit the drawing's 20 px apart (`gap-5`).
+ *   everyone. The cells sit the drawing's 20 px apart (`gap-5`), aligned to
+ *   the row's top, each its own height (`items-start`): the drawing's two
+ *   cards share a top and not a bottom, and a stretched row drew the Seats
+ *   card the chain panel's full height.
  *
  *   THE CHAIN PANEL (C48) where the asset is tokenised — for a seat as for the
  *   operator: supply, the burst's evidence and service health are
@@ -82,7 +85,7 @@ export function OverviewTab({
 }) {
   return (
     <section aria-label={ASSET_WORDS.tabs.overview} className="flex flex-col gap-3 text-sm">
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid items-start gap-5 md:grid-cols-2">
         <Card
           title={SEAT_WORDS.seats}
           aside={
