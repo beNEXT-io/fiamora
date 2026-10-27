@@ -123,6 +123,19 @@ export function markupOf(html) {
 }
 
 /**
+ * THE CASES THE DESK'S LIST DRAWS — R-30 (gate chore 3, §0.3): every
+ * `case=<id>` the markup links, once each, in the order drawn. Not the source:
+ * under `next dev` the payload carries the previous request's `searchParams`
+ * as debug data, so the decided case's id sat in the Desk's source while no
+ * case was listed (desk chore 6's read, 27 October). The Desk's rows link a
+ * case as `?tab=mediate&amp;case=<id>`; the parse is the smoke's own, run on
+ * the markup alone.
+ */
+export function casesListedOf(html) {
+  return [...new Set([...markupOf(html).matchAll(/case=([0-9a-f-]{36})/g)].map((match) => match[1]))];
+}
+
+/**
  * THE INVESTOR SWEEP (P39, C52; rule 30): every way the operator's vocabulary
  * could reach the investor's page, searched over the page as the page means
  * it — markup plus the payload re-joined — and returned as a list of leaks,

@@ -779,6 +779,67 @@ describe("security substrate", () => {
     });
   });
 
+  /**
+   * R-31 — RULESETS, A SHELF AND NOT A BIN (gate chore 3, migration 0061).
+   *
+   * Asked of the catalogue, never attempted (rule 3): the app holds SELECT and
+   * INSERT on the table and UPDATE of `status` alone — archive and unarchive
+   * are the only acts that change a version after its birth, and they set its
+   * status and nothing else (`setRulesetStatus`); a label is written once, at
+   * compile (addendum 1, A4). So a version's number, its definition and its
+   * label are never rewritten, and no version is deleted: an offering pins it
+   * and a verdict cites it. The chain role holds NOTHING. W3's shape for
+   * `seat_invitations`, not the append-only family's, which has room for no
+   * UPDATE at all: `role_table_grants` cannot see a column's grant, so the
+   * column census stands beside it, asserted whole — a table-wide UPDATE
+   * slipped back in would show on every column.
+   */
+  describe("R-31 (0061): rulesets — the app SELECT and INSERT, UPDATE of status alone, no DELETE; the chain role nothing", () => {
+    const TABLE = "rulesets";
+    /** Every column, by its name, in the census's order. */
+    const COLUMNS = ["created_at", "definition", "id", "label", "status", "tenant_id", "version"] as const;
+
+    it("the grant matrix on rulesets, both roles — SELECT and INSERT on the table, to the app alone", async () => {
+      const { rows } = await owner.query<{ table_name: string; grantee: string; privs: string }>(
+        `select table_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by table_name, grantee
+          order by table_name, grantee`,
+        [TABLE],
+      );
+      expect(rows).toEqual([{ table_name: TABLE, grantee: "fiamora_app", privs: "INSERT,SELECT" }]);
+    });
+
+    it("the column census — every column, each role's privileges, asserted whole: UPDATE on status, and on nothing else", async () => {
+      const { rows } = await owner.query<{ column_name: string; grantee: string; privs: string }>(
+        `select column_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.column_privileges
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by column_name, grantee
+          order by column_name collate "C", grantee`,
+        [TABLE],
+      );
+      expect(rows).toEqual(
+        COLUMNS.map((column_name) => ({
+          column_name,
+          grantee: "fiamora_app",
+          privs: column_name === "status" ? "INSERT,SELECT,UPDATE" : "INSERT,SELECT",
+        })),
+      );
+      // ASKED, NEVER ATTEMPTED (rule 3): a version's number, definition and label never rewritten; no version deleted; the chain reads nothing.
+      const { rows: asked } = await owner.query(
+        `select has_column_privilege('fiamora_app', 'public.rulesets', 'version', 'UPDATE') as version,
+                has_column_privilege('fiamora_app', 'public.rulesets', 'definition', 'UPDATE') as definition,
+                has_column_privilege('fiamora_app', 'public.rulesets', 'label', 'UPDATE') as label,
+                has_column_privilege('fiamora_app', 'public.rulesets', 'status', 'UPDATE') as status,
+                has_table_privilege('fiamora_app', 'public.rulesets', 'DELETE') as delete,
+                has_table_privilege('fiamora_chain', 'public.rulesets', 'SELECT') as chain`,
+      );
+      expect(asked).toEqual([{ version: false, definition: false, label: false, status: true, delete: false, chain: false }]);
+    });
+  });
+
   describe("drift guard: every tenant-scoped table stays protected", () => {
     it("has RLS enabled AND forced on every table carrying a tenant_id", async () => {
       const { rows } = await owner.query<{ relname: string }>(

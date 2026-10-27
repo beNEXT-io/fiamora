@@ -389,6 +389,233 @@ async function assertFlashClears(page) {
 }
 
 /* ------------------------------------------------------------------ */
+/* R-36 — an invitation accepted in a browser                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A SEAT INVITATION ACCEPTED AS A PERSON ACCEPTS ONE (gate chore 3, the order
+ * §0.4–§0.5; addendum 1, §B and §E.4).
+ *
+ * The founder's walk of desk chore 6, in Chrome: after the code, the address
+ * bar stayed at `/o/join/redeem` while the asset page showed, and a refresh
+ * answered *this invitation has already been accepted* — said only while the
+ * hop still holds the token. `pnpm smoke` is green on the same path: it posts
+ * the form without the client router, and Next answers that with a plain 303.
+ * A browser with script submits the action through the client router, and
+ * Next 15.5 follows the action's same-origin redirect ON THE SERVER
+ * (`createRedirectRenderResult`), copying no `Set-Cookie` back — so only an
+ * engine shows what a person's browser holds.
+ *
+ * THE MEASUREMENT FIRST: three readings LOGGED before anything is asserted —
+ * the address the page settles on; the jar, by name; every response the
+ * invitee's context saw from the code's submission on, with its status,
+ * `location`, `x-action-redirect` and `set-cookie` — and the reload's, so a red
+ * run is the measurement. NO TOKEN IS PRINTED: cookies by name and whether set
+ * or cleared, and an `invite=` in any address redacted. Then the check: the
+ * asset's address, no hop in the jar, a reload answering the asset page.
+ *
+ * EVERY PAGE THE ACCEPTANCE CAN TOUCH IS WARMED FIRST by the owner — the asset
+ * page, the chooser, the venue's pages — because on a cold dev server a route's
+ * first compile can reload the open page (R-34), and a reload inside the window
+ * would read exactly like the founder's refresh.
+ */
+const NO_TOKEN = (address) => address.replace(/(invite=)[^&#]+/g, "$1<token>");
+
+/**
+ * The cookie names a response set, each marked set or cleared — never a value.
+ * WebKit hands the headers over with an `Expires` date's comma as a line break
+ * (measured on the dry run: `…Expires=Tue` then ` 27 Oct 2026 …`), so a piece
+ * that does not open with a cookie's name is the tail of the line before it.
+ */
+function cookiesOf(header) {
+  const lines = [];
+  for (const piece of (header ?? "").split("\n")) {
+    if (lines.length === 0 || /^\s*[A-Za-z_][\w-]*=/.test(piece)) lines.push(piece.trim());
+    else lines[lines.length - 1] += `,${piece}`;
+  }
+  return lines
+    .filter(Boolean)
+    .map((line) => {
+      const name = line.slice(0, line.indexOf("="));
+      const cleared = /max-age=0(?:;|$)/i.test(line) || /expires=thu, 01 jan 1970/i.test(line);
+      return `${name} (${cleared ? "cleared" : "set"})`;
+    });
+}
+
+/**
+ * Records every response `context` sees while the recorder is open, in order:
+ * the request's method, its address (no token), the status, and the headers the
+ * acceptance turns on.
+ */
+function recordResponses(context) {
+  const recorder = { open: false, seen: [] };
+  context.on("response", (response) => {
+    if (!recorder.open) return;
+    recorder.seen.push(
+      (async () => {
+        const request = response.request();
+        const [headers, sent] = await Promise.all([response.allHeaders().catch(() => ({})), request.allHeaders().catch(() => ({}))]);
+        const at = new URL(response.url());
+        return {
+          line:
+            `${request.method()} ${NO_TOKEN(at.pathname + at.search)}${sent["next-action"] ? " (the action)" : ""} → ${response.status()}` +
+            (headers.location ? ` · location ${NO_TOKEN(headers.location)}` : "") +
+            (headers["x-action-redirect"] ? ` · x-action-redirect ${NO_TOKEN(headers["x-action-redirect"])}` : "") +
+            (headers["set-cookie"] ? ` · set-cookie ${cookiesOf(headers["set-cookie"]).join(", ")}` : ""),
+        };
+      })(),
+    );
+  });
+  return recorder;
+}
+
+/** Signs `page` in as `email`, the marker the sign-in page carries for `flow`; the recorder opens just before the code is sent. */
+async function signInMarked(page, email, flow, recorder) {
+  await page.waitForURL((url) => url.pathname === "/sign-in" && url.searchParams.get("flow") === flow, { timeout: 30_000 });
+  const cursor = output.length;
+  await submitForm(page, 'input[name="email"]', email);
+  await page.waitForURL(/sent=1/, { timeout: 30_000 });
+  const code = await waitForCode(cursor);
+  recorder.open = true;
+  await submitForm(page, 'input[name="code"]', code);
+  await page.waitForURL((url) => url.pathname !== "/sign-in", { timeout: 30_000 });
+  await page.waitForLoadState("networkidle");
+}
+
+/** The three readings, taken and logged — the address, the jar by name, the responses — before anything is asserted. */
+async function readAcceptance(label, page, context, recorder) {
+  const settled = new URL(page.url());
+  const address = NO_TOKEN(settled.pathname + settled.search);
+  const jar = (await context.cookies()).map((cookie) => cookie.name).sort();
+  const responses = await Promise.all(recorder.seen.splice(0));
+  recorder.open = false;
+  log(`${label} · the address after the code: ${address}`);
+  log(`${label} · the jar after the code: ${jar.join(", ")}`);
+  log(`${label} · the responses from the code's submission on (${responses.length}):`);
+  for (const { line } of responses) log(`${label} ·   ${line}`);
+  return { address: settled.pathname, jar };
+}
+
+/** The reload, read: the address it settles on, its status, the page's heading and status line. */
+async function readReload(label, page, recorder) {
+  recorder.open = true;
+  const response = await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForLoadState("networkidle");
+  const responses = await Promise.all(recorder.seen.splice(0));
+  recorder.open = false;
+  const settled = new URL(page.url());
+  const heading = ((await page.locator("h1").first().textContent({ timeout: 5_000 }).catch(() => "")) ?? "").trim();
+  const says = ((await page.locator("main").first().innerText({ timeout: 5_000 }).catch(() => "")) ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+  log(`${label} · the reload: ${NO_TOKEN(settled.pathname + settled.search)} (document ${response?.status() ?? "?"}) — heading "${heading}"; it says "${says}"`);
+  for (const { line } of responses) log(`${label} ·   ${line}`);
+  return { address: settled.pathname, status: response?.status() ?? 0, heading };
+}
+
+/** The href of the one link on `page` beneath `prefix` that reads `text`. */
+async function hrefOf(page, prefix, text) {
+  const links = page.locator(`a[href^="${prefix}"]`).filter({ hasText: text });
+  await links.first().waitFor({ timeout: 30_000 });
+  return links.first().getAttribute("href");
+}
+
+/**
+ * The owner mints a seat invitation on an asset of their own, the link is
+ * taken from `/o/seat-link` as the owner's browser takes it, and the invitee
+ * accepts it in a context of their own — the founder's path, measured.
+ */
+async function acceptSeatInvitation(page) {
+  const stamp = Date.now().toString(36);
+  const legalName = `WebKit Holdings ${stamp} Ltd`;
+  const assetName = `WebKit Shares ${stamp}`;
+  const seatEmail = `webkit-seat-${stamp}@example.invalid`;
+
+  // THE OWNER: an entity, an asset, an invitation — each through its own form.
+  await gotoSettled(page, `${ORIGIN}${operatorPath}/entities/new`);
+  await page.fill('input[name="legalName"]', legalName);
+  await submitForm(page, 'input[name="registrationRef"]', `WK${stamp}`.toUpperCase());
+  const entityHref = await hrefOf(page, `${operatorPath}/entities/`, legalName);
+  await gotoSettled(page, `${ORIGIN}${entityHref}/assets/new`);
+  await page.fill('input[name="name"]', assetName);
+  await page.selectOption('select[name="instrumentType"]', "equity_share");
+  await submitForm(page, 'input[name="totalSupply"]', "1000");
+  const assetPath = await hrefOf(page, `${operatorPath}/assets/`, assetName);
+  assert(/\/assets\/[0-9a-f-]{36}$/.test(assetPath ?? ""), `the asset's card links ${assetPath}, not an asset's page`);
+  // WARMED, so no first compile reloads the invitee's page while it is being measured (R-34).
+  for (const warm of [assetPath, "/o"]) await gotoSettled(page, `${ORIGIN}${warm}`);
+
+  await gotoSettled(page, `${ORIGIN}${assetPath}/seats`);
+  await page.selectOption('select[name="role"]', "auditor");
+  await submitForm(page, 'input[name="email"]', seatEmail);
+  await page.locator('a[href="/o/seat-link"]').waitFor({ timeout: 30_000 });
+  await gotoSettled(page, `${ORIGIN}/o/seat-link`);
+  const link = /https:\/\/\S+\/o\/join\?invite=[A-Za-z0-9_-]+/.exec((await page.textContent("body")) ?? "")?.[0];
+  assert(link, "/o/seat-link showed no link to the owner who minted it");
+  log("an owner mints a seat invitation in WebKit — entity, asset and invite through their forms, the link from /o/seat-link");
+
+  // THE INVITEE, COLD, IN A CONTEXT OF THEIR OWN.
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const recorder = recordResponses(context);
+  const invitee = await context.newPage();
+  await gotoSettled(invitee, link);
+  await signInMarked(invitee, seatEmail, "seat", recorder);
+  const read = await readAcceptance("R-36", invitee, context, recorder);
+  const reload = await readReload("R-36", invitee, recorder);
+  await context.close();
+  return { ...read, reload, assetPath, assetName };
+}
+
+/**
+ * THE MARKETPLACE'S HAND-OFF, READ AND NOT MENDED (addendum 1, §E.4): an
+ * investor's invitation through the same sign-in — the action's redirect to
+ * `/m/<venue>/invest`, whose page hands on to `/invest/redeem` — and the same
+ * three readings, logged and never asserted. If its hop outlives the
+ * acceptance, R-37 at commit 7; if not, R-36's row says the path was read.
+ */
+async function readMarketplaceHandOff(page) {
+  const stamp = Date.now().toString(36);
+  const marketName = `WebKit Market ${stamp}`;
+  const venue = `webkit-market-${stamp}`;
+  const investorEmail = `webkit-invest-${stamp}@example.invalid`;
+
+  await gotoSettled(page, `${ORIGIN}${operatorPath}/marketplaces/new`);
+  await page.fill('input[name="name"]', marketName);
+  await page.fill('input[name="logoUrl"]', "https://cdn.example.com/logo.svg");
+  await page.fill('input[name="primaryColor"]', "#0b6e4f");
+  await submitForm(page, 'input[name="venue"]', venue);
+  await page.waitForURL((url) => url.pathname === `${operatorPath}/marketplaces`, { timeout: 30_000 });
+  await gotoSettled(page, `${ORIGIN}${operatorPath}/invitations/new`);
+  await page.selectOption('select[name="marketplaceId"]', { label: marketName });
+  await submitForm(page, 'input[name="email"]', investorEmail);
+  await page.waitForURL((url) => url.pathname === `${operatorPath}/invitations`, { timeout: 30_000 });
+  // THE LINK AS THE COPY CONTROL FETCHES IT: the route, with this browser's own cookie.
+  const { link } = await page.evaluate(async () => (await fetch("/o/invite-link")).json());
+  assert(typeof link === "string" && link.includes("/join?invite="), "/o/invite-link handed the owner's browser no link");
+  // WARMED (R-34): the venue's invest page and its redeem, before the investor is measured.
+  for (const warm of [`/m/${venue}/invest`, `/m/${venue}/invest/redeem`]) await gotoSettled(page, `${ORIGIN}${warm}`);
+
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const recorder = recordResponses(context);
+  const investor = await context.newPage();
+  await gotoSettled(investor, link);
+  await signInMarked(investor, investorEmail, "invite", recorder);
+  await readAcceptance("R-37?", investor, context, recorder);
+  await readReload("R-37?", investor, recorder);
+  await context.close();
+  log("an investor's invitation accepted in WebKit — read, not asserted (addendum 1, §E.4)");
+}
+
+/** THE CHECK, after both readings: the asset's address, no hop in the jar, a reload answering the asset page. */
+function assertSeatAccepted({ address, jar, reload, assetPath, assetName }) {
+  assert(address === assetPath, `R-36: after the code the address is ${address}, not the asset's ${assetPath}`);
+  assert(!jar.includes("__Host-fiamora_seat_hop"), "R-36: the seat hop outlived the acceptance — __Host-fiamora_seat_hop is still in the jar");
+  assert(
+    reload.status === 200 && reload.address === assetPath && reload.heading === assetName,
+    `R-36: a reload answered ${reload.address} (${reload.status}, heading "${reload.heading}"), not the asset page`,
+  );
+  log("R-36: the seat's acceptance lands on the asset's address, the hop gone from the jar, and a reload answers the asset page");
+}
+
+/* ------------------------------------------------------------------ */
 
 /**
  * Removes the users and tenants this run provisioned.
@@ -475,6 +702,10 @@ async function main() {
   await assertProfileOpens(page);
   await assertSignedInSurface(page);
   await assertFlashClears(page);
+  // R-36: BOTH ACCEPTANCES READ BEFORE EITHER IS JUDGED — the seat's readings, then the marketplace's, then the check.
+  const seat = await acceptSeatInvitation(page);
+  await readMarketplaceHandOff(page);
+  assertSeatAccepted(seat);
 }
 
 try {

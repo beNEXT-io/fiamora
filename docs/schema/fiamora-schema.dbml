@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0060 (61 files), branch spec-0005/w3 at commit 3 (SPEC-0005 W3), snapshot 0060_snapshot.json sha256 99375019f19601e72f1b68be072e4ed63244179a9f59e3b12028890859921386
-// Snapshot id 77fe4020-1cda-46d4-b784-8769b661e039 (prev 878d32f9-d783-44e0-a7f3-e319d80cd55b); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0061 (62 files), branch spec-0005/gate-chore-3 at commit 5 (SPEC-0005 gate chore 3), snapshot 0061_snapshot.json sha256 936c83957f45abef49d20b546f5045b11a6707f10c69bc60d7cd7233ec0702b1
+// Snapshot id 0361f907-5b79-47c7-b4a3-a8dc9d023b11 (prev 77fe4020-1cda-46d4-b784-8769b661e039); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0060 (61 files), branch spec-0005/w3 at commit 3 (SPEC-0005 W3), snapshot 0060_snapshot.json sha256 99375019f19601e72f1b68be072e4ed63244179a9f59e3b12028890859921386.
+  Fiamora schema as built — migrations 0000–0061 (62 files), branch spec-0005/gate-chore-3 at commit 5 (SPEC-0005 gate chore 3), snapshot 0061_snapshot.json sha256 936c83957f45abef49d20b546f5045b11a6707f10c69bc60d7cd7233ec0702b1.
   36 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -517,7 +517,7 @@ Table rulesets {
     - rulesets_status_check: "rulesets"."status" in ('available', 'archived')
   RLS: E+F (0001).
   Policies: rulesets_tenant_isolation.
-  Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
+  Grants — fiamora_app: S I (0001; UPDATE, DELETE revoked 0061), and U of status alone (0061) — archive and unarchive (R-31): never the version, the definition or the label; fiamora_chain: —.
   '''
 }
 

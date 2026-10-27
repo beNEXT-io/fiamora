@@ -6,6 +6,9 @@ name: webkit
 # re-measures that WebKit refuses `Secure` cookies over http, which is the fact
 # `src/auth/cookie.ts` branches on. No change to this repo can make that
 # measurement fail — only a WebKit release can — and it has gone red zero times.
+# The run carries more than the probe: the flash, the profile block and, since
+# gate chore 3, a seat invitation's acceptance (R-36) ride in it, so the job
+# tests ours too, and those steps can go red on a change here.
 #
 # THE CONTAINER REPLACED AN APT INSTALL THAT HAD STOPPED BEING SURVIVABLE. On a
 # bare runner the job spent its life in `playwright install --with-deps`,
