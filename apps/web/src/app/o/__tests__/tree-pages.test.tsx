@@ -621,6 +621,9 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       expect(hidden(only as string)).toEqual({ slug: SLUG.here, assetId: ASSET.x });
       expect(only).not.toMatch(/<select[^>]*name="assetId"/);
       expect(only).toMatch(/<select[^>]*name="marketplaceId"/);
+      // THE FIELDS OPEN EMPTY (desk chore 6, §6.8; addendum 1, A8): no name, no price pre-filled — a default renders as `value=`.
+      expect(only).toMatch(/<input(?=[^>]*\bname="name")(?![^>]*\bvalue=)[^>]*>/);
+      expect(only).toMatch(/<input(?=[^>]*\bname="pricePerToken")(?![^>]*\bvalue=)[^>]*>/);
       expect(anchors(html)).toContainEqual([path(`assets/${ASSET.x}?tab=offerings`), ISSUER_WORDS.cancel]);
       // THE ISSUER SEAT READS THE OFFERINGS AND WRITES NONE (the brief §6.5): the form page refuses it.
       for (const person of REFUSED) await expect(form(person, ASSET.x), person).rejects.toThrow("NEXT_NOT_FOUND");

@@ -208,8 +208,6 @@ export const MARKETPLACE_ERRORS = {
 export const ASSET_WORDS = {
   desk: "Desk",
   crumb: "›",
-  yourSeats: "Your seats",
-  seatsOnAsset: "Seats on this asset",
   none: "none",
   noSeat: "no seat",
   // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
@@ -289,8 +287,6 @@ export const SEAT_WORDS = {
   expiresIn: "expires in",
   acceptedBy: "accepted by",
   withdrawnBy: "withdrawn by",
-  revokedBy: "revoked by",
-  grantedBy: "granted by",
   onAcceptance: "on acceptance",
   /** The link's mask on the strip, for the address it names: `the link, for ⟨address⟩ — shown once`. */
   linkFor: "the link, for",
@@ -395,32 +391,6 @@ function daysLeft(expiresAt: Date, now: Date): string {
   return `${days} day${days === 1 ? "" : "s"}`;
 }
 
-/** A live seat on the strip, as the owner or an admin reads it: who, the role, who granted it — on acceptance where an invitation became it — and when. */
-export function stripSeatLine(seat: StripSeat): string {
-  const granted = `${SEAT_WORDS.grantedBy} ${seat.grantedBy}${seat.onAcceptance ? ` ${SEAT_WORDS.onAcceptance}` : ""}`;
-  return `${seat.name} · ${seat.role} · ${granted} · ${clock(seat.grantedAt)}`;
-}
-
-/** A seat invitation on the strip, in its state (W3 §4.6; the brief's clicks 3–5). */
-export function stripInvitationLine(invitation: StripInvitation, now: Date): string {
-  const lead = `${invitation.email} · ${invitation.role}`;
-  switch (invitation.state) {
-    case "pending":
-      return `${lead} · ${SEAT_WORDS.pending} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${clock(invitation.invitedAt)} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
-    case "expired":
-      return `${lead} · ${SEAT_WORDS.expired} · ${SEAT_WORDS.invitedBy} ${invitation.invitedBy} · ${clock(invitation.invitedAt)}`;
-    case "accepted":
-      return `${lead} · ${SEAT_WORDS.acceptedBy} ${invitation.acceptedBy ?? "—"} · ${invitation.acceptedAt ? clock(invitation.acceptedAt) : "—"}`;
-    case "withdrawn":
-      return `${lead} · ${SEAT_WORDS.withdrawnBy} ${invitation.withdrawnBy ?? "—"} · ${invitation.withdrawnAt ? clock(invitation.withdrawnAt) : "—"} — "${invitation.withdrawnReason ?? ""}"`;
-  }
-}
-
-/** A revoked seat, the strip's history: who, the role, who revoked it and when — and why, where a reason was recorded. */
-export function stripRevokedLine(seat: StripRevoked): string {
-  return `${seat.name} · ${seat.role} · ${SEAT_WORDS.revokedBy} ${seat.revokedBy} · ${clock(seat.revokedAt)}${seat.reason ? ` — "${seat.reason}"` : ""}`;
-}
-
 // ─── DESK CHORE 6 — the seats' sentences (the brief §3.9) ───
 
 /** The Seats card's row (§3.1), the Overview's: the person — `· you` on the reader's own — and their roles in the roles' order. */
@@ -514,7 +484,7 @@ export function inboxInvitationLine(invitation: InboxInvitation, now: Date): str
 /**
  * AN INVESTOR INVITATION ON THE INVITATIONS PAGE (desk chore 4): its venue,
  * its address, and what became of it — in the seat invitations' words
- * (`stripInvitationLine`): *pending*, invited by whom and when, and how long
+ * (`SEAT_WORDS`): *pending*, invited by whom and when, and how long
  * it has left; *expired*, judged against the clock by the rule the redeem
  * refuses by (`judgeExpiry`), never stored; and *redeemed by*, the one state
  * the seats' words lack.
@@ -1178,17 +1148,6 @@ export function cardLine(card: DeskCard): string {
   return `${card.issuerOfRecord} · ${card.instrument} · ${CARD_WORDS.supply} ${card.supply} · ${chain}`;
 }
 
-/** The strip's first line: the person's own roles on this asset, in the roles' order — or none. */
-export function yourSeatsLine(roles: readonly SeatRole[]): string {
-  const held = ROLE_ORDER.filter((role) => roles.includes(role));
-  return `${ASSET_WORDS.yourSeats}: ${held.length > 0 ? held.join(" · ") : ASSET_WORDS.none}`;
-}
-
-/** The strip's second line: every live seat on the asset, oldest grant first — name · roles — or none. */
-export function seatsOnAssetLine(seats: readonly AssetSeat[]): string {
-  const listed = seats.map((seat) => `${seat.name} · ${seat.roles.join(", ")}`);
-  return `${ASSET_WORDS.seatsOnAsset}: ${listed.length > 0 ? listed.join(" · ") : ASSET_WORDS.none}`;
-}
 
 /** Why a ghost is one, in the reader's words — the issuer's tabs, the operator's, a seat's (desk chore 4). */
 const GHOST_WORDS: Record<GhostReason, string> = {
