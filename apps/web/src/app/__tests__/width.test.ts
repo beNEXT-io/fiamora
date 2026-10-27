@@ -17,6 +17,10 @@ import { SRC, code, filesMatching } from "@/test/source-scan";
  * here until it is named, and a named one that stops capping itself fails
  * until it is unnamed: where a page sets its own width is a list somebody
  * decided, not a list that grew.
+ *
+ * A FORM'S MEASURE IS NAMED (desk chore 6, §6.6): `formClass`, a column of
+ * fields at its own measure, or `reasonFormClass`, a reason that is prose and
+ * takes its card's width — the revoke and withdraw pages, and nothing else.
  */
 const OUTSIDE_THE_SHELL: Record<string, string> = {
   "app/o/page.tsx":
@@ -58,6 +62,19 @@ describe("the shell's width is set once", () => {
     expect(shared).toMatch(/export const formClass = "[^"]*\bmax-w-xl\b[^"]*\bflex-col\b[^"]*";/);
     // THE WALK IS PINNED: the seven form pages read it, so a scan that found none would not agree with an empty list.
     expect((await filesMatching(/<form\b[^>]*className=\{formClass\}/, { within, excluding: notATest })).length).toBe(7);
+  });
+
+  it("a reason's form takes its card's width — a measure named for it, reasonFormClass, with no max-w-; the two act pages read it and nothing else does (desk chore 6, §6.6; the order §3)", async () => {
+    // A FORM'S MEASURE IS NAMED, one of two: `formClass`, a column of fields at max-w-xl (the seven form pages above),
+    // or `reasonFormClass`, a reason — prose, as wide as the card it sits in (the revoke and withdraw pages). A literal
+    // flex column is neither, and the scan above refuses it.
+    const shared = code(await readFile(path.join(SRC, "app", "o", "_components", "shared.tsx"), "utf8"));
+    expect(shared).toMatch(/export const reasonFormClass = "(?![^"]*\bmax-w-)[^"]*\bflex-col\b[^"]*";/);
+    const readers = await filesMatching(/<form\b[^>]*className=\{reasonFormClass\}/, { within, excluding: notATest });
+    expect([...readers].sort()).toEqual([
+      "app/o/[slug]/assets/[assetId]/seats/[seatId]/revoke/page.tsx",
+      "app/o/[slug]/assets/[assetId]/seats/invitations/[invitationId]/withdraw/page.tsx",
+    ]);
   });
 
   it("the layout carries max-w-5xl exactly once, on the shell's column", async () => {

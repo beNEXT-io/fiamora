@@ -10,11 +10,19 @@
  *
  * Pure: no database, no page. The clocks run on fixed UTC instants, so the
  * table reads the same on every machine.
+ *
+ * DESK CHORE 6 (the brief §3.9; the order §1, §5): the seats' sentences — the
+ * Overview's card, the seats page's three tables and its invite card, the two
+ * act pages — row for row; the two rows §3.9 implies but does not name
+ * (`invitedCell`, `invitationRecordState`, the withdraw page's record) here
+ * first and named so (the order §10).
  */
 import { describe, expect, it } from "vitest";
-import type { AssetOffering, AssetTab, OfferingRequirement, OperatorOrder } from "@/modules/platform";
+import type { AssetOffering, AssetSeat, AssetTab, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
 import {
   ISSUER_WORDS,
+  SEAT_COLUMNS,
+  SEAT_WORDS,
   TABLE_WORDS,
   ageWords,
   attestationPeriod,
@@ -22,7 +30,12 @@ import {
   count,
   day,
   ghostLabel,
+  grantedCell,
   hhmm,
+  invitationRecordState,
+  invitationStateCell,
+  invitationWhen,
+  invitedCell,
   listOf,
   mediatorCell,
   num,
@@ -34,12 +47,21 @@ import {
   orderTitle,
   ordersAside,
   ordersCutLine,
+  personCell,
   pricePerToken,
   publishTitle,
+  reasonCell,
   requirementLine,
+  revokeSentence,
+  revokedCell,
   rulesetInUseLine,
+  seatLinkMask,
+  seatsCardLink,
+  seatsCardRow,
+  seatsTitle,
   tabLabel,
   tokensWords,
+  withdrawSentence,
 } from "../_components/words";
 
 const utc = (y: number, m: number, d: number, h = 0, min = 0) => new Date(Date.UTC(y, m - 1, d, h, min));
@@ -369,5 +391,217 @@ describe("the offering's page (§3.6) and the publish page (§3.5)", () => {
 
   it("the publish page's heading", () => {
     expect(publishTitle("Walkthrough Ordinaries — Tranche 2")).toBe("Publish Walkthrough Ordinaries — Tranche 2");
+  });
+});
+
+// ─── DESK CHORE 6 — THE SEATS (the brief §3.9) ───
+
+/** The fixed instant the State and record cells count from: 15 Oct 2026, 12:00 UTC. */
+const SEAT_NOW = utc(2026, 10, 15, 12, 0);
+const assetSeat = (name: string, roles: AssetSeat["roles"], userId = "u-other"): AssetSeat => ({ userId, name, roles });
+const liveSeat = (over: Partial<StripSeat> = {}): StripSeat => ({
+  seatId: "s-1",
+  name: "Priya S.",
+  email: "priya@halford.demo",
+  role: "mediator",
+  grantedBy: "Martin H.",
+  grantedAt: utc(2026, 9, 29, 9, 34),
+  onAcceptance: false,
+  ...over,
+});
+const seatInvitation = (over: Partial<StripInvitation> = {}): StripInvitation => ({
+  invitationId: "i-1",
+  email: "nina@halford.demo",
+  role: "auditor",
+  state: "pending",
+  invitedBy: "Martin H.",
+  invitedAt: utc(2026, 10, 13, 18, 20),
+  // FIVE DAYS LEFT, exactly, from SEAT_NOW.
+  expiresAt: utc(2026, 10, 20, 12, 0),
+  acceptedBy: null,
+  acceptedAt: null,
+  withdrawnBy: null,
+  withdrawnAt: null,
+  withdrawnReason: null,
+  ...over,
+});
+const revokedSeat = (over: Partial<StripRevoked> = {}): StripRevoked => ({
+  seatId: "s-2",
+  name: "nina@halford.demo",
+  email: "nina@halford.demo",
+  role: "auditor",
+  revokedBy: "Martin H.",
+  revokedAt: utc(2026, 10, 13, 18, 34),
+  reason: "No longer needed",
+  ...over,
+});
+const ASSET_NAME = "Riverside Loan Notes";
+
+describe("desk chore 6 — the Overview's Seats card (§3.1)", () => {
+  it.each([
+    ["another person, one role", assetSeat("Priya S.", ["mediator"]), { person: "Priya S.", roles: "mediator" }],
+    ["another person, two roles", assetSeat("Martin H.", ["issuer", "mediator"]), { person: "Martin H.", roles: "issuer · mediator" }],
+    ["the reader's own row", assetSeat("Martin H.", ["issuer", "mediator"], "u-reader"), { person: "Martin H. · you", roles: "issuer · mediator" }],
+    ["a person with no display name", assetSeat("nina@halford.demo", ["auditor"]), { person: "nina@halford.demo", roles: "auditor" }],
+  ] as const)("seatsCardRow — %s", (_variant, seat, said) => {
+    expect(seatsCardRow(seat, "u-reader")).toEqual(said);
+  });
+
+  it("the card's link by standing, its title, and its sentence where nobody holds a seat", () => {
+    expect(seatsCardLink(true)).toBe("Manage seats");
+    expect(seatsCardLink(false)).toBe("All seats");
+    expect(SEAT_WORDS.seats).toBe("Seats");
+    expect(SEAT_WORDS.noSeats).toBe("No seats yet.");
+  });
+});
+
+describe("desk chore 6 — the seats page (§3.3)", () => {
+  it("the heading, and the sentence beneath it for everyone", () => {
+    expect(seatsTitle(ASSET_NAME)).toBe("Seats on Riverside Loan Notes");
+    expect(SEAT_WORDS.pageSentence).toBe("Granted and revoked by the operator's owner or an admin; every change keeps who, when and why.");
+  });
+
+  it.each([
+    ["named", "Martin H.", "martin@halford.demo", "Martin H. · martin@halford.demo"],
+    ["unnamed — the name is the address", "nina@halford.demo", "nina@halford.demo", "nina@halford.demo"],
+  ] as const)("personCell — %s", (_variant, name, email, said) => {
+    expect(personCell(name, email)).toBe(said);
+  });
+
+  it.each([
+    ["granted by hand", liveSeat({ grantedAt: utc(2026, 9, 29, 9, 32) }), "by Martin H. · 29 Sep 2026, 09:32 UTC"],
+    ["on acceptance", liveSeat({ onAcceptance: true, grantedAt: utc(2026, 10, 13, 19, 9) }), "on acceptance · 13 Oct 2026, 19:09 UTC"],
+  ] as const)("grantedCell — %s", (_variant, seat, said) => {
+    expect(grantedCell(seat)).toBe(said);
+  });
+
+  it.each([
+    ["pending, five days left", seatInvitation(), "pending · invited by Martin H. · expires in 5 days"],
+    ["pending, under a day left", seatInvitation({ expiresAt: utc(2026, 10, 15, 15, 0) }), "pending · invited by Martin H. · expires in 1 day"],
+    ["pending, seven days left — daysLeft unchanged", seatInvitation({ expiresAt: utc(2026, 10, 22, 12, 0) }), "pending · invited by Martin H. · expires in 7 days"],
+    ["expired", seatInvitation({ state: "expired" }), "expired · invited by Martin H."],
+    [
+      "accepted",
+      seatInvitation({ state: "accepted", acceptedBy: "nina@halford.demo", acceptedAt: utc(2026, 10, 13, 19, 9) }),
+      "accepted by nina@halford.demo",
+    ],
+    [
+      "withdrawn",
+      seatInvitation({ state: "withdrawn", withdrawnBy: "Martin H.", withdrawnAt: utc(2026, 10, 13, 19, 34), withdrawnReason: "Sent in error" }),
+      'withdrawn by Martin H. — "Sent in error"',
+    ],
+  ] as const)("invitationStateCell — %s", (_variant, invitation, said) => {
+    expect(invitationStateCell(invitation, SEAT_NOW)).toBe(said);
+  });
+
+  it.each([
+    ["pending — the invitation's own clock", seatInvitation(), "13 Oct 2026, 18:20 UTC"],
+    ["expired — the invitation's own clock", seatInvitation({ state: "expired" }), "13 Oct 2026, 18:20 UTC"],
+    ["accepted — the acceptance's", seatInvitation({ state: "accepted", acceptedBy: "nina@halford.demo", acceptedAt: utc(2026, 10, 13, 19, 9) }), "13 Oct 2026, 19:09 UTC"],
+    [
+      "withdrawn — the withdrawal's",
+      seatInvitation({ state: "withdrawn", withdrawnBy: "Martin H.", withdrawnAt: utc(2026, 10, 13, 19, 34), withdrawnReason: "Sent in error" }),
+      "13 Oct 2026, 19:34 UTC",
+    ],
+    ["accepted, its stamp null", seatInvitation({ state: "accepted", acceptedBy: "nina@halford.demo", acceptedAt: null }), "—"],
+  ] as const)("invitationWhen — %s", (_variant, invitation, said) => {
+    expect(invitationWhen(invitation)).toBe(said);
+  });
+
+  it.each([
+    ["revoked by a person", revokedSeat(), "by Martin H. · 13 Oct 2026, 18:34 UTC"],
+    ["revoked before W3 named a revoker", revokedSeat({ revokedBy: "—" }), "by — · 13 Oct 2026, 18:34 UTC"],
+  ] as const)("revokedCell — %s", (_variant, seat, said) => {
+    expect(revokedCell(seat)).toBe(said);
+  });
+
+  it("reasonCell — the reason in quotes, or — where none was recorded", () => {
+    expect(reasonCell("No longer needed")).toBe('"No longer needed"');
+    expect(reasonCell(null)).toBe("—");
+  });
+
+  it("the act links, the cards' titles and the tables' heads", () => {
+    expect([SEAT_WORDS.revoke, SEAT_WORDS.withdraw]).toEqual(["revoke", "withdraw"]);
+    expect([SEAT_WORDS.liveSeats, SEAT_WORDS.invitations, SEAT_WORDS.revoked]).toEqual(["Live seats", "Invitations", "Revoked seats"]);
+    expect(SEAT_COLUMNS).toEqual({
+      live: ["Person", "Role", "Granted", ""],
+      invitations: ["Address", "Role", "State", "When", ""],
+      revoked: ["Person", "Role", "Revoked", "Reason"],
+    });
+  });
+
+  it("the Invite card — its title, the address's placeholder, the button, the helper; the mask unchanged", () => {
+    expect(SEAT_WORDS.inviteTitle).toBe("Invite to a seat");
+    expect(SEAT_WORDS.address).toBe("address");
+    expect(SEAT_WORDS.invite).toBe("Invite");
+    expect(SEAT_WORDS.inviteHelper).toBe("The link is shown once to you, here, and sent by hand — no e-mail in M3. A pending invitation runs seven days.");
+    expect(seatLinkMask("nina@halford.demo")).toBe("the link, for nina@halford.demo — shown once");
+    expect(SEAT_WORDS.showLink).toBe("show the link");
+    expect(SEAT_WORDS.linkGone).toBe("the link was shown once; it is not shown again");
+  });
+
+  it("the refusals, unchanged — re-homed to the seats page and the act pages", () => {
+    expect([
+      SEAT_WORDS.seat_pending,
+      SEAT_WORDS.seat_held,
+      SEAT_WORDS.seat_reason,
+      SEAT_WORDS.seat_not_live,
+      SEAT_WORDS.seat_not_pending,
+      SEAT_WORDS.seat_owner_only,
+      SEAT_WORDS.seat_invalid,
+      SEAT_WORDS.seat_failed,
+    ]).toEqual([
+      "an invitation for that address and role is already pending",
+      "a seat of that role already exists for this address",
+      "a reason is required",
+      "that seat is not live",
+      "that invitation is not pending",
+      "Seats on this asset are granted and revoked by the operator's owner or an admin.",
+      "the form was not understood — an address and a role are required; nothing was written",
+      "the act could not be recorded — nothing was written; try again",
+    ]);
+  });
+});
+
+describe("desk chore 6 — the two act pages (§3.5, §3.6)", () => {
+  it("the revoke page — its heading, its sentence on a named seat and on an address, its record's labels, its field", () => {
+    expect(SEAT_WORDS.revokeTitle).toBe("Revoke a seat");
+    expect(revokeSentence(liveSeat(), ASSET_NAME)).toBe(
+      "The mediator seat Priya S. holds on Riverside Loan Notes ends when you revoke it. The record keeps who, when and why.",
+    );
+    expect(revokeSentence(liveSeat({ name: "nina@halford.demo", email: "nina@halford.demo", role: "auditor" }), ASSET_NAME)).toBe(
+      "The auditor seat nina@halford.demo holds on Riverside Loan Notes ends when you revoke it. The record keeps who, when and why.",
+    );
+    expect([SEAT_WORDS.theSeat, SEAT_WORDS.person, SEAT_WORDS.role, SEAT_WORDS.granted]).toEqual(["The seat", "person", "role", "granted"]);
+    expect(SEAT_WORDS.reason).toBe("Reason");
+    expect(SEAT_WORDS.revokePlaceholder).toBe("Why the seat ends — one sentence is enough.");
+    expect(SEAT_WORDS.revokeHelper).toBe("Required. Shown under Revoked seats with your name and the clock.");
+    expect(SEAT_WORDS.revokeButton).toBe("Revoke the seat");
+    expect(ISSUER_WORDS.cancel).toBe("Cancel");
+  });
+
+  it("the withdraw page — its heading, its sentence, its record's labels and cells, its field", () => {
+    expect(SEAT_WORDS.withdrawTitle).toBe("Withdraw an invitation");
+    expect(withdrawSentence(seatInvitation(), ASSET_NAME)).toBe(
+      "The invitation to nina@halford.demo for the auditor seat on Riverside Loan Notes ends when you withdraw it, and its link stops working. The record keeps who, when and why.",
+    );
+    expect([SEAT_WORDS.theInvitation, SEAT_WORDS.address, SEAT_WORDS.role, SEAT_WORDS.invited, SEAT_WORDS.state]).toEqual([
+      "The invitation",
+      "address",
+      "role",
+      "invited",
+      "state",
+    ]);
+    // TWO ROWS §3.9 IMPLIES BUT DOES NOT NAME (the order §10): the record's *invited* and *state*.
+    expect(invitedCell(seatInvitation())).toBe("by Martin H. · 13 Oct 2026, 18:20 UTC");
+    expect(invitationRecordState(seatInvitation(), SEAT_NOW)).toBe("pending · expires in 5 days");
+    expect(invitationRecordState(seatInvitation({ state: "expired" }), SEAT_NOW)).toBe("expired");
+    expect(SEAT_WORDS.withdrawPlaceholder).toBe("Why the invitation ends — one sentence is enough.");
+    expect(SEAT_WORDS.withdrawHelper).toBe("Required. Shown under Invitations with your name and the clock.");
+    expect(SEAT_WORDS.withdrawButton).toBe("Withdraw the invitation");
+  });
+
+  it("the crumbs' last step on an act page is the seats page's word", () => {
+    expect(SEAT_WORDS.seats).toBe("Seats");
   });
 });

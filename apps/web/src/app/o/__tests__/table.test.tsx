@@ -7,6 +7,10 @@
  * no-client-JavaScript test stands unchanged. Its wrapper scrolls a table
  * wider than its column inside the card, so the page never scrolls sideways
  * (the order §11; desk chore 5 commit 6).
+ *
+ * DESK CHORE 6 (the order §0.1; addendum 1, A1): a table no column labels is
+ * a list of names — the Overview's Seats card — with no head and its rows
+ * unruled and closer, as the drawing has it; one condition, in the component.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -61,5 +65,30 @@ describe("the table", () => {
 
   it("draws nothing for no rows — the page keeps its one sentence", () => {
     expect(draw([])).toBe("");
+  });
+
+  it("draws a table no column labels as a list of names, not a register — no head, the rows unruled and closer (desk chore 6, the order §0.1; addendum 1, A1)", () => {
+    const html = renderToStaticMarkup(
+      <Table
+        cols={[{ label: "", width: "110px" }, { label: "" }]}
+        rows={[
+          { key: "m", cells: [{ muted: "Martin H. · you" }, "issuer · mediator"] },
+          { key: "p", cells: [{ muted: "Priya S." }, "mediator"] },
+        ]}
+      />,
+    );
+    expect(html).not.toContain("<thead");
+    expect(html).not.toContain("<th");
+    expect(html).toContain('<col style="width:calc(110px + 1rem)"/>');
+    expect(html.match(/<tr\b/g)).toHaveLength(2);
+    expect(html).not.toContain("border-b");
+    expect(html).toContain('<tr><td class="py-1.5 pr-4 align-top tabular-nums"><span class="text-neutral-600">Martin H. · you</span></td>');
+  });
+
+  it("one labelled column is a register: its head and its ruled rows, as before", () => {
+    const html = renderToStaticMarkup(<Table cols={[{ label: "" }, { label: "Role" }]} rows={[{ key: "a", cells: ["x", "y"] }]} />);
+    expect(html.match(/<th scope="col"/g)).toHaveLength(2);
+    expect(html).toContain('<tr class="border-b border-neutral-200">');
+    expect(html).toContain('<td class="py-2 pr-4 align-top tabular-nums">x</td>');
   });
 });

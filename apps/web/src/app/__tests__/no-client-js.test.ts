@@ -58,6 +58,10 @@ const ENHANCEMENTS: Record<string, { component: string; story: string; mountedBy
     mountedBy: [
       // DESK CHORE 5: the draft's publish form, a page of its own — a refusal comes back to it with its banner.
       "app/o/[slug]/assets/[assetId]/offerings/[offeringId]/publish/page.tsx",
+      // DESK CHORE 6: the seats page and its two act pages — each says the keys that come back to it, then takes them out.
+      "app/o/[slug]/assets/[assetId]/seats/page.tsx",
+      "app/o/[slug]/assets/[assetId]/seats/[seatId]/revoke/page.tsx",
+      "app/o/[slug]/assets/[assetId]/seats/invitations/[invitationId]/withdraw/page.tsx",
       "app/o/[slug]/assets/[assetId]/offerings/new/page.tsx",
       "app/o/[slug]/assets/[assetId]/page.tsx",
       "app/o/[slug]/entities/[entityId]/assets/new/page.tsx",

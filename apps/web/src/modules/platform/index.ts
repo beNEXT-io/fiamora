@@ -8741,6 +8741,8 @@ export async function revokeSeat(desk: Desk, request: { actorUserId: string; sea
 export interface StripSeat {
   seatId: string;
   name: string;
+  /** The person's address, as `users` has it — beside the name on the seats page (desk chore 6, §3.4). */
+  email: string;
   role: SeatRole;
   grantedBy: string;
   grantedAt: Date;
@@ -8768,6 +8770,8 @@ export interface StripInvitation {
 export interface StripRevoked {
   seatId: string;
   name: string;
+  /** The person's address, as `users` has it — beside the name under Revoked seats (desk chore 6, §3.4). */
+  email: string;
   role: SeatRole;
   revokedBy: string;
   revokedAt: Date;
@@ -8832,6 +8836,8 @@ export async function readSeatStrip(desk: Desk, assetId: string, now: Date = new
       .map(({ row }) => ({
         seatId: row.id,
         name: named(row.userId),
+        // DESK CHORE 6 — commit 1's stub: the address arrives at commit 2, read beside the name.
+        email: "",
         role: row.role,
         grantedBy: named(row.grantedBy),
         grantedAt: row.grantedAt,
@@ -8857,6 +8863,8 @@ export async function readSeatStrip(desk: Desk, assetId: string, now: Date = new
       .map(({ row }) => ({
         seatId: row.id,
         name: named(row.userId),
+        // DESK CHORE 6 — commit 1's stub: the address arrives at commit 2, read beside the name.
+        email: "",
         role: row.role,
         // A seat revoked before W3 may name nobody as its revoker: the address of nobody is said as such.
         revokedBy: row.revokedBy ? named(row.revokedBy) : "—",

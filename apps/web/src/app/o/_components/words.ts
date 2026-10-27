@@ -297,6 +297,40 @@ export const SEAT_WORDS = {
   showLink: "show the link",
   /** `/o/seat-link`, asked a second time. */
   linkGone: "the link was shown once; it is not shown again",
+  // DESK CHORE 6 — THE SEATS CARD, THE SEATS PAGE AND ITS TWO ACT PAGES (the brief §3.1–§3.6, §3.9).
+  /** The Granted, Revoked and invited cells' join: `by Martin H. · ⟨clock⟩` — the column's head says what happened. */
+  by: "by",
+  /** The Overview's card's title, and an act page's last crumb: the seats page. */
+  seats: "Seats",
+  /** The reader's own row on the card: `Martin H. · you`. */
+  you: "you",
+  /** The card's link, by standing (§6.3): the same page, the acts the operator's alone. */
+  manageSeats: "Manage seats",
+  allSeats: "All seats",
+  /** An asset nobody holds a seat on: the card's sentence, and Live seats'. */
+  noSeats: "No seats yet.",
+  /** The seats page's heading, before the asset's name (`seatsTitle`). */
+  seatsOn: "Seats on",
+  /** The seats page's sentence beneath its heading, for everyone (rule 3, explain at the act). */
+  pageSentence: "Granted and revoked by the operator's owner or an admin; every change keeps who, when and why.",
+  liveSeats: "Live seats",
+  /** Beneath the invite form. */
+  inviteHelper: "The link is shown once to you, here, and sent by hand — no e-mail in M3. A pending invitation runs seven days.",
+  /** The act pages' record cards and their labels — `role` and `address` above serve both. */
+  theSeat: "The seat",
+  theInvitation: "The invitation",
+  person: "person",
+  granted: "granted",
+  invited: "invited",
+  state: "state",
+  revokeTitle: "Revoke a seat",
+  revokePlaceholder: "Why the seat ends — one sentence is enough.",
+  revokeHelper: "Required. Shown under Revoked seats with your name and the clock.",
+  revokeButton: "Revoke the seat",
+  withdrawTitle: "Withdraw an invitation",
+  withdrawPlaceholder: "Why the invitation ends — one sentence is enough.",
+  withdrawHelper: "Required. Shown under Invitations with your name and the clock.",
+  withdrawButton: "Withdraw the invitation",
   // THE STRIP'S REFUSALS (§4.6), on the asset page.
   seat_pending: "an invitation for that address and role is already pending",
   seat_held: "a seat of that role already exists for this address",
@@ -312,6 +346,17 @@ export const SEAT_WORDS = {
   seat_withdrawn: "this invitation was withdrawn",
   seat_expired: "this invitation has expired",
   seat_none: "no invitation is being redeemed",
+} as const;
+
+/**
+ * THE SEATS PAGE'S THREE TABLES' COLUMNS (desk chore 6, §3.3), each table's
+ * heads in its order — the act column unlabelled, holding *revoke* or
+ * *withdraw* for a holder of the operator and nothing for a seat.
+ */
+export const SEAT_COLUMNS = {
+  live: ["Person", "Role", "Granted", ""],
+  invitations: ["Address", "Role", "State", "When", ""],
+  revoked: ["Person", "Role", "Revoked", SEAT_WORDS.reason],
 } as const;
 
 /** The strip's refusals, each the key of its `?msg=` sentence on the asset page (W3 §4.6). */
@@ -371,6 +416,94 @@ export function stripInvitationLine(invitation: StripInvitation, now: Date): str
 /** A revoked seat, the strip's history: who, the role, who revoked it and when — and why, where a reason was recorded. */
 export function stripRevokedLine(seat: StripRevoked): string {
   return `${seat.name} · ${seat.role} · ${SEAT_WORDS.revokedBy} ${seat.revokedBy} · ${clock(seat.revokedAt)}${seat.reason ? ` — "${seat.reason}"` : ""}`;
+}
+
+// ─── DESK CHORE 6 — the seats' sentences (commit 1's stubs) ───
+
+const notYet = (name: string, commit: number) => new Error(`desk chore 6: ${name} arrives at commit ${commit}`);
+
+/** The Seats card's row (§3.1), the Overview's: the person — `· you` on the reader's own — and their roles in the roles' order. */
+export function seatsCardRow(seat: AssetSeat, readerUserId: string): { person: string; roles: string } {
+  void seat;
+  void readerUserId;
+  throw notYet("seatsCardRow", 2);
+}
+
+/** The Seats card's link (§3.1, §6.3), to the seats page: *Manage seats* for a holder of the operator, *All seats* for a seat. */
+export function seatsCardLink(holdsOperator: boolean): string {
+  void holdsOperator;
+  throw notYet("seatsCardLink", 2);
+}
+
+/** The seats page's heading (§3.3): *Seats on ⟨the asset⟩*. */
+export function seatsTitle(assetName: string): string {
+  void assetName;
+  throw notYet("seatsTitle", 2);
+}
+
+/** A person on the seats page's tables and the revoke page's record (§3.3): the name and the address — the address alone where the house has no name. */
+export function personCell(name: string, email: string): string {
+  void name;
+  void email;
+  throw notYet("personCell", 2);
+}
+
+/** A live seat's Granted cell (§3.3): by whom and when — *on acceptance* where an invitation became it. */
+export function grantedCell(seat: StripSeat): string {
+  void seat;
+  throw notYet("grantedCell", 2);
+}
+
+/** An invitation's State cell (§3.3): its state with its actor — a pending one's days left. */
+export function invitationStateCell(invitation: StripInvitation, now: Date): string {
+  void invitation;
+  void now;
+  throw notYet("invitationStateCell", 2);
+}
+
+/** An invitation's When cell (§3.3, §6.5): the clock of its state's own event — *—* where none is recorded. */
+export function invitationWhen(invitation: StripInvitation): string {
+  void invitation;
+  throw notYet("invitationWhen", 2);
+}
+
+/** A revoked seat's Revoked cell (§3.3): by whom and when — *by —* for a seat revoked before W3. */
+export function revokedCell(seat: StripRevoked): string {
+  void seat;
+  throw notYet("revokedCell", 2);
+}
+
+/** A revoked seat's Reason cell (§3.3): the reason in quotes, or *—* where none was recorded. */
+export function reasonCell(reason: string | null): string {
+  void reason;
+  throw notYet("reasonCell", 2);
+}
+
+/** The revoke page's sentence beneath its heading (§3.5). */
+export function revokeSentence(seat: StripSeat, assetName: string): string {
+  void seat;
+  void assetName;
+  throw notYet("revokeSentence", 2);
+}
+
+/** The withdraw page's sentence beneath its heading (§3.6). */
+export function withdrawSentence(invitation: StripInvitation, assetName: string): string {
+  void invitation;
+  void assetName;
+  throw notYet("withdrawSentence", 2);
+}
+
+/** The withdraw page's record, *invited* (§3.6): by whom and when — a row §3.9 implies, first in the words table. */
+export function invitedCell(invitation: StripInvitation): string {
+  void invitation;
+  throw notYet("invitedCell", 2);
+}
+
+/** The withdraw page's record, *state* (§3.6): *pending · expires in n days*, or *expired* — a row §3.9 implies, first in the words table. */
+export function invitationRecordState(invitation: StripInvitation, now: Date): string {
+  void invitation;
+  void now;
+  throw notYet("invitationRecordState", 2);
 }
 
 /** ONE ROW OF THE INBOX (W3 §4.9): the asset's name, then the Mediate tab's own line, word for word — one builder, one set of words. */

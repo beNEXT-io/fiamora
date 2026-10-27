@@ -21,6 +21,10 @@
  * no longer asks it to answer as it did — it asks that it is gone: exported by
  * nothing, called by no tracked source. Nothing else here changed.
  *
+ * DESK CHORE 6 (the order §1, §5): one describe added — `readSeatStrip`'s live
+ * and revoked rows carry the person's address beside the house's name, named
+ * and unnamed alike; the suite's first direct read of the strip.
+ *
  * THIS FILE'S OWN NAMESPACE (rule 27): every id begins `5ea75ea7-`, every slug
  * `seats-test-`, every address ends `@seats-test.invalid`. It is the design
  * page's fixture in SHAPE — two operators, three assets, four people — under
@@ -51,6 +55,7 @@ import {
   DeskRefusal,
   deskSentence,
   listDeskLines,
+  readSeatStrip,
   resolveDesk,
 } from "../index";
 
@@ -741,6 +746,33 @@ describe("the desk's lines — what /o/[slug]/desk renders by", () => {
     expect(await refusalOf(() => listDeskLines(forged))).toEqual(
       await refusalOf(() => resolveDesk(PERSON.priya, SLUG.nowhere)),
     );
+  });
+});
+
+describe("the strip's rows carry the address — readSeatStrip, for the seats page (desk chore 6, §3.4)", () => {
+  beforeEach(plantSeats);
+
+  it("puts each person's address, as users has it, beside the house's name — on the live rows and the revoked, named and unnamed alike", async () => {
+    // ONE NAMED PERSON, the rest unnamed: the name is the display name where there is one, else the address; the address is always the address.
+    await owner.query(`update users set display_name = 'Martin H.' where id = $1`, [PERSON.martin]);
+    try {
+      await owner.query(
+        `insert into seats (id, tenant_id, asset_id, user_id, role, granted_by, granted_at, revoked_at, revoked_by, note)
+         values ($1, $2, $3, $4, 'auditor', $5, $6, $7, $5, 'engagement ended')`,
+        [id("0008", "99"), TENANT.halford, ASSET.riverside, PERSON.tom, PERSON.martin, at(20), at(21)],
+      );
+      const strip = await readSeatStrip(await resolveDesk(PERSON.martin, SLUG.halford), ASSET.riverside);
+      expect(strip.live.map(({ name, email, role }) => ({ name, email, role }))).toEqual([
+        { name: "priya@seats-test.invalid", email: "priya@seats-test.invalid", role: "mediator" },
+        { name: "priya@seats-test.invalid", email: "priya@seats-test.invalid", role: "auditor" },
+        { name: "Martin H.", email: "martin@seats-test.invalid", role: "mediator" },
+      ]);
+      expect(strip.revoked.map(({ name, email, reason }) => ({ name, email, reason }))).toEqual([
+        { name: "tom@seats-test.invalid", email: "tom@seats-test.invalid", reason: "engagement ended" },
+      ]);
+    } finally {
+      await owner.query(`update users set display_name = null where id = $1`, [PERSON.martin]);
+    }
   });
 });
 
