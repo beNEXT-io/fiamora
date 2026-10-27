@@ -21,10 +21,12 @@
  *   POSTED from the page's own markup — the form's hidden fields read back,
  *   never supplied here (CLAUDE.md: a test may drive a form, not supply its
  *   parts). `tokenizeAsset` keeps its body: success on the Overview with its
- *   banner, the chain row written `pending` and one job queued; a SECOND post —
- *   a second tab — answers `_already` ON THE OVERVIEW (A2: the Tokenize page
- *   404s for the very state `_already` reports, and a page that is gone does
- *   not answer), writing no second row and no second job. `_ceiling` and
+ *   banner and one job queued — the act enqueues and returns (C25); the chain
+ *   row is the gateway's, written when it takes the job. A second post before
+ *   then converges on the one job. Once the row exists, a stale form answers
+ *   `_already` ON THE OVERVIEW (A2: the Tokenize page 404s for the very state
+ *   `_already` reports, and a page that is gone does not answer), writing no
+ *   second row and no second job. `_ceiling` and
  *   `_supply` cannot come from this act — the schema holds every supply in
  *   (0, 100,000,000] — so the page is proven to say each `asset_tokenize_`
  *   sentence it is handed by address.
@@ -322,15 +324,27 @@ describe("desk chore 7 — the Tokenize page: the gate, the record, the act post
     expect(renderToStaticMarkup(TokenizeNotFound())).toBe(renderToStaticMarkup(OwnerOrAdminOnly()));
   });
 
-  it("posted from the page — the burst queued, the chain row pending, one job, the answer on the Overview; a second post, a second tab, answers already on the Overview and writes nothing (A2)", async () => {
+  it("posted from the page — the burst queued, one job, the answer on the Overview; a second post converges on the same job; once the gateway has written the chain row, a stale form answers already on the Overview and the page is gone (A2)", async () => {
     const page = await open("martin", SLUG.halford, ASSET.a);
     const fields = hidden(forms(page)[0] as string);
     expect(await written(ASSET.a)).toEqual({ rows: [], jobs: 0 });
 
+    // THE ACT ENQUEUES AND RETURNS (C25): one job — the chain row is the gateway's to write, when it takes the job
+    // (`reconcile.rs`), not the act's.
     expect(await post("martin", fields)).toBe(`${assetUrl(SLUG.halford, ASSET.a)}?tab=overview&msg=asset_tokenize_queued`);
-    expect(await written(ASSET.a)).toEqual({ rows: [{ burst_state: "pending" }], jobs: 1 });
+    expect(await written(ASSET.a)).toEqual({ rows: [], jobs: 1 });
 
-    // THE SECOND TAB: the same form, posted again — the Overview answers, since this page is gone for an asset in flight.
+    // A SECOND TAB BEFORE THE GATEWAY HAS TAKEN IT: the enqueue's idempotency converges on the one job — queued, again,
+    // and nothing written twice.
+    expect(await post("martin", fields)).toBe(`${assetUrl(SLUG.halford, ASSET.a)}?tab=overview&msg=asset_tokenize_queued`);
+    expect(await written(ASSET.a), "no second job").toEqual({ rows: [], jobs: 1 });
+
+    // THE GATEWAY'S FIRST WRITE, stood in for: the chain row, pending, no id — as `reconcile.rs` inserts it.
+    await owner.query(`insert into chain_assets (tenant_id, asset_id, code, decimals, supply, burst_state) values ($1, $2, 'DC7TKA', 0, 1000, 'pending')`, [
+      TENANT.halford,
+      ASSET.a,
+    ]);
+    // A STALE FORM NOW: already, ON THE OVERVIEW — this page is gone for the very state `_already` reports (A2).
     expect(await post("martin", fields)).toBe(`${assetUrl(SLUG.halford, ASSET.a)}?tab=overview&msg=asset_tokenize_already`);
     expect(await written(ASSET.a), "no second row, no second job").toEqual({ rows: [{ burst_state: "pending" }], jobs: 1 });
     expect(await refused("martin", SLUG.halford, ASSET.a), "the page, gone with the burst in flight").toBe("NEXT_NOT_FOUND");
