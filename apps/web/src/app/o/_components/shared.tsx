@@ -293,44 +293,31 @@ export function Banner({ code }: { code: BannerCode | undefined }) {
   );
 }
 
-export function Section({
-  title,
-  hint,
-  children,
-}: {
-  title: string;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="flex flex-col gap-3 rounded border border-neutral-200 p-5">
-      <div>
-        <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
-        {hint ? <p className="mt-1 text-sm text-neutral-600">{hint}</p> : null}
-      </div>
-      {children}
-    </section>
-  );
-}
-
 /**
- * A CARD'S ONE MEASURE (desk chore 7, R-35; addendum 1, A8) — commit 1's
- * stub, with its real type: the tree's measure until commit 2 takes the
- * drawings'.
+ * A CARD'S ONE MEASURE (SPEC-0005 desk chore 7, §3.5; R-35; addendum 1, A8):
+ * the drawings' — a 1-px neutral-300 border, radius 4, 14 px above and below
+ * and 16 px at the sides, 10 px from the head to the body. Once, here (rule
+ * 9): `Card` reads it, and so do the two boxes the brief names as cards — the
+ * Desk's asset cards and the library's entries. `card-measure.test.ts` holds
+ * every other bordered box under `app/o` to being a control or named.
+ * `Section`, a second bordered box at the old measure that nothing drew, went
+ * with this.
  */
-export const cardClass: string = "flex flex-col gap-3 rounded border border-neutral-200 p-5 text-sm";
+export const cardClass = "flex flex-col gap-2.5 rounded border border-neutral-300 px-4 py-3.5 text-sm";
 
 /**
  * A CARD WITH A HEAD ROW (SPEC-0005 desk chore 5, the drawings): its title at
  * the left and, at the right, what belongs beside it — the card's act (*New
  * offering*), its aside (*newest first · …*) or the record's stored word in a
- * pill (the Terms card). `Section` puts its hint beneath the title; a card's
- * aside sits beside it, as the pictures draw it. Labelled by its title, as
- * the tabs' sections were.
+ * pill (the Terms card). The aside sits beside the title, as the pictures
+ * draw it. Labelled by its title, as the tabs' sections were. At the
+ * drawings' measure, `cardClass` (desk chore 7): the title keeps `text-lg` —
+ * the drawing's 17 px has no step in the tree's scale — and the aside the
+ * card's `text-sm`, the Table's text.
  */
 export function Card({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section aria-label={title} className="flex flex-col gap-3 rounded border border-neutral-200 p-5 text-sm">
+    <section aria-label={title} className={cardClass}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
         {aside ? <div className="text-neutral-600">{aside}</div> : null}

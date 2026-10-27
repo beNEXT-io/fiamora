@@ -47,6 +47,15 @@ const NOT_CARDS: Record<string, { count: number; why: string }> = {
   "app/o/_components/mediate-tab.tsx": { count: 3, why: "chore 8's — the Mediate tab's case file and its two forms (§3.8 keeps them out of this chore)" },
   "app/o/_components/audit-tab.tsx": { count: 3, why: "chore 8's — the Audit tab's three forms" },
   "app/o/_components/ingested-section.tsx": { count: 2, why: "chore 8's — the Settlements tab's two boxes" },
+  // THE READING'S COUNT WAS SHORT BY TEN — its search was cut at forty lines; this parser found them. Named here,
+  // unchanged, until the architect's word on which are cards: the brief named the Desk's and the library's, not these.
+  "app/o/[slug]/entities/page.tsx": { count: 1, why: "the entities list's entries — a record per entity, as the library's are; pending the architect's word" },
+  "app/o/[slug]/entities/[entityId]/page.tsx": { count: 1, why: "the entity page's asset cards — card-shaped, as the Desk's are; pending the architect's word" },
+  "app/o/[slug]/marketplaces/page.tsx": { count: 2, why: "the created line, a status line; and the list's entries — pending the architect's word" },
+  "app/o/[slug]/invitations/page.tsx": { count: 1, why: "the investor invitations' rows — a line each, as the awaiting rows" },
+  "app/o/[slug]/assets/[assetId]/orders/[orderId]/page.tsx": { count: 2, why: "the order's page — its verdict's box and its event stream's rows" },
+  "app/o/[slug]/marketplaces/new/page.tsx": { count: 2, why: "the form's refusal, a banner; and the address field's frame, a control" },
+  "app/o/_components/copy-invite-link.tsx": { count: 1, why: "the copy link — a control drawn as a button" },
 };
 
 /** Controls, by their tag: a field or a button is bordered and is never a card. */
