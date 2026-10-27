@@ -165,8 +165,6 @@ const drawsMenu = (html) => {
 /** The chooser's empty state, and the operator pages' one refusal (desk chore 1). */
 const chooserNothing = sentenceFrom("../src/app/o/_components/words.ts", /^ {2}nothing: "([^"]+)",$/m);
 const ownerOrAdminOnly = sentenceFrom("../src/modules/platform/index.ts", /^export const OWNER_OR_ADMIN_ONLY = "([^"]+)";$/m);
-/** Why an asset's denomination matters — `denominationLine`'s tail, the asset form's and the Overview's (desk chore 4, addendum 3). */
-const denominated = sentenceFrom("../src/app/o/_components/words.ts", /^ {2}denominated: "([^"]+)",$/m);
 /**
  * The side menu's pages every owner's or admin's menu lists (desk chore 3 §2;
  * desk chore 4 §1), keyed by their address beneath the slug and read from the
@@ -241,8 +239,9 @@ const literally = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * anywhere; from every other page a link to the Desk or to a section's root —
  * Legal entities, Rulesets, Marketplaces, Invitations, and the retired
  * Issuance — is a stray unless the page sits beneath that root, the link is
- * an act-link, or it is the one cross-reference to a root: *Rulesets in use*,
- * the Overview's `/rulesets#<version>`. *Pinned by* leads beneath an asset,
+ * an act-link, or it is the one cross-reference to a root: the Terms card's
+ * *rules*, the Overview's `/rulesets#<version>` (desk chore 7; *Rulesets in
+ * use* until then). *Pinned by* leads beneath an asset,
  * never to a root, so it needs no exemption.
  */
 function assertShell(html, url, slug, current, { owner = true, awaiting = 0, here = null, back = [] } = {}) {
@@ -292,7 +291,7 @@ function assertShell(html, url, slug, current, { owner = true, awaiting = 0, her
   const roots = ["desk", "entities", "rulesets", "marketplaces", "invitations", "issuance"];
   const strays = [...body.matchAll(new RegExp(`<a [^>]*href="/o/${slug}/(${roots.join("|")})([?#][^"]*)?"[^>]*>([\\s\\S]*?)</a>`, "g"))]
     .filter(([, root]) => path !== `/o/${slug}/${root}` && !path.startsWith(`/o/${slug}/${root}/`))
-    // THE ONE CROSS-REFERENCE TO A ROOT: Rulesets in use, to a version's own entry.
+    // THE ONE CROSS-REFERENCE TO A ROOT: the Terms card's rules, to a version's own entry (desk chore 7).
     .filter(([, root, rest]) => !(root === "rulesets" && (rest ?? "").startsWith("#")))
     .map(([, , , text]) => text.replace(/<[^>]+>/g, "").replaceAll("&#x27;", "'").replaceAll("&amp;", "&").trim())
     .filter((text) => !ACT_LINKS.some((act) => text.startsWith(act)));
@@ -743,6 +742,9 @@ try {
   const assetUrl = `${operatorAt}/assets/${assetId}`;
   const offeringsUrl = `${assetUrl}?tab=offerings`;
   const newOfferingUrl = `${assetUrl}/offerings/new`;
+  // DESK CHORE 7: the asset's two pages beneath it — what the chain recorded for it, and the act of tokenizing it.
+  const chainEvidenceUrl = `${assetUrl}/evidence`;
+  const tokenizeUrl = `${assetUrl}/tokenize`;
 
   // RULING 21 — THE CHAIN MINTS WHAT THE DOMAIN DECLARES, and a posted supply
   // is ignored BY CONSTRUCTION.
@@ -757,26 +759,45 @@ try {
   // rejected by something, somewhere, and the test would pass without proving
   // anything; 1 is a number the old code would have happily minted.
   //
-  // ON THE ASSET'S OVERVIEW since desk chore 4 (§3): the owner's Tokenize, beside the panel's place.
+  // TOKENIZE IS A PAGE OF ITS OWN since desk chore 7 (§3.4): the Overview's On chain card links to it.
   const overview = await readPage(assetUrl);
   assertShell(overview, assetUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
-  // THE ASSET'S DENOMINATION, BACK WHERE THE ASSET IS (desk chore 4, addendum
-  // 3): the fact the issuance page's asset row printed, read from the asset's
-  // own column — the form above stated the default before the asset existed.
-  // ASKED OF THE MARKUP, as `>…</p>`: under `next dev` React publishes a server
-  // component's props as debug info in the payload, so the sentence is in the
-  // page as the Overview's prop whether or not the line is drawn — measured
-  // (M27): with the line removed, the bare sentence was still found once, in
-  // the payload's props, and the check passed.
+  // THE ASSET'S DENOMINATION, IN THE TERMS CARD (desk chore 7, §3.3; desk chore
+  // 4, addendum 3 before it): the asset's own column, the code and its symbol
+  // under *denominated in* — the key says why it matters. ASKED OF THE MARKUP:
+  // under `next dev` React publishes a server component's props in the payload,
+  // and the line M27 removed was still found there as a prop.
   assert(
-    overview.includes(`>Denominated in GBP (£) — ${denominated}</p>`),
-    "the asset's Overview does not draw the currency its offerings must be priced in",
+    overview.includes(">denominated in</dt><dd>GBP (£)</dd>"),
+    "the asset's Terms card does not draw the currency its offerings must be priced in",
   );
+  assert(overview.includes(">rules</dt>"), "the asset's Terms card has no rules row");
+  assert(overview.includes(">units</dt><dd>whole tokens — no fractions</dd>"), "the asset's Terms card does not say its units");
+  // THE ON CHAIN CARD, NOT TOKENISED (desk chore 7, §3.1): one row, and in its head the owner's Tokenize — a link to
+  // the act's own page, never a form on a reading page.
+  assert(says(overview, "not tokenised"), "the On chain card does not say the asset is not tokenised");
+  assert(overview.includes(`href="${tokenizeUrl}"`), "the On chain card offers the owner no Tokenize link to the act's own page");
+  assert(!overview.includes('name="tokenizeAssetId"'), "the Overview still carries a form that tokenizes");
+  // THE EVIDENCE OF AN ASSET NOT ON CHAIN: the one 404 (addendum 1, A3), and the card links to none.
+  assert(!overview.includes(`href="${chainEvidenceUrl}"`), "the On chain card links to the evidence of an asset not on chain");
+  {
+    const response = await fetch(`${ORIGIN}${chainEvidenceUrl}`, { headers: { cookie }, redirect: "manual" });
+    const html = await response.text();
+    assert(response.status === 404, `${chainEvidenceUrl} answered ${response.status} for an asset not on chain`);
+    // [source: a 404] Its one sentence lives in the payload alone under `next dev`.
+    assert(sourceSays(html, noSeatHere), `${chainEvidenceUrl} did not say the desk's one sentence for an asset not on chain`);
+  }
+  log("the Overview: the On chain card says not tokenised and links the owner to Tokenize's own page, the evidence 404s, the Terms card (desk chore 7)");
+
+  const tokenizePage = await readPage(tokenizeUrl);
+  assertShell(tokenizePage, tokenizeUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
+  assert(says(tokenizePage, `Tokenize ${assetName}`), `${tokenizeUrl} does not name its asset in its heading`);
+  assert(says(tokenizePage, "It cannot be undone."), `${tokenizeUrl} does not say tokenizing cannot be undone`);
   const tokenizeDone = await submitForm(
-    overview,
+    tokenizePage,
     cookie,
     { tokenizeAssetId: assetId, tokenizeSupply: "1" },
-    assetUrl,
+    tokenizeUrl,
     { near: 'name="tokenizeAssetId"' },
   );
   assert(
@@ -800,7 +821,7 @@ try {
   // if the input were still rendered and merely unread, which is a weaker
   // property: a rendered field invites a value nobody honours.
   assert(
-    !overview.includes('name="tokenizeSupply"'),
+    !tokenizePage.includes('name="tokenizeSupply"'),
     "the tokenize form still renders a supply input — ruling 21 removes it, it does not ignore it",
   );
 
@@ -827,6 +848,15 @@ try {
      returning id, tenant_id`,
     [assetId, `ZZSMK${runId.slice(0, 5)}`],
   );
+  // THE TOKENIZE PAGE IS GONE ONCE THE ASSET HAS A CHAIN ROW (desk chore 7, §3.4): in flight or on chain, the one 404 —
+  // the On chain card says where the burst got to.
+  {
+    const response = await fetch(`${ORIGIN}${tokenizeUrl}`, { headers: { cookie }, redirect: "manual" });
+    const html = await response.text();
+    assert(response.status === 404, `${tokenizeUrl} answered ${response.status} for an asset with a chain row`);
+    // [source: a 404] Its one sentence lives in the payload alone under `next dev`.
+    assert(sourceSays(html, ownerOrAdminOnly), `${tokenizeUrl} did not say its one sentence for an asset with a chain row`);
+  }
   if (smokeChainAsset) {
     const [planted] = await sql(
       `insert into chain_settlements
@@ -1056,16 +1086,17 @@ try {
   );
   log("beat 3: entity -> asset -> ruleset -> offering, published and priced in pounds, each on its own page");
 
-  // RULESETS IN USE, on the Overview (the founder's ruling of 24 October): the
-  // version the live offering pins, a link to its entry in the library — the
-  // one cross-reference to a section's root the body may carry. And PINNED BY
-  // in the library, the other way: the offering, with its asset, a link beneath it.
+  // THE TERMS CARD'S RULES, on the Overview (desk chore 7, §3.3; the founder's
+  // ruling of 24 October before it, as *Rulesets in use*): the version the live
+  // offering pins, a link to its entry in the library — the one cross-reference
+  // to a section's root the body may carry. And PINNED BY in the library, the
+  // other way: the offering, with its asset, a link beneath it.
   {
     const pinnedVersion = /<td[^>]*>(\d{4}-\d{2}-\d{2}\.\d+)<\/td>/.exec(rendered)?.[1];
     const inUse = await readPage(assetUrl);
     assert(
       inUse.includes(`href="${rulesetsUrl}#${pinnedVersion}"`),
-      `the Overview's Rulesets in use does not link the pinned version ${pinnedVersion} to its entry in the library`,
+      `the Overview's Terms card does not link the pinned version ${pinnedVersion} to its entry in the library`,
     );
     assertShell(inUse, assetUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
     library = await readPage(rulesetsUrl);
@@ -1076,7 +1107,7 @@ try {
       "the library's pinned by does not name the offering with its asset",
     );
   }
-  log("Rulesets in use leads from the Overview to the library, and pinned by back beneath the asset (desk chore 4)");
+  log("the Terms card's rules lead from the Overview to the library, and pinned by back beneath the asset (desk chore 4; desk chore 7)");
 
   // 12a. ADR-0016's reason for existing, executed rather than described: one
   //      asset, two tranches, two investor classes. Under the old model this
@@ -1377,6 +1408,11 @@ try {
       "the invitee landed without the seat — the Seats card has no row of theirs, marked · you, saying auditor",
     );
     assertShell(seated, assetUrl, tenantSlug, null, { owner: false, here: assetName });
+    // THE ON CHAIN CARD IS THE SEAT'S TOO (desk chore 7; addendum 1, A6): the asset is in flight here — a chain row, no id —
+    // and the burst's own word is everyone's; nothing that writes, no act's page. A seat on an asset with NO chain row,
+    // where an owner's card would offer Tokenize, is asset-page.test's (Tom and Mel on A): this world has no such seat.
+    assert(/>tokenizing — [a-z]+/.test(markupOf(seated)), "a seat holder's On chain card does not say where the burst got to");
+    assert(!seated.includes('name="tokenizeAssetId"') && !seated.includes(`href="${tokenizeUrl}"`), "a seat holder was offered Tokenize");
     log("the invitee signs in marked for the seat, the redeem decides, and they land on the asset holding it — the Seats card says so — no tenant (W3; desk chore 6)");
 
     // A SEAT HOLDER READS THE SEATS PAGE AND IS OFFERED NOTHING THAT WRITES (desk chore 6, §3.3) — its body asked, not a prop.
@@ -2557,6 +2593,9 @@ try {
       [newOfferingUrl, ownerOrAdminOnly],
       [offeringPageUrl, ownerOrAdminOnly],
       [evidenceUrl, ownerOrAdminOnly],
+      // DESK CHORE 7: the asset's evidence keeps the asset page's sentence, the Tokenize page the operator pages'.
+      [chainEvidenceUrl, noSeatHere],
+      [tokenizeUrl, ownerOrAdminOnly],
       [`${operatorAt}/offerings/${orderRow.offering_id}`, ownerOrAdminOnly],
       [`${operatorAt}/orders/${orderRow.id}`, ownerOrAdminOnly],
     ];
@@ -2946,6 +2985,22 @@ try {
            select a.tenant_id, a.id, u.id, 'auditor', u.id from assets a, users u where a.id = $1 and u.email = $2`,
           [assetId, email],
         );
+        // ON CHAIN NOW (desk chore 7, §3.1, §3.2; addendum 1, A3): the On chain card's four keys and the link to the
+        // evidence; the evidence page its heading naming the asset, its cards, the burst's sentence — no burst runs here.
+        const onChainView = await readPage(assetUrl);
+        for (const key of ["chain asset", "supply", "burst", "settlements"]) {
+          assert(onChainView.includes(`>${key}</dt>`), `the On chain card has no ${key} row on an asset on chain`);
+        }
+        assert(onChainView.includes(`href="${chainEvidenceUrl}"`) && says(onChainView, "The evidence ›"), "the On chain card does not link the evidence");
+        const chainEvidence = await readPage(chainEvidenceUrl);
+        assertShell(chainEvidence, chainEvidenceUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
+        assert(says(chainEvidence, `The evidence for ${assetName}`), `${chainEvidenceUrl} does not name its asset in its heading`);
+        for (const title of ["The burst", "Keys, seats and service health"]) {
+          assert(chainEvidence.includes(`<section aria-label="${title}"`), `${chainEvidenceUrl} has no ${title} card`);
+        }
+        assert(says(chainEvidence, "No extrinsics recorded yet. Rows appear as each confirms."), `${chainEvidenceUrl} does not say no burst is recorded`);
+        log("on chain: the On chain card's four rows and the link to the evidence; the evidence page's heading and cards (desk chore 7)");
+
         const auditUrl = `/o/${operator.slug}/assets/${assetId}?tab=audit`;
         /** The page at an address, read as the auditor — and every form on it under the guard. */
         const readAudit = async (url) => {
