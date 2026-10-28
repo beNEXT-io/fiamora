@@ -79,7 +79,7 @@ export default async function EntitiesPage({
       {entities.length > 0 ? (
         <ul className="flex flex-col gap-2 text-sm">
           {entities.map((entity) => (
-            // AN ENTRY AT THE CARD'S ONE MEASURE (desk chore 7, R-35; the founder's word): a record per entity, as the library's
+            // AN ENTRY AT THE CARD'S ONE MEASURE (desk chore 7, R-35; the architect's ruling, relayed by the founder): a record per entity, as the library's
             // entries are — its line kept as a row inside the card.
             <li key={entity.id} className={cardClass}>
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">

@@ -112,7 +112,7 @@ export default async function EntityPage({
             .map((card) => {
               const counts = countsOf(card.assetId);
               return (
-                // A CARD AT THE ONE MEASURE (desk chore 7, R-35; the founder's word): the same card as the Desk's.
+                // A CARD AT THE ONE MEASURE (desk chore 7, R-35; the architect's ruling, relayed by the founder): the same card as the Desk's.
                 <li key={card.assetId} className={cardClass}>
                   <a href={assetPath(operator.slug, card.assetId)} className="font-medium underline underline-offset-4">
                     {card.name}

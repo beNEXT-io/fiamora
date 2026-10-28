@@ -11,10 +11,10 @@ import { SRC, code, sourceFiles } from "@/test/source-scan";
  * body; the tree's `Card` had 20 px, neutral-200 and 12. One constant now
  * carries the drawings' measure — `cardClass` in `shared.tsx` — and `Card`
  * reads it, and so do the boxes that are cards: the Desk's asset cards and the
- * library's entries, as the brief named them; and, by the founder's word when
- * this parser found them, the entity page's asset cards and the entities and
- * marketplaces lists' entries. `Section`, a second bordered box with the old
- * measure that nothing drew, is gone.
+ * library's entries, as the brief named them; and, by the architect's ruling
+ * when this parser found them, relayed by the founder, the entity page's asset
+ * cards and the entities and marketplaces lists' entries. `Section`, a second
+ * bordered box with the old measure that nothing drew, is gone.
  *
  * THE COUNT IS THE PARSER'S, NOT THE READING'S: the reading named seventeen
  * bordered boxes, from a search cut at forty lines; this parser found
@@ -38,7 +38,7 @@ import { SRC, code, sourceFiles } from "@/test/source-scan";
  */
 const MEASURE = "flex flex-col gap-2.5 rounded border border-neutral-300 px-4 py-3.5 text-sm";
 
-/** The files that read `cardClass` — `Card` itself, the two boxes the brief names as cards (§3.5), and the three the founder named. */
+/** The files that read `cardClass` — `Card` itself, the two boxes the brief names as cards (§3.5), and the three the architect named, relayed by the founder. */
 const READERS: Record<string, string> = {
   "app/o/_components/shared.tsx": "Card — every card on the desk",
   "app/o/[slug]/desk/page.tsx": "the Desk's asset cards",
