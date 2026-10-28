@@ -45,7 +45,8 @@
  * by `attestation-file.test.ts` and `audit-floor.test.ts`, unchanged.
  * COMMITTED RED (desk chore 8b commit 1): the tab still draws W2's lines;
  * commit 3 builds the cards, and corrects one expectation of commit 1's —
- * E's issuer, which the old line never named.
+ * E's issuer, which the old line never named. Commit 4b adds the disclosures'
+ * column widths, found at dc8-09.
  *
  * This file's own namespace (rule 27): ids and key bytes `c3a5e003-…`, slugs
  * `c3-audit-page-…`, addresses `…@c3-audit-page.invalid`, chain codes
@@ -242,6 +243,12 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
       ["refusals", ["none, no revert owed"]],
     ]);
     expect(summariesOf(coverage), "no refusals: nothing to open").toEqual(["Show the 2 settled"]);
+    // A5, §D'S LESSON (desk chore 8b commit 4b, found at dc8-09): the half card's columns at their widest — Tokens 52,
+    // Reference 157, so the short form never wraps after its ellipsis; Decision the rest. Asked of the rendered <col>s.
+    const settledCols = [...(coverage.match(/<details\b[\s\S]*?<\/details>/)?.[0] ?? "").matchAll(/<col\b([^>]*)\/>/g)].map(
+      (m) => m[1]?.match(/width:calc\((\d+px) \+ 1rem\)/)?.[1] ?? "rest",
+    );
+    expect(settledCols).toEqual(["52px", "157px", "rest"]);
     expect(disclosureOf(coverage, "Show the 2 settled")).toEqual({
       open: false,
       heads: ["Tokens", "Reference", "Decision"],

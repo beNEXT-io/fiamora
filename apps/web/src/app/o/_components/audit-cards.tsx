@@ -30,6 +30,16 @@ function valueOf(row: AuditRow): ReactNode {
 /** A DISCLOSURE'S SUMMARY, in a link's style: a word a person clicks, with no script behind it. */
 const SUMMARY = "cursor-pointer text-neutral-900 underline underline-offset-4";
 
+/**
+ * THE DISCLOSURES' COLUMNS, BY THEIR LABEL (A5; addendum 1, §D's lesson — found
+ * at dc8-09, desk chore 8b commit 4b): each its widest and 8 px in the half
+ * card — Tokens 52 (its head, 44 at 12 px semibold; a figure past 10,000
+ * widens it, digits never break), Reference 157 (`0x88888888…888888`, 149, so
+ * the short form never wraps after its ellipsis); Holder, Decision, Sender and
+ * Receiver take the rest and wrap.
+ */
+const DISCLOSURE_WIDTHS: Readonly<Record<string, string>> = { Tokens: "52px", Reference: "157px" };
+
 /** One of the four cards (§3.4): its title, its result as the aside, its rows, its disclosures beneath them. */
 export function AuditCard({ card }: { card: AuditCardView }): ReactNode {
   return (
@@ -38,7 +48,7 @@ export function AuditCard({ card }: { card: AuditCardView }): ReactNode {
       {card.disclosures.map((d) => (
         <details key={d.summary}>
           <summary className={SUMMARY}>{d.summary}</summary>
-          <Table cols={d.columns.map((label) => ({ label }))} rows={d.rows.map((r) => ({ key: r.key, cells: [...r.cells] }))} />
+          <Table cols={d.columns.map((label) => ({ label, width: DISCLOSURE_WIDTHS[label] }))} rows={d.rows.map((r) => ({ key: r.key, cells: [...r.cells] }))} />
         </details>
       ))}
     </Card>
