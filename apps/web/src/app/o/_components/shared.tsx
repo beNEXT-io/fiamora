@@ -346,7 +346,15 @@ export function StatusLine({ children }: { children: React.ReactNode }) {
  * §3.5, §3.6): each key in the column the Terms card measured — `w-28`,
  * muted — and its value beside it. Once, here (rule 9): three cards read it.
  */
-export function RecordList({ rows }: { rows: readonly (readonly [string, React.ReactNode])[] }) {
+export function RecordList({
+  rows,
+  keyWidth,
+}: {
+  rows: readonly (readonly [string, React.ReactNode])[];
+  /** A list whose longest key measures past the default (desk chore 8a; addendum 1, A3) — commit 1's stub: the prop arrives at commit 3. */
+  keyWidth?: "w-32" | "w-40";
+}) {
+  void keyWidth;
   return (
     <dl className="flex flex-col gap-2">
       {rows.map(([key, value]) => (

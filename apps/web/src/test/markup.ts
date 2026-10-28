@@ -53,3 +53,31 @@ export function tableOf(html: string): ReadTable | null {
 export function hrefsOf(html: string): string[] {
   return [...html.matchAll(/<a\b[^>]*href="([^"]*)"/g)].map((m) => (m[1] ?? "").replaceAll("&amp;", "&"));
 }
+
+/**
+ * ONE CARD, BY ITS TITLE (desk chore 8a): the section the `Card` component
+ * draws, labelled by its title — the case page's four, the Settlements tab's
+ * two. The first such section, to its own close: a card holds no section.
+ */
+export function cardOf(html: string, title: string): string {
+  const label = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("'", "&#x27;");
+  return html.match(new RegExp(`<section aria-label="${label}"[\\s\\S]*?</section>`))?.[0] ?? "";
+}
+
+/**
+ * A RECORD CARD'S ROWS, AS A READER READS THEM (desk chore 8a): each key of the
+ * one `RecordList` and its value's lines — a value of several lines (a
+ * decision and what it owes, a hold per line) read line by line, as stacked.
+ */
+export function recordOf(card: string): [string, string[]][] {
+  return [...card.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/g)].map((m) => [cellText(m[1] ?? ""), linesOf(m[2] ?? "")]);
+}
+
+/** A value's lines: each block of text the markup draws, decoded, in order. */
+function linesOf(html: string): string[] {
+  return html
+    .replace(/<script\b[\s\S]*?<\/script>/g, "")
+    .split(/<\/?(?:p|div|li|br)\b[^>]*>/)
+    .map(cellText)
+    .filter((line) => line.length > 0);
+}

@@ -8,6 +8,11 @@
  * faults: the fault's own path (a driver error, logged through
  * `logDriverError`'s marker) is what is under test, and no database is needed
  * to raise it.
+ *
+ * DESK CHORE 8a (the order §0.3; addendum 1): A FAULT GOES BACK TO THE FORM
+ * THAT WAS FILLED — chore 6's rule — so `complete-failed` lands on the complete
+ * page and the act's own `failed` on its act's page, each with its sentence;
+ * every success and every gate's refusal lands on the case page instead.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -33,6 +38,9 @@ vi.mock("@/modules/platform", async (importOriginal) => {
     completeDecided: async () => {
       throw Object.assign(new Error("Connection terminated unexpectedly"), { code: "57P01" });
     },
+    decide: async () => {
+      throw Object.assign(new Error("Connection terminated unexpectedly"), { code: "57P01" });
+    },
   };
 });
 
@@ -51,12 +59,26 @@ describe("a fault inside \"complete the decision\" (addendum 4, #6)", () => {
     for (const [field, value] of Object.entries({ slug: SLUG, assetId: ASSET, settlementId: CASE, act: "complete", reasonCode: "", note: "", holdHours: "" })) {
       form.set(field, value);
     }
-    await expect(actOnCase(form)).rejects.toThrow(`NEXT_REDIRECT /o/${SLUG}/assets/${ASSET}?tab=mediate&case=${CASE}&msg=complete-failed`);
+    // BACK TO THE FORM THAT WAS FILLED (desk chore 8a): the complete page, which says it.
+    await expect(actOnCase(form)).rejects.toThrow(`NEXT_REDIRECT /o/${SLUG}/assets/${ASSET}/cases/${CASE}/complete?msg=complete-failed`);
     expect(actMessageOf("complete-failed")).toBe("the completion could not be attempted — the decision stands; try again");
     expect(errors).toHaveBeenCalledWith(`${SERVER_ERROR_SENTINEL} [platform] decide: completing the decision failed`, {
       name: "Error",
       code: "57P01",
       constraint: undefined,
     });
+  });
+
+  it("the act's own fault, `failed` — nothing was decided — back to the act's page it was posted from (desk chore 8a, §0.3)", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const form = new FormData();
+    for (const [field, value] of Object.entries({
+      slug: SLUG, assetId: ASSET, settlementId: CASE, act: "affirm", reasonCode: "DECISION_REVIEWED_NO_CONCERN", note: "", holdHours: "",
+    })) {
+      form.set(field, value);
+    }
+    await expect(actOnCase(form)).rejects.toThrow(`NEXT_REDIRECT /o/${SLUG}/assets/${ASSET}/cases/${CASE}/affirm?msg=failed`);
+    expect(actMessageOf("failed")).toBe("the act could not be recorded — nothing was decided; try again");
+    expect(errors).toHaveBeenCalledWith(`${SERVER_ERROR_SENTINEL} [platform] decide failed`, { name: "Error", code: "57P01", constraint: undefined });
   });
 });

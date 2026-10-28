@@ -1,45 +1,52 @@
 /**
- * SPEC-0005 C2 — THE MEDIATE TAB, RENDERED (`/o/[slug]/assets/[assetId]?tab=mediate`).
+ * SPEC-0005 C2 — THE MEDIATE TAB, RENDERED (`/o/[slug]/assets/[assetId]?tab=mediate`);
+ * DESK CHORE 8a — THE QUEUE A TABLE, THE CASE A PAGE OF ITS OWN (the brief
+ * §3.1, §4.2; the order §2, §6; addendum 1, A1).
  *
- * `modules/platform/__tests__/mediation.test.ts` pins the queue's and the case
- * file's data. This renders the page that shows them, against rows planted for
- * it, and reads its markup (RENDERED, NOT MAPPED — rule 15):
+ * `modules/platform/__tests__/mediation.test.ts` pins the queue's data. This
+ * renders the page that shows it, against rows planted for it, and reads its
+ * markup (RENDERED, NOT MAPPED — rule 15):
  *
- *   (b) the tab renders the asset's queue — one row per settlement, the M-1
- *       fields in one line, oldest first, each a plain link to its case — for a
- *       viewer holding the mediator seat; and it is a GHOST (`no seat`) for
- *       anyone else, whose page carries no row of it, by address or not;
- *   (c) `?case=` opens the case file (M-2) on the same page — both verdicts with
- *       their codes and versions, the drift, the referral, the legs, the
- *       evidence, the decision that exists, no hold, no exception, and the line
- *       that says the mediator's own act arrives next — and, for a settlement
- *       raised by others, the chain's answer beside ours; a case id that is not
- *       this asset's opens nothing;
+ *   (b) the tab is ONE CARD titled *Settlements* — its aside the order, the
+ *       expired holds and the open exceptions, muted while none is open; the
+ *       lead beneath its head; and a TABLE of seven columns (Raised ·
+ *       Settlement · Tokens · Amount · Verdict · Status · Age), one row per
+ *       settlement, the Settlement cell a link to the case's own page — for a
+ *       viewer holding the mediator seat; a GHOST (`no seat`) for anyone else,
+ *       whose page carries no row of it, by address or not;
  *   (d) a mediator of asset X sees no row of asset Y, on the page as in the read;
  *   (e) the rows are oldest first, nothing hidden;
- *   (g) R-11 (SPEC-0005 C3) — a case born under the order's INVEST reads so:
- *       the queue's grounds "allowed at order time (level 1)", the
- *       settlement-time verdict not yet judged, no drift, and the decision
- *       line waiting on the mediator's leg; one judged under SETTLE as C2 had
- *       it.
+ *   (g) R-11 (SPEC-0005 C3) — a case born under the order's INVEST reads so in
+ *       its Verdict cell;
+ *   (h) A1, on W1's desk: amber on the referred case nobody has decided and on
+ *       a hold that expired — which leads the table — and nowhere else: not on
+ *       a decided row, a held one, the engine's or the operator's, and never
+ *       on a party's own row, whose grounds are withheld; the aside amber
+ *       where the asset's audit holds an open exception;
+ *   (i) the empty card; and `?case=` retired — the tab opens no case,
+ *       whatever the address asks: the case is a page of its own.
  *
- * READ-ONLY, swept: no form and no button anywhere on the tab. CODES, NOT THE
- * INVESTOR'S WORDS: the investor page's own `SETTLEMENT_WORDS` are read from its
- * source (rule 30) and none of them appears here.
+ * NO FORM, NO BUTTON on the tab (rule 2), swept. CODES, NOT THE INVESTOR'S
+ * WORDS: the investor page's own `SETTLEMENT_WORDS` are read from its source
+ * (rule 30) and none of them appears here.
+ *
+ * The case file's words, which this file pinned on the `?case=` panel since
+ * C2, are the case page's now (`case-page.test.tsx`); the mapping's pure
+ * checks moved with them to the cards' functions, below.
  *
  * TWO THINGS ARE STOOD IN FOR, as in the asset page's test: the session and
  * `next/navigation`. `@/modules/platform`, `@/modules/chain` and the database
- * are the real ones.
+ * are the real ones. THE AGES ARE THE PAGE'S OWN CLOCK against rows planted
+ * ten hours before the file loads, so each reads a whole number of hours with
+ * an hour to spare.
  *
- * THE AGES ARE THE PAGE'S OWN CLOCK against rows planted ten hours before the
- * file loads, so each reads a whole number of hours with an hour to spare.
+ * COMMITTED RED (desk chore 8a commit 1): the tab still renders C2's list of
+ * links; commit 3 builds the card and its table and edits nothing here.
  *
- * COMMITTED RED (C2 commit 1): the tab still renders C1c's one sentence; commits
- * 2 and 3 build the queue and the case file and edit nothing here.
- *
- * This file's own namespace (rule 27): ids and key bytes `c2a5e002-…`, slugs
- * `c2-med-page-…`, addresses `…@c2-med-page.invalid`, chain codes `C2MEDT…`,
- * names `C2 Tab …`.
+ * This file's own namespaces (rule 27): ids and key bytes `c2a5e002-…` and
+ * `c2a5e003-…`, slugs `c2-med-page-…` and `c2-med-desk-…`, addresses
+ * `…@c2-med-page.invalid` and `…@c2-med-desk.invalid`, chain codes `C2MEDT…`
+ * and `C2MEDD…`, names `C2 Tab …` and `C2 Desk …`.
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -47,11 +54,13 @@ import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { truncate } from "../_components/shared";
-import { code, SRC } from "@/test/source-scan";
-import { mediationWorld, plantMediationWorld, sweepMediationWorld } from "@/test/mediation-world";
 import type { CaseFile, CaseVerdict } from "@/modules/platform";
-import { caseFileView, clock } from "../_components/words";
+import { UNDER_GATE } from "@/test/gate";
+import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
+import { cardOf as card, tableOf } from "@/test/markup";
+import { code, SRC } from "@/test/source-scan";
+import { mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld, sweepMediationWorld } from "@/test/mediation-world";
+import { caseCardRows, day, decisionCardRows, hhmm } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -78,6 +87,7 @@ vi.mock("next/headers", () => ({
 
 import AssetPage from "../[slug]/assets/[assetId]/page";
 
+/** C2'S WORLD, as C2 pinned it: A, B and ABC's C, and C3's D, E and F — no W1 desk. */
 const W = mediationWorld(
   { prefix: "c2a5e002", slug: "c2-med-page", domain: "c2-med-page.invalid", code: "C2MEDT", name: "C2 Tab" },
   Date.now() - 10 * 3_600_000,
@@ -85,27 +95,29 @@ const W = mediationWorld(
 const S = W.settlements;
 type Person = keyof typeof W.people;
 
-/**
- * The tab's own lines — as W1 words them (commit 6, declared): the act has
- * arrived, on a referred case's file, and a case whose hold expired comes back
- * to the top. This world plants no referred case, so no form renders here.
- */
-const LEAD =
-  "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.";
-const QUEUE = "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.";
+/** THE CARD'S OWN WORDS (the drawing; §3.1) — spelled here, the contract. */
+const TITLE = "Settlements";
+const ASIDE = (open: string) => `oldest first · a case whose hold expired comes back to the top · open exceptions: ${open}`;
+const LEAD = "A case referred to a person is yours to affirm, refuse or hold from its case file; the rest are the engine's, or the operator's.";
+const COLUMNS = ["Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age"];
+const EMPTY = "No settlements in this asset yet.";
+const AMBER = "text-amber-800";
 
-/** Each settlement's row, as the queue prints it. */
+/** The case's own page — spelled here, the contract, never computed by the paths under test. */
+const caseAt = (slug: string, assetId: string, settlementId: string) => `/o/${slug}/assets/${assetId}/cases/${settlementId}`;
+
+/** Each settlement's row, as the table prints it: Raised · Settlement · Tokens · Amount · Verdict · Status · Age. */
 const ROW = {
-  sA1: `issuance · pending · from ${W.entities.walkthrough.name} to Tom T. · 100 tokens · £150.00 · before W1 · not yet judged at settlement time · age 4 h · not held`,
-  sB2: "external · rejected · from Tom T. to someone not on your books · 25 tokens · refused · UNKNOWN_COUNTERPARTY · age 9 h · not held",
-  sB5: "external · reverted · from Tom T. to someone not on your books · 3 tokens · refused · UNKNOWN_COUNTERPARTY · age 8 h · not held",
-  sB1: `issuance · settled · from ${W.entities.riverside.name} to ${W.people.ivy.email} · 40 tokens · £100.00 · before W1 · allowed at settlement time · age 7 h · not held`,
-  sB3: "external · pending · from Tom T. to someone not on your books · 7 tokens · refused · UNKNOWN_COUNTERPARTY · age 6 h · not held",
-  sB4: "external · pending · parties not yet read back · amount not yet read back · awaiting a verdict · age 5 h · not held",
-  sC1: "external · pending · from someone not on your books to someone not on your books · 9 tokens · awaiting a verdict · age 9 h · not held",
+  sA1: [day(S.sA1.createdAt), "issuance → Tom T.", "100", "£150.00", "not yet judged at settlement time — before W1", "pending", "4 h"],
+  sB2: [day(S.sB2.createdAt), "external · from Tom T. to someone not on your books", "25", "—", "refused · UNKNOWN_COUNTERPARTY", "rejected", "9 h"],
+  sB5: [day(S.sB5.createdAt), "external · from Tom T. to someone not on your books", "3", "—", "refused · UNKNOWN_COUNTERPARTY", "reverted", "8 h"],
+  sB1: [day(S.sB1.createdAt), `issuance → ${W.people.ivy.email}`, "40", "£100.00", "allowed at settlement time — before W1", "settled", "7 h"],
+  sB3: [day(S.sB3.createdAt), "external · from Tom T. to someone not on your books", "7", "—", "refused · UNKNOWN_COUNTERPARTY", "pending", "6 h"],
+  sB4: [day(S.sB4.createdAt), "external · parties not yet read back", "—", "—", "awaiting a verdict", "pending", "5 h"],
+  sC1: [day(S.sC1.createdAt), "external · from someone not on your books to someone not on your books", "9", "—", "awaiting a verdict", "pending", "9 h"],
   // C3, R-11: born under the order's INVEST, and judged at settlement time — on E, where Martin mediates.
-  sE8: `issuance · pending · from ${W.entities.riverside.name} to Tom T. · 9 tokens · £18.00 · before W1 · allowed at order time (level 1) · age 5 h · not held`,
-  sE3: `issuance · settled · from ${W.entities.riverside.name} to Tom T. · 12 tokens · £24.00 · before W1 · allowed at settlement time · age 7 h · not held`,
+  sE8: [day(S.sE8.createdAt), "issuance → Tom T.", "9", "£18.00", "allowed at order time (level 1)", "pending", "5 h"],
+  sE3: [day(S.sE3.createdAt), "issuance → Tom T.", "12", "£24.00", "allowed at settlement time — before W1", "settled", "7 h"],
 } as const;
 
 let owner: Pool;
@@ -119,9 +131,7 @@ async function open(person: Person, slug: string, assetId: string, query: Record
 const words = (html: string) =>
   html
     .replace(/<[^>]+>/g, "\n")
-    // AS A READER SEES IT: React escapes an apostrophe in text as `&#x27;`
-    // (and `&`, `"`), so a line compared raw is a line compared against the
-    // escaping (C2 commit 2, declared).
+    // AS A READER SEES IT: React escapes an apostrophe in text as `&#x27;` (and `&`, `"`).
     .replaceAll("&#x27;", "'")
     .replaceAll("&quot;", '"')
     .replaceAll("&amp;", "&")
@@ -129,18 +139,15 @@ const words = (html: string) =>
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-const anchors = (html: string) =>
-  [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [
-    (m[1] ?? "").replaceAll("&amp;", "&"),
-    m[2] ?? "",
-  ]);
+/** The tab's one card: the section the Card component draws, labelled by its title. */
+const cardOf = (html: string) => card(html, TITLE);
 
-const here = (slug: string, assetId: string) => `/o/${slug}/assets/${assetId}`;
-const caseHref = (slug: string, assetId: string, settlementId: string) => `${here(slug, assetId)}?tab=mediate&case=${settlementId}`;
-/** `2026-09-08 21:04`, the panels' stamp. */
-const stamp = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
-/** The planted evidence's extrinsic hash, as the world builds it. */
-const hashOf = (ref: string, n: number) => `0x${ref.slice(2, 58)}${n}0000000`;
+/** The card's head — its title, and the aside beside it: everything before the card's first paragraph, the lead. */
+function headOf(card: string): { said: string[]; amber: boolean } {
+  const cut = card.indexOf("<p");
+  const head = cut >= 0 ? card.slice(0, cut) : card;
+  return { said: words(head), amber: head.includes(AMBER) };
+}
 
 /** The investor page's own words for the four states — read from its source, never retyped (rule 30). */
 async function investorWords(): Promise<string[]> {
@@ -152,41 +159,16 @@ async function investorWords(): Promise<string[]> {
   return said;
 }
 
-/** A case file built by hand for the mapping's pure checks — no world plants a hand's refusal (chain chore 1 commit 3). */
-const handFile = (verdict: CaseVerdict): CaseFile => ({
-  settlementId: "c2a5e002-00ee-4000-8000-000000000002",
-  kind: "issuance",
-  state: "rejected",
-  settlementRef: null,
-  raisedAt: new Date(0),
-  clock: "ours",
-  chainStatus: null,
-  order: null,
-  orderVerdict: null,
-  settlementVerdict: verdict,
-  decision: verdict,
-  drift: null,
-  legs: [],
-  evidence: [],
-  chainAnswer: null,
-  // W1 (commit 6, declared): the hand's refusal predates the requirement; no hold, no person, no viewer.
-  referral: { kind: "before-w1" },
-  holds: [],
-  personDecision: null,
-  act: null,
-  // ADDENDUM 3 (declared): no viewer, so no party; nothing decided, so nothing to complete.
-  party: false,
-  completion: null,
-  // W2 (commit 7, declared): no exception on it, no provisional reading — it is no referred case.
-  exceptions: [],
-  provisional: null,
-  recordedRunBinds: false,
-});
-
-describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and the case file (M-2), read-only (SPEC-0005 C2)", () => {
+describe("/o/[slug]/assets/[assetId] — the Mediate tab: one card, a table of the asset's settlements, each case a page of its own (SPEC-0005 C2; desk chore 8a)", () => {
   beforeAll(async () => {
     owner = ownerPool();
     await plantMediationWorld(owner, W);
+    // THE EMPTY CARD'S MEDIATOR: G holds no settlement, and nobody mediates it — Martin does, for this file (swept with the tenant).
+    await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $3)`, [
+      W.tenants.halford.id,
+      W.assets.g.id,
+      W.people.martin.id,
+    ]);
   });
 
   afterAll(async () => {
@@ -200,32 +182,43 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     }
   });
 
-  it("(b) the mediator sees the asset's queue — the read-only line, the order, and one row per settlement, each a link to its case", async () => {
-    const html = await open("martin", W.tenants.halford.slug, W.assets.a.id, { tab: "mediate" });
-    const said = words(html);
+  it("(b) the mediator's card — Settlements, its aside muted while no exception is open, the lead, seven columns, and one row per settlement whose Settlement cell is a link to its case", async () => {
+    const slug = W.tenants.halford.slug;
+    const html = await open("martin", slug, W.assets.a.id, { tab: "mediate" });
     expect(html).toMatch(/<a [^>]*aria-current="page"[^>]*>Mediate<\/a>/);
-    // W2 (commit 7, declared): the asset's open exceptions, counted, follow the lead — none on this world's A,
-    // which carries no on-chain id here, so nothing is audited on it.
-    expect(said.slice(-4)).toEqual([LEAD, "open exceptions on this asset: none", QUEUE, ROW.sA1]);
-    expect(anchors(html)).toContainEqual([caseHref(W.tenants.halford.slug, W.assets.a.id, S.sA1.id), ROW.sA1]);
+    const card = cardOf(html);
+    expect(card, "the tab is one card").not.toBe("");
+    // A's world carries no on-chain id, so nothing is audited on it: none open, and the aside is muted.
+    const head = headOf(card);
+    expect(head.said).toEqual([TITLE, ASIDE("none")]);
+    expect(head.amber, "silent in the normal state").toBe(false);
+    expect(words(card)).toContain(LEAD);
+    const table = tableOf(card);
+    expect(table?.heads).toEqual(COLUMNS);
+    expect(table?.rows.map((row) => row.cells)).toEqual([[...ROW.sA1]]);
+    // THE CASE ONE STEP AWAY (rule 1): the Settlement cell, and only it, links to the case's own page.
+    expect([...(table?.rows[0]?.html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g) ?? [])].map((m) => [m[1], m[2]])).toEqual([
+      [caseAt(slug, W.assets.a.id, S.sA1.id), "issuance → Tom T."],
+    ]);
+    // The state is a pill — a stored word (rule 5) — and nothing else on the row is one.
+    expect(table?.rows[0]?.html.match(/rounded-full/g)?.length).toBe(1);
   });
 
-  it("(e) oldest first, nothing hidden — Priya on B's Mediate tab: every state, both kinds, in age order", async () => {
-    // ASKED FOR BY NAME: the page opens on Overview since desk chore 4, whatever seats are held.
-    const html = await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate" });
-    const rows = anchors(html).filter(([href]) => href.includes("case="));
-    expect(rows).toEqual(
-      W.byAgeOnB.map((name) => [caseHref(W.tenants.halford.slug, W.assets.b.id, S[name].id), ROW[name]] as [string, string]),
-    );
+  it("(e) oldest first, nothing hidden — Priya on B: every state, both kinds, in age order, each row a link to its own case", async () => {
+    const slug = W.tenants.halford.slug;
+    const table = tableOf(cardOf(await open("priya", slug, W.assets.b.id, { tab: "mediate" })));
+    expect(table?.rows.map((row) => row.cells)).toEqual(W.byAgeOnB.map((name) => [...ROW[name]]));
+    for (const [i, name] of W.byAgeOnB.entries()) {
+      expect(table?.rows[i]?.html, name).toContain(`href="${caseAt(slug, W.assets.b.id, S[name].id)}"`);
+    }
   });
 
   it("(b) a ghost for anyone without the mediator seat — and no row of the queue on their page, asked for by address or not", async () => {
     // THE POSITIVE CONTROL FIRST: each asset's mediator does see its rows, so
-    // the absences below are absences of something that renders (a sweep over
-    // an empty page agrees with everything).
-    expect(words(await open("martin", W.tenants.halford.slug, W.assets.a.id, { tab: "mediate" }))).toContain(ROW.sA1);
-    expect(words(await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate" }))).toContain(ROW.sB2);
-    expect(words(await open("priya", W.tenants.abc.slug, W.assets.c.id, { tab: "mediate" }))).toContain(ROW.sC1);
+    // the absences below are absences of something that renders.
+    expect(tableOf(cardOf(await open("martin", W.tenants.halford.slug, W.assets.a.id, { tab: "mediate" })))?.rows).toHaveLength(1);
+    expect(tableOf(cardOf(await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate" })))?.rows).toHaveLength(5);
+    expect(tableOf(cardOf(await open("priya", W.tenants.abc.slug, W.assets.c.id, { tab: "mediate" })))?.rows.map((row) => row.cells)).toEqual([[...ROW.sC1]]);
 
     // Tom is A's auditor; Martin is B's issuer; Ade is ABC's owner with no seat.
     for (const [person, slug, asset, own] of [
@@ -233,14 +226,13 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       ["martin", W.tenants.halford.slug, W.assets.b.id, W.byAgeOnB.map((name) => S[name])],
       ["ade", W.tenants.abc.slug, W.assets.c.id, [S.sC1]],
     ] as const) {
-      // `ghosts: "hidden"` beside them (desk chore 5, addendum 3): the ghost stands whatever the query asks.
       for (const query of [{}, { tab: "mediate" }, { tab: "mediate", case: own[0]!.id }, { tab: "mediate", ghosts: "hidden" }] as Record<string, string>[]) {
         const html = await open(person, slug, asset, query);
         expect(words(html)).toContain("Mediate · no seat");
         expect(html).not.toMatch(/<a [^>]*>Mediate<\/a>/);
-        expect(html).not.toContain("not held");
-        expect(html).not.toContain(QUEUE);
-        expect(html).not.toContain("Case file");
+        expect(html).not.toContain(LEAD);
+        expect(html).not.toContain("a case whose hold expired comes back to the top");
+        expect(html).not.toContain("/cases/");
         for (const s of own) {
           expect(html).not.toContain(s.id);
           expect(html).not.toContain(s.ref.slice(2, 12));
@@ -249,10 +241,10 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     }
   });
 
-  it("(d) a mediator of asset X sees no row of asset Y — Martin's queue on A carries nothing of B or of ABC", async () => {
+  it("(d) a mediator of asset X sees no row of asset Y — Martin's table on A carries nothing of B or of ABC", async () => {
     const html = await open("martin", W.tenants.halford.slug, W.assets.a.id, { tab: "mediate" });
     // THE POSITIVE CONTROL: A's own row is there.
-    expect(words(html)).toContain(ROW.sA1);
+    expect(tableOf(cardOf(html))?.rows.map((row) => row.cells)).toEqual([[...ROW.sA1]]);
     for (const name of [...W.byAgeOnB, "sC1"] as const) {
       expect(html).not.toContain(S[name].id);
       expect(html).not.toContain(S[name].ref.slice(2, 12));
@@ -262,57 +254,74 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
     expect(html).not.toContain(W.tenants.abc.name);
   });
 
-  it("(c) ?case= opens the case file — an issuance: both verdicts, the drift, the referral, the legs, the evidence, the decision that exists, no hold, no exception", async () => {
+  it("(g) R-11 — a case born under the order's INVEST reads so in its Verdict cell; one judged under SETTLE as C2 had it", async () => {
+    const rows = tableOf(cardOf(await open("martin", W.tenants.halford.slug, W.assets.e.id, { tab: "mediate" })))?.rows.map((row) => row.cells) ?? [];
+    expect(rows).toEqual(expect.arrayContaining([[...ROW.sE8], [...ROW.sE3]]));
+  });
+
+  it("(i) ?case= is retired: the tab opens no case, whatever the address names — the case is a page of its own (§6.1)", async () => {
     const slug = W.tenants.halford.slug;
-    const html = await open("priya", slug, W.assets.b.id, { tab: "mediate", case: S.sB1.id });
-    const said = words(html);
-    const ev = (n: number) => truncate(hashOf(S.sB1.ref, n));
-    const panel = said.slice(said.indexOf("Case file · issuance · settled"));
-    expect(panel).toEqual([
-      "Case file · issuance · settled",
-      `reference ${truncate(S.sB1.ref)}`,
-      `raised ${clock(S.sB1.createdAt)} (our clock — no block time on this row)`,
-      "chain status: none published yet",
-      `order: 40 tokens · £100.00 · by ${W.people.ivy.email} · placed ${clock(W.orders.oB1.createdAt)}`,
-      "order-time verdict: INVEST · allowed · reasons: none · ruleset c2.1",
-      "settlement-time verdict: SETTLE · allowed · reasons: none · ruleset c2.2",
-      "drift: the ruleset changed, c2.1 to c2.2",
-      // W1: accepted before W1 — no evaluation, so no referral.
-      "referral: none — the order was accepted before W1",
-      "legs",
-      `leg 0 · 40 tokens · from ${W.entities.riverside.name} to ${W.people.ivy.email} · sender affirmed · receiver affirmed · mediator affirmed`,
-      "evidence",
-      `create_settlement · block 7000010 · extrinsic ${ev(1)} · SettlementCreated · observed ${stamp(W.at(3))} UTC · 1 earlier row superseded`,
-      "open on subscan",
-      `mediator_affirmation · block 7000011 · extrinsic ${ev(2)} · SettlementStatusUpdated, ConfidentialAssets(MediatorAffirmed · observed ${stamp(W.at(3.3))} UTC`,
-      "open on subscan",
-      "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
-      "holds: none",
-      // W2 (commit 7, declared): the placeholder retires; the case file's own section stands in its place.
-      "exceptions on this settlement: none",
-      // W1: no act here — the gate's own sentence in its place.
-      "before W1 — the engine's",
-      "close the case file",
-    ]);
-    // CHAIN CHORE 1, decoy (e)'s case-file half: the issuance's decision is
-    // the platform affirming against a verdict (level 1), never "the
-    // settlement-time verdict" — R-10's raise signs against the order's.
-    expect(said.filter((line) => line.startsWith("decision recorded:"))).toEqual([
-      "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
-    ]);
-    expect(said.some((line) => line.endsWith("— the settlement-time verdict"))).toBe(false);
-    expect(anchors(html)).toContainEqual(["https://polymesh-testnet.subscan.io/block/7000010", "open on subscan"]);
-    expect(anchors(html)).toContainEqual([`${here(slug, W.assets.b.id)}?tab=mediate`, "close the case file"]);
-    // The queue stays above the case: opening one hides nothing.
-    expect(said).toContain(ROW.sB2);
+    const plain = await open("priya", slug, W.assets.b.id, { tab: "mediate" });
+    for (const asked of [S.sB1.id, S.sB2.id, S.sA1.id, S.sC1.id, "not-an-id"]) {
+      const html = await open("priya", slug, W.assets.b.id, { tab: "mediate", case: asked });
+      // THE SAME TAB as unasked: the table, row for row, and nothing of any case file.
+      expect(tableOf(cardOf(html))?.rows.map((row) => row.cells)).toEqual(tableOf(cardOf(plain))?.rows.map((row) => row.cells));
+      for (const gone of ["Case file", "Case · ", "The decision", "close the case file", "decision recorded:"]) expect(html, gone).not.toContain(gone);
+      expect(html).not.toContain("case=");
+    }
+  });
+
+  it("(i) the empty card — no table, its one sentence; the aside still says the order", async () => {
+    const card = cardOf(await open("martin", W.tenants.halford.slug, W.assets.g.id, { tab: "mediate" }));
+    expect(headOf(card).said).toEqual([TITLE, ASIDE("none")]);
+    expect(words(card)).toEqual([TITLE, ASIDE("none"), LEAD, EMPTY]);
+    expect(tableOf(card)).toBeNull();
+  });
+
+  it("read-only, and in codes — no form and no button in the card, and none of the investor's words on the tab", async () => {
+    const forbidden = await investorWords();
+    for (const [person, assetId] of [["priya", W.assets.b.id], ["martin", W.assets.a.id], ["martin", W.assets.e.id]] as const) {
+      const page = await open(person, W.tenants.halford.slug, assetId, { tab: "mediate" });
+      const card = cardOf(page);
+      expect(card, "the card renders").toContain(LEAD);
+      // RULE 2: an act lives on its own page — the tab mounts no form (the order §2).
+      expect(card).not.toMatch(/<form\b/);
+      expect(card).not.toMatch(/<button\b/);
+      expect(page).not.toMatch(/name="act"/);
+      for (const word of forbidden) expect(page, `the investor's "${word}"`).not.toContain(word);
+    }
+  });
+
+  /** A case file built by hand for the cards' pure checks — no world plants a hand's refusal (chain chore 1 commit 3). */
+  const handFile = (verdict: CaseVerdict): CaseFile => ({
+    settlementId: "c2a5e002-00ee-4000-8000-000000000002",
+    kind: "issuance",
+    state: "rejected",
+    settlementRef: null,
+    raisedAt: new Date(0),
+    clock: "ours",
+    chainStatus: null,
+    order: null,
+    orderVerdict: null,
+    settlementVerdict: verdict,
+    decision: verdict,
+    drift: null,
+    legs: [],
+    evidence: [],
+    chainAnswer: null,
+    referral: { kind: "before-w1" },
+    holds: [],
+    personDecision: null,
+    act: null,
+    party: false,
+    completion: null,
+    exceptions: [],
+    provisional: null,
+    recordedRunBinds: false,
   });
 
   it("(e) a refused issuance never reads as the platform affirming — only the operator's hand records one, and it reads as the operator's refusal", () => {
-    // MAPPED, NOT RENDERED — declared (chain chore 1 commit 3). No production
-    // path refuses an issuance at mediation (the ratchet: a refused order never
-    // reaches settle), so no world here plants one; `platform-reject.mts` is
-    // the one hand that does. The branch is the pair that diverges most
-    // (rule 20), so it is pinned on the mapping the page renders.
+    // MAPPED, NOT RENDERED — declared (chain chore 1 commit 3), now on the decision card's rows (desk chore 8a).
     const refusal: CaseVerdict = {
       id: "c2a5e002-00ee-4000-8000-000000000001",
       action: "REFUSE_SETTLEMENT",
@@ -321,18 +330,14 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       rulesetVersion: null,
       recordedAt: new Date(0),
     };
-    const file = handFile(refusal);
-    expect(caseFileView(file).closing[0]).toBe("decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal");
-    // The control: the same file, allowed, is level 1's — under SETTLE, which
-    // nothing gates; an INVEST decision waits for the mediator's leg (R-11, C3
-    // commit 2, declared), and (g) pins that on the rendered page.
+    const decisionOf = (file: CaseFile) => decisionCardRows(file).find((row) => row.key === "decision")?.lines;
+    expect(decisionOf(handFile(refusal))).toEqual(["REFUSE_SETTLEMENT · refused — the operator's refusal"]);
+    // The control: the same file, allowed, is level 1's — under SETTLE, which nothing gates.
     const settle = { ...refusal, action: "SETTLE", allowed: true, reasons: [] };
-    expect(caseFileView({ ...file, settlementVerdict: settle, decision: settle }).closing[0]).toBe(
-      "decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)",
-    );
+    expect(decisionOf({ ...handFile(refusal), settlementVerdict: settle, decision: settle })).toEqual(["SETTLE · allowed — the platform affirmed against it (level 1)"]);
   });
 
-  it("R-21's reading, unavailable: the page's own line, and the cause never crosses — the page logs it (W2 addendum 1, ruling 15(a))", () => {
+  it("R-21's reading, unavailable: the card's own row, and the cause never crosses — the page logs it (W2 addendum 1, ruling 15(a))", () => {
     const refusal: CaseVerdict = {
       id: "c2a5e002-00ee-4000-8000-000000000003",
       action: "REFUSE_SETTLEMENT",
@@ -342,10 +347,10 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       recordedAt: new Date(0),
     };
     const cause = "the ruleset could not be read: c2a5e002 probe";
-    const view = caseFileView({ ...handFile(refusal), provisional: { unavailable: true, cause } });
-    const said = [...view.facts, ...view.closing];
-    expect(said).toContain("provisional reading unavailable — the rules could not be read; the decision is unaffected");
-    expect(JSON.stringify(view), "the cause is the log's, not the reader's").not.toContain("c2a5e002 probe");
+    const file = { ...handFile(refusal), provisional: { unavailable: true as const, cause } };
+    const rows = [...caseCardRows(file), ...decisionCardRows(file)];
+    expect(rows).toContainEqual({ key: "provisional", lines: ["provisional reading unavailable — the rules could not be read; the decision is unaffected"] });
+    expect(JSON.stringify(rows), "the cause is the log's, not the reader's").not.toContain("c2a5e002 probe");
   });
 
   it("addendum 2, nit (a) — a dead attempt's binding run, to a party: that it is recorded, and nothing of it; to a mediator, ruling 8's line", () => {
@@ -359,118 +364,108 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: the queue (M-1) and th
       recordedAt: new Date(0),
     };
     const dead = { ...handFile(run), recordedRunBinds: true, decision: null };
-    const party = caseFileView({ ...dead, party: true }).facts;
-    expect(party).toContain("settlement-time verdict: recorded — the grounds are not shown to a party");
-    expect(party.join("\n"), "no word of the attempt, its run or its outcome").not.toMatch(/binds any decision|did not complete|refused|SETTLE/);
+    const party = caseCardRows({ ...dead, party: true });
+    expect(party).toContainEqual({ key: "settlement-time verdict", lines: ["recorded — the grounds are not shown to a party"] });
+    expect(JSON.stringify(party), "no word of the attempt, its run or its outcome").not.toMatch(/binds any decision|did not complete|refused|SETTLE/);
     // THE CONTROL: the mediator who is no party reads ruling 8's line — so its absence for the party is an absence of something that renders.
     const seen: CaseVerdict = { id: run.id, action: run.action, allowed: run.allowed, reasons: ["SUBJECT_NOT_VERIFIED"], rulesetVersion: run.rulesetVersion, recordedAt: run.recordedAt };
-    const mediator = caseFileView({ ...dead, party: false, settlementVerdict: seen }).facts;
+    const mediator = caseCardRows({ ...dead, party: false, settlementVerdict: seen }).find((row) => row.key === "settlement-time verdict")?.lines ?? [];
     expect(mediator.some((line) => line.endsWith("by an attempt that did not complete — this run binds any decision (R-21)"))).toBe(true);
   });
+});
 
-  it("(c) a settlement raised by others — one verdict, no order, and the chain's answer beside ours; the refused one still reads as the operator's panel says it", async () => {
-    const html = await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate", case: S.sB2.id });
-    const said = words(html);
-    for (const line of [
-      "Case file · external · rejected",
-      "order: none — raised by others",
-      "order-time verdict: none — raised by others",
-      "the operator's verdict: REFUSE_SETTLEMENT · refused · reasons: UNKNOWN_COUNTERPARTY · no ruleset",
-      "drift: not applicable — raised by others, one verdict",
-      "leg 0 · 25 tokens · from Tom T. to someone not on your books · sender affirmed · receiver pending · mediator rejected",
-      "the chain's answer beside ours",
-      "ours: unauthorized settlement attempted — refused",
-      "decision recorded: REFUSE_SETTLEMENT · refused — the operator's refusal",
-      // W1: the stranger's stays the operator's queue, refuse-only (D-3).
-      "raised by others — the operator's to refuse",
-    ]) {
-      expect(said, line).toContain(line);
-    }
-    expect(anchors(html)).toContainEqual(["https://polymesh-testnet.subscan.io/block/7000020", "open on subscan"]);
-    // THE CHAIN'S VERB, then the link to where OUR reject landed — as one run of
-    // text: static markup merges adjacent text with no separator, so the verb
-    // is read with its link rather than as a word of its own (C2 commit 3, declared).
-    expect(html).toMatch(/rejected on chain · <a [^>]*href="https:\/\/polymesh-testnet\.subscan\.io\/block\/7000020"/);
+/**
+ * A1 ON W1'S DESK — the referred cases, their holds and their decisions, planted
+ * on B of a world of this file's own (rule 27), with on-chain ids so the
+ * asset's audit has exceptions to count: the aside's second state. UNDER THE
+ * GATE ONLY, as `decision-words.test.tsx` is: the plant of on-chain ids
+ * refuses anywhere else.
+ */
+const V = mediationWorld(
+  { prefix: "c2a5e003", slug: "c2-med-desk", domain: "c2-med-desk.invalid", code: "C2MEDD", name: "C2 Desk" },
+  Date.now() - 10 * 3_600_000,
+);
+const D = V.desk;
 
-    // RECORDED, NOT YET ON CHAIN: ours stands, the chain has not answered.
-    const recorded = words(await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate", case: S.sB3.id }));
-    expect(recorded).toContain("ours: unauthorized settlement attempted — refused");
-    expect(recorded).toContain("refused · reject not yet on chain");
-    expect(recorded).toContain("evidence: none yet");
+describe.runIf(UNDER_GATE)("the Mediate table on W1's desk — amber where the case needs the mediator, and nowhere else (desk chore 8a, addendum 1, A1) — under the gate only", () => {
+  let desk: Pool;
+  let held: HeldCursor | undefined;
 
-    // NOT YET INGESTED: nothing decided, nothing to compare.
-    const fresh = words(await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate", case: S.sB4.id }));
-    expect(fresh).toContain("the operator's verdict: none yet — awaiting a verdict");
-    expect(fresh).toContain("legs: not yet read back");
-    expect(fresh).toContain("no decision recorded yet");
+  beforeAll(async () => {
+    desk = ownerPool();
+    await plantMediationWorld(desk, V, { onChainIds: true });
+    await plantDeskWorld(desk, V);
+    // THE AUDIT READS THE INTERPRETER'S CURSOR: held for the file, two and a half hours back.
+    held = await holdCursor({ interpreter: { block: 8_400_000n, at: new Date(Date.now() - 150 * 60_000) } });
   });
 
-  it("(c) R-10's case as it stands — Martin's pending issuance on A: both parties affirmed, nothing judged at settlement time", async () => {
-    const said = words(await open("martin", W.tenants.halford.slug, W.assets.a.id, { tab: "mediate", case: S.sA1.id }));
-    expect(said).toContain("settlement-time verdict: not yet judged");
-    expect(said).toContain("drift: not assessable — no settlement-time verdict yet");
-    expect(said).toContain(
-      `leg 0 · 100 tokens · from ${W.entities.walkthrough.name} to Tom T. · sender affirmed · receiver affirmed · mediator pending`,
-    );
-    expect(said).toContain("no decision recorded yet");
-  });
-
-  it("(c) a case id that is not this asset's opens nothing — another asset's, another operator's, not an id — and the queue stands", async () => {
-    for (const asked of [S.sA1.id, S.sC1.id, "not-an-id"]) {
-      const html = await open("priya", W.tenants.halford.slug, W.assets.b.id, { tab: "mediate", case: asked });
-      expect(html).not.toContain("Case file");
-      expect(words(html)).toContain(ROW.sB2);
-      expect(html).not.toContain("Walkthrough");
-      expect(html).not.toContain(S.sC1.ref.slice(2, 12));
-    }
-  });
-
-  it("(g) R-11's words — born under INVEST: the queue's grounds, the settlement-time verdict not yet judged, no drift, and the decision line waiting on the mediator's leg; under SETTLE, as today", async () => {
-    const slug = W.tenants.halford.slug;
-    const queue = words(await open("martin", slug, W.assets.e.id, { tab: "mediate" }));
-    expect(queue).toContain(ROW.sE8);
-    expect(queue).toContain(ROW.sE3);
-
-    const PENDING = "decision pending — level 1 affirms against the order-time verdict once both parties have affirmed";
-    const RECORDED = "decision recorded: INVEST · allowed — the platform affirmed against it (level 1)";
-    const pending = words(await open("martin", slug, W.assets.e.id, { tab: "mediate", case: S.sE8.id }));
-    expect(pending).toContain("order-time verdict: INVEST · allowed · reasons: none · ruleset c2.1");
-    expect(pending).toContain("settlement-time verdict: not yet judged — level 1 judges by the order-time verdict");
-    expect(pending).toContain("drift: not assessable — no settlement-time verdict");
-    expect(pending).toContain(PENDING);
-    expect(pending).not.toContain(RECORDED);
-
-    // THE PAIR THAT DIVERGES MOST (rule 20): the SAME case, its mediator's leg now affirmed — only the decision line moves.
-    await owner.query(`update chain_settlement_legs set mediator_status = 'affirmed' where settlement_id = $1`, [S.sE8.id]);
+  afterAll(async () => {
     try {
-      const affirmed = words(await open("martin", slug, W.assets.e.id, { tab: "mediate", case: S.sE8.id }));
-      expect(affirmed).toContain(RECORDED);
-      expect(affirmed).not.toContain(PENDING);
-      expect(affirmed).toContain("settlement-time verdict: not yet judged — level 1 judges by the order-time verdict");
-      expect(affirmed).toContain("drift: not assessable — no settlement-time verdict");
+      await held?.release();
+      const left = await sweepDeskWorld(desk, V);
+      expect(Object.entries(left).filter(([, n]) => n !== 0), "this world leaves nothing behind, counted by its marks").toEqual([]);
     } finally {
-      await owner.query(`update chain_settlement_legs set mediator_status = 'pending' where settlement_id = $1`, [S.sE8.id]);
+      await desk.end();
     }
-
-    // JUDGED AT SETTLEMENT TIME: every line as C2 wrote it.
-    const settle = words(await open("martin", slug, W.assets.e.id, { tab: "mediate", case: S.sE3.id }));
-    expect(settle).toContain("settlement-time verdict: SETTLE · allowed · reasons: none · ruleset c2.2");
-    expect(settle).toContain("drift: the ruleset changed, c2.1 to c2.2");
-    expect(settle).toContain("decision recorded: SETTLE · allowed — the platform affirmed against it (level 1)");
   });
 
-  it("read-only, and in codes — no form, no button, and none of the investor's words on the tab or in a case", async () => {
-    const forbidden = await investorWords();
-    for (const query of [{ tab: "mediate" }, { tab: "mediate", case: S.sB1.id }, { tab: "mediate", case: S.sB5.id }] as Record<string, string>[]) {
-      const page = await open("priya", W.tenants.halford.slug, W.assets.b.id, query);
-      // THE TAB, NOT THE PAGE: the header's sign-out is a form, and it is not
-      // on the tab (C2 commit 2, declared). Greedy to the last `</section>`,
-      // so a case file nested in the tab is inside what is swept.
-      const tab = page.match(/<section aria-label="Mediate"[\s\S]*<\/section>/)?.[0] ?? "";
-      expect(tab, "the Mediate tab renders").toContain(QUEUE);
-      expect(tab).not.toMatch(/<form\b/);
-      expect(tab).not.toMatch(/<button\b/);
-      for (const word of forbidden) expect(page, `the investor's "${word}"`).not.toContain(word);
-    }
+  async function table(person: keyof typeof V.people): Promise<{ html: string; rows: { cells: string[]; html: string }[] }> {
+    who.userId = V.people[person].id;
+    who.email = V.people[person].email;
+    const html = renderToStaticMarkup(
+      await AssetPage({ params: Promise.resolve({ slug: V.tenants.halford.slug, assetId: V.assets.b.id }), searchParams: Promise.resolve({ tab: "mediate" }) }),
+    );
+    return { html, rows: tableOf(cardOf(html))?.rows ?? [] };
+  }
+
+  /** The one row whose Settlement and Tokens cells read so. */
+  function rowOf(rows: { cells: string[]; html: string }[], settlement: string, tokens: string) {
+    const found = rows.filter((row) => row.cells[1] === settlement && row.cells[2] === tokens);
+    expect(found, `one row for ${settlement} · ${tokens}`).toHaveLength(1);
+    return found[0]!;
+  }
+
+  /** A row's Verdict cell, and whether it is amber. */
+  const verdictOf = (row: { cells: string[]; html: string }) => {
+    const cell = row.html.match(/<td\b[^>]*>([\s\S]*?)<\/td>/g)?.[4] ?? "";
+    return { text: row.cells[4], amber: cell.includes(AMBER) };
+  };
+
+  it("as Priya: the referred case nobody has decided, amber; the expired hold, amber and first; the held, decided, cleared and pre-W1 rows plain", async () => {
+    const { rows } = await table("priya");
+    const tom = "issuance → Tom T.";
+    const ivy = `issuance → ${V.people.ivy.email}`;
+    expect(verdictOf(rowOf(rows, tom, "100"))).toEqual({ text: "referred — awaiting your decision", amber: true });
+    expect(verdictOf(rowOf(rows, tom, "20"))).toEqual({ text: `referred — held by Priya P. until ${hhmm(D.holds.live.expiresAt)} UTC — awaiting documents`, amber: false });
+    expect(verdictOf(rowOf(rows, ivy, "30"))).toEqual({ text: `hold expired ${hhmm(D.holds.expired.expiresAt)} UTC — Priya P. · awaiting your decision`, amber: true });
+    expect(verdictOf(rowOf(rows, tom, "40"))).toEqual({ text: "referred — affirmed by Priya P. · reviewed — no concern", amber: false });
+    expect(verdictOf(rowOf(rows, ivy, "60"))).toEqual({ text: "referred — refused by Priya P. · source of funds unclear", amber: false });
+    expect(verdictOf(rowOf(rows, tom, "10"))).toEqual({ text: "cleared — the offering does not require a mediator", amber: false });
+    expect(verdictOf(rowOf(rows, tom, "15"))).toEqual({ text: "allowed at order time (level 1)", amber: false });
+    // A HELD-AND-EXPIRED CASE COMES BACK TO THE TOP: nobody has it any more.
+    expect(rows[0]?.cells.slice(1, 3), "the expired hold leads the table").toEqual([ivy, "30"]);
+    // THE STATUS IS THE SETTLEMENT'S STORED WORD, a pill: a decided-and-refused case reads reverted.
+    expect(rowOf(rows, ivy, "60").cells[5]).toBe("reverted");
+  });
+
+  it("as Tom, a mediator who is the investor behind his own cases (I-6): his rows never amber, their grounds withheld; another's expired hold still amber", async () => {
+    const { rows } = await table("tom");
+    const tom = "issuance → Tom T.";
+    expect(verdictOf(rowOf(rows, tom, "100"))).toEqual({ text: "referred — awaiting a mediator's decision", amber: false });
+    expect(verdictOf(rowOf(rows, tom, "20"))).toEqual({
+      text: `referred — held by Priya P. until ${hhmm(D.holds.live.expiresAt)} UTC — the reason is not shown to a party`,
+      amber: false,
+    });
+    expect(verdictOf(rowOf(rows, tom, "40"))).toEqual({ text: "decision: recorded — the grounds are not shown to a party", amber: false });
+    // NOT HIS CASE: Ivy's expired hold is his to take up, as any mediator's.
+    expect(verdictOf(rowOf(rows, `issuance → ${V.people.ivy.email}`, "30")).amber).toBe(true);
+  });
+
+  it("the aside amber where the asset's audit holds an open exception — the count said, the order beside it", async () => {
+    const { html } = await table("priya");
+    const head = headOf(cardOf(html));
+    expect(head.said[0]).toBe(TITLE);
+    expect(head.said[1]).toMatch(/^oldest first · a case whose hold expired comes back to the top · open exceptions: [1-9]\d*$/);
+    expect(head.amber, "an open exception needs a person").toBe(true);
   });
 });

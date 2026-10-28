@@ -8,12 +8,13 @@
  * test asserts them as the brief has them.
  */
 import { CHAIN_STATUS_WORDS, truncate } from "./shared";
-import type { ChainAssetView, ChainPanelView, SeatView, ServiceHealth, ServiceObservation, SettlementState } from "@/modules/chain";
+import type { ChainAssetView, ChainPanelView, EvidenceRow, SeatView, ServiceHealth, ServiceObservation, SettlementState } from "@/modules/chain";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type { Shown } from "./pill";
 import type { Cell } from "./table";
+import type { CaseActName } from "./operator-form";
 import type {
   CaseException,
   AssetOffering,
@@ -32,6 +33,7 @@ import type {
   CaseFile,
   CaseHold,
   CaseHolder,
+  CaseLeg,
   CaseParty,
   CaseReferral,
   CaseVerdict,
@@ -45,7 +47,10 @@ import type {
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
+  IngestDisposition,
+  IngestedForRefusal,
   InvitationRow,
+  JudgedExternal,
   LegalEntitySummary,
   MediationRow,
   MembershipRole,
@@ -2348,4 +2353,285 @@ export function evidenceView(panel: ChainPanelView, now: Date): EvidenceView {
       reference: settlement.settlementRef ? truncate(settlement.settlementRef) : EVIDENCE_WORDS.referenceNotYet,
     })),
   };
+}
+
+// ─── DESK CHORE 8a — the Mediate table, the case and its acts, the Settlements tab, the refuse page (the brief §3.9; addendum 1) ───
+//
+// COMMIT 1'S STUBS, each of its real signature: the views the pages draw and
+// the functions that finish them on the server (rule 19). Every function
+// throws, naming the commit it arrives at; the words themselves are commit 2's.
+
+const notYet8a = (name: string, commit: number) => new Error(`desk chore 8a: ${name} arrives at commit ${commit}`);
+
+/** THE MEDIATE TABLE'S WORDS (§3.1; the drawing): its title, the lead beneath its head, its seven columns. */
+export const MEDIATE_TABLE_WORDS = {
+  title: "Settlements",
+  lead: "A case referred to a person is yours to affirm, refuse or hold from its case file; the rest are the engine's, or the operator's.",
+  columns: ["Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age"],
+} as const;
+
+/** THE CASE PAGE'S AND ITS ACT PAGES' WORDS (§3.2, §3.9; addendum 1, A3, A5; the reading's C5): the cards, the records' keys, the legs' columns, the form's hints. */
+export const CASE_PAGE_WORDS = {
+  cards: { theCase: "The case", legs: "Legs", evidence: "Evidence", decision: "The decision" },
+  keys: {
+    chainStatus: "chain status",
+    order: "order",
+    orderVerdict: "order-time verdict",
+    settlementVerdict: "settlement-time verdict",
+    operatorVerdict: "the operator's verdict",
+    drift: "drift",
+    referral: "referral",
+    provisional: "provisional",
+    decision: "decision",
+    holds: "holds",
+    exceptions: "exceptions",
+    ours: "ours",
+    chain: "the chain",
+    act: "act",
+    settlement: "settlement",
+    raised: "raised",
+  },
+  legColumns: ["Leg", "Tokens", "From", "To", "Sender", "Receiver", "Mediator"],
+  reason: "reason",
+  noteHint: "a note — required when the reason is other",
+  // A5: THE DEFAULT AND THE CEILING, FROM THE PLATFORM'S ONE CONSTANT — the button says *Hold*; the field says how long.
+  hoursHint: `hours — ${HOLD_HOURS.default} unless you change it, at most ${HOLD_HOURS.max}`,
+} as const;
+
+/** THE SETTLEMENTS TAB'S WORDS (§3.3; addendum 1, A4): two cards, their asides, their columns, their empty sentences. */
+export const SETTLEMENTS_WORDS = {
+  awaiting: "Awaiting your verdict",
+  awaitingAside: "raised by others in this asset · they cannot proceed without your mediator's affirmation",
+  awaitingColumns: ["Raised", "Reference", "Legs", ""],
+  awaitingEmpty: "None awaiting a verdict.",
+  refused: "Refused",
+  refusedAside: "what the chain did with each refusal",
+  // THE SPEC'S PHRASE, VERBATIM (SPEC-0004 §PR 9a), as the card's lead line (A4): every row of this card is a refusal.
+  refusedLead: REFUSED_PHRASE,
+  refusedColumns: ["Raised", "Reference", "Tokens", "Grounds", "The chain's answer"],
+  refusedEmpty: "No refused settlements recorded.",
+  refuse: "Refuse",
+  recorded: "refusal recorded — awaiting the chain",
+  legsNotRead: "not yet read back",
+  noLegHere: "no leg opens under a seat you hold",
+  ourClock: "our clock — no block time on this row",
+  referenceNotRecorded: "reference not yet recorded",
+} as const;
+
+/**
+ * WHAT THE INGEST CONCLUDED, IN THE OPERATOR'S SHORT PHRASE (ruling 36; §3.3):
+ * `INGEST_WORDS`, moved here from `ingested-section.tsx` as `readBackCell`'s
+ * table — specific enough for the operator, never the column's value.
+ */
+export const READ_BACK_WORDS: Record<IngestDisposition, string> = {
+  recorded: "every party indexed by the chain",
+  unindexed: "a party is not indexed — recorded from what the chain published",
+  cleared: "closed on chain when read — history",
+};
+
+/** THE REFUSE PAGE'S WORDS (§3.3): its heading, ruling 31's two truths said at the act, its record, its button. */
+export const REFUSE_WORDS = {
+  heading: "Refuse a settlement raised by others",
+  sentence:
+    "Refusing records your verdict now; the chain's rejection lands when the runner signs it, and the row stays listed until the chain says so.",
+  record: "The settlement",
+  keys: { reference: "reference", raised: "raised", legs: "legs", chainStatus: "chain status" },
+  button: "Refuse this settlement",
+} as const;
+
+/** A cell of lines: the facts, and beneath them, muted, what qualifies them — the evidence page's `stacked`, as data. */
+export interface StackedCell {
+  lines: readonly string[];
+  beneath: readonly string[];
+}
+
+/** One row of the Mediate table (§3.1), finished: seven cells — the case one step away, the verdict in its tone, the state a pill. */
+export interface QueueRowView {
+  raised: string;
+  settlement: { text: string; href: string };
+  tokens: string;
+  amount: string;
+  verdict: ToneLine;
+  status: SettlementState;
+  age: string;
+}
+
+/** The chain's answer for a settlement raised by others (§3.3, R-41): its words, and the witness's link by block number where there is a block. */
+export interface ChainAnswerView {
+  lead: string;
+  link: { text: string; href: string } | null;
+  tail: string | null;
+}
+
+/** One row of a record card (`RecordList`): its key, its lines — and, for the chain's answer, the answer with its link. */
+export interface CaseRow {
+  key: string;
+  lines: readonly string[];
+  answer?: ChainAnswerView;
+}
+
+/** One leg of a case, as the Legs table draws it (§3.2): seven cells, the statuses as text — the chain's words for a leg, never a pill. */
+export interface LegView {
+  leg: string;
+  tokens: string;
+  from: string;
+  to: string;
+  sender: string;
+  receiver: string;
+  mediator: string;
+}
+
+/** An act the gates admit, as a link in the decision card's head (§3.2). */
+export interface ActLink {
+  act: CaseActName;
+  text: string;
+  href: string;
+}
+
+/** One row of *Awaiting your verdict* (§3.3; addendum 1, A4): four cells. */
+export interface AwaitingRowView {
+  raised: StackedCell;
+  reference: string;
+  legs: StackedCell;
+  /** *Refuse*, a link to its page — or the fact that replaces it once our half is done. */
+  act: { text: string; href: string } | string;
+}
+
+/** One row of *Refused* (§3.3; addendum 1, A4): five cells. */
+export interface RefusedRowView {
+  raised: StackedCell;
+  reference: string;
+  tokens: readonly string[];
+  grounds: string;
+  answer: ChainAnswerView;
+}
+
+/** The Settlement cell (§3.1): the kind and its parties — the case's heading reads it too. */
+export function settlementCell(row: Pick<MediationRow, "kind" | "parties" | "moreLegs">): string {
+  void row;
+  throw notYet8a("settlementCell", 2);
+}
+
+/** The Verdict cell (§3.1; addendum 1, A1): the grounds and who has the case, in one sentence — amber where the case needs the mediator. */
+export function verdictCell(row: MediationRow): ToneLine {
+  void row;
+  throw notYet8a("verdictCell", 2);
+}
+
+/** The Mediate table's seven cells for one row. */
+export function queueCells(row: MediationRow, now: Date, caseHref: string): QueueRowView {
+  void row;
+  void now;
+  void caseHref;
+  throw notYet8a("queueCells", 2);
+}
+
+/** The Mediate card's aside (§3.1): the order, the expired holds, the open exceptions — amber when there are any. */
+export function mediateAside(openExceptions: number): ToneLine {
+  void openExceptions;
+  throw notYet8a("mediateAside", 2);
+}
+
+/** The case page's heading (§3.2): *Case · ⟨the Settlement cell's words⟩*. */
+export function caseHeading(file: CaseFile): string {
+  void file;
+  throw notYet8a("caseHeading", 2);
+}
+
+/** The facts line beneath the case's heading (§3.2): raised, tokens, amount, reference. */
+export function caseFactsLine(file: CaseFile): string {
+  void file;
+  throw notYet8a("caseFactsLine", 2);
+}
+
+/** *The case* card (§3.2): every sentence the case file printed, as a row under its key. */
+export function caseCardRows(file: CaseFile): readonly CaseRow[] {
+  void file;
+  throw notYet8a("caseCardRows", 2);
+}
+
+/** One leg's seven cells (§3.2). */
+export function legCells(leg: CaseLeg): LegView {
+  void leg;
+  throw notYet8a("legCells", 2);
+}
+
+/** *The decision* card (§3.2): the decision and what it owes, the holds, the exceptions, the chain's answer for one raised by others, the gate's sentence. */
+export function decisionCardRows(file: CaseFile): readonly CaseRow[] {
+  void file;
+  throw notYet8a("decisionCardRows", 2);
+}
+
+/** The acts the gates admit, as links (§3.2): *Affirm · Refuse · Hold*; *Complete the decision*; nothing. */
+export function caseActs(file: CaseFile, actHref: (act: CaseActName) => string): readonly ActLink[] {
+  void file;
+  void actHref;
+  throw notYet8a("caseActs", 2);
+}
+
+/** What an act does, said where it is done (§3.9; addendum 1, A6). */
+export function actSentence(act: CaseActName): string {
+  void act;
+  throw notYet8a("actSentence", 2);
+}
+
+/** An act page's heading (§3.9). */
+export function actHeading(act: CaseActName): string {
+  void act;
+  throw notYet8a("actHeading", 2);
+}
+
+/** An act page's one button (§3.9; addendum 1, A5: *Hold*, the hours in the field beside it). */
+export function actButton(act: CaseActName): string {
+  void act;
+  throw notYet8a("actButton", 2);
+}
+
+/** An act page's record of the case (§3.2): the settlement, the order, raised, the referral, the provisional reading where there is one. */
+export function actRecordRows(file: CaseFile): readonly CaseRow[] {
+  void file;
+  throw notYet8a("actRecordRows", 2);
+}
+
+/** What *Complete the decision* would complete (addendum 1, A6): the decision's owed lines, and the case's open lost event. */
+export function owedLines(file: CaseFile): readonly string[] {
+  void file;
+  throw notYet8a("owedLines", 2);
+}
+
+/** The chain's answer in words, spelled once (§3.3; R-41) — the Refused table's and the case's decision card's. */
+export function chainAnswerWords(s: Pick<JudgedExternal["settlement"], "verdictAllowed" | "reject" | "rejectedAt">): ChainAnswerView {
+  void s;
+  throw notYet8a("chainAnswerWords", 2);
+}
+
+/** What the ingest concluded, in a short phrase (§3.3; ruling 36) — beneath the legs; nothing while no ingest has concluded. */
+export function readBackCell(disposition: IngestDisposition | null): string | null {
+  void disposition;
+  throw notYet8a("readBackCell", 2);
+}
+
+/** One row of *Awaiting your verdict*. */
+export function awaitingCells(row: IngestedForRefusal, refuseHref: string): AwaitingRowView {
+  void row;
+  void refuseHref;
+  throw notYet8a("awaitingCells", 2);
+}
+
+/** One row of *Refused*. */
+export function refusedCells(row: JudgedExternal): RefusedRowView {
+  void row;
+  throw notYet8a("refusedCells", 2);
+}
+
+/** The refuse page's record of the settlement (§3.3): reference, raised, the legs, the chain's status. */
+export function refuseRecordRows(row: IngestedForRefusal): readonly CaseRow[] {
+  void row;
+  throw notYet8a("refuseRecordRows", 2);
+}
+
+/** THE BURST'S ROWS, one maker for the evidence page and the case page (the order §0.4; rule 9). */
+export function evidenceBurstOf(evidence: readonly EvidenceRow[]): EvidenceView["burst"] {
+  void evidence;
+  throw notYet8a("evidenceBurstOf", 2);
 }

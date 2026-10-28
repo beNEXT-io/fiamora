@@ -88,6 +88,49 @@ export const evidencePath = (slug: string, assetId: string): string => `${assetP
  */
 export const tokenizePath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/tokenize`;
 
+/**
+ * THE CASE'S ACTS, A CLOSED LIST (desk chore 8a, §3.2; the order §0.2): the
+ * act in an act page's address is one of these four or the route's 404,
+ * parsed before anything is read.
+ */
+export const CASE_ACTS = ["affirm", "refuse", "hold", "complete"] as const;
+export type CaseActName = (typeof CASE_ACTS)[number];
+
+/** An address's act as one of the four, or null — an own member, never one the prototype lends. Commit 1's stub: it arrives at commit 4. */
+export function caseActOf(value: string): CaseActName | null {
+  void value;
+  throw new Error("desk chore 8a: caseActOf arrives at commit 4");
+}
+
+/**
+ * A CASE, A PAGE OF ITS OWN (desk chore 8a, §3.2), beneath its asset: the case
+ * file as four cards, the acts the gates admit as links in its decision card.
+ * Commit 1's stub, with its real signature: it arrives at commit 3.
+ */
+export const casePath = (slug: string, assetId: string, settlementId: string): string => {
+  void slug;
+  void assetId;
+  void settlementId;
+  throw new Error("desk chore 8a: casePath arrives at commit 3");
+};
+
+/** AN ACT ON A CASE, A PAGE OF ITS OWN (§3.2): beneath the case, the act in the address. Commit 1's stub: it arrives at commit 4. */
+export const caseActPath = (slug: string, assetId: string, settlementId: string, act: CaseActName): string => {
+  void slug;
+  void assetId;
+  void settlementId;
+  void act;
+  throw new Error("desk chore 8a: caseActPath arrives at commit 4");
+};
+
+/** REFUSING A SETTLEMENT RAISED BY OTHERS, A PAGE OF ITS OWN (§3.3), beneath the asset. Commit 1's stub: it arrives at commit 5. */
+export const refuseSettlementPath = (slug: string, assetId: string, settlementId: string): string => {
+  void slug;
+  void assetId;
+  void settlementId;
+  throw new Error("desk chore 8a: refuseSettlementPath arrives at commit 5");
+};
+
 /** A LIVE SEAT'S REVOKE PAGE (§3.5), beneath its asset's seats page: an act on a page of its own. */
 export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => `${seatsPath(slug, assetId)}/${seatId}/revoke`;
 

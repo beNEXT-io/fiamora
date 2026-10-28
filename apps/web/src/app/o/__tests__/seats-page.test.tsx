@@ -518,11 +518,35 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
     expect(await invitationsFor("forged@w3-strip.invalid")).toEqual([]);
   });
 
-  it("the banner: the seats page says each of the eight keys in its status line; an act page says the two its form comes back with, and no other", async () => {
-    for (const key of SEAT_KEYS) {
-      const said = await open("martin", SLUG.halford, ASSET.b, { msg: key });
-      expect(said, key).toMatch(new RegExp(`<p role="status"[^>]*>${SEAT_WORDS[key].replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("'", "&#x27;")}</p>`));
+  it("the banner (desk chore 8a, addendum 1, A2): the invite's four answers beneath the invite form, the other four in the page's head — each in its place and never the other's; an act page says the two its form comes back with, and no other", async () => {
+    // THE INVITE'S OWN: its refusals, its form not understood, its fault — a revoke's or a withdraw's fault goes back to its own page.
+    const INVITE_KEYS = ["seat_pending", "seat_held", "seat_invalid", "seat_failed"] as const;
+    // THE OTHERS: the revoke's and the withdraw's, which land here when their pages are gone; the owner-only refusal,
+    // whose reader may hold no invite card; and the reason's, which lands here only by a hand-typed address.
+    const HEAD_KEYS = ["seat_reason", "seat_not_live", "seat_not_pending", "seat_owner_only"] as const;
+    expect([...INVITE_KEYS, ...HEAD_KEYS].sort(), "the split names every key the page answers").toEqual([...SEAT_KEYS].sort());
+    const line = (key: (typeof SEAT_KEYS)[number]) =>
+      new RegExp(`<p role="status"[^>]*>${SEAT_WORDS[key].replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("'", "&#x27;")}</p>`);
+    /** The page's head — everything before its first card — and the invite card, beneath its form. */
+    const parts = (html: string) => {
+      const invite = html.match(new RegExp(`<section aria-label="${SEAT_WORDS.inviteTitle}"[\\s\\S]*?</section>`))?.[0] ?? "";
+      return { head: html.slice(0, html.indexOf("<section")), invite, beneathForm: invite.slice(invite.indexOf("</form>")) };
+    };
+    for (const key of INVITE_KEYS) {
+      const { head, invite, beneathForm } = parts(await open("martin", SLUG.halford, ASSET.b, { msg: key }));
+      expect(invite, `${key}: the invite card renders`).not.toBe("");
+      expect(beneathForm, `${key}: beneath the invite form`).toMatch(line(key));
+      expect(head, `${key}: not in the head`).not.toMatch(line(key));
     }
+    for (const key of HEAD_KEYS) {
+      const { head, invite } = parts(await open("martin", SLUG.halford, ASSET.b, { msg: key }));
+      expect(head, `${key}: in the head`).toMatch(line(key));
+      expect(invite, `${key}: not beneath the invite form`).not.toMatch(line(key));
+    }
+    // THE SEAT HOLDER, who has no invite card: the owner-only refusal in the head is theirs to read.
+    const tom = await open("tom", SLUG.halford, ASSET.a, { msg: "seat_owner_only" });
+    expect(parts(tom).invite).toBe("");
+    expect(parts(tom).head).toMatch(line("seat_owner_only"));
     for (const key of ["seat_reason", "seat_failed"] as const) {
       expect(words(await openRevoke("martin", SLUG.halford, ASSET.a, SEAT.tomA, { msg: key })), key).toContain(SEAT_WORDS[key]);
       expect(words(await openWithdraw("martin", SLUG.halford, ASSET.b, INVITATION.pending, { msg: key })), key).toContain(SEAT_WORDS[key]);

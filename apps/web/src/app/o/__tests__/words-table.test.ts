@@ -25,19 +25,58 @@
  * page for MISMATCH and DOES NOT MATCH (§C). Two rows §3.9 implies but does
  * not name are here first and named so: `durationWords`, the unit table under
  * `ageWords`, and the Tokenize page's record title.
+ *
+ * DESK CHORE 8a (the brief §3.9; addendum 1): the Mediate table, the case page
+ * and its act pages, the Settlements tab and the refuse page, row for row —
+ * with the addendum's words: the Verdict cell's four holes filled (A1: the
+ * tree's reason words after ` · `; a party's rows, never amber; before W1
+ * never judged; amber only while pending), the hold's button and its hint
+ * (A5), the complete page's sentence and owed lines naming the lost event
+ * (A6), the Settlements tab's columns (A4). Rows §3.9 implies but does not
+ * name are here first and named so (the reading's C5): `actRecordRows`,
+ * `owedLines`, `refuseRecordRows` and `evidenceBurstOf`, the one row-maker the
+ * evidence page and the case page share (the order §0.4).
  */
 import { describe, expect, it } from "vitest";
 import type { ChainPanelView, ServiceHealth, ServiceObservation } from "@/modules/chain";
-import type { AssetOffering, AssetSeat, AssetTab, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
+import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
+import { DECIDE_REFUSALS, HOLD_HOURS } from "@/modules/platform";
 import {
+  CASE_PAGE_WORDS,
+  CASE_WORDS,
   EVIDENCE_WORDS,
   ISSUER_WORDS,
+  MEDIATE_TABLE_WORDS,
   ON_CHAIN_WORDS,
+  REFUSE_WORDS,
   SEAT_COLUMNS,
   SEAT_WORDS,
+  SETTLEMENTS_WORDS,
   TABLE_WORDS,
   TERMS_WORDS,
   TOKENIZE_WORDS,
+  actButton,
+  actHeading,
+  actRecordRows,
+  actSentence,
+  awaitingCells,
+  caseActs,
+  caseCardRows,
+  caseFactsLine,
+  caseHeading,
+  chainAnswerWords,
+  decisionCardRows,
+  evidenceBurstOf,
+  judgedPhrase,
+  legCells,
+  mediateAside,
+  owedLines,
+  queueCells,
+  readBackCell,
+  refuseRecordRows,
+  refusedCells,
+  settlementCell,
+  verdictCell,
   ageWords,
   attestationPeriod,
   burstCell,
@@ -1132,5 +1171,762 @@ describe("desk chore 7 — the Tokenize page (§3.4, §3.9)", () => {
     expect(tokenizeButton(1000n)).toBe("Tokenize 1,000 tokens");
     expect(tokenizeButton(1n)).toBe("Tokenize 1 token");
     expect(ISSUER_WORDS.cancel).toBe("Cancel");
+  });
+});
+
+/* ─── DESK CHORE 8a — the Mediate table, the case and its acts, the Settlements tab, the refuse page (the brief §3.9; addendum 1) ─── */
+
+const DC8_NOW = utc(2026, 10, 24, 9, 0);
+/** A verdict as the queue and the case cite it. */
+const verdict8 = (over: Partial<CaseVerdict> = {}): CaseVerdict => ({
+  id: "dc8a0000-0001-4000-8000-000000000001",
+  action: "SETTLE",
+  allowed: true,
+  reasons: [],
+  rulesetVersion: "2026-09-29.1",
+  recordedAt: utc(2026, 10, 2, 9, 30),
+  ...over,
+});
+/** One row of the queue: Tom R.'s 105 under the referring offering, raised 2 Oct, nobody holding it. */
+const queueRow = (over: Partial<MediationRow> = {}): MediationRow => ({
+  settlementId: "dc8a0000-0002-4000-8000-000000000001",
+  kind: "issuance",
+  state: "pending",
+  parties: { from: { kind: "issuer", name: "Walkthrough Holdings Ltd" }, to: { kind: "investor", name: "Tom R." } },
+  moreLegs: 0,
+  tokens: 105n,
+  consideration: { amountMinor: 131250n, currency: "GBP" },
+  verdict: null,
+  raisedAt: utc(2026, 10, 2, 9, 0),
+  clock: "chain",
+  referral: "referred",
+  holder: { kind: "not-held" },
+  party: false,
+  ...over,
+});
+/** A settlement raised by others: no order, no amount, its legs as the chain left them. */
+const strangers = (over: Partial<MediationRow> = {}): MediationRow =>
+  queueRow({ kind: "external", parties: { from: { kind: "investor", name: "Tom T." }, to: { kind: "unknown" } }, consideration: null, tokens: 25n, referral: null, ...over });
+const AT_14 = utc(2026, 10, 24, 14, 0);
+const REF8 = `0xbb4980be${"1".repeat(48)}a06326`;
+const SUBSCAN8 = "https://polymesh-testnet.subscan.io/block/25833034";
+
+describe("desk chore 8a — the Mediate table (§3.1, §3.9; addendum 1, A1)", () => {
+  it("its title, the lead beneath its head, its seven columns", () => {
+    expect(MEDIATE_TABLE_WORDS.title).toBe("Settlements");
+    expect(MEDIATE_TABLE_WORDS.lead).toBe(
+      "A case referred to a person is yours to affirm, refuse or hold from its case file; the rest are the engine's, or the operator's.",
+    );
+    expect([...MEDIATE_TABLE_WORDS.columns]).toEqual(["Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age"]);
+  });
+
+  it("mediateAside — silent and muted while nothing is open; amber when an exception is", () => {
+    const head = "oldest first · a case whose hold expired comes back to the top · open exceptions:";
+    expect(mediateAside(0)).toEqual({ text: `${head} none`, tone: "muted" });
+    expect(mediateAside(1)).toEqual({ text: `${head} 1`, tone: "amber" });
+    expect(mediateAside(2)).toEqual({ text: `${head} 2`, tone: "amber" });
+  });
+
+  it.each([
+    ["an issuance: its kind, then its investor", queueRow(), "issuance → Tom R."],
+    ["raised by others: the first leg's parties, as the platform knows them", strangers(), "external · from Tom T. to someone not on your books"],
+    ["two legs beyond the first", strangers({ moreLegs: 2 }), "external · from Tom T. to someone not on your books · 2 more legs"],
+    ["one leg beyond the first", strangers({ moreLegs: 1 }), "external · from Tom T. to someone not on your books · 1 more leg"],
+    ["its legs not yet read back", strangers({ parties: null, tokens: null }), "external · parties not yet read back"],
+  ] as const)("settlementCell — %s", (_, row, cell) => {
+    expect(settlementCell(row)).toBe(cell);
+  });
+
+  /**
+   * THE VERDICT CELL, EVERY BRANCH (A1). The fields that decide it: `kind`; for
+   * an issuance `referral`, then for a referred case `holder.kind` — with its
+   * `by`, `until` or `expiredAt`, `act` and `reasonCode` — `state` (A1d) and
+   * `party` (A1b); else `verdict` — its `action`, `allowed`, `reasons` and
+   * `withheld`. Amber is the one state that needs the mediator: a referred
+   * case nobody has decided, still pending, read by a mediator who is no party.
+   */
+  it.each([
+    ["referred, nobody has it — amber", queueRow(), "referred — awaiting your decision", "amber"],
+    [
+      "referred and affirmed — the decider, and the reason in the tree's words, after the separator holderWords writes (A1a)",
+      queueRow({ state: "settled", holder: { kind: "decided", act: "affirm", by: "Martin H.", reasonCode: "DECISION_REVIEWED_NO_CONCERN" } }),
+      "referred — affirmed by Martin H. · reviewed — no concern",
+      "plain",
+    ],
+    [
+      "referred and refused",
+      queueRow({ state: "reverted", holder: { kind: "decided", act: "refuse", by: "Martin H.", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR" } }),
+      "referred — refused by Martin H. · source of funds unclear",
+      "plain",
+    ],
+    [
+      "referred and held — who has it, until when, and why",
+      queueRow({ holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: "HOLD_AWAITING_DOCUMENTS" } }),
+      "referred — held by Priya S. until 14:00 UTC — awaiting documents",
+      "plain",
+    ],
+    [
+      "a hold that expired — back to the top, and amber",
+      queueRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      "hold expired 14:00 UTC — Priya S. · awaiting your decision",
+      "amber",
+    ],
+    ["cleared — the engine's", queueRow({ referral: "cleared", verdict: verdict8({ action: "INVEST" }) }), "cleared — the offering does not require a mediator", "plain"],
+    ["before W1, born under the order's INVEST", queueRow({ referral: null, verdict: verdict8({ action: "INVEST" }) }), "allowed at order time (level 1)", "plain"],
+    ["before W1, judged at settlement time", queueRow({ referral: null, verdict: verdict8() }), "allowed at settlement time — before W1", "plain"],
+    [
+      "before W1, refused at settlement time — its codes",
+      queueRow({ referral: null, verdict: verdict8({ allowed: false, reasons: ["DECISION_SANCTIONS_CONCERN"] }) }),
+      "refused at settlement time — before W1 · DECISION_SANCTIONS_CONCERN",
+      "plain",
+    ],
+    ["before W1, never judged at settlement time (A1c)", queueRow({ referral: null, verdict: null }), "not yet judged at settlement time — before W1", "plain"],
+    ["raised by others, not yet judged", strangers({ verdict: null }), "awaiting a verdict", "plain"],
+    [
+      "raised by others, refused — its codes",
+      strangers({ verdict: verdict8({ action: "REFUSE_SETTLEMENT", allowed: false, reasons: ["UNKNOWN_COUNTERPARTY"], rulesetVersion: null }) }),
+      "refused · UNKNOWN_COUNTERPARTY",
+      "plain",
+    ],
+    [
+      "raised by others, allowed with no codes",
+      strangers({ verdict: verdict8({ action: "REFUSE_SETTLEMENT", allowed: true, reasons: [], rulesetVersion: null }) }),
+      "allowed · no codes",
+      "plain",
+    ],
+    ["referred, undecided and no longer pending — nobody can decide it (A1d), muted", queueRow({ state: "rejected" }), "referred — no longer pending — nothing is left to decide", "muted"],
+    [
+      "a hold that expired on a case no longer pending (A1d), muted",
+      queueRow({ state: "rejected", holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      "referred — no longer pending — nothing is left to decide",
+      "muted",
+    ],
+    [
+      "a party's decided case — the grounds withheld (A1b)",
+      queueRow({ party: true, state: "settled", holder: { kind: "decided", act: "affirm", by: "Martin H.", reasonCode: null } }),
+      "decision: recorded — the grounds are not shown to a party",
+      "plain",
+    ],
+    [
+      "a party's held case — the reason withheld",
+      queueRow({ party: true, holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: null } }),
+      "referred — held by Priya S. until 14:00 UTC — the reason is not shown to a party",
+      "plain",
+    ],
+    ["a party's case nobody has — not theirs to decide, never amber", queueRow({ party: true }), "referred — awaiting a mediator's decision", "plain"],
+    [
+      "a party's case whose hold expired — never amber",
+      queueRow({ party: true, holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      "referred — awaiting a mediator's decision",
+      "plain",
+    ],
+    ["a party's case no longer pending — the sentence is everyone's", queueRow({ party: true, state: "rejected" }), "referred — no longer pending — nothing is left to decide", "muted"],
+    [
+      "a party's settlement raised by others — the codes withheld",
+      strangers({ party: true, verdict: verdict8({ action: "REFUSE_SETTLEMENT", allowed: false, reasons: [], withheld: true, rulesetVersion: null }) }),
+      "refused · reasons not shown to a party",
+      "plain",
+    ],
+    [
+      "a party's before-W1 refusal — the codes withheld",
+      queueRow({ party: true, referral: null, verdict: verdict8({ allowed: false, reasons: [], withheld: true }) }),
+      "refused at settlement time — before W1 · reasons not shown to a party",
+      "plain",
+    ],
+  ] as const)("verdictCell — %s", (_, row, text, tone) => {
+    expect(verdictCell(row)).toEqual({ text, tone });
+  });
+
+  it("queueCells — an issuance: the day, the case one step away, the tokens, the amount through the ledger, the verdict, the pill, the age", () => {
+    expect(queueCells(queueRow({ tokens: 1050n, consideration: { amountMinor: 1312500n, currency: "GBP" } }), DC8_NOW, "/o/h/assets/a/cases/s")).toEqual({
+      raised: "2 Oct 2026",
+      settlement: { text: "issuance → Tom R.", href: "/o/h/assets/a/cases/s" },
+      tokens: "1,050",
+      amount: "£13,125.00",
+      verdict: { text: "referred — awaiting your decision", tone: "amber" },
+      status: "pending",
+      age: "22 d",
+    });
+  });
+
+  it("queueCells — raised by others: no amount; the tokens as the chain left them, or a dash while not read back", () => {
+    expect(queueCells(strangers({ raisedAt: utc(2026, 10, 24, 8, 48), state: "rejected" }), DC8_NOW, "/c")).toEqual({
+      raised: "24 Oct 2026",
+      settlement: { text: "external · from Tom T. to someone not on your books", href: "/c" },
+      tokens: "25",
+      amount: "—",
+      verdict: { text: "awaiting a verdict", tone: "plain" },
+      status: "rejected",
+      age: "12 min",
+    });
+    expect(queueCells(strangers({ parties: null, tokens: null }), DC8_NOW, "/c")).toMatchObject({
+      settlement: { text: "external · parties not yet read back", href: "/c" },
+      tokens: "—",
+      amount: "—",
+    });
+  });
+
+  it("the amount in the asset's own currency — never GBP's by assumption (iron rule 1)", () => {
+    expect(queueCells(queueRow({ consideration: { amountMinor: 1312500n, currency: "JPY" } }), DC8_NOW, "/c").amount).toBe("¥1,312,500");
+  });
+});
+
+/** One case file: Tom R.'s 100 under the referring offering, raised by the chain's clock on 7 Oct, the act open. */
+const caseFile = (over: Partial<CaseFile> = {}): CaseFile => ({
+  settlementId: "dc8a0000-0003-4000-8000-000000000001",
+  kind: "issuance",
+  state: "pending",
+  settlementRef: REF8,
+  raisedAt: utc(2026, 10, 7, 10, 14),
+  clock: "chain",
+  chainStatus: null,
+  order: { tokens: 100n, consideration: { amountMinor: 125000n, currency: "GBP" }, investor: "Tom R.", placedAt: utc(2026, 10, 7, 10, 12) },
+  orderVerdict: verdict8({ action: "INVEST" }),
+  settlementVerdict: null,
+  decision: null,
+  drift: null,
+  legs: [
+    {
+      legId: 0,
+      tokens: 100n,
+      from: { kind: "issuer", name: "Walkthrough Holdings Ltd" },
+      to: { kind: "investor", name: "Tom R." },
+      senderStatus: "affirmed",
+      receiverStatus: "affirmed",
+      mediatorStatus: "pending",
+    },
+  ],
+  evidence: [],
+  chainAnswer: null,
+  referral: {
+    kind: "referred",
+    offering: "Walkthrough Series 2",
+    requirement: { kind: "required", reason: "this offering's regime requires a review of every subscription", pin: { by: "Martin H.", at: utc(2026, 9, 29, 10, 39) } },
+  },
+  holds: [],
+  personDecision: null,
+  act: { kind: "open", acts: ["affirm", "refuse", "hold"] },
+  party: false,
+  completion: null,
+  exceptions: [],
+  provisional: null,
+  recordedRunBinds: false,
+  ...over,
+});
+/** A stranger's case: one verdict — the operator's refusal — and the chain's answer kept apart from ours. */
+const strangersFile = (over: Partial<CaseFile> = {}): CaseFile =>
+  caseFile({
+    kind: "external",
+    state: "rejected",
+    order: null,
+    orderVerdict: null,
+    settlementVerdict: verdict8({ action: "REFUSE_SETTLEMENT", allowed: false, reasons: ["UNKNOWN_COUNTERPARTY"], rulesetVersion: null }),
+    decision: verdict8({ action: "REFUSE_SETTLEMENT", allowed: false, reasons: ["UNKNOWN_COUNTERPARTY"], rulesetVersion: null }),
+    legs: [
+      { legId: 0, tokens: 25n, from: { kind: "investor", name: "Tom T." }, to: { kind: "unknown" }, senderStatus: "affirmed", receiverStatus: "pending", mediatorStatus: "rejected" },
+      { legId: 1, tokens: 5n, from: { kind: "investor", name: "Tom T." }, to: { kind: "unknown" }, senderStatus: "affirmed", receiverStatus: "pending", mediatorStatus: "rejected" },
+    ],
+    chainAnswer: {
+      verdictAllowed: false,
+      rejectedAt: utc(2026, 10, 7, 11, 0),
+      reject: { blockNumber: 25_833_034n, blockHash: `0x${"82".repeat(32)}`, extrinsicHash: `0x${"9e".repeat(32)}`, observedAt: utc(2026, 10, 7, 11, 1), superseded: 0 },
+    },
+    referral: { kind: "external" },
+    act: { kind: "closed", refusal: "external" },
+    ...over,
+  });
+const REFERRAL_LINE =
+  'referred: Walkthrough Series 2 requires a mediator — "this offering\'s regime requires a review of every subscription" — pinned at publication by Martin H. (issuer), 29 Sep 2026, 10:39 UTC';
+/** A person's decision, signed — the mediate job done at the block its signature landed in. */
+const decided8 = (over: Partial<CaseDecision> = {}): CaseDecision => ({
+  act: "affirm",
+  by: "Priya S.",
+  reasonCode: "DECISION_REVIEWED_NO_CONCERN",
+  note: "checked against the register",
+  decidedAt: utc(2026, 10, 7, 10, 45),
+  verdictId: "dc8a0000-0004-4000-8000-000000000001",
+  job: {
+    job: { id: "dc8a0000-0005-4000-8000-000000000001", state: "done", attempts: 1, lastError: null, createdAt: utc(2026, 10, 7, 10, 45), lastAttemptAt: null, nextAttemptAt: null },
+    history: [],
+  },
+  signedAtBlock: 1010n,
+  money: null,
+  owes: { raise: false, money: false },
+  ...over,
+});
+
+describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the reading's C5)", () => {
+  it("its cards, its records' keys, the legs' columns", () => {
+    expect(Object.values(CASE_PAGE_WORDS.cards)).toEqual(["The case", "Legs", "Evidence", "The decision"]);
+    expect([...CASE_PAGE_WORDS.legColumns]).toEqual(["Leg", "Tokens", "From", "To", "Sender", "Receiver", "Mediator"]);
+    // A3: THE DECISION CARD'S KEY IS `exceptions` — the card is this settlement's.
+    expect(CASE_PAGE_WORDS.keys.exceptions).toBe("exceptions");
+    // THE EMPTY CARDS' SENTENCES, today's.
+    expect([CASE_WORDS.legsNotRead, CASE_WORDS.noEvidence]).toEqual(["legs: not yet read back", "evidence: none yet"]);
+  });
+
+  it("caseHeading — Case · the Settlement cell's words", () => {
+    expect(caseHeading(caseFile())).toBe("Case · issuance → Tom R.");
+    expect(caseHeading(strangersFile())).toBe("Case · external · from Tom T. to someone not on your books · 1 more leg");
+    expect(caseHeading(strangersFile({ legs: [] }))).toBe("Case · external · parties not yet read back");
+  });
+
+  it("caseFactsLine — raised by its clock, the tokens, the amount, the reference", () => {
+    expect(caseFactsLine(caseFile())).toBe("raised 7 Oct 2026, 10:14 UTC · 100 tokens · £1,250.00 · reference 0xbb4980be…a06326");
+    expect(caseFactsLine(caseFile({ clock: "ours" }))).toBe(
+      "raised 7 Oct 2026, 10:14 UTC (our clock — no block time on this row) · 100 tokens · £1,250.00 · reference 0xbb4980be…a06326",
+    );
+    expect(caseFactsLine(caseFile({ settlementRef: null }))).toBe("raised 7 Oct 2026, 10:14 UTC · 100 tokens · £1,250.00 · reference not yet recorded");
+    // RAISED BY OTHERS: the tokens summed over its legs, as the queue sums them; no amount (the reading's C5).
+    expect(caseFactsLine(strangersFile())).toBe("raised 7 Oct 2026, 10:14 UTC · 30 tokens · reference 0xbb4980be…a06326");
+    expect(caseFactsLine(strangersFile({ legs: [] }))).toBe("raised 7 Oct 2026, 10:14 UTC · tokens not yet read back · reference 0xbb4980be…a06326");
+  });
+
+  it("caseCardRows — every sentence the case file printed, under its key: a referred case, undecided", () => {
+    expect(caseCardRows(caseFile())).toEqual([
+      { key: "chain status", lines: ["none published yet"] },
+      { key: "order", lines: ["100 tokens · £1,250.00 · by Tom R. · placed 7 Oct 2026, 10:12 UTC"] },
+      { key: "order-time verdict", lines: ["INVEST · allowed · reasons: none · ruleset 2026-09-29.1"] },
+      { key: "settlement-time verdict", lines: ["not yet judged — runs when a decision is made"] },
+      { key: "drift", lines: ["not assessable — no settlement-time verdict yet"] },
+      { key: "referral", lines: [REFERRAL_LINE] },
+    ]);
+  });
+
+  it("caseCardRows — R-21's reading as its own row, where there is one; and when the rules could not be read", () => {
+    const rows = caseCardRows(caseFile({ provisional: { allowed: true, reasons: [], rulesetVersion: "2026-09-29.1" } }));
+    expect(rows.at(-1)).toEqual({
+      key: "provisional",
+      lines: ["if decided now, the rules would say: SETTLE · allowed · reasons: none · ruleset 2026-09-29.1 — provisional: recorded nowhere; the run that binds is made at the decision"],
+    });
+    expect(caseCardRows(caseFile({ provisional: { unavailable: true, cause: "probe" } })).at(-1)).toEqual({
+      key: "provisional",
+      lines: ["provisional reading unavailable — the rules could not be read; the decision is unaffected"],
+    });
+  });
+
+  it("caseCardRows — the settlement-time verdict's five sentences, and the drift that follows it", () => {
+    const sv = (over: Partial<CaseFile>) => caseCardRows(caseFile(over)).find((row) => row.key === "settlement-time verdict")?.lines;
+    const settle = verdict8({ rulesetVersion: "2026-09-29.2" });
+    expect(sv({ settlementVerdict: settle, drift: { reasons: false, ruleset: true } })).toEqual(["SETTLE · allowed · reasons: none · ruleset 2026-09-29.2"]);
+    const binding = verdict8({ allowed: false, reasons: ["SUBJECT_NOT_VERIFIED"], recordedAt: utc(2026, 10, 7, 11, 0) });
+    expect(sv({ settlementVerdict: binding, recordedRunBinds: true })).toEqual([
+      "SETTLE · refused · reasons: SUBJECT_NOT_VERIFIED · ruleset 2026-09-29.1 · recorded 7 Oct 2026, 11:00 UTC by an attempt that did not complete — this run binds any decision (R-21)",
+    ]);
+    expect(sv({ settlementVerdict: { ...binding, reasons: [], withheld: true }, recordedRunBinds: true, party: true })).toEqual(["recorded — the grounds are not shown to a party"]);
+    expect(sv({ referral: { kind: "before-w1" }, decision: verdict8({ action: "INVEST" }) })).toEqual(["not yet judged — level 1 judges by the order-time verdict"]);
+    expect(sv({ referral: { kind: "before-w1" } })).toEqual(["not yet judged"]);
+    const drift = caseCardRows(caseFile({ settlementVerdict: settle, drift: { reasons: false, ruleset: true } })).find((row) => row.key === "drift")?.lines;
+    expect(drift).toEqual(["the ruleset changed, 2026-09-29.1 to 2026-09-29.2"]);
+  });
+
+  it("caseCardRows — a settlement raised by others: no order, the operator's verdict, no drift, no referral", () => {
+    expect(caseCardRows(strangersFile())).toEqual([
+      { key: "chain status", lines: ["none published yet"] },
+      { key: "order", lines: ["none — raised by others"] },
+      { key: "order-time verdict", lines: ["none — raised by others"] },
+      { key: "the operator's verdict", lines: ["REFUSE_SETTLEMENT · refused · reasons: UNKNOWN_COUNTERPARTY · no ruleset"] },
+      { key: "drift", lines: ["not applicable — raised by others, one verdict"] },
+      { key: "referral", lines: ["none — raised by others"] },
+    ]);
+    expect(caseCardRows(strangersFile({ settlementVerdict: null, decision: null, chainStatus: 2 }))).toEqual(
+      expect.arrayContaining([
+        { key: "chain status", lines: ["rejected"] },
+        { key: "the operator's verdict", lines: ["none yet — awaiting a verdict"] },
+      ]),
+    );
+  });
+
+  it("legCells — seven cells, the parties by name or not on your books, the statuses as the chain's words", () => {
+    expect(legCells(caseFile().legs[0]!)).toEqual({
+      leg: "0",
+      tokens: "100",
+      from: "Walkthrough Holdings Ltd",
+      to: "Tom R.",
+      sender: "affirmed",
+      receiver: "affirmed",
+      mediator: "pending",
+    });
+    expect(legCells(strangersFile().legs[1]!)).toMatchObject({ leg: "1", tokens: "5", from: "Tom T.", to: "someone not on your books", mediator: "rejected" });
+  });
+
+  it("decisionCardRows — a referred case, undecided: none yet, yours to make; no hold; no exception", () => {
+    expect(decisionCardRows(caseFile())).toEqual([
+      { key: "decision", lines: ["none yet — yours to make"] },
+      { key: "holds", lines: ["none"] },
+      { key: "exceptions", lines: ["none"] },
+    ]);
+  });
+
+  it("decisionCardRows — a person's decision and what it did, a hold it ended, an exception on the settlement", () => {
+    const rows = decisionCardRows(
+      caseFile({
+        state: "settled",
+        personDecision: decided8(),
+        act: { kind: "closed", refusal: "decided" },
+        holds: [
+          {
+            by: "Priya S.",
+            reasonCode: "HOLD_AWAITING_DOCUMENTS",
+            note: "asked for the source of funds",
+            from: utc(2026, 10, 7, 10, 20),
+            until: utc(2026, 10, 8, 10, 20),
+            status: "ended",
+            endedAt: utc(2026, 10, 7, 10, 45),
+          },
+        ],
+        exceptions: [
+          { key: "event:x:SettlementDecided", kind: "event", status: "open", detail: { kind: "event", eventType: "SettlementDecided", of: "decision", id: "dc8a0000-0006-4000-8000-000000000001" }, act: null, by: null, at: null, note: null },
+        ],
+      }),
+    );
+    expect(rows).toEqual([
+      {
+        key: "decision",
+        lines: [
+          'affirmed by Priya S. (mediator) · reviewed — no concern · "checked against the register" · 7 Oct 2026, 10:45 UTC · verdict dc8a0000-0004-4000-8000-000000000001',
+          "the mediator's affirmation: signed at block 1010",
+        ],
+      },
+      {
+        key: "holds",
+        lines: [
+          'hold by Priya S. (mediator) · awaiting documents · "asked for the source of funds" · 7 Oct 2026, 10:20 UTC – 8 Oct 2026, 10:20 UTC · ended by the decision, 10:45 UTC',
+        ],
+      },
+      { key: "exceptions", lines: ["event · open · SettlementDecided not recorded for decision dc8a0000-0006-4000-8000-000000000001"] },
+    ]);
+  });
+
+  it("decisionCardRows — a refusal's money owed, and the attempt to complete it; for a party, the grounds withheld and the gate's sentence last", () => {
+    const owed = decisionCardRows(
+      caseFile({
+        state: "rejected",
+        personDecision: decided8({ act: "refuse", reasonCode: "DECISION_SANCTIONS_CONCERN", note: null, money: { state: "owed", reference: "order.refused:x" }, owes: { raise: false, money: true } }),
+        act: { kind: "complete" },
+        completion: { at: utc(2026, 10, 7, 11, 0), owed: { raise: false, money: true }, why: "Cannot combine GBP with EUR: amounts sum only within one currency.", completedAt: null },
+      }),
+    ).find((row) => row.key === "decision")?.lines;
+    expect(owed).toEqual([
+      "refused by Priya S. (mediator) · sanctions concern · 7 Oct 2026, 10:45 UTC · verdict dc8a0000-0004-4000-8000-000000000001",
+      "the mediator's refusal: signed at block 1010",
+      `the money's return: owed — "complete the decision" returns it`,
+      "last attempt 7 Oct 2026, 11:00 UTC — Cannot combine GBP with EUR: amounts sum only within one currency.",
+    ]);
+    const party = decisionCardRows(
+      caseFile({ party: true, personDecision: decided8({ reasonCode: null, note: null }), act: { kind: "closed", refusal: "party" }, exceptions: "withheld" }),
+    );
+    expect(party).toEqual([
+      { key: "decision", lines: ["recorded — the grounds are not shown to a party", "the mediator's affirmation: signed at block 1010"] },
+      { key: "holds", lines: ["none"] },
+      { key: "exceptions", lines: ["not shown to a party"] },
+      { key: "act", lines: ["you are a party to this settlement"] },
+    ]);
+  });
+
+  it("decisionCardRows — the engine's and the operator's decisions, and the gate's sentence where the act is closed", () => {
+    const decision = (over: Partial<CaseFile>) => decisionCardRows(caseFile(over)).find((row) => row.key === "decision")?.lines;
+    const beforeW1 = { referral: { kind: "before-w1" } as const, act: { kind: "closed", refusal: "before-w1" } as const };
+    expect(decision(beforeW1)).toEqual(["none recorded yet"]);
+    expect(decision({ ...beforeW1, decision: verdict8({ action: "INVEST" }) })).toEqual([
+      "pending — level 1 affirms against the order-time verdict once both parties have affirmed",
+    ]);
+    expect(decision({ ...beforeW1, state: "settled", decision: verdict8() })).toEqual(["SETTLE · allowed — the platform affirmed against it (level 1)"]);
+    expect(decisionCardRows(caseFile(beforeW1)).at(-1)).toEqual({ key: "act", lines: ["before W1 — the engine's"] });
+    const cleared = { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null } } as const;
+    expect(decisionCardRows(caseFile({ referral: cleared, act: { kind: "closed", refusal: "cleared" } })).at(-1)).toEqual({ key: "act", lines: ["cleared — the engine's to affirm"] });
+    // A REFERRED CASE NOBODY MAY DECIDE NOW: none yet, and no "yours to make".
+    expect(decision({ act: { kind: "closed", refusal: "not-pending" }, state: "rejected" })).toEqual(["none yet"]);
+  });
+
+  it("decisionCardRows — a settlement raised by others: ours, and the chain's answer with its witness by block number; the gate's sentence last", () => {
+    expect(decisionCardRows(strangersFile())).toEqual([
+      { key: "decision", lines: ["REFUSE_SETTLEMENT · refused — the operator's refusal"] },
+      { key: "holds", lines: ["none"] },
+      { key: "exceptions", lines: ["none"] },
+      { key: "ours", lines: ["unauthorized settlement attempted — refused"] },
+      {
+        key: "the chain",
+        lines: [],
+        answer: { lead: "rejected on chain", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282" },
+      },
+      { key: "act", lines: ["raised by others — the operator's to refuse"] },
+    ]);
+    // NOTHING DECIDED YET: no witness to read — the chain's own status, or that it has published none.
+    const fresh = decisionCardRows(strangersFile({ settlementVerdict: null, decision: null, chainStatus: null }));
+    expect(fresh.find((row) => row.key === "ours")).toEqual({ key: "ours", lines: ["no verdict recorded yet"] });
+    expect(fresh.find((row) => row.key === "the chain")).toEqual({ key: "the chain", lines: ["no status published yet"] });
+  });
+
+  it("caseActs — the three as links where the act is open; refuse and hold once the second run refused (I-14); the one control on a decided case that owes; nothing where the gates refuse", () => {
+    const href = (act: string) => `/o/h/assets/b/cases/c/${act}`;
+    expect(caseActs(caseFile(), href)).toEqual([
+      { act: "affirm", text: "Affirm", href: "/o/h/assets/b/cases/c/affirm" },
+      { act: "refuse", text: "Refuse", href: "/o/h/assets/b/cases/c/refuse" },
+      { act: "hold", text: "Hold", href: "/o/h/assets/b/cases/c/hold" },
+    ]);
+    expect(caseActs(caseFile({ act: { kind: "open", acts: ["refuse", "hold"] } }), href).map((link) => link.text)).toEqual(["Refuse", "Hold"]);
+    expect(caseActs(caseFile({ act: { kind: "complete" } }), href)).toEqual([{ act: "complete", text: "Complete the decision", href: "/o/h/assets/b/cases/c/complete" }]);
+    expect(caseActs(caseFile({ act: { kind: "closed", refusal: "decided" } }), href)).toEqual([]);
+    expect(caseActs(caseFile({ act: null }), href)).toEqual([]);
+  });
+});
+
+describe("desk chore 8a — the act pages (§3.2, §3.9; addendum 1, A5, A6)", () => {
+  it.each([
+    ["affirm", "Affirm the case", "Affirming records your decision with its reason and queues the mediator's affirmation on chain; it cannot be undone.", "Affirm"],
+    ["refuse", "Refuse the case", "Refusing records your decision with its reason, queues the mediator's refusal and posts the money's return; it cannot be undone.", "Refuse"],
+    ["hold", "Hold the case", "Holding keeps the case for the hours you give; nothing moves on chain, and another mediator sees who has it and until when.", "Hold"],
+    [
+      "complete",
+      "Complete the decision",
+      "Completing records what the decision still owes — its event, the mediator's act, the money's return — and nothing else.",
+      "Complete the decision",
+    ],
+  ] as const)("%s — its heading, its sentence, its one button (A5: Hold, the hours beside it; A6: complete names the event)", (act, heading, sentence, button) => {
+    expect(actHeading(act)).toBe(heading);
+    expect(actSentence(act)).toBe(sentence);
+    expect(actButton(act)).toBe(button);
+  });
+
+  it("the hours' hint — the default and the ceiling from the platform's one constant (A5); the reason's prompt and the note's hint", () => {
+    expect(CASE_PAGE_WORDS.hoursHint).toBe("hours — 24 unless you change it, at most 120");
+    expect(CASE_PAGE_WORDS.hoursHint).toBe(`hours — ${HOLD_HOURS.default} unless you change it, at most ${HOLD_HOURS.max}`);
+    expect([CASE_PAGE_WORDS.reason, CASE_PAGE_WORDS.noteHint]).toEqual(["reason", "a note — required when the reason is other"]);
+  });
+
+  it("the hours' refusal names the same ceiling — two live sources, one number (§0.3; rule 23)", () => {
+    expect(DECIDE_REFUSALS.hours).toBe(`a hold lasts between 1 and ${HOLD_HOURS.max} hours`);
+  });
+
+  it("actRecordRows — the case's record above the form: the settlement, the order, raised, the referral, the provisional reading where there is one", () => {
+    expect(actRecordRows(caseFile())).toEqual([
+      { key: "settlement", lines: ["issuance → Tom R."] },
+      { key: "order", lines: ["100 tokens · £1,250.00"] },
+      { key: "raised", lines: ["7 Oct 2026, 10:14 UTC"] },
+      { key: "referral", lines: [REFERRAL_LINE] },
+    ]);
+    const ours = actRecordRows(caseFile({ clock: "ours", provisional: { allowed: false, reasons: ["SUBJECT_NOT_VERIFIED"], rulesetVersion: "2026-09-29.1" } }));
+    expect(ours.find((row) => row.key === "raised")).toEqual({ key: "raised", lines: ["7 Oct 2026, 10:14 UTC (our clock — no block time on this row)"] });
+    expect(ours.at(-1)).toEqual({
+      key: "provisional",
+      lines: [
+        "if decided now, the rules would say: SETTLE · refused · reasons: SUBJECT_NOT_VERIFIED · ruleset 2026-09-29.1 — provisional: recorded nowhere; the run that binds is made at the decision",
+      ],
+    });
+  });
+
+  it("owedLines — what completing would complete: the raise, the money, and a lost event (A6); nothing where nothing is owed", () => {
+    const owing = (decision: Partial<CaseDecision>, over: Partial<CaseFile> = {}) =>
+      owedLines(caseFile({ personDecision: decided8(decision), act: { kind: "complete" }, ...over }));
+    expect(owing({ job: { job: null, history: [] }, owes: { raise: true, money: false } })).toEqual([
+      `the mediator's affirmation: not yet raised — "complete the decision" raises it`,
+    ]);
+    expect(owing({ act: "refuse", job: { job: null, history: [] }, money: { state: "owed", reference: "order.refused:x" }, owes: { raise: true, money: true } })).toEqual([
+      `the mediator's refusal: not yet raised — "complete the decision" raises it`,
+      `the money's return: owed — "complete the decision" returns it`,
+    ]);
+    const lost = {
+      exceptions: [
+        { key: "event:x:SettlementDecided", kind: "event", status: "open", detail: { kind: "event", eventType: "SettlementDecided", of: "decision", id: "dc8a0000-0006-4000-8000-000000000001" }, act: null, by: null, at: null, note: null },
+        // A CLOSED ONE IS NOT OWED, and another kind is not completion's to complete.
+        { key: "event:y:OrderReturned", kind: "event", status: "closed", detail: { kind: "event", eventType: "OrderReturned", of: "order", id: "dc8a0000-0007-4000-8000-000000000001" }, act: null, by: null, at: null, note: null },
+        { key: "evidence:z", kind: "evidence", status: "open", detail: { kind: "evidence", step: "receiver_claim" }, act: null, by: null, at: null, note: null },
+      ],
+    } satisfies Partial<CaseFile>;
+    expect(owing({}, lost)).toEqual(["event · open · SettlementDecided not recorded for decision dc8a0000-0006-4000-8000-000000000001"]);
+    expect(owedLines(caseFile({ personDecision: decided8(), act: { kind: "closed", refusal: "decided" } }))).toEqual([]);
+  });
+});
+
+describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.9; addendum 1, A4; R-41)", () => {
+  const RAISED_REF = "0xea2601eb548f39a96ce3395bbbaefe2ab70909f159449daaf243e6bfcecce673";
+  const awaiting = (over: Partial<IngestedForRefusal["settlement"]> = {}, refusalRecorded = false): IngestedForRefusal => ({
+    settlement: {
+      id: "5e771e00-0001-4000-8000-000000000001",
+      settlementRef: RAISED_REF,
+      assetId: "a5537000-0001-4000-8000-000000000001",
+      createdAt: utc(2026, 9, 9, 0, 5),
+      raisedAt: utc(2026, 9, 8, 23, 59),
+      legs: [{ legId: 0, amount: 250n, senderParticipationId: "9a5c0000-0001-4000-8000-000000000001", receiverParticipationId: null }],
+      allPartiesKnown: false,
+      ingestDisposition: "recorded",
+      chainStatus: 0,
+      ...over,
+    },
+    refusalRecorded,
+  });
+  const reject = (superseded = 0) => ({
+    blockNumber: 25_833_034n,
+    blockHash: `0x${"82".repeat(32)}`,
+    extrinsicHash: `0x${"9e".repeat(32)}`,
+    observedAt: utc(2026, 9, 12, 18, 1),
+    superseded,
+  });
+  const judged = (over: Partial<JudgedExternal["settlement"]> = {}, grounds: readonly string[] | null = ["UNKNOWN_COUNTERPARTY"]): JudgedExternal => ({
+    settlement: {
+      id: "5e771e00-0009-4000-8000-000000000001",
+      settlementRef: RAISED_REF,
+      assetId: "a5537000-0001-4000-8000-000000000001",
+      assetCode: "ZZPROBE001",
+      onChainAssetId: 38,
+      createdAt: utc(2026, 9, 12, 17, 36),
+      raisedAt: utc(2026, 9, 12, 17, 31),
+      rejectedAt: utc(2026, 9, 12, 18, 1),
+      verdictId: "9611c282-7d92-4e5e-a8c5-45822a0c7aeb",
+      verdictAllowed: false,
+      legs: [{ legId: 0, amount: 7n }],
+      reject: reject(),
+      ...over,
+    },
+    grounds,
+  });
+
+  it("the two cards' titles, asides, columns and empty sentences; the spec's phrase, verbatim, as the Refused card's lead (A4)", () => {
+    expect([SETTLEMENTS_WORDS.awaiting, SETTLEMENTS_WORDS.awaitingAside]).toEqual([
+      "Awaiting your verdict",
+      "raised by others in this asset · they cannot proceed without your mediator's affirmation",
+    ]);
+    expect([...SETTLEMENTS_WORDS.awaitingColumns]).toEqual(["Raised", "Reference", "Legs", ""]);
+    expect([SETTLEMENTS_WORDS.refused, SETTLEMENTS_WORDS.refusedAside, SETTLEMENTS_WORDS.refusedLead]).toEqual([
+      "Refused",
+      "what the chain did with each refusal",
+      "unauthorized settlement attempted — refused",
+    ]);
+    expect(SETTLEMENTS_WORDS.refusedLead).toBe(judgedPhrase(false));
+    expect([...SETTLEMENTS_WORDS.refusedColumns]).toEqual(["Raised", "Reference", "Tokens", "Grounds", "The chain's answer"]);
+    expect([SETTLEMENTS_WORDS.awaitingEmpty, SETTLEMENTS_WORDS.refusedEmpty]).toEqual(["None awaiting a verdict.", "No refused settlements recorded."]);
+  });
+
+  it.each([
+    ["recorded — every party resolved", "recorded", "every party indexed by the chain"],
+    ["unindexed — a party the chain will never index (ruling 36's pair)", "unindexed", "a party is not indexed — recorded from what the chain published"],
+    ["cleared — closed on chain when read", "cleared", "closed on chain when read — history"],
+    ["no ingest concluded yet — nothing beneath the legs", null, null],
+  ] as const)("readBackCell — %s", (_, disposition, phrase) => {
+    expect(readBackCell(disposition)).toBe(phrase);
+  });
+
+  it("awaitingCells — raised by the chain's clock with its status beneath, the reference, the legs with the read-back beneath, Refuse a link", () => {
+    expect(awaitingCells(awaiting(), "/o/h/assets/b/settlements/s/refuse")).toEqual({
+      raised: { lines: ["8 Sep 2026, 23:59 UTC"], beneath: ["chain: pending"] },
+      reference: "0xea2601eb…cce673",
+      legs: { lines: ["leg 0 · 250 tokens · from 9a5c0000-0001-4000-8000-000000000001 to someone not on your books"], beneath: ["every party indexed by the chain"] },
+      act: { text: "Refuse", href: "/o/h/assets/b/settlements/s/refuse" },
+    });
+  });
+
+  it("awaitingCells — our clock said; the chain's cleared mark; the recorded refusal in place of the link; the legs' two empties told apart (ruling 36)", () => {
+    expect(awaitingCells(awaiting({ raisedAt: null, chainStatus: 3 }), "/r").raised).toEqual({
+      lines: ["9 Sep 2026, 00:05 UTC"],
+      beneath: ["our clock — no block time on this row", "chain: finalized · cleared"],
+    });
+    expect(awaitingCells(awaiting({ chainStatus: null }), "/r").raised.beneath).toEqual([]);
+    expect(awaitingCells(awaiting({}, true), "/r").act).toBe("refusal recorded — awaiting the chain");
+    expect(awaitingCells(awaiting({ settlementRef: null }), "/r").reference).toBe("reference not yet recorded");
+    expect(awaitingCells(awaiting({ legs: [], ingestDisposition: null }), "/r").legs).toEqual({ lines: ["not yet read back"], beneath: [] });
+    expect(awaitingCells(awaiting({ legs: [], ingestDisposition: "recorded" }), "/r").legs).toEqual({
+      lines: ["no leg opens under a seat you hold"],
+      beneath: ["every party indexed by the chain"],
+    });
+    expect(awaitingCells(awaiting({ ingestDisposition: "unindexed" }), "/r").legs.beneath).toEqual(["a party is not indexed — recorded from what the chain published"]);
+  });
+
+  it.each([
+    ["rejected on chain, our reject's block by number and the stored hash beside it", {}, { lead: "rejected on chain", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282" }],
+    [
+      "a correction counted after the hash — one row",
+      { reject: reject(1) },
+      { lead: "rejected on chain", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282 · 1 earlier row superseded" },
+    ],
+    [
+      "a correction counted — two rows",
+      { reject: reject(2) },
+      { lead: "rejected on chain", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282 · 2 earlier rows superseded" },
+    ],
+    [
+      "our reject submitted, the chain not yet harvested — the link stays, the verb waits",
+      { rejectedAt: null },
+      { lead: "reject submitted · not yet harvested", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282" },
+    ],
+    [
+      "an allowed verdict's act is a mediate, never a reject (F-9a-F1-1)",
+      { rejectedAt: null, verdictAllowed: true },
+      { lead: "mediate submitted · not yet harvested", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282" },
+    ],
+    ["refused, the reject not yet on chain — no link to a block that does not exist", { rejectedAt: null, reject: null }, { lead: "refused · reject not yet on chain", link: null, tail: null }],
+    ["allowed, neither", { rejectedAt: null, reject: null, verdictAllowed: true }, { lead: "mediate not yet on chain", link: null, tail: null }],
+    ["rejected on chain with no extrinsic of ours recorded — the harvest's fact (C48a)", { reject: null }, { lead: "rejected on chain · extrinsic not recorded", link: null, tail: null }],
+  ] as const)("chainAnswerWords — %s", (_, over, answer) => {
+    expect(chainAnswerWords(judged(over).settlement)).toEqual(answer);
+  });
+
+  it("refusedCells — raised, the reference, the tokens per leg, the grounds, the chain's answer", () => {
+    expect(refusedCells(judged())).toEqual({
+      raised: { lines: ["12 Sep 2026, 17:31 UTC"], beneath: [] },
+      reference: "0xea2601eb…cce673",
+      tokens: ["leg 0 · 7 tokens"],
+      grounds: "UNKNOWN_COUNTERPARTY",
+      answer: { lead: "rejected on chain", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282" },
+    });
+  });
+
+  it("refusedCells — our clock said; the grounds' four phrasings; an allowed verdict says so in its row (9a ruling 1.3); no legs read back", () => {
+    expect(refusedCells(judged({ raisedAt: null })).raised).toEqual({ lines: ["12 Sep 2026, 17:36 UTC"], beneath: ["our clock — no block time on this row"] });
+    expect(refusedCells(judged({}, ["UNKNOWN_COUNTERPARTY", "LEGS_NOT_YET_INGESTED"])).grounds).toBe("UNKNOWN_COUNTERPARTY, LEGS_NOT_YET_INGESTED");
+    expect(refusedCells(judged({}, [])).grounds).toBe("none recorded");
+    expect(refusedCells(judged({}, null)).grounds).toBe("not readable — the verdict row was not found");
+    expect(refusedCells(judged({ verdictAllowed: true })).grounds).toBe("verdict recorded — allowed, not a refusal · UNKNOWN_COUNTERPARTY");
+    expect(refusedCells(judged({ legs: [] })).tokens).toEqual(["not yet read back"]);
+    expect(refusedCells(judged({ legs: [{ legId: 0, amount: 7n }, { legId: 1, amount: 1n }] })).tokens).toEqual(["leg 0 · 7 tokens", "leg 1 · 1 token"]);
+  });
+
+  it("the refuse page — its heading, ruling 31's two truths at the act, its record, its button", () => {
+    expect(REFUSE_WORDS.heading).toBe("Refuse a settlement raised by others");
+    expect(REFUSE_WORDS.sentence).toBe(
+      "Refusing records your verdict now; the chain's rejection lands when the runner signs it, and the row stays listed until the chain says so.",
+    );
+    expect(REFUSE_WORDS.button).toBe("Refuse this settlement");
+    expect(refuseRecordRows(awaiting())).toEqual([
+      { key: "reference", lines: ["0xea2601eb…cce673"] },
+      { key: "raised", lines: ["8 Sep 2026, 23:59 UTC"] },
+      { key: "legs", lines: ["leg 0 · 250 tokens · from 9a5c0000-0001-4000-8000-000000000001 to someone not on your books"] },
+      { key: "chain status", lines: ["pending"] },
+    ]);
+    const bare = refuseRecordRows(awaiting({ raisedAt: null, legs: [], ingestDisposition: null, chainStatus: null }));
+    expect(bare).toEqual([
+      { key: "reference", lines: ["0xea2601eb…cce673"] },
+      { key: "raised", lines: ["9 Sep 2026, 00:05 UTC (our clock — no block time on this row)"] },
+      { key: "legs", lines: ["not yet read back"] },
+      { key: "chain status", lines: ["none published yet"] },
+    ]);
+  });
+
+  it("evidenceBurstOf — the evidence page's rows and the case page's from one maker (the order §0.4; rule 9)", () => {
+    expect(evidenceBurstOf(panel().evidence)).toEqual(evidenceView(panel(), DC7_NOW).burst);
+    // A SETTLEMENT'S STEP, wider than a burst's: the same row, the same cells.
+    const [row] = evidenceBurstOf([
+      {
+        step: "receiver_revert_affirmation",
+        extrinsicHash: null,
+        blockNumber: 1018n,
+        blockHash: `0x${"ab".repeat(32)}`,
+        events: "ConfidentialAssets(ReceiverRevertAffirmed",
+        firstObservedAt: new Date("2026-09-29T11:06:00Z"),
+        observedAt: new Date("2026-09-29T11:06:00Z"),
+        superseded: 0,
+      },
+    ]).rows;
+    // THE ROW'S KEY — its step and its block — asked apart, as the evidence page's rows are (`withoutKey`).
+    expect(row?.key).toBe(["receiver_revert_affirmation", 1018].join("-"));
+    expect(withoutKey(row!)).toEqual({
+      step: "receiver_revert_affirmation",
+      block: "1,018",
+      blockHash: "block hash 0xabababab…ababab",
+      firstObserved: "2026-09-29T11:06:00Z",
+      corrected: null,
+      extrinsic: "not recorded",
+      href: "https://polymesh-testnet.subscan.io/block/1018",
+    });
   });
 });
