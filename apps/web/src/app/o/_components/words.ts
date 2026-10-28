@@ -11,7 +11,7 @@ import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { ChainAssetView, ChainPanelView, EvidenceRow, SeatView, ServiceHealth, ServiceObservation, SettlementState } from "@/modules/chain";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
-import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
+import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type { Shown } from "./pill";
 import type { Cell } from "./table";
 import type { CaseActName } from "./operator-form";
@@ -515,9 +515,6 @@ export function seatLinkMask(email: string): string {
  * `settled`, `rejected`, `reverted`), a verdict as its action and reasons.
  */
 export const MEDIATE_WORDS = {
-  // W1: the act arrives — on the case file, for a case referred to a person.
-  lead: "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.",
-  queue: "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.",
   empty: "No settlements in this asset yet.",
   notHeld: "not held",
   unknownParty: "someone not on your books",
@@ -755,7 +752,6 @@ export function queueRowLine(row: MediationRow, now: Date): string {
 
 /** The case file's fixed words (SPEC-0005 C2, the charter's M-2; W1's sections). */
 export const CASE_WORDS = {
-  caseFile: "Case file",
   referralBeforeW1: "referral: none — the order was accepted before W1",
   referralExternal: "referral: none — raised by others",
   // THE SECOND RUN IS THE DECISION'S (addendum 3, #4): a hold judges nothing.
@@ -768,14 +764,9 @@ export const CASE_WORDS = {
   // NOTHING TO RAISE (addendum 4, #7): the settlement left pending first, so the control does not offer it.
   raiseNotOwed: "not raised — the settlement left pending without it",
   moneyOwed: `the money's return: owed — "complete the decision" returns it`,
-  complete: "complete the decision",
-  legs: "legs",
   legsNotRead: "legs: not yet read back",
-  evidence: "evidence",
   noEvidence: "evidence: none yet",
   subscan: "open on subscan",
-  chainAnswer: "the chain's answer beside ours",
-  noDecision: "no decision recorded yet",
   // THE MEDIATOR'S VIEW OF THE ASSET'S EXCEPTIONS (A-6, W2 §4.10): this settlement's, every status — never a
   // party's (addendum 3 #8's rule: an exception's words carry job errors and the auditor's own).
   exceptions: "exceptions on this settlement",
@@ -783,13 +774,8 @@ export const CASE_WORDS = {
   exceptionsWithheld: "exceptions: not shown to a party",
   // R-21 (W2 §4.11): where the rules could not be read for the provisional line; the act is still offered.
   provisionalUnavailable: "provisional reading unavailable — the rules could not be read; the decision is unaffected",
-  close: "close the case file",
-  // THE ACT'S FORM (W1): one form per act, its submit button's words.
+  // THE ACTS' BUTTONS (W1), the act pages' since desk chore 8a (`actButton`).
   acts: { affirm: "Affirm", refuse: "Refuse", hold: "Hold" } satisfies Record<DecideInput["act"], string>,
-  reason: "reason",
-  note: "note",
-  noteHint: "a note — required when the reason is other",
-  hours: "hours",
 } as const;
 
 /**
@@ -826,42 +812,6 @@ export type ActMessage = keyof typeof ACT_MESSAGES;
 /** `?msg=` as one of the act's messages, or nothing — an own key, never one the prototype lends. */
 export function actMessageOf(value: string | undefined): string | null {
   return value !== undefined && Object.hasOwn(ACT_MESSAGES, value) ? ACT_MESSAGES[value as ActMessage] : null;
-}
-
-/** One act's form on the case file: the act, its button, the reasons it takes in words, and whether it asks for hours. */
-export interface ActForm {
-  act: DecideInput["act"];
-  label: string;
-  reasons: { code: string; words: string }[];
-  hours: { default: number; max: number } | null;
-}
-
-/** One evidence row's line and the independent witness for it, by block number (the panels' link). */
-export interface EvidenceLine {
-  text: string;
-  href: string;
-}
-
-/**
- * THE CASE FILE, IN LINES (M-2) — made on the server like the queue's, so only
- * the reader's words cross into the markup. The chain's answer for a
- * settlement raised by others travels as the three facts the operator's
- * `ChainAnswer` reads, so the two surfaces say it the same way.
- */
-export interface CaseFileView {
-  heading: string;
-  facts: string[];
-  /** Empty while the legs are not read back. */
-  legs: string[];
-  /** Empty while nothing is recorded. */
-  evidence: EvidenceLine[];
-  /** For a settlement raised by others: ours in words, and the chain's witness when we have decided; null for an issuance. */
-  answer: { ours: string; witness: CaseFile["chainAnswer"]; chain: string } | null;
-  closing: string[];
-  /** The act's forms, where the gates admit it (W1) — none otherwise, and the gate's sentence in the closing lines. */
-  act: { settlementId: string; forms: ActForm[] } | null;
-  /** "complete the decision" — one control, on a decided case that still owes (addendum 3, #3); null elsewhere. */
-  complete: { settlementId: string; label: string } | null;
 }
 
 /** A verdict as the case cites it: action · letter · reasons · ruleset. */
@@ -918,11 +868,6 @@ function holdWords(hold: CaseHold): string {
 /** A hold's status in words — the fourth, W2's, with the decision's clock (§4.12). */
 function holdStatusWords(hold: CaseHold): string {
   return hold.status === "ended" && hold.endedAt ? `ended by the decision, ${hhmm(hold.endedAt)} UTC` : hold.status;
-}
-
-/** The queue's lead line (W2 §4.10): the asset's open and explained exceptions, the viewer's own settlements aside (ruling 13). */
-export function openExceptionsLine(count: number): string {
-  return `open exceptions on this asset: ${count === 0 ? "none" : count.toString()}`;
 }
 
 /** What an exception on a case says, as facts: the derived kinds' detail, a lost event's; a finding's is its note. */
@@ -1015,124 +960,6 @@ function decisionLines(decision: CaseDecision, completion: CaseFile["completion"
   }
   if (completion) lines.push(completionLine(completion));
   return lines;
-}
-
-/** The act's forms, for the acts the gates admit: each with its reasons in words, the hold with its hours. */
-function actForms(acts: readonly DecideInput["act"][]): ActForm[] {
-  return acts.map((act) => ({
-    act,
-    label: CASE_WORDS.acts[act],
-    reasons: ACT_REASONS[act].map((code) => ({ code, words: reasonWords(code) })),
-    hours: act === "hold" ? { default: HOLD_HOURS.default, max: HOLD_HOURS.max } : null,
-  }));
-}
-
-export function caseFileView(file: CaseFile): CaseFileView {
-  const facts = [
-    `reference ${file.settlementRef ? truncate(file.settlementRef) : "not yet recorded"}`,
-    raisedLine(file.clock === "chain" ? file.raisedAt : null, file.raisedAt),
-    `chain status: ${chainStatusWords(file.chainStatus)}`,
-  ];
-  if (file.kind === "issuance") {
-    facts.push(
-      file.order
-        ? `order: ${tokensWords(file.order.tokens)} · ${formatMoney({ amount: file.order.consideration.amountMinor, currency: assertCurrency(file.order.consideration.currency) })} · by ${file.order.investor} · placed ${clock(file.order.placedAt)}`
-        : "order: not recorded",
-      file.orderVerdict ? `order-time verdict: ${verdictWords(file.orderVerdict)}` : "order-time verdict: not recorded",
-      file.settlementVerdict
-        ? file.recordedRunBinds
-          ? // RULING 8: a second run an attempt that did not complete left recorded — the run any decision converges on.
-            // To a party, that it is recorded and nothing of it (W2 addendum 2, nit a) — as their decision line is.
-            file.party
-            ? PARTY_WORDS.settlementVerdict
-            : `settlement-time verdict: ${verdictWords(file.settlementVerdict)} · recorded ${clock(file.settlementVerdict.recordedAt)} by an attempt that did not complete — this run binds any decision (R-21)`
-          : `settlement-time verdict: ${verdictWords(file.settlementVerdict)}`
-        : file.referral.kind === "referred"
-          ? CASE_WORDS.notJudgedReferred
-          : file.decision?.action === "INVEST"
-            ? "settlement-time verdict: not yet judged — level 1 judges by the order-time verdict"
-            : "settlement-time verdict: not yet judged",
-    );
-  } else {
-    facts.push(
-      "order: none — raised by others",
-      "order-time verdict: none — raised by others",
-      file.settlementVerdict ? `the operator's verdict: ${verdictWords(file.settlementVerdict)}` : "the operator's verdict: none yet — awaiting a verdict",
-    );
-  }
-  facts.push(driftWords(file), referralWords(file.referral));
-  // R-21: BENEATH THE REFERRAL, the rules' answer now — on a referred, undecided case, never a party's.
-  if (file.provisional) facts.push(provisionalLine(file.provisional));
-
-  const legs = file.legs.map(
-    (leg) =>
-      `leg ${leg.legId} · ${tokensWords(leg.tokens)} · from ${partyWords(leg.from)} to ${partyWords(leg.to)} · ` +
-      `sender ${leg.senderStatus} · receiver ${leg.receiverStatus} · mediator ${leg.mediatorStatus}`,
-  );
-  const evidence = file.evidence.map((row) => ({
-    text: [
-      row.step,
-      `block ${row.blockNumber.toString()}`,
-      `extrinsic ${row.extrinsicHash ? truncate(row.extrinsicHash) : "not reported"}`,
-      row.events,
-      // THE ACT'S CLOCK leads (PR 11, 9(a)); a correction is counted, not dated here.
-      `observed ${stamp(row.firstObservedAt)} UTC`,
-      ...(row.superseded > 0 ? [supersededWords(row.superseded)] : []),
-    ].join(" · "),
-    href: subscanBlock(row.blockNumber),
-  }));
-
-  const decided = file.decision;
-  const answer =
-    file.kind === "external"
-      ? {
-          ours: `ours: ${decided ? judgedPhrase(decided.allowed) : "no verdict recorded yet"}`,
-          witness: decided ? file.chainAnswer : null,
-          chain: `the chain: ${file.chainStatus === null ? "no status published yet" : chainStatusWords(file.chainStatus)}`,
-        }
-      : null;
-  // AN ISSUANCE ALLOWED IS THE PLATFORM AFFIRMING (chain chore 1, R-10):
-  // level 1 signs a clean case against the verdict the action names — INVEST
-  // at order time, SETTLE where the operator's recovery judged at settlement
-  // time. A refusing one is never auto-affirmed (the ratchet); only the
-  // operator's own hand (`platform-reject.mts`) records one, so it reads as
-  // the operator's refusal and never as "affirmed".
-  //
-  // AND UNDER THE ORDER-TIME VERDICT IT WAITS FOR THE MEDIATOR (R-11): a
-  // settlement is born carrying INVEST, so "affirmed" is said only once the
-  // mediator's leg reads so — never from the moment `settle` drains.
-  const mediatorAffirmed = file.legs.length > 0 && file.legs.every((leg) => leg.mediatorStatus === "affirmed");
-  // THE DECISION SECTION: a person's decision and what it still owes; a
-  // referred case not yet decided; else the engine's or the operator's, as C2
-  // words it.
-  const decision = file.personDecision
-    ? decisionLines(file.personDecision, file.completion)
-    : file.referral.kind === "referred"
-      ? [file.act?.kind === "open" ? CASE_WORDS.noneYetYours : CASE_WORDS.noneYet]
-      : [
-          !decided
-            ? CASE_WORDS.noDecision
-            : file.kind === "issuance" && decided.action === "INVEST" && decided.allowed && !mediatorAffirmed
-              ? "decision pending — level 1 affirms against the order-time verdict once both parties have affirmed"
-              : `decision recorded: ${decided.action} · ${decided.allowed ? "allowed" : "refused"} — ` +
-                (file.kind === "issuance" && decided.allowed
-                  ? "the platform affirmed against it (level 1)"
-                  : `the operator's ${decided.allowed ? "verdict" : "refusal"}`),
-        ];
-  // THE ACT: its forms where the gates admit it, else the gate's own sentence
-  // in its place — a decided case says so in its decision section instead.
-  const closedBy = file.act?.kind === "closed" && file.act.refusal !== "decided" ? [DECIDE_REFUSALS[file.act.refusal]] : [];
-
-  return {
-    heading: `${CASE_WORDS.caseFile} · ${file.kind} · ${file.state}`,
-    facts,
-    legs,
-    evidence,
-    answer,
-    closing: [...decision, ...(file.holds.length === 0 ? [CASE_WORDS.noHolds] : file.holds.map(holdWords)), ...caseExceptionLines(file), ...closedBy],
-    act: file.act?.kind === "open" ? { settlementId: file.settlementId, forms: actForms(file.act.acts) } : null,
-    complete: file.act?.kind === "complete" ? { settlementId: file.settlementId, label: CASE_WORDS.complete } : null,
-  };
 }
 
 /** The roles in the order the pills and the lines read: issuer · mediator · auditor. */
@@ -2694,6 +2521,13 @@ function decisionValueLines(file: CaseFile): string[] {
   return [`${decided.action} · ${decided.allowed ? "allowed" : "refused"} — ${whose}`];
 }
 
+/** The exceptions on this settlement, as `caseExceptionLines` says them, under the row's key: a line each after its heading, or its one sentence without its label. */
+function exceptionsValue(file: CaseFile): string[] {
+  const [head = "", ...lines] = caseExceptionLines(file);
+  if (lines.length > 0) return lines;
+  return [head === CASE_WORDS.exceptionsWithheld ? afterLabel(head, "exceptions: ") : afterLabel(head, `${CASE_WORDS.exceptions}: `)];
+}
+
 /**
  * *THE DECISION* CARD (§3.2): the decision and what it owes, the holds, the
  * exceptions on this settlement; for one raised by others, ours and the
@@ -2706,15 +2540,7 @@ export function decisionCardRows(file: CaseFile): readonly CaseRow[] {
   const rows: CaseRow[] = [
     { key: k.decision, lines: decisionValueLines(file) },
     { key: k.holds, lines: file.holds.length === 0 ? [afterLabel(CASE_WORDS.noHolds, "holds: ")] : file.holds.map(holdWords) },
-    {
-      key: k.exceptions,
-      lines:
-        file.exceptions === "withheld"
-          ? [afterLabel(CASE_WORDS.exceptionsWithheld, "exceptions: ")]
-          : file.exceptions.length === 0
-            ? [afterLabel(CASE_WORDS.noExceptions, "exceptions on this settlement: ")]
-            : file.exceptions.map(caseExceptionLine),
-    },
+    { key: k.exceptions, lines: exceptionsValue(file) },
   ];
   if (file.kind === "external") {
     const decided = file.decision;

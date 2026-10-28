@@ -283,7 +283,8 @@ describe("/o/[slug]/assets/[assetId] — the Mediate tab: one card, a table of t
     for (const [person, assetId] of [["priya", W.assets.b.id], ["martin", W.assets.a.id], ["martin", W.assets.e.id]] as const) {
       const page = await open(person, W.tenants.halford.slug, assetId, { tab: "mediate" });
       const card = cardOf(page);
-      expect(card, "the card renders").toContain(LEAD);
+      // AS A READER READS IT: the lead's apostrophes are `&#x27;` in the markup (desk chore 8a commit 3, a harness fix, declared).
+      expect(words(card), "the card renders").toContain(LEAD);
       // RULE 2: an act lives on its own page — the tab mounts no form (the order §2).
       expect(card).not.toMatch(/<form\b/);
       expect(card).not.toMatch(/<button\b/);

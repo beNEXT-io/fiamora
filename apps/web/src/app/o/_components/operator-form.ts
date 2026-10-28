@@ -105,23 +105,13 @@ export function caseActOf(value: string): CaseActName | null {
 /**
  * A CASE, A PAGE OF ITS OWN (desk chore 8a, §3.2), beneath its asset: the case
  * file as four cards, the acts the gates admit as links in its decision card.
- * Commit 1's stub, with its real signature: it arrives at commit 3.
+ * The Mediate table's Settlement cell and the Desk's awaiting rows link here.
  */
-export const casePath = (slug: string, assetId: string, settlementId: string): string => {
-  void slug;
-  void assetId;
-  void settlementId;
-  throw new Error("desk chore 8a: casePath arrives at commit 3");
-};
+export const casePath = (slug: string, assetId: string, settlementId: string): string => `${assetPath(slug, assetId)}/cases/${settlementId}`;
 
-/** AN ACT ON A CASE, A PAGE OF ITS OWN (§3.2): beneath the case, the act in the address. Commit 1's stub: it arrives at commit 4. */
-export const caseActPath = (slug: string, assetId: string, settlementId: string, act: CaseActName): string => {
-  void slug;
-  void assetId;
-  void settlementId;
-  void act;
-  throw new Error("desk chore 8a: caseActPath arrives at commit 4");
-};
+/** AN ACT ON A CASE, A PAGE OF ITS OWN (§3.2): beneath the case, the act in the address — one of `CASE_ACTS`. */
+export const caseActPath = (slug: string, assetId: string, settlementId: string, act: CaseActName): string =>
+  `${casePath(slug, assetId, settlementId)}/${act}`;
 
 /** REFUSING A SETTLEMENT RAISED BY OTHERS, A PAGE OF ITS OWN (§3.3), beneath the asset. Commit 1's stub: it arrives at commit 5. */
 export const refuseSettlementPath = (slug: string, assetId: string, settlementId: string): string => {

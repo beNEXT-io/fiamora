@@ -59,11 +59,20 @@ function stacked(fact: string, beneath: string | null): ReactNode {
  * follow beneath the table, one muted line each — measured: a step's events run
  * 943 px at 14 px against the card's 926.
  */
-export function EvidenceBurst({ rows, events }: EvidenceView["burst"]): ReactNode {
+export function EvidenceBurst({
+  rows,
+  events,
+  title = EVIDENCE_WORDS.burst,
+  empty = EVIDENCE_WORDS.noExtrinsics,
+}: EvidenceView["burst"] & {
+  /** The card's title and its sentence where nothing is recorded — the case page's *Evidence* (desk chore 8a, §3.2): one table, two cards. */
+  title?: string;
+  empty?: string;
+}): ReactNode {
   return (
-    <Card title={EVIDENCE_WORDS.burst}>
+    <Card title={title}>
       {rows.length === 0 ? (
-        <p className="text-neutral-600">{EVIDENCE_WORDS.noExtrinsics}</p>
+        <p className="text-neutral-600">{empty}</p>
       ) : (
         <>
           <Table

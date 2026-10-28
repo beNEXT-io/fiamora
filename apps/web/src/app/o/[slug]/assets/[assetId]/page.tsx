@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
-import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import { ChainSeam, type ChainPanelView } from "@/modules/chain";
 import { listRulesets } from "@/modules/compliance";
@@ -21,12 +20,11 @@ import {
   listOrdersForOffering,
   ownsOrAdministers,
   readAudit,
-  readCaseFile,
   readDeskOperator,
   resolveAsset,
   tabsFor,
 } from "@/modules/platform";
-import { actOnAudit, actOnCase, refuseSettlement } from "./actions";
+import { actOnAudit, refuseSettlement } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { ClearFlash } from "../../../_components/clear-flash";
 import { IngestedSection } from "../../../_components/ingested-section";
@@ -37,6 +35,7 @@ import { PageHeader } from "../../../_components/page-header";
 import { MediateTab } from "../../../_components/mediate-tab";
 import {
   assetPath,
+  casePath,
   entitiesPath,
   entityPath,
   evidencePath,
@@ -60,14 +59,13 @@ import {
   auditAttestations,
   auditLines,
   auditMessageOf,
-  openExceptionsLine,
   cardLine,
-  caseFileView,
   ghostLabel,
   offeringCells,
   orderCells,
   ordersCutLine,
-  queueRowLine,
+  mediateAside,
+  queueCells,
   onChainCardView,
   type OnChainCardInput,
   type OnChainCardView,
@@ -101,9 +99,10 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * the queue of settlements others raised in it, with the refusal. The Issue
  * tab is retired: its panel is the Overview's, its list the Offerings tab's,
  * its link to the issuance page gone with the page. The Mediate tab READS the asset's queue
- * (SPEC-0005 C2, the charter's M-1) — every settlement of the asset, oldest
- * first, one line each, each a plain link to its case — and `?case=` opens
- * that case's file beneath it (M-2), for the mediator seat alone. The Audit
+ * (SPEC-0005 C2, the charter's M-1) for the mediator seat alone — since desk
+ * chore 8a one card and a table, every settlement of the asset oldest first,
+ * each Settlement cell a link to the case, a page of its own beneath the asset
+ * (M-2; `cases/[settlementId]`); `?case=` is retired. The Audit
  * tab READS the asset's audit (SPEC-0005 C3, the charter's A-2–A-6) — the
  * cap table as at the projection's cursor, or `?block=` below it, and the
  * four checks at the cursor, with the exceptions they raise — for the
@@ -171,16 +170,11 @@ const assetSearchParams = z.object({
   // `?tab=issue` must cost the reader the tab alone, not their message and
   // their case — `tabsFor` decides whether it names a live tab.
   tab: z.string().optional(),
-  // A STRING, NOT A UUID, HERE: an ill-formed case must not cost the reader
-  // their tab and their message by failing the whole parse. `readCaseFile`
-  // decides whether it names one of this asset's settlements.
-  case: z.string().optional(),
   // THE CAP TABLE'S BLOCK (C3), a string for the same reason: digits are a
   // block, and anything else is ignored — the cursor, as if unasked.
   block: z.string().optional(),
-  // WHAT THE ACT'S FORM CAME BACK TO (W1): a string here, and one of the act's
-  // own keys or nothing at all where it is read (`actMessageOf`) — or, on the
-  // Audit tab, one of the auditor's (`auditMessageOf`, W2).
+  // WHAT AN ACT CAME BACK TO: a string here, and on the Audit tab one of the auditor's keys (`auditMessageOf`, W2);
+  // on the Mediate tab one of the two refusals whose case page is gone for their reader (desk chore 8a) — or nothing.
   msg: z.string().optional(),
   // THE ATTESTATION AN `attested` NAMES (W2): a string, found among this asset's or nothing.
   attestation: z.string().optional(),
@@ -204,7 +198,6 @@ export default async function AssetPage({
   const { slug, assetId } = await params;
   const query = assetSearchParams.safeParse(await searchParams);
   const requested = query.success ? query.data.tab : undefined;
-  const requestedCase = query.success ? query.data.case : undefined;
   const requestedBlock = query.success ? blockOf(query.data.block) : null;
 
   // DECIDED OUTSIDE ANY `try`. `notFound()` works by throwing, as `redirect()`
@@ -232,20 +225,6 @@ export default async function AssetPage({
   const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : { rows: [], openExceptions: 0 };
   if (queue === null) notFound();
   const now = new Date();
-  // THE CASE FILE, when `?case=` names one of THIS asset's settlements; any
-  // other value opens nothing and is not refused — it is a view's state, and a
-  // null cannot tell a settlement elsewhere from one nowhere.
-  // AND FOR THIS PERSON (W1): the act offered where the gates would admit it, the gate's sentence where not.
-  const caseFile =
-    open === "mediate" && requestedCase
-      ? await readCaseFile(desk, asset.assetId, requestedCase, session.userId).catch(refusalToNull)
-      : null;
-  // R-21's PROVISIONAL READING, UNAVAILABLE: the cause platform returned, logged
-  // here as platform's other causes are (W2 addendum 1, ruling 15(a)); the
-  // page says so in its own line, and the act is still offered.
-  if (caseFile?.provisional && "unavailable" in caseFile.provisional) {
-    logDriverError("platform", "the provisional reading", new Error(caseFile.provisional.cause));
-  }
   // THE AUDIT, read only when the Audit tab is open — the auditor seat on this
   // asset is what opens it, and `readAudit` asks for that seat again from the
   // resolver's seats; a refusal there is the page's one 404. The attestations
@@ -261,12 +240,16 @@ export default async function AssetPage({
   // a refusal still reaches a person whose seats open another tab (W1).
   // A SEAT KEY IS NO LONGER THIS PAGE'S (desk chore 6, §3.2): the seats page and its act pages answer them, and here
   // one is ignored as any unknown key is — nothing refused, nothing said.
+  // THE MEDIATE TAB ANSWERS TWO KEYS (desk chore 8a, the C3 the build amended): the refusals whose case page is gone for
+  // their reader — `no-seat`, a seat revoked between the page and the press, and `unknown`, a settlement not this
+  // asset's — so W1's rule holds: a refusal still reaches a person whose seats open another page. Every other answer of
+  // the act is the case page's or its act page's, and here it is ignored as any unknown key is.
   const msg = query.success ? query.data.msg : undefined;
   const msgTab = requested ?? open;
   const message =
     msgTab === "audit"
       ? auditMessageOf(msg, attestations.find((a) => query.success && a.id === query.data.attestation) ?? null)
-      : msgTab === "mediate"
+      : msgTab === "mediate" && (msg === "no-seat" || msg === "unknown")
         ? actMessageOf(msg)
         : null;
 
@@ -361,10 +344,9 @@ export default async function AssetPage({
       ? await Promise.all([listIngestedForRefusal(desk.tenantId), listJudgedExternal(desk.tenantId)])
       : [[], []];
 
-  // The page's own address, and the links that change its view: a tab by name, a case by its id.
+  // The page's own address, and the links that change its view: a tab by name.
   const here = assetPath(operator.slug, asset.assetId);
   const href = (tab: AssetTabId): string => `${here}?tab=${tab}`;
-  const caseHref = (settlementId: string): string => `${here}?tab=mediate&case=${settlementId}`;
 
   return (
     <main className="flex flex-col gap-4">
@@ -473,15 +455,10 @@ export default async function AssetPage({
           />
         </section>
       ) : open === "mediate" ? (
+        // THE MEDIATE TAB (desk chore 8a, §3.1): one card, a table — each case one step away, on a page of its own.
         <MediateTab
-          rows={queue.rows.map((row) => ({ href: caseHref(row.settlementId), text: queueRowLine(row, now) }))}
-          exceptionsLine={openExceptionsLine(queue.openExceptions)}
-          casePanel={
-            caseFile
-              ? { ...caseFileView(caseFile), closeHref: href("mediate") }
-              : null
-          }
-          target={{ action: actOnCase, slug: operator.slug, assetId: asset.assetId }}
+          aside={mediateAside(queue.openExceptions)}
+          rows={queue.rows.map((row) => ({ key: row.settlementId, ...queueCells(row, now, casePath(operator.slug, asset.assetId, row.settlementId)) }))}
         />
       ) : audit ? (
         <AuditTab

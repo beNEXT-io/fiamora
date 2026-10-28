@@ -351,15 +351,18 @@ export function RecordList({
   keyWidth,
 }: {
   rows: readonly (readonly [string, React.ReactNode])[];
-  /** A list whose longest key measures past the default (desk chore 8a; addendum 1, A3) — commit 1's stub: the prop arrives at commit 3. */
+  /**
+   * A LIST WHOSE LONGEST KEY MEASURES PAST THE DEFAULT (desk chore 8a; addendum
+   * 1, A3): its own width, said in its card's comment — the case card's
+   * `settlement-time verdict`, 152 px, at `w-40`. One component, one default.
+   */
   keyWidth?: "w-32" | "w-40";
 }) {
-  void keyWidth;
   return (
     <dl className="flex flex-col gap-2">
       {rows.map(([key, value]) => (
         <div key={key} className="flex gap-4">
-          <dt className="w-28 shrink-0 text-neutral-600">{key}</dt>
+          <dt className={`${keyWidth ?? "w-28"} shrink-0 text-neutral-600`}>{key}</dt>
           <dd>{value}</dd>
         </div>
       ))}

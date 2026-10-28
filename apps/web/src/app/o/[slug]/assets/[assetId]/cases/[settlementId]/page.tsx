@@ -1,10 +1,74 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
+import { notFound, redirect } from "next/navigation";
+import { z } from "zod";
+import { logDriverError } from "@/app/_lib/log";
+import { getSession } from "@/auth";
+import { ownsOrAdministers, readCaseFile, readDeskOperator, resolveAsset } from "@/modules/platform";
+import { CaseRecordCard, DecisionCard, LegsCard } from "../../../../../_components/case-cards";
+import { ClearFlash } from "../../../../../_components/clear-flash";
+import { EvidenceBurst } from "../../../../../_components/evidence-cards";
+import { deskAt, entitiesAt, refusalToNull } from "../../../../../_components/offering-desk";
+import { assetPath, caseActPath, entitiesPath, entityPath } from "../../../../../_components/operator-form";
+import { PageHeader } from "../../../../../_components/page-header";
+import { StatusLine } from "../../../../../_components/shared";
+import {
+  CASE_PAGE_WORDS,
+  CASE_WORDS,
+  ISSUER_WORDS,
+  actMessageOf,
+  caseActs,
+  caseCardRows,
+  caseFactsLine,
+  caseHeading,
+  decisionCardRows,
+  evidenceBurstOf,
+  legCells,
+} from "../../../../../_components/words";
 
+/**
+ * THE CASE, A PAGE OF ITS OWN (SPEC-0005 desk chore 8a, §3.2, §6.1; the
+ * charter's M-2): the case file that opened beneath the queue under `?case=`
+ * until this chore, one step away from the Mediate table's Settlement cell —
+ * an address a person can keep, and the acts taken off the reading page.
+ *
+ * THE GATE, THE ASSET PAGE'S AND THEN THE CASE FILE'S OWN (§0.1): the session;
+ * the desk the slug names; `resolveAsset` — a live seat on THIS asset or the
+ * membership; then `readCaseFile`, which asks for the mediator seat on this
+ * asset from the resolver's seats and finds the settlement among this asset's
+ * own (`settlementsOfAsset`, by the asset) — so another asset's settlement,
+ * at this operator or another, is nothing here. Anything else is the one 404,
+ * the desk's sentence (`not-found.tsx` re-exports it): a stranger, a seat
+ * elsewhere, a seat of another role, a holder of the operator who holds no
+ * mediator seat, an id that is nobody's or not one. Decided outside any `try`
+ * (Framework traps).
+ *
+ * THE HEAD: the crumb for a mediator who holds the operator — the asset's
+ * ancestors and the asset, every step a link — none for a seat holder, whose
+ * way in is the menu's; the heading naming the case for everyone; the facts
+ * line beneath it. THE ACT'S ANSWER, by its key (`actMessageOf`) above the
+ * cards — every success and every gate's refusal lands here — and
+ * `ClearFlash` takes it back out of the URL.
+ *
+ * FOUR CARDS (§3.2): *The case*, every sentence the case file printed as a row
+ * under its key, the key column at `w-40` (A3); *Legs*, a table; *Evidence*,
+ * the evidence page's burst table from the one row-maker (§0.4); *The
+ * decision*, with the acts the gates admit as links in its head, each to a
+ * page of its own (§6.2). NO FORM: an act is a page of its own (§2a rule 2).
+ *
+ * R-21'S PROVISIONAL READING, UNAVAILABLE: the cause `platform` returned is
+ * logged here, as the asset page logged it while the case file was its (W2
+ * addendum 1, ruling 15(a)); the card says so in its own row.
+ *
+ * Rendered on demand, never prerendered: one person's view of one tenant's data.
+ */
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
-/** SPEC-0005 desk chore 8a — the case page. Commit 1's stub, with its real signature: it arrives at commit 3. */
+/** Parsed, not indexed: the one key this page answers — the act's, read against its map by `actMessageOf`. */
+const caseSearchParams = z.object({ msg: z.string().optional() });
+
 export default async function CasePage({
   params,
   searchParams,
@@ -12,7 +76,53 @@ export default async function CasePage({
   params: Promise<{ slug: string; assetId: string; settlementId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  void params;
-  void searchParams;
-  throw new Error("desk chore 8a: the case page arrives at commit 3");
+  // BEFORE ANY LOOKUP: with no session there is nobody to refuse.
+  const session = await getSession();
+  if (!session) redirect("/sign-in");
+
+  const { slug, assetId, settlementId } = await params;
+
+  // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
+  const desk = await deskAt(session.userId, slug);
+  if (!desk) notFound();
+  const asset = await resolveAsset(desk, assetId).catch(refusalToNull);
+  if (!asset) notFound();
+  // THE CASE FILE'S OWN GATE: the mediator seat on this asset, the settlement among this asset's own — FOR THIS PERSON (W1).
+  const file = await readCaseFile(desk, asset.assetId, settlementId, session.userId).catch(refusalToNull);
+  if (!file) notFound();
+  if (file.provisional && "unavailable" in file.provisional) {
+    logDriverError("platform", "the provisional reading", new Error(file.provisional.cause));
+  }
+
+  const holdsOperator = ownsOrAdministers(desk);
+  const operator = await readDeskOperator(desk);
+  // THE CRUMB, for a mediator who holds the operator: the asset's entity by the schema's own key — the asset page's.
+  const entity = holdsOperator ? (await entitiesAt(desk)).find((row) => row.id === asset.legalEntityId) : undefined;
+  if (holdsOperator && !entity) notFound();
+  const crumb = entity
+    ? [
+        { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
+        { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
+        { text: asset.name, href: assetPath(operator.slug, asset.assetId) },
+      ]
+    : undefined;
+
+  const query = caseSearchParams.safeParse(await searchParams);
+  const message = actMessageOf(query.success ? query.data.msg : undefined);
+  const burst = evidenceBurstOf(file.evidence);
+
+  return (
+    <main className="flex flex-col gap-4">
+      <PageHeader crumb={crumb} title={caseHeading(file)} facts={caseFactsLine(file)} />
+      <Suspense fallback={null}>
+        <ClearFlash />
+      </Suspense>
+      {message ? <StatusLine>{message}</StatusLine> : null}
+
+      <CaseRecordCard title={CASE_PAGE_WORDS.cards.theCase} rows={caseCardRows(file)} keyWidth="w-40" />
+      <LegsCard legs={file.legs.map((leg) => ({ key: String(leg.legId), ...legCells(leg) }))} />
+      <EvidenceBurst rows={burst.rows} events={burst.events} title={CASE_PAGE_WORDS.cards.evidence} empty={CASE_WORDS.noEvidence} />
+      <DecisionCard rows={decisionCardRows(file)} acts={caseActs(file, (act) => caseActPath(operator.slug, asset.assetId, file.settlementId, act))} />
+    </main>
+  );
 }
