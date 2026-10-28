@@ -136,22 +136,14 @@ export function auditActOf(value: string): ExceptionActName | null {
  * §10.2): beneath its asset, the key encoded once — `exceptionKey`'s colons
  * travel as `%3A` — and the act in the address.
  */
-export const exceptionActPath = (slug: string, assetId: string, key: string, act: ExceptionActName): string => {
-  void [slug, assetId, key, act];
-  throw new Error("desk chore 8b: exceptionActPath arrives at commit 4");
-};
+export const exceptionActPath = (slug: string, assetId: string, key: string, act: ExceptionActName): string =>
+  `${assetPath(slug, assetId)}/exceptions/${encodeURIComponent(key)}/${act}`;
 
 /** RECORDING AN EXCEPTION, A PAGE OF ITS OWN (§3.5): beside the exceptions' dynamic segment, as `offerings/new` sits. */
-export const recordExceptionPath = (slug: string, assetId: string): string => {
-  void [slug, assetId];
-  throw new Error("desk chore 8b: recordExceptionPath arrives at commit 4");
-};
+export const recordExceptionPath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/exceptions/new`;
 
 /** ATTESTING, A PAGE OF ITS OWN (§3.5): beside the attestations' files. */
-export const attestPath = (slug: string, assetId: string): string => {
-  void [slug, assetId];
-  throw new Error("desk chore 8b: attestPath arrives at commit 4");
-};
+export const attestPath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/attestations/new`;
 
 /** A LIVE SEAT'S REVOKE PAGE (§3.5), beneath its asset's seats page: an act on a page of its own. */
 export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => `${seatsPath(slug, assetId)}/${seatId}/revoke`;

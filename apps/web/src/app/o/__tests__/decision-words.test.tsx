@@ -415,13 +415,23 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     }
   });
 
-  it("the Audit tab: a person's decision named for what it was, and their refusal held to its revert", async () => {
+  it("the Audit tab: a person's decision named for what it was, and their refusal held to its revert — in Verdict coverage's two tables", async () => {
     await ready();
-    const lines = words(await open("priya", { tab: "audit" }));
-    expect(lines).toContain(
-      `40 tokens · ${truncate(S.sAffirmed.ref)} · decided by Priya P. (DECIDE_SETTLEMENT · allowed) — ${D.offerings.required.name} requires a mediator`,
-    );
-    expect(lines).toContain(`60 tokens · ${truncate(S.sRefused.ref)} · sender: revert completed · receiver: revert completed`);
+    // DESK CHORE 8b (commit 3, a decoy commit 1 missed, re-aimed here): THE LINES ARE TABLES behind the card's two
+    // disclosures — the settled, with the decision named in its own cell; the refusals, each side in its column.
+    const coverage = cardOf(await open("priya", { tab: "audit" }), "Verdict coverage");
+    const disclosed = (summary: RegExp) => {
+      const opened = [...coverage.matchAll(/<details\b[^>]*>([\s\S]*?)<\/details>/g)]
+        .map((m) => m[1] ?? "")
+        .find((block) => summary.test(block.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? ""));
+      return tableOf(opened ?? "")?.rows.map((row) => row.cells) ?? [];
+    };
+    expect(disclosed(/^Show the (?:one|[\d,]+) settled$/)).toContainEqual([
+      "40",
+      truncate(S.sAffirmed.ref),
+      `decided by Priya P. (DECIDE_SETTLEMENT · allowed) — ${D.offerings.required.name} requires a mediator`,
+    ]);
+    expect(disclosed(/^Show the refusals$/)).toContainEqual(["60", truncate(S.sRefused.ref), "revert completed", "revert completed"]);
   });
 
   it("a fault in what a decision owes is LOGGED by the act's action, as a fault — the page reads the owed sentence, and the cause is not swallowed between the module and the page (the W1 review's #3 and #6)", async () => {

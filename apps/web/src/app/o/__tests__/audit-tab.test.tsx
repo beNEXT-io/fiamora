@@ -44,7 +44,8 @@
  * The attestation file's words are `auditLinesFor`'s and do not move — pinned
  * by `attestation-file.test.ts` and `audit-floor.test.ts`, unchanged.
  * COMMITTED RED (desk chore 8b commit 1): the tab still draws W2's lines;
- * commit 3 builds the cards and edits nothing here.
+ * commit 3 builds the cards, and corrects one expectation of commit 1's —
+ * E's issuer, which the old line never named.
  *
  * This file's own namespace (rule 27): ids and key bytes `c3a5e003-…`, slugs
  * `c3-audit-page-…`, addresses `…@c3-audit-page.invalid`, chain codes
@@ -309,7 +310,8 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
     expect(asideOf(cap)).toEqual({ text: AT_CURSOR, amber: false });
     expect(tonedRows(cap)).toEqual([
       ["holders", ["none yet"]],
-      ["unissued", [`500 of 500 — with ${W.entities.walkthrough.name}`]],
+      // E IS RIVERSIDE'S (desk chore 8b commit 3, a decoy's own error, corrected): the line named no issuer with no holder, the card always does.
+      ["unissued", [`500 of 500 — with ${W.entities.riverside.name}`]],
       ["since attested", [NO_ATTESTATION]],
     ]);
 

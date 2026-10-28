@@ -1219,7 +1219,6 @@ export const AUDIT_WORDS = {
   supply: "Supply check",
   coverage: "Verdict coverage",
   evidence: "Evidence completeness",
-  exceptions: "Exceptions",
   // THE DIFF'S TWO WORDS WHERE IT COMPARES NOTHING (W2 §4.9; addendum 1, ruling 14).
   noAttestation: "no attestation yet — the diff begins with the first",
   diffAtCursorOnly: "diff: shown at the cursor only",
@@ -1231,18 +1230,13 @@ export const AUDIT_WORDS = {
   nothingMissing: "Nothing missing.",
   // THE FLOOR (W3 §4.10; R-24): a step the domain state expects and the legs do not yet imply.
   notShownYet: "the chain has not shown it yet",
-  // THE AUDITOR'S HANDS (W2 §4.13): the list, the keys no longer raised, and the forms.
+  // THE AUDITOR'S HANDS (W2 §4.13): the list, the keys no longer raised — and the act pages' fields (desk chore 8b).
   noExceptions: "none raised by the checks · none recorded",
   noLongerRaised: "no longer raised by the checks",
-  record: "record an exception",
   subject: "subject",
   theAsset: "the asset",
   detail: "a detail in your words",
   note: "a note — required",
-  acts: { explain: "explain", close: "close", reopen: "reopen" },
-  attestations: "Attestations",
-  noAttestations: "attestations: none yet",
-  attest: "attest",
   from: "from",
   to: "to",
   finding: "a finding — \"no findings\" is one",
@@ -1255,40 +1249,15 @@ export interface AuditSection {
   lines: string[];
 }
 
-/** One act an exception's status admits (W2 §4.13): its form's `act` and its button's word. */
-export interface AuditStatusAct {
-  act: keyof typeof AUDIT_WORDS.acts;
-  label: string;
-}
-
-/** One exception as the tab lists it (W2 §4.14): its line, its history beneath where it has one, and the acts its status admits. */
-export interface AuditExceptionItem {
-  /** Its key — the form's hidden field; one spelling, `exceptionKey`'s. */
-  key: string;
-  line: string;
-  /** "recorded ⟨stamp⟩ UTC · explained ⟨stamp⟩ UTC" where more than one row stands on its key; null otherwise. */
-  history: string | null;
-  acts: AuditStatusAct[];
-}
-
-/** The exceptions section (W2 §4.13): its count, the list, the keys no longer raised, and what a finding may be recorded on. */
-export interface AuditExceptionsBlock {
-  heading: string;
-  /** "none raised by the checks · none recorded", or the count by status. */
-  summary: string;
-  items: AuditExceptionItem[];
-  /** The rows on keys the checks no longer raise, newest first — under a heading of their own when any. */
-  history: string[];
-  /** The record form's subjects (ruling 12): the settlements, the holders today by name and key, the asset. */
-  subjects: { value: string; label: string }[];
-}
-
-/** The tab as it prints, made on the server so only the reader's line crosses (rule 19). */
+/**
+ * The cap table and the four checks as lines, made on the server (rule 19) —
+ * the attestation file's sections (`auditFileSections`). Since desk chore 8b
+ * the tab draws cards from the same facts, and its exceptions and attestations
+ * are tables: the lines' exceptions block went with the tab's forms.
+ */
 export interface AuditLines {
   /** The cap table and the four checks, top to bottom. */
   sections: AuditSection[];
-  /** The exceptions with their hands; null where nothing is on chain to audit. */
-  exceptions: AuditExceptionsBlock | null;
 }
 
 /** `1` → "", else "s". */
@@ -1302,7 +1271,7 @@ export const ACTS_BY_STATUS = {
   open: ["explain", "close"],
   explained: ["close", "reopen"],
   closed: ["reopen"],
-} as const satisfies Record<ExceptionStatus, readonly (keyof typeof AUDIT_WORDS.acts)[]>;
+} as const satisfies Record<ExceptionStatus, readonly ExceptionActName[]>;
 
 /** A count of tokens at the asset's exponent, signed where it can fall below zero (I-13). */
 const tokenFigure = (decimals: number) => (amount: bigint) =>
@@ -1490,12 +1459,11 @@ export function auditFileSections(view: AuditView, now: Date): AuditSection[] {
 }
 
 function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLines {
-  if (!view.tokenised) return { sections: [{ heading: AUDIT_WORDS.capTable, lines: [AUDIT_WORDS.notTokenised] }], exceptions: null };
+  if (!view.tokenised) return { sections: [{ heading: AUDIT_WORDS.capTable, lines: [AUDIT_WORDS.notTokenised] }] };
 
   const fmt = tokenFigure(view.decimals);
   const tokens = (amount: bigint) => `${fmt(amount)} token${plural(amount)}`;
   const ref = auditRef;
-  const facts = auditFacts(view);
   const cursor = view.cursor;
   const checksAt = checksAtWords(cursor);
 
@@ -1572,17 +1540,6 @@ function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLine
     ...(missing.length === 0 ? [AUDIT_WORDS.nothingMissing] : missing),
   ];
 
-  // THE EXCEPTIONS, newest first — each in §4.14's line, from the facts the table reads.
-  const items: AuditExceptionItem[] = view.exceptions.map((x) => ({
-    key: x.key,
-    line: [x.kind, facts.subject(x), x.block === null ? "block not recorded" : `block ${x.block.toString()}`, facts.detail(x), x.status, ...(latestWords(x) ?? [])].join(" · "),
-    history: x.history.length > 1 ? x.history.map((row) => `${exceptionActOf(row)} ${clock(row.at)}`).join(" · ") : null,
-    acts: ACTS_BY_STATUS[x.status].map((act) => ({ act, label: AUDIT_WORDS.acts[act] })),
-  }));
-  const summary = exceptionsSummary(view.exceptions);
-  const history = view.exceptionHistory.map(historyLine);
-  const subjects = recordSubjects(view);
-
   return {
     sections: [
       { heading: AUDIT_WORDS.capTable, lines: cap },
@@ -1590,7 +1547,6 @@ function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLine
       { heading: AUDIT_WORDS.coverage, lines: coverageLines },
       { heading: AUDIT_WORDS.evidence, lines: evidenceLines },
     ],
-    exceptions: { heading: AUDIT_WORDS.exceptions, summary, items, history, subjects },
   };
 }
 
@@ -1616,76 +1572,6 @@ function sinceWords(since: CapTableDiff, fmt: (amount: bigint) => string): strin
   const unissued = since.unissued === 0n ? "unissued unchanged" : `unissued ${moved(since.unissued)}`;
   const nobody = since.rows.every((row) => row.before !== null && row.after !== null) ? ["no holder gone, none new"] : [];
   return [...parts, unissued, ...nobody].join(" · ");
-}
-
-/** The attestations section (W2 §4.13): newest first, each in click 5's line with its file and its sum; the form, or why there is none. */
-export interface AuditAttestationsBlock {
-  heading: string;
-  /** "attestations: none yet" — null where any stands. */
-  empty: string | null;
-  items: { line: string; href: string; sha256: string }[];
-  /** The attest form's defaults and the cursor it attests at — or, with no cursor, the refusal's sentence in its place. */
-  form: { from: string; to: string; cursor: string } | { refusal: string };
-}
-
-/**
- * THE ATTESTATIONS, IN LINES — each as the brief's click 5 has it, from what
- * the row froze (its results, its exceptions in scope, its finding), never
- * from today's read; and the attest form, offered only where the gates would
- * admit it: with no cursor there is no block to attest at, and the tab says so.
- */
-export function auditAttestations(
-  view: AuditView,
-  list: readonly AttestationLine[],
-  now: Date,
-  fileHref: (attestationId: string) => string,
-): AuditAttestationsBlock | null {
-  if (!view.tokenised) return null;
-  const fmt = tokenFigure(view.decimals);
-  // THE FORM'S TWO DAYS ARE A DATE INPUT'S VALUES, NOT SENTENCES (desk chore 5): `YYYY-MM-DD`, the one form the input takes.
-  const isoDay = (d: Date) => d.toISOString().slice(0, 10);
-  return {
-    heading: AUDIT_WORDS.attestations,
-    empty: list.length === 0 ? AUDIT_WORDS.noAttestations : null,
-    items: list.map((a) => ({ line: attestationLine(a, fmt), href: fileHref(a.id), sha256: a.documentSha256 })),
-    form: view.cursor
-      ? {
-          from: isoDay(view.tokenisedAt ?? now),
-          to: isoDay(now),
-          cursor: `at block ${view.cursor.block.toString()} — the projection's cursor, ${ageWords(view.cursor.at, now)} ago`,
-        }
-      : { refusal: AUDIT_REFUSALS["no-cursor"] },
-  };
-}
-
-/** One attestation in click 5's line — what it froze, said as it stood when the auditor attested. */
-function attestationLine(a: AttestationLine, fmt: (amount: bigint) => string): string {
-  const r = a.results;
-  const figure = (value: string) => fmt(BigInt(value));
-  const supply = r.supply.agree
-    ? `the four agree at ${figure(r.supply.inPositions)}`
-    : r.supply.disagreements.includes("readback-missing")
-      ? "not agreed — the chain's figure is not yet read back"
-      : "the four do not agree";
-  const statuses = (["open", "explained", "closed"] as const)
-    .map((status) => [status, a.exceptions.filter((x) => x.status === status).length] as const)
-    .filter(([, n]) => n > 0);
-  const scope =
-    a.exceptions.length === 0
-      ? "none"
-      : `${a.exceptions.length} (${statuses.length === 1 ? statuses[0]![0] : statuses.map(([status, n]) => `${n} ${status}`).join(", ")})`;
-  return [
-    `attested by ${a.by} (auditor)`,
-    `block ${a.block.toString()}`,
-    `period ${attestationPeriod(a.periodFrom, a.periodTo)}`,
-    clock(a.at),
-    `supply: ${supply}`,
-    `coverage: ${r.coverage.settled === 0 ? "none settled" : coveragePhrase(r.coverage.settled, r.coverage.covered)}`,
-    `refusals: ${r.refusals.length === 0 ? "none" : `${r.refusals.length} — ${refusalsPhrase(r.refusals.map((row) => row.revert))}`}`,
-    `evidence: ${r.evidence.settlements} settlement${plural(r.evidence.settlements)} · ${r.evidence.expected} steps expected · ${r.evidence.present} present`,
-    `exceptions in scope: ${scope}`,
-    `"${a.finding}"`,
-  ].join(" · ");
 }
 
 /**
