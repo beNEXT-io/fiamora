@@ -24,12 +24,15 @@ const columns = (labels: readonly string[], widths: readonly (string | undefined
 /**
  * THE BURST'S COLUMNS, each its content's width (desk chore 5's rule), measured
  * from these cells rather than the drawing's — the drawing's Block column holds
- * the number alone; ours holds the stored hash beneath it: Step 170 (its
- * longest, `register_account_assets`, 159 px), Block 220 (the hash line, 219),
- * First observed 180 (the ISO stamp, 161; a correction wraps beneath it),
- * Extrinsic 150 (144); the link takes the rest.
+ * the number alone; ours holds the stored hash beneath it: Step 184 (its
+ * longest, `receiver_revert_affirmation`, 176 px, and 8 — desk chore 8a: the
+ * case page's burst shows a settlement's steps, longer than the asset's
+ * `register_account_assets`, 159), Block 232 (the hash line, 219 — the
+ * brief's number, §4, past its 8 px; desk chore 8a), First observed 180 (the ISO stamp,
+ * 161; a correction wraps beneath it), Extrinsic 150 (144); the link takes the
+ * rest.
  */
-const BURST = columns(EVIDENCE_WORDS.burstColumns, ["170px", "220px", "180px", "150px", undefined]);
+const BURST = columns(EVIDENCE_WORDS.burstColumns, ["184px", "232px", "180px", "150px", undefined]);
 
 /** The settlements' columns: the pill, the chain's word, the order's eight characters, the reference — the rest. */
 const SETTLEMENTS = columns(EVIDENCE_WORDS.settlementColumns, ["80px", "160px", "90px", undefined]);
@@ -59,11 +62,20 @@ function stacked(fact: string, beneath: string | null): ReactNode {
  * follow beneath the table, one muted line each — measured: a step's events run
  * 943 px at 14 px against the card's 926.
  */
-export function EvidenceBurst({ rows, events }: EvidenceView["burst"]): ReactNode {
+export function EvidenceBurst({
+  rows,
+  events,
+  title = EVIDENCE_WORDS.burst,
+  empty = EVIDENCE_WORDS.noExtrinsics,
+}: EvidenceView["burst"] & {
+  /** The card's title and its sentence where nothing is recorded — the case page's *Evidence* (desk chore 8a, §3.2): one table, two cards. */
+  title?: string;
+  empty?: string;
+}): ReactNode {
   return (
-    <Card title={EVIDENCE_WORDS.burst}>
+    <Card title={title}>
       {rows.length === 0 ? (
-        <p className="text-neutral-600">{EVIDENCE_WORDS.noExtrinsics}</p>
+        <p className="text-neutral-600">{empty}</p>
       ) : (
         <>
           <Table

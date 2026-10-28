@@ -343,15 +343,29 @@ export function StatusLine({ children }: { children: React.ReactNode }) {
 
 /**
  * A RECORD, ROW BY ROW (desk chore 5's Terms card; desk chore 6's act pages,
- * §3.5, §3.6): each key in the column the Terms card measured — `w-28`,
- * muted — and its value beside it. Once, here (rule 9): three cards read it.
+ * §3.5, §3.6): each key in its column, muted, and its value beside it. Once,
+ * here (rule 9). THE COLUMN IS `w-32` (desk chore 8a, addendum 1, A3; the
+ * order §5): 128 px, the desk's widest key at the default — the On chain
+ * card's `issuer encryption`, 112 px at 14 px (WebKit, Tailwind's sans stack)
+ * — and its slack; `w-28`, 112, held it with none.
  */
-export function RecordList({ rows }: { rows: readonly (readonly [string, React.ReactNode])[] }) {
+export function RecordList({
+  rows,
+  keyWidth,
+}: {
+  rows: readonly (readonly [string, React.ReactNode])[];
+  /**
+   * A LIST WHOSE LONGEST KEY MEASURES PAST THE DEFAULT (desk chore 8a; addendum
+   * 1, A3): its own width, said in its card's comment — the case card's
+   * `settlement-time verdict`, 152 px, at `w-40`. One component, one default.
+   */
+  keyWidth?: "w-32" | "w-40";
+}) {
   return (
     <dl className="flex flex-col gap-2">
       {rows.map(([key, value]) => (
         <div key={key} className="flex gap-4">
-          <dt className="w-28 shrink-0 text-neutral-600">{key}</dt>
+          <dt className={`${keyWidth ?? "w-32"} shrink-0 text-neutral-600`}>{key}</dt>
           <dd>{value}</dd>
         </div>
       ))}
@@ -478,22 +492,3 @@ export function truncate(hex: string): string {
   return hex.length <= 18 ? hex : `${hex.slice(0, 10)}…${hex.slice(-6)}`;
 }
 
-/**
- * The chain's state, and a quiet mark when it has finished with the settlement.
- *
- * A COMPONENT RATHER THAN A MAP LOOKUP AT EACH SITE, because ruling 48 says one
- * home and a shared constant with the markup copied twice is two homes wearing
- * one name. `03` means the chain is done and has cleared its storage; it
- * changes nothing about our record, and an operator should be able to see that
- * it changed nothing — hence a mark, not a banner.
- */
-export function ChainStatus({ status }: { status: number | null }) {
-  if (status === null) return null;
-  return (
-    <>
-      {" · "}
-      <span className="font-mono">{CHAIN_STATUS_WORDS[status] ?? `chain: ${status}`}</span>
-      {status === 3 ? <span className="ml-1 text-neutral-500">· cleared</span> : null}
-    </>
-  );
-}

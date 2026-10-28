@@ -36,7 +36,10 @@ import {
 } from "@/modules/platform";
 import { renderAttestation } from "../../../_components/attestation-document";
 import {
+  CASE_ACTS,
   assetPath,
+  caseActPath,
+  casePath,
   entitiesPath,
   operatorFrom,
   publishPath,
@@ -45,11 +48,12 @@ import {
   tokenizePath,
   withdrawInvitationPath,
 } from "../../../_components/operator-form";
-import type { ActMessage, AuditMessage, SeatMessage } from "../../../_components/words";
+import { ACT_FORM_ANSWERS, type ActMessage, type AuditMessage, type SeatMessage } from "../../../_components/words";
 
 /**
  * THE ACT'S FORM, POSTED — SPEC-0005 W1: a person affirms, refuses or holds a
- * referred case from its file, and the page answers in its `?msg=` sentence.
+ * referred case, from the act's own page since desk chore 8a, and a page
+ * answers in its `?msg=` sentence.
  *
  * A MODULE-LEVEL SERVER ACTION, AND UNBOUND ON PURPOSE (Framework traps): it
  * closes over nothing a render made, so the form carries its `$ACTION_ID_…`
@@ -72,12 +76,21 @@ import type { ActMessage, AuditMessage, SeatMessage } from "../../../_components
  * what; still owed, said by the decision's lines under the attempt's own clock
  * (addendum 4, #5); or nothing owed. A fault inside it reads `complete-failed`
  * — the decision stands — never `failed`'s "nothing was decided" (#6).
+ *
+ * WHERE IT ANSWERS (desk chore 8a, the order §3; §0.3): the form's own terms
+ * and a fault BACK TO THE ACT PAGE that was filled (`ACT_FORM_ANSWERS`, the
+ * list that page reads; chore 6's rule); no seat and a settlement not this
+ * asset's on the MEDIATE TAB, the two whose case page is a 404 for their
+ * reader (W1's rule; the reading's C3, amended); every success and every
+ * other gate's refusal on THE CASE PAGE, which says it. ONE EMITTER, its
+ * target decided before it (`banner-codes.test.ts`'s sixth). The body is
+ * W1's; the act's closed list is the route's own, `CASE_ACTS`.
  */
 const actFields = z.object({
   slug: z.string().min(1).max(200),
   assetId: z.string().uuid(),
   settlementId: z.string().uuid(),
-  act: z.enum(["affirm", "refuse", "hold", "complete"]),
+  act: z.enum(CASE_ACTS),
   reasonCode: z.string().max(64),
   note: z.string().max(1000),
   holdHours: z.string().max(4),
@@ -155,7 +168,10 @@ export async function actOnCase(formData: FormData): Promise<void> {
       message = "failed";
     }
   }
-  redirect(`/o/${encodeURIComponent(slug)}/assets/${assetId}?tab=mediate&case=${settlementId}&msg=${message}`);
+  const toForm = (ACT_FORM_ANSWERS as readonly string[]).includes(message);
+  const toTab = message === "no-seat" || message === "unknown";
+  const target = toForm ? caseActPath(slug, assetId, settlementId, act) : toTab ? assetPath(slug, assetId) : casePath(slug, assetId, settlementId);
+  redirect(`${target}?msg=${message}${toTab ? "&tab=mediate" : ""}`);
 }
 
 /**
@@ -517,11 +533,13 @@ export async function publishDraft(formData: FormData): Promise<void> {
 
 /**
  * THE REFUSAL — ruling 31, and the only act the Settlements tab offers: a
- * settlement someone else raised in this asset, refused. The module reads
- * the settlement under the desk; one that is not awaiting a verdict is an
- * ANSWER (`settlement_not_refusable`), not a fault. A STALE FORM — painted in
- * another tab before the first click landed — says the refusal was already
- * recorded rather than reporting a second success.
+ * settlement someone else raised in this asset, refused — from its own page
+ * since desk chore 8a (§3.3), every answer on the tab. The module reads the
+ * settlement under the desk AND UNDER THE ASSET THE FORM NAMES (addendum 1,
+ * §0.7): another asset's, or one that is not awaiting a verdict, is an ANSWER
+ * (`settlement_not_refusable`) on the named asset's tab, not a fault. A STALE
+ * FORM — painted in another tab before the first click landed — says the
+ * refusal was already recorded rather than reporting a second success.
  */
 export async function refuseSettlement(formData: FormData): Promise<void> {
   const session = await getSession();
@@ -538,7 +556,7 @@ export async function refuseSettlement(formData: FormData): Promise<void> {
 
   let outcome: "refused" | "already" | "not_refusable" | "failed";
   try {
-    const result = await refuseIngestedSettlement({ tenantId: desk.tenantId, settlementId });
+    const result = await refuseIngestedSettlement({ tenantId: desk.tenantId, assetId, settlementId });
     outcome = result.deduplicated ? "already" : "refused";
   } catch (cause) {
     outcome = cause instanceof SettlementNotRefusableError ? "not_refusable" : "failed";

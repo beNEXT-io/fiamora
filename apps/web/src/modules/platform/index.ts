@@ -8431,9 +8431,17 @@ export class SettlementNotRefusableError extends Error {
  * between the two leaves a verdict nobody acted on, which is inert and visible;
  * the reverse would be a signature reaching for a verdict that does not exist,
  * and the FK would refuse it anyway.
+ *
+ * # Under the asset the caller names (SPEC-0005 desk chore 8a, addendum 1 §0.7)
+ *
+ * The awaiting list is the TENANT's, so a settlement found by id alone may be
+ * another asset's. The caller names the asset its page was about, and a
+ * settlement of any other asset is not refusable there — desk chore 6's
+ * withdraw and revoke, which read under this asset, the precedent.
  */
 export async function refuseIngestedSettlement(input: {
   tenantId: string;
+  assetId: string;
   settlementId: string;
 }): Promise<SettlementRefusalResult> {
   const seam = new ChainSeam();
@@ -8443,11 +8451,11 @@ export async function refuseIngestedSettlement(input: {
   // the refusal is the one that authorises it, so a settlement that has been
   // judged, or is ours, or belongs to another tenant, is simply not here.
   const awaiting = await seam.ingestedAwaitingVerdict(input.tenantId);
-  const settlement = awaiting.find((s) => s.id === input.settlementId);
+  const settlement = awaiting.find((s) => s.id === input.settlementId && s.assetId === input.assetId);
   if (!settlement) {
     throw new SettlementNotRefusableError(
       input.settlementId,
-      "it is not an external settlement of this tenant awaiting a verdict",
+      "it is not an external settlement of this asset awaiting a verdict",
     );
   }
 

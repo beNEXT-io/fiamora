@@ -63,13 +63,13 @@ export default async function MarketplacesPage({
         }
       />
 
-      {/* WHAT THE FORM CAME BACK TO, IN THE ONE STATUS LINE (rule 9; the founder's word, desk chore 7). */}
+      {/* WHAT THE FORM CAME BACK TO, IN THE ONE STATUS LINE (rule 9; the architect's ruling, relayed by the founder, desk chore 7). */}
       {created ? <StatusLine>{ISSUER_WORDS.marketplaceCreated}</StatusLine> : null}
 
       {marketplaces.length > 0 ? (
         <ul className="flex flex-col gap-2 text-sm">
           {marketplaces.map((marketplace) => (
-            // AN ENTRY AT THE CARD'S ONE MEASURE (desk chore 7, R-35; the founder's word): a record per venue, as the library's
+            // AN ENTRY AT THE CARD'S ONE MEASURE (desk chore 7, R-35; the architect's ruling, relayed by the founder): a record per venue, as the library's
             // entries are — its line kept as a row inside the card.
             <li key={marketplace.id} className={cardClass}>
               <div className="flex items-center gap-3">

@@ -123,16 +123,20 @@ export function markupOf(html) {
 }
 
 /**
- * THE CASES THE DESK'S LIST DRAWS — R-30 (gate chore 3, §0.3): every
- * `case=<id>` the markup links, once each, in the order drawn. Not the source:
- * under `next dev` the payload carries the previous request's `searchParams`
- * as debug data, so the decided case's id sat in the Desk's source while no
- * case was listed (desk chore 6's read, 27 October). The Desk's rows link a
- * case as `?tab=mediate&amp;case=<id>`; the parse is the smoke's own, run on
- * the markup alone.
+ * THE CASES THE DESK'S LIST DRAWS — R-30 (gate chore 3, §0.3): every case the
+ * markup links, once each, in the order drawn. Not the source: under `next
+ * dev` the payload carries the previous request's params as debug data, so the
+ * decided case's id sat in the Desk's source while no case was listed (desk
+ * chore 6's read, 27 October). The parse is the smoke's own, run on the
+ * markup alone.
+ *
+ * EITHER SPELLING (desk chore 8a): the Desk's rows link a case's own page,
+ * `/cases/<id>`; the retired `?case=<id>` is read too, so a Desk that drew the
+ * old link by mistake still lists its case — the parse broader than the page
+ * it reads, and the smoke's "no longer listed" true of every spelling.
  */
 export function casesListedOf(html) {
-  return [...new Set([...markupOf(html).matchAll(/case=([0-9a-f-]{36})/g)].map((match) => match[1]))];
+  return [...new Set([...markupOf(html).matchAll(/(?:\/cases\/|case=)([0-9a-f-]{36})/g)].map((match) => match[1]))];
 }
 
 /**

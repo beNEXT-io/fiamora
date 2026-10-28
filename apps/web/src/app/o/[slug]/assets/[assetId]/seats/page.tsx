@@ -22,6 +22,7 @@ import {
   reasonCell,
   revokedCell,
   seatLinkMask,
+  SEAT_INVITE_ANSWERS,
   seatMessageOf,
   seatsTitle,
 } from "../../../../_components/words";
@@ -130,8 +131,11 @@ export default async function SeatsPage({
   const linked = held ? await readSeatLinkInvitation(desk, held.invitationId) : null;
   const mask = linked && linked.assetId === asset.assetId ? seatLinkMask(linked.email) : null;
 
-  // WHAT THE ACT CAME BACK TO: one of the seats' keys, or nothing.
+  // WHAT THE ACT CAME BACK TO: one of the seats' keys, or nothing — the invite's own four beneath its form, the
+  // other four in the page's head (desk chore 8a, addendum 1, A2).
   const message = seatMessageOf(query.success ? query.data.msg : undefined);
+  const inviteAnswer = message !== null && (SEAT_INVITE_ANSWERS as readonly string[]).includes(message) ? message : null;
+  const headAnswer = message !== null && inviteAnswer === null ? message : null;
 
   return (
     <main className="flex flex-col gap-4">
@@ -139,7 +143,7 @@ export default async function SeatsPage({
       <Suspense fallback={null}>
         <ClearFlash />
       </Suspense>
-      {message ? <StatusLine>{SEAT_WORDS[message]}</StatusLine> : null}
+      {headAnswer ? <StatusLine>{SEAT_WORDS[headAnswer]}</StatusLine> : null}
 
       <Card title={SEAT_WORDS.liveSeats}>
         {strip.live.length === 0 ? (
@@ -186,6 +190,8 @@ export default async function SeatsPage({
               {SEAT_WORDS.invite}
             </button>
           </form>
+          {/* THE INVITE'S ANSWER, beneath the form that was filled (A2). */}
+          {inviteAnswer ? <StatusLine>{SEAT_WORDS[inviteAnswer]}</StatusLine> : null}
           <p className="text-neutral-600">{SEAT_WORDS.inviteHelper}</p>
           {mask ? (
             <StatusLine>

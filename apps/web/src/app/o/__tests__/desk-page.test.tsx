@@ -384,7 +384,8 @@ async function inbox(): Promise<InboxSegment> {
 }
 
 const hhmm = (d: Date) => d.toISOString().slice(11, 16);
-const caseAt = (assetId: string, settlementId: string) => `/o/${H.slug}/assets/${assetId}?tab=mediate&case=${settlementId}`;
+// DESK CHORE 8a (the reading's C1): a row links to its case's own page — `?case=` is retired from the asset page.
+const caseAt = (assetId: string, settlementId: string) => `/o/${H.slug}/assets/${assetId}/cases/${settlementId}`;
 const assetAt = (assetId: string) => `/o/${H.slug}/assets/${assetId}`;
 const REFERRED = "referred: the offering requires a mediator";
 const awaiting = (n: number) => (n > 0 ? `${DESK_WORDS.awaiting} · ${n}` : DESK_WORDS.awaiting);

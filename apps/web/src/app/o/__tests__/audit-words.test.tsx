@@ -41,6 +41,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { AUDIT_REFUSALS, type AuditView, decidedEventReference, readAudit, recordFinding, resolveDesk, settlementJudgmentReference } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
+import { cardOf, recordOf } from "@/test/markup";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { SRC, code, filesMatching } from "@/test/source-scan";
 import { truncate } from "../_components/shared";
@@ -65,6 +66,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 import AssetPage from "../[slug]/assets/[assetId]/page";
+// DESK CHORE 8a: the case file is a page of its own — its sections the case page's cards.
+import CasePage from "../[slug]/assets/[assetId]/cases/[settlementId]/page";
 import { actOnAudit } from "../[slug]/assets/[assetId]/actions";
 import { ACT_MESSAGES, AUDIT_MESSAGES, auditAttestations, clock, day } from "../_components/words";
 
@@ -126,6 +129,21 @@ const words = (html: string) =>
 const sectionOf = (html: string, label: string) => html.match(new RegExp(`<section aria-label="${label}"[\\s\\S]*?</section>`))?.[0] ?? "";
 const buttonsIn = (html: string) => [...html.matchAll(/<button\b[^>]*type="submit"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
 
+/** A case on B, as `person` reads its own page (desk chore 8a, §3.2). */
+async function casePage(person: Person, settlementId: string): Promise<string> {
+  who.userId = W.people[person].id;
+  who.email = W.people[person].email;
+  const page = CasePage({ params: Promise.resolve({ slug: SLUG, assetId: W.assets.b.id, settlementId }), searchParams: Promise.resolve({}) }) as Promise<unknown>;
+  return renderToStaticMarkup((await page) as Parameters<typeof renderToStaticMarkup>[0]);
+}
+/** One card's row, by its key: the row's lines. */
+const rowOf = (html: string, card: string, key: string) => recordOf(cardOf(html, card)).find(([k]) => k === key)?.[1] ?? [];
+/** The decision card's acts: the links in its head. */
+const actLinksOf = (html: string) => {
+  const card = cardOf(html, "The decision");
+  return [...card.slice(0, card.indexOf("<dl")).matchAll(/<a\b[^>]*>([^<]*)<\/a>/g)].map((m) => m[1]);
+};
+
 describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in words (SPEC-0005 W2) — under the gate only", () => {
   beforeAll(() => {
     owner = ownerPool();
@@ -152,7 +170,8 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     }
     const rendered = [
       await open("tom", W.assets.d.id, { tab: "audit" }),
-      await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sHeld.id }),
+      // THE CASE'S OWN PAGE since desk chore 8a, where the case file's sentences are.
+      await casePage("priya", DS.sHeld.id),
     ].join("\n");
     for (const sentence of PLACEHOLDERS) expect(rendered).not.toContain(sentence);
   });
@@ -205,8 +224,10 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $4)`, [
       W.tenants.halford.id, W.assets.d.id, W.people.tom.id, W.people.martin.id,
     ]);
-    expect(words(await open("martin", W.assets.d.id, { tab: "mediate" }))).toContain("open exceptions on this asset: 1");
-    expect(words(await open("tom", W.assets.d.id, { tab: "mediate" }))).toContain("open exceptions on this asset: none");
+    // DESK CHORE 8a: THE COUNT IS THE MEDIATE CARD'S ASIDE, amber where one is open.
+    const aside = "oldest first · a case whose hold expired comes back to the top · open exceptions:";
+    expect(words(await open("martin", W.assets.d.id, { tab: "mediate" }))).toContain(`${aside} 1`);
+    expect(words(await open("tom", W.assets.d.id, { tab: "mediate" }))).toContain(`${aside} none`);
   });
 
   it("(k) the case file: the exceptions on this settlement, none where none, and a party's sentence", async () => {
@@ -217,32 +238,35 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
       subject: { kind: "settlement", settlementId: DS.sHeld.id },
       note: "the counterparty is new to this asset",
     });
-    const withOne = words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sHeld.id }), "Case file"));
-    expect(withOne).toContain("exceptions on this settlement");
+    // DESK CHORE 8a: THE DECISION CARD'S *exceptions* ROW on the case's own page — a line each, `none`, or a party's sentence.
+    const withOne = rowOf(await casePage("priya", DS.sHeld.id), "The decision", "exceptions");
+    expect(withOne.length, "the row holds the finding").toBeGreaterThan(0);
     expect(withOne.some((l) => new RegExp(`^finding · open · recorded by ${esc(nameOf("ivy"))} \\(auditor\\), ${CLOCK} — "the counterparty is new to this asset"$`).test(l))).toBe(true);
-    expect(words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sCleared.id }), "Case file"))).toContain("exceptions on this settlement: none");
+    expect(rowOf(await casePage("priya", DS.sCleared.id), "The decision", "exceptions")).toEqual(["none"]);
     // TOM ORDERED sHeld.
-    const party = words(sectionOf(await open("tom", W.assets.b.id, { tab: "mediate", case: DS.sHeld.id }), "Case file"));
-    expect(party).toContain("exceptions: not shown to a party");
-    expect(party.join("\n")).not.toContain("the counterparty is new");
+    const partyPage = await casePage("tom", DS.sHeld.id);
+    expect(rowOf(partyPage, "The decision", "exceptions")).toEqual(["not shown to a party"]);
+    expect(words(partyPage).join("\n")).not.toContain("the counterparty is new");
     // ADDENDUM 2, #7: TOM'S ACCOUNT SENDS THE STRANGER'S sB2 — a party by his key on its legs, no order of his.
-    const onTheLeg = words(sectionOf(await open("tom", W.assets.b.id, { tab: "mediate", case: W.settlements.sB2.id }), "Case file"));
-    expect(onTheLeg).toContain("exceptions: not shown to a party");
-    expect(onTheLeg.join("\n")).not.toContain("UNKNOWN_COUNTERPARTY");
-    expect(onTheLeg.join("\n")).not.toContain("refusal without a completed revert");
+    const onTheLeg = await casePage("tom", W.settlements.sB2.id);
+    expect(rowOf(onTheLeg, "The decision", "exceptions")).toEqual(["not shown to a party"]);
+    expect(words(onTheLeg).join("\n")).not.toContain("UNKNOWN_COUNTERPARTY");
+    expect(words(onTheLeg).join("\n")).not.toContain("refusal without a completed revert");
   });
 
   it("(k) a decided case whose event was lost offers \"complete the decision\" — the control R-22 lacked", async () => {
     await ready();
     await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [W.tenants.halford.id, decidedEventReference(DS.sAffirmed.id)]);
-    const html = await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sAffirmed.id });
-    expect(buttonsIn(sectionOf(html, "Mediate"))).toContain("complete the decision");
-    expect(words(sectionOf(html, "Case file")).some((l) => l.startsWith("event · ") && l.includes("SettlementDecided not recorded for decision"))).toBe(true);
+    // DESK CHORE 8a: THE ONE CONTROL, A LINK TO ITS PAGE, in the decision card's head on the case's own page.
+    const html = await casePage("priya", DS.sAffirmed.id);
+    expect(actLinksOf(html)).toEqual(["Complete the decision"]);
+    expect(rowOf(html, "The decision", "exceptions").some((l) => l.startsWith("event · ") && l.includes("SettlementDecided not recorded for decision"))).toBe(true);
   });
 
   it("(i) the provisional line on a referred, undecided case; and a dead attempt's run said as the one that binds, with no provisional line (ruling 8)", async () => {
     await ready();
-    const referred = words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sReferred.id }), "Case file"));
+    // DESK CHORE 8a: R-21's READING IS *The case* CARD'S OWN ROW on the case's page.
+    const referred = rowOf(await casePage("priya", DS.sReferred.id), "The case", "provisional");
     expect(referred.some((l) => /^if decided now, the rules would say: SETTLE · allowed · reasons: none · ruleset \S+ — provisional: recorded nowhere; the run that binds is made at the decision$/.test(l))).toBe(true);
     // STAGED AS THE OWNER: the second run recorded, no decision.
     const { rows } = await owner.query<{ created_at: Date }>(
@@ -254,9 +278,10 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
        returning created_at`,
       [W.tenants.halford.id, DS.sDeadAttempt.id, settlementJudgmentReference(DS.sDeadAttempt.id)],
     );
-    const dead = words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sDeadAttempt.id }), "Case file"));
-    expect(dead.some((l) => l.startsWith("settlement-time verdict: SETTLE · allowed · reasons: none · ruleset ") && l.endsWith(`· recorded ${clock(rows[0]!.created_at)} by an attempt that did not complete — this run binds any decision (R-21)`))).toBe(true);
-    expect(dead.join("\n")).not.toContain("if decided now");
+    const deadPage = await casePage("priya", DS.sDeadAttempt.id);
+    const dead = rowOf(deadPage, "The case", "settlement-time verdict");
+    expect(dead.some((l) => l.startsWith("SETTLE · allowed · reasons: none · ruleset ") && l.endsWith(`· recorded ${clock(rows[0]!.created_at)} by an attempt that did not complete — this run binds any decision (R-21)`))).toBe(true);
+    expect(words(deadPage).join("\n")).not.toContain("if decided now");
   });
 
   it("(j) a hold the decision ended — its fourth word, with the decision's clock", async () => {
@@ -268,7 +293,8 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
        values ($1, $2, $3, $4, 'HOLD_AWAITING_DOCUMENTS', 'staged', $5, $6)`,
       [W.tenants.halford.id, DS.sRefused.id, seat, W.people.priya.id, new Date(decidedAt.getTime() + 30 * 60_000), new Date(decidedAt.getTime() - 30 * 60_000)],
     );
-    const lines = words(sectionOf(await open("priya", W.assets.b.id, { tab: "mediate", case: DS.sRefused.id }), "Case file"));
+    // DESK CHORE 8a: THE DECISION CARD'S *holds* ROW on the case's own page.
+    const lines = rowOf(await casePage("priya", DS.sRefused.id), "The decision", "holds");
     expect(lines.some((l) => l.startsWith(`hold by ${nameOf("priya")} (mediator) · awaiting documents`) && l.endsWith(`· ended by the decision, ${hhmm(decidedAt)} UTC`))).toBe(true);
   });
 

@@ -126,32 +126,40 @@ describe("investorVocabularyLeaks — the payload reassembled", () => {
  * whole response failed on it in four of twelve runs on 27 October.
  * `casesListedOf` reads the cases the markup links, and only those.
  *
+ * DESK CHORE 8a (the reading's C1): a case is a page of its own, and the Desk's
+ * rows link `/cases/<id>`. THE PARSE READS EITHER SPELLING — the page's and the
+ * retired `?case=` — so a Desk that drew the old link by mistake still lists
+ * the case, and the smoke's "no longer listed" cannot pass on a spelling it
+ * does not read (rule 15's lesson: the check broader than what it guards).
+ *
  * THE DECOY WINS UNDER EVERY WHOLE-SOURCE READER (rule 16): the payload carries
- * the id as R-30 met it — `"case":"<id>"` — and an `href` holding `case=<id>`
- * besides, so neither a bare `includes` nor a parse of every `case=` in the
+ * the id as the case page's params and an `href` holding `/cases/<id>`
+ * besides, so neither a bare `includes` nor a parse of every case link in the
  * response could pass it; the markup alone says it is not listed.
  */
-describe("casesListedOf — the Desk's list as drawn (R-30)", () => {
+describe("casesListedOf — the Desk's list as drawn (R-30; desk chore 8a)", () => {
   const CASE = "2d8f1c3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+  const OTHER = "7e6d5c4b-3a29-4180-8f7e-6d5c4b3a2918";
   const ASSET = "5c0ffee0-0000-4000-8000-000000000001";
-  const href = (id) => `/o/acme-1a2b3c/assets/${ASSET}?tab=mediate&case=${id}`;
+  const href = (id) => `/o/acme-1a2b3c/assets/${ASSET}/cases/${id}`;
+  const retired = (id) => `/o/acme-1a2b3c/assets/${ASSET}?tab=mediate&case=${id}`;
 
   it("lists nothing where the payload carries the decided case and the markup draws no row — the R-30 decoy", async () => {
     const html = await pageCutInto(
-      [`1:{"tab":"mediate","case":"${CASE}"}\n`, `2:["$","a",null,{"href":"${href(CASE)}","children":"Case"}]\n`],
+      [`1:{"slug":"acme-1a2b3c","assetId":"${ASSET}","settlementId":"${CASE}"}\n`, `2:["$","a",null,{"href":"${href(CASE)}","children":"Case"}]\n`],
       "<ul></ul>",
     );
     expect(html.includes(CASE), "the payload does not carry the id — the old check would pass and this case would prove nothing").toBe(true);
-    expect(/case=[0-9a-f-]{36}/.test(html), "no `case=` in the payload — a whole-source parse would pass too").toBe(true);
+    expect(/\/cases\/[0-9a-f-]{36}/.test(html), "no case link in the payload — a whole-source parse would pass too").toBe(true);
     expect(casesListedOf(html)).toEqual([]);
   });
 
-  it("lists the case the markup draws as a row's link — so the check fails on a case still listed", async () => {
+  it("lists the case the markup draws as a row's link, in either spelling — so the check fails on a case still listed", async () => {
     const html = await pageCutInto(
       [`1:["$","a",null,{"href":"${href(CASE)}","children":"Case"}]\n`],
-      `<ul><li><a href="${href(CASE).replace("&", "&amp;")}">Case</a></li></ul>`,
+      `<ul><li><a href="${href(CASE)}">Case</a></li><li><a href="${retired(OTHER).replace("&", "&amp;")}">Other</a></li></ul>`,
     );
-    expect(casesListedOf(html)).toEqual([CASE]);
+    expect(casesListedOf(html)).toEqual([CASE, OTHER]);
   });
 
   it("lists nothing where the id is cut across two Flight chunks — the payload is no list, whole or cut", async () => {

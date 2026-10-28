@@ -40,9 +40,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { formatMoney, moneyFromMinorUnits, multiplyMoney } from "@/modules/ledger";
 import { listIngestedForRefusal, listJudgedExternal } from "@/modules/platform";
-import { hrefsOf, tableOf } from "@/test/markup";
+import { cardOf, hrefsOf, tableOf } from "@/test/markup";
 import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
-import { ASSET_WORDS, ISSUER_WORDS, TABLE_WORDS, day, num } from "../_components/words";
+import { ASSET_WORDS, TABLE_WORDS, day, num } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -115,8 +115,6 @@ const actionForms = (html: string) =>
     .slice(1)
     .map((rest) => rest.slice(0, rest.indexOf("</form>")));
 
-const hidden = (form: string): Record<string, string> =>
-  Object.fromEntries([...form.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map((m) => [m[1] ?? "", m[2] ?? ""]));
 
 const orderAt = (assetId: string, orderId: string) => `/o/${H.slug}/assets/${assetId}/orders/${orderId}`;
 
@@ -191,7 +189,7 @@ describe("desk chore 4 — the asset's Orders and Settlements tabs, on the media
     expect(html).not.toContain(W.orders.oA1.id);
   });
 
-  it("the Settlements tab is B's queue alone — awaiting a verdict with the refusal form carrying the asset, and the judged ones beneath — none of E's, F's or ABC's", async () => {
+  it("the Settlements tab is B's queue alone — awaiting a verdict, each Refuse a link to its page beneath B, and the refused beneath — none of E's, F's or ABC's (desk chore 8a, §3.3)", async () => {
     const awaiting = await listIngestedForRefusal(H.id);
     const judged = await listJudgedExternal(H.id);
     const mine = awaiting.filter((row) => row.settlement.assetId === B.id);
@@ -204,26 +202,30 @@ describe("desk chore 4 — the asset's Orders and Settlements tabs, on the media
 
     const html = await open("martin", B.id, { tab: "settlements" });
     const tab = body(html);
-    expect(words(tab)).toContain(ISSUER_WORDS.settlementsExplainer);
-    for (const row of mine) expect(tab, row.settlement.id).toContain(row.settlement.settlementRef ?? row.settlement.id);
-    for (const row of minesJudged) expect(tab, row.settlement.id).toContain(`data-judged="${row.settlement.id}"`);
+    const short = (ref: string | null) => (ref ? `${ref.slice(0, 10)}…${ref.slice(-6)}` : "reference not yet recorded");
+    const awaitingCard = cardOf(tab, "Awaiting your verdict");
+    const refusedCard = cardOf(tab, "Refused");
+    expect(tableOf(awaitingCard)?.rows.map((row) => row.cells[1]).sort()).toEqual(mine.map((row) => short(row.settlement.settlementRef)).sort());
+    expect(tableOf(refusedCard)?.rows.map((row) => row.cells[1]).sort()).toEqual(minesJudged.map((row) => short(row.settlement.settlementRef)).sort());
     for (const row of others) {
       expect(tab, row.settlement.id).not.toContain(row.settlement.id);
-      if (row.settlement.settlementRef) expect(tab, row.settlement.id).not.toContain(row.settlement.settlementRef);
+      if (row.settlement.settlementRef) expect(tab, row.settlement.id).not.toContain(row.settlement.settlementRef.slice(2, 12));
     }
-    // THE REFUSAL FORM: the operator, the settlement — and the asset, so a refusal lands back on this tab.
-    const refusals = actionForms(tab).filter((form) => form.includes('name="refuseSettlementId"'));
-    for (const form of refusals) {
-      expect(hidden(form)).toMatchObject({ slug: H.slug, assetId: B.id });
-      expect(mine.map((row) => row.settlement.id)).toContain(hidden(form).refuseSettlementId);
-    }
+    // RULE 2: THE TAB MOUNTS NO FORM — Refuse is a link to its page beneath this asset, one per settlement our half is not done on.
+    expect(actionForms(tab)).toEqual([]);
+    const refusePages = hrefsOf(awaitingCard).filter((href) => href.endsWith("/refuse"));
+    expect(refusePages.sort()).toEqual(
+      mine.filter((row) => !row.refusalRecorded).map((row) => `/o/${H.slug}/assets/${B.id}/settlements/${row.settlement.id}/refuse`).sort(),
+    );
+    // AND WHERE IT IS DONE, THE FACT IN ITS PLACE.
+    expect(words(awaitingCard).filter((line) => line === "refusal recorded — awaiting the chain")).toHaveLength(mine.filter((row) => row.refusalRecorded).length);
   });
 
   it("the two tabs are the operator's and the issuer seat's: a mediator on B finds Orders and Settlements ghosts, and asking opens Overview", async () => {
     for (const tab of ["orders", "settlements"] as const) {
       const html = await open("priya", B.id, { tab });
       expect(html, tab).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
-      expect(words(body(html)), tab).not.toContain(ISSUER_WORDS.settlementsExplainer);
+      expect(words(body(html)), tab).not.toContain("Awaiting your verdict");
       expect(anchors(body(html)).filter(([href]) => href.includes("/orders/")), tab).toEqual([]);
     }
   });

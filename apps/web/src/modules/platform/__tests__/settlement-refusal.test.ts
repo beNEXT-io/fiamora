@@ -160,7 +160,7 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
       { sender: "f1", receiver: "f2" },
     ]);
 
-    const result = await refuseIngestedSettlement({ tenantId: TENANT_A, settlementId });
+    const result = await refuseIngestedSettlement({ tenantId: TENANT_A, assetId: ASSET_A, settlementId });
 
     expect(result.reasons).toEqual(["UNKNOWN_COUNTERPARTY"]);
     const v = await verdictRow(result.verdictId);
@@ -193,7 +193,7 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
     const chainAssetId = await aTokenizedAsset();
     const settlementId = await anIngested(chainAssetId, "b2".repeat(32), []);
 
-    const result = await refuseIngestedSettlement({ tenantId: TENANT_A, settlementId });
+    const result = await refuseIngestedSettlement({ tenantId: TENANT_A, assetId: ASSET_A, settlementId });
 
     expect(result.reasons).toEqual(["LEGS_NOT_YET_INGESTED"]);
     const v = await verdictRow(result.verdictId);
@@ -230,7 +230,7 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
       { sender: "c1", receiver: "c2" },
     ]);
 
-    const result = await refuseIngestedSettlement({ tenantId: TENANT_A, settlementId });
+    const result = await refuseIngestedSettlement({ tenantId: TENANT_A, assetId: ASSET_A, settlementId });
 
     expect(result.reasons).toEqual(["NO_APPROVAL_PATH_FOR_EXTERNAL_SETTLEMENTS"]);
     const v = await verdictRow(result.verdictId);
@@ -245,7 +245,7 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
       { sender: "f1", receiver: "f2" },
     ]);
 
-    await refuseIngestedSettlement({ tenantId: TENANT_A, settlementId });
+    await refuseIngestedSettlement({ tenantId: TENANT_A, assetId: ASSET_A, settlementId });
 
     // The mediate runner links the verdict to the settlement; until it drains,
     // the row is unjudged. Simulate the link so the second call sees a settled
@@ -260,7 +260,7 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
     );
 
     await expect(
-      refuseIngestedSettlement({ tenantId: TENANT_A, settlementId }),
+      refuseIngestedSettlement({ tenantId: TENANT_A, assetId: ASSET_A, settlementId }),
     ).rejects.toBeInstanceOf(SettlementNotRefusableError);
   });
 
@@ -271,7 +271,7 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
     ]);
 
     await expect(
-      refuseIngestedSettlement({ tenantId: TENANT_B, settlementId }),
+      refuseIngestedSettlement({ tenantId: TENANT_B, assetId: ASSET_A, settlementId }),
     ).rejects.toBeInstanceOf(SettlementNotRefusableError);
 
     // THIS FILE'S TENANTS, not the table: the stranger's verdict stands beside

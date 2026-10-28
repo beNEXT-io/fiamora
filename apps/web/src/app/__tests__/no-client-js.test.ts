@@ -65,6 +65,11 @@ const ENHANCEMENTS: Record<string, { component: string; story: string; mountedBy
       // DESK CHORE 7: the Tokenize page — two refusals come back to it with their sentences. The evidence page mounts
       // nothing: no `?msg=` ever reaches it.
       "app/o/[slug]/assets/[assetId]/tokenize/page.tsx",
+      // DESK CHORE 8a: the case page — every act's success and every gate's refusal come back to it with their
+      // sentences — and the act route, which the form's own terms come back to. The refuse page mounts nothing: its
+      // act answers on the Settlements tab, and no `?msg=` ever reaches it (the evidence page's reason, chore 7).
+      "app/o/[slug]/assets/[assetId]/cases/[settlementId]/page.tsx",
+      "app/o/[slug]/assets/[assetId]/cases/[settlementId]/[act]/page.tsx",
       "app/o/[slug]/assets/[assetId]/offerings/new/page.tsx",
       "app/o/[slug]/assets/[assetId]/page.tsx",
       "app/o/[slug]/entities/[entityId]/assets/new/page.tsx",

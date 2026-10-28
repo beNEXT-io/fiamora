@@ -209,14 +209,15 @@ const at = (hours: number) => new Date(Date.parse(T0) + hours * 3_600_000).toISO
 
 /** The brief's lines, as the brief has them. */
 const REFUSAL = "You hold no seat here.";
-// THE MEDIATE TAB'S LEAD, ORDER AND COUNT (W1, W2) on an asset that holds no settlement — untouched by desk chore 4.
+// THE MEDIATE TAB'S CARD (desk chore 8a, §3.1; the drawing) on an asset that holds no settlement: its title, its aside
+// — the order, the expired holds, the open exceptions (W2) — its lead, and its empty sentence.
 const MEDIATE_TAB = [
-  "A case the offering's requirement referred to a person is yours to affirm, refuse or hold, from its case file; the rest are the engine's, or the operator's.",
-  "open exceptions on this asset: 1",
-  "Every settlement in this asset, oldest first — a case whose hold expired comes back to the top; nothing is hidden.",
+  "Settlements",
+  "oldest first · a case whose hold expired comes back to the top · open exceptions: 1",
+  "A case referred to a person is yours to affirm, refuse or hold from its case file; the rest are the engine's, or the operator's.",
   "No settlements in this asset yet.",
 ] as const;
-const MEDIATE = MEDIATE_TAB[0];
+const MEDIATE = MEDIATE_TAB[2];
 // THE AUDIT TAB'S FIRST LINE (C3; W2): the cap table's heading.
 const AUDIT = "Cap table";
 /** The retired Issue tab's link (desk chore 1) — gone with the page it pointed at. */
@@ -854,17 +855,29 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(tableOf(body(ordersPage)), "no table where there are no orders").toBeNull();
     expect(tabs(ordersPage)).toContain(`${TAB.orders} · 0`);
     const settlements = words(body(await open("martin", SLUG.halford, ASSET.a, { tab: "settlements" })));
-    expect(settlements).toContain(ISSUER_WORDS.settlementsExplainer);
-    expect(settlements).toContain("None awaiting a verdict.");
+    // DESK CHORE 8a (§3.3): two cards — the explainer above them goes, the Awaiting card's aside says it. Its word
+    // retired with it, so the sweep names the sentence it retired (commit 5).
+    expect(settlements).not.toContain("Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.");
+    expect(settlements).toEqual(
+      expect.arrayContaining([
+        "Awaiting your verdict",
+        "raised by others in this asset · they cannot proceed without your mediator's affirmation",
+        "None awaiting a verdict.",
+        "Refused",
+        "No refused settlements recorded.",
+      ]),
+    );
     // Settlements is the operator's: asked for by a seat holder, Overview opens instead.
     const tom = await open("tom", SLUG.halford, ASSET.a, { tab: "settlements" });
     expect(tom).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
-    expect(words(body(tom))).not.toContain(ISSUER_WORDS.settlementsExplainer);
+    expect(words(body(tom))).not.toContain("Awaiting your verdict");
   });
 
   it("9 · Mediate and Audit, untouched — Priya on B: the queue by its link, Audit by its; the open tab marked, the ghost no link", async () => {
     const mediate = await open("priya", SLUG.halford, ASSET.b, { tab: "mediate" });
     expect(words(body(mediate)).slice(0, MEDIATE_TAB.length)).toEqual([...MEDIATE_TAB]);
+    // AN OPEN EXCEPTION NEEDS A PERSON (desk chore 8a, A1): the aside amber — its head, before the lead.
+    expect(body(mediate).slice(0, body(mediate).indexOf(MEDIATE))).toContain("text-amber-800");
     expect(mediate).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.mediate}</a>`));
     const audit = await open("priya", SLUG.halford, ASSET.b, { tab: "audit" });
     expect(words(body(audit))).toContain(AUDIT);

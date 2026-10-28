@@ -88,6 +88,34 @@ export const evidencePath = (slug: string, assetId: string): string => `${assetP
  */
 export const tokenizePath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/tokenize`;
 
+/**
+ * THE CASE'S ACTS, A CLOSED LIST (desk chore 8a, §3.2; the order §0.2): the
+ * act in an act page's address is one of these four or the route's 404,
+ * parsed before anything is read.
+ */
+export const CASE_ACTS = ["affirm", "refuse", "hold", "complete"] as const;
+export type CaseActName = (typeof CASE_ACTS)[number];
+
+/** An address's act as one of the four, or null — a member of the list by value, never a name the prototype lends. */
+export function caseActOf(value: string): CaseActName | null {
+  return (CASE_ACTS as readonly string[]).includes(value) ? (value as CaseActName) : null;
+}
+
+/**
+ * A CASE, A PAGE OF ITS OWN (desk chore 8a, §3.2), beneath its asset: the case
+ * file as four cards, the acts the gates admit as links in its decision card.
+ * The Mediate table's Settlement cell and the Desk's awaiting rows link here.
+ */
+export const casePath = (slug: string, assetId: string, settlementId: string): string => `${assetPath(slug, assetId)}/cases/${settlementId}`;
+
+/** AN ACT ON A CASE, A PAGE OF ITS OWN (§3.2): beneath the case, the act in the address — one of `CASE_ACTS`. */
+export const caseActPath = (slug: string, assetId: string, settlementId: string, act: CaseActName): string =>
+  `${casePath(slug, assetId, settlementId)}/${act}`;
+
+/** REFUSING A SETTLEMENT RAISED BY OTHERS, A PAGE OF ITS OWN (§3.3), beneath the asset: the Settlements tab's *Refuse* links here. */
+export const refuseSettlementPath = (slug: string, assetId: string, settlementId: string): string =>
+  `${assetPath(slug, assetId)}/settlements/${settlementId}/refuse`;
+
 /** A LIVE SEAT'S REVOKE PAGE (§3.5), beneath its asset's seats page: an act on a page of its own. */
 export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => `${seatsPath(slug, assetId)}/${seatId}/revoke`;
 

@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { deskSentence, inboxFor, readDeskOperator } from "@/modules/platform";
 import { deskAt, deskCardsAt } from "../../_components/offering-desk";
-import { entitiesPath } from "../../_components/operator-form";
+import { casePath, entitiesPath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
 import { Pill } from "../../_components/pill";
 import { cardClass } from "../../_components/shared";
@@ -111,7 +111,8 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
         <ul className="flex flex-col gap-2 text-sm">
           {inbox.rows.map((row) => (
             <li key={row.settlementId} className="rounded border border-neutral-300 p-3">
-              <a href={`${at}/assets/${row.assetId}?tab=mediate&case=${row.settlementId}`} className="underline underline-offset-4">
+              {/* THE CASE, A PAGE OF ITS OWN (desk chore 8a, §3.2; the reading's C1) — `?case=` is retired from the asset page. */}
+              <a href={casePath(operator.slug, row.assetId, row.settlementId)} className="underline underline-offset-4">
                 {inboxRowLine(row, now)}
               </a>
             </li>
