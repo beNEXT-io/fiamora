@@ -202,6 +202,15 @@ const ACT_LINKS = [
 const noSeatHere = sentenceFrom("../src/modules/platform/index.ts", /^export const NO_SEAT_HERE = "([^"]+)";$/m);
 /** The Inbox's sentence for nothing waiting (W3), read from its own map — `nothing:` alone is the chooser's too. */
 const inboxNothing = sentenceFrom("../src/app/o/_components/words.ts", /INBOX_WORDS = \{\n {2}nothing: "([^"]+)",$/m);
+/**
+ * THE SETTLEMENTS TAB'S WORDS (desk chore 8a, §3.3), read from their own map —
+ * `awaiting:` and `recorded:` are other maps' keys too, so each is found by
+ * its neighbour in `SETTLEMENTS_WORDS`.
+ */
+const SETTLEMENTS = {
+  awaiting: sentenceFrom("../src/app/o/_components/words.ts", /SETTLEMENTS_WORDS = \{\n {2}awaiting: "([^"]+)",$/m),
+  recorded: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}refuse: "[^"]+",\n {2}recorded: "([^"]+)",$/m),
+};
 /** The seats' and the seat link's words (W3; desk chore 6), read from their home. */
 const SEAT = {
   inviteTitle: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}inviteTitle: "([^"]+)",$/m),
@@ -875,17 +884,21 @@ try {
     let settlements = await readPage(settlementsUrl);
     assertShell(settlements, settlementsUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
     assert(
-      says(settlements, "Settlements raised by others"),
+      says(settlements, SETTLEMENTS.awaiting),
       "the ingested-settlements section did not render on the asset's Settlements tab",
     );
-    // THE FORM ITSELF, not merely the heading. A section that renders its title
-    // and no form would pass a heading check while offering the operator
-    // nothing — and would keep the action out of the unbound guard's reach,
-    // which is the whole reason this plant exists.
+    // THE ACT ITSELF, not merely the heading — A PAGE OF ITS OWN since desk
+    // chore 8a (§3.3): the tab offers *Refuse* as a link to it and mounts no
+    // form. A card that renders its title and no link would pass a heading
+    // check while offering the operator nothing — and would keep the action
+    // out of the unbound guard's reach, which is the whole reason this plant
+    // exists: the refuse page below is where `readPage` meets the form.
+    const refuseUrl = `${assetUrl}/settlements/${planted.id}/refuse`;
     assert(
-      settlements.includes('name="refuseSettlementId"'),
+      settlements.includes(`href="${refuseUrl}"`),
       "the refusal form did not render for a settlement awaiting a verdict",
     );
+    assert(!settlements.includes('name="refuseSettlementId"'), "the Settlements tab mounts the refusal's form — the act is a page of its own");
     // AND IT SAYS WHO IS ON THE LEGS IN WORDS. Both parties here are strangers,
     // which is R2's whole case; an operator must be told that rather than shown
     // a raw key.
@@ -895,15 +908,21 @@ try {
     );
     log("✓ a stranger's settlement is listed on its asset's Settlements tab, and the tab offers its refusal");
 
+    // THE REFUSE PAGE (desk chore 8a, §3.3): the form, under the guard — `readPage` runs `assertActionsUnbound`.
+    const refusePage = await readPage(refuseUrl);
+    assertShell(refusePage, refuseUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
+    assert(refusePage.includes('name="refuseSettlementId"'), "the refuse page did not render its form");
+
     // KEPT, so the stale-form window below has genuinely stale markup to post.
     // Re-reading the page would produce markup that already carries the mark,
-    // which is a different case and the easier one.
-    const beforeRefusal = settlements;
+    // which is a different case and the easier one — and, once our half is
+    // done, the page is gone (below).
+    const beforeRefusal = refusePage;
 
     // Driven as a browser drives it — the hidden fields travel from the markup,
     // the asset beside the settlement, never supplied by this harness. A test
     // that hands a form its own answer is asserting against itself.
-    const refusalDone = await submitForm(settlements, cookie, {}, settlementsUrl, {
+    const refusalDone = await submitForm(refusePage, cookie, {}, refuseUrl, {
       near: 'name="refuseSettlementId"',
     });
     assert(
@@ -936,19 +955,27 @@ try {
     // twice cannot tell whether the first press worked.
     settlements = await readPage(settlementsUrl);
     assert(
-      says(settlements, "Refusal recorded"),
+      says(settlements, SETTLEMENTS.recorded),
       "a recorded refusal is not marked on the settlement it was recorded for",
     );
     assert(
-      !settlements.includes('name="refuseSettlementId"'),
+      !settlements.includes(`href="${refuseUrl}"`),
       "the refusal form is still offered for a settlement already refused",
     );
+    // AND THE REFUSE PAGE IS GONE (desk chore 8a, §3.3): our half done, the one 404 — the operator pages' sentence.
+    {
+      const response = await fetch(`${ORIGIN}${refuseUrl}`, { headers: { cookie }, redirect: "manual" });
+      const html = await response.text();
+      assert(response.status === 404, `${refuseUrl} answered ${response.status} once our refusal was recorded`);
+      // [source: a 404] Its one sentence lives in the payload alone under `next dev`.
+      assert(sourceSays(html, ownerOrAdminOnly), `${refuseUrl} did not say its one sentence once our refusal was recorded`);
+    }
 
     // THE STALE FORM — the one window the mark cannot reach, because that
     // markup predates the fact. Driven from the EARLIER page, deliberately: a
     // form painted before the first click landed is exactly what an operator
     // holds in a second tab. It must say "already recorded" and converge.
-    const secondRefusal = await submitForm(beforeRefusal, cookie, {}, settlementsUrl, {
+    const secondRefusal = await submitForm(beforeRefusal, cookie, {}, refuseUrl, {
       near: 'name="refuseSettlementId"',
     });
     assert(
@@ -2864,32 +2891,41 @@ try {
       [assetId, email],
     );
     const [operator] = await sql(`select t.slug from tenants t join assets a on a.tenant_id = t.id where a.id = $1`, [assetId]);
-    const caseUrl = `/o/${operator.slug}/assets/${assetId}?tab=mediate&case=${planted.id}`;
+    // THE CASE, A PAGE OF ITS OWN (desk chore 8a, §3.2): beneath its asset, each act a page beneath it.
+    const caseUrl = `/o/${operator.slug}/assets/${assetId}/cases/${planted.id}`;
     const caseResponse = await fetch(`${ORIGIN}${caseUrl}`, { headers: { cookie } });
     assert(caseResponse.status === 200, `the case file returned ${caseResponse.status}`);
     const caseHtml = await caseResponse.text();
-    // THE FORM ITSELF, not merely the file: a file that rendered and offered no
-    // act would keep the action out of the guard's reach — the plant's reason.
-    assert(caseHtml.includes('name="act" value="hold"'), "the referred case's file offered no hold");
     assertActionsUnbound(caseHtml, caseUrl);
+    // THE CASE AWAITS ITS MEDIATOR, the run's owner: the menu counts it — Desk · 1 — as on every page.
+    assertShell(caseHtml, caseUrl, tenantSlug, null, { awaiting: 1, back: [MENU.entities, entityName, assetName] });
+    // THE ACT ITSELF, not merely the file: a file that rendered and offered no
+    // act would keep the action out of the guard's reach — the plant's reason.
+    // The case offers it as a link; its form is the act's own page's.
+    const holdUrl = `${caseUrl}/hold`;
+    assert(caseHtml.includes(`href="${holdUrl}"`), "the referred case's file offered no hold");
+    const holdPage = await readPage(holdUrl);
+    assertShell(holdPage, holdUrl, tenantSlug, null, { awaiting: 1, back: [MENU.entities, entityName, assetName] });
+    assert(holdPage.includes('name="act" value="hold"'), "the hold page did not render its form");
     log("✓ a referred case's file offers the act, and its forms carry their action id");
 
     // W3, ON THE DESK — WHAT AWAITS YOU, ONE CASE: the referred case is the
     // owner's to decide now, a row linking to its case file, and the menu
     // counts it on every page.
     const full = await readAwaiting();
-    assert(full.includes(`?tab=mediate&amp;case=${planted.id}`), `${deskUrl} does not list the referred case`);
+    assert(casesListedOf(full).includes(planted.id), `${deskUrl} does not list the referred case`);
     assert(!says(full, inboxNothing), `${deskUrl} says nothing is waiting beside a waiting case`);
     assertShell(full, deskUrl, tenantSlug, "desk", { awaiting: 1 });
     assertShell(await (await fetch(`${ORIGIN}${marketplacesUrl}`, { headers: { cookie } })).text(), marketplacesUrl, tenantSlug, "marketplaces", { awaiting: 1 });
     log("the Desk, one case awaiting: listed, a link to its file, and Desk · 1 on every page (W3; desk chore 3)");
 
-    // A HOLD, DRIVEN as a browser drives it: the operator, the asset, the case
-    // and the act travel from the markup; the reason and the hours are chosen.
-    const heldDone = await submitForm(caseHtml, cookie, { reasonCode: "HOLD_ESCALATED", holdHours: "2" }, caseUrl, {
+    // A HOLD, DRIVEN through its page as a browser drives it: the operator, the
+    // asset, the case and the act travel from the markup; the reason and the
+    // hours are chosen. It answers on the case page (desk chore 8a, §0.3).
+    const heldDone = await submitForm(holdPage, cookie, { reasonCode: "HOLD_ESCALATED", holdHours: "2" }, holdUrl, {
       near: 'name="act" value="hold"',
     });
-    assert(heldDone.location === `${caseUrl}&msg=held`, `holding the case redirected to ${heldDone.location}`);
+    assert(heldDone.location === `${caseUrl}?msg=held`, `holding the case redirected to ${heldDone.location}`);
     const holds = await sql(
       `select h.reason_code, h.user_id = u.id as by_issuer
          from holds h, users u where h.settlement_id = $1 and u.email = $2`,
@@ -2906,17 +2942,20 @@ try {
     assert(mediateJobs === 0, `a hold raised ${mediateJobs} mediate jobs — a hold raises nothing`);
     const afterHold = await (await fetch(`${ORIGIN}${heldDone.location}`, { headers: { cookie } })).text();
     assert(says(afterHold, "held — a note for people"), "the page did not answer the hold in its own sentence");
-    assert(says(afterHold, "held by "), "the case file does not say who holds the case");
+    assert(says(afterHold, "hold by "), "the case file does not say who holds the case");
     log("✓ a hold is recorded under the mediator's seat, raises nothing, and the file says who has it");
 
     // THE DECISION, through the real form — and then "complete the decision"
     // (addendum 3, #3), the control that renders only where a decision still
     // owes something: so the raise is made owed here, as the owner, and the
     // control is put inside the guard's reach the same way (rule 18).
-    const affirmed = await submitForm(afterHold, cookie, { reasonCode: "DECISION_REVIEWED_NO_CONCERN" }, caseUrl, {
+    const affirmUrl = `${caseUrl}/affirm`;
+    assert(afterHold.includes(`href="${affirmUrl}"`), "the held case's file offered no affirm");
+    const affirmPage = await readPage(affirmUrl);
+    const affirmed = await submitForm(affirmPage, cookie, { reasonCode: "DECISION_REVIEWED_NO_CONCERN" }, affirmUrl, {
       near: 'name="act" value="affirm"',
     });
-    assert(affirmed.location === `${caseUrl}&msg=affirmed`, `affirming the case redirected to ${affirmed.location}`);
+    assert(affirmed.location === `${caseUrl}?msg=affirmed`, `affirming the case redirected to ${affirmed.location}`);
     // DECIDED, THE CASE LEAVES WHAT AWAITS AND THE COUNT (W3): nothing is waiting again.
     // R-30 (desk chore 3, commit 0): TWO ASSERTIONS, EACH NAMED. Run 38622532731
     // attempt 2 failed the joined one and could not say which half missed; the
@@ -2937,10 +2976,13 @@ try {
     log("decided, the case leaves the Desk's queue and the count (W3; desk chore 3)");
     await sql(`delete from chain_jobs where kind = 'mediate' and settlement_id = $1`, [planted.id]);
     const owing = await (await fetch(`${ORIGIN}${caseUrl}`, { headers: { cookie } })).text();
-    assert(owing.includes('name="act" value="complete"'), "a decision that still owes its raise offered no way to complete it");
+    const completeUrl = `${caseUrl}/complete`;
+    assert(owing.includes(`href="${completeUrl}"`), "a decision that still owes its raise offered no way to complete it");
     assertActionsUnbound(owing, caseUrl);
-    const completed = await submitForm(owing, cookie, {}, caseUrl, { near: 'name="act" value="complete"' });
-    assert(completed.location === `${caseUrl}&msg=completed-affirmation`, `completing the decision redirected to ${completed.location}`);
+    const completePage = await readPage(completeUrl);
+    assert(completePage.includes('name="act" value="complete"'), "the complete page did not render its form");
+    const completed = await submitForm(completePage, cookie, {}, completeUrl, { near: 'name="act" value="complete"' });
+    assert(completed.location === `${caseUrl}?msg=completed-affirmation`, `completing the decision redirected to ${completed.location}`);
     const [{ n: raisedAgain }] = await sql(
       `select count(*)::int as n from chain_jobs where kind = 'mediate' and settlement_id = $1 and state = 'queued'`,
       [planted.id],
@@ -2948,6 +2990,23 @@ try {
     assert(raisedAgain === 1, `completing the decision raised ${raisedAgain} mediate jobs — it raises the one it owed`);
     const answered = await (await fetch(`${ORIGIN}${completed.location}`, { headers: { cookie } })).text();
     assert(answered.includes("completed: the mediator&#x27;s affirmation raised"), "the control did not answer in its own sentence");
+    // AND THE COMPLETE PAGE IS GONE (desk chore 8a, §0.2): nothing is owed — the one 404, the desk's sentence.
+    {
+      const response = await fetch(`${ORIGIN}${completeUrl}`, { headers: { cookie }, redirect: "manual" });
+      const html = await response.text();
+      assert(response.status === 404, `${completeUrl} answered ${response.status} once nothing was owed`);
+      // [source: a 404] Its one sentence lives in the payload alone under `next dev`.
+      assert(sourceSays(html, noSeatHere), `${completeUrl} did not say its one sentence once nothing was owed`);
+    }
+    // AN ACT OFF THE CLOSED LIST (desk chore 8a, §0.2): the one 404, decided before anything is read.
+    {
+      const offTheList = `${caseUrl}/bless`;
+      const response = await fetch(`${ORIGIN}${offTheList}`, { headers: { cookie }, redirect: "manual" });
+      const html = await response.text();
+      assert(response.status === 404, `${offTheList} answered ${response.status} for an act off the list`);
+      // [source: a 404] Its one sentence lives in the payload alone under `next dev`.
+      assert(sourceSays(html, noSeatHere), `${offTheList} did not say its one sentence for an act off the list`);
+    }
     assertNoServerErrors(w1Cursor, "publishing a reviewed tranche, ordering on it, holding, deciding and completing its case");
     log("✓ a decision that still owes is completed by its one control — unbound, and answered in its own sentence");
 
