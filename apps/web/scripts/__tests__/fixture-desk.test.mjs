@@ -1113,7 +1113,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     }
   });
 
-  it("7 · the four settlements — pending·platform, settled·platform, rejected·external, reverted·external — with their orders, verdicts, legs, jobs and evidence, from the fixture's clock; and of events, only W2's five (§7), from the same clock", async () => {
+  it("7 · the four settlements — pending·platform, settled·platform, rejected·external, reverted·external — with their orders, verdicts, legs, jobs and evidence, from the fixture's clock; and of events, only W2's five (§7), from the same clock; and B's burst as evidence, its four steps (desk chore 7)", async () => {
     await setUp();
     const eventsBefore = (await c1dCounts()).events;
     await c1dRun("plant");
@@ -1247,6 +1247,38 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       "ConfidentialAssets(SettlementStatusUpdated, ConfidentialAssets(MediatorAffirmed",
     );
 
+    // THE BURST, AS EVIDENCE (desk chore 7; addendum 1, A1 (i)): the four
+    // extrinsics the tokenise job submits, in the order it submits them, each
+    // recorded as the gateway records one — anchored to B's chain row and to
+    // no settlement, its block bytes in the fixture's namespace and its
+    // extrinsic the same bytes, as the settlements' are, and its clock between
+    // the row's creation and its completion.
+    const burst = (
+      await c1dOwner.query(
+        `select e.step, e.block_number::text as block, e.settlement_id, e.events,
+                octet_length(e.block_hash) as width, encode(substring(e.block_hash from 1 for 4), 'hex') as head,
+                e.extrinsic_hash = e.block_hash as extrinsic_is_block,
+                e.observed_at > a.created_at and e.observed_at <= a.completed_at as within
+           from chain_evidence e join chain_assets a on a.id = e.chain_asset_id
+          where e.chain_asset_id = $1
+          order by e.block_number`,
+        [asset.id],
+      )
+    ).rows;
+    expect(burst.map((row) => row.step)).toEqual(["register_accounts", "create_asset", "register_account_assets", "mint_asset"]);
+    // BELOW THE SETTLEMENTS' FIRST BLOCK (1001): the burst came before anything on B could settle.
+    expect(burst.map((row) => row.block)).toEqual(["997", "998", "999", "1000"]);
+    // The pallet's event in each, where the gateway's line carries it — between the fee's withdrawal and its deposit.
+    expect(burst.map((row) => row.events.split(", ")[1])).toEqual([
+      "ConfidentialAssets(AccountRegistered",
+      "ConfidentialAssets(AssetCreated",
+      "ConfidentialAssets(AccountAssetRegistered",
+      "ConfidentialAssets(AssetMinted",
+    ]);
+    for (const row of burst) {
+      expect(row).toMatchObject({ settlement_id: null, width: 32, head: C1D.idPrefix, extrinsic_is_block: true, within: true });
+    }
+
     // EVERY CLOCK FROM T0 — nothing in the layer took `now()`.
     const late = await c1dOwner.query(
       `select count(*)::int as n from (
@@ -1258,6 +1290,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
          union all select created_at from chain_jobs where settlement_id = any($2::uuid[])
          union all select created_at from chain_evidence where settlement_id = any($2::uuid[])
          union all select observed_at from chain_evidence where settlement_id = any($2::uuid[])
+         union all select created_at from chain_evidence where chain_asset_id = $1
+         union all select observed_at from chain_evidence where chain_asset_id = $1
          union all select created_at from offerings where asset_id = $3
          union all select o.created_at from orders o join offerings f on f.id = o.offering_id where f.asset_id = $3
        ) as clocks where created_at >= $4::timestamptz`,
@@ -1387,6 +1421,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // AND W2's (commit 9, declared, §7): Priya's row and her attestation, and
     // the five events the layer writes — on its settlements', its order's, its
     // offering's and B's streams.
+    // AND DESK CHORE 7's (addendum 1, A1 (i)): B's burst, four evidence rows
+    // anchored to its chain row — 24 of the settlements' and 4 of the burst's.
     expect(swept.removed).toEqual({
       exceptions: 1,
       attestations: 1,
@@ -1395,7 +1431,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       referrals: 4,
       ledger_entries: 10,
       ledger_accounts: 1,
-      chain_evidence: 24,
+      chain_evidence: 28,
       chain_jobs: 17,
       chain_settlement_legs: 8,
       chain_settlements: 8,

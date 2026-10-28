@@ -10,7 +10,7 @@ import { deskAt } from "../../_components/offering-desk";
 import { newRulesetPath, offeringPath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
 import { Pill } from "../../_components/pill";
-import { Banner, actionClass, bannerFor, emptyClass, issuanceSearchParams } from "../../_components/shared";
+import { Banner, actionClass, bannerFor, cardClass, emptyClass, issuanceSearchParams } from "../../_components/shared";
 import { ISSUER_WORDS } from "../../_components/words";
 import { archiveVersion, unarchiveVersion } from "./actions";
 
@@ -81,7 +81,8 @@ export default async function RulesetsPage({
           {rulesets.map((ruleset) => {
             const pins = pinned.get(ruleset.version) ?? [];
             return (
-              <li key={ruleset.version} id={ruleset.version} className="flex flex-col gap-2 rounded border border-neutral-300 p-3">
+              // A CARD AT THE ONE MEASURE (desk chore 7, §3.5): each version an entry of the library, drawn as the desk draws a card.
+              <li key={ruleset.version} id={ruleset.version} className={cardClass}>
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <Pill word={ruleset.status} />
                   {/* Label before version: choosing between two dates is meaningless, between two policies a decision. */}

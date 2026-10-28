@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-6/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-7/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -160,6 +160,18 @@
  * (`events` is append-only), so once photographed it is withdrawn through
  * its own page, as an owner withdraws one: nothing pending is left for the
  * owner's Desk to count, and the chain run's first picture asks.
+ * FROM DESK CHORE 7, CUMULATIVE INTO `docs/gates/desk-chore-7/`: every
+ * picture re-taken under `Card`'s one measure (R-35) and every Overview in
+ * its new cards — the row of Seats and ON CHAIN, then TERMS beneath it; the
+ * chain panel, the Tokenize form, the denomination line and *Rulesets in
+ * use* gone from it. The chore's own, `dc7-…`: A's Overview not tokenised,
+ * *Tokenize* a link in the card's head (was dc6-01); B's Tokenize page; C's
+ * Overview in flight, planted for its picture and gone after; B's Overview as
+ * Priya, the Terms card with nothing pinned (was dc6-02) — and on the chain
+ * run B's Overview as Martin and as Priya (was dc4-15, dc4-21), B's
+ * evidence page with the fixture's burst, and B's card when something needs a
+ * person: a disagreeing supply and a stopped worker, planted for its picture
+ * and put back after it.
  * FROM C3, THE CHAIN RUN CARRIES THE AUDIT: Priya, B's auditor, on B's Audit
  * tab — the fixture's thinness read as its seven exceptions (the register
  * short of the settlements by 200, five evidence steps missing, the sender's
@@ -247,13 +259,27 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-6", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-7", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
 
 /** C1a's refusal picture, which C1b re-took byte for byte. A drift is printed, not hidden. */
 const REFUSAL_SUM_C1A = "c1e48592b2736cc65c9b403defa3361f547053bb3bc737abcef35cb024ffb1bc";
+
+/**
+ * A CARD'S ONE MEASURE, READ FROM ITS ONE HOME (desk chore 7, R-35; addendum 1,
+ * A8): `cardClass` in `shared.tsx`, never retyped here (rule 15). Every reader
+ * of it renders the constant whole, so a page whose markup carries
+ * `class="<cardClass>"` shows a box at the measure — and the run counts the
+ * pictures that do, rather than a person counting by eye.
+ */
+const CARD_CLASS = (() => {
+  const shared = readFileSync(path.resolve(import.meta.dirname, "..", "src", "app", "o", "_components", "shared.tsx"), "utf8");
+  const found = /^export const cardClass = "([^"]+)";$/m.exec(shared);
+  assert(found, "shared.tsx exports no cardClass — the measure has moved, and this count with it");
+  return found[1];
+})();
 
 const REFUSAL = ["You hold no seat here."];
 /** The operator's own pages' one refusal (desk chore 1, §4.3), as the order has it. */
@@ -326,13 +352,27 @@ const TERMS = (status, price, tokens, ruleset, mediator) => [
   "mediator",
   mediator,
 ];
-/** The fixture's one ruleset as the library labels it (C1a), and the line *Rulesets in use* gives it on A (desk chore 4). */
+/** The fixture's one ruleset as the library labels it (C1a). */
 const LABEL = "Halford Demo — professional investors in GB";
-const IN_USE_A = `${LABEL} · ${VERSION} — ${TRANCHE}`;
-/** The Overview's Tokenize form, as `body`'s text reads it: its word, the whole supply shown — never typed (ruling 21) — and its button. */
-const TOKENIZE = (supply) => ["Tokenize", supply, "tokens", "Tokenize"];
-/** The asset's denomination on its Overview (desk chore 4, addendum 3) — every fixture asset in the default. */
-const DENOMINATED = "Denominated in GBP (£) — the currency every offering of this asset must be priced in";
+/**
+ * THE ON CHAIN CARD (desk chore 7, §3.1), as `body`'s text reads it: its
+ * title; its aside where it has one — the owner's *Tokenize*, the burst's own
+ * word, the block it is as of; each row's key and its value; and *The
+ * evidence ›* beneath them where the asset is on chain.
+ */
+const ON_CHAIN = (aside, rows, evidence = false) => ["On chain", ...(aside === null ? [] : [aside]), ...rows.flat(), ...(evidence ? ["The evidence ›"] : [])];
+/** The card's one row where the asset is not on chain. */
+const NOT_ON_CHAIN = [["chain asset", "not tokenised"]];
+/**
+ * THE ASSET'S TERMS CARD (desk chore 7, §3.3) — not an offering's, `TERMS` above — as `body`'s text reads it:
+ * *denominated in* the asset's own currency; *rules*, each pinned version's
+ * label and version on one line and what it applies to beneath; *units*, the
+ * one sentence. Every fixture asset is in the default.
+ */
+const ASSET_TERMS = (rules, denominated = "GBP (£)") => ["Terms", "denominated in", denominated, "rules", ...rules, "units", "whole tokens — no fractions"];
+/** A version the fixture's offering pins, as the *rules* row reads it. */
+const RULE = (offerings) => [`${LABEL} version ${VERSION}`, `applies to ${offerings} — who may invest, and how much, on every subscription`];
+const NONE_PINNED = ["none yet — pinned when an offering is published"];
 const SIGN_OUT = "Sign out";
 
 const A = "Walkthrough Ordinaries";
@@ -545,6 +585,50 @@ async function unplantQuiet() {
   });
 }
 
+/**
+ * C IN FLIGHT, FOR ITS ONE PICTURE (desk chore 7, dc7-06): a chain row for
+ * Cinecity Fund units with no on-chain id — a burst between the gateway taking
+ * the job and `create_asset` confirming: the columns `reconcile.rs` inserts
+ * when it takes the job, at the state its update leaves while `create_asset`
+ * is unconfirmed — in the fixture's id namespace, and deleted as soon as the picture is
+ * taken, its absence then checked BROADER THAN THE DELETE (rule 10): by its
+ * id, its code and its asset. Its id is in the fixture's chain-asset group
+ * (`0010`, where B's row is `01`), as QUIET's is in the assets' (rule 27). No
+ * on-chain id, so nothing a gateway could read (R-6), and nothing the
+ * fixture's guard would call foreign.
+ */
+const IN_FLIGHT = { id: "de5cf1a7-0010-4000-8000-0000000000c7", code: "DC7INFLIGHT", state: "creating" };
+
+async function plantInFlight() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `select a.tenant_id, a.id, a.total_supply::text as supply
+         from assets a join tenants t on t.id = a.tenant_id
+        where t.slug = 'abc-fintech' and a.name = $1`,
+      [C],
+    );
+    assert(rows.length === 1, `no single ${C} at abc-fintech to put in flight — is the fixture planted?`);
+    await client.query(
+      `insert into chain_assets (id, tenant_id, asset_id, code, decimals, supply, burst_state) values ($1, $2, $3, $4, 0, $5, $6)`,
+      [IN_FLIGHT.id, rows[0].tenant_id, rows[0].id, IN_FLIGHT.code, rows[0].supply, IN_FLIGHT.state],
+    );
+  });
+  log(`planted ${C} in flight — a chain row, ${IN_FLIGHT.state}, no id — for its one picture`);
+}
+
+/** Deletes the chain row planted on C by its id, then asks for one by its id, its code OR its asset — broader than the delete. Returns the rows the delete took. */
+async function unplantInFlight() {
+  return withDatabase(async (client) => {
+    const { rowCount } = await client.query(`delete from chain_assets where id = $1`, [IN_FLIGHT.id]);
+    const { rows } = await client.query(
+      `select ca.id from chain_assets ca join assets a on a.id = ca.asset_id where ca.id = $1 or ca.code = $2 or a.name = $3`,
+      [IN_FLIGHT.id, IN_FLIGHT.code, C],
+    );
+    assert(rows.length === 0, `the chain row planted on ${C} outlived its picture: ${rows.length} row(s) by its id, its code or its asset`);
+    return rowCount ?? 0;
+  });
+}
+
 // One address nobody has used: the stranger of C1b's click 7.
 const STRANGER = `stranger-${randomUUID().slice(0, 6)}@halford.demo`;
 // One address an invitation is minted to in the run (desk chore 4): nobody's, so nothing is redeemed.
@@ -746,13 +830,17 @@ const PEOPLE = [
       // in use, none on the demo's database, where B has no live offering.
       // DESK CHORE 6 (was `dc4-08-priya-asset-b-overview-entity-less`): the
       // brief's dc6-02 — the Seats card as a seat holder reads it, her own row
-      // *· you* and *All seats* to the same page; the right cell empty for her.
+      // *· you* and *All seats* to the same page.
+      // DESK CHORE 7 (was `dc6-02-priya-asset-b-overview-all-seats`): the
+      // brief's dc7-08 — the Terms card with nothing pinned, B's one offering a
+      // draft; in the right cell the On chain card, B not on chain on the
+      // demo's database and a seat offered no Tokenize.
       {
-        name: "dc6-02-priya-asset-b-overview-all-seats",
+        name: "dc7-08-priya-asset-b-overview-terms-none-pinned",
         path: at("halford-demo", "B"),
         status: 200,
-        says: [...PRIYA_AT_HALFORD(), B, B_LINE, ...TABS.priyaOnB, ...SEATS_B_PRIYA, DENOMINATED, "Rulesets in use", "none yet"],
-        never: [...ABC_ASSETS, "Legal entities", "Breadcrumb", 'name="tokenizeAssetId"', "Manage seats"],
+        says: [...PRIYA_AT_HALFORD(), B, B_LINE, ...TABS.priyaOnB, ...SEATS_B_PRIYA, ...ON_CHAIN(null, NOT_ON_CHAIN), ...ASSET_TERMS(NONE_PINNED)],
+        never: [...ABC_ASSETS, "Legal entities", "Breadcrumb", 'name="tokenizeAssetId"', "Manage seats", "/tokenize"],
         learn: (html, where) => {
           const href = `${at("halford-demo", "B")()}/seats`;
           assert(anchorsOf(html).some(([h, t]) => h === href && t === "All seats"), `${where}: no link "All seats" to ${href}`);
@@ -904,17 +992,23 @@ const PEOPLE = [
       // the brief's dc6-01 — the row of two, the SEATS CARD on the left (his
       // own row *· you*, *Manage seats* to the seats page) and Tokenize on the
       // right; no seat's form left on the page.
+      // DESK CHORE 7 (was `dc6-01-martin-asset-a-overview-seats-card`): the
+      // brief's dc7-04 — A not on chain: the On chain card's one row and, in
+      // its head, *Tokenize*, a link to the act's own page; the Terms card
+      // beneath the row, the fixture's one pin a link to its entry in the
+      // library. No form on the Overview.
       {
-        name: "dc6-01-martin-asset-a-overview-seats-card",
+        name: "dc7-04-martin-asset-a-overview-not-tokenised",
         path: at("halford-demo", "A"),
         status: 200,
-        says: [...MARTIN_ON_A(), ...SEATS_A_MARTIN, ...TOKENIZE("5,000"), DENOMINATED, "Rulesets in use", IN_USE_A],
-        htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"', 'name="tokenizeAssetId"'],
-        anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_A]],
-        never: [...ABC_ONLY, "Chain asset id", "/issuance", /name="act" value="(?:invite|withdraw|revoke)"/],
+        says: [...MARTIN_ON_A(), ...SEATS_A_MARTIN, ...ON_CHAIN("Tokenize", NOT_ON_CHAIN), ...ASSET_TERMS(RULE(TRANCHE))],
+        htmlIncludes: ['href="/o/halford-demo/entities" aria-current="true"'],
+        anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, LABEL]],
+        never: [...ABC_ONLY, "/issuance", 'name="tokenizeAssetId"', /name="act" value="(?:invite|withdraw|revoke)"/],
         learn: (html, where) => {
-          const href = `${at("halford-demo", "A")()}/seats`;
-          assert(anchorsOf(html).some(([h, t]) => h === href && t === "Manage seats"), `${where}: no link "Manage seats" to ${href}`);
+          const asset = at("halford-demo", "A")();
+          assert(anchorsOf(html).some(([h, t]) => h === `${asset}/seats` && t === "Manage seats"), `${where}: no link "Manage seats" to ${asset}/seats`);
+          assert(anchorsOf(html).some(([h, t]) => h === `${asset}/tokenize` && t === "Tokenize"), `${where}: no link "Tokenize" to ${asset}/tokenize`);
         },
       },
       // A's Offerings tab, A TABLE (desk chore 5; was `dc4-05-martin-asset-a-offerings`,
@@ -1024,7 +1118,7 @@ const PEOPLE = [
           "£1.50 – £1,500.00",
           `pinned by ${TRANCHE} · ${A}`,
         ],
-        // THE ENTRY IS AN ANCHOR, the Overview's Rulesets in use its way in.
+        // THE ENTRY IS AN ANCHOR, the Overview's Terms card its way in (desk chore 7; Rulesets in use before it).
         htmlIncludes: [`id="${VERSION}"`],
         never: [...ABC_ONLY, "Breadcrumb", "not yet pinned"],
         anchorsInclude: [["/o/halford-demo/rulesets/new", "Compile a ruleset"]],
@@ -1154,6 +1248,35 @@ const PEOPLE = [
           assert(cancel?.[0] === `${at("halford-demo", "B")()}/seats`, `${where}: Cancel leads to ${cancel?.[0]}, not B's seats page`);
         },
       },
+      // DESK CHORE 7 — TOKENIZE, A PAGE OF ITS OWN (the brief's dc7-05; §3.4):
+      // B not on chain on the demo's database. The crumb to the asset, the
+      // heading naming it, the sentence that says what tokenizing does and that
+      // it cannot be undone, the record in its card, the button with the
+      // supply in it, Cancel. Read, never pressed: a post would queue a burst.
+      {
+        name: "dc7-05-martin-asset-b-tokenize-page",
+        path: () => `${at("halford-demo", "B")()}/tokenize`,
+        status: 200,
+        says: [
+          ...MARTIN_AT_HALFORD(),
+          CRUMB(RIVERSIDE, B),
+          `Tokenize ${B}`,
+          `Tokenizing creates ${B} on the chain with its whole supply of 1,000 tokens — four extrinsics in one burst, each recorded as evidence as it confirms. It cannot be undone.`,
+          "The asset",
+          "asset",
+          B,
+          "entity",
+          RIVERSIDE,
+          "supply",
+          "1,000 tokens",
+          "denominated in",
+          "GBP (£)",
+          "Tokenize 1,000 tokens",
+          "Cancel",
+        ],
+        htmlIncludes: ['name="tokenizeAssetId"'],
+        never: ABC_ONLY,
+      },
       // DESK CHORE 6 — AN ASSET NOBODY HOLDS A SEAT ON (the brief's dc6-09):
       // its Overview's card says *No seats yet.*, its link still the owner's
       // *Manage seats*; Tokenize on the right, the whole supply shown. Planted
@@ -1179,13 +1302,12 @@ const PEOPLE = [
           "Mediate · no seat",
           "Audit · no seat",
           ...SEATS_CARD("Manage seats", "No seats yet."),
-          ...TOKENIZE("300"),
-          DENOMINATED,
-          "Rulesets in use",
-          "none yet",
+          // DESK CHORE 7: the On chain card, not on chain, *Tokenize* in its head; the Terms card, nothing pinned.
+          ...ON_CHAIN("Tokenize", NOT_ON_CHAIN),
+          ...ASSET_TERMS(NONE_PINNED),
         ],
-        htmlIncludes: ['name="tokenizeAssetId"'],
-        never: ABC_ONLY,
+        htmlIncludes: [`href="/o/halford-demo/assets/${QUIET.id}/tokenize"`],
+        never: [...ABC_ONLY, 'name="tokenizeAssetId"'],
       },
       // DESK CHORE 6 — A'S SEATS PAGE AFTER AN INVITE (the brief's dc6-05),
       // minted THROUGH ITS FORM as a person mints one — the address typed, a
@@ -1240,8 +1362,8 @@ const PEOPLE = [
       // DESK CHORE 4 — TOM'S OVERVIEW (the order §8): every reader's first tab,
       // and the page opens on it. The tabs by his standing — the issuer's and
       // the operator's ghosts saying why, Mediate a ghost, Audit his — no
-      // Tokenize (he is not the operator), and Rulesets in use as words alone:
-      // the library is the operator's, and would refuse him.
+      // Tokenize (he is not the operator), and the Terms card's rules as words
+      // alone (desk chore 7): the library is the operator's, and would refuse him.
       // DESK CHORE 5 (was `dc4-12-tom-asset-a-overview`): the brief's dc5-10, his ghosts without counts.
       {
         name: "dc5-10-tom-asset-a-ghosts",
@@ -1253,11 +1375,10 @@ const PEOPLE = [
           A_LINE,
           ...TABS.tomOnA,
           ...SEATS_A_TOM,
-          DENOMINATED,
-          "Rulesets in use",
-          IN_USE_A,
+          ...ON_CHAIN(null, NOT_ON_CHAIN),
+          ...ASSET_TERMS(RULE(TRANCHE)),
         ],
-        never: [...ABC_ONLY, "Riverside", 'name="tokenizeAssetId"', `/rulesets#${VERSION}`, "Breadcrumb"],
+        never: [...ABC_ONLY, "Riverside", 'name="tokenizeAssetId"', `/rulesets#${VERSION}`, "/tokenize", "Breadcrumb"],
       },
       // C3 — A's Audit, by its link (the page opens on Overview since desk chore
       // 4): not tokenised on the platform layer (A's real register is the
@@ -1283,7 +1404,7 @@ const PEOPLE = [
         name: "13-tom-asset-a-mediate-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=mediate`,
         status: 200,
-        contains: [A_LINE, "Mediate · no seat", ROW("Tom R. · you", "auditor"), DENOMINATED, "Rulesets in use"],
+        contains: [A_LINE, "Mediate · no seat", ROW("Tom R. · you", "auditor"), "On chain", "whole tokens — no fractions"],
         never: [...ABC_ONLY, "Riverside", LEAD, QUEUE, "not held", "Case file", CAP_TABLE],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
@@ -1345,8 +1466,9 @@ const PEOPLE = [
     shots: [
       // Click 7 — the page opens by his membership, on Overview: no seats, and
       // from desk chore 4 the operator's four tabs his by owning ABC (§0.2) —
-      // Mediate and Audit ghosts by their seats — the Tokenize form, C not on
-      // chain, and Rulesets in use. The sentence that named his gap retired with it.
+      // Mediate and Audit ghosts by their seats — the On chain card, C not on
+      // chain and *Tokenize* in its head, and the Terms card (desk chore 7).
+      // The sentence that named his gap retired with it.
       {
         name: "07-ade-asset-c-member-no-seat",
         path: at("abc-fintech", "C"),
@@ -1359,13 +1481,39 @@ const PEOPLE = [
           ...TABS.adeOnC,
           // DESK CHORE 6: the strip's three states are the seats page's (dc6-03); here the card, *Manage seats* his by owning ABC.
           ...SEATS_C_ADE,
-          ...TOKENIZE("100,000"),
-          DENOMINATED,
-          "Rulesets in use",
-          "none yet",
+          ...ON_CHAIN("Tokenize", NOT_ON_CHAIN),
+          ...ASSET_TERMS(NONE_PINNED),
         ],
-        htmlIncludes: ['name="tokenizeAssetId"'],
-        never: HALFORD_ONLY,
+        htmlIncludes: ['/tokenize"'],
+        never: [...HALFORD_ONLY, 'name="tokenizeAssetId"'],
+      },
+      // DESK CHORE 7 — THE ON CHAIN CARD IN FLIGHT (the brief's dc7-06;
+      // addendum 1, A6): C planted in flight for its picture — a chain row,
+      // creating, no id, as the gateway writes one — and gone after it. The
+      // burst's own word in the card's head, and, since no worker has ever
+      // reported on this database, that too, in amber: a stopped worker
+      // mid-burst needs a person. No Tokenize, no link to the evidence.
+      {
+        name: "dc7-06-ade-asset-c-overview-in-flight",
+        path: at("abc-fintech", "C"),
+        before: plantInFlight,
+        after: async () => {
+          const removed = await unplantInFlight();
+          assert(removed === 1, `the chain row planted on ${C} was not the one row removed after its picture: ${removed}`);
+          log(`✓ the chain row planted on ${C} deleted after its picture, and asked for by its id, its code and its asset: gone`);
+        },
+        status: 200,
+        says: [
+          ...ADE_AT_ABC,
+          CRUMB(CINECITY),
+          C,
+          C_LINE,
+          ...TABS.adeOnC,
+          ...SEATS_C_ADE,
+          ...ON_CHAIN("tokenizing — creating · no worker has reported yet", NOT_ON_CHAIN),
+          ...ASSET_TERMS(NONE_PINNED),
+        ],
+        never: [...HALFORD_ONLY, 'name="tokenizeAssetId"', "/tokenize", "/evidence"],
       },
       // W3's OWNER'S INBOX AT ABC, ON THE DESK SINCE DESK CHORE 3 (was
       // `w3-02-ade-inbox`): nothing waiting, the fixture's invitation under its
@@ -1532,10 +1680,121 @@ const ORDER_TITLE = "[\\d,]+ tokens? · \\d+ [A-Z][a-z]{2} \\d{4}";
 const PRIYA_ON_B = [...PRIYA_AT_HALFORD(2), B, B_CHAIN_LINE, ...TABS.priyaOnB];
 /** B's head as its owner reads it on the chain layer (desk chore 4): Desk · 2, B's ancestors as its crumb, its name, its card line, the tabs. */
 const MARTIN_ON_B = [...MARTIN_AT_HALFORD(2), CRUMB(RIVERSIDE), B, B_CHAIN_LINE, ...TABS.martinOnB];
-/** The chain panel's headings and its agreement (C48), on the Overview since desk chore 4 — the operator's and a seat's alike. */
-const PANEL = ["IDENTITY", "Chain asset id", "SUPPLY, TWICE", "the domain and the chain agree", "THE BURST, AS EVIDENCE", "KEYS AND SEATS", "SERVICE HEALTH", "SETTLEMENTS"];
-/** B's one live offering's version under *Rulesets in use* — the draft tranche pins one too, and a draft is not in use. */
-const IN_USE_B = `${LABEL} · ${VERSION} — ${W1_OFFERING}`;
+/**
+ * B ON CHAIN, ITS ON CHAIN CARD AS THE FIXTURE'S DATA READS (desk chore 7;
+ * addendum 1, A1 (ii)) — the operator's and a seat's alike. The fixture's
+ * chain layer writes no service status, so no worker has reported; and its
+ * rejected external's revert job failed three times — W2's open exception,
+ * which the audit pictures stand on — so one job fails in the operator's
+ * queue. The card speaks, in amber, as it should. The burst completed at the
+ * fixture's clock; the chain agrees on the supply; the six settlements of
+ * B's orders.
+ */
+const B_ON_CHAIN = ON_CHAIN(
+  "no worker has reported yet · 1 job failing in the operator's queue",
+  [
+    ["chain asset", /^#\d+ · RIVERB$/],
+    ["supply", "1,000 tokens · the chain agrees"],
+    ["burst", "complete · 29 Sep 2026, 10:01 UTC"],
+    ["settlements", "6 · 2 settled · 3 pending · 1 reverted"],
+  ],
+  true,
+);
+
+/**
+ * B'S CARD WHEN SOMETHING NEEDS A PERSON, FOR ITS ONE PICTURE (desk chore 7,
+ * dc7-07; addendum 1, A1 (iii)), planted as `dc6-09` plants QUIET: B's chain
+ * row made to read back a supply the domain disagrees with, and a worker that
+ * reported and then stopped — its heartbeat FIFTEEN MINUTES OLD, past the
+ * card's 120 s and past the ten minutes under which the fixture's guard and
+ * the harness refuse, so a leftover could never refuse either. Both are put
+ * back as soon as the picture is taken — the supply by the row's id, the
+ * worker's row by its instance — and asked for BROADER THAN THE PUT-BACK
+ * (rule 10). A leftover of an interrupted run is put right at the start.
+ *
+ * ONLY ON THE FIXTURE'S OWN B: the watcher bounds its search by each chain
+ * row's read-back supply, so a disagreement planted where a gateway reads the
+ * table is a hazard, not a picture. The plant refuses unless B's chain row is
+ * the fixture's, by its fixed id, and no other asset holds an on-chain id —
+ * the fixture's fifth refusal's own question — besides the harness's refusal
+ * of a live gateway that this run has already passed.
+ */
+const EXCEPTION = { chainRow: "de5cf1a7-0010-4000-8000-000000000001", code: "RIVERB", instance: "shots-dc7-07", block: "2000", reported: "900", minutes: 15 };
+/** The aside, the block it is as of and each finding; the supply row its finding — amber, both. */
+const B_EXCEPTION = ON_CHAIN(
+  `as of block 2,000 · 1 job failing in the operator's queue · no pulse for ${EXCEPTION.minutes} min — is chain-gateway serve running?`,
+  [
+    ["chain asset", /^#\d+ · RIVERB$/],
+    ["supply", "1,000 — the chain reports 900 · a finding: investigate before relying on either number"],
+    ["burst", "complete · 29 Sep 2026, 10:01 UTC"],
+    ["settlements", "6 · 2 settled · 3 pending · 1 reverted"],
+  ],
+  true,
+);
+
+/**
+ * B'S EVIDENCE PAGE AS THE FIXTURE'S CHAIN LAYER READS (desk chore 7, dc7-03;
+ * addendum 1, A1 (i)): a burst step is its name, its block, the block's hash
+ * beneath it, its clock, then its extrinsic and the link to Subscan on one
+ * line — `body`'s text reads the table's stacked cells so; the fixture's
+ * hashes open with its prefix and end with the block. Its events, a line each
+ * beneath the table.
+ */
+const BURST_STEP = (step, block, tail, observed) => [step, block, `block hash 0xde5cf1a7…${tail}`, observed, ROW(`0xde5cf1a7…${tail}`, "subscan")];
+const BURST_EVENTS = (step, event) =>
+  `${step} · Balances(Withdraw, ConfidentialAssets(${event}, Balances(Deposit, TransactionPayment(TransactionFeePaid, System(ExtrinsicSuccess`;
+/** A key's fingerprint, its first four bytes and its last three — read from the fixture's rows, never typed. */
+const KEY = /^0x[0-9a-f]{8}…[0-9a-f]{6}$/;
+/**
+ * A settlement's row: its stored word, the chain's word — blank, since the
+ * fixture's settlements carry no chain status, and the column says nothing
+ * before one — its order and its reference, each as the column shortens it.
+ * The fixture's ids and references differ only in their middles, so every
+ * row's short forms read alike.
+ */
+const EVIDENCE_SETTLEMENT = (status) => ROW(status, "", "de5cf1a7", "0xde5cf1a7…000000");
+
+async function plantException() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `select (select count(*) from chain_assets where id = $1 and code = $2)::int as ours,
+              (select count(*) from chain_assets where on_chain_asset_id is not null and id <> $1)::int as others`,
+      [EXCEPTION.chainRow, EXCEPTION.code],
+    );
+    assert(rows[0].ours === 1, `the chain row of ${B} is not the fixture's ${EXCEPTION.chainRow} — is the fixture's chain layer planted?`);
+    assert(rows[0].others === 0, `${rows[0].others} other asset(s) hold an on-chain id here, so a gateway uses this database — no disagreement is planted where one reads it`);
+    await client.query(`update chain_assets set chain_total_supply = $2 where id = $1`, [EXCEPTION.chainRow, EXCEPTION.reported]);
+    await client.query(
+      `insert into chain_service_status (instance, last_synced_block, root_matches, heartbeat_at, updated_at)
+       values ($1, $2, true, now() - make_interval(mins => $3), now() - make_interval(mins => $3))`,
+      [EXCEPTION.instance, EXCEPTION.block, EXCEPTION.minutes],
+    );
+  });
+  log(`planted the exception on ${B} — the chain reading back ${EXCEPTION.reported}, a worker's heartbeat ${EXCEPTION.minutes} min old — for its one picture`);
+}
+
+/**
+ * Puts B's supply back by its row's id and deletes the worker's row by its
+ * instance; then asks for a disagreeing row of B's by its id, its code or its
+ * asset, and for a worker's row by its instance or its block — broader than
+ * the put-back. Returns what was put right.
+ */
+async function unplantException() {
+  return withDatabase(async (client) => {
+    const supply =
+      (await client.query(`update chain_assets set chain_total_supply = supply where id = $1 and chain_total_supply is distinct from supply`, [EXCEPTION.chainRow]))
+        .rowCount ?? 0;
+    const worker = (await client.query(`delete from chain_service_status where instance = $1`, [EXCEPTION.instance])).rowCount ?? 0;
+    const { rows } = await client.query(
+      `select (select count(*) from chain_assets ca join assets a on a.id = ca.asset_id
+                where (ca.id = $1 or ca.code = $2 or a.name = $3) and ca.chain_total_supply is distinct from ca.supply)::int as supply,
+              (select count(*) from chain_service_status where instance = $4 or last_synced_block = $5)::int as worker`,
+      [EXCEPTION.chainRow, EXCEPTION.code, B, EXCEPTION.instance, EXCEPTION.block],
+    );
+    assert(rows[0].supply === 0 && rows[0].worker === 0, `the exception planted on ${B} outlived its picture: ${JSON.stringify(rows[0])}`);
+    return { supply, worker };
+  });
+}
 /** An order's row on B's Orders tab, a table's (desk chore 5, §3.7): placed, the offering, the investor, the tokens, the amount as the page prints it — a literal, never built here — the stored word. */
 const ORDER_ROW = (offering, tokens, amount, status) => ROW("29 Sep 2026", offering, "tom@halford.demo", `${tokens}`, amount, status);
 /** The same order on its offering's own page, which has no Offering column. */
@@ -1598,21 +1857,94 @@ const CHAIN_PEOPLE = [
         name: "07-martin-asset-a-audit-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=audit`,
         status: 200,
-        contains: [A_LINE, ...OWNER_TABS(1, 0), "Mediate", "Audit · no seat", ROW("Martin H. · you", "issuer · mediator"), DENOMINATED, "Rulesets in use"],
+        contains: [A_LINE, ...OWNER_TABS(1, 0), "Mediate", "Audit · no seat", ROW("Martin H. · you", "issuer · mediator"), "not tokenised", "whole tokens — no fractions"],
         never: [...ABC_ONLY, CAP_TABLE, "Supply check"],
       },
-      // DESK CHORE 4 — B'S OVERVIEW ON THE CHAIN LAYER: the chain panel the
-      // Issue tab carried (C48), no Tokenize — B is on chain — and Rulesets in
-      // use, each version a link to its entry in the library. From desk chore
-      // 6 the panel stands in the right cell, beside the Seats card.
+      // DESK CHORE 7 (was `dc4-15-martin-asset-b-overview-panel`): the brief's
+      // dc7-01 — B on chain: the row of the Seats card and the On chain card,
+      // its four rows and the link to the evidence, its aside speaking as the
+      // fixture's data reads (A1 (ii)); the Terms card beneath, W1's live
+      // offering's pin a link to its entry in the library. No Tokenize: B is on
+      // chain.
       {
-        name: "dc4-15-martin-asset-b-overview-panel",
+        name: "dc7-01-martin-asset-b-overview-on-chain",
         path: at("halford-demo", "B"),
         status: 200,
-        startsWith: [...MARTIN_ON_B, ...SEATS_B_MARTIN],
-        contains: [...PANEL, DENOMINATED, "Rulesets in use", IN_USE_B],
-        anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, IN_USE_B]],
-        never: [...ABC_ONLY, 'name="tokenizeAssetId"'],
+        startsWith: [...MARTIN_ON_B, ...SEATS_B_MARTIN, ...B_ON_CHAIN, ...ASSET_TERMS(RULE(W1_OFFERING))],
+        anchorsInclude: [[`/o/halford-demo/rulesets#${VERSION}`, LABEL]],
+        never: [...ABC_ONLY, 'name="tokenizeAssetId"', "/tokenize"],
+        learn: (html, where) => {
+          const href = `${at("halford-demo", "B")()}/evidence`;
+          assert(anchorsOf(html).some(([h, t]) => h === href && t === "The evidence ›"), `${where}: no link "The evidence ›" to ${href}`);
+        },
+      },
+      // DESK CHORE 7 — THE EVIDENCE, A PAGE OF ITS OWN (the brief's dc7-03;
+      // §3.2; addendum 1, A1 (i), A3, §B): what the chain recorded for B, by
+      // the card's link — the crumb to B, the heading naming it, the sentence;
+      // the burst, the fixture's four steps as the drawn table, each line of
+      // its events beneath; the keys, seats and service health; B's
+      // settlements, a row each.
+      {
+        name: "dc7-03-martin-asset-b-evidence",
+        path: () => `${at("halford-demo", "B")()}/evidence`,
+        status: 200,
+        says: [
+          ...MARTIN_AT_HALFORD(2),
+          CRUMB(RIVERSIDE, B),
+          `The evidence for ${B}`,
+          "What the chain recorded for this asset, with full precision, beside what this desk recorded — open any block on Subscan to compare the two.",
+          "The burst",
+          ROW("Step", "Block", "First observed", "Extrinsic"),
+          ...BURST_STEP("register_accounts", "997", "0003e5", "2026-09-29T10:00:15Z"),
+          ...BURST_STEP("create_asset", "998", "0003e6", "2026-09-29T10:00:30Z"),
+          ...BURST_STEP("register_account_assets", "999", "0003e7", "2026-09-29T10:00:45Z"),
+          ...BURST_STEP("mint_asset", "1,000", "0003e8", "2026-09-29T10:01:00Z"),
+          BURST_EVENTS("register_accounts", "AccountRegistered"),
+          BURST_EVENTS("create_asset", "AssetCreated"),
+          BURST_EVENTS("register_account_assets", "AccountAssetRegistered"),
+          BURST_EVENTS("mint_asset", "AssetMinted"),
+          "Keys, seats and service health",
+          "version pair",
+          "not recorded — the service has not reported one yet",
+          "issuer account",
+          KEY,
+          "issuer encryption",
+          KEY,
+          "seat 0",
+          /^mediator \+ auditor · 0x[0-9a-f]{8}…[0-9a-f]{6}$/,
+          "free seats",
+          "1 of 2 free (bring-your-own auditor or regulator)",
+          "worker heartbeat",
+          "not recorded — no worker has ever reported — is `chain-gateway serve` running?",
+          "replica root",
+          "not recorded — the service has not reported on its replica yet",
+          "jobs",
+          "0 queued · 1 failing · nothing queued",
+          "Settlements",
+          ROW("Status", "Chain", "Order", "Reference"),
+          ...["pending", "settled", "settled", "reverted", "pending", "pending"].map(EVIDENCE_SETTLEMENT),
+        ],
+        // EACH STEP'S WITNESS, BY ITS BLOCK NUMBER (PR 10, 3(c)): the link Subscan resolves.
+        anchorsInclude: [997, 998, 999, 1000].map((block) => [`https://polymesh-testnet.subscan.io/block/${block}`, "subscan"]),
+        never: [...ABC_ONLY, 'name="tokenizeAssetId"', "/tokenize"],
+      },
+      // DESK CHORE 7 — THE CARD WHEN SOMETHING NEEDS A PERSON (the brief's
+      // dc7-07; addendum 1, A1 (iii)): B's supply read back as 900 and a
+      // worker whose last pulse was fifteen minutes ago, planted for this
+      // picture and put back after it. The aside the block it is as of, then
+      // each finding, in amber; the supply row its own finding, in amber.
+      {
+        name: "dc7-07-martin-asset-b-overview-exception",
+        path: at("halford-demo", "B"),
+        before: plantException,
+        after: async () => {
+          const put = await unplantException();
+          assert(put.supply === 1 && put.worker === 1, `the exception on ${B} was not the one supply and the one worker put right after its picture: ${JSON.stringify(put)}`);
+          log(`✓ the supply of ${B} put back and the stopped worker's row deleted after its picture — asked for by id, code, asset, instance and block: gone`);
+        },
+        status: 200,
+        startsWith: [...MARTIN_ON_B, ...SEATS_B_MARTIN, ...B_EXCEPTION, ...ASSET_TERMS(RULE(W1_OFFERING))],
+        never: [...ABC_ONLY, 'name="tokenizeAssetId"', "/tokenize"],
       },
       // DESK CHORE 1, clicks 4 and 5, BENEATH THE ASSET SINCE DESK CHORE 4 —
       // on the chain layer, where W1's live offering on B carries Tom's orders:
@@ -1817,17 +2149,16 @@ const CHAIN_PEOPLE = [
         ],
         never: ABC_ASSETS,
       },
-      // DESK CHORE 4 — THE PANEL IS A SEAT'S TOO (the order §9, visibility):
-      // Priya on B's Overview reads the chain panel — supply, the burst's
-      // evidence, service health, professionals' facts — and no Tokenize, and
-      // Rulesets in use as words alone.
+      // DESK CHORE 7 (was `dc4-21-priya-asset-b-overview-panel-no-tokenize`):
+      // the brief's dc7-02 — the card is a seat's too: supply, the burst, the
+      // service are professionals' facts. No Tokenize, and the rules as words
+      // alone.
       {
-        name: "dc4-21-priya-asset-b-overview-panel-no-tokenize",
+        name: "dc7-02-priya-asset-b-overview-on-chain",
         path: at("halford-demo", "B"),
         status: 200,
-        startsWith: [...PRIYA_ON_B, ...SEATS_B_PRIYA],
-        contains: [...PANEL, DENOMINATED, "Rulesets in use", IN_USE_B],
-        never: [...ABC_ASSETS, 'name="tokenizeAssetId"', "/rulesets#", "Breadcrumb"],
+        startsWith: [...PRIYA_ON_B, ...SEATS_B_PRIYA, ...B_ON_CHAIN, ...ASSET_TERMS(RULE(W1_OFFERING))],
+        never: [...ABC_ASSETS, 'name="tokenizeAssetId"', "/rulesets#", "/tokenize", "Breadcrumb"],
       },
       // B's queue, by its link (was `02-priya-asset-b-no-panel`: the page opens
       // on Overview since desk chore 4, and the panel is a seat's there).
@@ -2299,7 +2630,11 @@ try {
   mkdirSync(OUT, { recursive: true });
   // AN ASSET A PICTURE PLANTS, left by a run interrupted before its `finally`, would stand in every owner's menu: removed first, and said.
   if ((await unplantQuiet()) > 0) log(`removed ${QUIET.name}, left planted by an interrupted run`);
+  if ((await unplantInFlight()) > 0) log(`removed the chain row planted on ${C}, left by an interrupted run`);
   if (CHAIN_RUN) {
+    // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
+    const put = await unplantException();
+    if (put.supply + put.worker > 0) log(`put right the exception on ${B}, left by an interrupted run: ${JSON.stringify(put)}`);
     // THE CURSOR THE AUDIT'S DEFAULT BLOCK READS, planted through the harness — with its refusal of a live gateway.
     heldCursor = await holdCursor({ interpreter: { block: BigInt(CURSOR), at: new Date() } });
     log(`holding the interpreter's cursor at block ${CURSOR} for the run, through the harness`);
@@ -2310,6 +2645,8 @@ try {
 
   const refusals = [];
   let taken = 0;
+  /** The pictures showing a box at the card's one measure (R-35). */
+  let measured = 0;
 
   for (const person of CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
@@ -2354,6 +2691,7 @@ try {
         await submit(page, shot.submit, at);
       }
       const lines = await check(page, shot, at, shot.act || shot.submit ? undefined : status);
+      const carded = (await page.content()).includes(`class="${CARD_CLASS}"`);
       // THE FILE IS ITS SUM (W2, the brief's click 6): every attestation's file
       // on the page, fetched in this session, its bytes' SHA-256 the one the
       // page prints beside it.
@@ -2377,14 +2715,15 @@ try {
       await shot.after?.(page, at);
       await page.close();
       taken += 1;
+      if (carded) measured += 1;
       if (shot.refusal) refusals.push({ where: at, status, said: JSON.stringify(lines), file: path.join(OUT, file) });
-      log(`✓ ${at} — ${status} — ${lines.slice(0, 4).join(" | ")} → ${SHOWN}/${file}`);
+      log(`✓ ${at} — ${status} — ${lines.slice(0, 4).join(" | ")}${carded ? " [card]" : ""} → ${SHOWN}/${file}`);
     }
     await context.close();
   }
 
   if (CHAIN_RUN) {
-    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — the chain run photographs no refusal\n`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — the chain run photographs no refusal; ${measured} of them show a card at the one measure\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -2411,7 +2750,7 @@ try {
         : `✗ the refusal picture is NOT C1a's (${REFUSAL_SUM_C1A.slice(0, 8)}…) — the one sentence has drifted, or its page has`,
     );
     assert(sum === REFUSAL_SUM_C1A, "the refusal picture differs from C1a's");
-    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/\n`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — ${measured} of them show a card at the one measure\n`);
   }
 } catch (cause) {
   console.error(`\n✗ SHOTS FAILED: ${cause instanceof Error ? cause.message : cause}\n`);
@@ -2426,6 +2765,18 @@ try {
     console.error(`✗ ${QUIET.name} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
     process.exitCode = 1;
   });
+  // …and, as QUIET is (desk chore 7), the chain row planted on C for dc7-06 and B's exception for dc7-07 — a
+  // check that failed between a plant and its picture's `after` leaves nothing for the next run's start to find.
+  await unplantInFlight().catch((cause) => {
+    console.error(`✗ the chain row planted on ${C} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+    process.exitCode = 1;
+  });
+  if (CHAIN_RUN) {
+    await unplantException().catch((cause) => {
+      console.error(`✗ the exception planted on ${B} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+      process.exitCode = 1;
+    });
+  }
   // The stranger — and the tenant sign-in gave them — leave with the run.
   await sweepFixtures({
     url: process.env.MIGRATION_DATABASE_URL,

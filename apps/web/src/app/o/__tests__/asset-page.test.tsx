@@ -18,9 +18,9 @@
  *
  * THE PAIRS THAT DIVERGE (rule 20): the issuer has no display name and the
  * mediator has one, so the strip's fallback to the address is proven both
- * ways; B is tokenised, A is not, and C's burst is in flight, so the chain
- * panel, the Tokenize form and *tokenizing — creating* are each proven where
- * the others are absent; A's offerings are live and pinned to two versions,
+ * ways; B is tokenised, A is not, and C's burst is in flight, so the On
+ * chain card's three states — on chain, *Tokenize*, *tokenizing — creating* —
+ * are each proven where the others are absent; A's offerings are live and pinned to two versions,
  * one labelled and one not, B's and C's are drafts, so a list that read a
  * sibling's row would say so.
  *
@@ -70,18 +70,34 @@
  * it (10). The row is the drawing's: one rule beneath it, the open tab over
  * its own, the other live tabs plain text links (3).
  *
+ * DESK CHORE 7 (the brief §3.1, §3.3, §4.2, §4.4; addendum 1, A3, A4, A6):
+ * the chain panel, the Tokenize form, the burst's word, the denomination line
+ * and *Rulesets in use* leave the Overview. The row's second cell is the ON
+ * CHAIN CARD for everyone the page admits — on chain, four rows, its aside
+ * silent in the normal state and *The evidence ›* beneath; not tokenised, one
+ * row and, for a holder of the operator, *Tokenize* in its head, a link to the
+ * act's own page; in flight, the burst's own word for everyone (5). Beneath
+ * the row, the TERMS CARD — *denominated in*, *rules*, *units* — for everyone
+ * (6, 14). The card's silence is asked of a planted observation the file owns
+ * for its run: `chain_service_status` is global, and a test that left it to
+ * whatever another file wrote would be asserting a wish (rule 17). The card
+ * speaking is asked of the unit at the end, on planted views.
+ *
  * This file's own namespace (rule 27): ids `a55e7a9e-…`, slugs
  * `c1c-asset-page-…`, addresses `…@c1c-asset-page.invalid`, the chain codes
- * `C1CPAGE…`, asset names with a `C1c Page ` prefix.
+ * `C1CPAGE…`, asset names with a `C1c Page ` prefix, the observation's
+ * instance `c1c-asset-page`.
  */
 import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
-import { tableOf } from "@/test/markup";
+import type { ChainPanelView, ServiceObservation } from "@/modules/chain";
+import { cellText, tableOf } from "@/test/markup";
+import { OnChainCard } from "../_components/on-chain-card";
 import { BANNERS } from "../_components/shared";
-import { ASSET_WORDS, ISSUER_WORDS, SEAT_WORDS, TABLE_WORDS } from "../_components/words";
+import { ASSET_WORDS, ISSUER_WORDS, ON_CHAIN_WORDS, SEAT_WORDS, TABLE_WORDS, TERMS_WORDS, onChainCardView } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -205,6 +221,20 @@ const MEDIATE = MEDIATE_TAB[0];
 const AUDIT = "Cap table";
 /** The retired Issue tab's link (desk chore 1) — gone with the page it pointed at. */
 const RETIRED_ISSUANCE_LINK = "Tokenize and manage offerings on the issuance page →";
+/** The Overview's retired heading (desk chore 7, §3.3) — its word gone with its list into the Terms card. */
+const RETIRED_RULESETS_IN_USE = "Rulesets in use";
+
+/**
+ * THE SERVICE'S PULSE, THIS FILE'S OWN (desk chore 7; addendum 1, §0.4): a
+ * `chain_service_status` row under its own instance, fresh when a case reads
+ * the card, swept with the file. The table is global — what the card says
+ * about the service is whatever row is freshest — so the silent state is
+ * asserted only over a row this file wrote (rule 17).
+ */
+const PULSE = { instance: "c1c-asset-page", block: 26_419_755n, words: "26,419,755" } as const;
+async function freshPulse(): Promise<void> {
+  await owner.query(`update chain_service_status set heartbeat_at = now() where instance = $1`, [PULSE.instance]);
+}
 
 /** THE TABS' WORDS (desk chore 4): the six names, read from their home. */
 type TabName = keyof typeof ASSET_WORDS.tabs;
@@ -232,23 +262,56 @@ function seatsCard(html: string): { rows: string[][]; link: [string, string] | u
 }
 
 /**
- * THE OVERVIEW'S ROW (desk chore 6, §3.1; the order §4; addendum 1, A4): a
- * two-column grid that opens the tab, the Seats card its first cell — and
- * what stands in its second, up to the denomination line beneath the row.
+ * THE OVERVIEW AS DRAWN (desk chore 6, §3.1; desk chore 7, §6.9): a row of two
+ * that opens the tab — the Seats card its first cell, the On chain card its
+ * second, for everyone the page admits — and the Terms card beneath it.
  * ALIGNED TO ITS TOP, each cell its own height (`items-start`): the drawing's
- * two cards share a top and not a bottom — the Seats card 198 px tall, On
- * chain 230 (`desk-chore-6-overview-seats.png`, measured) — where a stretched
- * row drew the Seats card the chain panel's full height.
+ * two cards share a top and not a bottom.
  */
-function overviewRow(html: string): { right: string } {
+function overview(html: string): { right: string; terms: string } {
   const opening = '<div class="grid items-start gap-5 md:grid-cols-2">';
   const grid = html.indexOf(opening);
   expect(grid, "the Overview's row").toBeGreaterThan(-1);
   expect(html.indexOf('<section aria-label="Seats"', grid), "the Seats card opens the row").toBe(grid + opening.length);
-  const cardEnd = html.indexOf("</section>", grid) + "</section>".length;
-  const denomination = html.lastIndexOf("<p", html.indexOf(">Denominated in ", cardEnd));
-  expect(denomination, "the denomination line, beneath the row").toBeGreaterThan(cardEnd);
-  return { right: html.slice(cardEnd, denomination) };
+  const seatsEnd = html.indexOf("</section>", grid) + "</section>".length;
+  const terms = html.indexOf('<section aria-label="Terms"', seatsEnd);
+  expect(terms, "the Terms card, beneath the row").toBeGreaterThan(seatsEnd);
+  return { right: html.slice(seatsEnd, terms), terms: html.slice(terms, html.indexOf("</section>", terms) + "</section>".length) };
+}
+
+/** A record card's rows, each `dt` and its `dd` as a reader reads them. */
+const recordRows = (markup: string): [string, string][] =>
+  [...markup.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/g)].map((m) => [cellText(m[1] ?? ""), cellText(m[2] ?? "")]);
+
+/**
+ * THE ON CHAIN CARD (desk chore 7, §3.1), as a reader reads it: the aside in
+ * its head after the title — its words and its links — its rows, and the
+ * link beneath them. Asked of the markup, never of a prop (R-33).
+ */
+function onChainCard(html: string): { aside: string; asideLinks: [string, string][]; rows: [string, string][]; after: [string, string][]; markup: string } {
+  const start = html.indexOf('<section aria-label="On chain"');
+  expect(start, "the On chain card").toBeGreaterThan(-1);
+  const markup = html.slice(start, html.indexOf("</section>", start) + "</section>".length);
+  const list = markup.indexOf("<dl");
+  expect(list, "the On chain card's rows").toBeGreaterThan(-1);
+  const head = markup.slice(markup.indexOf("</h2>") + "</h2>".length, list);
+  return {
+    aside: words(head).join(" "),
+    asideLinks: anchors(head),
+    rows: recordRows(markup),
+    after: anchors(markup.slice(markup.indexOf("</dl>"))),
+    markup,
+  };
+}
+
+/** THE TERMS CARD (desk chore 7, §3.3), as a reader reads it: its rows, the *rules* row's lines word by word, and its links. */
+function termsCard(html: string): { rows: [string, string][]; rules: string[]; links: [string, string][] } {
+  const start = html.indexOf('<section aria-label="Terms"');
+  expect(start, "the Terms card").toBeGreaterThan(-1);
+  const markup = html.slice(start, html.indexOf("</section>", start) + "</section>".length);
+  const rules = [...markup.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/g)].find((m) => cellText(m[1] ?? "") === TERMS_WORDS.keys.rules);
+  expect(rules, "the Terms card's rules row").toBeDefined();
+  return { rows: recordRows(markup), rules: words((rules as RegExpMatchArray)[2] ?? ""), links: anchors(markup) };
 }
 
 let owner: Pool;
@@ -260,6 +323,7 @@ async function sweep(): Promise<void> {
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
   await owner.query(`delete from users where id = any($1::uuid[])`, [PEOPLE]);
+  await owner.query(`delete from chain_service_status where instance = $1`, [PULSE.instance]);
 }
 
 /** Opens an asset's page as `person` — null is nobody — with the query given, and returns its markup. */
@@ -311,10 +375,6 @@ const actionForms = (html: string) =>
     .split("<form")
     .slice(1)
     .map((rest) => rest.slice(0, rest.indexOf("</form>")));
-
-/** The value of each hidden input in a form, by name. */
-const hidden = (form: string): Record<string, string> =>
-  Object.fromEntries([...form.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map((m) => [m[1] ?? "", m[2] ?? ""]));
 
 /** The tab strip: the `<nav aria-label="Tabs">` and its words. */
 function tabs(html: string): string[] {
@@ -451,6 +511,14 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
         [tenantId, assetId, userId, role, grantedBy, at(hours), revoked ? at(50 + hours) : null, revoked ? grantedBy : null],
       );
     }
+    // THE PULSE (desk chore 7): a live worker's row, synced to a block, its roots matched and young — the card's normal state.
+    await owner.query(
+      `insert into chain_service_status
+         (instance, runtime_spec_version, dart_rev, vendored_spec_version, version_pair_at, version_pair_by,
+          last_synced_block, root_matches, account_root_age_seconds, asset_root_age_seconds, heartbeat_at)
+       values ($1, 8001020, '76f766f7aa11bb22cc33dd44ee55ff6677889900', 8001020, now(), 'serve', $2, true, 112, 532, now())`,
+      [PULSE.instance, PULSE.block.toString()],
+    );
   });
 
   afterAll(async () => {
@@ -460,9 +528,10 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
         `select (select count(*) from tenants where slug like 'c1c-asset-page-%' or id::text like 'a55e7a9e-%')::int as tenants,
                 (select count(*) from users where email like '%@c1c-asset-page.invalid' or id::text like 'a55e7a9e-%')::int as users,
                 (select count(*) from chain_assets where code like 'C1CPAGE%' or id::text like 'a55e7a9e-%')::int as chain,
-                (select count(*) from rulesets where label like 'C1c Page%' or version like 'c1c.%')::int as rulesets`,
+                (select count(*) from rulesets where label like 'C1c Page%' or version like 'c1c.%')::int as rulesets,
+                (select count(*) from chain_service_status where instance = 'c1c-asset-page')::int as pulse`,
       );
-      expect(rows, "this file leaves nothing behind").toEqual([{ tenants: 0, users: 0, chain: 0, rulesets: 0 }]);
+      expect(rows, "this file leaves nothing behind").toEqual([{ tenants: 0, users: 0, chain: 0, rulesets: 0, pulse: 0 }]);
     } finally {
       await owner.end();
     }
@@ -622,96 +691,112 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     }
   });
 
-  it("5 · the Overview — the chain panel where tokenised; for a holder of the operator, Tokenize where nothing is in flight and the burst's own word where it is; for a seat, neither form nor in-flight word (desk chore 4)", async () => {
-    // A, NOT TOKENISED, NOTHING IN FLIGHT — the owner: the Tokenize form, the whole supply shown and not typed.
-    const a = await open("martin", SLUG.halford, ASSET.a);
-    const tokenize = actionForms(a).filter((form) => form.includes('name="tokenizeAssetId"'));
-    expect(tokenize, "the Tokenize form").toHaveLength(1);
-    expect(hidden(tokenize[0] as string)).toEqual({ slug: SLUG.halford, tokenizeAssetId: ASSET.a });
-    expect(tokenize[0]).not.toMatch(/name="tokenizeSupply"/);
-    expect(words(body(a))).toContain("5,000");
-    expect(a).not.toContain("Chain asset id");
-    // THE ROW (desk chore 6, §3.1, §6.1): the Seats card first, the Tokenize form in the right cell, as the tab drew it.
-    expect(overviewRow(a).right).toMatch(/name="tokenizeAssetId"/);
+  it("5 · the Overview's On chain card — on chain, four rows, the aside silent and the link to the evidence, for the owner and a seat alike; not tokenised, the holder's Tokenize link and a seat's nothing; in flight, the burst's word for everyone; no Tokenize form on the Overview, and the right cell never empty (desk chore 7, §3.1; addendum 1, A3, A6)", async () => {
+    await freshPulse();
+    const evidenceUrl = (slug: string, assetId: string) => `${here(slug, assetId)}/evidence`;
+    const tokenizeUrl = (slug: string, assetId: string) => `${here(slug, assetId)}/tokenize`;
+    const notTokenised: [string, string][] = [[ON_CHAIN_WORDS.keys.chainAsset, ON_CHAIN_WORDS.notTokenised]];
 
-    // B, TOKENISED — the owner and a seat alike: the panel, no form.
+    // B, ON CHAIN — the owner and a seat alike: the four rows, the aside silent, the link to the evidence, no form.
     for (const person of ["martin", "priya"] as const) {
       const b = await open(person, SLUG.halford, ASSET.b);
-      expect(words(body(b)), person).toContain("Chain asset id");
-      expect(words(body(b)), person).toContain(String(CHAIN.onChainAssetId));
+      const card = onChainCard(b);
+      expect(card.rows, person).toEqual([
+        [ON_CHAIN_WORDS.keys.chainAsset, `#${CHAIN.onChainAssetId} · ${CHAIN.code}`],
+        // NOT YET READ BACK: B's row records no chain-reported supply — the second source, never assumed to agree.
+        [ON_CHAIN_WORDS.keys.supply, "1,000 tokens · not yet read back from the chain"],
+        // THE STATE WORD ALONE: B's row was written without its completion clock (addendum 1, §0.10).
+        [ON_CHAIN_WORDS.keys.burst, "complete"],
+        [ON_CHAIN_WORDS.keys.settlements, ON_CHAIN_WORDS.noneYet],
+      ]);
+      expect(card.aside, person).toBe(`as of block ${PULSE.words} · under a minute ago`);
+      expect(card.after, person).toEqual([[evidenceUrl(SLUG.halford, ASSET.b), ON_CHAIN_WORDS.evidence]]);
+      // SILENT IN THE NORMAL STATE (rule 7), asked of the markup: no amber anywhere on B's Overview.
+      expect(body(b), person).not.toMatch(/\bamber-/);
       expect(b, person).not.toContain('name="tokenizeAssetId"');
-      expect(words(overviewRow(b).right), person).toContain("Chain asset id");
+      expect(overview(b).right, person).toContain('<section aria-label="On chain"');
     }
 
-    // C, IN FLIGHT — the owner: the burst's own word, no form (addendum 1, B3: never Tokenize mid-burst).
-    const c = await open("ade", SLUG.abc, ASSET.c);
-    expect(words(body(c))).toContain("tokenizing — creating");
-    expect(c).not.toContain('name="tokenizeAssetId"');
-    expect(c).not.toContain("Chain asset id");
-    expect(words(overviewRow(c).right)).toEqual(["tokenizing — creating"]);
+    // A, NOT TOKENISED, NOTHING IN FLIGHT — the owner: one row, *Tokenize* in the card's head, a link to the act's own page.
+    const a = await open("martin", SLUG.halford, ASSET.a);
+    expect(onChainCard(a).rows).toEqual(notTokenised);
+    expect(onChainCard(a).asideLinks).toEqual([[tokenizeUrl(SLUG.halford, ASSET.a), ON_CHAIN_WORDS.tokenize]]);
+    expect(onChainCard(a).after, "no evidence where nothing is on chain").toEqual([]);
+    // NO FORM POSTING tokenizeAsset ON THE OVERVIEW ANY MORE (the brief §4.2): the act is a page of its own.
+    expect(actionForms(a).filter((form) => form.includes('name="tokenizeAssetId"'))).toEqual([]);
+    expect(a).not.toContain('name="tokenizeAssetId"');
 
-    // A SEAT ON AN UNTOKENISED ASSET — Tom on A, Martin's seat on C: no form, no in-flight word; the head says "not yet tokenised".
-    for (const [person, slug, assetId] of [
-      ["tom", SLUG.halford, ASSET.a],
-      ["martin", SLUG.abc, ASSET.c],
-    ] as const) {
-      const seat = await open(person, slug, assetId);
-      expect(seat, person).not.toContain('name="tokenizeAssetId"');
-      expect(words(body(seat)).join("\n"), person).not.toContain("tokenizing");
-      // THE RIGHT CELL EMPTY, the two columns kept (addendum 1, A4): the card the same width for every reader.
-      expect(words(overviewRow(seat).right), person).toEqual([]);
+    // A SEAT, AND A PLAIN MEMBER, ON AN UNTOKENISED ASSET — Tom and Mel on A: the row, nothing in the head, no link to the act.
+    for (const person of ["tom", "mel"] as const) {
+      const html = await open(person, SLUG.halford, ASSET.a);
+      expect(onChainCard(html).rows, person).toEqual(notTokenised);
+      expect(onChainCard(html).aside, person).toBe("");
+      expect(anchors(html).filter(([href]) => href === tokenizeUrl(SLUG.halford, ASSET.a)), person).toEqual([]);
     }
+
+    // C, IN FLIGHT — the owner and a seat alike (A6): the burst's own word in the head, no link, never a Tokenize mid-burst.
+    for (const person of ["ade", "martin"] as const) {
+      const c = await open(person, SLUG.abc, ASSET.c);
+      const card = onChainCard(c);
+      expect(card.rows, person).toEqual(notTokenised);
+      expect(card.aside, person).toBe("tokenizing — creating");
+      expect(card.asideLinks, person).toEqual([]);
+      expect(card.after, person).toEqual([]);
+      expect(c, person).not.toContain('name="tokenizeAssetId"');
+    }
+
+    // THE RIGHT CELL IS NEVER EMPTY (chore 6's addendum 1, A4, closed): D, nobody's seat, as its owner.
+    expect(overview(await open("martin", SLUG.halford, ASSET.d)).right).toContain('<section aria-label="On chain"');
   });
 
-  it("6 · the Overview's Rulesets in use — each version this asset's live offerings pin, its label and the offerings under it; a link to the library for a holder of the operator, the words alone for a seat (desk chore 4)", async () => {
-    const line = (label: string, version: string, offerings: string[]) => `${label} · ${version} — ${offerings.join(", ")}`;
+  it("6 · the Terms card's rules — one line per version this asset's live offerings pin: its label, a link to the library for a holder of the operator and words for a seat, its version, and what it applies to; none yet where nothing is pinned (desk chore 7, §3.3)", async () => {
+    const line = (label: string, version: string, offerings: string[]) => [
+      label,
+      `version ${version}`,
+      `applies to ${offerings.join(", ")} — who may invest, and how much, on every subscription`,
+    ];
     const professional = line(RULESET.professional.label, RULESET.professional.version, [OFFERING_NAME.a]);
     const unlabelled = line(ISSUER_WORDS.unlabelled, RULESET.unlabelled.version, [OFFERING_NAME.a2]);
 
-    const owner = await open("martin", SLUG.halford, ASSET.a);
-    const said = words(body(owner));
-    expect(said.slice(said.indexOf(ISSUER_WORDS.rulesetsInUse))).toEqual([ISSUER_WORDS.rulesetsInUse, professional, unlabelled]);
-    expect(anchors(body(owner))).toEqual(
-      expect.arrayContaining([
-        [`/o/${SLUG.halford}/rulesets#${RULESET.professional.version}`, professional],
-        [`/o/${SLUG.halford}/rulesets#${RULESET.unlabelled.version}`, unlabelled],
-      ]),
-    );
+    const ownerHtml = await open("martin", SLUG.halford, ASSET.a);
+    const owner = termsCard(ownerHtml);
+    expect(owner.rules).toEqual([...professional, ...unlabelled]);
+    expect(owner.links).toEqual([
+      [`/o/${SLUG.halford}/rulesets#${RULESET.professional.version}`, RULESET.professional.label],
+      [`/o/${SLUG.halford}/rulesets#${RULESET.unlabelled.version}`, ISSUER_WORDS.unlabelled],
+    ]);
     // The shelved version, pinned by nothing here, is not "in use".
-    expect(owner).not.toContain(RULESET.archived.label);
+    expect(ownerHtml).not.toContain(RULESET.archived.label);
 
     // A SEAT — Tom on A: the same lines, no link (the library would refuse him).
-    const tom = await open("tom", SLUG.halford, ASSET.a);
-    const tomSaid = words(body(tom));
-    expect(tomSaid.slice(tomSaid.indexOf(ISSUER_WORDS.rulesetsInUse))).toEqual([ISSUER_WORDS.rulesetsInUse, professional, unlabelled]);
-    expect(anchors(tom).filter(([href]) => href.includes("/rulesets"))).toEqual([]);
+    const tom = termsCard(await open("tom", SLUG.halford, ASSET.a));
+    expect(tom.rules).toEqual([...professional, ...unlabelled]);
+    expect(tom.links).toEqual([]);
 
-    // B's one offering is a draft: nothing in use, said so.
-    const b = words(body(await open("martin", SLUG.halford, ASSET.b)));
-    expect(b.slice(b.indexOf(ISSUER_WORDS.rulesetsInUse))).toEqual([ISSUER_WORDS.rulesetsInUse, ASSET_WORDS.noOfferings]);
+    // B's one offering is a draft: nothing pinned, said so.
+    expect(termsCard(await open("martin", SLUG.halford, ASSET.b)).rules).toEqual([TERMS_WORDS.nonePinned]);
   });
 
-  it("14 · the Overview's denomination — one line for everyone the page admits, in the asset's own currency, beneath the panel or the Tokenize form and above Rulesets in use (desk chore 4, addendum 3)", async () => {
-    const denominated = (code: string, symbol: string) =>
-      `Denominated in ${code} (${symbol}) — the currency every offering of this asset must be priced in`;
-    const beforeRulesets = (said: string[]) => said[said.indexOf(ISSUER_WORDS.rulesetsInUse) - 1];
-
-    // THE OWNER ON A — beneath the Tokenize form — and TOM, A's auditor, who sees no form.
-    const martin = words(body(await open("martin", SLUG.halford, ASSET.a)));
-    expect(beforeRulesets(martin)).toBe(denominated("GBP", "£"));
-    expect(martin.lastIndexOf("Tokenize")).toBeLessThan(martin.indexOf(denominated("GBP", "£")));
-    expect(beforeRulesets(words(body(await open("tom", SLUG.halford, ASSET.a)))), "tom").toBe(denominated("GBP", "£"));
-
-    // PRIYA ON B, TOKENISED — beneath the chain panel.
-    const priya = words(body(await open("priya", SLUG.halford, ASSET.b)));
-    expect(beforeRulesets(priya)).toBe(denominated("GBP", "£"));
-    expect(priya.indexOf("Chain asset id")).toBeLessThan(priya.indexOf(denominated("GBP", "£")));
-
-    // THE ASSET'S OWN CURRENCY, NEVER THE DEFAULT: C is denominated in EUR — Ade, its owner, and Priya, its mediator.
-    for (const person of ["ade", "priya"] as const) {
-      const html = await open(person, SLUG.abc, ASSET.c);
-      expect(beforeRulesets(words(body(html))), person).toBe(denominated("EUR", "€"));
-      expect(html, person).not.toContain("Denominated in GBP");
+  it("14 · the Terms card for everyone the page admits — denominated in the asset's own currency, rules, units the one sentence; the denomination paragraph and Rulesets in use retired from the Overview (desk chore 7, §3.3, §6.9)", async () => {
+    const keys = [TERMS_WORDS.keys.denominatedIn, TERMS_WORDS.keys.rules, TERMS_WORDS.keys.units];
+    for (const [person, slug, assetId, denominated] of [
+      ["martin", SLUG.halford, ASSET.a, "GBP (£)"],
+      ["tom", SLUG.halford, ASSET.a, "GBP (£)"],
+      ["priya", SLUG.halford, ASSET.b, "GBP (£)"],
+      // THE ASSET'S OWN CURRENCY, NEVER THE DEFAULT: C is denominated in EUR — Ade, its owner, and Priya, its mediator.
+      ["ade", SLUG.abc, ASSET.c, "EUR (€)"],
+      ["priya", SLUG.abc, ASSET.c, "EUR (€)"],
+    ] as const) {
+      const html = await open(person, slug, assetId);
+      const terms = termsCard(html);
+      expect(terms.rows.map(([key]) => key), person).toEqual(keys);
+      expect(terms.rows[0]?.[1], person).toBe(denominated);
+      expect(terms.rows[2]?.[1], person).toBe("whole tokens — no fractions");
+      // RETIRED FROM THE OVERVIEW (the brief §4.4): no `>Denominated in` paragraph, no *Rulesets in use* heading.
+      expect(html, person).not.toMatch(/>Denominated in /);
+      expect(html, person).not.toContain(RETIRED_RULESETS_IN_USE);
+      // THE ROW, THEN TERMS (§6.9): the Terms card beneath the row.
+      expect(overview(html).terms, person).toContain(`>${TERMS_WORDS.title}</h2>`);
     }
   });
 
@@ -904,5 +989,118 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(await post("martin", refuseSettlement, { slug: SLUG.halford, assetId: ASSET.a, refuseSettlementId: "" })).toBe(
       `${tabOf("settlements")}&msg=settlement_refuse_invalid`,
     );
+  });
+});
+
+/**
+ * DESK CHORE 7 — THE ON CHAIN CARD WHEN SOMETHING NEEDS A PERSON (the brief
+ * §3.1, §4.2; addendum 1, A4, A6), a unit on planted views: what the card
+ * draws for each finding, asked of its markup — the aside amber and naming the
+ * fact after the block, the supply row amber where the chain disagrees, and
+ * nothing else coloured; and no amber at all in the normal state.
+ */
+describe("desk chore 7 — the On chain card speaks only when something needs a person", () => {
+  const NOW = new Date("2026-10-02T20:30:00.000Z");
+  const ago = (seconds: number) => new Date(NOW.getTime() - seconds * 1000);
+  const AMBER = "text-amber-800";
+
+  function observation(overrides: Partial<ServiceObservation> = {}): ServiceObservation {
+    return {
+      runtimeSpecVersion: 8001020,
+      dartRev: "76f766f7aa11bb22cc33dd44ee55ff6677889900",
+      lastSyncedBlock: 26_419_601n,
+      rootMatches: true,
+      accountRootAgeSeconds: 112,
+      assetRootAgeSeconds: 532,
+      heartbeatAt: ago(30),
+      vendoredSpecVersion: 8001020,
+      versionPairAt: null,
+      versionPairBy: null,
+      ...overrides,
+    };
+  }
+
+  function planted(overrides: { failed?: number; observed?: ServiceObservation | null; chainReportedSupply?: bigint | null } = {}): ChainPanelView {
+    return {
+      identity: {
+        id: "a55e7a9e-0007-4000-8000-000000000001",
+        code: "AHP2HVRLZR",
+        onChainAssetId: 40,
+        supply: 5000n,
+        decimals: 0,
+        chainTotalSupply: overrides.chainReportedSupply === undefined ? 5000n : overrides.chainReportedSupply,
+        maxSeats: 2,
+        burstState: "complete",
+        completedAt: new Date("2026-10-02T20:19:20.000Z"),
+      },
+      domainSupply: 5000n,
+      chainReportedSupply: overrides.chainReportedSupply === undefined ? 5000n : overrides.chainReportedSupply,
+      evidence: [],
+      settlements: [],
+      issuerKeys: null,
+      seats: [],
+      maxSeats: 2,
+      health: { queued: 0, failed: overrides.failed ?? 0, oldestQueuedAgeSeconds: null, observed: overrides.observed === undefined ? observation() : overrides.observed },
+    };
+  }
+
+  const draw = (view: ChainPanelView) =>
+    renderToStaticMarkup(
+      <OnChainCard view={onChainCardView({ panel: view, inFlight: null, holdsOperator: true, tokenizeHref: "/tokenize", evidenceHref: "/evidence", now: NOW })} />,
+    );
+
+  /** The card's head (its title and aside) and each record row's value markup, by key. */
+  function parts(html: string): { head: string; row: (key: string) => string } {
+    const list = html.indexOf("<dl");
+    return {
+      head: html.slice(0, list),
+      row: (key: string) => {
+        const m = [...html.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/g)].find((pair) => cellText(pair[1] ?? "") === key);
+        expect(m, `the ${key} row`).toBeDefined();
+        return (m as RegExpMatchArray)[2] ?? "";
+      },
+    };
+  }
+
+  it("silent in the normal state — the block and the age, muted; no amber anywhere on the card", () => {
+    const html = draw(planted());
+    expect(cellText(parts(html).head)).toBe(`${ON_CHAIN_WORDS.title} as of block 26,419,601 · under a minute ago`);
+    expect(html).not.toContain(AMBER);
+  });
+
+  it.each([
+    ["jobs failing in the operator's queue", { failed: 2 }, "2 jobs failing in the operator's queue"],
+    ["no pulse past 120 s", { observed: observation({ heartbeatAt: ago(180) }) }, "no pulse for 3 min — is chain-gateway serve running?"],
+    ["no worker has reported", { observed: null }, "no worker has reported yet"],
+    ["the replica's root mismatched", { observed: observation({ rootMatches: false }) }, "the replica root does not match the chain's — the service refuses to prove"],
+    ["a root past its window", { observed: observation({ accountRootAgeSeconds: 48 * 3600 + 7_200 - 30 }) }, "the account root is 2 h past its window"],
+  ] as const)("%s — the aside speaks in amber, naming the fact; nothing else is coloured", (_, overrides, finding) => {
+    const html = draw(planted(overrides));
+    const { head, row } = parts(html);
+    expect(cellText(head)).toContain(finding);
+    expect(head).toContain(AMBER);
+    for (const key of Object.values(ON_CHAIN_WORDS.keys)) expect(row(key), key).not.toContain(AMBER);
+  });
+
+  it("a supply the chain disagrees with — the supply row in amber with the finding; the aside stays silent", () => {
+    const html = draw(planted({ chainReportedSupply: 4900n }));
+    const { head, row } = parts(html);
+    expect(cellText(row(ON_CHAIN_WORDS.keys.supply))).toBe("5,000 — the chain reports 4,900 · a finding: investigate before relying on either number");
+    expect(row(ON_CHAIN_WORDS.keys.supply)).toContain(AMBER);
+    expect(head).not.toContain(AMBER);
+  });
+
+  it("everything at once — the aside names each fact after the block, in the aside's order; the supply row amber", () => {
+    const html = draw(
+      planted({
+        failed: 2,
+        chainReportedSupply: 4900n,
+        observed: observation({ heartbeatAt: ago(180), rootMatches: false, accountRootAgeSeconds: 48 * 3600 + 7_200 - 180 }),
+      }),
+    );
+    expect(cellText(parts(html).head)).toBe(
+      `${ON_CHAIN_WORDS.title} as of block 26,419,601 · 2 jobs failing in the operator's queue · no pulse for 3 min — is chain-gateway serve running? · the replica root does not match the chain's — the service refuses to prove · the account root is 2 h past its window`,
+    );
+    expect(parts(html).row(ON_CHAIN_WORDS.keys.supply)).toContain(AMBER);
   });
 });

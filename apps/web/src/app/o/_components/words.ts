@@ -8,6 +8,7 @@
  * test asserts them as the brief has them.
  */
 import { CHAIN_STATUS_WORDS, truncate } from "./shared";
+import type { ChainAssetView, ChainPanelView, SeatView, ServiceHealth, ServiceObservation, SettlementState } from "@/modules/chain";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
@@ -119,8 +120,7 @@ export const ISSUER_WORDS = {
   marketplaceCreated: "Marketplace created.",
   /** An entity's card: the third of its three counts, a link to the asset's Settlements tab. */
   settlementsAwaiting: "Settlements awaiting",
-  // The Overview's line and the library's column (the founder's ruling of 24 October).
-  rulesetsInUse: "Rulesets in use",
+  // The library's column (the founder's ruling of 24 October); the Overview's *Rulesets in use* retired into the Terms card (desk chore 7).
   pinnedBy: "pinned by",
   notYetPinned: "not yet pinned",
   /** A ruleset version compiled without a label (the library said this before the split). */
@@ -222,8 +222,6 @@ export const ASSET_WORDS = {
     mediate: "Mediate",
     audit: "Audit",
   } satisfies Record<AssetTabId, string>,
-  /** *Rulesets in use* where no live offering pins one. */
-  noOfferings: "none yet",
   /** Why the denomination matters, after its code and symbol — `denominationLine`'s tail (desk chore 4, addendum 3). */
   denominated: "the currency every offering of this asset must be priced in",
 } as const;
@@ -663,14 +661,9 @@ export function judgedPhrase(allowed: boolean | null): string {
   return "verdict recorded — outcome not recorded";
 }
 
-/** How long a case has waited, in the largest whole unit: `12 min`, `9 h`, `3 d`. Never rounded up. */
+/** How long a case has waited, in the largest whole unit: `12 min`, `9 h`, `3 d`. Never rounded up — `durationWords`' table, one for every age (desk chore 7). */
 export function ageWords(raisedAt: Date, now: Date): string {
-  const minutes = Math.floor((now.getTime() - raisedAt.getTime()) / 60_000);
-  if (minutes < 1) return "under a minute";
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} h`;
-  return `${Math.floor(hours / 24)} d`;
+  return durationWords(now.getTime() - raisedAt.getTime());
 }
 
 /** A party by name, or the words for one the platform does not know. */
@@ -1079,9 +1072,9 @@ export function caseFileView(file: CaseFile): CaseFileView {
       row.events,
       // THE ACT'S CLOCK leads (PR 11, 9(a)); a correction is counted, not dated here.
       `observed ${stamp(row.firstObservedAt)} UTC`,
-      ...(row.superseded > 0 ? [`${row.superseded} earlier row${row.superseded === 1 ? "" : "s"} superseded`] : []),
+      ...(row.superseded > 0 ? [supersededWords(row.superseded)] : []),
     ].join(" · "),
-    href: `https://polymesh-testnet.subscan.io/block/${row.blockNumber.toString()}`,
+    href: subscanBlock(row.blockNumber),
   }));
 
   const decided = file.decision;
@@ -1162,21 +1155,13 @@ export function ghostLabel(tab: AssetTab): string {
 }
 
 /**
- * ONE LINE OF *RULESETS IN USE* ON THE OVERVIEW (desk chore 4; the founder's
- * ruling of 24 October): a version this asset's live offerings pin — its
- * label, or *Unlabelled* — and the offerings under it.
- */
-export function rulesetInUseLine(label: string | null, version: string, offeringNames: readonly string[]): string {
-  return `${label ?? ISSUER_WORDS.unlabelled} · ${version} — ${listOf(offeringNames)}`;
-}
-
-/**
  * THE ASSET'S DENOMINATION (desk chore 4, addendum 3) — a term of the
  * instrument, since every offering of the asset prices in it (ADR-0012
  * invariant 4): its code, its symbol as `currencyLabel` gives it, as the
- * issuance page's asset row printed them, and why it matters. One sentence for
- * the asset form, which states the default before an asset exists, and the
- * Overview, which states the asset's own.
+ * issuance page's asset row printed them, and why it matters. The asset
+ * form's sentence, which states the default before an asset exists; the
+ * Overview states the asset's own in the Terms card (`denominatedCell`, desk
+ * chore 7), whose key says why it matters.
  */
 export function denominationLine(currency: string): string {
   return `Denominated in ${currency} (${currencyLabel(currency)}) — ${ASSET_WORDS.denominated}`;
@@ -1844,4 +1829,523 @@ function failedJob(job: AuditRevertSide["job"]): string {
     return `the revert job failed after ${job.attempts} attempt${plural(job.attempts)}${job.lastError ? `: ${quotedError(job.lastError)}` : ""}`;
   }
   return `the revert job is ${job.state}`;
+}
+
+// ─── DESK CHORE 7 — the On chain card, the evidence page, the Terms card, the Tokenize page (the brief §3.9; addendum 1) ───
+
+/**
+ * HOW A LINE IS DRAWN (the charter's §2a rule 5; the brief §6.4): as itself;
+ * muted — a fact the record does not hold, said so; or amber — the one state
+ * that needs a person, a marked line and never a pill holding a sentence.
+ */
+export type LineTone = "plain" | "muted" | "amber";
+
+/** A finished line and its tone. */
+export interface ToneLine {
+  text: string;
+  tone: LineTone;
+}
+
+/** THE ON CHAIN CARD'S WORDS (the brief §3.1, §3.9; addendum 1, A4, A6): its title, its link, its four keys, its fixed sentences. */
+export const ON_CHAIN_WORDS = {
+  title: "On chain",
+  evidence: "The evidence ›",
+  keys: { chainAsset: "chain asset", supply: "supply", burst: "burst", settlements: "settlements" },
+  notTokenised: "not tokenised",
+  tokenize: "Tokenize",
+  noneYet: "none yet",
+  noWorker: "no worker has reported yet",
+  noBlock: "no block synced yet",
+} as const;
+
+/**
+ * THE EVIDENCE PAGE'S WORDS (the brief §3.2, §3.9; addendum 1, §B): its
+ * sentence, its three cards, the two tables' heads, and the panel's sentences
+ * re-homed under their keys — the panel's words, byte for byte (A5).
+ */
+export const EVIDENCE_WORDS = {
+  sentence:
+    "What the chain recorded for this asset, with full precision, beside what this desk recorded — open any block on Subscan to compare the two.",
+  burst: "The burst",
+  keys: "Keys, seats and service health",
+  settlements: "Settlements",
+  burstColumns: ["Step", "Block", "First observed", "Extrinsic", ""],
+  settlementColumns: ["Status", "Chain", "Order", "Reference"],
+  noExtrinsics: "No extrinsics recorded yet. Rows appear as each confirms.",
+  subscan: "subscan",
+  extrinsicNotRecorded: "not recorded",
+  referenceNotYet: "not yet issued",
+  keyRows: {
+    versionPair: "version pair",
+    issuerAccount: "issuer account",
+    issuerEncryption: "issuer encryption",
+    seats: "seats",
+    freeSeats: "free seats",
+    workerHeartbeat: "worker heartbeat",
+    replicaRoot: "replica root",
+    accountRootAge: "account root age",
+    assetRootAge: "asset root age",
+    jobs: "jobs",
+  },
+  /** The panel's *not recorded — why* reasons, as the panel says them. */
+  notRecorded: "not recorded",
+  why: {
+    versionPair: "the service has not reported one yet",
+    issuerAccount: "provisioning has not run for this asset yet",
+    seats: "not yet read back from the chain",
+    worker: "no worker has ever reported — is `chain-gateway serve` running?",
+    replica: "the service has not reported on its replica yet",
+    rootAge: "not reported",
+  },
+} as const;
+
+/** THE TERMS CARD'S WORDS (the brief §3.3, §3.9). */
+export const TERMS_WORDS = {
+  title: "Terms",
+  keys: { denominatedIn: "denominated in", rules: "rules", units: "units" },
+  nonePinned: "none yet — pinned when an offering is published",
+} as const;
+
+/** THE TOKENIZE PAGE'S WORDS (the brief §3.4, §3.9): the record's card and its four keys. */
+export const TOKENIZE_WORDS = {
+  record: "The asset",
+  keys: { asset: "asset", entity: "entity", supply: "supply", denominatedIn: "denominated in" },
+} as const;
+
+/**
+ * THE SERVICE'S THREE NUMBERS, the chain panel's own until desk chore 7
+ * retired it: a pulse older than 120 s is stale — generous against a 5 s
+ * beat, so a worker busy mid-burst is not cried wolf over (R-9) — and a
+ * curve-tree root perishes after 48 h for an account, 24 h for an asset (C31).
+ */
+const STALE_AFTER_SECONDS = 120;
+const ACCOUNT_ROOT_WINDOW = 48 * 3600;
+const ASSET_ROOT_WINDOW = 24 * 3600;
+
+/** THE EPOCH IS "NEVER" (PR 10, item 10): the pair writer's row reads as no row — no worker has ever beaten. */
+const neverBeaten = (at: Date | null): boolean => at === null || at.getTime() === 0;
+
+/** Whole seconds since `at`, by truncation — never rounded up, never below zero. */
+const secondsSince = (at: Date, now: Date): number => Math.max(0, Math.floor((now.getTime() - at.getTime()) / 1000));
+
+/** *not recorded — why*: a fact the record does not hold, said so rather than shown as a blank. */
+const notRecorded = (why: string): string => `${EVIDENCE_WORDS.notRecorded} — ${why}`;
+
+/** A DURATION in `ageWords`' units — `under a minute`, `3 min`, `2 h`, `2 d` — never rounded up (addendum 1, §0.4). */
+export function durationWords(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} h`;
+  return `${Math.floor(hours / 24)} d`;
+}
+
+/** Where the aside's facts are as of: the block synced, or that none is yet. */
+const asOf = (observed: ServiceObservation): string =>
+  observed.lastSyncedBlock === null ? ON_CHAIN_WORDS.noBlock : `as of block ${num(observed.lastSyncedBlock)}`;
+
+/** The aside's normal words (§3.9 `onChainAsOf`; A4): `as of block N · ⟨age⟩ ago`; `no block synced yet · ⟨age⟩ ago`; `no worker has reported yet`. */
+export function onChainAsOf(observed: ServiceObservation | null, now: Date): ToneLine {
+  if (observed === null || neverBeaten(observed.heartbeatAt)) return { text: ON_CHAIN_WORDS.noWorker, tone: "amber" };
+  return { text: `${asOf(observed)} · ${ageWords(observed.heartbeatAt, now)} ago`, tone: "muted" };
+}
+
+/**
+ * WHAT NEEDS A PERSON, in the aside's words and order (§3.1; A6): jobs
+ * failing in the operator's queue — the service's count, the words saying
+ * whose — a pulse past 120 s, a replica root that does not match, a root
+ * past its window AS OF NOW (the stored age advanced by the heartbeat's own,
+ * `RootAge`'s arithmetic). A worker that never beat is the aside's head, not
+ * a finding; a supply the chain disagrees with is its row's.
+ */
+export function onChainFindings(health: ServiceHealth, now: Date): string[] {
+  const findings: string[] = [];
+  if (health.failed > 0) findings.push(`${count(health.failed, "job")} failing in the operator's queue`);
+  const observed = health.observed;
+  if (observed === null || neverBeaten(observed.heartbeatAt)) return findings;
+  const since = secondsSince(observed.heartbeatAt, now);
+  if (since > STALE_AFTER_SECONDS) findings.push(`no pulse for ${ageWords(observed.heartbeatAt, now)} — is chain-gateway serve running?`);
+  if (observed.rootMatches === false) findings.push("the replica root does not match the chain's — the service refuses to prove");
+  for (const [root, seconds, window] of [
+    ["account", observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW],
+    ["asset", observed.assetRootAgeSeconds, ASSET_ROOT_WINDOW],
+  ] as const) {
+    if (seconds === null) continue;
+    const past = seconds + since - window;
+    if (past > 0) findings.push(`the ${root} root is ${durationWords(past * 1000)} past its window`);
+  }
+  return findings;
+}
+
+/**
+ * THE CARD'S ASIDE WHERE THE ASSET IS ON CHAIN (A4): silent — the block and
+ * the heartbeat's age, muted; speaking — each finding after the block, in
+ * amber, the age said only by the pulse's own finding; no worker — that,
+ * then any other finding, in amber.
+ */
+export function onChainAside(health: ServiceHealth, now: Date): ToneLine {
+  const findings = onChainFindings(health, now);
+  const observed = health.observed;
+  if (observed === null || neverBeaten(observed.heartbeatAt)) return { text: [ON_CHAIN_WORDS.noWorker, ...findings].join(" · "), tone: "amber" };
+  if (findings.length === 0) return onChainAsOf(observed, now);
+  return { text: [asOf(observed), ...findings].join(" · "), tone: "amber" };
+}
+
+/** The card's aside while the burst is in flight: the burst's word, then any finding, amber — for everyone the page admits (A6). */
+export function inFlightAside(burstState: ChainAssetView["burstState"], health: ServiceHealth, now: Date): ToneLine {
+  const observed = health.observed;
+  const findings = [...(observed === null || neverBeaten(observed.heartbeatAt) ? [ON_CHAIN_WORDS.noWorker] : []), ...onChainFindings(health, now)];
+  const word = `tokenizing — ${burstState}`;
+  return findings.length === 0 ? { text: word, tone: "muted" } : { text: [word, ...findings].join(" · "), tone: "amber" };
+}
+
+/** *chain asset*: `#40 · AHP2HVRLZR`, as the Desk's card line names it; `not tokenised` for no row, or a row without its id. */
+export function chainAssetCell(identity: Pick<ChainAssetView, "onChainAssetId" | "code"> | null): string {
+  return identity === null || identity.onChainAssetId === null ? ON_CHAIN_WORDS.notTokenised : `#${identity.onChainAssetId} · ${identity.code}`;
+}
+
+/**
+ * *supply*: the domain's, and whether the chain agrees. THE SECOND SOURCE IS
+ * READ BACK, never derived (#108): not read back is said so, never shown as
+ * agreement; a disagreement is a finding, in amber — the words the panel
+ * said it in, shortened to the row.
+ */
+export function supplyCell(domain: bigint, chain: bigint | null): ToneLine {
+  if (chain === null) return { text: `${tokensWords(domain)} · not yet read back from the chain`, tone: "plain" };
+  if (chain === domain) return { text: `${tokensWords(domain)} · the chain agrees`, tone: "plain" };
+  return { text: `${num(domain)} — the chain reports ${num(chain)} · a finding: investigate before relying on either number`, tone: "amber" };
+}
+
+/**
+ * *burst*: the state, and the body's clock when it ended. The gateway writes
+ * `completed_at` with `complete` alone (`reconcile.rs`), so a failed burst
+ * has no clock and reads `failed`, in amber — the third place amber stands on
+ * the card (addendum 1, §G); a row written without its clock reads the state
+ * word alone.
+ */
+export function burstCell(identity: Pick<ChainAssetView, "burstState" | "completedAt">): ToneLine {
+  const ended = identity.burstState === "complete" || identity.burstState === "failed";
+  const text = ended && identity.completedAt ? `${identity.burstState} · ${clock(identity.completedAt)}` : identity.burstState;
+  return { text, tone: identity.burstState === "failed" ? "amber" : "plain" };
+}
+
+/** *settlements*: the count, then each state's in the order settled · pending · rejected · reverted, zeros omitted; `none yet`. */
+export function settlementsCount(settlements: readonly { domainState: SettlementState }[]): string {
+  if (settlements.length === 0) return ON_CHAIN_WORDS.noneYet;
+  const states: readonly SettlementState[] = ["settled", "pending", "rejected", "reverted"];
+  const parts = states
+    .map((state) => [state, settlements.filter((settlement) => settlement.domainState === state).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([state, n]) => `${num(n)} ${state}`);
+  return [num(settlements.length), ...parts].join(" · ");
+}
+
+/** *jobs*: `0 queued · 0 failing · nothing queued` · `3 queued · 2 failing · oldest 41s` — the panel's seconds (A5). */
+export function jobsLine(health: Pick<ServiceHealth, "queued" | "failed" | "oldestQueuedAgeSeconds">): string {
+  const oldest = health.oldestQueuedAgeSeconds === null ? "nothing queued" : `oldest ${health.oldestQueuedAgeSeconds}s`;
+  return `${num(health.queued)} queued · ${num(health.failed)} failing · ${oldest}`;
+}
+
+/** *denominated in*: `GBP (£)` — the code and its symbol, as `denominationLine` builds them; the key says why it matters. */
+export function denominatedCell(currency: string): string {
+  return `${currency} (${currencyLabel(currency)})`;
+}
+
+/** One *rules* line: the label (or *Unlabelled*), its version, and what it applies to. */
+export function rulesRow(label: string | null, version: string, offeringNames: readonly string[]): { label: string; version: string; explainer: string } {
+  return {
+    label: label ?? ISSUER_WORDS.unlabelled,
+    version: `version ${version}`,
+    explainer: `applies to ${listOf(offeringNames)} — who may invest, and how much, on every subscription`,
+  };
+}
+
+/** *units*: one sentence for every asset — the chain's decimals are zero by constraint (`chain_assets_decimals_zero`). */
+export function unitsCell(): string {
+  return "whole tokens — no fractions";
+}
+
+/** The Tokenize page's heading. */
+export function tokenizeTitle(name: string): string {
+  return `Tokenize ${name}`;
+}
+
+/** The Tokenize page's sentence: what tokenizing does, and that it cannot be undone (rule 3). */
+export function tokenizeSentence(name: string, supply: bigint): string {
+  return `Tokenizing creates ${name} on the chain with its whole supply of ${tokensWords(supply)} — four extrinsics in one burst, each recorded as evidence as it confirms. It cannot be undone.`;
+}
+
+/** The Tokenize page's button, the supply in it. */
+export function tokenizeButton(supply: bigint): string {
+  return `Tokenize ${tokensWords(supply)}`;
+}
+
+/** The evidence page's heading, naming its asset (addendum 1, §B) — a seat holder has no crumb to say whose evidence it is. */
+export function evidenceTitle(name: string): string {
+  return `The evidence for ${name}`;
+}
+
+/** UTC to the second, `2026-10-02T20:17:56Z` — the evidence's stamp (the charter's §2a rule 6), the panel's clock re-homed. */
+export function isoSecond(d: Date): string {
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+/** The node's spec and the vendored one differ — the runtime boundary a hand drive could not see (PR 9b). */
+const mismatched = (o: ServiceObservation): boolean => o.vendoredSpecVersion != null && o.runtimeSpecVersion != null && o.vendoredSpecVersion !== o.runtimeSpecVersion;
+
+/**
+ * THE PAIR, IN WORDS (PR 9b, the architect's §3), the panel's:
+ *
+ *     spec 8001010 · vendored 8001010 · dart bbfb31e3 — by watch-once at 2026-09-11T20:20:00Z
+ *
+ * and, when the node's spec and the vendored spec differ, the same line
+ * prefixed `MISMATCH:` — a word an operator cannot read past. A row written
+ * before the vendored half existed says so rather than guessing.
+ */
+export function versionPairLine(o: ServiceObservation): string {
+  const head = `spec ${o.runtimeSpecVersion} · vendored ${o.vendoredSpecVersion ?? "(not recorded)"} · dart ${(o.dartRev ?? "").slice(0, 8)}`;
+  const tail = o.versionPairBy && o.versionPairAt ? ` — by ${o.versionPairBy} at ${isoSecond(o.versionPairAt)}` : "";
+  return `${mismatched(o) ? "MISMATCH: " : ""}${head}${tail}`;
+}
+
+/** What a seat does. One key commonly does both. */
+export function roleOf(seat: Pick<SeatView, "isMediator" | "isAuditor">): string {
+  if (seat.isMediator && seat.isAuditor) return "mediator + auditor";
+  return seat.isMediator ? "mediator" : "auditor";
+}
+
+/**
+ * *worker heartbeat*, the panel's three sentences. THREE STATES, DISTINCTLY
+ * (C48a): fresh, stale and never are different facts, and the middle one is
+ * the one an operator is usually here to find. A stale pulse says only what
+ * the page knows — no pulse has come (R-9) — and needs a person: amber.
+ */
+export function heartbeatLine(at: Date | null, now: Date): ToneLine {
+  if (at === null || neverBeaten(at)) return { text: notRecorded(EVIDENCE_WORDS.why.worker), tone: "muted" };
+  const age = secondsSince(at, now);
+  return age > STALE_AFTER_SECONDS
+    ? { text: `STALE — last seen ${age}s ago. No pulse from the worker — is \`chain-gateway serve\` running?`, tone: "amber" }
+    : { text: `alive — last seen ${age}s ago`, tone: "plain" };
+}
+
+/**
+ * A curve-tree root's age against its perishability window (C31) — AS OF
+ * NOW: the stored age advanced by the heartbeat's own age, expiry judged on
+ * that, and both numbers shown, so a reader can check the arithmetic and a
+ * stale heartbeat makes the adjustment visibly large rather than silently
+ * wrong (§6a). EXPIRED needs a person: amber.
+ */
+export function rootAgeLine(seconds: number | null, windowSeconds: number, heartbeatAt: Date, now: Date): ToneLine {
+  if (seconds === null) return { text: notRecorded(EVIDENCE_WORDS.why.rootAge), tone: "muted" };
+  const since = secondsSince(heartbeatAt, now);
+  const ageNow = seconds + since;
+  const provenance = `${seconds}s at the last heartbeat, ${since}s ago`;
+  return ageNow > windowSeconds
+    ? { text: `${ageNow}s — EXPIRED, past its ${windowSeconds}s window (${provenance})`, tone: "amber" }
+    : { text: `${ageNow}s of ${windowSeconds}s (${provenance})`, tone: "plain" };
+}
+
+/**
+ * *free seats*, the panel's: FREE SEATS ARE A COUNT, not a belief — what the
+ * chain permits less the slots occupied (one key commonly holds both roles
+ * at index 0, costing one slot) — or unknown while the limit is unread.
+ */
+export function freeSeatsLine(occupied: number, maxSeats: number | null): string {
+  return maxSeats === null ? "unknown — the chain's limit has not been read" : `${maxSeats - occupied} of ${maxSeats} free (bring-your-own auditor or regulator)`;
+}
+
+/** *replica root*: the panel's verdict on the root, then the last synced block; DOES NOT MATCH needs a person — amber (§C). */
+export function replicaLine(observed: ServiceObservation): ToneLine {
+  if (observed.rootMatches === null) return { text: notRecorded(EVIDENCE_WORDS.why.replica), tone: "muted" };
+  const verdict = observed.rootMatches ? "matches the chain's published root" : "DOES NOT MATCH — the service refuses to prove (C44)";
+  const block = observed.lastSyncedBlock === null ? "not reported" : num(observed.lastSyncedBlock);
+  return { text: `${verdict} · last synced block ${block}`, tone: observed.rootMatches ? "plain" : "amber" };
+}
+
+/** The Chain column: the chain's word without its *chain:* label (the column says it), *· cleared* on 3, nothing before a status. */
+export function chainCell(status: number | null): string {
+  return status === null ? "" : `${chainStatusWords(status)}${status === 3 ? " · cleared" : ""}`;
+}
+
+/** `1 earlier row superseded` · `2 earlier rows superseded` — spelled once (rule 9): the evidence page and the case file. */
+export function supersededWords(n: number): string {
+  return `${n} earlier row${n === 1 ? "" : "s"} superseded`;
+}
+
+/**
+ * THE INDEPENDENT WITNESS, BY BLOCK NUMBER (PR 10, 3(c)) — spelled once
+ * (rule 9). A number resolves on the explorer once finality has passed; a
+ * hash stored at inclusion once named a block the chain abandoned (F-S6-1).
+ */
+export function subscanBlock(blockNumber: bigint): string {
+  return `https://polymesh-testnet.subscan.io/block/${blockNumber.toString()}`;
+}
+
+/** The On chain card, finished on the server (rule 19): its aside, its rows, its link. */
+export interface OnChainCardView {
+  /** A line — muted, or amber when something needs a person — the holder's *Tokenize* link, or nothing. */
+  aside: ToneLine | { text: string; href: string } | null;
+  rows: readonly ({ key: string } & ToneLine)[];
+  /** *The evidence ›*, where the asset is on chain (A3); null otherwise. */
+  evidence: { text: string; href: string } | null;
+}
+
+/** What the card is built from: the panel's read on chain; the burst's state and the service's health in flight; neither, nothing. */
+export interface OnChainCardInput {
+  panel: ChainPanelView | null;
+  inFlight: { burstState: ChainAssetView["burstState"]; health: ServiceHealth } | null;
+  holdsOperator: boolean;
+  tokenizeHref: string;
+  evidenceHref: string;
+  now: Date;
+}
+
+/**
+ * THE ON CHAIN CARD'S VIEW (the brief §3.1; addendum 1, A3, A4, A6). ON
+ * CHAIN, for everyone the page admits: four rows, the aside silent until
+ * something needs a person, and the link to the evidence. NOT ON CHAIN: one
+ * row — *not tokenised* — and in its head, while the burst is in flight, the
+ * burst's own word and any finding, for everyone; with no chain row, the
+ * holder's *Tokenize*, a link to the act's own page, and a seat's nothing.
+ */
+export function onChainCardView(input: OnChainCardInput): OnChainCardView {
+  const { panel, inFlight, holdsOperator, tokenizeHref, evidenceHref, now } = input;
+  const keys = ON_CHAIN_WORDS.keys;
+  if (panel) {
+    return {
+      aside: onChainAside(panel.health, now),
+      rows: [
+        { key: keys.chainAsset, text: chainAssetCell(panel.identity), tone: "plain" },
+        { key: keys.supply, ...supplyCell(panel.domainSupply, panel.chainReportedSupply) },
+        { key: keys.burst, ...burstCell(panel.identity) },
+        { key: keys.settlements, text: settlementsCount(panel.settlements), tone: "plain" },
+      ],
+      evidence: { text: ON_CHAIN_WORDS.evidence, href: evidenceHref },
+    };
+  }
+  const rows = [{ key: keys.chainAsset, text: ON_CHAIN_WORDS.notTokenised, tone: "plain" as const }];
+  if (inFlight) return { aside: inFlightAside(inFlight.burstState, inFlight.health, now), rows, evidence: null };
+  return { aside: holdsOperator ? { text: ON_CHAIN_WORDS.tokenize, href: tokenizeHref } : null, rows, evidence: null };
+}
+
+/** The Terms card, finished on the server. */
+export interface TermsCardView {
+  denominated: string;
+  rules: readonly { key: string; label: string; href: string | null; version: string; explainer: string }[];
+  units: string;
+}
+
+/**
+ * THE TERMS CARD'S VIEW (the brief §3.3): the denomination, each version
+ * this asset's live offerings pin with the offerings under it — a link to
+ * its entry in the library for a holder of the operator, the words alone for
+ * a seat, whom the library would refuse — and the units.
+ */
+export function termsCardView(input: {
+  currency: string;
+  pinned: readonly { version: string; label: string | null; offerings: readonly string[] }[];
+  rulesetHref: ((version: string) => string) | null;
+}): TermsCardView {
+  return {
+    denominated: denominatedCell(input.currency),
+    rules: input.pinned.map((pin) => ({
+      key: pin.version,
+      ...rulesRow(pin.label, pin.version, pin.offerings),
+      href: input.rulesetHref ? input.rulesetHref(pin.version) : null,
+    })),
+    units: unitsCell(),
+  };
+}
+
+/** One step of the burst, as the evidence page's table draws it. */
+export interface EvidenceBurstRow {
+  key: string;
+  step: string;
+  block: string;
+  blockHash: string;
+  firstObserved: string;
+  /** `corrected ⟨ISO⟩ · n earlier rows superseded`, where a row was superseded; null otherwise. */
+  corrected: string | null;
+  extrinsic: string;
+  href: string;
+}
+
+/** The evidence page, finished on the server: the burst, the keys and the service, the settlements. */
+export interface EvidenceView {
+  burst: { rows: readonly EvidenceBurstRow[]; events: readonly string[] };
+  keys: readonly ({ key: string } & ToneLine)[];
+  settlements: readonly { key: string; status: SettlementState; chain: string; order: string; reference: string }[];
+}
+
+/**
+ * THE EVIDENCE PAGE'S VIEW (the brief §3.2): everything the panel said, with
+ * full precision, under §3.2's keys in §3.2's order — the panel's words byte
+ * for byte (A5), its reds amber (§C). THE ACT FIRST, THE CORRECTION SECOND
+ * (PR 11, 9(a)): a step's first observation leads its cell — `chain_evidence`
+ * holds no block time — and a correction follows beneath, counted. The
+ * stored hash beside the link by number is our claim, kept so a reader can
+ * compare the two.
+ */
+export function evidenceView(panel: ChainPanelView, now: Date): EvidenceView {
+  const { evidence, issuerKeys, seats, maxSeats, settlements, health } = panel;
+  const observed = health.observed;
+  const named = EVIDENCE_WORDS.keyRows;
+  const why = EVIDENCE_WORDS.why;
+
+  const keys: ({ key: string } & ToneLine)[] = [];
+  keys.push(
+    observed?.runtimeSpecVersion != null && observed.dartRev
+      ? { key: named.versionPair, text: versionPairLine(observed), tone: mismatched(observed) ? "amber" : "plain" }
+      : { key: named.versionPair, text: notRecorded(why.versionPair), tone: "muted" },
+  );
+  if (issuerKeys) {
+    keys.push(
+      { key: named.issuerAccount, text: truncate(issuerKeys.accountKey), tone: "plain" },
+      { key: named.issuerEncryption, text: truncate(issuerKeys.encryptionKey), tone: "plain" },
+    );
+  } else {
+    keys.push({ key: named.issuerAccount, text: notRecorded(why.issuerAccount), tone: "muted" });
+  }
+  if (seats.length === 0) {
+    keys.push({ key: named.seats, text: notRecorded(why.seats), tone: "muted" });
+  } else {
+    for (const seat of seats) keys.push({ key: `seat ${seat.seatIndex}`, text: `${roleOf(seat)} · ${truncate(seat.encryptionKey)}`, tone: "plain" });
+    keys.push({ key: named.freeSeats, text: freeSeatsLine(seats.length, maxSeats), tone: "plain" });
+  }
+  keys.push({ key: named.workerHeartbeat, ...heartbeatLine(observed?.heartbeatAt ?? null, now) });
+  if (observed === null || observed.rootMatches === null) {
+    keys.push({ key: named.replicaRoot, text: notRecorded(why.replica), tone: "muted" });
+  } else {
+    keys.push(
+      { key: named.replicaRoot, ...replicaLine(observed) },
+      { key: named.accountRootAge, ...rootAgeLine(observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW, observed.heartbeatAt, now) },
+      { key: named.assetRootAge, ...rootAgeLine(observed.assetRootAgeSeconds, ASSET_ROOT_WINDOW, observed.heartbeatAt, now) },
+    );
+  }
+  keys.push({ key: named.jobs, text: jobsLine(health), tone: "plain" });
+
+  return {
+    burst: {
+      rows: evidence.map((row) => ({
+        key: `${row.step}-${row.blockNumber.toString()}`,
+        step: row.step,
+        block: num(row.blockNumber),
+        blockHash: `block hash ${truncate(row.blockHash)}`,
+        firstObserved: isoSecond(row.firstObservedAt),
+        corrected: row.superseded > 0 ? `corrected ${isoSecond(row.observedAt)} · ${supersededWords(row.superseded)}` : null,
+        extrinsic: row.extrinsicHash ? truncate(row.extrinsicHash) : EVIDENCE_WORDS.extrinsicNotRecorded,
+        href: subscanBlock(row.blockNumber),
+      })),
+      events: evidence.map((row) => `${row.step} · ${row.events}`),
+    },
+    keys,
+    settlements: settlements.map((settlement) => ({
+      key: settlement.id,
+      status: settlement.domainState,
+      chain: chainCell(settlement.chainStatus),
+      order: settlement.orderId.slice(0, 8),
+      reference: settlement.settlementRef ? truncate(settlement.settlementRef) : EVIDENCE_WORDS.referenceNotYet,
+    })),
+  };
 }

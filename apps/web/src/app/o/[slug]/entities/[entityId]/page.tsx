@@ -14,7 +14,7 @@ import { ClearFlash } from "../../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../../_components/offering-desk";
 import { assetPath, entitiesPath, newAssetPath } from "../../../_components/operator-form";
 import { PageHeader } from "../../../_components/page-header";
-import { Banner, actionClass, bannerFor, emptyClass, issuanceSearchParams } from "../../../_components/shared";
+import { Banner, actionClass, bannerFor, cardClass, emptyClass, issuanceSearchParams } from "../../../_components/shared";
 import { ASSET_WORDS, ISSUER_WORDS, cardLine, entityFacts } from "../../../_components/words";
 
 /**
@@ -112,7 +112,8 @@ export default async function EntityPage({
             .map((card) => {
               const counts = countsOf(card.assetId);
               return (
-                <li key={card.assetId} className="flex flex-col gap-1 rounded border border-neutral-300 p-4">
+                // A CARD AT THE ONE MEASURE (desk chore 7, R-35; the founder's word): the same card as the Desk's.
+                <li key={card.assetId} className={cardClass}>
                   <a href={assetPath(operator.slug, card.assetId)} className="font-medium underline underline-offset-4">
                     {card.name}
                   </a>

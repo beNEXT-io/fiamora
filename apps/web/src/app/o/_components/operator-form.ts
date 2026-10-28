@@ -74,6 +74,20 @@ export const publishPath = (slug: string, assetId: string, offeringId: string): 
  */
 export const seatsPath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/seats`;
 
+/**
+ * AN ASSET'S EVIDENCE (desk chore 7, §3.2), beneath its asset: what the chain
+ * recorded for it, with full precision — the page the On chain card links to,
+ * where the asset is on chain.
+ */
+export const evidencePath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/evidence`;
+
+/**
+ * AN ASSET'S TOKENIZE PAGE (desk chore 7, §3.4), beneath its asset: the act on
+ * a page of its own (the charter's §2a rule 2), linked from the On chain card
+ * for a holder of the operator while the asset has no chain row.
+ */
+export const tokenizePath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/tokenize`;
+
 /** A LIVE SEAT'S REVOKE PAGE (§3.5), beneath its asset's seats page: an act on a page of its own. */
 export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => `${seatsPath(slug, assetId)}/${seatId}/revoke`;
 

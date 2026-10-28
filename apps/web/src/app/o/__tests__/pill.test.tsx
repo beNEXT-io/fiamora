@@ -2,7 +2,7 @@
  * SPEC-0005 DESK CHORE 5 — ONE PILL (the brief §3.3, §4.3; the charter's §2a
  * rule 5): a stored state word from a closed vocabulary, one style, lower-case
  * as stored. A word outside the vocabulary does not compile; the markups it
- * replaced are gone from the tree (`chain-panel.tsx` excepted until chore 7).
+ * replaced are gone from the tree — the chain panel's badge with the panel (desk chore 7).
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";

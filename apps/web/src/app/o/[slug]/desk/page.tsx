@@ -7,6 +7,7 @@ import { deskAt, deskCardsAt } from "../../_components/offering-desk";
 import { entitiesPath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
 import { Pill } from "../../_components/pill";
+import { cardClass } from "../../_components/shared";
 import {
   ASSET_WORDS,
   DESK_SENTENCE,
@@ -150,7 +151,8 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
       {cards.length > 0 ? (
         <ul className="flex flex-col gap-3">
           {cards.map((card) => (
-            <li key={card.assetId} className="rounded border border-neutral-300 p-4">
+            // A CARD AT THE ONE MEASURE (desk chore 7, §3.5): the Desk's asset cards are the desk's cards.
+            <li key={card.assetId} className={cardClass}>
               <h2 className="text-lg font-semibold tracking-tight">
                 <a href={`${at}/assets/${card.assetId}`} className="underline underline-offset-4">
                   {card.name}

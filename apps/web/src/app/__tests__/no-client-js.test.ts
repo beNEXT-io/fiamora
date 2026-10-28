@@ -62,6 +62,9 @@ const ENHANCEMENTS: Record<string, { component: string; story: string; mountedBy
       "app/o/[slug]/assets/[assetId]/seats/page.tsx",
       "app/o/[slug]/assets/[assetId]/seats/[seatId]/revoke/page.tsx",
       "app/o/[slug]/assets/[assetId]/seats/invitations/[invitationId]/withdraw/page.tsx",
+      // DESK CHORE 7: the Tokenize page — two refusals come back to it with their sentences. The evidence page mounts
+      // nothing: no `?msg=` ever reaches it.
+      "app/o/[slug]/assets/[assetId]/tokenize/page.tsx",
       "app/o/[slug]/assets/[assetId]/offerings/new/page.tsx",
       "app/o/[slug]/assets/[assetId]/page.tsx",
       "app/o/[slug]/entities/[entityId]/assets/new/page.tsx",

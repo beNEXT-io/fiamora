@@ -6,7 +6,7 @@ import { listMarketplaces, ownsOrAdministers, readDeskOperator } from "@/modules
 import { deskAt } from "../../_components/offering-desk";
 import { newMarketplacePath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
-import { actionClass } from "../../_components/shared";
+import { StatusLine, actionClass, cardClass } from "../../_components/shared";
 import { ISSUER_WORDS } from "../../_components/words";
 
 /**
@@ -63,21 +63,26 @@ export default async function MarketplacesPage({
         }
       />
 
-      {created ? <p className="rounded border border-neutral-300 p-3 text-sm">{ISSUER_WORDS.marketplaceCreated}</p> : null}
+      {/* WHAT THE FORM CAME BACK TO, IN THE ONE STATUS LINE (rule 9; the founder's word, desk chore 7). */}
+      {created ? <StatusLine>{ISSUER_WORDS.marketplaceCreated}</StatusLine> : null}
 
       {marketplaces.length > 0 ? (
         <ul className="flex flex-col gap-2 text-sm">
           {marketplaces.map((marketplace) => (
-            <li key={marketplace.id} className="flex items-center gap-3 rounded border border-neutral-300 p-3">
-              <span
-                aria-hidden
-                className="size-4 rounded-full border border-neutral-300"
-                style={{ backgroundColor: marketplace.primaryColor ?? "transparent" }}
-              />
-              <span className="flex-1">{marketplace.name}</span>
-              <a href={`/m/${marketplace.slug}`} className="font-mono text-xs text-neutral-600 underline underline-offset-4">
-                /m/{marketplace.slug}
-              </a>
+            // AN ENTRY AT THE CARD'S ONE MEASURE (desk chore 7, R-35; the founder's word): a record per venue, as the library's
+            // entries are — its line kept as a row inside the card.
+            <li key={marketplace.id} className={cardClass}>
+              <div className="flex items-center gap-3">
+                <span
+                  aria-hidden
+                  className="size-4 rounded-full border border-neutral-300"
+                  style={{ backgroundColor: marketplace.primaryColor ?? "transparent" }}
+                />
+                <span className="flex-1">{marketplace.name}</span>
+                <a href={`/m/${marketplace.slug}`} className="font-mono text-xs text-neutral-600 underline underline-offset-4">
+                  /m/{marketplace.slug}
+                </a>
+              </div>
             </li>
           ))}
         </ul>

@@ -111,9 +111,9 @@ describe("the panel's history of refused external settlements (9a)", () => {
   /**
    * F-S7-3 (PR 11, item 4) — THE LINE FOLLOWS A CORRECTION. `evidence-correct`
    * writes the canonical hash as a new row; the line shows the latest row per
-   * step and says how many it supersedes, in the CHAIN section's own words
-   * (`chain-panel.tsx`): singular, plural, and nothing at all when the row
-   * superseded none.
+   * step and says how many it supersedes, in the chain's evidence's own words
+   * (`supersededWords`, the evidence page's since desk chore 7): singular,
+   * plural, and nothing at all when the row superseded none.
    */
   describe("the reject's evidence names the rows a correction superseded (F-S7-3)", () => {
     const withSuperseded = (superseded: number) =>

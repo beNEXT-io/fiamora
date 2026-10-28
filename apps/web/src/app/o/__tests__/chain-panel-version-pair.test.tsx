@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ChainPanelView, ServiceObservation } from "@/modules/chain";
-import { ChainPanel } from "../_components/chain-panel";
+import { EvidenceKeys } from "../_components/evidence-cards";
+import { evidenceView } from "../_components/words";
 
 /**
  * PR 9b, the architect's §3 — THE VERSION PAIR UNDER A HAND DRIVE.
@@ -16,10 +17,15 @@ import { ChainPanel } from "../_components/chain-panel";
  * before the P29 refusal decides, and the panel renders all of it: equal specs
  * are the pair, unequal specs are a MISMATCH in words.
  *
+ * DESK CHORE 7 (§3.2; addendum 1, A5, §C): the evidence page's keys card
+ * says it now — the *version pair* row, the panel's words byte for byte, and
+ * a MISMATCH in amber, since P29 refuses on it and a person is needed.
+ *
  * Rendered statically, no database: the words are the property.
  */
-describe("the chain panel renders the version pair with its vendored half", () => {
+describe("the evidence page renders the version pair with its vendored half", () => {
   const AT = new Date("2026-09-11T20:20:00Z");
+  const NOW = new Date("2026-09-11T20:25:00Z");
 
   function panel(observed: Partial<ServiceObservation>): ChainPanelView {
     return {
@@ -32,7 +38,8 @@ describe("the chain panel renders the version pair with its vendored half", () =
         chainTotalSupply: 1000n,
         maxSeats: 4,
         burstState: "complete",
-      } as ChainPanelView["identity"],
+        completedAt: null,
+      },
       domainSupply: 1000n,
       chainReportedSupply: 1000n,
       evidence: [],
@@ -61,25 +68,34 @@ describe("the chain panel renders the version pair with its vendored half", () =
     };
   }
 
-  const render = (observed: Partial<ServiceObservation>) =>
-    renderToStaticMarkup(<ChainPanel panel={panel(observed)} />);
+  const render = (observed: Partial<ServiceObservation>) => renderToStaticMarkup(<EvidenceKeys rows={evidenceView(panel(observed), NOW).keys} />);
+
+  /** A row of the keys card: its value as a reader reads it, and its markup for its tone. */
+  function row(html: string, key: string): { value: string; markup: string } {
+    for (const m of html.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/g)) {
+      const read = (s: string) => s.replace(/<[^>]+>/g, " ").replaceAll("&#x27;", "'").replaceAll("&amp;", "&").replace(/\s+/g, " ").trim();
+      if (read(m[1] ?? "") === key) return { value: read(m[2] ?? ""), markup: m[2] ?? "" };
+    }
+    throw new Error(`no ${key} row`);
+  }
 
   it("shows the pair, the vendored spec, the writer and the pair's own clock", () => {
     const html = render({});
-    expect(html).toContain("spec 8001010 · vendored 8001010 · dart bbfb31e3 — by watch-once at 2026-09-11T20:20:00Z");
+    expect(row(html, "version pair").value).toBe("spec 8001010 · vendored 8001010 · dart bbfb31e3 — by watch-once at 2026-09-11T20:20:00Z");
     expect(html).not.toContain("MISMATCH");
   });
 
-  it("reads a mismatch in words — the boundary a hand drive could not see", () => {
-    const html = render({ vendoredSpecVersion: 8001000, versionPairBy: "emit-signer-json" });
+  it("reads a mismatch in words — the boundary a hand drive could not see — in amber", () => {
+    const pair = row(render({ vendoredSpecVersion: 8001000, versionPairBy: "emit-signer-json" }), "version pair");
     // THE PAIR THAT DIVERGES MOST (rule 20): the two specs differ, and the line
     // says so in a word an operator cannot read past.
-    expect(html).toContain("MISMATCH: spec 8001010 · vendored 8001000 · dart bbfb31e3 — by emit-signer-json at 2026-09-11T20:20:00Z");
+    expect(pair.value).toBe("MISMATCH: spec 8001010 · vendored 8001000 · dart bbfb31e3 — by emit-signer-json at 2026-09-11T20:20:00Z");
+    expect(pair.markup).toContain("text-amber-800");
   });
 
   it("still renders a pair written before the vendored half existed", () => {
     const html = render({ vendoredSpecVersion: null, versionPairAt: null, versionPairBy: null });
-    expect(html).toContain("spec 8001010 · vendored (not recorded) · dart bbfb31e3");
+    expect(row(html, "version pair").value).toBe("spec 8001010 · vendored (not recorded) · dart bbfb31e3");
     expect(html).not.toContain("MISMATCH");
   });
 
@@ -90,7 +106,7 @@ describe("the chain panel renders the version pair with its vendored half", () =
     // same (PR 10, item 10). `STALE — last seen 1789…s ago` counted seconds
     // since 1970 and read as a worker that had stopped, which no worker had.
     const html = render({});
-    expect(html).toContain("no worker has ever reported — is `chain-gateway serve` running?");
+    expect(row(html, "worker heartbeat").value).toBe("not recorded — no worker has ever reported — is `chain-gateway serve` running?");
     expect(html).not.toContain("STALE");
     expect(html).not.toContain("alive — last seen");
   });

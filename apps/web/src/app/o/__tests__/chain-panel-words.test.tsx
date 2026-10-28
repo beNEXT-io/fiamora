@@ -1,7 +1,46 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ChainPanelView } from "@/modules/chain";
-import { ChainPanel } from "../_components/chain-panel";
+import { tableOf } from "@/test/markup";
+import { EvidenceBurst, EvidenceKeys, EvidenceSettlements } from "../_components/evidence-cards";
+import { evidenceView } from "../_components/words";
+
+/**
+ * THE PANEL'S WORDS, RE-HOMED ON THE EVIDENCE PAGE (SPEC-0005 desk chore 7,
+ * §3.2, §4.3; the order §0.2; addendum 1, §B). The chain panel left the
+ * Overview for the On chain card, and everything it said went one step away to
+ * the evidence page's three cards — `EvidenceBurst`, `EvidenceKeys`,
+ * `EvidenceSettlements` — drawn from the words `evidenceView` finishes on the
+ * server (rule 19). Every case below is the panel's, kept; each drives the
+ * view and the card without the page's gate, as it drove the panel. What
+ * changed is said at the case: a selector (a table cell, a record row), and
+ * three words the brief itself re-words — the Chain column drops its *chain:*
+ * label (the column says it), the block number goes through `num`, and the
+ * block's one line becomes the table's cells.
+ *
+ * Rendered statically with a fixed clock, no database: the words are the property.
+ */
+
+/** A row of a record card: its key and its value, as a reader reads them — and the value's own markup, for its tone. */
+function recordRow(html: string, key: string): { value: string; markup: string } | null {
+  for (const m of html.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/g)) {
+    if (text(m[1] ?? "") === key) return { value: text(m[2] ?? ""), markup: m[2] ?? "" };
+  }
+  return null;
+}
+
+/** Text as a reader sees it: tags away, React's entities decoded. */
+const text = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, " ")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** The one amber tone the desk draws (rule 5): a marked line. */
+const AMBER = "text-amber-800";
 
 /**
  * R48 — THE CHAIN'S STATE BESIDE **OUR** SETTLEMENT'S WORD.
@@ -13,8 +52,14 @@ import { ChainPanel } from "../_components/chain-panel";
  *
  * The investor half is asserted elsewhere, as a NEGATIVE — the byte must never
  * reach `/m/[slug]/invest`.
+ *
+ * DESK CHORE 7: the evidence page's Settlements card, a table — the Status
+ * column the stored word in its pill, the Chain column the chain's word
+ * without its *chain:* label.
  */
-describe("the chain panel shows the chain's state beside ours", () => {
+describe("the evidence page shows the chain's state beside ours", () => {
+  const NOW = new Date("2026-09-08T12:00:00Z");
+
   function panel(domainState: string, chainStatus: number | null): ChainPanelView {
     return {
       identity: {
@@ -26,7 +71,8 @@ describe("the chain panel shows the chain's state beside ours", () => {
         chainTotalSupply: 1000n,
         maxSeats: 4,
         burstState: "complete",
-      } as ChainPanelView["identity"],
+        completedAt: null,
+      },
       domainSupply: 1000n,
       chainReportedSupply: 1000n,
       evidence: [],
@@ -48,18 +94,26 @@ describe("the chain panel shows the chain's state beside ours", () => {
         failed: 0,
         oldestQueuedAgeSeconds: null,
         observed: null,
-      } as unknown as ChainPanelView["health"],
+      },
     };
   }
 
-  const render = (state: string, status: number | null) =>
-    renderToStaticMarkup(<ChainPanel panel={panel(state, status)} />);
+  /** The Settlements card's one row: Status · Chain · Order · Reference. */
+  const row = (state: string, status: number | null) => {
+    const html = renderToStaticMarkup(<EvidenceSettlements rows={evidenceView(panel(state, status), NOW).settlements} />);
+    const table = tableOf(html);
+    expect(table, "the Settlements card's table").not.toBeNull();
+    const [only] = (table as NonNullable<typeof table>).rows;
+    const [ours, chain] = only?.cells ?? [];
+    return { ours, chain, html };
+  };
 
   it("names each of the chain's four states beside our own word", () => {
-    expect(render("pending", 0)).toContain("chain: pending");
-    expect(render("pending", 1)).toContain("chain: executed");
-    expect(render("rejected", 2)).toContain("chain: rejected");
-    expect(render("settled", 3)).toContain("chain: finalized");
+    // THE CHAIN COLUMN SAYS *chain*, so its cell does not (the brief §3.2): `chain: pending` → `pending`.
+    expect(row("pending", 0).chain).toBe("pending");
+    expect(row("pending", 1).chain).toBe("executed");
+    expect(row("rejected", 2).chain).toBe("rejected");
+    expect(row("settled", 3).chain).toBe("finalized · cleared");
   });
 
   /**
@@ -70,22 +124,25 @@ describe("the chain panel shows the chain's state beside ours", () => {
    * divergence the panel exists to show.
    */
   it("shows OUR word and the chain's together, never one instead of the other", () => {
-    const html = render("settled", 3);
-    expect(html).toContain("settled");
-    expect(html).toContain("chain: finalized");
-    expect(html).toContain("cleared");
+    const { ours, chain, html } = row("settled", 3);
+    expect(ours).toBe("settled");
+    expect(chain).toBe("finalized · cleared");
+    // OURS IN ITS PILL: the stored word, the vocabulary's.
+    expect(html).toContain(">settled</span>");
   });
 
   it("marks only a settlement the chain has cleared", () => {
     for (const notDone of [0, 1, 2]) {
-      expect(render("pending", notDone), `status ${notDone}`).not.toContain("· cleared");
+      expect(row("pending", notDone).chain, `status ${notDone}`).not.toContain("cleared");
     }
   });
 
   it("says nothing about the chain before it has published a status", () => {
-    const html = render("pending", null);
-    expect(html).toContain("pending");
-    expect(html).not.toContain("chain:");
+    const { ours, chain, html } = row("pending", null);
+    expect(ours).toBe("pending");
+    // THE EMPTY CELL IS THE WITNESS (rule 20): with the *chain:* label gone from the column's cells, its absence
+    // could no longer prove the silence — every row lacks it.
+    expect(chain).toBe("");
     expect(html).not.toContain("cleared");
   });
 });
@@ -102,21 +159,16 @@ describe("the chain panel shows the chain's state beside ours", () => {
  *
  * The fix advances the stored age by the time since the heartbeat (both facts
  * are on the same `observed` row), judges expiry on THAT, and shows both numbers
- * so a reader can see the arithmetic. Faked clock, so the arithmetic is exact
- * rather than "about 90s".
+ * so a reader can see the arithmetic. The clock is handed in — `now` — so the
+ * arithmetic is exact rather than "about 90s".
+ *
+ * DESK CHORE 7: the evidence page's keys card, a record — the panel's words
+ * under their keys, byte for byte (addendum 1, A5); EXPIRED and STALE in amber.
  */
-describe("the panel's root-age clock says when it is true (§6a)", () => {
+describe("the evidence page's root-age clock says when it is true (§6a)", () => {
   const HEARTBEAT = new Date("2026-09-08T12:00:00Z");
   const NOW = new Date("2026-09-08T12:01:30Z"); // 90s after the heartbeat
   const ACCOUNT_WINDOW = 48 * 3600;
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
 
   function observed(accountRootAgeSeconds: number | null): ChainPanelView {
     return {
@@ -129,7 +181,8 @@ describe("the panel's root-age clock says when it is true (§6a)", () => {
         chainTotalSupply: 1000n,
         maxSeats: 4,
         burstState: "complete",
-      } as ChainPanelView["identity"],
+        completedAt: null,
+      },
       domainSupply: 1000n,
       chainReportedSupply: 1000n,
       evidence: [],
@@ -157,32 +210,33 @@ describe("the panel's root-age clock says when it is true (§6a)", () => {
     };
   }
 
-  const render = (age: number | null) =>
-    renderToStaticMarkup(<ChainPanel panel={observed(age)} />);
+  const render = (age: number | null, now: Date = NOW) =>
+    renderToStaticMarkup(<EvidenceKeys rows={evidenceView(observed(age), now).keys} />);
 
   it("advances the stored age by the time since the heartbeat, and shows both numbers", () => {
     const html = render(600);
+    const account = recordRow(html, "account root age");
     // 600s when the worker last looked, 90s ago: 690s now.
-    expect(html).toContain(`690s of ${ACCOUNT_WINDOW}s`);
-    expect(html).toContain("600s at the last heartbeat, 90s ago");
+    expect(account?.value).toBe(`690s of ${ACCOUNT_WINDOW}s (600s at the last heartbeat, 90s ago)`);
     // THE STALE NUMBER IS NEVER SHOWN AS IF IT WERE NOW. This is the pair that
     // diverges (rule 20): with the adjustment dropped, the page reads
     // "600s of 172800s" — plausible, and wrong by exactly the heartbeat's age.
     expect(html).not.toContain(`600s of ${ACCOUNT_WINDOW}s`);
     // And the heartbeat beside it agrees about how long ago that was.
-    expect(html).toContain("alive — last seen 90s ago");
+    expect(recordRow(html, "worker heartbeat")?.value).toBe("alive — last seen 90s ago");
   });
 
-  it("judges expiry on the age as of now, not as of the heartbeat", () => {
+  it("judges expiry on the age as of now, not as of the heartbeat — and marks it in amber", () => {
     // 30s inside the window when observed; 60s past it by the time it renders.
-    const html = render(ACCOUNT_WINDOW - 30);
-    expect(html).toContain("EXPIRED");
-    expect(html).toContain(`${ACCOUNT_WINDOW + 60}s — EXPIRED`);
+    const account = recordRow(render(ACCOUNT_WINDOW - 30), "account root age");
+    expect(account?.value).toContain("EXPIRED");
+    expect(account?.value).toContain(`${ACCOUNT_WINDOW + 60}s — EXPIRED`);
+    expect(account?.markup).toContain(AMBER);
   });
 
   it("still says not recorded when the service reported no age", () => {
     const html = render(null);
-    expect(html).toContain("Account root age");
+    expect(recordRow(html, "account root age")?.value).toBe("not recorded — not reported");
     expect(html).not.toContain("at the last heartbeat");
   });
 
@@ -193,12 +247,11 @@ describe("the panel's root-age clock says when it is true (§6a)", () => {
    * which is an inference the panel cannot make and was wrong whenever a long
    * lap starved the old lap-top pulse. The threshold stays 120 s.
    */
-  it("says STALE, and that no pulse has come, past 120s — never that the worker is not draining", () => {
-    vi.setSystemTime(new Date(HEARTBEAT.getTime() + 200_000));
-    const html = render(600);
-    expect(html).toContain(
-      "STALE — last seen 200s ago. No pulse from the worker — is `chain-gateway serve` running?",
-    );
+  it("says STALE, and that no pulse has come, past 120s — never that the worker is not draining — in amber", () => {
+    const html = render(600, new Date(HEARTBEAT.getTime() + 200_000));
+    const heartbeat = recordRow(html, "worker heartbeat");
+    expect(heartbeat?.value).toBe("STALE — last seen 200s ago. No pulse from the worker — is `chain-gateway serve` running?");
+    expect(heartbeat?.markup).toContain(AMBER);
     expect(html).not.toContain("not draining");
   });
 });
@@ -208,8 +261,13 @@ describe("the panel's root-age clock says when it is true (§6a)", () => {
  * second row; the panel shows the latest per step and says `1 earlier row
  * superseded` beside it, so a reader knows the row replaced one rather than
  * wondering where the burst's other line went.
+ *
+ * DESK CHORE 7: the evidence page's burst card, a table — Step · Block · First
+ * observed · Extrinsic · subscan; the block number through `num` with the
+ * stored hash beneath it, the correction beneath the first observation.
  */
 describe("the burst's evidence names the rows a correction superseded", () => {
+  const NOW = new Date("2026-09-18T21:00:00Z");
   // THE PAIR THAT DIVERGES MOST (rule 20): the act's first observation is
   // Sitting Seven's 10 September; the correction's, the 18th (record 0.9 and
   // 6.10). A line that led with the wrong clock reads as created on the 18th.
@@ -227,7 +285,8 @@ describe("the burst's evidence names the rows a correction superseded", () => {
         chainTotalSupply: 1000n,
         maxSeats: 4,
         burstState: "complete",
-      } as ChainPanelView["identity"],
+        completedAt: null,
+      },
       domainSupply: 1000n,
       chainReportedSupply: 1000n,
       evidence: [
@@ -251,26 +310,35 @@ describe("the burst's evidence names the rows a correction superseded", () => {
         failed: 0,
         oldestQueuedAgeSeconds: null,
         observed: null,
-      } as unknown as ChainPanelView["health"],
+      },
     };
   }
-  const render = (superseded: number) =>
-    renderToStaticMarkup(<ChainPanel panel={withEvidence(superseded)} />);
+
+  /** The burst card's markup, and its one row's cells: Step · Block · First observed · Extrinsic · the link. */
+  const render = (superseded: number, firstObservedAt?: Date) => {
+    const html = renderToStaticMarkup(<EvidenceBurst {...evidenceView(withEvidence(superseded, firstObservedAt), NOW).burst} />);
+    const table = tableOf(html);
+    expect(table, "the burst card's table").not.toBeNull();
+    const [only] = (table as NonNullable<typeof table>).rows;
+    const [step, block, firstObserved, extrinsic] = only?.cells ?? [];
+    return { html, step, block, firstObserved, extrinsic };
+  };
 
   it("says how many earlier rows the shown one supersedes", () => {
-    expect(render(1)).toContain("1 earlier row superseded");
-    expect(render(2)).toContain("2 earlier rows superseded");
+    expect(render(1).firstObserved).toContain("1 earlier row superseded");
+    expect(render(2).firstObserved).toContain("2 earlier rows superseded");
   });
 
   it("says nothing when the row superseded none", () => {
-    expect(render(0)).not.toContain("superseded");
+    expect(render(0).html).not.toContain("superseded");
   });
 
   /** PR 10, 3(c) — the link BY NUMBER, the stored hash beside it. */
   it("links the block by number and shows the stored hash beside it", () => {
-    const html = render(0);
+    const { html, block } = render(0);
     expect(html).toContain('href="https://polymesh-testnet.subscan.io/block/25833460"');
-    expect(html).toContain("0xb1b1b1b1…b1b1b1");
+    // THE NUMBER THROUGH `num` (the brief §3.2), the stored hash beneath it in the same cell.
+    expect(block).toBe("25,833,460 block hash 0xb1b1b1b1…b1b1b1");
     expect(html).not.toContain(`/block/0x${"b1".repeat(32)}`);
   });
 
@@ -282,24 +350,24 @@ describe("the burst's evidence names the rows a correction superseded", () => {
    * R3), so the line says what the table holds — `first observed`, the
    * earliest row of the step, then `corrected <the latest's observation>`
    * only when a row was superseded — and never claims a block time.
+   *
+   * DESK CHORE 7: the one line is the table's cells now — the block its own
+   * column, the first observation leading its cell, the correction beneath it.
    */
-  describe("the line leads with the act's first observation, the correction second (9(a))", () => {
+  describe("the cell leads with the act's first observation, the correction second (9(a))", () => {
     it("says first observed, then corrected, when a row was superseded", () => {
-      const html = render(1);
-      expect(html).toContain(
-        "block 25833460 · first observed 2026-09-10T14:05:06Z · corrected 2026-09-18T20:14:21Z",
-      );
+      expect(render(1).firstObserved).toBe("2026-09-10T14:05:06Z corrected 2026-09-18T20:14:21Z · 1 earlier row superseded");
     });
 
     it("says first observed alone when nothing was superseded — the two clocks are one", () => {
-      const html = renderToStaticMarkup(<ChainPanel panel={withEvidence(0, CORRECTED)} />);
-      expect(html).toContain("block 25833460 · first observed 2026-09-18T20:14:21Z");
+      const { html, firstObserved } = render(0, CORRECTED);
+      expect(firstObserved).toBe("2026-09-18T20:14:21Z");
       expect(html).not.toContain("corrected");
     });
 
     it("never leads with the correction's clock, and never says block time", () => {
-      const html = render(1);
-      expect(html, "the 18th must not follow the block number").not.toMatch(/block 25833460 · 2026-09-18/);
+      const { html, firstObserved } = render(1);
+      expect(firstObserved, "the 18th must not lead the cell").not.toMatch(/^2026-09-18/);
       expect(html).not.toContain("block time");
     });
   });

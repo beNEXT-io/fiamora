@@ -35,7 +35,16 @@ import {
   withdrawSeatInvitation,
 } from "@/modules/platform";
 import { renderAttestation } from "../../../_components/attestation-document";
-import { assetPath, entitiesPath, operatorFrom, publishPath, revokeSeatPath, seatsPath, withdrawInvitationPath } from "../../../_components/operator-form";
+import {
+  assetPath,
+  entitiesPath,
+  operatorFrom,
+  publishPath,
+  revokeSeatPath,
+  seatsPath,
+  tokenizePath,
+  withdrawInvitationPath,
+} from "../../../_components/operator-form";
 import type { ActMessage, AuditMessage, SeatMessage } from "../../../_components/words";
 
 /**
@@ -352,10 +361,11 @@ export async function actOnSeats(formData: FormData): Promise<void> {
 
 /**
  * THE ISSUANCE PAGE'S THREE ACTS ON AN ASSET, MOVED TO ITS TABS (desk chore
- * 4, §3): Tokenize on the Overview, Publish on the Offerings tab, the
- * refusal of a settlement others raised on the Settlements tab. Their bodies
- * as the issuance page had them; their answers on their own tab, in the
- * banner codes they always spoke (`BANNERS`, `shared.tsx`).
+ * 4, §3): Tokenize on the Overview — on a page of its own since desk chore 7
+ * (§3.4) — Publish on the Offerings tab, the refusal of a settlement others
+ * raised on the Settlements tab. Their bodies as the issuance page had them;
+ * their answers where each act's own rule puts them, in the banner codes they
+ * always spoke (`BANNERS`, `shared.tsx`).
  *
  * THE OPERATOR FROM THE FORM, PROVEN (`operatorFrom`): the owner or an
  * admin, as on the page they moved from. A person the form does not admit is
@@ -379,9 +389,9 @@ const tabRefused =
     `${assetPath(slug, assetId, tab)}&msg=no_tenant`;
 
 /**
- * TOKENIZE — SPEC-0004 C9, from the Overview. An operator act carrying a
- * supply: it ENQUEUES AND RETURNS (C25) — the seam writes intent to
- * `chain_jobs` in this request's own transaction and the sidecar picks it up.
+ * TOKENIZE — SPEC-0004 C9, from its own page (desk chore 7, §3.4). An operator
+ * act carrying a supply: it ENQUEUES AND RETURNS (C25) — the seam writes intent
+ * to `chain_jobs` in this request's own transaction and the sidecar picks it up.
  *
  * NO SUPPLY IS READ FROM THE FORM (ruling 21): the whole declared supply,
  * from the asset's row. THE ISSUING ENTITY IS RESOLVED, NEVER SUBMITTED
@@ -410,9 +420,13 @@ export async function tokenizeAsset(formData: FormData): Promise<void> {
   if (isRefusal(outcome)) {
     // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE: `banner-codes` reads codes
     // only as literal text, so each is written out where it is emitted.
-    if (outcome.code === "SupplyAboveCeiling") redirect(`${overview}&msg=asset_tokenize_ceiling`);
+    // ALREADY ON THE OVERVIEW (addendum 1, A2): the Tokenize page 404s for an asset with a chain row — the very state this
+    // reports, from a second tab or a second press — and a page that is gone does not answer; the card there says where
+    // the burst got to. THE OTHER TWO ON THE FORM'S OWN PAGE (chore 4's rule): the seam's declared answers, which the
+    // schema's CHECKs on an asset's supply keep this act from ever reaching.
     if (outcome.code === "AlreadyTokenized") redirect(`${overview}&msg=asset_tokenize_already`);
-    redirect(`${overview}&msg=asset_tokenize_supply`);
+    if (outcome.code === "SupplyAboveCeiling") redirect(`${tokenizePath(slug, assetId)}?msg=asset_tokenize_ceiling`);
+    redirect(`${tokenizePath(slug, assetId)}?msg=asset_tokenize_supply`);
   }
   redirect(`${overview}&msg=asset_tokenize_queued`);
 }

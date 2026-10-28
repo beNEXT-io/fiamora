@@ -8,7 +8,7 @@ import { assetsAt, deskAt, entitiesAt } from "../../_components/offering-desk";
 import { entityPath, newEntityPath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
 import { Pill } from "../../_components/pill";
-import { Banner, actionClass, bannerFor, emptyClass, issuanceSearchParams } from "../../_components/shared";
+import { Banner, actionClass, bannerFor, cardClass, emptyClass, issuanceSearchParams } from "../../_components/shared";
 import { ISSUER_WORDS, entityKind, entityRegister, entityStatus } from "../../_components/words";
 
 /**
@@ -79,14 +79,18 @@ export default async function EntitiesPage({
       {entities.length > 0 ? (
         <ul className="flex flex-col gap-2 text-sm">
           {entities.map((entity) => (
-            <li key={entity.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded border border-neutral-300 p-3">
-              <a href={entityPath(operator.slug, entity.id)} className="flex-1 font-medium underline underline-offset-4">
-                {entity.legalName}
-              </a>
-              <span className="text-xs text-neutral-600">{entityKind(entity)}</span>
-              <span className="font-mono text-xs text-neutral-600">{entityRegister(entity)}</span>
-              <span className="text-xs text-neutral-600">{`${ISSUER_WORDS.assets} · ${assetCount(entity.id)}`}</span>
-              <Pill word={entityStatus(entity)} />
+            // AN ENTRY AT THE CARD'S ONE MEASURE (desk chore 7, R-35; the founder's word): a record per entity, as the library's
+            // entries are — its line kept as a row inside the card.
+            <li key={entity.id} className={cardClass}>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <a href={entityPath(operator.slug, entity.id)} className="flex-1 font-medium underline underline-offset-4">
+                  {entity.legalName}
+                </a>
+                <span className="text-xs text-neutral-600">{entityKind(entity)}</span>
+                <span className="font-mono text-xs text-neutral-600">{entityRegister(entity)}</span>
+                <span className="text-xs text-neutral-600">{`${ISSUER_WORDS.assets} · ${assetCount(entity.id)}`}</span>
+                <Pill word={entityStatus(entity)} />
+              </div>
             </li>
           ))}
         </ul>
