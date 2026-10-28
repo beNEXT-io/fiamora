@@ -377,6 +377,16 @@ export function seatMessageOf(value: string | undefined): SeatMessage | null {
   return value !== undefined && (SEAT_MESSAGES as readonly string[]).includes(value) ? (value as SeatMessage) : null;
 }
 
+/**
+ * THE INVITE FORM'S OWN ANSWERS (desk chore 8a, brief §3.6; addendum 1, A2):
+ * an invitation already pending, a seat already held, the form not
+ * understood, a fault — said beneath the form that was filled. The other four
+ * stay in the page's head: a revoke's and a withdraw's, which land on the
+ * seats page when their own page is gone; the owner-only refusal, whose reader
+ * may hold no invite card; and the reason's, reached only by a typed address.
+ */
+export const SEAT_INVITE_ANSWERS = ["seat_pending", "seat_held", "seat_invalid", "seat_failed"] as const satisfies readonly SeatMessage[];
+
 /** The redeem's five, each the key of its `?msg=` sentence on the chooser (W3 §2; addendum 1, ruling 4). */
 const REDEEM_MESSAGES = ["seat_address", "seat_accepted", "seat_withdrawn", "seat_expired", "seat_none"] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
 export type RedeemMessage = (typeof REDEEM_MESSAGES)[number];

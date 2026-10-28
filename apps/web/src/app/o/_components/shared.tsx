@@ -343,8 +343,11 @@ export function StatusLine({ children }: { children: React.ReactNode }) {
 
 /**
  * A RECORD, ROW BY ROW (desk chore 5's Terms card; desk chore 6's act pages,
- * §3.5, §3.6): each key in the column the Terms card measured — `w-28`,
- * muted — and its value beside it. Once, here (rule 9): three cards read it.
+ * §3.5, §3.6): each key in its column, muted, and its value beside it. Once,
+ * here (rule 9). THE COLUMN IS `w-32` (desk chore 8a, addendum 1, A3; the
+ * order §5): 128 px, the desk's widest key at the default — the On chain
+ * card's `issuer encryption`, 112 px at 14 px (WebKit, Tailwind's sans stack)
+ * — and its slack; `w-28`, 112, held it with none.
  */
 export function RecordList({
   rows,
@@ -362,7 +365,7 @@ export function RecordList({
     <dl className="flex flex-col gap-2">
       {rows.map(([key, value]) => (
         <div key={key} className="flex gap-4">
-          <dt className={`${keyWidth ?? "w-28"} shrink-0 text-neutral-600`}>{key}</dt>
+          <dt className={`${keyWidth ?? "w-32"} shrink-0 text-neutral-600`}>{key}</dt>
           <dd>{value}</dd>
         </div>
       ))}
