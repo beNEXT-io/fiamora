@@ -34,6 +34,18 @@
  * COMMITTED RED (C3 commit 1): the tab still renders C1c's one sentence;
  * commit 5 builds it and edits nothing here.
  *
+ * DESK CHORE 8b (the brief §3.4, §4.6; rulings 6.5–6.7; addendum 1, A1–A5):
+ * RE-AIMED AT THE CARDS. The same world and the same facts, read as the tab
+ * now draws them: four cards that state their result in the head — *Cap
+ * table*, *Supply check*, *Verdict coverage*, *Evidence* — each a record of
+ * rows, with its tables behind native disclosures, closed; then *Exceptions*
+ * and *Attestations* as tables, each act a link to its page. Amber on every
+ * failing state and nowhere on the clean one; NO FORM on the tab (rule 2).
+ * The attestation file's words are `auditLinesFor`'s and do not move — pinned
+ * by `attestation-file.test.ts` and `audit-floor.test.ts`, unchanged.
+ * COMMITTED RED (desk chore 8b commit 1): the tab still draws W2's lines;
+ * commit 3 builds the cards and edits nothing here.
+ *
  * This file's own namespace (rule 27): ids and key bytes `c3a5e003-…`, slugs
  * `c3-audit-page-…`, addresses `…@c3-audit-page.invalid`, chain codes
  * `C3AUDT…`, names `C3 Audit Tab …`.
@@ -45,6 +57,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { truncate } from "../_components/shared";
+import { clock } from "../_components/words";
+import { cardOf, recordOf, tableOf, hrefsOf, cellText } from "@/test/markup";
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { code, SRC } from "@/test/source-scan";
@@ -79,17 +93,18 @@ const CURSOR = 8_000_400n;
 type Person = keyof typeof W.people;
 const hex = (bytes: Buffer) => `0x${bytes.toString("hex")}`;
 
-/** The tab's fixed lines, as the brief words them where it does. */
-// TWO AND A HALF HOURS BACK, read as "2 h": half an hour of slack before a slow run reads "3 h" (the C3 review, nit 11).
-const AT_CURSOR = "as at block 8000400 — the projection's cursor, 2 h ago";
+/** The cards' fixed words, as the brief and addendum 1 word them. */
+const AT_CURSOR = "at block 8,000,400 — the cursor";
 const CHECKS_AT_CURSOR = "the checks below are at the cursor, block 8000400 — a settlement's state is current, not historical";
 const NO_ATTESTATION = "no attestation yet — the diff begins with the first";
 const DIFF_AT_CURSOR_ONLY = "diff: shown at the cursor only";
-const SIX_STEPS = "the six steps: create · sender · receiver · mediator · claim · counter";
+const SIX_STEPS = "create · sender · receiver · mediator · claim · counter";
 const NO_EXCEPTIONS = "none raised by the checks · none recorded";
-const NO_ATTESTATIONS = ["Attestations", "attestations: none yet"] as const;
+const CARDS = ["Cap table", "Supply check", "Verdict coverage", "Evidence", "Exceptions", "Attestations"] as const;
 /** F's long gateway error as the tab quotes it: its first line, cut at 160 characters (addendum 2, ruling 6) — written out, not derived. */
 const QUOTE_160 = "submit sender_revert_affirmation: the node answered 1010 (Invalid Transaction): the transaction is outdated — its mortal era passed before it was included, and ";
+/** The cursor's own clock, held for the file — the supply exception's clock is the cursor's. */
+const CURSOR_AT = new Date(Date.now() - 150 * 60_000);
 
 let owner: Pool;
 let held: HeldCursor;
@@ -110,9 +125,50 @@ const words = (html: string) =>
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-/** The Audit tab's own lines — the section, not the page around it — without its forms, which are W2's (audit-words.test.tsx). */
-const auditOf = (html: string) =>
-  words((html.match(/<section aria-label="Audit"[\s\S]*<\/section>/)?.[0] ?? "").replace(/<form\b[\s\S]*?<\/form>/g, "\n"));
+/** The Audit tab as drawn: everything from its first card to the page's end — the tab is the page's last part. */
+const tabOf = (html: string) => {
+  const start = html.indexOf('<section aria-label="Cap table"');
+  return start < 0 ? "" : html.slice(start, html.indexOf("</main>", start));
+};
+
+/** A card's aside, as a reader reads it — the head's second part — and whether it is drawn amber. */
+function asideOf(card: string): { text: string; amber: boolean } {
+  const head = card.slice(0, card.indexOf("</h2>") >= 0 ? card.indexOf("</div>", card.indexOf("</h2>")) + 6 : 0);
+  const aside = head.slice(head.indexOf("</h2>") + 5);
+  return { text: cellText(aside.replace(/<a\b[\s\S]*?<\/a>/g, "")), amber: aside.includes("text-amber-800") };
+}
+
+/** A record row's lines with their tones: `amber:` where the line is drawn amber, as itself otherwise. */
+function tonedRows(card: string): [string, string[]][] {
+  return [...card.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/g)].map((m) => [
+    cellText(m[1] ?? ""),
+    (m[2] ?? "")
+      .split(/<\/?(?:p|div|li|br)\b[^>]*>/)
+      .filter((piece) => cellText(piece).length > 0)
+      .map((piece) => (piece.includes("text-amber-800") ? `amber:${cellText(piece)}` : cellText(piece))),
+  ]);
+}
+
+/** A disclosure inside a card, by its summary's words: whether it is open, and its table read back. */
+function disclosureOf(card: string, summary: string): { open: boolean; heads: string[]; rows: string[][] } | null {
+  for (const m of card.matchAll(/<details\b([^>]*)>([\s\S]*?)<\/details>/g)) {
+    const said = cellText((m[2] ?? "").match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? "");
+    if (said !== summary) continue;
+    const table = tableOf(m[2] ?? "");
+    return { open: /\bopen\b/.test(m[1] ?? ""), heads: table?.heads ?? [], rows: table?.rows.map((row) => row.cells) ?? [] };
+  }
+  return null;
+}
+
+/** Every disclosure's summary in a card, in order. */
+const summariesOf = (card: string) => [...card.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary>/g)].map((m) => cellText(m[1] ?? ""));
+
+/** The link in a card's head, by its words: its href — or null where the head draws none. */
+function headLinkOf(card: string, text: string): string | null {
+  const head = card.slice(0, card.indexOf("</div>", card.indexOf("</h2>")) + 6);
+  const link = [...head.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].find((m) => cellText(m[2] ?? "") === text);
+  return link ? (link[1] ?? "").replaceAll("&amp;", "&") : null;
+}
 
 /** The investor page's own words for the four states — read from its source, never retyped (rule 30). */
 async function investorWords(): Promise<string[]> {
@@ -125,11 +181,11 @@ async function investorWords(): Promise<string[]> {
 }
 
 // UNDER THE GATE ONLY: the world gives A, B, D, E and F on-chain ids (tokenised, addendum 2, ruling 6), which R-6 allows only where no gateway watches.
-describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the cap table at a block, the four checks, the exceptions; read-only (SPEC-0005 C3) — under the gate only: the world plants on-chain ids", () => {
+describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four cards that state their result, the exceptions and attestations as tables; no form (SPEC-0005 C3; desk chore 8b) — under the gate only: the world plants on-chain ids", () => {
   beforeAll(async () => {
     owner = ownerPool();
     await plantMediationWorld(owner, W, { onChainIds: true });
-    held = await holdCursor({ interpreter: { block: CURSOR, at: new Date(Date.now() - 150 * 60_000) } });
+    held = await holdCursor({ interpreter: { block: CURSOR, at: CURSOR_AT } });
   });
 
   afterAll(async () => {
@@ -145,163 +201,265 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
   });
 
   const slug = () => W.tenants.halford.slug;
+  const assetAt = (assetId: string) => `/o/${slug()}/assets/${assetId}`;
+  const actAt = (assetId: string, key: string, act: string) => `${assetAt(assetId)}/exceptions/${encodeURIComponent(key)}/${act}`;
 
-  it("(f) the auditor reads the clean audit — Tom on D at the cursor: the cap table, the four agreeing, coverage named, every step evidenced, no exception", async () => {
+  it("(f) the auditor reads the clean audit — Tom on D: six cards, each its result in its head, nothing amber; the tables closed behind their disclosures", async () => {
     const html = await open("tom", slug(), W.assets.d.id, { tab: "audit" });
     expect(html).toMatch(/<a [^>]*aria-current="page"[^>]*>Audit<\/a>/);
-    expect(auditOf(html)).toEqual([
-      "Cap table",
-      AT_CURSOR,
-      CHECKS_AT_CURSOR,
-      "2 holders",
-      "Tom T. · 55",
-      `a holder known only by key ${truncate(hex(W.keys.stranger))} · 10`,
-      `unissued 935 of 1,000 — with ${W.entities.walkthrough.name}`,
-      NO_ATTESTATION,
-      "Supply check",
-      "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 65 (the asset's settled platform settlements) · in positions 65 · the four agree",
-      "Verdict coverage",
-      "2 settled · 2 carry the decision that signed them",
-      `40 tokens · ${truncate(S.sD1.ref)} · judged at settlement time (SETTLE · allowed, the operator's recovery)`,
-      `25 tokens · ${truncate(S.sD2.ref)} · level 1 — affirmed against the order-time verdict (INVEST · allowed)`,
-      "refusals: none, no revert owed",
-      "Evidence completeness",
-      "2 settlements · 12 steps expected · 12 present with block hashes",
-      SIX_STEPS,
-      "Nothing missing.",
-      "Exceptions",
-      NO_EXCEPTIONS,
-      ...NO_ATTESTATIONS,
+    const tab = tabOf(html);
+    expect([...tab.matchAll(/<section aria-label="([^"]*)"/g)].map((m) => m[1]), "the six cards, in the drawing's order").toEqual([...CARDS]);
+    expect(tab, "the clean audit: nothing amber").not.toContain("text-amber-800");
+
+    const cap = cardOf(html, "Cap table");
+    expect(asideOf(cap)).toEqual({ text: AT_CURSOR, amber: false });
+    expect(tonedRows(cap)).toEqual([
+      ["holders", ["2 holders"]],
+      ["unissued", [`935 of 1,000 — with ${W.entities.walkthrough.name}`]],
+      ["since attested", [NO_ATTESTATION]],
     ]);
+    // A2: NATIVE, CLOSED, THE TABLE IN THE MARKUP WHETHER OPEN OR NOT.
+    expect(disclosureOf(cap, "Show the holders")).toEqual({
+      open: false,
+      heads: ["Holder", "Tokens"],
+      rows: [["Tom T.", "55"], [`a holder known only by key ${truncate(hex(W.keys.stranger))}`, "10"]],
+    });
+
+    const supply = cardOf(html, "Supply check");
+    expect(asideOf(supply)).toEqual({ text: "the four agree", amber: false });
+    expect(tonedRows(supply)).toEqual([
+      ["declared", ["1,000 — the platform"]],
+      ["chain-reported", ["1,000 — read back from the chain"]],
+      ["settled", ["65"]],
+      ["in positions", ["65"]],
+    ]);
+
+    const coverage = cardOf(html, "Verdict coverage");
+    expect(asideOf(coverage)).toEqual({ text: "2 of 2 carry their decision", amber: false });
+    expect(tonedRows(coverage)).toEqual([
+      ["settled", ["2 — every one carries the decision that signed it"]],
+      ["refusals", ["none, no revert owed"]],
+    ]);
+    expect(summariesOf(coverage), "no refusals: nothing to open").toEqual(["Show the 2 settled"]);
+    expect(disclosureOf(coverage, "Show the 2 settled")).toEqual({
+      open: false,
+      heads: ["Tokens", "Reference", "Decision"],
+      rows: [
+        ["40", truncate(S.sD1.ref), "judged at settlement time (SETTLE · allowed, the operator's recovery)"],
+        ["25", truncate(S.sD2.ref), "level 1 — affirmed against the order-time verdict (INVEST · allowed)"],
+      ],
+    });
+
+    const evidence = cardOf(html, "Evidence");
+    expect(asideOf(evidence)).toEqual({ text: "nothing missing", amber: false });
+    expect(tonedRows(evidence)).toEqual([
+      ["settlements", ["2 · 12 steps expected · 12 present"]],
+      ["the six steps", [SIX_STEPS]],
+    ]);
+
+    const exceptions = cardOf(html, "Exceptions");
+    expect(asideOf(exceptions)).toEqual({ text: NO_EXCEPTIONS, amber: false });
+    expect(tableOf(exceptions), "none raised: no table").toBeNull();
+    expect(headLinkOf(exceptions, "Record an exception")).toBe(`${assetAt(W.assets.d.id)}/exceptions/new`);
+
+    const attestations = cardOf(html, "Attestations");
+    expect(asideOf(attestations)).toEqual({ text: "none yet", amber: false });
+    expect(headLinkOf(attestations, "Attest")).toBe(`${assetAt(W.assets.d.id)}/attestations/new`);
   });
 
-  it("the cap table at a block — chosen below the cursor, before the first claim, and refused above the cursor; the checks stay at the cursor", async () => {
-    const middle = auditOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8000200" }));
-    expect(middle.slice(0, 7)).toEqual([
-      "Cap table",
-      "as at block 8000200 — chosen",
-      CHECKS_AT_CURSOR,
-      "one holder — Tom T. · 65",
-      `unissued 935 of 1,000 — with ${W.entities.walkthrough.name}`,
-      DIFF_AT_CURSOR_ONLY,
-      "Supply check",
+  it("the cap table at a block — chosen below the cursor, before the first claim, refused above the cursor; *the checks* said where the card is not at the cursor, and the checks stay there", async () => {
+    const middle = cardOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8000200" }), "Cap table");
+    expect(asideOf(middle)).toEqual({ text: "at block 8,000,200 — chosen", amber: false });
+    expect(tonedRows(middle)).toEqual([
+      ["holders", ["one — Tom T. · 65"]],
+      ["unissued", [`935 of 1,000 — with ${W.entities.walkthrough.name}`]],
+      ["since attested", [DIFF_AT_CURSOR_ONLY]],
+      ["the checks", [CHECKS_AT_CURSOR]],
     ]);
 
-    const before = auditOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8000099" }));
-    expect(before.slice(0, 6)).toEqual([
-      "Cap table", "as at block 8000099 — chosen", CHECKS_AT_CURSOR, "no holders yet — 1,000 unissued", DIFF_AT_CURSOR_ONLY, "Supply check",
+    const beforeHtml = await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8000099" });
+    const before = cardOf(beforeHtml, "Cap table");
+    expect(tonedRows(before)).toEqual([
+      ["holders", ["none yet"]],
+      ["unissued", [`1,000 of 1,000 — with ${W.entities.walkthrough.name}`]],
+      ["since attested", [DIFF_AT_CURSOR_ONLY]],
+      ["the checks", [CHECKS_AT_CURSOR]],
     ]);
+    expect(summariesOf(before), "no holders: nothing to open").toEqual([]);
     // THE CHECKS DO NOT FOLLOW THE BLOCK: still 65 in positions, at the cursor.
-    expect(before).toContain(
-      "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 65 (the asset's settled platform settlements) · in positions 65 · the four agree",
-    );
+    expect(tonedRows(cardOf(beforeHtml, "Supply check"))).toContainEqual(["in positions", ["65"]]);
 
-    const above = auditOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "9000000" }));
-    expect(above.slice(0, 4)).toEqual([
-      "Cap table",
-      "block 9000000 is above the projection's cursor, block 8000400 — the projection cannot answer past what it has read",
-      CHECKS_AT_CURSOR,
-      "Supply check",
-    ]);
+    // ABOVE THE CURSOR: the reader's own ask — muted, never amber (A1).
+    const above = cardOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "9000000" }), "Cap table");
+    expect(asideOf(above)).toEqual({
+      text: "block 9000000 is above the projection's cursor, block 8000400 — the projection cannot answer past what it has read",
+      amber: false,
+    });
+    expect(tonedRows(above)).toEqual([["the checks", [CHECKS_AT_CURSOR]]]);
 
     // NOT A BLOCK: ignored like any view state the page cannot use — the cursor, as if unasked.
-    const junk = auditOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8,000,200" }));
-    expect(junk[1]).toBe(AT_CURSOR);
+    expect(asideOf(cardOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8,000,200" }), "Cap table")).text).toBe(AT_CURSOR);
   });
 
-  it("(f) the exceptions — Tom on E: the register short, coverage's gap, the failed revert, the missing steps; newest first, each open", async () => {
-    expect(auditOf(await open("tom", slug(), W.assets.e.id, { tab: "audit" }))).toEqual([
-      "Cap table",
-      AT_CURSOR,
-      CHECKS_AT_CURSOR,
-      "no holders yet — 500 unissued",
-      NO_ATTESTATION,
-      "Supply check",
-      "declared 500 (the platform) · chain-reported 500 (read back from the chain) · settled 47 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
-      "Verdict coverage",
-      "3 settled · 2 carry the decision that signed them",
-      `20 tokens · ${truncate(S.sE1.ref)} · level 1 — affirmed against the order-time verdict (INVEST · allowed)`,
-      `15 tokens · ${truncate(S.sE2.ref)} · settled without a recorded decision`,
-      `12 tokens · ${truncate(S.sE3.ref)} · judged at settlement time (SETTLE · allowed, the operator's recovery)`,
-      "refusals: 3 — 2 reverts completed, 1 not",
-      `7 tokens · ${truncate(S.sE4.ref)} · sender: revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`,
-      `6 tokens · ${truncate(S.sE5.ref)} · sender: revert completed`,
-      `5 tokens · ${truncate(S.sE6.ref)} · sender: revert completed`,
-      "Evidence completeness",
-      "8 settlements · 29 steps expected · 26 present with block hashes",
-      SIX_STEPS,
-      `${truncate(S.sE1.ref)} · missing receiver_claim`,
-      `${truncate(S.sE3.ref)} · missing mediator_affirmation`,
-      // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6).
-      `${truncate(S.sE5.ref)} · missing sender_affirmation`,
-      "Exceptions",
-      "6 open",
-      "supply · the asset · block 8000400 · settled 47 · in positions 0 — the register is short of the settlements by 47 · open",
-      `evidence · 6 tokens · ${truncate(S.sE5.ref)} · block 8000400 · evidence missing: sender_affirmation · open`,
-      `revert · 7 tokens · ${truncate(S.sE4.ref)} · block 8000400 · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · open`,
-      `evidence · 12 tokens · ${truncate(S.sE3.ref)} · block 8000400 · evidence missing: mediator_affirmation · open`,
-      `coverage · 15 tokens · ${truncate(S.sE2.ref)} · block 8000400 · settled without a recorded decision · open`,
-      `evidence · 20 tokens · ${truncate(S.sE1.ref)} · block 8000400 · evidence missing: receiver_claim · open`,
-      ...NO_ATTESTATIONS,
+  it("(f) the exceptions — Tom on E: amber on every failing check; the coverage and refusals behind their disclosures; the six exceptions a table, newest first, each open with Explain and Close", async () => {
+    const html = await open("tom", slug(), W.assets.e.id, { tab: "audit" });
+    const E = W.assets.e.id;
+
+    const cap = cardOf(html, "Cap table");
+    expect(asideOf(cap)).toEqual({ text: AT_CURSOR, amber: false });
+    expect(tonedRows(cap)).toEqual([
+      ["holders", ["none yet"]],
+      ["unissued", [`500 of 500 — with ${W.entities.walkthrough.name}`]],
+      ["since attested", [NO_ATTESTATION]],
     ]);
+
+    const supply = cardOf(html, "Supply check");
+    expect(asideOf(supply)).toEqual({ text: "the four do not agree", amber: true });
+    expect(tonedRows(supply)).toEqual([
+      ["declared", ["500 — the platform"]],
+      ["chain-reported", ["500 — read back from the chain"]],
+      ["settled", ["47"]],
+      ["in positions", ["0"]],
+    ]);
+
+    const coverage = cardOf(html, "Verdict coverage");
+    expect(asideOf(coverage)).toEqual({ text: "1 of 3 settled without a recorded decision", amber: true });
+    expect(tonedRows(coverage)).toEqual([
+      ["settled", ["3 — 2 carry the decision that signed them"]],
+      ["refusals", ["amber:3 — 2 reverts completed, 1 not"]],
+    ]);
+    expect(disclosureOf(coverage, "Show the 3 settled")?.rows).toEqual([
+      ["20", truncate(S.sE1.ref), "level 1 — affirmed against the order-time verdict (INVEST · allowed)"],
+      ["15", truncate(S.sE2.ref), "settled without a recorded decision"],
+      ["12", truncate(S.sE3.ref), "judged at settlement time (SETTLE · allowed, the operator's recovery)"],
+    ]);
+    // A5: EACH SIDE IN ITS COLUMN, WITHOUT ITS NAME — the head says the side.
+    expect(disclosureOf(coverage, "Show the refusals")).toEqual({
+      open: false,
+      heads: ["Tokens", "Reference", "Sender", "Receiver"],
+      rows: [
+        ["7", truncate(S.sE4.ref), `revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`, ""],
+        ["6", truncate(S.sE5.ref), "revert completed", ""],
+        ["5", truncate(S.sE6.ref), "revert completed", ""],
+      ],
+    });
+
+    const evidence = cardOf(html, "Evidence");
+    expect(asideOf(evidence)).toEqual({ text: "3 steps missing", amber: true });
+    expect(tonedRows(evidence)).toEqual([
+      ["settlements", ["8 · 29 steps expected · 26 present"]],
+      ["the six steps", [SIX_STEPS]],
+      [
+        "missing",
+        [
+          `amber:${truncate(S.sE1.ref)} · missing receiver_claim`,
+          `amber:${truncate(S.sE3.ref)} · missing mediator_affirmation`,
+          // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6).
+          `amber:${truncate(S.sE5.ref)} · missing sender_affirmation`,
+        ],
+      ],
+    ]);
+
+    const exceptions = cardOf(html, "Exceptions");
+    expect(asideOf(exceptions)).toEqual({ text: "6 open", amber: true });
+    const table = tableOf(exceptions);
+    expect(table?.heads).toEqual(["Finding", "Settlement", "State", "When", ""]);
+    expect(table?.rows.map((row) => row.cells.slice(0, 3))).toEqual([
+      ["supply · settled 47 · in positions 0 — the register is short of the settlements by 47", "the asset", "open"],
+      ["evidence · evidence missing: sender_affirmation", `6 tokens ${truncate(S.sE5.ref)}`, "open"],
+      [`revert · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`, `7 tokens ${truncate(S.sE4.ref)}`, "open"],
+      ["evidence · evidence missing: mediator_affirmation", `12 tokens ${truncate(S.sE3.ref)}`, "open"],
+      ["coverage · settled without a recorded decision", `15 tokens ${truncate(S.sE2.ref)}`, "open"],
+      ["evidence · evidence missing: receiver_claim", `20 tokens ${truncate(S.sE1.ref)}`, "open"],
+    ]);
+    // THE STATE A PILL (`PillWord`'s `ExceptionStatus`); THE SUPPLY'S CLOCK THE CURSOR'S; THE ACTS LINKS, the key encoded once.
+    expect(table?.rows[0]?.html).toMatch(/<span class="rounded-full[^"]*">open<\/span>/);
+    expect(table?.rows[0]?.cells[3]).toBe(clock(CURSOR_AT));
+    const keys = [
+      "supply:positions-vs-settled",
+      `evidence:${S.sE5.id}:sender_affirmation`,
+      `revert:${S.sE4.id}:sender`,
+      `evidence:${S.sE3.id}:mediator_affirmation`,
+      `coverage:${S.sE2.id}`,
+      `evidence:${S.sE1.id}:receiver_claim`,
+    ];
+    expect(table?.rows.map((row) => row.cells[4])).toEqual(keys.map(() => "Explain Close"));
+    expect(table?.rows.map((row) => hrefsOf(row.html))).toEqual(keys.map((key) => [actAt(E, key, "explain"), actAt(E, key, "close")]));
+
+    const attestations = cardOf(html, "Attestations");
+    expect(asideOf(attestations)).toEqual({ text: "none yet", amber: false });
   });
 
-  it("the review's decoys, in words — Tom on F: another entity a holder, the declared remainder; each coverage gap named for its conjunct; every refusal state, side by side; the gateway's error quoted and bounded; G not tokenised", async () => {
-    const lines = auditOf(await open("tom", slug(), W.assets.f.id, { tab: "audit" }));
-    const between = (from: string, to: string) => lines.slice(lines.indexOf(from), lines.indexOf(to));
-    expect(between("Cap table", "Supply check")).toEqual([
-      "Cap table",
-      AT_CURSOR,
-      CHECKS_AT_CURSOR,
-      "2 holders",
-      "Tom T. · 20",
-      `${W.entities.riverside.name} · 10`,
-      `unissued 970 of 1,000 — with ${W.entities.walkthrough.name}`,
-      NO_ATTESTATION,
+  it("the review's decoys, in cards — Tom on F: another entity a holder; each coverage gap named for its conjunct; every refusal state, its side in its column; the gateway's error quoted and bounded; G not tokenised, one card", async () => {
+    const html = await open("tom", slug(), W.assets.f.id, { tab: "audit" });
+    const cap = cardOf(html, "Cap table");
+    expect(tonedRows(cap)).toEqual([
+      ["holders", ["2 holders"]],
+      ["unissued", [`970 of 1,000 — with ${W.entities.walkthrough.name}`]],
+      ["since attested", [NO_ATTESTATION]],
     ]);
-    expect(lines).toContain(
-      "declared 1,000 (the platform) · chain-reported 900 (read back from the chain) · settled 36 (the asset's settled platform settlements) · in positions 30 · the four do not agree",
-    );
-    expect(between("Verdict coverage", "Evidence completeness")).toEqual([
-      "Verdict coverage",
-      "3 settled · 0 carry the decision that signed them",
-      `11 tokens · ${truncate(S.sF1.ref)} · settled against a refusal (SETTLE · refused)`,
-      `12 tokens · ${truncate(S.sF2.ref)} · settled without a recorded decision`,
-      `13 tokens · ${truncate(S.sF3.ref)} · settled without the mediator's affirmation recorded`,
-      "refusals: 6 — 1 revert completed, 1 in progress, 1 owed none, 3 not",
-      `14 tokens · ${truncate(S.sF4.ref)} · sender: revert not completed — the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"… · receiver: revert completed`,
-      `15 tokens · ${truncate(S.sF5.ref)} · receiver: revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`,
-      `33 tokens · ${truncate(S.sF6.ref)} · sender: revert not completed — no revert job`,
-      `18 tokens · ${truncate(S.sF7.ref)} · sender: revert in progress — the revert job is queued`,
-      `19 tokens · ${truncate(S.sF8.ref)} · no revert owed — nothing of ours was affirmed`,
-      `21 tokens · ${truncate(S.sF9.ref)} · sender: revert completed`,
+    expect(disclosureOf(cap, "Show the holders")?.rows).toEqual([["Tom T.", "20"], [W.entities.riverside.name, "10"]]);
+
+    const supply = cardOf(html, "Supply check");
+    expect(asideOf(supply)).toEqual({ text: "the four do not agree", amber: true });
+    expect(tonedRows(supply)).toContainEqual(["chain-reported", ["900 — read back from the chain"]]);
+
+    const coverage = cardOf(html, "Verdict coverage");
+    expect(asideOf(coverage)).toEqual({ text: "3 of 3 settled without a recorded decision", amber: true });
+    expect(tonedRows(coverage)).toEqual([
+      ["settled", ["3 — none carries the decision that signed them"]],
+      ["refusals", ["amber:6 — 1 revert completed, 1 in progress, 1 owed none, 3 not"]],
     ]);
-    expect(lines).toContain(
-      `revert · 14 tokens · ${truncate(S.sF4.ref)} · block 8000400 · refusal without a completed revert — sender: the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"… · open`,
+    expect(disclosureOf(coverage, "Show the 3 settled")?.rows).toEqual([
+      ["11", truncate(S.sF1.ref), "settled against a refusal (SETTLE · refused)"],
+      ["12", truncate(S.sF2.ref), "settled without a recorded decision"],
+      ["13", truncate(S.sF3.ref), "settled without the mediator's affirmation recorded"],
+    ]);
+    // A5: A SIDE NOT OURS IS AN EMPTY CELL; A REFUSAL THAT OWED NONE SAYS SO IN SENDER, RECEIVER EMPTY (ruling 36's shape).
+    expect(disclosureOf(coverage, "Show the refusals")?.rows).toEqual([
+      ["14", truncate(S.sF4.ref), `revert not completed — the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"…`, "revert completed"],
+      ["15", truncate(S.sF5.ref), "", `revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`],
+      ["33", truncate(S.sF6.ref), "revert not completed — no revert job", ""],
+      ["18", truncate(S.sF7.ref), "revert in progress — the revert job is queued", ""],
+      ["19", truncate(S.sF8.ref), "no revert owed — nothing of ours was affirmed", ""],
+      ["21", truncate(S.sF9.ref), "revert completed", ""],
+    ]);
+
+    const exceptions = tableOf(cardOf(html, "Exceptions"));
+    expect(exceptions?.rows.map((row) => row.cells[0])).toContain(
+      `revert · refusal without a completed revert — sender: the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"…`,
     );
     // QUOTED, NEVER REWORDED — AND BOUNDED: the error's second line is nowhere on the page.
-    expect(await open("tom", slug(), W.assets.f.id, { tab: "audit" })).not.toContain("Caused by");
-    // G: a chain row whose burst never gave it an id — "Not tokenised", as its card says "not yet tokenised".
-    expect(auditOf(await open("tom", slug(), W.assets.g.id, { tab: "audit" }))).toEqual(["Cap table", "Not tokenised — nothing on chain to audit."]);
+    expect(html).not.toContain("Caused by");
+
+    // G: a chain row whose burst never gave it an id — the one sentence in the Cap table's card, and no other card.
+    const g = await open("tom", slug(), W.assets.g.id, { tab: "audit" });
+    expect([...tabOf(g).matchAll(/<section aria-label="([^"]*)"/g)].map((m) => m[1])).toEqual(["Cap table"]);
+    expect(recordOf(cardOf(g, "Cap table"))).toEqual([]);
+    expect(cellText(cardOf(g, "Cap table"))).toBe("Cap table Not tokenised — nothing on chain to audit.");
   });
 
   it("(f) by seat — Tom reads A's audit and nothing of B's; Martin on A sees the ghost; the forged route is refused as C1c's decoy 1 refuses it", async () => {
     // THE POSITIVE CONTROL: B's auditor reads B's own refusal — so its absence on A is an absence of something that renders.
-    const b = auditOf(await open("priya", slug(), W.assets.b.id, { tab: "audit" }));
-    expect(b).toContain(`revert · 25 tokens · ${truncate(S.sB2.ref)} · block 8000400 · refusal without a completed revert — sender: no revert job · open`);
+    const b = tableOf(cardOf(await open("priya", slug(), W.assets.b.id, { tab: "audit" }), "Exceptions"));
+    expect(b?.rows.map((row) => row.cells.slice(0, 2))).toContainEqual(["revert · refusal without a completed revert — sender: no revert job", `25 tokens ${truncate(S.sB2.ref)}`]);
 
-    // A'S EXCEPTIONS, PINNED TO THE LINE: its own supply readback and nothing else.
+    // A'S EXCEPTIONS, PINNED TO THE ROW: its own supply readback and nothing else.
     // ASKED FOR BY NAME: the page opens on Overview since desk chore 4, whatever seats are held.
-    const a = auditOf(await open("tom", slug(), W.assets.a.id, { tab: "audit" }));
-    expect(a.slice(a.indexOf("Exceptions"))).toEqual([
-      "Exceptions",
-      "1 open",
-      "supply · the asset · block 8000400 · chain-reported not yet read back · open",
-      ...NO_ATTESTATIONS,
+    const aHtml = await open("tom", slug(), W.assets.a.id, { tab: "audit" });
+    const a = cardOf(aHtml, "Exceptions");
+    expect(asideOf(a)).toEqual({ text: "1 open", amber: true });
+    expect(tableOf(a)?.rows.map((row) => row.cells.slice(0, 3))).toEqual([["supply · chain-reported not yet read back", "the asset", "open"]]);
+    const supply = cardOf(aHtml, "Supply check");
+    expect(asideOf(supply)).toEqual({ text: "not agreed — the chain's figure is not yet read back", amber: true });
+    // A FACT THE RECORD DOES NOT HOLD, SAID SO: muted, never amber (the charter's §2a rule 5).
+    expect(supply).toMatch(/<span class="text-neutral-600">not yet read back<\/span>/);
+    expect(tonedRows(supply)).toEqual([
+      ["declared", ["5,000 — the platform"]],
+      ["chain-reported", ["not yet read back"]],
+      ["settled", ["0"]],
+      ["in positions", ["0"]],
     ]);
-    expect(a).toContain(
-      "declared 5,000 (the platform) · chain-reported not yet read back · settled 0 (the asset's settled platform settlements) · in positions 0 · not agreed — the chain's figure is not yet read back",
-    );
 
     // MARTIN ISSUES AND MEDIATES A, and audits nothing: the ghost, asked for by address or not — and standing
     // whatever the query asks (`ghosts: "hidden"`, desk chore 5, addendum 3).
@@ -309,7 +467,7 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
       const html = await open("martin", slug(), W.assets.a.id, query);
       expect(words(html)).toContain("Audit · no seat");
       expect(html).not.toMatch(/<a [^>]*>Audit<\/a>/);
-      expect(html).not.toContain('aria-label="Audit"');
+      for (const title of CARDS.slice(0, 4)) expect(html).not.toContain(`aria-label="${title}"`);
       expect(html).not.toContain("Cap table");
       expect(html).not.toContain("Supply check");
     }
@@ -321,17 +479,15 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: the ca
     await expect(open("tom", slug(), W.assets.b.id, { tab: "audit" })).rejects.toThrow("NEXT_NOT_FOUND");
   });
 
-  it("in codes — none of the investor's words; and from W2, every form an act the one action knows", async () => {
+  it("in codes — none of the investor's words; and NO FORM on the tab: every act a page of its own (rule 2)", async () => {
     const forbidden = await investorWords();
     for (const asset of [W.assets.d.id, W.assets.e.id]) {
-      const page = await open("tom", slug(), asset, { tab: "audit" });
-      const tab = page.match(/<section aria-label="Audit"[\s\S]*<\/section>/)?.[0] ?? "";
+      const tab = tabOf(await open("tom", slug(), asset, { tab: "audit" }));
       expect(tab, "the Audit tab renders").toContain("Cap table");
       for (const word of forbidden) expect(tab, `the investor's "${word}"`).not.toContain(word);
-      // W2 (commit 8, declared): the tab has hands — each form one of the auditor's acts, and nothing else.
-      const acts = [...tab.matchAll(/<input[^>]*name="act"[^>]*value="([^"]*)"/g)].map((m) => m[1]);
-      expect(acts.length, "a form for each act the tab offers").toBe([...tab.matchAll(/<form\b/g)].length);
-      expect(new Set(acts)).toEqual(new Set(asset === W.assets.d.id ? ["record", "attest"] : ["explain", "close", "record", "attest"]));
+      expect(tab).not.toMatch(/<form\b/);
+      expect(tab).not.toMatch(/<button\b/);
+      expect(tab).not.toMatch(/<(?:input|select|textarea)\b/);
     }
   });
 });

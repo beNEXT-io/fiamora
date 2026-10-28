@@ -14,7 +14,7 @@ import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
 import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type { Shown } from "./pill";
 import type { Cell } from "./table";
-import type { CaseActName } from "./operator-form";
+import type { CaseActName, ExceptionActName } from "./operator-form";
 import type {
   CaseException,
   AssetOffering,
@@ -39,6 +39,7 @@ import type {
   CaseVerdict,
   DecideInput,
   DeskCard,
+  ExceptionRow,
   ExceptionStatus,
   GhostReason,
   OfferingRequirement,
@@ -59,6 +60,7 @@ import type {
   StripInvitation,
   StripRevoked,
   StripSeat,
+  TokenisedAudit,
   VerificationStatus,
 } from "@/modules/platform";
 
@@ -1286,8 +1288,11 @@ export interface AuditLines {
 /** `1` → "", else "s". */
 const plural = (n: number | bigint) => (n === 1 || n === 1n ? "" : "s");
 
-/** The acts each status admits (W2 §4.13): open → explain, close; explained → close, reopen; closed → reopen. */
-const ACTS_BY_STATUS = {
+/**
+ * The acts each status admits (W2 §4.13): open → explain, close; explained → close, reopen; closed → reopen.
+ * THE ONE LIST (desk chore 8b, §0.3): the Exceptions table draws its links from it and the act pages' gate reads it.
+ */
+export const ACTS_BY_STATUS = {
   open: ["explain", "close"],
   explained: ["close", "reopen"],
   closed: ["reopen"],
@@ -2786,4 +2791,234 @@ export function evidenceBurstOf(evidence: readonly EvidenceRow[]): EvidenceView[
     })),
     events: evidence.map((row) => `${row.step} · ${row.events}`),
   };
+}
+
+// ─── DESK CHORE 8b — the Audit tab's four cards and two tables, the auditor's act pages (the brief §3.4, §3.5, §3.9; addendum 1) ───
+//
+// COMMIT 1'S STUBS, each of its real signature: the views the tab and the act
+// pages draw, and the functions that finish them on the server (rule 19).
+// Every function throws, naming the commit it arrives at; the words
+// themselves are commit 2's. The constants are at their final words.
+
+const notYet8b = (name: string, commit: number) => new Error(`desk chore 8b: ${name} arrives at commit ${commit}`);
+
+/**
+ * THE AUDIT TAB'S CARD WORDS (desk chore 8b, §3.4; addendum 1, A1, A2): the
+ * cards' titles — the drawing's, *Evidence* where the attestation file keeps
+ * *Evidence completeness* (`AUDIT_WORDS.evidence`) — the record keys, the
+ * disclosures' and the tables' words. The file's words do not move.
+ */
+export const AUDIT_CARD_WORDS = {
+  cards: {
+    capTable: "Cap table",
+    supply: "Supply check",
+    coverage: "Verdict coverage",
+    evidence: "Evidence",
+    exceptions: "Exceptions",
+    attestations: "Attestations",
+  },
+  keys: {
+    holders: "holders",
+    unissued: "unissued",
+    since: "since attested",
+    checks: "the checks",
+    declared: "declared",
+    chainReported: "chain-reported",
+    settled: "settled",
+    inPositions: "in positions",
+    refusals: "refusals",
+    settlements: "settlements",
+    sixSteps: "the six steps",
+    missing: "missing",
+  },
+  showHolders: "Show the holders",
+  showRefusals: "Show the refusals",
+  holdersColumns: ["Holder", "Tokens"],
+  coverageColumns: ["Tokens", "Reference", "Decision"],
+  refusalsColumns: ["Tokens", "Reference", "Sender", "Receiver"],
+  exceptionsColumns: ["Finding", "Settlement", "State", "When", ""],
+  attestationsColumns: ["By", "Block", "Period", "Attested", "Supply", "File"],
+  record: "Record an exception",
+  attest: "Attest",
+  none: "none yet",
+  /** The act pages' record cards (§3.5): an exception's, and the checks the attest page freezes. */
+  theException: "The exception",
+  theChecks: "The checks",
+} as const;
+
+/** A record row of an Audit card (§3.4): its key, and its lines in their tones. */
+export interface AuditRow {
+  key: string;
+  lines: readonly ToneLine[];
+}
+
+/** A native disclosure inside a card (§3.4; ruling 6.5; A2): its summary's words and the table it opens. */
+export interface AuditDisclosure {
+  summary: string;
+  columns: readonly string[];
+  rows: readonly { key: string; cells: readonly string[] }[];
+}
+
+/** One of the four cards (§3.4): its title, its result as the aside, its rows, its disclosures. */
+export interface AuditCardView {
+  title: string;
+  aside: ToneLine;
+  rows: readonly AuditRow[];
+  disclosures: readonly AuditDisclosure[];
+}
+
+/** THE CAP TABLE'S DISCLOSURE (§3.4): a row per holder — Holder · Tokens — largest first, as the register reads. */
+export function holdersRows(holders: readonly AuditHolder[], decimals: number): AuditDisclosure["rows"] {
+  void [holders, decimals];
+  throw notYet8b("holdersRows", 2);
+}
+
+/** THE CAP TABLE CARD (§3.4; A1). */
+export function capTableCard(view: TokenisedAudit): AuditCardView {
+  void view;
+  throw notYet8b("capTableCard", 2);
+}
+
+/** THE SUPPLY CHECK CARD (§3.4). */
+export function supplyCard(view: TokenisedAudit): AuditCardView {
+  void view;
+  throw notYet8b("supplyCard", 2);
+}
+
+/** VERDICT COVERAGE (§3.4; A2, A5). */
+export function coverageCard(view: TokenisedAudit): AuditCardView {
+  void view;
+  throw notYet8b("coverageCard", 2);
+}
+
+/** EVIDENCE (§3.4). */
+export function evidenceCard(view: TokenisedAudit): AuditCardView {
+  void view;
+  throw notYet8b("evidenceCard", 2);
+}
+
+/** THE EXCEPTIONS CARD'S ASIDE (§3.4). */
+export function exceptionsAside(view: TokenisedAudit): ToneLine {
+  void view;
+  throw notYet8b("exceptionsAside", 2);
+}
+
+/** One row of the Exceptions table (§3.4; A3): five cells — the finding, the subject stacked, the state stacked, the clock, the acts. */
+export interface ExceptionRowView {
+  finding: string;
+  settlement: StackedCell;
+  state: { pill: ExceptionStatus; lines: readonly string[]; beneath: readonly string[] };
+  when: StackedCell;
+  acts: readonly { text: string; href: string }[];
+}
+
+/** AN EXCEPTION, A ROW (§3.4; A3). */
+export function exceptionCells(x: AuditException, view: TokenisedAudit, actHref: (act: ExceptionActName) => string): ExceptionRowView {
+  void [x, view, actHref];
+  throw notYet8b("exceptionCells", 2);
+}
+
+/** The rows on keys the checks no longer raise (W2 §4.4), beneath the table, muted. */
+export function exceptionHistoryLines(view: TokenisedAudit): string[] {
+  void view;
+  throw notYet8b("exceptionHistoryLines", 2);
+}
+
+/** THE ATTESTATIONS CARD'S ASIDE (§3.4; §0.4). */
+export function attestationsAside(count: number, lastBlock: bigint | null): ToneLine {
+  void [count, lastBlock];
+  throw notYet8b("attestationsAside", 2);
+}
+
+/** A period as the table writes it (A4). */
+export function periodCell(from: string, to: string): string {
+  void [from, to];
+  throw notYet8b("periodCell", 2);
+}
+
+/** One row of the Attestations table (§3.4; A4): six cells — the File cell `file` with the sum's short form, the full sum its title. */
+export interface AttestationRowView {
+  by: string;
+  block: string;
+  period: string;
+  attested: string;
+  supply: string;
+  file: { text: string; href: string; sum: string; title: string };
+}
+
+/** AN ATTESTATION, A ROW (§3.4): what the row froze, never today's read. */
+export function attestationCells(a: AttestationLine, href: string, decimals: number): AttestationRowView {
+  void [a, href, decimals];
+  throw notYet8b("attestationCells", 2);
+}
+
+/** The auditor's five acts, each a page (§3.5): explain, close, reopen an exception; record one; attest. */
+export type AuditActPage = ExceptionActName | "record" | "attest";
+
+/** What an auditor's act records, said where it is done (§3.5, §3.9). */
+export function auditActSentence(act: AuditActPage): string {
+  void act;
+  throw notYet8b("auditActSentence", 2);
+}
+
+/** An auditor's act page's heading. */
+export function auditActHeading(act: AuditActPage): string {
+  void act;
+  throw notYet8b("auditActHeading", 2);
+}
+
+/** An auditor's act page's one button. */
+export function auditActButton(act: AuditActPage): string {
+  void act;
+  throw notYet8b("auditActButton", 2);
+}
+
+/** AN EXCEPTION'S RECORD, ON ITS ACT PAGE (§3.5): kind, subject, block, detail, status, who acted last. */
+export function exceptionRecordRows(x: AuditException, view: TokenisedAudit): readonly AuditRow[] {
+  void [x, view];
+  throw notYet8b("exceptionRecordRows", 2);
+}
+
+/**
+ * A HELD KEY'S RECORD (the order §0.5; addendum 1, §B): a key the checks no
+ * longer raise, held by the auditor's rows on it — the newest ruling its
+ * status: its kind, its subject, that it is no longer raised, its status, who
+ * set it and why. `rows` the key's own, newest first, as the history holds them.
+ */
+export function heldRecordRows(rows: readonly ExceptionRow[], view: TokenisedAudit): readonly AuditRow[] {
+  void [rows, view];
+  throw notYet8b("heldRecordRows", 2);
+}
+
+/** THE ATTEST PAGE'S RECORD (§3.5; §0.7): the cursor it attests at, and the four checks' results as rows. */
+export function attestRecordRows(view: TokenisedAudit, now: Date): readonly AuditRow[] {
+  void [view, now];
+  throw notYet8b("attestRecordRows", 2);
+}
+
+/** THE ATTEST FORM'S DEFAULTS (§0.7; §10.3). */
+export function attestDefaults(view: TokenisedAudit, now: Date): { from: string; to: string } {
+  void [view, now];
+  throw notYet8b("attestDefaults", 2);
+}
+
+/** THE RECORD PAGE'S SUBJECTS (W2 ruling 12; §3.5). */
+export function recordSubjects(view: TokenisedAudit): { value: string; label: string }[] {
+  void view;
+  throw notYet8b("recordSubjects", 2);
+}
+
+/**
+ * WHAT GOES BACK TO THE FORM THAT WAS FILLED (desk chore 8b, §0.6; addendum
+ * 1): the form's own terms — not understood, a subject off the list, a period
+ * out of order, a finding missing — and a fault. Every success and every
+ * other refusal is the Audit tab's. ONE LIST, read by `actOnAudit` to decide
+ * where it answers and by the act pages to decide what they say.
+ */
+export const AUDIT_FORM_ANSWERS = ["invalid", "not-this-asset", "not-a-holder", "period", "finding-required", "failed"] as const satisfies readonly AuditMessage[];
+
+/** `?msg=` as one of an auditor's act page's own answers, in its sentence — or nothing. */
+export function auditFormAnswerOf(value: string | undefined): string | null {
+  void value;
+  throw notYet8b("auditFormAnswerOf", 2);
 }
