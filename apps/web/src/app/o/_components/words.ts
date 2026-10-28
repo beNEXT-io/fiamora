@@ -11,7 +11,7 @@ import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { ChainAssetView, ChainPanelView, EvidenceRow, SeatView, ServiceHealth, ServiceObservation, SettlementState } from "@/modules/chain";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
-import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
+import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type { Shown } from "./pill";
 import type { Cell } from "./table";
 import type { CaseActName } from "./operator-form";
@@ -812,6 +812,21 @@ export type ActMessage = keyof typeof ACT_MESSAGES;
 /** `?msg=` as one of the act's messages, or nothing — an own key, never one the prototype lends. */
 export function actMessageOf(value: string | undefined): string | null {
   return value !== undefined && Object.hasOwn(ACT_MESSAGES, value) ? ACT_MESSAGES[value as ActMessage] : null;
+}
+
+/**
+ * WHAT GOES BACK TO THE FORM THAT WAS FILLED (desk chore 8a, the order §3;
+ * §0.3; desk chore 6's rule): the form's own terms — not understood, a reason
+ * off the act's list, a note owed, the hours out of range — and a fault, the
+ * act's or the completion's. Every success and every other gate's refusal is
+ * the case page's. ONE LIST, read by `actOnCase` to decide where it answers
+ * and by the act page to decide what it says.
+ */
+export const ACT_FORM_ANSWERS = ["invalid", "reason", "note", "hours", "failed", "complete-failed"] as const satisfies readonly ActMessage[];
+
+/** `?msg=` as one of the act page's own answers, in its sentence — or nothing: the rest are the case page's. */
+export function actFormAnswerOf(value: string | undefined): string | null {
+  return value !== undefined && (ACT_FORM_ANSWERS as readonly string[]).includes(value) ? ACT_MESSAGES[value as ActMessage] : null;
 }
 
 /** A verdict as the case cites it: action · letter · reasons · ruleset. */
@@ -2186,6 +2201,8 @@ export const MEDIATE_TABLE_WORDS = {
 /** THE CASE PAGE'S AND ITS ACT PAGES' WORDS (§3.2, §3.9; addendum 1, A3, A5; the reading's C5): the cards, the records' keys, the legs' columns, the form's hints. */
 export const CASE_PAGE_WORDS = {
   cards: { theCase: "The case", legs: "Legs", evidence: "Evidence", decision: "The decision" },
+  // AN ACT PAGE'S LAST CRUMB (the order §3): the case — its heading's words too long for a crumb.
+  crumb: "the case",
   keys: {
     chainStatus: "chain status",
     order: "order",
@@ -2601,6 +2618,11 @@ export function actHeading(act: CaseActName): string {
 /** An act page's one button (§3.9; addendum 1, A5). */
 export function actButton(act: CaseActName): string {
   return ACT_PAGE_WORDS[act].button;
+}
+
+/** An act's reasons in words (§3.2): its own list, the platform's one map (`ACT_REASONS`) — the act page's select, in order. */
+export function actReasons(act: DecideInput["act"]): readonly { code: string; words: string }[] {
+  return ACT_REASONS[act].map((code) => ({ code, words: REASON_WORDS[code] }));
 }
 
 /** An act page's record of the case (§3.2): the settlement, the order, raised, the referral, the provisional reading where there is one. */

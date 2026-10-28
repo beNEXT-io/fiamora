@@ -96,10 +96,9 @@ export const tokenizePath = (slug: string, assetId: string): string => `${assetP
 export const CASE_ACTS = ["affirm", "refuse", "hold", "complete"] as const;
 export type CaseActName = (typeof CASE_ACTS)[number];
 
-/** An address's act as one of the four, or null — an own member, never one the prototype lends. Commit 1's stub: it arrives at commit 4. */
+/** An address's act as one of the four, or null — a member of the list by value, never a name the prototype lends. */
 export function caseActOf(value: string): CaseActName | null {
-  void value;
-  throw new Error("desk chore 8a: caseActOf arrives at commit 4");
+  return (CASE_ACTS as readonly string[]).includes(value) ? (value as CaseActName) : null;
 }
 
 /**

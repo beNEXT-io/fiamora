@@ -162,6 +162,16 @@ const optionsOf = (form: string, name: string): [string, string, boolean][] => {
   return [...select.matchAll(/<option([^>]*)value="([^"]*)"([^>]*)>([^<]*)<\/option>/g)].map((m) => [m[2] ?? "", m[4] ?? "", `${m[1]}${m[3]}`.includes("disabled")]);
 };
 
+/**
+ * An input's attributes by its name, in any order — React 19 writes `name`
+ * after the rest, so a pattern in JSX order never matches (desk chore 8a
+ * commit 4, a harness fix, declared).
+ */
+const inputOf = (form: string, name: string): Record<string, string> | null => {
+  const attrs = [...form.matchAll(/<input\b([^>]*)>/g)].map((m) => m[1] ?? "").find((a) => a.includes(` name="${name}"`));
+  return attrs === undefined ? null : Object.fromEntries([...attrs.matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].map((m) => [m[1] ?? "", m[2] ?? ""]));
+};
+
 /** The answer a page prints for the act's key: its status line's words. */
 const status = (html: string) => [...html.matchAll(/<p role="status"[^>]*>([\s\S]*?)<\/p>/g)].map((m) => words(m[1] ?? "").join(" "));
 
@@ -278,13 +288,13 @@ describe.runIf(UNDER_GATE)("desk chore 8a — each act a page of its own: the cl
       ["", "reason", true],
       ...ACT_REASONS[act].map((code): [string, string, boolean] => [code, REASON_WORDS[code as keyof typeof REASON_WORDS], false]),
     ]);
-    expect(form).toMatch(/<input[^>]*name="note"[^>]*placeholder="a note — required when the reason is other"/);
+    expect(inputOf(form, "note")).toMatchObject({ placeholder: "a note — required when the reason is other" });
     if (act === "hold") {
       // A5: THE HOURS, THEIR DEFAULT AND THEIR CEILING FROM THE PLATFORM — and the hint that says them; the button says Hold.
-      expect(form).toMatch(/<input[^>]*type="number"[^>]*name="holdHours"/);
-      expect(form).toMatch(/name="holdHours"[^>]*min="1"[^>]*max="120"[^>]*value="24"|name="holdHours"[^>]*value="24"[^>]*min="1"[^>]*max="120"/);
+      expect(inputOf(form, "holdHours")).toMatchObject({ type: "number", min: "1", max: "120", value: "24" });
       expect(words(form)).toContain("hours — 24 unless you change it, at most 120");
     } else {
+      expect(inputOf(form, "holdHours")).toBeNull();
       expect(form).not.toContain('name="holdHours"');
     }
     expect([...form.matchAll(/<button\b[^>]*type="submit"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1])).toEqual([button]);
@@ -304,13 +314,19 @@ describe.runIf(UNDER_GATE)("desk chore 8a — each act a page of its own: the cl
     expect([...form.matchAll(/<button\b[^>]*type="submit"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1])).toEqual(["Complete the decision"]);
   });
 
-  it("the form's own terms come back to the act page, which says each — a blank reason, a note owed, the hours out of range; nothing written", async () => {
+  it("the form's own terms come back to the act page, which says each — a blank reason, a reason off the act's list, a note owed, the hours out of range; nothing written", async () => {
     const target = DS.sDeadAttempt.id;
     const affirm = await open("priya", target, "affirm");
     expect(await post("priya", affirm, { reasonCode: "", note: "" })).toBe(`${actAt(target, "affirm")}?msg=invalid`);
     expect(status(await open("priya", target, "affirm", { msg: "invalid" }))).toEqual(["the act was not understood — choose a reason and try again"]);
-    expect(await post("priya", affirm, { reasonCode: "DECISION_OTHER", note: "  " })).toBe(`${actAt(target, "affirm")}?msg=note`);
-    expect(status(await open("priya", target, "affirm", { msg: "note" }))).toEqual(["a note is required when the reason is other"]);
+    // A REASON OFF THE ACT'S LIST — refuse's "other", posted from the affirm page (commit 4, a harness fix, declared:
+    // commit 1 had it owe a note, and affirm takes no "other" — the reason is refused first).
+    expect(await post("priya", affirm, { reasonCode: "DECISION_OTHER", note: "  " })).toBe(`${actAt(target, "affirm")}?msg=reason`);
+    expect(status(await open("priya", target, "affirm", { msg: "reason" }))).toEqual(["choose a reason from this act's own list"]);
+    // A NOTE OWED: "other" with a blank note, from the refuse page, whose list it is on.
+    const refuse = await open("priya", target, "refuse");
+    expect(await post("priya", refuse, { reasonCode: "DECISION_OTHER", note: "  " })).toBe(`${actAt(target, "refuse")}?msg=note`);
+    expect(status(await open("priya", target, "refuse", { msg: "note" }))).toEqual(["a note is required when the reason is other"]);
     const hold = await open("priya", target, "hold");
     expect(await post("priya", hold, { reasonCode: "HOLD_ESCALATED", note: "", holdHours: "999" })).toBe(`${actAt(target, "hold")}?msg=hours`);
     expect(status(await open("priya", target, "hold", { msg: "hours" }))).toEqual(["a hold lasts between 1 and 120 hours"]);
