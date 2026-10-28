@@ -42,7 +42,8 @@
  *
  * COMMITTED RED (desk chore 8b commit 1): the three routes are commit 1's
  * stubs and `actOnAudit` still lands on the tab alone; commit 4 builds the
- * pages and re-homes the answers, and edits nothing here.
+ * pages and re-homes the answers, and mends one reader here: `fieldOf`
+ * decodes an attribute's entities, as a browser reads it.
  *
  * This file's own namespace (rule 27): ids and key bytes `a0d17a8b-…`, slugs
  * `dc8-audit-act-…`, addresses `…@dc8-audit-act.invalid`, chain codes
@@ -203,10 +204,16 @@ function formOf(html: string): string {
   return forms[0]!;
 }
 
-/** An element's attributes by its name, in any order — React 19 writes `name` after the rest (8a's harness fix). */
+/**
+ * An element's attributes by its name, in any order — React 19 writes `name`
+ * after the rest (8a's harness fix) — each value as a browser reads it, its
+ * entities decoded (desk chore 8b commit 4, a harness fix: the finding's hint
+ * carries quotes).
+ */
 const fieldOf = (form: string, tag: "input" | "textarea", name: string): Record<string, string> | null => {
   const attrs = [...form.matchAll(new RegExp(`<${tag}\\b([^>]*)>`, "g"))].map((m) => m[1] ?? "").find((a) => a.includes(` name="${name}"`));
-  return attrs === undefined ? null : Object.fromEntries([...attrs.matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].map((m) => [m[1] ?? "", m[2] ?? ""]));
+  const decoded = (value: string) => value.replaceAll("&quot;", '"').replaceAll("&#x27;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  return attrs === undefined ? null : Object.fromEntries([...attrs.matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].map((m) => [m[1] ?? "", decoded(m[2] ?? "")]));
 };
 
 /** A form's hidden inputs, as a browser carries them. */

@@ -127,8 +127,7 @@ export type ExceptionActName = (typeof EXCEPTION_ACTS)[number];
 
 /** An address's act as one of the three, or null — a member of the list by value, never a name the prototype lends. */
 export function auditActOf(value: string): ExceptionActName | null {
-  void value;
-  throw new Error("desk chore 8b: auditActOf arrives at commit 4");
+  return (EXCEPTION_ACTS as readonly string[]).includes(value) ? (value as ExceptionActName) : null;
 }
 
 /**

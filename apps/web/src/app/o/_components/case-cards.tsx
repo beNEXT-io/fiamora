@@ -1,7 +1,15 @@
 import type { ReactNode } from "react";
 import { Card, RecordList } from "./shared";
 import { Table, type TableColumn } from "./table";
-import { CASE_PAGE_WORDS, CASE_WORDS, type ActLink, type CaseRow, type ChainAnswerView, type LegView } from "./words";
+import { Toned } from "./toned";
+import { CASE_PAGE_WORDS, CASE_WORDS, type ActLink, type CaseRow, type ChainAnswerView, type LegView, type ToneLine } from "./words";
+
+/**
+ * A RECORD CARD'S ROW (desk chore 8b): a case's — its lines as themselves, the
+ * chain's answer where it is the row's — or an auditor's act page's, whose
+ * lines carry their tones (`AuditRow`). One card draws both.
+ */
+export type RecordRow = Omit<CaseRow, "lines"> & { lines: readonly (string | ToneLine)[] };
 
 /**
  * THE CASE'S CARDS (SPEC-0005 desk chore 8a, §3.2): *The case*, *Legs* and
@@ -34,12 +42,12 @@ export function ChainAnswerLine({ answer }: { answer: ChainAnswerView }): ReactN
   );
 }
 
-/** A record row's value: its lines, a block each — a decision and what it owes, a hold a line — and the chain's answer where it is the row's. */
-function valueOf(row: CaseRow): ReactNode {
+/** A record row's value: its lines, a block each — a decision and what it owes, a hold a line, a line in its tone — and the chain's answer where it is the row's. */
+function valueOf(row: RecordRow): ReactNode {
   return (
     <>
       {row.lines.map((line, i) => (
-        <div key={i}>{line}</div>
+        <div key={i}>{typeof line === "string" ? line : <Toned line={line} />}</div>
       ))}
       {row.answer ? (
         <div>
@@ -56,7 +64,7 @@ function valueOf(row: CaseRow): ReactNode {
  * measures past it (A3) — *The case* sets `w-40`: `settlement-time verdict` is
  * 152 px at 14 px (WebKit, Tailwind's sans stack), and 8 px of slack.
  */
-export function CaseRecordCard({ title, rows, keyWidth, aside }: { title: string; rows: readonly CaseRow[]; keyWidth?: "w-32" | "w-40"; aside?: ReactNode }): ReactNode {
+export function CaseRecordCard({ title, rows, keyWidth, aside }: { title: string; rows: readonly RecordRow[]; keyWidth?: "w-32" | "w-40"; aside?: ReactNode }): ReactNode {
   return (
     <Card title={title} aside={aside}>
       <RecordList rows={rows.map((row) => [row.key, valueOf(row)] as const)} keyWidth={keyWidth} />

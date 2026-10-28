@@ -1598,10 +1598,13 @@ export type AuditMessage = keyof typeof AUDIT_MESSAGES;
 /**
  * `?msg=` as one of the Audit tab's messages, or nothing — an own key, never
  * one the prototype lends. `attested` says the block of the attestation the
- * redirect names, where it is one of this asset's.
+ * redirect names, where it is one of this asset's. THE TAB ANSWERS WHAT LANDS
+ * ON IT (desk chore 8b, §0.6): the form's own terms are their act pages', and
+ * here they are ignored as any unknown key is — 8a's rule for the Mediate tab.
  */
 export function auditMessageOf(value: string | undefined, attested: AttestationLine | null): string | null {
   if (value === undefined || !Object.hasOwn(AUDIT_MESSAGES, value)) return null;
+  if ((AUDIT_FORM_ANSWERS as readonly string[]).includes(value)) return null;
   if (value === "attested" && attested) return `attested at block ${attested.block.toString()} — a new attestation never edits an old one`;
   return AUDIT_MESSAGES[value as AuditMessage];
 }
