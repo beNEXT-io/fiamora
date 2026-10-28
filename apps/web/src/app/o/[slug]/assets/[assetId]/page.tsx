@@ -24,15 +24,15 @@ import {
   resolveAsset,
   tabsFor,
 } from "@/modules/platform";
-import { actOnAudit, refuseSettlement } from "./actions";
+import { actOnAudit } from "./actions";
 import { AuditTab } from "../../../_components/audit-tab";
 import { ClearFlash } from "../../../_components/clear-flash";
-import { IngestedSection } from "../../../_components/ingested-section";
 import { deskAt, entitiesAt, refusalToNull } from "../../../_components/offering-desk";
 import { OfferingsTab } from "../../../_components/offerings-tab";
 import { OverviewTab } from "../../../_components/overview-tab";
 import { PageHeader } from "../../../_components/page-header";
 import { MediateTab } from "../../../_components/mediate-tab";
+import { SettlementsTab } from "../../../_components/settlements-tab";
 import {
   assetPath,
   casePath,
@@ -45,6 +45,7 @@ import {
   offeringPath,
   orderPath,
   publishPath,
+  refuseSettlementPath,
   rulesetsPath,
   seatsPath,
   tokenizePath,
@@ -59,6 +60,7 @@ import {
   auditAttestations,
   auditLines,
   auditMessageOf,
+  awaitingCells,
   cardLine,
   ghostLabel,
   offeringCells,
@@ -66,6 +68,7 @@ import {
   ordersCutLine,
   mediateAside,
   queueCells,
+  refusedCells,
   onChainCardView,
   type OnChainCardInput,
   type OnChainCardView,
@@ -96,7 +99,9 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * 7, §3.3); the Offerings tab the asset's offerings,
  * the publish form on a draft and *New offering* for a holder; the Orders
  * tab every order across the offerings, newest first; the Settlements tab
- * the queue of settlements others raised in it, with the refusal. The Issue
+ * two cards — the settlements others raised in it awaiting our verdict, each
+ * *Refuse* a link to its own page, and those refused with the chain's answer
+ * (desk chore 8a, §3.3). The Issue
  * tab is retired: its panel is the Overview's, its list the Offerings tab's,
  * its link to the issuance page gone with the page. The Mediate tab READS the asset's queue
  * (SPEC-0005 C2, the charter's M-1) for the mediator seat alone — since desk
@@ -442,18 +447,19 @@ export default async function AssetPage({
           {ordersCut ? <p className="text-xs text-neutral-500">{ordersCutLine(ORDER_PAGE_SIZE)}</p> : null}
         </Card>
       ) : open === "settlements" ? (
-        <section aria-label={ASSET_WORDS.tabs.settlements} className="flex flex-col gap-3 text-sm">
-          <p className="text-neutral-600">{ISSUER_WORDS.settlementsExplainer}</p>
-          <Banner code={pageWide} />
-          <IngestedSection
-            settlements={awaiting.filter((row) => row.settlement.assetId === asset.assetId)}
-            judged={judged.filter((row) => row.settlement.assetId === asset.assetId)}
-            refuse={refuseSettlement}
-            msg={banner}
-            slug={operator.slug}
-            assetId={asset.assetId}
+        // THE SETTLEMENTS TAB (desk chore 8a, §3.3): two cards, two tables — this asset's alone; Refuse a link to its page.
+        <>
+          <Banner code={bannerFor(banner, "settlement_") ?? pageWide} />
+          <SettlementsTab
+            awaiting={awaiting
+              .filter((row) => row.settlement.assetId === asset.assetId)
+              .map((row) => ({
+                key: row.settlement.id,
+                ...awaitingCells(row, refuseSettlementPath(operator.slug, asset.assetId, row.settlement.id)),
+              }))}
+            refused={judged.filter((row) => row.settlement.assetId === asset.assetId).map((row) => ({ key: row.settlement.id, ...refusedCells(row) }))}
           />
-        </section>
+        </>
       ) : open === "mediate" ? (
         // THE MEDIATE TAB (desk chore 8a, §3.1): one card, a table — each case one step away, on a page of its own.
         <MediateTab

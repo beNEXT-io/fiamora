@@ -1,4 +1,4 @@
-import { stamp } from "./ingested-section";
+import { stamp } from "./words";
 import { truncate } from "./shared";
 import type { AttestationFacts, AuditException } from "@/modules/platform";
 import { auditFileSections } from "./words";

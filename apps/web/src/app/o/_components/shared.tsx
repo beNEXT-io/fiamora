@@ -489,22 +489,3 @@ export function truncate(hex: string): string {
   return hex.length <= 18 ? hex : `${hex.slice(0, 10)}…${hex.slice(-6)}`;
 }
 
-/**
- * The chain's state, and a quiet mark when it has finished with the settlement.
- *
- * A COMPONENT RATHER THAN A MAP LOOKUP AT EACH SITE, because ruling 48 says one
- * home and a shared constant with the markup copied twice is two homes wearing
- * one name. `03` means the chain is done and has cleared its storage; it
- * changes nothing about our record, and an operator should be able to see that
- * it changed nothing — hence a mark, not a banner.
- */
-export function ChainStatus({ status }: { status: number | null }) {
-  if (status === null) return null;
-  return (
-    <>
-      {" · "}
-      <span className="font-mono">{CHAIN_STATUS_WORDS[status] ?? `chain: ${status}`}</span>
-      {status === 3 ? <span className="ml-1 text-neutral-500">· cleared</span> : null}
-    </>
-  );
-}

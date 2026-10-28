@@ -136,8 +136,6 @@ export const ISSUER_WORDS = {
     "Compile a ruleset first — publishing needs rules to pin. A live offering records the version it was judged against, and that record is permanent.",
   /** No marketplace yet: the Offerings tab and the offering's form page, beside the way to the marketplace's form. */
   marketplaceFirst: "Create a marketplace first — an offering is made somewhere.",
-  settlementsExplainer:
-    "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
 } as const;
 
 /**
@@ -574,8 +572,8 @@ export function reasonWords(code: string): string {
  * evidence rows and the attestation file keep (the charter's §2a rule 6); a
  * clock a person reads in a page's body is `clock`'s. Moved here from
  * `ingested-section.tsx` with `raisedLine` and `judgedPhrase` (desk chore 5),
- * so the two files stop importing each other; that file re-exports it for the
- * attestation document, which is untouched.
+ * so the two files stop importing each other; the attestation document reads
+ * it from here since desk chore 8a deleted that file.
  */
 export function stamp(d: Date): string {
   return d.toISOString().slice(0, 16).replace("T", " ");
@@ -651,9 +649,10 @@ const REFUSED_PHRASE = "unauthorized settlement attempted — refused";
 
 /**
  * 9a ruling 1.3: the panel KNOWS `allowed`, so it says it — C48a cuts both ways.
- * Exported for the Mediate tab's case file (SPEC-0005 C2): the refused one reads
- * there exactly as it reads here. Its home here since desk chore 5 (moved from
- * `ingested-section.tsx`, whose Settlements list reads it from here).
+ * Exported for the case page (SPEC-0005 C2; desk chore 8a): the refused one
+ * reads there exactly as it reads on the Settlements tab's *Refused* card. Its
+ * home here since desk chore 5 (moved from `ingested-section.tsx`, deleted by
+ * desk chore 8a).
  */
 export function judgedPhrase(allowed: boolean | null): string {
   if (allowed === true) return "verdict recorded — allowed, not a refusal";

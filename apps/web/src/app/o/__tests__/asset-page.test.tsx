@@ -855,8 +855,9 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(tableOf(body(ordersPage)), "no table where there are no orders").toBeNull();
     expect(tabs(ordersPage)).toContain(`${TAB.orders} · 0`);
     const settlements = words(body(await open("martin", SLUG.halford, ASSET.a, { tab: "settlements" })));
-    // DESK CHORE 8a (§3.3): two cards — the explainer above them goes, the Awaiting card's aside says it.
-    expect(settlements).not.toContain(ISSUER_WORDS.settlementsExplainer);
+    // DESK CHORE 8a (§3.3): two cards — the explainer above them goes, the Awaiting card's aside says it. Its word
+    // retired with it, so the sweep names the sentence it retired (commit 5).
+    expect(settlements).not.toContain("Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.");
     expect(settlements).toEqual(
       expect.arrayContaining([
         "Awaiting your verdict",

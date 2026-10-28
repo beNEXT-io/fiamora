@@ -112,13 +112,9 @@ export const casePath = (slug: string, assetId: string, settlementId: string): s
 export const caseActPath = (slug: string, assetId: string, settlementId: string, act: CaseActName): string =>
   `${casePath(slug, assetId, settlementId)}/${act}`;
 
-/** REFUSING A SETTLEMENT RAISED BY OTHERS, A PAGE OF ITS OWN (§3.3), beneath the asset. Commit 1's stub: it arrives at commit 5. */
-export const refuseSettlementPath = (slug: string, assetId: string, settlementId: string): string => {
-  void slug;
-  void assetId;
-  void settlementId;
-  throw new Error("desk chore 8a: refuseSettlementPath arrives at commit 5");
-};
+/** REFUSING A SETTLEMENT RAISED BY OTHERS, A PAGE OF ITS OWN (§3.3), beneath the asset: the Settlements tab's *Refuse* links here. */
+export const refuseSettlementPath = (slug: string, assetId: string, settlementId: string): string =>
+  `${assetPath(slug, assetId)}/settlements/${settlementId}/refuse`;
 
 /** A LIVE SEAT'S REVOKE PAGE (§3.5), beneath its asset's seats page: an act on a page of its own. */
 export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => `${seatsPath(slug, assetId)}/${seatId}/revoke`;

@@ -533,11 +533,13 @@ export async function publishDraft(formData: FormData): Promise<void> {
 
 /**
  * THE REFUSAL — ruling 31, and the only act the Settlements tab offers: a
- * settlement someone else raised in this asset, refused. The module reads
- * the settlement under the desk; one that is not awaiting a verdict is an
- * ANSWER (`settlement_not_refusable`), not a fault. A STALE FORM — painted in
- * another tab before the first click landed — says the refusal was already
- * recorded rather than reporting a second success.
+ * settlement someone else raised in this asset, refused — from its own page
+ * since desk chore 8a (§3.3), every answer on the tab. The module reads the
+ * settlement under the desk AND UNDER THE ASSET THE FORM NAMES (addendum 1,
+ * §0.7): another asset's, or one that is not awaiting a verdict, is an ANSWER
+ * (`settlement_not_refusable`) on the named asset's tab, not a fault. A STALE
+ * FORM — painted in another tab before the first click landed — says the
+ * refusal was already recorded rather than reporting a second success.
  */
 export async function refuseSettlement(formData: FormData): Promise<void> {
   const session = await getSession();
@@ -554,7 +556,7 @@ export async function refuseSettlement(formData: FormData): Promise<void> {
 
   let outcome: "refused" | "already" | "not_refusable" | "failed";
   try {
-    const result = await refuseIngestedSettlement({ tenantId: desk.tenantId, settlementId });
+    const result = await refuseIngestedSettlement({ tenantId: desk.tenantId, assetId, settlementId });
     outcome = result.deduplicated ? "already" : "refused";
   } catch (cause) {
     outcome = cause instanceof SettlementNotRefusableError ? "not_refusable" : "failed";
