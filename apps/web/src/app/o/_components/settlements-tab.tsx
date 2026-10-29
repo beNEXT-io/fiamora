@@ -1,88 +1,58 @@
 import type { ReactNode } from "react";
-import { ChainAnswerLine } from "./case-cards";
 import { Card } from "./shared";
-import { Table, stackedCell, type TableColumn } from "./table";
-import { SETTLEMENTS_WORDS, type AwaitingRowView, type RefusedRowView } from "./words";
+import { Table, type TableColumn } from "./table";
+import { Toned } from "./toned";
+import { MEDIATE_WORDS, SETTLEMENTS_TABLE_WORDS, type QueueRowView, type ToneLine } from "./words";
 
 /**
- * THE TWO TABLES' COLUMNS (desk chore 8a, §3.3; addendum 1, A4): the fixed
- * columns each their longest content's measured width and 8 px (WebKit,
- * Tailwind's sans stack, 14 px, tabular figures), the sentence columns taking
- * the rest and wrapping — Raised 172 (`28 Sep 2026, 23:59 UTC`, 164; what
- * qualifies it wraps beneath); Reference 157 (`0x82828282…828282`, 149);
- * *Awaiting*'s act 130 (`refusal recorded —`, 122 — the fact on two lines,
- * *Refuse* 45), its Legs the rest; *Refused*'s Tokens 125 (`leg 0 · 250
- * tokens`, 117) and Grounds 201 (`UNKNOWN_COUNTERPARTY`, 193 — a longer code
- * widens it, having no break to wrap at), the chain's answer the rest.
+ * THE TABLE'S COLUMNS (desk chore 8a, §3.1; the order §2, §5): each its
+ * longest content's measured width and 8 px (WebKit, Tailwind's sans stack,
+ * 14 px, tabular figures; the pill at 12 px inside its 8 px sides) — Raised 100
+ * (`28 Sep 2026`, 85); Settlement 150 (`issuance → Tom R.`, 122 — an
+ * external's parties wrap); Tokens 55 and Amount 85, the drawing's, which hold
+ * its longest (`1,050`, 39; `£1,312.50`, 69) — a number has no break to wrap
+ * at; Verdict 290, a sentence that wraps as the drawing's do; Status 75
+ * (`reverted`, 64); Age 53 (`59 min`, 45 — past the brief's 45, which held the
+ * drawing's `22 d` and would break a minute's count at its space). Unchanged
+ * by desk chore 8c: the one tab keeps 8a's seven columns.
  */
-const AWAITING_COLUMNS: readonly TableColumn[] = SETTLEMENTS_WORDS.awaitingColumns.map((label, i) => ({
+const COLUMNS: readonly TableColumn[] = SETTLEMENTS_TABLE_WORDS.columns.map((label, i) => ({
   label,
-  width: ["172px", "157px", undefined, "130px"][i],
-}));
-const REFUSED_COLUMNS: readonly TableColumn[] = SETTLEMENTS_WORDS.refusedColumns.map((label, i) => ({
-  label,
-  width: ["172px", "157px", "125px", "201px", undefined][i],
+  width: ["100px", "150px", "55px", "85px", "290px", "75px", "53px"][i],
 }));
 
 /**
- * THE SETTLEMENTS TAB (SPEC-0005 desk chore 8a, §3.3; addendum 1, A4; R-41):
- * two cards, each a table, drawing the finished cells `words.ts` built on the
- * server (rule 19).
- *
- * *AWAITING YOUR VERDICT* — what others raised in this asset, which cannot
- * proceed without our mediator's affirmation: Raised · Reference · Legs · the
- * act. *Refuse* is a link to its page (rule 2: the tab mounts no form); where
- * our half is done, the fact replaces it, and is no link.
- *
- * *REFUSED* — what the chain did with each refusal: Raised · Reference ·
- * Tokens · Grounds · The chain's answer, the answer in its four states spelled
- * once (`chainAnswerWords`, `ChainAnswerLine`). The spec's phrase is the card's
- * lead line (A4), above the rows it is true of — and with no rows, the card's
- * sentence alone.
- *
- * Both truths when empty (ruling 31): each card says so in its own sentence.
+ * THE SETTLEMENTS TAB (SPEC-0005 C2; desk chore 8a, §3.1; desk chore 8c, §3.1;
+ * the charter's M-1): THE ONE TAB for everyone who may read the asset's
+ * settlements — the operator's owner or an admin, the mediator seat, the
+ * auditor seat — the Mediate tab's table under the one name, and the
+ * operator's two tables retired. ONE CARD titled *Settlements* — its aside the
+ * order, the expired holds and the open exceptions, muted while none is open
+ * and amber when one is; the lead for its three readers beneath its head
+ * (ruling 6.7); and a table of the asset's settlements, oldest first as
+ * `listMediationQueue` returns them, each Settlement cell a link to the case's
+ * own page (rule 1: summary first, detail one step away). The Verdict cell in
+ * its tone, by its reader — amber the one state that needs THIS reader (rule
+ * 5): a referred case for a mediator, a stranger's settlement awaiting our
+ * verdict for the operator; the Status cell the settlement's stored word, a
+ * pill. NO FORM (rule 2): every act is a page of its own, reached from the
+ * case — the mediator's by their seat, the operator's *Refuse* by theirs.
  */
-export function SettlementsTab({
-  awaiting,
-  refused,
-}: {
-  awaiting: readonly ({ key: string } & AwaitingRowView)[];
-  refused: readonly ({ key: string } & RefusedRowView)[];
-}): ReactNode {
+export function SettlementsTab({ aside, rows }: { aside: ToneLine; rows: readonly ({ key: string } & QueueRowView)[] }): ReactNode {
   return (
-    <>
-      <Card title={SETTLEMENTS_WORDS.awaiting} aside={SETTLEMENTS_WORDS.awaitingAside}>
-        {awaiting.length === 0 ? (
-          <p className="text-neutral-600">{SETTLEMENTS_WORDS.awaitingEmpty}</p>
-        ) : (
-          <Table
-            cols={AWAITING_COLUMNS}
-            rows={awaiting.map((row) => ({ key: row.key, cells: [stackedCell(row.raised), row.reference, stackedCell(row.legs), row.act] }))}
-          />
-        )}
-      </Card>
-      <Card title={SETTLEMENTS_WORDS.refused} aside={SETTLEMENTS_WORDS.refusedAside}>
-        {refused.length === 0 ? (
-          <p className="text-neutral-600">{SETTLEMENTS_WORDS.refusedEmpty}</p>
-        ) : (
-          <>
-            <p className="text-neutral-600">{SETTLEMENTS_WORDS.refusedLead}</p>
-            <Table
-              cols={REFUSED_COLUMNS}
-              rows={refused.map((row) => ({
-                key: row.key,
-                cells: [
-                  stackedCell(row.raised),
-                  row.reference,
-                  stackedCell({ lines: row.tokens, beneath: [] }),
-                  row.grounds,
-                  <ChainAnswerLine key="answer" answer={row.answer} />,
-                ],
-              }))}
-            />
-          </>
-        )}
-      </Card>
-    </>
+    <Card title={SETTLEMENTS_TABLE_WORDS.title} aside={<Toned line={aside} />}>
+      <p className="text-neutral-600">{SETTLEMENTS_TABLE_WORDS.lead}</p>
+      {rows.length === 0 ? (
+        <p className="text-neutral-600">{MEDIATE_WORDS.empty}</p>
+      ) : (
+        <Table
+          cols={COLUMNS}
+          rows={rows.map((row) => ({
+            key: row.key,
+            cells: [row.raised, row.settlement, row.tokens, row.amount, <Toned key="verdict" line={row.verdict} />, { pill: row.status }, row.age],
+          }))}
+        />
+      )}
+    </Card>
   );
 }

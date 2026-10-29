@@ -50,7 +50,6 @@ import type {
   InboxInvitation,
   InboxRow,
   InboxStranger,
-  IngestDisposition,
   IngestedForRefusal,
   InvitationRow,
   JudgedExternal,
@@ -221,16 +220,16 @@ export const ASSET_WORDS = {
   noSeat: "no seat",
   // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
   issuerOrAdmin: "issuer seat or admin",
-  ownerOrAdmin: "owner or admin",
-  // DESK CHORE 8c — THE SETTLEMENTS' THREE READERS (the brief §3.9): the owner or an admin, the mediator seat, the auditor seat.
+  // DESK CHORE 8c — THE SETTLEMENTS' THREE READERS (the brief §3.9): the owner or an admin, the mediator seat, the auditor
+  // seat. `owner or admin` retired with its last reader, the operator-only Settlements tab.
   ownerMediatorOrAuditor: "owner, mediator or auditor",
   // DESK CHORE 4 — SIX TABS BY STANDING; Issue retired, its panel the Overview's and its list the Offerings tab's.
+  // DESK CHORE 8c — FIVE: Mediate folded into Settlements.
   tabs: {
     overview: "Overview",
     offerings: "Offerings",
     orders: "Orders",
     settlements: "Settlements",
-    mediate: "Mediate",
     audit: "Audit",
   } satisfies Record<AssetTabId, string>,
   /** Why the denomination matters, after its code and symbol — `denominationLine`'s tail (desk chore 4, addendum 3). */
@@ -1017,7 +1016,6 @@ export function cardLine(card: DeskCard): string {
 /** Why a ghost is one, in the reader's words — the issuer's tabs, the operator's, a seat's (desk chore 4). */
 const GHOST_WORDS: Record<GhostReason, string> = {
   "issuer-or-admin": ASSET_WORDS.issuerOrAdmin,
-  "owner-or-admin": ASSET_WORDS.ownerOrAdmin,
   "owner-mediator-or-auditor": ASSET_WORDS.ownerMediatorOrAuditor,
   "no-seat": ASSET_WORDS.noSeat,
 };
@@ -2183,16 +2181,10 @@ export function evidenceView(panel: ChainPanelView, now: Date): EvidenceView {
 // The views the pages draw and the functions that finish them on the server
 // (rule 19): every cell and line a row of `words-table.test.ts`.
 
-/** THE MEDIATE TABLE'S WORDS (§3.1; the drawing): its title, the lead beneath its head, its seven columns. */
-export const MEDIATE_TABLE_WORDS = {
-  title: "Settlements",
-  lead: "A case referred to a person is yours to affirm, refuse or hold from its case file; the rest are the engine's, or the operator's.",
-  columns: ["Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age"],
-} as const;
-
 /**
  * THE ONE SETTLEMENTS TAB'S WORDS (desk chore 8c, §3.1, §3.9; ruling 6.7): the
- * card's title, the lead for its three readers, 8a's seven columns.
+ * card's title, the lead for its three readers, 8a's seven columns — 8a's
+ * Mediate table's words, the lead amended, under the one tab's name.
  */
 export const SETTLEMENTS_TABLE_WORDS = {
   title: "Settlements",
@@ -2241,38 +2233,12 @@ export const CASE_PAGE_WORDS = {
   hoursHint: `hours — ${HOLD_HOURS.default} unless you change it, at most ${HOLD_HOURS.max}`,
 } as const;
 
-/** THE SETTLEMENTS TAB'S WORDS (§3.3; addendum 1, A4): two cards, their asides, their columns, their empty sentences. */
-export const SETTLEMENTS_WORDS = {
-  awaiting: "Awaiting your verdict",
-  awaitingAside: "raised by others in this asset · they cannot proceed without your mediator's affirmation",
-  awaitingColumns: ["Raised", "Reference", "Legs", ""],
-  awaitingEmpty: "None awaiting a verdict.",
-  refused: "Refused",
-  refusedAside: "what the chain did with each refusal",
-  // THE SPEC'S PHRASE, VERBATIM (SPEC-0004 §PR 9a), as the card's lead line (A4): every row of this card is a refusal.
-  refusedLead: REFUSED_PHRASE,
-  refusedColumns: ["Raised", "Reference", "Tokens", "Grounds", "The chain's answer"],
-  refusedEmpty: "No refused settlements recorded.",
-  refuse: "Refuse",
-  recorded: "refusal recorded — awaiting the chain",
-  legsNotRead: "not yet read back",
-  noLegHere: "no leg opens under a seat you hold",
-  ourClock: "our clock — no block time on this row",
-  referenceNotRecorded: "reference not yet recorded",
-} as const;
-
 /**
- * WHAT THE INGEST CONCLUDED, IN THE OPERATOR'S SHORT PHRASE (ruling 36; §3.3):
- * `INGEST_WORDS`, moved here from `ingested-section.tsx` as `readBackCell`'s
- * table — specific enough for the operator, never the column's value.
+ * THE REFUSE PAGE'S WORDS (§3.3): its heading, ruling 31's two truths said at
+ * the act, its record, its button — and, since desk chore 8c (§0.8), the link
+ * that opens it in the case's head, and the record's three phrases the retired
+ * tables' words held (`SETTLEMENTS_WORDS`), which only this page reads now.
  */
-export const READ_BACK_WORDS: Record<IngestDisposition, string> = {
-  recorded: "every party indexed by the chain",
-  unindexed: "a party is not indexed — recorded from what the chain published",
-  cleared: "closed on chain when read — history",
-};
-
-/** THE REFUSE PAGE'S WORDS (§3.3): its heading, ruling 31's two truths said at the act, its record, its button. */
 export const REFUSE_WORDS = {
   heading: "Refuse a settlement raised by others",
   sentence:
@@ -2280,6 +2246,10 @@ export const REFUSE_WORDS = {
   record: "The settlement",
   keys: { reference: "reference", raised: "raised", legs: "legs", chainStatus: "chain status" },
   button: "Refuse this settlement",
+  link: "Refuse",
+  legsNotRead: "not yet read back",
+  noLegHere: "no leg opens under a seat you hold",
+  referenceNotRecorded: "reference not yet recorded",
 } as const;
 
 /** A cell of lines: the facts, and beneath them, muted, what qualifies them — the evidence page's `stacked`, as data. */
@@ -2324,29 +2294,15 @@ export interface LegView {
   mediator: string;
 }
 
-/** An act the gates admit, as a link in the decision card's head (§3.2). */
+/**
+ * An act the gates admit, as a link in the decision card's head (§3.2): the
+ * mediator's, by its name — or, since desk chore 8c (§0.5), the operator's
+ * refusal of a settlement raised by others, its page the Settlements' refuse page.
+ */
 export interface ActLink {
-  act: CaseActName;
+  act: CaseActName | "refuse-settlement";
   text: string;
   href: string;
-}
-
-/** One row of *Awaiting your verdict* (§3.3; addendum 1, A4): four cells. */
-export interface AwaitingRowView {
-  raised: StackedCell;
-  reference: string;
-  legs: StackedCell;
-  /** *Refuse*, a link to its page — or the fact that replaces it once our half is done. */
-  act: { text: string; href: string } | string;
-}
-
-/** One row of *Refused* (§3.3; addendum 1, A4): five cells. */
-export interface RefusedRowView {
-  raised: StackedCell;
-  reference: string;
-  tokens: readonly string[];
-  grounds: string;
-  answer: ChainAnswerView;
 }
 
 /** A dash where a column has nothing to say for its row — an amount for one raised by others, tokens not read back. */
@@ -2391,23 +2347,43 @@ const VERDICT_WORDS = {
   settlementRefused: "refused at settlement time — before W1",
   // A1(c): AN ORDER ACCEPTED BEFORE W1 THAT NOTHING HAS JUDGED AT SETTLEMENT TIME.
   notJudged: "not yet judged at settlement time — before W1",
+  // DESK CHORE 8c (§0.4, §3.9): A SETTLEMENT RAISED BY OTHERS AWAITING OUR VERDICT, by its reader.
+  strangerYours: "raised by others — awaiting your verdict",
+  strangerOperator: "raised by others — awaiting the operator's verdict",
 } as const;
+
+/**
+ * A SETTLEMENT RAISED BY OTHERS AWAITING THE OPERATOR'S VERDICT (desk chore 8c,
+ * §0.5; addendum 1, A2): the act's own set — external, and no verdict of ours,
+ * linked or recorded under its reference (the row's `verdict`, the case's
+ * `decision`, both the deciding verdict `decidingVerdicts` reads), whatever its
+ * state. ONE DEFINITION: the Verdict cell's amber and the case's *Refuse*.
+ */
+function awaitsOperatorVerdict(kind: MediationRow["kind"], ours: CaseVerdict | null): ours is null {
+  return kind === "external" && ours === null;
+}
 
 /**
  * THE VERDICT CELL (§3.1; addendum 1, A1): the grounds and who has the case,
  * in one sentence. The fields that decide it: `kind`; for an issuance
  * `referral`, then for a referred case `holder` — its kind, by, until or
  * expiredAt, act and reason — `state` (A1d) and `party` (A1b); else `verdict`.
- * AMBER IS THE ONE STATE THAT NEEDS THE MEDIATOR: a referred case nobody has
- * decided, its hold expired or none taken, still pending, read by a mediator
- * who is no party. The reason in the tree's words, after the separator
- * `holderWords` writes (A1a).
+ * AMBER IS THE ONE STATE THAT NEEDS THIS READER (desk chore 8c, §0.4;
+ * addendum 1, A1, A2): a referred case nobody has decided, its hold expired or
+ * none taken, still pending, read by a reader who MEDIATES and is no party —
+ * a reader without the seat reads the party's words, plain; and a settlement
+ * raised by others with no verdict of ours, read by a reader who holds the
+ * operator — anyone else reads that it is the operator's. The party test stays
+ * first. The reason in the tree's words, after the separator `holderWords`
+ * writes (A1a).
  */
-export function verdictCell(row: MediationRow, reader?: SettlementsReader): ToneLine {
-  void reader;
+export function verdictCell(row: MediationRow, reader: SettlementsReader): ToneLine {
   const verdict = row.verdict;
   if (row.kind === "external") {
-    return { text: verdict ? `${verdict.allowed ? "allowed" : "refused"} · ${verdictCodes(verdict)}` : MEDIATE_WORDS.awaiting, tone: "plain" };
+    if (awaitsOperatorVerdict(row.kind, verdict)) {
+      return reader.holdsOperator ? { text: VERDICT_WORDS.strangerYours, tone: "amber" } : { text: VERDICT_WORDS.strangerOperator, tone: "plain" };
+    }
+    return { text: `${verdict.allowed ? "allowed" : "refused"} · ${verdictCodes(verdict)}`, tone: "plain" };
   }
   if (row.referral === "referred") {
     const holder = row.holder;
@@ -2423,10 +2399,13 @@ export function verdictCell(row: MediationRow, reader?: SettlementsReader): Tone
     // A1(d): NO LONGER PENDING, nobody can decide it — the gate's own sentence, muted, for everyone.
     if (row.state !== "pending") return { text: `referred — ${DECIDE_REFUSALS["not-pending"]}`, tone: "muted" };
     if (row.party) return { text: `referred — ${VERDICT_WORDS.awaitingMediator}`, tone: "plain" };
+    // A1: WHO MAY DECIDE IT — amber for a reader who mediates; the party's words, plain, for one who does not.
+    const whose = reader.mediates ? VERDICT_WORDS.awaitingYours : VERDICT_WORDS.awaitingMediator;
+    const tone = reader.mediates ? "amber" : "plain";
     if (holder.kind === "hold-expired") {
-      return { text: `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by} · ${VERDICT_WORDS.awaitingYours}`, tone: "amber" };
+      return { text: `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by} · ${whose}`, tone };
     }
-    return { text: `referred — ${VERDICT_WORDS.awaitingYours}`, tone: "amber" };
+    return { text: `referred — ${whose}`, tone };
   }
   if (row.referral === "cleared") return { text: VERDICT_WORDS.cleared, tone: "plain" };
   if (!verdict) return { text: VERDICT_WORDS.notJudged, tone: "plain" };
@@ -2434,15 +2413,14 @@ export function verdictCell(row: MediationRow, reader?: SettlementsReader): Tone
   return { text: verdict.allowed ? VERDICT_WORDS.settlementAllowed : `${VERDICT_WORDS.settlementRefused} · ${verdictCodes(verdict)}`, tone: "plain" };
 }
 
-/** The Mediate table's seven cells for one row (§3.1). */
-export function queueCells(row: MediationRow, now: Date, caseHref: string, reader?: SettlementsReader): QueueRowView {
-  void reader;
+/** The Settlements table's seven cells for one row (§3.1; desk chore 8c), the Verdict cell by its reader (§0.4). */
+export function queueCells(row: MediationRow, now: Date, caseHref: string, reader: SettlementsReader): QueueRowView {
   return {
     raised: day(row.raisedAt),
     settlement: { text: settlementCell(row), href: caseHref },
     tokens: row.tokens === null ? NONE_CELL : num(row.tokens),
     amount: row.consideration ? considerationWords(row.consideration) : NONE_CELL,
-    verdict: verdictCell(row),
+    verdict: verdictCell(row, reader),
     status: row.state,
     age: ageWords(row.raisedAt, now),
   };
@@ -2587,9 +2565,17 @@ export function decisionCardRows(file: CaseFile): readonly CaseRow[] {
   return rows;
 }
 
-/** The acts the gates admit, as links (§3.2): *Affirm · Refuse · Hold* — refuse and hold once the second run refused (I-14) — *Complete the decision*, or nothing. */
-export function caseActs(file: CaseFile, actHref: (act: CaseActName) => string, refuseHref?: string | null): readonly ActLink[] {
-  void refuseHref;
+/**
+ * The acts the gates admit, as links (§3.2): *Affirm · Refuse · Hold* — refuse
+ * and hold once the second run refused (I-14) — *Complete the decision*, or
+ * nothing. AND THE OPERATOR'S *REFUSE* (desk chore 8c, §0.5; addendum 1, A2):
+ * on a settlement raised by others awaiting our verdict, for the reader the
+ * page names — the page passes the refuse page's href for a reader who holds
+ * the operator, and null for anyone else. Never beside the mediator's acts,
+ * which are an issuance's.
+ */
+export function caseActs(file: CaseFile, actHref: (act: CaseActName) => string, refuseHref: string | null): readonly ActLink[] {
+  if (refuseHref !== null && awaitsOperatorVerdict(file.kind, file.decision)) return [{ act: "refuse-settlement", text: REFUSE_WORDS.link, href: refuseHref }];
   if (file.act?.kind === "open") return file.act.acts.map((act) => ({ act, text: actButton(act), href: actHref(act) }));
   if (file.act?.kind === "complete") return [{ act: "complete", text: actButton("complete"), href: actHref("complete") }];
   return [];
@@ -2693,71 +2679,22 @@ export function chainAnswerWords(s: Pick<JudgedExternal["settlement"], "verdictA
   return { lead: "rejected on chain · extrinsic not recorded", link: null, tail: null };
 }
 
-/** What the ingest concluded, in the operator's short phrase (§3.3; ruling 36) — beneath the legs; nothing while no ingest has concluded. */
-export function readBackCell(disposition: IngestDisposition | null): string | null {
-  return disposition === null ? null : READ_BACK_WORDS[disposition];
-}
-
 /**
  * A settlement raised by others' legs, a line each — a participation where we
  * have one, "someone not on your books" where we do not, never a raw key —
- * or, with none, ruling 36's two: still coming, or finished and empty.
+ * or, with none, ruling 36's two: still coming, or finished and empty. The
+ * refuse page's record, since desk chore 8c retired the tables that shared it.
  */
 function ingestedLegLines(s: IngestedForRefusal["settlement"]): string[] {
-  if (s.legs.length === 0) return [s.ingestDisposition ? SETTLEMENTS_WORDS.noLegHere : SETTLEMENTS_WORDS.legsNotRead];
+  if (s.legs.length === 0) return [s.ingestDisposition ? REFUSE_WORDS.noLegHere : REFUSE_WORDS.legsNotRead];
   return s.legs.map(
     (leg) =>
       `leg ${leg.legId} · ${tokensWords(leg.amount)} · from ${leg.senderParticipationId ?? MEDIATE_WORDS.unknownParty} to ${leg.receiverParticipationId ?? MEDIATE_WORDS.unknownParty}`,
   );
 }
 
-/** The Raised cell (P33): the chain's clock where the harvest carries it, ours otherwise — said beneath — and the chain's status beneath that (P40; nothing before one). */
-function raisedCell(raisedAt: Date | null, createdAt: Date, chainStatus: number | null): StackedCell {
-  const beneath: string[] = [];
-  if (!raisedAt) beneath.push(SETTLEMENTS_WORDS.ourClock);
-  if (chainStatus !== null) beneath.push(`${CHAIN_STATUS_WORDS[chainStatus] ?? `chain: ${chainStatus}`}${chainStatus === 3 ? " · cleared" : ""}`);
-  return { lines: [clock(raisedAt ?? createdAt)], beneath };
-}
-
-/** A reference's short form, or that the chain has not yet named it. */
-const referenceCell = (settlementRef: string | null): string => (settlementRef ? truncate(settlementRef) : SETTLEMENTS_WORDS.referenceNotRecorded);
-
-/** One row of *Awaiting your verdict* (§3.3; A4): raised with the chain's status beneath, the reference, the legs with what the ingest concluded beneath, and Refuse — or the fact that replaces it. */
-export function awaitingCells(row: IngestedForRefusal, refuseHref: string): AwaitingRowView {
-  const s = row.settlement;
-  const readBack = readBackCell(s.ingestDisposition);
-  return {
-    raised: raisedCell(s.raisedAt, s.createdAt, s.chainStatus),
-    reference: referenceCell(s.settlementRef),
-    legs: { lines: ingestedLegLines(s), beneath: readBack ? [readBack] : [] },
-    // THE FACT REPLACES THE INVITATION (ruling 31): our half done, the row says so and offers no second act.
-    act: row.refusalRecorded ? SETTLEMENTS_WORDS.recorded : { text: SETTLEMENTS_WORDS.refuse, href: refuseHref },
-  };
-}
-
-/** The grounds as the verdict recorded them (9a ruling 1.4) — the codes, none, or that they cannot be read (C48a). */
-function groundsCell(grounds: readonly string[] | null): string {
-  if (grounds === null) return "not readable — the verdict row was not found";
-  return grounds.length === 0 ? "none recorded" : grounds.join(", ");
-}
-
-/**
- * One row of *Refused* (§3.3; A4): raised, the reference, the tokens leg by
- * leg, the grounds, the chain's answer. The spec's phrase is the card's lead;
- * an allowed verdict — unreachable, no approve path — says so in its row (9a
- * ruling 1.3), so the card's word never stands over a row it is not true of.
- */
-export function refusedCells(row: JudgedExternal): RefusedRowView {
-  const s = row.settlement;
-  const grounds = groundsCell(row.grounds);
-  return {
-    raised: raisedCell(s.raisedAt, s.createdAt, null),
-    reference: referenceCell(s.settlementRef),
-    tokens: s.legs.length === 0 ? [SETTLEMENTS_WORDS.legsNotRead] : s.legs.map((leg) => `leg ${leg.legId} · ${tokensWords(leg.amount)}`),
-    grounds: s.verdictAllowed === true ? `${judgedPhrase(true)} · ${grounds}` : grounds,
-    answer: chainAnswerWords(s),
-  };
-}
+/** A reference's short form, or that the chain has not yet named it — the refuse page's record. */
+const referenceCell = (settlementRef: string | null): string => (settlementRef ? truncate(settlementRef) : REFUSE_WORDS.referenceNotRecorded);
 
 /** The refuse page's record of the settlement (§3.3): reference, raised, the legs, the chain's status. */
 export function refuseRecordRows(row: IngestedForRefusal): readonly CaseRow[] {

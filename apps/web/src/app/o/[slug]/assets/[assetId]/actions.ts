@@ -174,7 +174,8 @@ export async function actOnCase(formData: FormData): Promise<void> {
   const toForm = (ACT_FORM_ANSWERS as readonly string[]).includes(message);
   const toTab = message === "no-seat" || message === "unknown";
   const target = toForm ? caseActPath(slug, assetId, settlementId, act) : toTab ? assetPath(slug, assetId) : casePath(slug, assetId, settlementId);
-  redirect(`${target}?msg=${message}${toTab ? "&tab=mediate" : ""}`);
+  // THE TWO WHOSE CASE PAGE IS GONE FOR THEIR READER land on the Settlements tab — the Mediate tab's until desk chore 8c.
+  redirect(`${target}?msg=${message}${toTab ? "&tab=settlements" : ""}`);
 }
 
 /**

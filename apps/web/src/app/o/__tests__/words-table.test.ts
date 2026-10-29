@@ -1754,15 +1754,15 @@ describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the rea
 
   it("caseActs — the three as links where the act is open; refuse and hold once the second run refused (I-14); the one control on a decided case that owes; nothing where the gates refuse", () => {
     const href = (act: string) => `/o/h/assets/b/cases/c/${act}`;
-    expect(caseActs(caseFile(), href)).toEqual([
+    expect(caseActs(caseFile(), href, null)).toEqual([
       { act: "affirm", text: "Affirm", href: "/o/h/assets/b/cases/c/affirm" },
       { act: "refuse", text: "Refuse", href: "/o/h/assets/b/cases/c/refuse" },
       { act: "hold", text: "Hold", href: "/o/h/assets/b/cases/c/hold" },
     ]);
-    expect(caseActs(caseFile({ act: { kind: "open", acts: ["refuse", "hold"] } }), href).map((link) => link.text)).toEqual(["Refuse", "Hold"]);
-    expect(caseActs(caseFile({ act: { kind: "complete" } }), href)).toEqual([{ act: "complete", text: "Complete the decision", href: "/o/h/assets/b/cases/c/complete" }]);
-    expect(caseActs(caseFile({ act: { kind: "closed", refusal: "decided" } }), href)).toEqual([]);
-    expect(caseActs(caseFile({ act: null }), href)).toEqual([]);
+    expect(caseActs(caseFile({ act: { kind: "open", acts: ["refuse", "hold"] } }), href, null).map((link) => link.text)).toEqual(["Refuse", "Hold"]);
+    expect(caseActs(caseFile({ act: { kind: "complete" } }), href, null)).toEqual([{ act: "complete", text: "Complete the decision", href: "/o/h/assets/b/cases/c/complete" }]);
+    expect(caseActs(caseFile({ act: { kind: "closed", refusal: "decided" } }), href, null)).toEqual([]);
+    expect(caseActs(caseFile({ act: null }), href, null)).toEqual([]);
   });
 
   /**
