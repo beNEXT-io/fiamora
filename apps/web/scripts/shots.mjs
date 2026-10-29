@@ -12,7 +12,7 @@
  * the code read from the server's own terminal, which is the stub provider's
  * delivery channel, and typed back — checks THE PAGE SIGN-IN LANDS ON, then
  * opens the desks and the asset pages as each of them, and saves one PNG per
- * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-8a/`.
+ * line of the brief's checklist that has a screen, under `docs/gates/desk-chore-8c/`.
  *
  * CUMULATIVE FROM C1D: one run photographs the desk as it stands — C1d's
  * pictures re-taken where they still hold, and C2's added: the Mediate tab's
@@ -259,7 +259,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-8b", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -304,16 +304,15 @@ const SEATS_HEADING = "Your seats, by asset";
 /** The Desk's queue lines (W3 §4.9, moved onto the Desk), as the brief has them. */
 const NOTHING_WAITING = "nothing is waiting for you";
 const INVITATIONS_PENDING = "seat invitations pending";
-const STRANGERS_NONE = "settlements raised by others awaiting your verdict: 0";
 /** The fixture's W3 invitation on ABC's C (the order §4.14), on Ade's Desk: his invitation for Priya as auditor. */
 const PRIYA_INVITED = /^Cinecity Fund units · priya@halford\.demo · auditor · invited by Ade O\. · age \d+ (d|h|min)$/;
 const SENTENCE = "What you can do here is decided by the seats you hold, asset by asset — not by your login.";
-/** The Mediate tab (C2; desk chore 8a, §3.1): the card's lead, and an empty table's line. */
-const LEAD = "A case referred to a person is yours to affirm, refuse or hold from its case file; the rest are the engine's, or the operator's.";
+/** The Settlements tab (C2; desk chore 8a, §3.1; one tab for its three readers since desk chore 8c): the card's lead, and an empty table's line. */
+const LEAD = "A case referred to a person is theirs to affirm, refuse or hold from its page; a settlement raised by others awaits the operator's verdict there; the rest are the engine's.";
 const EMPTY_QUEUE = "No settlements in this asset yet.";
-/** The Mediate card's title and its aside — the order, and the open exceptions (W2's count, beside the queue since commit 7). */
-const MEDIATE_CARD = "Settlements";
-const MEDIATE_ASIDE = (open) => `oldest first · a case whose hold expired comes back to the top · open exceptions: ${open}`;
+/** The Settlements card's title and its aside — the order, and the open exceptions (W2's count, beside the queue since commit 7). */
+const SETTLEMENTS_CARD = "Settlements";
+const SETTLEMENTS_ASIDE = (open) => `oldest first · a case whose hold expired comes back to the top · open exceptions: ${open}`;
 /** The four sentences C2 and C3 left for W2, retired (W2 decoy (l)): never in a page's source. */
 const RETIRED = ["arrives with W2", "open until W2"];
 /** An age is the page's own clock against the row's: matched, never typed. */
@@ -340,10 +339,10 @@ const VERSION = "2026-09-29.1";
  * cells a tab apart — an empty last cell leaving nothing, as the line is trimmed.
  */
 const ROW = (...cells) => cells.join("\t").trimEnd();
-/** The Mediate table's head (desk chore 8a, §3.1): seven columns. */
-const MEDIATE_HEAD = ROW("Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age");
-/** An empty Mediate tab: the card, its aside with nothing open, the lead, the empty line — the demo's database holds no settlement. */
-const MEDIATE_EMPTY = [MEDIATE_CARD, MEDIATE_ASIDE("none"), LEAD, EMPTY_QUEUE];
+/** The Settlements table's head (desk chore 8a, §3.1): seven columns. */
+const SETTLEMENTS_HEAD = ROW("Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age");
+/** An empty Settlements tab: the card, its aside with nothing open, the lead, the empty line — the demo's database holds no settlement. */
+const SETTLEMENTS_EMPTY = [SETTLEMENTS_CARD, SETTLEMENTS_ASIDE("none"), LEAD, EMPTY_QUEUE];
 /** The Offerings table's head: seven labels, the eighth column — a draft's Publish — unlabelled. */
 const OFFERINGS_HEAD = ROW("Status", "Offering", "Marketplace", "Price", "Tokens", "Ruleset", "Mediator", "");
 /** The Orders tab's head, and an offering's own page's, which has no Offering column. */
@@ -423,18 +422,22 @@ const SEAT_MENU = (n, ...assets) => [desk(n), "YOUR ASSETS", ...assets];
 const MARTIN_AT_HALFORD = (n = 0) => ["Halford Demo Ltd", "Martin H.", ...OWNER_MENU(HALFORD_TREE, n)];
 const PRIYA_AT_HALFORD = (n = 0) => ["Halford Demo Ltd", "Priya S.", ...SEAT_MENU(n, A, B)];
 const TOM_AT_HALFORD = ["Halford Demo Ltd", "Tom R.", ...SEAT_MENU(0, A)];
-const PRIYA_AT_ABC = ["ABC Fintech Ltd", "Priya S.", ...SEAT_MENU(0, C)];
+/** Tom's menu while the chain run's staged auditor's seat on B stands (desk chore 8c, A4). */
+const TOM_AT_HALFORD_B = ["Halford Demo Ltd", "Tom R.", ...SEAT_MENU(0, A, B)];const PRIYA_AT_ABC = ["ABC Fintech Ltd", "Priya S.", ...SEAT_MENU(0, C)];
 const ADE_AT_ABC = ["ABC Fintech Ltd", "Ade O.", ...OWNER_MENU(ABC_TREE)];
 /** The owner's crumb above an asset (desk chore 4): its ancestors on one line, every step a link. */
 const CRUMB = (...steps) => ["Legal entities", ...steps].join(" › ");
 /**
- * THE SIX TABS BY STANDING (desk chore 4 §3), as the strip of links and ghosts
- * reads: Overview for anyone; Offerings and Orders the issuer seat's or the
- * operator's; Settlements the operator's; Mediate and Audit by their seats —
- * each ghost saying why. Every ghost stands: the toggle is gone, and no
- * picture asks for `?ghosts=hidden` (desk chore 5, addendum 3).
+ * THE FIVE TABS BY STANDING (desk chore 4 §3; desk chore 8c, §3), as the strip
+ * of links and ghosts reads: Overview for anyone; Offerings and Orders the
+ * issuer seat's or the operator's; Settlements the operator's, a mediator's or
+ * an auditor's — one tab for its three readers, Mediate gone into it; Audit by
+ * its seat — each ghost saying why. Every ghost stands: the toggle is gone, and
+ * no picture asks for `?ghosts=hidden` (desk chore 5, addendum 3). Nobody the
+ * shots sign in holds an issuer's seat alone, so no picture draws the
+ * Settlements ghost (`owner, mediator or auditor`); the words table pins it.
  */
-const SEAT_GHOSTS = ["Offerings · issuer seat or admin", "Orders · issuer seat or admin", "Settlements · owner or admin"];
+const ISSUER_GHOSTS = ["Offerings · issuer seat or admin", "Orders · issuer seat or admin"];
 /**
  * THE OPERATOR'S FOUR, A LIVE LIST TAB CARRYING ITS COUNT (desk chore 5,
  * §3.7) — the fixture's numbers at the run's state, read off its rows by SQL
@@ -444,12 +447,14 @@ const SEAT_GHOSTS = ["Offerings · issuer seat or admin", "Orders · issuer seat
  */
 const OWNER_TABS = (offerings, orders) => ["Overview", `Offerings · ${offerings}`, `Orders · ${orders}`, "Settlements"];
 const TABS = {
-  priyaOnB: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit"],
-  priyaOnA: ["Overview", ...SEAT_GHOSTS, "Mediate", "Audit · no seat"],
-  tomOnA: ["Overview", ...SEAT_GHOSTS, "Mediate · no seat", "Audit"],
-  martinOnA: [...OWNER_TABS(1, 0), "Mediate", "Audit · no seat"],
-  martinOnB: [...(CHAIN_RUN ? OWNER_TABS(2, 6) : OWNER_TABS(0, 0)), "Mediate", "Audit · no seat"],
-  adeOnC: [...OWNER_TABS(0, 0), "Mediate · no seat", "Audit · no seat"],
+  priyaOnB: ["Overview", ...ISSUER_GHOSTS, "Settlements", "Audit"],
+  priyaOnA: ["Overview", ...ISSUER_GHOSTS, "Settlements", "Audit · no seat"],
+  tomOnA: ["Overview", ...ISSUER_GHOSTS, "Settlements", "Audit"],
+  // DESK CHORE 8c (addendum 1, A4): the auditor's seat the chain run stages for Tom on B, for dc8-13 and dc8-14.
+  tomOnB: ["Overview", ...ISSUER_GHOSTS, "Settlements", "Audit"],
+  martinOnA: [...OWNER_TABS(1, 0), "Audit · no seat"],
+  martinOnB: [...(CHAIN_RUN ? OWNER_TABS(2, 6) : OWNER_TABS(0, 0)), "Audit · no seat"],
+  adeOnC: [...OWNER_TABS(0, 0), "Audit · no seat"],
 };
 /** The Desk's head, every reader's (desk chore 3 §5): its title and the charter's sentence. */
 const DESK_HEAD = ["Desk", SENTENCE];
@@ -664,7 +669,6 @@ const ID = {
   A: null,
   B: null,
   C: null,
-  caseRejected: null,
   caseReferred: null,
   caseAffirmed: null,
   caseRefused: null,
@@ -689,7 +693,7 @@ const at = (slug, which) => () => {
 /** A cell's text as the body reads it: the tags gone, React's entities written back. */
 const cellText = (html) => html.replace(/<[^>]+>/g, "").replaceAll("&amp;", "&").replaceAll("&#x27;", "'").replaceAll("&quot;", '"').trim();
 /**
- * A case's id, learned from the Mediate table's row whose cells match — its
+ * A case's id, learned from the Settlements table's row whose cells match — its
  * Settlement cell the link to the case's own page (desk chore 8a, §3.1) —
  * never typed. A row reads as the body reads one: its cells by tabs.
  */
@@ -835,20 +839,21 @@ const PEOPLE = [
         ],
         never: [...HALFORD_ASSETS, "Breadcrumb", "Invite to a seat", 'name="act"', /\/seats\/[^"]*\/(?:revoke|withdraw)/],
       },
-      // Click 1 — B's Mediate tab, by its link: since desk chore 4 every page
-      // opens on Overview, and the issuer's and the operator's tabs are ghosts
-      // saying why. From C2 the tab is the queue: B holds no settlement on the
+      // Click 1 — B's Settlements tab, by its link: since desk chore 4 every
+      // page opens on Overview, and the issuer's tabs are ghosts saying why.
+      // From C2 the tab is the queue, one tab for its three readers since desk
+      // chore 8c (was `01-priya-asset-b-mediate`): B holds no settlement on the
       // demo's database.
       {
-        name: "01-priya-asset-b-mediate",
-        path: () => `${at("halford-demo", "B")()}?tab=mediate`,
+        name: "01-priya-asset-b-settlements",
+        path: () => `${at("halford-demo", "B")()}?tab=settlements`,
         status: 200,
         says: [
           ...PRIYA_AT_HALFORD(),
           B,
           B_LINE,
           ...TABS.priyaOnB,
-          ...MEDIATE_EMPTY,
+          ...SETTLEMENTS_EMPTY,
         ],
         never: [...ABC_ASSETS, ...RETIRED],
       },
@@ -890,20 +895,20 @@ const PEOPLE = [
         ],
         never: [...ABC_ASSETS, ...RETIRED],
       },
-      // Click 3 — A: mediator only; the issuer's, the operator's and Audit
-      // ghosts. From C2 the tab is A's queue, by its link — empty on the
-      // platform layer, which holds no settlement: Priya mediates A (the
-      // fixture's seats since C1a).
+      // Click 3 — A: mediator only; the issuer's and Audit ghosts. From C2 the
+      // tab is A's queue, by its link — empty on the platform layer, which
+      // holds no settlement: Priya mediates A (the fixture's seats since C1a).
+      // Desk chore 8c: the one Settlements tab (was `03-priya-asset-a-mediate`).
       {
-        name: "03-priya-asset-a-mediate",
-        path: () => `${at("halford-demo", "A")()}?tab=mediate`,
+        name: "03-priya-asset-a-settlements",
+        path: () => `${at("halford-demo", "A")()}?tab=settlements`,
         status: 200,
         says: [
           ...PRIYA_AT_HALFORD(),
           A,
           A_LINE,
           ...TABS.priyaOnA,
-          ...MEDIATE_EMPTY,
+          ...SETTLEMENTS_EMPTY,
         ],
         // Her menu lists B by name, so "Riverside" alone is on every page of hers; B's card line is not on A's.
         never: [...ABC_ASSETS, "Riverside Developments"],
@@ -919,8 +924,9 @@ const PEOPLE = [
       // §8; was `dc3-01-martin-desk-queue-and-cards`): Legal entities, each
       // entity with its asset beneath it, Rulesets; Marketplaces and
       // Invitations. On the page what awaits him — nothing, on the platform
-      // layer — no seat invitation pending at Halford, the strangers' line a
-      // link to the entities list (ruling 1), then his cards.
+      // layer; a settlement raised by others would be a row of the one list
+      // since desk chore 8c — no seat invitation pending at Halford, then his
+      // cards.
       // DESK CHORE 5 (was `dc4-01-martin-desk-tree`): the brief's dc5-09, the Desk at the column's one width.
       {
         name: "dc5-09-martin-desk-width",
@@ -933,7 +939,6 @@ const PEOPLE = [
           NOTHING_WAITING,
           INVITATIONS_PENDING,
           "none",
-          STRANGERS_NONE,
           SEATS_HEADING,
           A,
           A_LINE,
@@ -948,7 +953,6 @@ const PEOPLE = [
           ["/o/halford-demo/rulesets", "Rulesets"],
           ["/o/halford-demo/marketplaces", "Marketplaces"],
           ["/o/halford-demo/invitations", "Invitations"],
-          ["/o/halford-demo/entities", STRANGERS_NONE],
         ],
       },
       // The legal entities, the tree's first page (was the issuance page's
@@ -1054,15 +1058,16 @@ const PEOPLE = [
           assert(ID.offeringA !== null, `${where}: Tranche 1's link is ${link[0]}, not its orders beneath the asset`);
         },
       },
-      // C2 click 2 — A's Mediate tab: the read-only line, the order, and an
-      // empty queue on the platform layer (the case files are the chain run's,
-      // and the 25-token case under INVEST the founder's walkthrough's).
+      // C2 click 2 — A's Settlements tab (was `11-martin-asset-a-mediate-queue`;
+      // one tab since desk chore 8c): the order, and an empty queue on the
+      // platform layer (the case files are the chain run's, and the 25-token
+      // case under INVEST the founder's walkthrough's).
       {
-        name: "11-martin-asset-a-mediate-queue",
-        path: () => `${at("halford-demo", "A")()}?tab=mediate`,
+        name: "11-martin-asset-a-settlements",
+        path: () => `${at("halford-demo", "A")()}?tab=settlements`,
         status: 200,
         // HIS HEAD SINCE DESK CHORE 6: the asset's and its tabs — the seats and their acts are the seats page's.
-        says: [...MARTIN_ON_A(), ...MEDIATE_EMPTY],
+        says: [...MARTIN_ON_A(), ...SETTLEMENTS_EMPTY],
         never: [...ABC_ONLY, "Settling"],
       },
       // Click 5 — the three refusals, in one session. AT HALFORD'S ADDRESS MARTIN
@@ -1324,7 +1329,6 @@ const PEOPLE = [
           QUIET.name,
           QUIET_LINE,
           ...OWNER_TABS(0, 0),
-          "Mediate · no seat",
           "Audit · no seat",
           ...SEATS_CARD("Manage seats", "No seats yet."),
           // DESK CHORE 7: the On chain card, not on chain, *Tokenize* in its head; the Terms card, nothing pinned.
@@ -1385,8 +1389,8 @@ const PEOPLE = [
         never: [...ABC_ONLY, "Riverside"],
       },
       // DESK CHORE 4 — TOM'S OVERVIEW (the order §8): every reader's first tab,
-      // and the page opens on it. The tabs by his standing — the issuer's and
-      // the operator's ghosts saying why, Mediate a ghost, Audit his — no
+      // and the page opens on it. The tabs by his standing — the issuer's
+      // ghosts saying why, Settlements and Audit his (desk chore 8c) — no
       // Tokenize (he is not the operator), and the Terms card's rules as words
       // alone (desk chore 7): the library is the operator's, and would refuse him.
       // DESK CHORE 5 (was `dc4-12-tom-asset-a-overview`): the brief's dc5-10, his ghosts without counts.
@@ -1422,15 +1426,15 @@ const PEOPLE = [
         ],
         never: [...ABC_ONLY, "Riverside"],
       },
-      // C2 click 4 — Mediate asked for by address: a ghost for Tom, who holds
-      // no mediator seat on A; the page opens on Overview (desk chore 4), and
-      // no row is in it.
+      // C2 click 4 — DESK CHORE 8c (was `13-tom-asset-a-mediate-ghost`): the
+      // Settlements tab is the auditor's too, read-only — live for Tom on A,
+      // and empty on the platform layer, which holds no settlement.
       {
-        name: "13-tom-asset-a-mediate-ghost",
-        path: () => `${at("halford-demo", "A")()}?tab=mediate`,
+        name: "13-tom-asset-a-settlements",
+        path: () => `${at("halford-demo", "A")()}?tab=settlements`,
         status: 200,
-        contains: [A_LINE, "Mediate · no seat", ROW("Tom R. · you", "auditor"), "On chain", "whole tokens — no fractions"],
-        never: [...ABC_ONLY, "Riverside", LEAD, MEDIATE_ASIDE("none"), "Case file", CAP_TABLE],
+        says: [...TOM_AT_HALFORD, A, A_LINE, ...TABS.tomOnA, ...SETTLEMENTS_EMPTY],
+        never: [...ABC_ONLY, "Riverside", CAP_TABLE],
       },
       // C1d click 4 — where he invests: ABC Fintech · Halford Demo, oldest first.
       {
@@ -1491,7 +1495,7 @@ const PEOPLE = [
     shots: [
       // Click 7 — the page opens by his membership, on Overview: no seats, and
       // from desk chore 4 the operator's four tabs his by owning ABC (§0.2) —
-      // Mediate and Audit ghosts by their seats — the On chain card, C not on
+      // Audit a ghost by its seat — the On chain card, C not on
       // chain and *Tokenize* in its head, and the Terms card (desk chore 7).
       // The sentence that named his gap retired with it.
       {
@@ -1542,7 +1546,8 @@ const PEOPLE = [
       },
       // W3's OWNER'S INBOX AT ABC, ON THE DESK SINCE DESK CHORE 3 (was
       // `w3-02-ade-inbox`): nothing waiting, the fixture's invitation under its
-      // heading, the strangers' line — and no seat of his, so no card, and why.
+      // heading — the strangers' line gone into the one list (desk chore 8c) —
+      // and no seat of his, so no card, and why.
       {
         name: "dc3-11-ade-desk-invitation-pending",
         path: () => "/o/abc-fintech/desk",
@@ -1554,7 +1559,6 @@ const PEOPLE = [
           NOTHING_WAITING,
           INVITATIONS_PENDING,
           PRIYA_INVITED,
-          STRANGERS_NONE,
           SEATS_HEADING,
           "You belong to this operator but hold no seat on any of its assets.",
         ],
@@ -1680,11 +1684,12 @@ const B_ROW = {
   held: new RegExp(`${ISSUE("pending", 20, 20)}${REFERRED} · ${AGE_ONLY} · held by Priya S\\. until \\d{2}:\\d{2} UTC — awaiting documents$`),
 };
 /**
- * B'S TABLE ON THE MEDIATE TAB (desk chore 8a, §3.1; addendum 1, A1): the same
- * eight in the same order, each a row of cells as the body reads a table row —
- * raised, the settlement, its tokens, its amount, the Verdict cell's sentence,
- * the stored word, the age. The days and the ages are read, never typed; the
- * Verdict cell is `verdictCell`'s, amber on the two that need Priya.
+ * B'S TABLE ON THE SETTLEMENTS TAB (desk chore 8a, §3.1; addendum 1, A1; the
+ * one tab since desk chore 8c): the same eight in the same order, each a row of
+ * cells as the body reads a table row — raised, the settlement, its tokens, its
+ * amount, the Verdict cell's sentence, the stored word, the age. The days and
+ * the ages are read, never typed; the Verdict cell is `verdictCell`'s, amber on
+ * the two that need a mediator — as a mediator reads it, Martin and Priya.
  */
 const B_CELLS = (settlement, tokens, amount, verdict, state) =>
   new RegExp(`^\\d\\d? [A-Z][a-z]{2} \\d{4}\\t${literal(settlement)}\\t${tokens}\\t${literal(amount)}\\t${verdict}\\t${state}\\t${AGE_ONLY.replace("age ", "")}$`);
@@ -1729,15 +1734,13 @@ const B_TABLE_HELD = [...B_TABLE.slice(0, -1), B_TABLE_ROW.held];
  * event the fixture leaves out on purpose (W2 §7): the affirmed case's
  * `SettlementDecided`. Priya is a party to none of them.
  */
-// W3's FLOOR (R-24) ADDS TWO: the settled 200's claim and counter, the chain has not shown them yet — ten, the Mediate card's aside's count.
+// W3's FLOOR (R-24) ADDS TWO: the settled 200's claim and counter, the chain has not shown them yet — ten, the Settlements card's aside's count.
 const B_OPEN = 10;
 /** Priya's explanation of the stranger's revert (W2 §7), as the fixture plants it. */
 const REVERT_NOTE =
   'the revert job failed three times on "no recorded mediator seat"; the stranger\'s settlement carries no seat of ours — left open for the platform\'s answer';
 /** A queue row as the Desk writes it (W3; desk chore 3 §6): B's own line with the asset in front. */
 const ON_B = (row) => new RegExp(`^${literal(B)} · ${row.source.slice(1)}`);
-/** The strangers' line on the chain layer: its count is the fixture's, read, not typed. */
-const STRANGERS_ANY = /^settlements raised by others awaiting your verdict: \d+$/;
 /** An order's own words, as its page's title writes them — once, never in its crumb (desk chore 3 §5; addendum 1). */
 const ORDER_TITLE = "[\\d,]+ tokens? · \\d+ [A-Z][a-z]{2} \\d{4}";
 /** B's head as Priya reads it on the chain layer: the menu, the asset's name and card line, the tabs — the seats on a page of their own since desk chore 6. */
@@ -1786,9 +1789,15 @@ const B_AUDIT = ({ settledOpen = false } = {}) => [
   ...(settledOpen
     ? [
         ROW("Tokens", "Reference", "Decision"),
-        new RegExp(`^200\t${REF}\tjudged at settlement time \\(SETTLE · allowed, the operator's recovery\\)$`),
+        // THE STACKED DECISION CELL (desk chore 8c, §3.5): who or when and the outcome, then the action and why — the
+        // body's text reads the cell's two lines as two, the row's first cells before them.
+        new RegExp(`^200\t${REF}$`),
+        "at settlement time · allowed",
+        "SETTLE — the operator's recovery",
         // W1 — A PERSON'S DECISION, NAMED FOR WHAT IT WAS.
-        new RegExp(`^100\t${REF}\tdecided by Priya S\\. \\(DECIDE_SETTLEMENT · allowed\\) — ${W1_OFFERING} requires a mediator$`),
+        new RegExp(`^100\t${REF}$`),
+        "Priya S. · allowed",
+        `DECIDE_SETTLEMENT — ${W1_OFFERING} requires a mediator`,
       ]
     : []),
   "Show the refusals",
@@ -1962,18 +1971,21 @@ async function unplantException() {
   });
 }
 /**
- * A SETTLEMENT RAISED BY OTHERS, AWAITING OUR VERDICT, FOR TWO PICTURES (desk
- * chore 8a, §3.3: dc8-06, the Settlements tab with its *Refuse*; dc8-05, the
- * refuse page). The fixture refuses both of its strangers' settlements, so B's
- * queue is empty on its chain layer. One is planted on the fixture's own B —
- * its chain row by its fixed id, as the exception is — at the fixture's clock,
- * so the pictures stay the same from run to run; its one leg the rejected
- * stranger's parties (Tom to someone not on our books), read from that row by
- * its reference. The refuse page is read, never posted. Deleted after the
- * second picture by its id, and asked for BROADER THAN THE DELETE (rule 10):
- * its id, its reference, or any settlement raised by others on B with no
- * verdict — and any verdict on it. A leftover of an interrupted run is put
- * right at the start.
+ * A SETTLEMENT RAISED BY OTHERS, AWAITING OUR VERDICT, FOR EACH READER'S
+ * PICTURES OF IT (desk chore 8a, §3.3; desk chore 8c, §5): Martin's dc8-06 (the
+ * one tab, its row amber), dc8-07 (its case, *Refuse* in the head) and dc8-05
+ * (the refuse page); Priya's dc8-01 (the tab, the row plain); Tom's dc8-13 and
+ * dc8-14 (the tab and the case as the auditor). The fixture refuses both of its
+ * strangers' settlements, so none awaits on its chain layer. One is planted on
+ * the fixture's own B — its chain row by its fixed id, as the exception is —
+ * at the fixture's clock, so the pictures stay the same from run to run; its
+ * one leg the rejected stranger's parties (Tom to someone not on our books),
+ * read from that row by its reference. The refuse page is read, never posted.
+ * Planted before each reader's first picture of it and deleted after their
+ * last by its id — so no other picture holds it, the Audit tab's among them —
+ * and asked for BROADER THAN THE DELETE (rule 10): its id, its reference, or
+ * any settlement raised by others on B with no verdict — and any verdict on
+ * it. A leftover of an interrupted run is put right at the start.
  */
 const PLANTED = {
   id: "de5cf1a7-0d08-4000-8000-000000000001",
@@ -2007,7 +2019,7 @@ async function plantAwaiting() {
       [rows[0].tenant_id, PLANTED.id, rows[0].sender_account_key, rows[0].receiver_account_key, PLANTED.tokens, PLANTED.at],
     );
   });
-  log(`planted a settlement raised by others on ${B}, awaiting our verdict — for its two pictures`);
+  log(`planted a settlement raised by others on ${B}, awaiting our verdict — for this reader's pictures of it`);
 }
 
 /** Deletes the planted settlement and its leg by its id; then asks broader than the delete. Returns how many rows went. */
@@ -2026,30 +2038,157 @@ async function unplantAwaiting() {
     return legs + settlements;
   });
 }
+/** The planted settlement's two sentences in its Verdict cell (desk chore 8c, §3.3; A2): the operator's, amber; anyone else's, plain. */
+const STRANGER_YOURS = "raised by others — awaiting your verdict";
+const STRANGER_OPERATOR = "raised by others — awaiting the operator's verdict";
+/** The planted settlement's row of B's table, by its reader — raised at 11:30, so between W1's refused case and its referred one, oldest first. */
+const PLANTED_ROW = {
+  yours: B_CELLS(STRANGERS_LEG, 40, "—", literal(STRANGER_YOURS), "pending"),
+  operator: B_CELLS(STRANGERS_LEG, 40, "—", literal(STRANGER_OPERATOR), "pending"),
+};
+/** B's table with the planted row in its place. */
+const B_TABLE_PLANTED = (planted, table = B_TABLE) => [...table.slice(0, -1), planted, table.at(-1)];
+/** B's head as its owner reads it while the planted settlement stands: his menu counts it (A2), Desk · 3. */
+const MARTIN_ON_B_PLANTED = [...MARTIN_AT_HALFORD(3), CRUMB(RIVERSIDE), B, B_CHAIN_LINE, ...TABS.martinOnB];
+/** B's head as Tom reads it with the auditor's seat staged: B in his menu beside A. */
+const TOM_ON_B = [...TOM_AT_HALFORD_B, B, B_CHAIN_LINE, ...TABS.tomOnB];
+/**
+ * B'S TABLE AS A PARTY READS IT (desk chore 8c, dc8-13): Tom R. is behind every
+ * order on B and on every leg, so each row says what a party may know (W1, A1b)
+ * — the case whose hold expired as a referred case awaiting a mediator, the
+ * hold Priya took in her pictures above still in force, its reason not shown;
+ * the planted row plain, the operator's verdict to give.
+ */
+const B_TABLE_AS_PARTY = [
+  B_CELLS(ISSUED, 30, "£30.00", "referred — awaiting a mediator's decision", "pending"),
+  B_TABLE_ROW.pending,
+  B_TABLE_ROW.settled,
+  B_CELLS(STRANGERS_LEG, 50, "—", "refused · reasons not shown to a party", "rejected"),
+  B_CELLS(STRANGERS_LEG, 30, "—", "refused · reasons not shown to a party", "reverted"),
+  B_CELLS(ISSUED, 100, "£100.00", "decision: recorded — the grounds are not shown to a party", "settled"),
+  B_CELLS(ISSUED, 60, "£60.00", "decision: recorded — the grounds are not shown to a party", "reverted"),
+  PLANTED_ROW.operator,
+  B_CELLS(ISSUED, 20, "£20.00", "referred — held by Priya S\\. until \\d{2}:\\d{2} UTC — the reason is not shown to a party", "pending"),
+];
+/**
+ * THE PLANTED SETTLEMENT'S CASE (desk chore 8c, §3.4), as `body`'s text reads
+ * it — its head, *The case*, the legs, the evidence, *The decision* — by its
+ * reader: `refuse`, the operator's link first in the decision card's head;
+ * `party`, what a party is not shown (Tom R. is on its leg); and `act`, the act
+ * row's sentence, the gate's own.
+ */
+const PLANTED_CASE = ({ refuse, party, act }) => [
+  "Case · external · from Tom R. to someone not on your books",
+  new RegExp(`^raised 29 Sep 2026, 11:30 UTC \\(our clock — no block time on this row\\) · 40 tokens · reference ${REF}$`),
+  "The case",
+  ...["chain status", "none published yet"],
+  ...["order", "none — raised by others"],
+  ...["order-time verdict", "none — raised by others"],
+  ...["the operator's verdict", "none yet — awaiting a verdict"],
+  ...["drift", party ? "not shown to a party" : "not applicable — raised by others, one verdict"],
+  ...["referral", "none — raised by others"],
+  "Legs",
+  ROW("Leg", "Tokens", "From", "To", "Sender", "Receiver", "Mediator"),
+  ROW("0", "40", "Tom R.", "someone not on your books", "pending", "pending", "pending"),
+  "Evidence",
+  "evidence: none yet",
+  "The decision",
+  ...(refuse ? ["Refuse"] : []),
+  ...["decision", "none recorded yet"],
+  ...["holds", "none"],
+  ...["exceptions", party ? "not shown to a party" : "none"],
+  ...["ours", "no verdict recorded yet"],
+  ...["the chain", "no status published yet"],
+  ...["act", act],
+];
+
+/**
+ * AN AUDITOR'S SEAT FOR TOM ON B, FOR TWO PICTURES (desk chore 8c; addendum 1,
+ * A4). In the chain set Tom audits A, which is not tokenised there, and B's
+ * auditor mediates it too — so the one tab and a stranger's case as an
+ * auditor WITHOUT the mediator seat want a seat the fixture does not grant.
+ * The run stages one after Tom's `06`, in the fixture's seats' group (`0009`,
+ * past its nine), granted by the owner; and removes it by its id after
+ * `dc8-14`, and again in the run's `finally`, whatever happens — the planted
+ * settlement's precedent. Asked for BROADER THAN THE DELETE (rule 10): no
+ * seat by its id, and no live seat of Tom's on B. The fixture's seats are
+ * read before the stage and after the removal, logged, and must agree.
+ */
+const TOM_SEAT_ON_B = { id: "de5cf1a7-0009-4000-8000-0000000000c8", note: "staged by the shots for dc8-13 and dc8-14, and removed after them" };
+/** Every seat in the database, a line each — operator, person, asset, role, and whether revoked — in id order. */
+async function everySeat(client) {
+  const { rows } = await client.query(
+    `select t.slug, u.email, a.name, s.role, s.revoked_at is not null as revoked
+       from seats s
+       join tenants t on t.id = s.tenant_id
+       join users u on u.id = s.user_id
+       join assets a on a.id = s.asset_id
+      order by s.id`,
+  );
+  return rows.map((row) => `${row.slug} · ${row.email} · ${row.name} · ${row.role}${row.revoked ? " · revoked" : ""}`);
+}
+/** The seats as they stood before the stage, for the comparison after it. */
+let seatsBeforeTomOnB = null;
+
+async function stageTomOnB() {
+  await withDatabase(async (client) => {
+    seatsBeforeTomOnB = await everySeat(client);
+    const { rows } = await client.query(
+      `select a.tenant_id, a.id as asset_id, tom.id as tom, martin.id as martin
+         from assets a
+         join tenants t on t.id = a.tenant_id
+         join users tom on tom.email = 'tom@halford.demo'
+         join users martin on martin.email = 'martin@halford.demo'
+        where t.slug = 'halford-demo' and a.name = $1`,
+      [B],
+    );
+    assert(rows.length === 1, `no single ${B} at halford-demo, or no Tom or Martin, to stage Tom's seat on — is the fixture planted?`);
+    await client.query(
+      `insert into seats (id, tenant_id, asset_id, user_id, role, granted_by, note) values ($1, $2, $3, $4, 'auditor', $5, $6)`,
+      [TOM_SEAT_ON_B.id, rows[0].tenant_id, rows[0].asset_id, rows[0].tom, rows[0].martin, TOM_SEAT_ON_B.note],
+    );
+  });
+  log(`the seats before Tom's is staged on ${B} (${seatsBeforeTomOnB.length}): ${seatsBeforeTomOnB.join(" | ")}`);
+  log(`staged an auditor's seat for Tom on ${B} — for dc8-13 and dc8-14`);
+}
+
+/** Deletes Tom's staged seat by its id; then asks broader than the delete. Returns the rows the delete took, and the seats left. */
+async function unstageTomOnB() {
+  return withDatabase(async (client) => {
+    const { rowCount } = await client.query(`delete from seats where id = $1`, [TOM_SEAT_ON_B.id]);
+    const { rows } = await client.query(
+      `select count(*)::int as left
+         from seats s join users u on u.id = s.user_id join assets a on a.id = s.asset_id
+        where s.id = $1 or (u.email = 'tom@halford.demo' and a.name = $2 and s.revoked_at is null)`,
+      [TOM_SEAT_ON_B.id, B],
+    );
+    assert(rows[0].left === 0, `Tom's seat staged on ${B} outlived its pictures: ${rows[0].left} seat(s) by its id, or live and his on ${B}`);
+    return { removed: rowCount ?? 0, seats: await everySeat(client) };
+  });
+}
+
+/** After dc8-14: the seat removed, and the seats as they were before it was staged — said, both. */
+async function endTomOnB() {
+  const { removed, seats } = await unstageTomOnB();
+  assert(removed === 1, `Tom's staged seat on ${B} was not the one row removed after its pictures: ${removed}`);
+  assert(
+    JSON.stringify(seats) === JSON.stringify(seatsBeforeTomOnB),
+    `the seats after Tom's staged seat went are not the seats before it was staged: ${JSON.stringify(seats)} against ${JSON.stringify(seatsBeforeTomOnB)}`,
+  );
+  log(`✓ Tom's staged seat on ${B} deleted after its two pictures — asked for by its id and his live seats on ${B}: gone`);
+  log(`the seats after (${seats.length}), equal to before: ${seats.join(" | ")}`);
+}
 /** An order's row on B's Orders tab, a table's (desk chore 5, §3.7): placed, the offering, the investor, the tokens, the amount as the page prints it — a literal, never built here — the stored word. */
 const ORDER_ROW = (offering, tokens, amount, status) => ROW("29 Sep 2026", offering, "tom@halford.demo", `${tokens}`, amount, status);
 /** The same order on its offering's own page, which has no Offering column. */
 const OFFERING_ORDER_ROW = (tokens, amount, status) => ROW("29 Sep 2026", "tom@halford.demo", `${tokens}`, amount, status);
 const B_TRANCHE = "Riverside Loan Notes — Tranche 1";
 /**
- * One of the operator's refusals on the Settlements tab, a row of its *Refused*
- * table as the body reads it (desk chore 8a, §3.3; A4): the clock and what
- * qualifies it beneath, the reference, the tokens leg by leg, then the grounds
- * and the chain's answer side by side — the references and hashes the
- * fixture's, matched, never typed.
- */
-const REFUSED = (raised, tokens) => [
-  `29 Sep 2026, ${raised} UTC`,
-  "our clock — no block time on this row",
-  new RegExp(`^${REF}$`),
-  `leg 0 · ${tokens} tokens`,
-  new RegExp(`^UNKNOWN_COUNTERPARTY\\trejected on chain · open on subscan · block hash ${REF}$`),
-];
-/**
- * The planted settlement's leg (dc8-06, dc8-05): Tom's key, which is ours, to
- * the stranger's. The Settlements tab names a party of ours by its
- * participation id, as the list it replaced did — matched, never typed (a
- * sighting for the register: the queue says *Tom R.* of the same key).
+ * The planted settlement's leg on the refuse page (dc8-05): Tom's key, which is
+ * ours, to the stranger's. The refuse page names a party of ours by its
+ * participation id, as 8a's list did — matched, never typed (a sighting for
+ * the register: the table and the case page say *Tom R.* of the same key).
+ * (8a's *Refused* table's row went with the table, desk chore 8c.)
  */
 const PLANTED_LEG = /^leg 0 · 40 tokens · from [0-9a-f-]{36} to someone not on your books$/;
 /** An address beneath B, as the tabs and the nested pages link it — B's id learned from the Desk's card, never typed. */
@@ -2076,7 +2215,6 @@ const CHAIN_PEOPLE = [
           ON_B(B_ROW.referred),
           INVITATIONS_PENDING,
           "none",
-          STRANGERS_ANY,
           SEATS_HEADING,
           A,
           A_LINE,
@@ -2099,7 +2237,7 @@ const CHAIN_PEOPLE = [
         name: "07-martin-asset-a-audit-ghost",
         path: () => `${at("halford-demo", "A")()}?tab=audit`,
         status: 200,
-        contains: [A_LINE, ...OWNER_TABS(1, 0), "Mediate", "Audit · no seat", ROW("Martin H. · you", "issuer · mediator"), "not tokenised", "whole tokens — no fractions"],
+        contains: [A_LINE, ...OWNER_TABS(1, 0), "Audit · no seat", ROW("Martin H. · you", "issuer · mediator"), "not tokenised", "whole tokens — no fractions"],
         never: [...ABC_ONLY, CAP_TABLE, "Supply check"],
       },
       // DESK CHORE 7 (was `dc4-15-martin-asset-b-overview-panel`): the brief's
@@ -2284,37 +2422,44 @@ const CHAIN_PEOPLE = [
           ID.orderB = rows[0][0].split("/").pop();
         },
       },
-      // DESK CHORE 8a — B'S SETTLEMENTS TAB, TWO TABLES (was
-      // `dc4-18-martin-asset-b-settlements-queue`; the brief's dc8-06): a
-      // settlement raised by others planted awaiting our verdict for this
-      // picture and the next — the fixture refuses both of its own — its
-      // *Refuse* a link to its page and no form; then the two refused, and what
-      // the chain did with each.
+      // DESK CHORE 8c — B'S ONE SETTLEMENTS TAB, AS ITS OWNER READS IT (was
+      // `dc8-06-martin-asset-b-settlements-tab`, 8a's two tables; the brief's
+      // dc8-06): a settlement raised by others planted awaiting our verdict for
+      // this picture and his next two — the fixture refuses both of its own —
+      // a row of the one table among B's eight, oldest first: its Verdict cell
+      // amber, the operator's to give (§3.3; addendum 1, A2), its Settlement
+      // cell a link to its case, where *Refuse* is. His menu counts it, Desk ·
+      // 3 (A2). No form, and no Refuse on the tab.
       {
-        name: "dc8-06-martin-asset-b-settlements-tab",
+        name: "dc8-06-martin-asset-b-settlements",
         path: () => `${at("halford-demo", "B")()}?tab=settlements`,
         status: 200,
         before: plantAwaiting,
+        says: [...MARTIN_ON_B_PLANTED, SETTLEMENTS_CARD, SETTLEMENTS_ASIDE(B_OPEN), LEAD, SETTLEMENTS_HEAD, ...B_TABLE_PLANTED(PLANTED_ROW.yours)],
+        // AMBER IN THE MARKUP, which the body's text cannot show: `Toned`'s one class, on the planted row's sentence.
+        htmlIncludes: [`<span class="text-amber-800">${STRANGER_YOURS}</span>`],
+        never: [...ABC_ONLY, 'name="refuseSettlementId"', 'name="act"', `/settlements/${PLANTED.id}/refuse`, STRANGER_OPERATOR],
+        learn: (html, where) => {
+          const id = learnCase(html, PLANTED_ROW.yours, where);
+          assert(id === PLANTED.id, `${where}: the planted row's Settlement cell opens the case ${id}, not the planted settlement's`);
+        },
+      },
+      // DESK CHORE 8c — A STRANGER'S CASE WITH THE OPERATOR'S *REFUSE* IN ITS
+      // HEAD (was Priya's `dc8-07-priya-asset-b-case-raised-by-others`, the
+      // rejected external; the brief's dc8-07): the planted settlement, awaiting
+      // our verdict, as its owner reads it — *Refuse* a link to its page, first
+      // in the decision card's head (§3.4), and no form.
+      {
+        name: "dc8-07-martin-asset-b-case-raised-by-others",
+        path: () => `${at("halford-demo", "B")()}/cases/${PLANTED.id}`,
+        status: 200,
         says: [
-          ...MARTIN_ON_B,
-          "Awaiting your verdict",
-          "raised by others in this asset · they cannot proceed without your mediator's affirmation",
-          ROW("Raised", "Reference", "Legs", ""),
-          "29 Sep 2026, 11:30 UTC",
-          "our clock — no block time on this row",
-          new RegExp(`^${REF}$`),
-          PLANTED_LEG,
-          "every party indexed by the chain",
-          "Refuse",
-          "Refused",
-          "what the chain did with each refusal",
-          // THE SPEC'S PHRASE, the card's lead above the rows it is true of (A4).
-          "unauthorized settlement attempted — refused",
-          ROW("Raised", "Reference", "Tokens", "Grounds", "The chain's answer"),
-          ...REFUSED("10:20", 50),
-          ...REFUSED("10:30", 30),
+          ...MARTIN_AT_HALFORD(3),
+          CRUMB(RIVERSIDE, B),
+          // HIS ACT ROW KEEPS THE GATE'S SENTENCE: the case's act is a mediator's, and this one is the operator's to refuse — the link above it.
+          ...PLANTED_CASE({ refuse: true, party: false, act: "raised by others — the operator's to refuse" }),
         ],
-        never: [...ABC_ONLY, 'name="refuseSettlementId"'],
+        never: [...ABC_ONLY, 'name="refuseSettlementId"', 'name="act"', STRANGER_OPERATOR],
         learn: (html, where) => {
           const href = `${at("halford-demo", "B")()}/settlements/${PLANTED.id}/refuse`;
           assert(anchorsOf(html).some(([h, text]) => h === href && text === "Refuse"), `${where}: no link "Refuse" to ${href}`);
@@ -2322,14 +2467,15 @@ const CHAIN_PEOPLE = [
       },
       // DESK CHORE 8a — THE REFUSE PAGE (the brief's dc8-05), read and never
       // posted: the crumb to B, the heading, ruling 31's two truths said at the
-      // act, *The settlement* as a record, the one button and *Cancel*. The
-      // plant is deleted after it.
+      // act, *The settlement* as a record, the one button and *Cancel* — back
+      // to the case since desk chore 8c, where the link to it is. The plant is
+      // deleted after it.
       {
         name: "dc8-05-martin-asset-b-refuse-page",
         path: () => `${at("halford-demo", "B")()}/settlements/${PLANTED.id}/refuse`,
         status: 200,
         says: [
-          ...MARTIN_AT_HALFORD(2),
+          ...MARTIN_AT_HALFORD(3),
           CRUMB(RIVERSIDE, B),
           "Refuse a settlement raised by others",
           "Refusing records your verdict now; the chain's rejection lands when the runner signs it, and the row stays listed until the chain says so.",
@@ -2347,9 +2493,13 @@ const CHAIN_PEOPLE = [
         ],
         htmlIncludes: ['<nav aria-label="Breadcrumb"', 'name="refuseSettlementId"'],
         never: ABC_ONLY,
+        learn: (html, where) => {
+          const href = `${at("halford-demo", "B")()}/cases/${PLANTED.id}`;
+          assert(anchorsOf(html).some(([h, text]) => h === href && text === "Cancel"), `${where}: no link "Cancel" back to the case at ${href}`);
+        },
         after: async () => {
           const gone = await unplantAwaiting();
-          log(`✓ the settlement planted on ${B} deleted after its two pictures (${gone} rows) — asked for by its id, its reference and any awaiting on B: gone`);
+          log(`✓ the settlement planted on ${B} deleted after Martin's three pictures (${gone} rows) — asked for by its id, its reference and any awaiting on B: gone`);
         },
       },
       // The offering's page (was `dc1-07-martin-tranche-b-orders`, then
@@ -2452,50 +2602,32 @@ const CHAIN_PEOPLE = [
         startsWith: [...PRIYA_ON_B, ...SEATS_B_PRIYA, ...B_ON_CHAIN, ...ASSET_TERMS(RULE(W1_OFFERING))],
         never: [...ABC_ASSETS, 'name="tokenizeAssetId"', "/rulesets#", "/tokenize", "Breadcrumb"],
       },
-      // DESK CHORE 8a — B'S MEDIATE TABLE (was `02-priya-asset-b-mediate-queue`;
-      // the brief's dc8-01): one card, its aside amber with B's open
-      // exceptions, the lead, and every settlement of B a row — the expired hold
-      // at the top, then oldest first — each Settlement cell a link to its
-      // case's own page, from which the four cases below are learned. No form.
+      // DESK CHORE 8c — B'S ONE SETTLEMENTS TAB, AS A MEDIATOR READS IT (was
+      // `dc8-01-priya-asset-b-mediate-table`; the brief's dc8-01): one card,
+      // its aside amber with B's open exceptions, the lead, and every
+      // settlement of B a row — the expired hold at the top, then oldest first
+      // — each Settlement cell a link to its case's own page, from which the
+      // four cases below are learned. The settlement raised by others planted
+      // again for this picture alone: a row of hers too, PLAIN — the
+      // operator's verdict to give, not hers (§3.3; addendum 1, A2). No form.
       {
-        name: "dc8-01-priya-asset-b-mediate-table",
-        path: () => `${at("halford-demo", "B")()}?tab=mediate`,
+        name: "dc8-01-priya-asset-b-settlements",
+        path: () => `${at("halford-demo", "B")()}?tab=settlements`,
         status: 200,
-        says: [...PRIYA_ON_B, MEDIATE_CARD, MEDIATE_ASIDE(B_OPEN), LEAD, MEDIATE_HEAD, ...B_TABLE],
-        never: [...ABC_ASSETS, "Chain asset id", 'name="act"'],
+        before: plantAwaiting,
+        after: async () => {
+          const gone = await unplantAwaiting();
+          log(`✓ the settlement planted on ${B} deleted after Priya's picture (${gone} rows) — asked for by its id, its reference and any awaiting on B: gone`);
+        },
+        says: [...PRIYA_ON_B, SETTLEMENTS_CARD, SETTLEMENTS_ASIDE(B_OPEN), LEAD, SETTLEMENTS_HEAD, ...B_TABLE_PLANTED(PLANTED_ROW.operator)],
+        never: [...ABC_ASSETS, "Chain asset id", 'name="act"', STRANGER_YOURS],
         learn: (html, where) => {
-          ID.caseRejected = learnCase(html, B_TABLE_ROW.rejected, where);
           ID.caseReferred = learnCase(html, B_TABLE_ROW.referred, where);
           ID.caseAffirmed = learnCase(html, B_TABLE_ROW.affirmed, where);
           ID.caseRefused = learnCase(html, B_TABLE_ROW.refused, where);
+          const planted = learnCase(html, PLANTED_ROW.operator, where);
+          assert(planted === PLANTED.id, `${where}: the planted row's Settlement cell opens the case ${planted}, not the planted settlement's`);
         },
-      },
-      // DESK CHORE 8a — THE STRANGER'S CASE, A PAGE OF ITS OWN (was
-      // `dc3-06-priya-case-file-rejected`; the brief's dc8-07): the operator's
-      // refusal, one verdict, and the chain's answer beside ours in the
-      // decision card — its link by block number.
-      {
-        name: "dc8-07-priya-asset-b-case-raised-by-others",
-        path: atCase("halford-demo", "B", "caseRejected"),
-        status: 200,
-        contains: [
-          "Case · external · from Tom R. to someone not on your books",
-          "raised 29 Sep 2026, 10:20 UTC (our clock — no block time on this row) · 50 tokens · reference ",
-          "REFUSE_SETTLEMENT · refused · reasons: UNKNOWN_COUNTERPARTY · no ruleset",
-          "not applicable — raised by others, one verdict",
-          ROW("0", "50", "Tom R.", "someone not on your books", "affirmed", "pending", "rejected"),
-          "mediator_affirmation",
-          "REFUSE_SETTLEMENT · refused — the operator's refusal",
-          // W2 §4.10: the exceptions on this settlement — the revert Priya explained (§7), and the step never notarised.
-          `revert · explained · refusal without a completed revert — sender · explained by Priya S. (auditor), 29 Sep 2026, 12:40 UTC — "${REVERT_NOTE}"`,
-          "evidence · open · evidence missing: sender_affirmation",
-          // OURS AND THE CHAIN'S, two witnesses kept apart (R-41: the chain's answer spelled once).
-          "unauthorized settlement attempted — refused",
-          "rejected on chain · open on subscan · block hash ",
-          // W1: the stranger's stays the operator's, refuse-only — the gate's sentence where the act is not.
-          "raised by others — the operator's to refuse",
-        ],
-        never: [...ABC_ASSETS, "Chain asset id", "Returned", 'name="act"'],
       },
       // DESK CHORE 8a — THE REFERRED CASE, AWAITING PRIYA (was
       // `08-priya-asset-b-case-referred-act-offered`; the brief's dc8-02): the
@@ -2582,12 +2714,13 @@ const CHAIN_PEOPLE = [
         ],
         never: [...ABC_ASSETS, "Settling", "Returned"],
       },
-      // …and the table says who has it, and until when. Per run, by the hold's clock.
+      // …and the table says who has it, and until when. Per run, by the hold's
+      // clock. (Was `10-priya-asset-b-queue-held`; the one tab since desk chore 8c.)
       {
-        name: "10-priya-asset-b-queue-held",
-        path: () => `${at("halford-demo", "B")()}?tab=mediate`,
+        name: "10-priya-asset-b-settlements-held",
+        path: () => `${at("halford-demo", "B")()}?tab=settlements`,
         status: 200,
-        says: [...PRIYA_ON_B, MEDIATE_CARD, MEDIATE_ASIDE(B_OPEN), LEAD, MEDIATE_HEAD, ...B_TABLE_HELD],
+        says: [...PRIYA_ON_B, SETTLEMENTS_CARD, SETTLEMENTS_ASIDE(B_OPEN), LEAD, SETTLEMENTS_HEAD, ...B_TABLE_HELD],
         never: [...ABC_ASSETS, "Chain asset id"],
       },
       // W1 — A DECISION RECORDED, on the case's own page since desk chore 8a:
@@ -2657,7 +2790,8 @@ const CHAIN_PEOPLE = [
         status: 200,
         contains: [
           "at block 1,003 — chosen",
-          `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
+          // DESK CHORE 8c (§3.5): the card spells its block as the cap table does; the attestation's file keeps the bare number.
+          "the checks below are at the cursor, block 2,000 — a settlement's state is current, not historical",
           // W2, RULING 14: a historical read is no comparison.
           "diff: shown at the cursor only",
           "the four do not agree",
@@ -2763,6 +2897,44 @@ const CHAIN_PEOPLE = [
           NOT_TOKENISED,
         ],
         never: [...ABC_ONLY, "Riverside"],
+      },
+      // DESK CHORE 8c — THE ONE TAB AS ITS AUDITOR READS IT (the brief's
+      // dc8-13; addendum 1, A4): an auditor's seat staged for Tom on B for this
+      // picture and the next, and the settlement raised by others planted
+      // again. Read-only: Tom R. is behind every order on B and on every leg,
+      // so each row says what a party may know; the planted row plain, the
+      // operator's verdict to give. No act anywhere.
+      {
+        name: "dc8-13-tom-asset-b-settlements",
+        path: () => `${at("halford-demo", "B")()}?tab=settlements`,
+        status: 200,
+        before: async () => {
+          await stageTomOnB();
+          await plantAwaiting();
+        },
+        says: [...TOM_ON_B, SETTLEMENTS_CARD, SETTLEMENTS_ASIDE(1), LEAD, SETTLEMENTS_HEAD, ...B_TABLE_AS_PARTY],
+        // NO ROW OF HIS IS AMBER: the operator's sentence and a mediator's are not his (A1, A2).
+        never: [...ABC_ONLY, 'name="act"', STRANGER_YOURS, "awaiting your decision", /text-amber-800">(?:raised by others|referred|hold expired)/],
+        learn: (html, where) => {
+          const planted = learnCase(html, PLANTED_ROW.operator, where);
+          assert(planted === PLANTED.id, `${where}: the planted row's Settlement cell opens the case ${planted}, not the planted settlement's`);
+        },
+      },
+      // …and the planted stranger's case as Tom (the brief's dc8-14): read-only,
+      // no act in the decision card's head, its last row the gate's sentence —
+      // no mediator seat on this asset. Then the plant and the seat go, each by
+      // its id, and the fixture's seats read as they were.
+      {
+        name: "dc8-14-tom-asset-b-case-raised-by-others",
+        path: () => `${at("halford-demo", "B")()}/cases/${PLANTED.id}`,
+        status: 200,
+        says: [...TOM_AT_HALFORD_B, ...PLANTED_CASE({ refuse: false, party: true, act: "no mediator seat on this asset" })],
+        never: [...ABC_ONLY, 'name="act"', 'name="refuseSettlementId"', `/settlements/${PLANTED.id}/refuse`],
+        after: async () => {
+          const gone = await unplantAwaiting();
+          log(`✓ the settlement planted on ${B} deleted after Tom's two pictures (${gone} rows) — asked for by its id, its reference and any awaiting on B: gone`);
+          await endTomOnB();
+        },
       },
     ],
   },
@@ -2969,9 +3141,12 @@ try {
     // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
     const put = await unplantException();
     if (put.supply + put.worker > 0) log(`put right the exception on ${B}, left by an interrupted run: ${JSON.stringify(put)}`);
-    // THE SETTLEMENT PLANTED ON B FOR dc8-06 AND dc8-05 (desk chore 8a), left by an interrupted run: deleted first, and said.
+    // THE SETTLEMENT PLANTED ON B FOR ITS READERS' PICTURES (desk chore 8a; 8c), left by an interrupted run: deleted first, and said.
     const left = await unplantAwaiting();
     if (left > 0) log(`deleted the settlement planted on ${B}, left by an interrupted run (${left} rows)`);
+    // …AND TOM'S AUDITOR'S SEAT STAGED ON B FOR dc8-13 AND dc8-14 (desk chore 8c, A4): likewise.
+    const seat = await unstageTomOnB();
+    if (seat.removed > 0) log(`deleted Tom's seat staged on ${B}, left by an interrupted run`);
     // THE CURSOR THE AUDIT'S DEFAULT BLOCK READS, planted through the harness — with its refusal of a live gateway.
     heldCursor = await holdCursor({ interpreter: { block: BigInt(CURSOR), at: new Date() } });
     log(`holding the interpreter's cursor at block ${CURSOR} for the run, through the harness`);
@@ -3127,6 +3302,10 @@ try {
     });
     await unplantAwaiting().catch((cause) => {
       console.error(`✗ the settlement planted on ${B} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+      process.exitCode = 1;
+    });
+    await unstageTomOnB().catch((cause) => {
+      console.error(`✗ Tom's seat staged on ${B} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
       process.exitCode = 1;
     });
   }

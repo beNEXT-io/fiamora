@@ -190,26 +190,29 @@ const SHELL = {
 /**
  * THE ACT-LINKS (desk chore 3 §8; desk chore 4): the only links a page's body
  * may carry to a menu page — each the way to where an act lives, not
- * wayfinding. The strangers' line on the Desk; the Offerings tab's ways to
- * compile a ruleset first and to create a marketplace first (the Issue tab's
- * link and the issuance page's went with them). Read from their homes.
+ * wayfinding. The Offerings tab's ways to compile a ruleset first and to
+ * create a marketplace first (the Issue tab's link and the issuance page's
+ * went with them; the Desk's strangers' line to the entities list went with
+ * desk chore 8c — a stranger's row links its case). Read from their homes.
  */
 const ACT_LINKS = [
-  sentenceFrom("../src/app/o/_components/words.ts", /^ {2}strangers: "([^"]+)",$/m),
   sentenceFrom("../src/app/o/_components/words.ts", /^ {2}compileRuleset: "([^"]+)",$/m),
   sentenceFrom("../src/app/o/_components/words.ts", /^ {2}newMarketplace: "([^"]+)",$/m),
 ];
 const noSeatHere = sentenceFrom("../src/modules/platform/index.ts", /^export const NO_SEAT_HERE = "([^"]+)";$/m);
+/** The decide gate's `no-seat` sentence — the case's last row for a reader without the mediator seat (desk chore 8c, §0.2). */
+const noMediatorSeat = sentenceFrom("../src/modules/platform/index.ts", /DECIDE_REFUSALS = \{\n {2}"no-seat": "([^"]+)",$/m);
 /** The Inbox's sentence for nothing waiting (W3), read from its own map — `nothing:` alone is the chooser's too. */
 const inboxNothing = sentenceFrom("../src/app/o/_components/words.ts", /INBOX_WORDS = \{\n {2}nothing: "([^"]+)",$/m);
 /**
- * THE SETTLEMENTS TAB'S WORDS (desk chore 8a, §3.3), read from their own map —
- * `awaiting:` and `recorded:` are other maps' keys too, so each is found by
- * its neighbour in `SETTLEMENTS_WORDS`.
+ * THE ONE SETTLEMENTS TAB'S WORDS AND THE REFUSAL'S LANDINGS (desk chore 8c,
+ * §0.4, §0.5), read from their homes: a stranger's row by its reader, and the
+ * case page's two answers to the refuse page's post.
  */
 const SETTLEMENTS = {
-  awaiting: sentenceFrom("../src/app/o/_components/words.ts", /SETTLEMENTS_WORDS = \{\n {2}awaiting: "([^"]+)",$/m),
-  recorded: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}refuse: "[^"]+",\n {2}recorded: "([^"]+)",$/m),
+  strangerYours: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}strangerYours: "([^"]+)",$/m),
+  refused: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}settlement_refused: "([^"]+)",$/m),
+  alreadyRefused: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}settlement_already_refused: "([^"]+)",$/m),
 };
 /** The seats' and the seat link's words (W3; desk chore 6), read from their home. */
 const SEAT = {
@@ -882,35 +885,33 @@ try {
     );
 
     let settlements = await readPage(settlementsUrl);
-    assertShell(settlements, settlementsUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
-    assert(
-      says(settlements, SETTLEMENTS.awaiting),
-      "the ingested-settlements section did not render on the asset's Settlements tab",
-    );
-    // THE ACT ITSELF, not merely the heading — A PAGE OF ITS OWN since desk
-    // chore 8a (§3.3): the tab offers *Refuse* as a link to it and mounts no
-    // form. A card that renders its title and no link would pass a heading
-    // check while offering the operator nothing — and would keep the action
-    // out of the unbound guard's reach, which is the whole reason this plant
-    // exists: the refuse page below is where `readPage` meets the form.
+    // THE MENU COUNTS THE STRANGER (desk chore 8c; addendum 1, A2): awaiting the owner's verdict, it is his — Desk · 1.
+    assertShell(settlements, settlementsUrl, tenantSlug, null, { awaiting: 1, here: assetName, back: [MENU.entities, entityName] });
+    // THE ONE TAB (desk chore 8c, §0.4): the stranger's row, in the reader's words — the operator's to judge, so his
+    // in amber — its case one step away; and no form and no Refuse on the tab: the act is the case's link.
+    const caseUrl = `${assetUrl}/cases/${planted.id}`;
     const refuseUrl = `${assetUrl}/settlements/${planted.id}/refuse`;
-    assert(
-      settlements.includes(`href="${refuseUrl}"`),
-      "the refusal form did not render for a settlement awaiting a verdict",
-    );
+    assert(says(settlements, SETTLEMENTS.strangerYours), "the stranger's settlement did not read as awaiting the operator's verdict on the one tab");
+    assert(settlements.includes(`href="${caseUrl}"`), "the stranger's row does not link its case");
+    assert(!settlements.includes(`href="${refuseUrl}"`), "the Settlements tab offers Refuse — the act is the case's link since desk chore 8c");
     assert(!settlements.includes('name="refuseSettlementId"'), "the Settlements tab mounts the refusal's form — the act is a page of its own");
+    // THE CASE (§0.5): *Refuse* in its decision card's head, a link to the act's own page — a card that renders its
+    // title and no link would offer the operator nothing, and keep the action out of the unbound guard's reach, which
+    // is the whole reason this plant exists: the refuse page below is where `readPage` meets the form.
+    const strangerCase = await readPage(caseUrl);
+    assert(strangerCase.includes(`href="${refuseUrl}"`), "the stranger's case offers the operator no Refuse");
     // AND IT SAYS WHO IS ON THE LEGS IN WORDS. Both parties here are strangers,
     // which is R2's whole case; an operator must be told that rather than shown
     // a raw key.
     assert(
-      says(settlements, "someone not on your books"),
+      says(strangerCase, "someone not on your books"),
       "the legs do not say, in plain words, that a party is not one of ours",
     );
-    log("✓ a stranger's settlement is listed on its asset's Settlements tab, and the tab offers its refusal");
+    log("✓ a stranger's settlement is a row of the one Settlements tab, amber for the operator, and its case offers its refusal");
 
     // THE REFUSE PAGE (desk chore 8a, §3.3): the form, under the guard — `readPage` runs `assertActionsUnbound`.
     const refusePage = await readPage(refuseUrl);
-    assertShell(refusePage, refuseUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
+    assertShell(refusePage, refuseUrl, tenantSlug, null, { awaiting: 1, back: [MENU.entities, entityName, assetName] });
     assert(refusePage.includes('name="refuseSettlementId"'), "the refuse page did not render its form");
 
     // KEPT, so the stale-form window below has genuinely stale markup to post.
@@ -925,10 +926,9 @@ try {
     const refusalDone = await submitForm(refusePage, cookie, {}, refuseUrl, {
       near: 'name="refuseSettlementId"',
     });
-    assert(
-      refusalDone.location.includes("tab=settlements") && refusalDone.location.includes("msg=settlement_refused"),
-      `refusing redirected to ${refusalDone.location}, not the Settlements tab with its banner`,
-    );
+    // LANDING ON THE CASE (desk chore 8c, §0.5), whose page says it — the case page's one map, read from its home.
+    assert(refusalDone.location === `${caseUrl}?msg=settlement_refused`, `refusing redirected to ${refusalDone.location}, not the case with its sentence`);
+    assert(says(await readPage(refusalDone.location), SETTLEMENTS.refused), "the case page did not say the refusal it landed with");
     const [verdict] = await sql(
       `select action, allowed, subject_id, ruleset_version from verdicts
         where reference = $1`,
@@ -950,17 +950,19 @@ try {
     // assert a fact this process does not own.
     //
     // BOTH TRUTHS, so both are checked. It is still listed (the chain has not
-    // spoken) AND it now says our half is done, AND its form is gone — the mark
-    // REPLACES the invitation, because an operator offered the same button
-    // twice cannot tell whether the first press worked.
+    // spoken) AND it now reads our refusal, no longer awaiting — AND its case
+    // offers no second Refuse: the fact REPLACES the invitation, because an
+    // operator offered the same button twice cannot tell whether the first
+    // press worked (desk chore 8c: the row and the case, where 8a's two tables were).
     settlements = await readPage(settlementsUrl);
+    // AND THE MENU NO LONGER COUNTS IT (A2): our verdict is recorded — nothing awaits the owner now.
+    assertShell(settlements, settlementsUrl, tenantSlug, null, { here: assetName, back: [MENU.entities, entityName] });
+    assert(settlements.includes(`href="${caseUrl}"`), "a refused stranger's settlement left the one tab — the chain has not spoken");
+    assert(!says(settlements, SETTLEMENTS.strangerYours), "a recorded refusal still reads as awaiting the operator's verdict");
+    assert(says(settlements, "refused · UNKNOWN_COUNTERPARTY"), "the stranger's row does not read the refusal recorded for it");
     assert(
-      says(settlements, SETTLEMENTS.recorded),
-      "a recorded refusal is not marked on the settlement it was recorded for",
-    );
-    assert(
-      !settlements.includes(`href="${refuseUrl}"`),
-      "the refusal form is still offered for a settlement already refused",
+      !(await readPage(caseUrl)).includes(`href="${refuseUrl}"`),
+      "the case still offers Refuse for a settlement already refused",
     );
     // AND THE REFUSE PAGE IS GONE (desk chore 8a, §3.3): our half done, the one 404 — the operator pages' sentence.
     {
@@ -979,9 +981,10 @@ try {
       near: 'name="refuseSettlementId"',
     });
     assert(
-      secondRefusal.location.includes("msg=settlement_already_refused"),
-      `a stale repeated refusal redirected to ${secondRefusal.location}`,
+      secondRefusal.location === `${caseUrl}?msg=settlement_already_refused`,
+      `a stale repeated refusal redirected to ${secondRefusal.location}, not the case`,
     );
+    assert(says(await readPage(secondRefusal.location), SETTLEMENTS.alreadyRefused), "the case page did not say the stale form's answer");
     const [{ n: verdictCount }] = await sql(
       `select count(*)::int as n from verdicts where reference = $1`,
       [`settlement.refused:${planted.id}`],
@@ -2885,6 +2888,16 @@ try {
        returning id`,
       [referred.tenant_id, referred.id, smokeChainAsset.id],
     );
+    // DESK CHORE 8c (§0.1, §0.2): THE OWNER READS THE CASE BEFORE HE HOLDS THE SEAT — the settlements' reader is the
+    // operator's owner too, so the case opens for him; and it offers no act, its last row the gate's own sentence: the
+    // acts are the mediator seat's, which the next statement plants.
+    {
+      const unseated = `/o/${tenantSlug}/assets/${assetId}/cases/${planted.id}`;
+      const read = await readPage(unseated);
+      assert(!read.includes(`href="${unseated}/affirm"`) && !read.includes(`href="${unseated}/hold"`), "the case offers the owner a mediator's act before he holds the seat");
+      assert(says(read, noMediatorSeat), "the case does not say why the owner without the seat has no act");
+      log("✓ the owner reads the case before he holds the mediator seat — and is offered no act (desk chore 8c)");
+    }
     await sql(
       `insert into seats (tenant_id, asset_id, user_id, role, granted_by)
        select a.tenant_id, a.id, u.id, 'mediator', u.id from assets a, users u where a.id = $1 and u.email = $2`,
@@ -3169,7 +3182,9 @@ try {
         const [row] = await sql(`select block::text as block, document, document_sha256 from attestations where id = $1`, [attestationId]);
         assert(row && createHash("sha256").update(row.document, "utf8").digest("hex") === row.document_sha256, "the stored sum is not the sum of the stored document");
         audit = await readAudit(attested.location);
-        assert(says(audit, `attested at block ${row.block} — a new attestation never edits an old one`), "the tab did not say the attestation's block");
+        // THE BLOCK THROUGH num's SEPARATORS (desk chore 8c, §3.5) — the stored digits grouped by three, never through a float.
+        const grouped = row.block.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        assert(says(audit, `attested at block ${grouped} — a new attestation never edits an old one`), "the tab did not say the attestation's block");
         // THE ATTESTATIONS TABLE (A4): the file linked, the full sum the cell's title.
         assert(audit.includes(`href="${assetBase}/attestations/${attestationId}"`), "the attestation's row does not link its file");
         assert(audit.includes(`title="${row.document_sha256}"`), "the attestation's row does not carry its full sum");
