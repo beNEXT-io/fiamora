@@ -40,8 +40,15 @@
 import { describe, expect, it } from "vitest";
 import type { ChainPanelView, ServiceHealth, ServiceObservation } from "@/modules/chain";
 import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
+// DESK CHORE 8b: the audit's facts, as the tree's read carries them.
+import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { DECIDE_REFUSALS, HOLD_HOURS } from "@/modules/platform";
 import {
+  ACTS_BY_STATUS,
+  AUDIT_FORM_ANSWERS,
+  AUDIT_MESSAGES,
+  type AuditCardView,
+  type AuditRow,
   CASE_PAGE_WORDS,
   CASE_WORDS,
   EVIDENCE_WORDS,
@@ -78,17 +85,33 @@ import {
   settlementCell,
   verdictCell,
   ageWords,
+  attestationCells,
   attestationPeriod,
+  attestationsAside,
+  attestDefaults,
+  attestRecordRows,
+  auditActButton,
+  auditActHeading,
+  auditActSentence,
+  auditFormAnswerOf,
   burstCell,
+  capTableCard,
   chainAssetCell,
   chainCell,
   clock,
   count,
+  coverageCard,
   day,
   denominatedCell,
   durationWords,
+  evidenceCard,
   evidenceTitle,
   evidenceView,
+  exceptionCells,
+  exceptionHistoryLines,
+  exceptionRecordRows,
+  exceptionsAside,
+  heldRecordRows,
   ghostLabel,
   grantedCell,
   hhmm,
@@ -115,9 +138,11 @@ import {
   ordersCutLine,
   orderTitle,
   personCell,
+  periodCell,
   pricePerToken,
   publishTitle,
   reasonCell,
+  recordSubjects,
   requirementLine,
   revokedCell,
   revokeSentence,
@@ -129,6 +154,7 @@ import {
   settlementsCount,
   subscanBlock,
   supersededWords,
+  supplyCard,
   supplyCell,
   tabLabel,
   termsCardView,
@@ -1928,5 +1954,417 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
       extrinsic: "not recorded",
       href: "https://polymesh-testnet.subscan.io/block/1018",
     });
+  });
+});
+
+// ─── DESK CHORE 8b — the Audit tab's four cards and two tables, the auditor's act pages (the brief §3.4, §3.5, §3.9; addendum 1) ───
+
+type Tokenised = Extract<AuditView, { tokenised: true }>;
+const DC8B_NOW = utc(2026, 10, 28, 12, 0);
+const SHA = `ddec3771ab${"0".repeat(48)}f5f21a`;
+const REF_A = `0xbb4980be${"1".repeat(48)}a06326`;
+const REF_B = `0x6691d441${"2".repeat(48)}200703`;
+const KEY_TOM = `0x80feb083${"3".repeat(48)}68ad26`;
+const KEY_STRANGER = `0x77aa77aa${"4".repeat(48)}0f0f0f`;
+const holder = (party: AuditHolderParty, tokens: bigint, accountKey = KEY_TOM): AuditHolder => ({ accountKey, party, tokens });
+const TOM = holder({ kind: "investor", name: "Tom R." }, 590n);
+/** The drawing's audit, as the tree's read would carry it — every field the cards read, and nothing more invented. */
+const auditView = (over: Partial<Tokenised> = {}): Tokenised => ({
+  tokenised: true,
+  assetId: "a5537000-0001-4000-8000-000000000001",
+  decimals: 0,
+  issuer: "Walkthrough Holdings Ltd",
+  cursor: { block: 26_419_848n, at: DC8B_NOW },
+  tokenisedAt: utc(2026, 10, 2, 9, 0),
+  capTable: { kind: "read", block: 26_419_848n, basis: "cursor", holders: [TOM], inPositions: 590n, unissued: 4410n, since: null },
+  supply: { declared: 5000n, chainReported: 5000n, settled: 590n, inPositions: 590n, agree: true, disagreements: [] },
+  coverage: { settled: 0, covered: 0, rows: [] },
+  refusals: [],
+  evidence: { settlements: 9, expected: 52, present: 52, rows: [] },
+  exceptions: [],
+  exceptionHistory: [],
+  subjects: { settlements: [], holders: [] },
+  ...over,
+});
+const coverageRow = (n: number, covered = true): AuditCoverageRow => ({
+  settlementId: `5e771e00-00${String(n).padStart(2, "0")}-4000-8000-000000000001`,
+  settlementRef: REF_A,
+  tokens: 100n,
+  decision: { id: `7e7d1c70-00${String(n).padStart(2, "0")}-4000-8000-000000000001`, action: "SETTLE", allowed: true, reasons: [], rulesetVersion: "2026-09-29.1", recordedAt: utc(2026, 10, 9) },
+  kind: covered ? "settlement-time" : null,
+  covered,
+  decidedBy: null,
+  offering: null,
+});
+const refusal = (revert: AuditRefusalRow["revert"], sides: AuditRefusalRow["sides"] = [], n = 1): AuditRefusalRow => ({
+  settlementId: `5e771e00-00${String(n).padStart(2, "0")}-4000-8000-0000000000ff`,
+  settlementRef: REF_B,
+  tokens: 50n,
+  revert,
+  sides,
+});
+const lines = (row: AuditRow | undefined) => row?.lines.map((line) => `${line.tone}:${line.text}`);
+const rowOf = (card: AuditCardView, key: string) => card.rows.find((row) => row.key === key);
+
+describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5)", () => {
+  it("capTableCard — at the cursor: the block as the aside, muted; one holder, the unissued, no attestation yet; no *the checks* row; the holders behind their disclosure", () => {
+    const card = capTableCard(auditView());
+    expect(card.title).toBe("Cap table");
+    expect(card.aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
+    expect(card.rows.map((row) => row.key)).toEqual(["holders", "unissued", "since attested"]);
+    expect(lines(rowOf(card, "holders"))).toEqual(["plain:one — Tom R. · 590"]);
+    expect(lines(rowOf(card, "unissued"))).toEqual(["plain:4,410 of 5,000 — with Walkthrough Holdings Ltd"]);
+    expect(lines(rowOf(card, "since attested"))).toEqual(["plain:no attestation yet — the diff begins with the first"]);
+    expect(card.disclosures).toEqual([{ summary: "Show the holders", columns: ["Holder", "Tokens"], rows: [{ key: KEY_TOM, cells: ["Tom R.", "590"] }] }]);
+  });
+
+  it("capTableCard — three holders counted, an unnamed one by its key in the table; none yet, and no disclosure where there is nothing to open", () => {
+    const three = capTableCard(
+      auditView({
+        capTable: {
+          kind: "read", block: 26_419_848n, basis: "cursor", inPositions: 700n, unissued: 4300n, since: null,
+          holders: [TOM, holder({ kind: "entity", name: "Riverside Developments Ltd" }, 100n, REF_A), holder({ kind: "unknown" }, 10n, KEY_STRANGER)],
+        },
+      }),
+    );
+    expect(lines(rowOf(three, "holders"))).toEqual(["plain:3 holders"]);
+    expect(three.disclosures[0]?.rows.map((row) => row.cells)).toEqual([
+      ["Tom R.", "590"],
+      ["Riverside Developments Ltd", "100"],
+      ["a holder known only by key 0x77aa77aa…0f0f0f", "10"],
+    ]);
+    const none = capTableCard(auditView({ capTable: { kind: "read", block: 26_419_848n, basis: "cursor", holders: [], inPositions: 0n, unissued: 5000n, since: null } }));
+    expect(lines(rowOf(none, "holders"))).toEqual(["plain:none yet"]);
+    expect(lines(rowOf(none, "unissued"))).toEqual(["plain:5,000 of 5,000 — with Walkthrough Holdings Ltd"]);
+    expect(none.disclosures).toEqual([]);
+  });
+
+  it("capTableCard — since attested drops the block (A1): the diff's words alone; and at a chosen block, the diff not shown and *the checks* in the tree's spelling", () => {
+    const since = capTableCard(
+      auditView({
+        capTable: {
+          kind: "read", block: 26_419_848n, basis: "cursor", holders: [TOM], inPositions: 590n, unissued: 4410n,
+          since: { attestationId: "att", block: 26_217_564n, at: utc(2026, 10, 10, 9, 26), rows: [{ accountKey: KEY_TOM, name: "Tom R.", before: 490n, after: 590n }], unissued: -100n },
+        },
+      }),
+    );
+    expect(lines(rowOf(since, "since attested"))).toEqual(["plain:Tom R. +100 (490 → 590) · unissued −100 · no holder gone, none new"]);
+    const chosen = capTableCard(
+      auditView({ capTable: { kind: "read", block: 26_400_000n, basis: "chosen", holders: [TOM], inPositions: 590n, unissued: 4410n, since: null } }),
+    );
+    expect(chosen.aside).toEqual({ text: "at block 26,400,000 — chosen", tone: "muted" });
+    expect(lines(rowOf(chosen, "since attested"))).toEqual(["plain:diff: shown at the cursor only"]);
+    expect(lines(rowOf(chosen, "the checks"))).toEqual(["plain:the checks below are at the cursor, block 26419848 — a settlement's state is current, not historical"]);
+  });
+
+  it("capTableCard — refused: above the cursor muted, the reader's own ask; no cursor amber, nothing can be attested (A1)", () => {
+    const above = capTableCard(auditView({ capTable: { kind: "refused", reason: "above-cursor", requested: 30_000_000n } }));
+    expect(above.aside).toEqual({
+      text: "block 30000000 is above the projection's cursor, block 26419848 — the projection cannot answer past what it has read",
+      tone: "muted",
+    });
+    expect(above.rows.map((row) => row.key)).toEqual(["the checks"]);
+    expect(above.disclosures).toEqual([]);
+    const none = capTableCard(auditView({ cursor: null, capTable: { kind: "refused", reason: "no-cursor" } }));
+    expect(none.aside).toEqual({ text: "the projection's cursor is not recorded yet — there is no block to read the register at", tone: "amber" });
+    expect(lines(rowOf(none, "the checks"))).toEqual(["plain:the checks below read the register whole — no cursor is recorded"]);
+  });
+
+  it("supplyCard — the four agree, muted; do not agree, amber; the readback missing, amber, its row muted; the four figures as rows", () => {
+    const agree = supplyCard(auditView());
+    expect(agree.title).toBe("Supply check");
+    expect(agree.aside).toEqual({ text: "the four agree", tone: "muted" });
+    expect(agree.rows.map((row) => [row.key, ...(lines(row) ?? [])])).toEqual([
+      ["declared", "plain:5,000 — the platform"],
+      ["chain-reported", "plain:5,000 — read back from the chain"],
+      ["settled", "plain:590"],
+      ["in positions", "plain:590"],
+    ]);
+    const differ = supplyCard(auditView({ supply: { declared: 5000n, chainReported: 4900n, settled: 590n, inPositions: 590n, agree: false, disagreements: ["declared-vs-chain"] } }));
+    expect(differ.aside).toEqual({ text: "the four do not agree", tone: "amber" });
+    expect(lines(rowOf(differ, "chain-reported"))).toEqual(["plain:4,900 — read back from the chain"]);
+    const missing = supplyCard(auditView({ supply: { declared: 5000n, chainReported: null, settled: 0n, inPositions: 0n, agree: false, disagreements: ["readback-missing"] } }));
+    expect(missing.aside).toEqual({ text: "not agreed — the chain's figure is not yet read back", tone: "amber" });
+    expect(lines(rowOf(missing, "chain-reported"))).toEqual(["muted:not yet read back"]);
+  });
+
+  it("coverageCard — all covered, muted, in the count's words; one, its own grammar; none settled, and no disclosure (A2)", () => {
+    const eight = coverageCard(auditView({ coverage: { settled: 8, covered: 8, rows: Array.from({ length: 8 }, (_, n) => coverageRow(n)) } }));
+    expect(eight.title).toBe("Verdict coverage");
+    expect(eight.aside).toEqual({ text: "8 of 8 carry their decision", tone: "muted" });
+    expect(lines(rowOf(eight, "settled"))).toEqual(["plain:8 — every one carries the decision that signed it"]);
+    expect(lines(rowOf(eight, "refusals"))).toEqual(["plain:none, no revert owed"]);
+    expect(eight.disclosures.map((d) => d.summary)).toEqual(["Show the 8 settled"]);
+    expect(eight.disclosures[0]?.columns).toEqual(["Tokens", "Reference", "Decision"]);
+    expect(eight.disclosures[0]?.rows[0]?.cells).toEqual(["100", "0xbb4980be…a06326", "judged at settlement time (SETTLE · allowed, the operator's recovery)"]);
+    const one = coverageCard(auditView({ coverage: { settled: 1, covered: 1, rows: [coverageRow(1)] } }));
+    expect(one.aside).toEqual({ text: "1 of 1 carries its decision", tone: "muted" });
+    expect(lines(rowOf(one, "settled"))).toEqual(["plain:1 — it carries the decision that signed it"]);
+    expect(one.disclosures.map((d) => d.summary)).toEqual(["Show the one settled"]);
+    const none = coverageCard(auditView());
+    expect(none.aside).toEqual({ text: "none settled yet", tone: "muted" });
+    expect(lines(rowOf(none, "settled"))).toEqual(["plain:none yet"]);
+    expect(none.disclosures).toEqual([]);
+  });
+
+  it("coverageCard — the uncovered counted in amber; the settled row's counts", () => {
+    const some = coverageCard(auditView({ coverage: { settled: 3, covered: 2, rows: [coverageRow(1), coverageRow(2), coverageRow(3, false)] } }));
+    expect(some.aside).toEqual({ text: "1 of 3 settled without a recorded decision", tone: "amber" });
+    expect(lines(rowOf(some, "settled"))).toEqual(["plain:3 — 2 carry the decision that signed them"]);
+    const oneOfTwo = coverageCard(auditView({ coverage: { settled: 2, covered: 1, rows: [coverageRow(1), coverageRow(2, false)] } }));
+    expect(lines(rowOf(oneOfTwo, "settled"))).toEqual(["plain:2 — 1 carries the decision that signed it"]);
+    const none = coverageCard(auditView({ coverage: { settled: 3, covered: 0, rows: [coverageRow(1, false), coverageRow(2, false), coverageRow(3, false)] } }));
+    expect(none.aside).toEqual({ text: "3 of 3 settled without a recorded decision", tone: "amber" });
+    expect(lines(rowOf(none, "settled"))).toEqual(["plain:3 — none carries the decision that signed them"]);
+  });
+
+  it.each([
+    ["its revert completed", [refusal("completed", [{ side: "sender", revert: "completed", job: null }])], "plain:1 — its revert completed"],
+    ["its revert in progress — moving, not amber", [refusal("in-progress", [{ side: "sender", revert: "in-progress", job: null }])], "plain:1 — its revert in progress"],
+    ["its revert not completed — amber", [refusal("not-completed", [{ side: "sender", revert: "not-completed", job: null }])], "amber:1 — its revert not completed"],
+    ["no revert owed", [refusal("not-owed")], "plain:1 — no revert owed"],
+    [
+      "two, one not completed — amber",
+      [refusal("completed", [{ side: "sender", revert: "completed", job: null }], 1), refusal("not-completed", [{ side: "sender", revert: "not-completed", job: null }], 2)],
+      "amber:2 — 1 revert completed, 1 not",
+    ],
+  ] as const)("coverageCard — the refusals row: %s", (_, refusals, expected) => {
+    expect(lines(rowOf(coverageCard(auditView({ refusals: [...refusals] })), "refusals"))).toEqual([expected]);
+  });
+
+  it("coverageCard — the refusals behind their disclosure: each side without its prefix (A5); a refusal that owed none says so in Sender, Receiver empty", () => {
+    const card = coverageCard(
+      auditView({
+        refusals: [
+          refusal("not-completed", [
+            { side: "sender", revert: "not-completed", job: { state: "failed", attempts: 3, lastError: "no recorded mediator seat" } },
+            { side: "receiver", revert: "completed", job: null },
+          ], 1),
+          refusal("not-owed", [], 2),
+          refusal("completed", [{ side: "sender", revert: "completed", job: null }], 3),
+        ],
+      }),
+    );
+    const refusals = card.disclosures.find((d) => d.summary === "Show the refusals");
+    expect(refusals?.columns).toEqual(["Tokens", "Reference", "Sender", "Receiver"]);
+    expect(refusals?.rows.map((row) => row.cells)).toEqual([
+      ["50", "0x6691d441…200703", `revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`, "revert completed"],
+      ["50", "0x6691d441…200703", "no revert owed — nothing of ours was affirmed", ""],
+      ["50", "0x6691d441…200703", "revert completed", ""],
+    ]);
+  });
+
+  it("evidenceCard — nothing missing, muted; the counts and the six steps as rows; gaps counted in amber, a line each, the floor's words where they are its", () => {
+    const whole = evidenceCard(auditView());
+    expect(whole.title).toBe("Evidence");
+    expect(whole.aside).toEqual({ text: "nothing missing", tone: "muted" });
+    expect(whole.rows.map((row) => [row.key, ...(lines(row) ?? [])])).toEqual([
+      ["settlements", "plain:9 · 52 steps expected · 52 present"],
+      ["the six steps", "plain:create · sender · receiver · mediator · claim · counter"],
+    ]);
+    const gaps = evidenceCard(
+      auditView({
+        evidence: {
+          settlements: 9, expected: 52, present: 50,
+          rows: [{ settlementId: "s1", settlementRef: REF_A, expected: [], missing: ["receiver_claim", "sender_affirmation"], ahead: ["receiver_claim"] }],
+        },
+      }),
+    );
+    expect(gaps.aside).toEqual({ text: "2 steps missing", tone: "amber" });
+    expect(lines(rowOf(gaps, "missing"))).toEqual([
+      "amber:0xbb4980be…a06326 · missing receiver_claim — the chain has not shown it yet",
+      "amber:0xbb4980be…a06326 · missing sender_affirmation",
+    ]);
+    const one = evidenceCard(auditView({ evidence: { settlements: 1, expected: 6, present: 5, rows: [{ settlementId: "s1", settlementRef: null, expected: [], missing: ["claim"] }] } }));
+    expect(one.aside).toEqual({ text: "1 step missing", tone: "amber" });
+    expect(lines(rowOf(one, "settlements"))).toEqual(["plain:1 · 6 steps expected · 5 present"]);
+    expect(lines(rowOf(one, "missing"))).toEqual(["amber:reference not yet recorded · missing claim"]);
+  });
+});
+
+describe("desk chore 8b — the Exceptions and Attestations tables (§3.4; addendum 1, A3, A4)", () => {
+  const exception = (over: Partial<AuditException>): AuditException => ({
+    kind: "supply", settlementId: null, settlementRef: null, accountKey: null, block: 26_419_848n,
+    detail: { kind: "supply", disagreement: "declared-vs-chain", figures: { declared: 5000n, chainReported: 4900n, settled: 590n, inPositions: 590n } },
+    key: "supply:declared-vs-chain", status: "open", latest: null, history: [], at: null,
+    ...over,
+  });
+  const historyRow = (status: ExceptionStatus, at: Date, note: string, over: Partial<ExceptionRow> = {}): ExceptionRow => ({
+    id: `row-${status}-${at.getTime()}`, key: "finding:f1", kind: "finding", status, note, by: "Tom R.", userId: "u-tom", at, settlementId: "s1", accountKey: null, ...over,
+  });
+  const href = (act: string) => `/act/${act}`;
+
+  it.each([
+    ["none raised and none recorded, muted", [] as AuditException[], { text: "none raised by the checks · none recorded", tone: "muted" }],
+    ["none open, muted", [exception({ status: "closed" })], { text: "none open · 1 closed", tone: "muted" }],
+    ["open ones, amber", [exception({}), exception({ status: "open", key: "k2" }), exception({ status: "explained", key: "k3" })], { text: "2 open · 1 explained", tone: "amber" }],
+  ] as const)("exceptionsAside — %s", (_, exceptions, expected) => {
+    expect(exceptionsAside(auditView({ exceptions: [...exceptions] }))).toEqual(expected);
+  });
+
+  it("exceptionCells — a finding: its words in quotes; the subject stacked, tokens over the reference; the state a pill, who acted beneath (A3: no act word — the pill says it), the note beneath that; when, each act on its own line beneath; Reopen alone on a closed one", () => {
+    const recorded = historyRow("open", utc(2026, 10, 9, 12, 30), "refused for an unclear source of funds — screen the investor's next subscription", { id: "f1" });
+    const closed = historyRow("closed", utc(2026, 10, 9, 12, 38), "nothing further");
+    const view = auditView({ subjects: { settlements: [{ id: "s1", settlementRef: REF_A, tokens: 100n }], holders: [] } });
+    const x = exception({
+      kind: "finding", settlementId: "s1", settlementRef: REF_A, detail: { kind: "finding", rowId: "f1" }, key: "finding:f1", status: "closed",
+      latest: { by: "Tom R.", at: closed.at, note: "nothing further" }, history: [recorded, closed],
+    });
+    expect(exceptionCells(x, view, href)).toEqual({
+      finding: `"refused for an unclear source of funds — screen the investor's next subscription"`,
+      settlement: { lines: ["100 tokens"], beneath: ["0xbb4980be…a06326"] },
+      state: { pill: "closed", lines: ["by Tom R. (auditor)"], beneath: [`"nothing further"`] },
+      when: { lines: ["9 Oct 2026, 12:38 UTC"], beneath: ["recorded 9 Oct 2026, 12:30 UTC", "closed 9 Oct 2026, 12:38 UTC"] },
+      acts: [{ text: "Reopen", href: "/act/reopen" }],
+    });
+  });
+
+  it("exceptionCells — a derived one: its kind and its detail; the asset; open with nobody's act, no clock of its own; Explain and Close", () => {
+    expect(exceptionCells(exception({}), auditView(), href)).toEqual({
+      finding: "supply · declared 5,000 · chain-reported 4,900 — they differ by 100",
+      settlement: { lines: ["the asset"], beneath: [] },
+      state: { pill: "open", lines: [], beneath: [] },
+      when: { lines: ["—"], beneath: [] },
+      acts: [{ text: "Explain", href: "/act/explain" }, { text: "Close", href: "/act/close" }],
+    });
+  });
+
+  it("exceptionCells — a holder's subject stacked by its key; explained admits Close and Reopen (ACTS_BY_STATUS, the one list)", () => {
+    const row = exceptionCells(
+      exception({ kind: "finding", accountKey: KEY_TOM, detail: { kind: "finding", rowId: "f2" }, key: "finding:f2", status: "explained", history: [historyRow("open", utc(2026, 10, 9), "x", { id: "f2", key: "finding:f2" })] }),
+      auditView(),
+      href,
+    );
+    expect(row.settlement).toEqual({ lines: ["holder"], beneath: ["0x80feb083…68ad26"] });
+    expect(row.acts.map((act) => act.text)).toEqual(["Close", "Reopen"]);
+    expect(ACTS_BY_STATUS).toEqual({ open: ["explain", "close"], explained: ["close", "reopen"], closed: ["reopen"] });
+  });
+
+  it("exceptionHistoryLines — a key the checks no longer raise, its line as W2 wrote it", () => {
+    const view = auditView({ exceptionHistory: [historyRow("explained", utc(2026, 10, 9, 12, 40), "the claim landed late", { key: "evidence:s1:receiver_claim", kind: "evidence" })] });
+    expect(exceptionHistoryLines(view)).toEqual([`evidence:s1:receiver_claim · explained by Tom R. · 9 Oct 2026, 12:40 UTC — "the claim landed late" · no longer raised by the checks`]);
+  });
+
+  it("heldRecordRows — a key the checks no longer raise (§0.5): its kind, its subject, that it is no longer raised; the newest row rules its status, who set it, why", () => {
+    const view = auditView({ subjects: { settlements: [{ id: "s1", settlementRef: REF_A, tokens: 100n }], holders: [] } });
+    const held = { key: "evidence:s1:receiver_claim", kind: "evidence" as const, settlementId: "s1" };
+    const rows = [historyRow("closed", utc(2026, 10, 9, 12, 50), "nothing further", held), historyRow("explained", utc(2026, 10, 9, 12, 40), "the claim landed late", held)];
+    expect(heldRecordRows(rows, view).map((row) => [row.key, ...(lines(row) ?? [])])).toEqual([
+      ["kind", "plain:evidence"],
+      ["subject", "plain:100 tokens · 0xbb4980be…a06326"],
+      ["detail", "plain:no longer raised by the checks"],
+      ["status", "plain:closed"],
+      ["last", `plain:closed by Tom R. (auditor) · 9 Oct 2026, 12:50 UTC — "nothing further"`],
+    ]);
+  });
+
+  it.each([
+    ["none yet", 0, null, "none yet"],
+    ["two, the last's block", 2, 26_217_564n, "2 · the last at block 26,217,564"],
+  ] as const)("attestationsAside — %s, muted", (_, count, last, text) => {
+    expect(attestationsAside(count, last)).toEqual({ text, tone: "muted" });
+  });
+
+  it.each([
+    ["one month", "2026-10-02", "2026-10-10", "2 – 10 Oct 2026"],
+    ["across months", "2026-09-28", "2026-10-03", "28 Sep – 3 Oct 2026"],
+    ["across years", "2025-12-30", "2026-01-02", "30 Dec 2025 – 2 Jan 2026"],
+    ["the one day", "2026-10-10", "2026-10-10", "10 Oct 2026"],
+  ] as const)("periodCell — %s (A4)", (_, from, to, expected) => {
+    expect(periodCell(from, to)).toBe(expected);
+  });
+
+  it("attestationCells — six cells from what the row froze; the File cell `file` with the sum's short form, the full sum its title (A4); the supply's three phrasings", () => {
+    const line = (supply: Partial<AttestationLine["results"]["supply"]>): AttestationLine => ({
+      id: "att-1", block: 26_217_564n, periodFrom: "2026-10-02", periodTo: "2026-10-10", at: utc(2026, 10, 10, 9, 26), by: "Tom R.", finding: "x", documentSha256: SHA,
+      results: {
+        block: "26217564",
+        supply: { declared: "5000", chainReported: "5000", settled: "490", inPositions: "490", agree: true, disagreements: [], ...supply },
+        coverage: { settled: 0, covered: 0, rows: [] }, refusals: [], evidence: { settlements: 0, expected: 0, present: 0, missing: [] }, capTable: null,
+      },
+      exceptions: [],
+    });
+    expect(attestationCells(line({}), "/file/att-1", 0)).toEqual({
+      by: "Tom R.",
+      block: "26,217,564",
+      period: "2 – 10 Oct 2026",
+      attested: "10 Oct 2026, 09:26 UTC",
+      supply: "the four agree at 490",
+      file: { text: "file", href: "/file/att-1", sum: "ddec3771ab…f5f21a", title: SHA },
+    });
+    expect(attestationCells(line({ agree: false, disagreements: ["declared-vs-chain"] }), "/f", 0).supply).toBe("the four do not agree");
+    expect(attestationCells(line({ agree: false, chainReported: null, disagreements: ["readback-missing"] }), "/f", 0).supply).toBe("not agreed — the chain's figure is not yet read back");
+  });
+});
+
+describe("desk chore 8b — the auditor's act pages (§3.5; addendum 1, §0.6, §0.7)", () => {
+  it.each([
+    ["explain", "Explain an exception", "Explaining records why this exception stands, in your note; it stays on the list until it is closed, and every change keeps who, when and why.", "Explain"],
+    ["close", "Close an exception", "Closing records that this exception needs nothing more, in your note; it can be reopened, and every change keeps who, when and why.", "Close"],
+    ["reopen", "Reopen an exception", "Reopening records that this exception needs a person again, in your note; every change keeps who, when and why.", "Reopen"],
+    ["record", "Record an exception", "A finding of yours, on a settlement, a holder or the asset; it stands until you close it, and every change keeps who, when and why.", "Record"],
+    [
+      "attest",
+      "Attest",
+      "Attesting freezes the cap table and the four checks at the cursor, with the exceptions in scope and your finding, as a document with its sum; it cannot be changed, only followed by another.",
+      "Attest",
+    ],
+  ] as const)("the %s page — its heading, the sentence that says what it records, its button", (act, heading, sentence, button) => {
+    expect(auditActHeading(act)).toBe(heading);
+    expect(auditActSentence(act)).toBe(sentence);
+    expect(auditActButton(act)).toBe(button);
+  });
+
+  it("exceptionRecordRows — kind, subject, block, detail, status, who acted last; nobody yet where the checks raised it and no one acted", () => {
+    const view = auditView({ subjects: { settlements: [{ id: "s1", settlementRef: REF_A, tokens: 100n }], holders: [] } });
+    const derived = {
+      kind: "evidence", settlementId: "s1", settlementRef: REF_A, accountKey: null, block: 26_419_848n,
+      detail: { kind: "evidence", step: "receiver_claim" }, key: "evidence:s1:receiver_claim", status: "open", latest: null, history: [], at: null,
+    } as AuditException;
+    expect(exceptionRecordRows(derived, view).map((row) => [row.key, ...(lines(row) ?? [])])).toEqual([
+      ["kind", "plain:evidence"],
+      ["subject", "plain:100 tokens · 0xbb4980be…a06326"],
+      ["block", "plain:26,419,848"],
+      ["detail", "plain:evidence missing: receiver_claim"],
+      ["status", "plain:open"],
+      ["last", "muted:nobody yet — raised by the checks"],
+    ]);
+  });
+
+  it("attestRecordRows — the cursor it attests at, and the four checks' results as rows, each the card's aside in its tone", () => {
+    expect(attestRecordRows(auditView(), DC8B_NOW).map((row) => [row.key, ...(lines(row) ?? [])])).toEqual([
+      ["cursor", "plain:at block 26,419,848 — the projection's cursor, under a minute ago"],
+      ["cap table", "muted:at block 26,419,848 — the cursor"],
+      ["supply", "muted:the four agree"],
+      ["coverage", "muted:none settled yet"],
+      ["evidence", "muted:nothing missing"],
+    ]);
+  });
+
+  it("attestDefaults — from the burst's day to today, a date input's values; today for both where no burst is recorded (§0.7)", () => {
+    expect(attestDefaults(auditView(), DC8B_NOW)).toEqual({ from: "2026-10-02", to: "2026-10-28" });
+    expect(attestDefaults(auditView({ tokenisedAt: null }), DC8B_NOW)).toEqual({ from: "2026-10-28", to: "2026-10-28" });
+  });
+
+  it("recordSubjects — the settlements by reference and an id's head, the holders today by name and key, the asset, as the tab's form offered them", () => {
+    const view = auditView({
+      subjects: {
+        settlements: [{ id: "5e771e00-0001-4000-8000-000000000001", settlementRef: REF_A, tokens: 100n }],
+        holders: [TOM, holder({ kind: "unknown" }, 1n, KEY_STRANGER)],
+      },
+    });
+    expect(recordSubjects(view)).toEqual([
+      { value: "settlement:5e771e00-0001-4000-8000-000000000001", label: "0xbb4980be…a06326 · 5e771e00" },
+      { value: `holder:${KEY_TOM}`, label: "Tom R. · 0x80feb083…68ad26" },
+      { value: `holder:${KEY_STRANGER}`, label: "a holder known only by key 0x77aa77aa…0f0f0f" },
+      { value: "asset", label: "the asset" },
+    ]);
+  });
+
+  it("auditFormAnswerOf — the form's own answers in their sentences; a success, a gate's refusal, an object's own name: nothing (§0.6)", () => {
+    expect([...AUDIT_FORM_ANSWERS]).toEqual(["invalid", "not-this-asset", "not-a-holder", "period", "finding-required", "failed"]);
+    expect(auditFormAnswerOf("period")).toBe(AUDIT_MESSAGES.period);
+    expect(auditFormAnswerOf("invalid")).toBe(AUDIT_MESSAGES.invalid);
+    for (const key of ["recorded", "already", "no-seat", "__proto__", "toString", undefined]) expect(auditFormAnswerOf(key), String(key)).toBeNull();
   });
 });

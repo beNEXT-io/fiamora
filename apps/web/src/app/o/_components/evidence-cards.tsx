@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Card, RecordList } from "./shared";
-import { Table, type TableColumn } from "./table";
+import { Table, stackedCell, type TableColumn } from "./table";
 import { Toned } from "./toned";
 import { EVIDENCE_WORDS, type EvidenceView } from "./words";
 
@@ -29,28 +29,16 @@ const columns = (labels: readonly string[], widths: readonly (string | undefined
  * case page's burst shows a settlement's steps, longer than the asset's
  * `register_account_assets`, 159), Block 232 (the hash line, 219 — the
  * brief's number, §4, past its 8 px; desk chore 8a), First observed 180 (the ISO stamp,
- * 161; a correction wraps beneath it), Extrinsic 150 (144); the link takes the
- * rest.
+ * 161; a correction wraps beneath it), Extrinsic 157 — the short form's
+ * widest, all digits (`0x88888888…888888`, 149 — desk chore 8b, addendum 1,
+ * §D: the 150 of chore 7 was measured on a letter-heavy sample, 144, and a
+ * digit-heavy one wrapped after its ellipsis at 8a's walk); the link takes
+ * the rest.
  */
-const BURST = columns(EVIDENCE_WORDS.burstColumns, ["184px", "232px", "180px", "150px", undefined]);
+const BURST = columns(EVIDENCE_WORDS.burstColumns, ["184px", "232px", "180px", "157px", undefined]);
 
 /** The settlements' columns: the pill, the chain's word, the order's eight characters, the reference — the rest. */
 const SETTLEMENTS = columns(EVIDENCE_WORDS.settlementColumns, ["80px", "160px", "90px", undefined]);
-
-/**
- * A CELL OF TWO LINES: the fact, and beneath it, muted, what qualifies it — the
- * block and its stored hash; the first observation and its correction. Two
- * cells want it, in one table, so `Table` keeps its shapes (the order §0.9:
- * three would make it the component's).
- */
-function stacked(fact: string, beneath: string | null): ReactNode {
-  return (
-    <span className="flex flex-col">
-      <span>{fact}</span>
-      {beneath ? <span className="text-neutral-600">{beneath}</span> : null}
-    </span>
-  );
-}
 
 /**
  * THE BURST, one row per step in the chain's order (oldest block first). THE
@@ -84,8 +72,8 @@ export function EvidenceBurst({
               key: row.key,
               cells: [
                 row.step,
-                stacked(row.block, row.blockHash),
-                stacked(row.firstObserved, row.corrected),
+                stackedCell({ lines: [row.block], beneath: [row.blockHash] }),
+                stackedCell({ lines: [row.firstObserved], beneath: row.corrected ? [row.corrected] : [] }),
                 row.extrinsic,
                 <a key="subscan" href={row.href} className="underline underline-offset-4" rel="noreferrer noopener" target="_blank">
                   {EVIDENCE_WORDS.subscan}

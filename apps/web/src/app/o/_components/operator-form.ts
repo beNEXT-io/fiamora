@@ -116,6 +116,34 @@ export const caseActPath = (slug: string, assetId: string, settlementId: string,
 export const refuseSettlementPath = (slug: string, assetId: string, settlementId: string): string =>
   `${assetPath(slug, assetId)}/settlements/${settlementId}/refuse`;
 
+/**
+ * THE AUDITOR'S THREE ACTS ON AN EXCEPTION (desk chore 8b, §3.5; the order
+ * §0.5): the closed list an exception's act page parses its address against
+ * before anything is read — `ACTS_BY_STATUS` in `words.ts` names, of these,
+ * the ones each status admits.
+ */
+export const EXCEPTION_ACTS = ["explain", "close", "reopen"] as const;
+export type ExceptionActName = (typeof EXCEPTION_ACTS)[number];
+
+/** An address's act as one of the three, or null — a member of the list by value, never a name the prototype lends. */
+export function auditActOf(value: string): ExceptionActName | null {
+  return (EXCEPTION_ACTS as readonly string[]).includes(value) ? (value as ExceptionActName) : null;
+}
+
+/**
+ * AN EXCEPTION'S ACT, A PAGE OF ITS OWN (desk chore 8b, §3.5; the order
+ * §10.2): beneath its asset, the key encoded once — `exceptionKey`'s colons
+ * travel as `%3A` — and the act in the address.
+ */
+export const exceptionActPath = (slug: string, assetId: string, key: string, act: ExceptionActName): string =>
+  `${assetPath(slug, assetId)}/exceptions/${encodeURIComponent(key)}/${act}`;
+
+/** RECORDING AN EXCEPTION, A PAGE OF ITS OWN (§3.5): beside the exceptions' dynamic segment, as `offerings/new` sits. */
+export const recordExceptionPath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/exceptions/new`;
+
+/** ATTESTING, A PAGE OF ITS OWN (§3.5): beside the attestations' files. */
+export const attestPath = (slug: string, assetId: string): string => `${assetPath(slug, assetId)}/attestations/new`;
+
 /** A LIVE SEAT'S REVOKE PAGE (§3.5), beneath its asset's seats page: an act on a page of its own. */
 export const revokeSeatPath = (slug: string, assetId: string, seatId: string): string => `${seatsPath(slug, assetId)}/${seatId}/revoke`;
 

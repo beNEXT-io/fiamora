@@ -126,8 +126,11 @@ export default async function CaseActPage({
       form={{
         action: actOnCase,
         hidden: { slug: operator.slug, assetId: asset.assetId, settlementId: file.settlementId, act },
-        reasons: act === "complete" ? null : actReasons(act),
-        note: act !== "complete",
+        select:
+          act === "complete" ? null : { name: "reasonCode", prompt: CASE_PAGE_WORDS.reason, options: actReasons(act).map((r) => ({ value: r.code, words: r.words })) },
+        note: act === "complete" ? null : { name: "note", hint: CASE_PAGE_WORDS.noteHint, required: false, max: 1000 },
+        dates: null,
+        text: null,
         hours: act === "hold" ? { default: HOLD_HOURS.default, max: HOLD_HOURS.max, hint: CASE_PAGE_WORDS.hoursHint } : null,
         button: actButton(act),
         cancelHref: caseHref,

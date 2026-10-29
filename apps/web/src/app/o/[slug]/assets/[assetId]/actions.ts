@@ -38,17 +38,20 @@ import { renderAttestation } from "../../../_components/attestation-document";
 import {
   CASE_ACTS,
   assetPath,
+  attestPath,
   caseActPath,
   casePath,
   entitiesPath,
+  exceptionActPath,
   operatorFrom,
   publishPath,
+  recordExceptionPath,
   revokeSeatPath,
   seatsPath,
   tokenizePath,
   withdrawInvitationPath,
 } from "../../../_components/operator-form";
-import { ACT_FORM_ANSWERS, type ActMessage, type AuditMessage, type SeatMessage } from "../../../_components/words";
+import { ACT_FORM_ANSWERS, AUDIT_FORM_ANSWERS, type ActMessage, type AuditMessage, type SeatMessage } from "../../../_components/words";
 
 /**
  * THE ACT'S FORM, POSTED — SPEC-0005 W1: a person affirms, refuses or holds a
@@ -179,6 +182,16 @@ export async function actOnCase(formData: FormData): Promise<void> {
  * exception explained, closed or reopened, the asset attested; the page
  * answers on the Audit tab in its `?msg=` sentence.
  *
+ * WHERE IT ANSWERS (desk chore 8b, §0.6): every act is a page of its own now,
+ * and the form's own terms — not understood, a subject off the list, not a
+ * holder, a period out of order, a finding missing, a fault
+ * (`AUDIT_FORM_ANSWERS`) — go BACK TO THE PAGE THAT WAS FILLED: the record
+ * page, the attest page, or the exception's act page by its key and act.
+ * Every success and every gate's refusal — no seat, no such exception,
+ * already, no cursor, not tokenised — land on the Audit tab, with the
+ * attestation named. One emitter, its target decided first, so
+ * `banner-codes` stays at nine.
+ *
  * `actOnCase`'s shape, and for its reasons: MODULE-LEVEL AND UNBOUND, so every
  * form carries its `$ACTION_ID_…` field; everything arrives in the form and
  * none of it is trusted — the SESSION is the actor, `resolveDesk` proves the
@@ -265,9 +278,15 @@ export async function actOnAudit(formData: FormData): Promise<void> {
       message = "failed";
     }
   }
-  redirect(
-    `/o/${encodeURIComponent(slug)}/assets/${assetId}?tab=audit&msg=${message}${attestationId ? `&attestation=${attestationId}` : ""}`,
-  );
+  const toForm = (AUDIT_FORM_ANSWERS as readonly string[]).includes(message);
+  const target = !toForm
+    ? assetPath(slug, assetId)
+    : act === "record"
+      ? recordExceptionPath(slug, assetId)
+      : act === "attest"
+        ? attestPath(slug, assetId)
+        : exceptionActPath(slug, assetId, key, act);
+  redirect(`${target}?msg=${message}${toForm ? "" : `&tab=audit${attestationId ? `&attestation=${attestationId}` : ""}`}`);
 }
 
 /**

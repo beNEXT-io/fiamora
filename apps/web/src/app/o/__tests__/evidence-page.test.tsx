@@ -506,6 +506,15 @@ describe("desk chore 7 — the evidence page: the gate, the head, the burst, the
     ]);
     expect(burst).not.toContain("DecoyEvents");
     expect(burst).not.toContain("25,000,001");
+    // THE COLUMNS AS DRAWN (desk chore 8b, addendum 1, §D): each its content's widest and 8 px — the Extrinsic's widest
+    // an all-digit short form, `0x88888888…888888`, 149 px; the link the rest. Asked of the rendered `<col>`s.
+    expect([...(burst as string).matchAll(/<col\b([^>]*)\/>/g)].map((m) => m[1]?.match(/width:calc\((\d+px) \+ 1rem\)/)?.[1] ?? "rest")).toEqual([
+      "184px",
+      "232px",
+      "180px",
+      "157px",
+      "rest",
+    ]);
   });
 
   it("the keys and the service — this asset's entity's keys though the decoy's were planted first, this asset's seat, the free seats, the worker, the replica, the roots, the jobs in the operator's queue (rule 16)", async () => {

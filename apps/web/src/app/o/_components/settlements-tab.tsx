@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { ChainAnswerLine } from "./case-cards";
 import { Card } from "./shared";
-import { Table, type TableColumn } from "./table";
-import { SETTLEMENTS_WORDS, type AwaitingRowView, type RefusedRowView, type StackedCell } from "./words";
+import { Table, stackedCell, type TableColumn } from "./table";
+import { SETTLEMENTS_WORDS, type AwaitingRowView, type RefusedRowView } from "./words";
 
 /**
  * THE TWO TABLES' COLUMNS (desk chore 8a, §3.3; addendum 1, A4): the fixed
@@ -23,26 +23,6 @@ const REFUSED_COLUMNS: readonly TableColumn[] = SETTLEMENTS_WORDS.refusedColumns
   label,
   width: ["172px", "157px", "125px", "201px", undefined][i],
 }));
-
-/**
- * A CELL OF LINES (the order §4), as `stacked` is on the evidence page: the
- * facts a line each, and beneath them, muted, what qualifies them — the
- * clock's kind and the chain's status under Raised, the read-back under Legs.
- */
-function stackedCell(cell: StackedCell): ReactNode {
-  return (
-    <span className="flex flex-col">
-      {cell.lines.map((line, i) => (
-        <span key={`line-${i}`}>{line}</span>
-      ))}
-      {cell.beneath.map((line, i) => (
-        <span key={`beneath-${i}`} className="text-neutral-600">
-          {line}
-        </span>
-      ))}
-    </span>
-  );
-}
 
 /**
  * THE SETTLEMENTS TAB (SPEC-0005 desk chore 8a, §3.3; addendum 1, A4; R-41):

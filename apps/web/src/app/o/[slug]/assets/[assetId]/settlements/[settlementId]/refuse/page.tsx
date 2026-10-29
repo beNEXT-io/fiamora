@@ -82,8 +82,10 @@ export default async function RefusePage({
       form={{
         action: refuseSettlement,
         hidden: { slug: operator.slug, assetId: asset.id, refuseSettlementId: row.settlement.id },
-        reasons: null,
-        note: false,
+        select: null,
+        note: null,
+        dates: null,
+        text: null,
         hours: null,
         button: REFUSE_WORDS.button,
         cancelHref: assetPath(operator.slug, asset.id, "settlements"),

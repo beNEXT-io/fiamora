@@ -1,5 +1,6 @@
 import { isValidElement, type ReactNode } from "react";
 import { Pill, type PillWord } from "./pill";
+import type { StackedCell } from "./words";
 
 /**
  * A TABLE'S CELL (SPEC-0005 desk chore 5, §3.4): a string as text; a link;
@@ -35,6 +36,28 @@ function drawn(cell: Cell): ReactNode {
   }
   if ("pill" in cell) return <Pill word={cell.pill} />;
   return <span className="text-neutral-600">{cell.muted}</span>;
+}
+
+/**
+ * A CELL OF LINES (desk chore 8a, the order §4; desk chore 8b, rule 9): the
+ * facts a line each, and beneath them, muted, what qualifies them — the
+ * evidence page's block and its hash, the Settlements tab's clock and its
+ * kind, the Audit tab's subject and its reference. Three tables draw it, so it
+ * is the component's.
+ */
+export function stackedCell(cell: StackedCell): ReactNode {
+  return (
+    <span className="flex flex-col">
+      {cell.lines.map((line, i) => (
+        <span key={`line-${i}`}>{line}</span>
+      ))}
+      {cell.beneath.map((line, i) => (
+        <span key={`beneath-${i}`} className="text-neutral-600">
+          {line}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 /**

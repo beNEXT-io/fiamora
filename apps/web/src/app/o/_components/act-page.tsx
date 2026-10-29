@@ -1,16 +1,28 @@
 import type { ReactNode } from "react";
-import { CaseRecordCard } from "./case-cards";
+import { CaseRecordCard, type RecordRow } from "./case-cards";
 import { PageHeader } from "./page-header";
 import { StatusLine, cancelClass, inputClass, submitClass } from "./shared";
-import { CASE_PAGE_WORDS, ISSUER_WORDS, type CaseRow } from "./words";
+import { ISSUER_WORDS } from "./words";
 
-/** One field of an act page's form (§3.2): a reason from the act's own list, a note with its hint, a hold's hours with its default and ceiling. */
+/**
+ * AN ACT PAGE'S FORM (§3.2; desk chore 8b, §3.5): the hidden fields, and the
+ * fields by act — a select (a case act's reason, the record page's subject),
+ * a note (a case act's, optional; an exception act's and the record page's
+ * detail, required), the attest page's two dates and its finding, a hold's
+ * hours — the one button and *Cancel*.
+ */
 export interface ActPageForm {
   action: (formData: FormData) => Promise<void>;
   /** The hidden fields, every one from the page — never closed over (Framework traps). */
   hidden: Readonly<Record<string, string>>;
-  reasons: readonly { code: string; words: string }[] | null;
-  note: boolean;
+  /** A choice from a list, the first option its prompt, disabled — nothing is chosen by accident. */
+  select: { name: string; prompt: string; options: readonly { value: string; words: string }[] } | null;
+  /** A line of text, its hint the placeholder and the label. */
+  note: { name: string; hint: string; required: boolean; max: number } | null;
+  /** A period: two date inputs, each with its default (§0.7). */
+  dates: { from: { name: string; label: string; value: string }; to: { name: string; label: string; value: string } } | null;
+  /** A text of several lines, its hint the placeholder and the label: the attest page's finding. */
+  text: { name: string; hint: string; max: number } | null;
   hours: { default: number; max: number; hint: string } | null;
   button: string;
   cancelHref: string;
@@ -23,7 +35,8 @@ export interface ActPageForm {
  * answer where one came back, and the form in a controls row: its fields by
  * act, the one button and *Cancel* beside it. The publish, revoke, withdraw
  * and Tokenize pages share it in all but name; the case's four acts are the
- * first to draw it, 8b's three the next.
+ * first to draw it, and the auditor's five the next (desk chore 8b) — the
+ * record page with no record card, the brief giving it none (§3.5).
  *
  * WHAT IS OWED, ON *COMPLETE THE DECISION* (A6; the order §3): no reason, no
  * note — the record, then the lines saying what completing would complete,
@@ -46,7 +59,7 @@ export function ActPage({
   crumb: readonly { text: string; href: string }[] | undefined;
   heading: string;
   sentence: string;
-  record: { title: string; rows: readonly CaseRow[] };
+  record: { title: string; rows: readonly RecordRow[] } | null;
   owed?: readonly string[];
   banner: string | null;
   flash: ReactNode;
@@ -58,7 +71,7 @@ export function ActPage({
       {flash}
       {banner ? <StatusLine>{banner}</StatusLine> : null}
 
-      <CaseRecordCard title={record.title} rows={record.rows} />
+      {record ? <CaseRecordCard title={record.title} rows={record.rows} /> : null}
       {owed && owed.length > 0 ? (
         <div className="flex flex-col gap-1 text-sm">
           {owed.map((line, i) => (
@@ -72,21 +85,49 @@ export function ActPage({
         {Object.entries(form.hidden).map(([name, value]) => (
           <input key={name} type="hidden" name={name} value={value} />
         ))}
-        {form.reasons ? (
+        {form.select ? (
           // THE FIRST OPTION THE PROMPT, DISABLED: nothing is chosen by accident.
-          <select name="reasonCode" required defaultValue="" aria-label={CASE_PAGE_WORDS.reason} className={inputClass}>
+          <select name={form.select.name} required defaultValue="" aria-label={form.select.prompt} className={inputClass}>
             <option value="" disabled>
-              {CASE_PAGE_WORDS.reason}
+              {form.select.prompt}
             </option>
-            {form.reasons.map((reason) => (
-              <option key={reason.code} value={reason.code}>
-                {reason.words}
+            {form.select.options.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.words}
               </option>
             ))}
           </select>
         ) : null}
         {form.note ? (
-          <input name="note" maxLength={1000} aria-label={CASE_PAGE_WORDS.noteHint} placeholder={CASE_PAGE_WORDS.noteHint} className={`${inputClass} w-80`} />
+          <input
+            name={form.note.name}
+            required={form.note.required}
+            maxLength={form.note.max}
+            aria-label={form.note.hint}
+            placeholder={form.note.hint}
+            className={`${inputClass} w-80`}
+          />
+        ) : null}
+        {form.dates ? (
+          <>
+            {[form.dates.from, form.dates.to].map((date) => (
+              <label key={date.name} className="flex items-center gap-2">
+                <span className="text-neutral-600">{date.label}</span>
+                <input type="date" name={date.name} required defaultValue={date.value} className={inputClass} />
+              </label>
+            ))}
+          </>
+        ) : null}
+        {form.text ? (
+          <textarea
+            name={form.text.name}
+            required
+            maxLength={form.text.max}
+            rows={3}
+            aria-label={form.text.hint}
+            placeholder={form.text.hint}
+            className={`${inputClass} w-full`}
+          />
         ) : null}
         {form.hours ? (
           // A5: THE HOURS AND THE HINT THAT SAYS THEM — the button says Hold; the field says how long.

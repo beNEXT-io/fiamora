@@ -37,6 +37,10 @@ import { SRC, code, sourceFiles } from "@/test/source-scan";
  * Settlements tab two cards of tables. Seventeen named boxes in ten files
  * remain, the Audit tab's three among them until desk chore 8b.
  *
+ * DESK CHORE 8b (the order §0.10): the Audit tab's three forms leave the list
+ * — the tab is six cards, and each act a page whose fields are controls by
+ * shape. Fourteen named boxes in nine files remain.
+ *
  * THE LIMIT, SAID: a `className` built at run time — a template, a ternary, a
  * variable other than `cardClass` — is not a literal, and this scan does not
  * see it. The banner's tones are such a variable; a box drawn that way would
@@ -61,7 +65,6 @@ const NOT_CARDS: Record<string, { count: number; why: string }> = {
   "app/o/page.tsx": { count: 4, why: "the chooser, outside the shell — its status line, its link and its two lists" },
   "app/o/[slug]/desk/page.tsx": { count: 1, why: "the awaiting rows — rows of a list, each a line" },
   "app/o/_components/issued-invite-link.tsx": { count: 1, why: "the invite link's box — the Invitations page's mask" },
-  "app/o/_components/audit-tab.tsx": { count: 3, why: "chore 8's — the Audit tab's three forms" },
   // FOUND BY THIS PARSER, MISSED BY THE READING'S SEARCH (cut at forty lines) — and not cards:
   "app/o/[slug]/invitations/page.tsx": { count: 1, why: "the investor invitations' rows — a line each, as the awaiting rows" },
   "app/o/[slug]/assets/[assetId]/orders/[orderId]/page.tsx": { count: 2, why: "the order's page — its verdict's box and its event stream's rows" },

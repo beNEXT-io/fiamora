@@ -6,6 +6,7 @@ import { getSession } from "@/auth";
 import { ChainSeam, type ChainPanelView } from "@/modules/chain";
 import { listRulesets } from "@/modules/compliance";
 import {
+  AUDIT_REFUSALS,
   type AssetTabId,
   ORDER_PAGE_SIZE,
   countOrdersForAsset,
@@ -24,8 +25,7 @@ import {
   resolveAsset,
   tabsFor,
 } from "@/modules/platform";
-import { actOnAudit } from "./actions";
-import { AuditTab } from "../../../_components/audit-tab";
+import { AuditTab, type AuditTabView } from "../../../_components/audit-tab";
 import { ClearFlash } from "../../../_components/clear-flash";
 import { deskAt, entitiesAt, refusalToNull } from "../../../_components/offering-desk";
 import { OfferingsTab } from "../../../_components/offerings-tab";
@@ -35,16 +35,19 @@ import { MediateTab } from "../../../_components/mediate-tab";
 import { SettlementsTab } from "../../../_components/settlements-tab";
 import {
   assetPath,
+  attestPath,
   casePath,
   entitiesPath,
   entityPath,
   evidencePath,
+  exceptionActPath,
   newMarketplacePath,
   newOfferingPath,
   newRulesetPath,
   offeringPath,
   orderPath,
   publishPath,
+  recordExceptionPath,
   refuseSettlementPath,
   rulesetsPath,
   seatsPath,
@@ -57,11 +60,17 @@ import {
   ISSUER_WORDS,
   TABLE_WORDS,
   actMessageOf,
-  auditAttestations,
-  auditLines,
+  attestationCells,
+  attestationsAside,
   auditMessageOf,
   awaitingCells,
+  capTableCard,
   cardLine,
+  coverageCard,
+  evidenceCard,
+  exceptionCells,
+  exceptionHistoryLines,
+  exceptionsAside,
   ghostLabel,
   offeringCells,
   orderCells,
@@ -76,6 +85,7 @@ import {
   type TermsCardView,
   seatsCardLink,
   seatsCardRow,
+  supplyCard,
   tabLabel,
 } from "../../../_components/words";
 
@@ -353,6 +363,29 @@ export default async function AssetPage({
   const here = assetPath(operator.slug, asset.assetId);
   const href = (tab: AssetTabId): string => `${here}?tab=${tab}`;
 
+  // THE AUDIT TAB, FINISHED ON THE SERVER (desk chore 8b, §3.4; rule 19): the four cards and the two tables in the
+  // reader's words — each exception's acts and the two heads' links to their pages, the attestations newest first.
+  const auditTab: AuditTabView | null = !audit
+    ? null
+    : !audit.tokenised
+      ? { tokenised: false }
+      : {
+          tokenised: true,
+          cards: { capTable: capTableCard(audit), supply: supplyCard(audit), coverage: coverageCard(audit), evidence: evidenceCard(audit) },
+          exceptions: {
+            aside: exceptionsAside(audit),
+            rows: audit.exceptions.map((x) => ({ key: x.key, ...exceptionCells(x, audit, (act) => exceptionActPath(operator.slug, asset.assetId, x.key, act)) })),
+            history: exceptionHistoryLines(audit),
+            recordHref: recordExceptionPath(operator.slug, asset.assetId),
+          },
+          attestations: {
+            aside: attestationsAside(attestations.length, attestations[0]?.block ?? null),
+            rows: attestations.map((a) => ({ key: a.id, ...attestationCells(a, `${here}/attestations/${a.id}`, audit.decimals) })),
+            // NO CURSOR, NO BLOCK TO ATTEST AT (§0.4): the gate's sentence beneath the table, and no link.
+            attest: audit.cursor ? { href: attestPath(operator.slug, asset.assetId) } : { refusal: AUDIT_REFUSALS["no-cursor"] },
+          },
+        };
+
   return (
     <main className="flex flex-col gap-4">
 
@@ -466,12 +499,10 @@ export default async function AssetPage({
           aside={mediateAside(queue.openExceptions)}
           rows={queue.rows.map((row) => ({ key: row.settlementId, ...queueCells(row, now, casePath(operator.slug, asset.assetId, row.settlementId)) }))}
         />
-      ) : audit ? (
-        <AuditTab
-          lines={auditLines(audit, now)}
-          attestations={auditAttestations(audit, attestations, now, (id) => `${here}/attestations/${id}`)}
-          target={{ action: actOnAudit, slug: operator.slug, assetId: asset.assetId }}
-        />
+      ) : auditTab ? (
+        // THE AUDIT TAB (desk chore 8b, §3.4): four cards that state their result, the exceptions and attestations as
+        // tables; no form — every auditor's act a page of its own.
+        <AuditTab view={auditTab} />
       ) : null}
     </main>
   );
