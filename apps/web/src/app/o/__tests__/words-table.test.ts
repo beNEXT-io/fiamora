@@ -69,6 +69,7 @@ import {
   actMessageOf,
   actRecordRows,
   actSentence,
+  auditFileSections,
   auditMessageOf,
   caseActs,
   coverageDecisionCell,
@@ -2145,19 +2146,19 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
     expect(one.aside).toEqual({ text: "1 of 1 carries its decision", tone: "muted" });
     expect(lines(rowOf(one, "settled"))).toEqual(["plain:1 — it carries the decision that signed it"]);
     expect(one.disclosures.map((d) => d.summary)).toEqual(["Show the one settled"]);
-    const none = coverageCard(auditView());
+    const none = coverageCard(auditView(), CASE_HREF);
     expect(none.aside).toEqual({ text: "none settled yet", tone: "muted" });
     expect(lines(rowOf(none, "settled"))).toEqual(["plain:none yet"]);
     expect(none.disclosures).toEqual([]);
   });
 
   it("coverageCard — the uncovered counted in amber; the settled row's counts", () => {
-    const some = coverageCard(auditView({ coverage: { settled: 3, covered: 2, rows: [coverageRow(1), coverageRow(2), coverageRow(3, false)] } }));
+    const some = coverageCard(auditView({ coverage: { settled: 3, covered: 2, rows: [coverageRow(1), coverageRow(2), coverageRow(3, false)] } }), CASE_HREF);
     expect(some.aside).toEqual({ text: "1 of 3 settled without a recorded decision", tone: "amber" });
     expect(lines(rowOf(some, "settled"))).toEqual(["plain:3 — 2 carry the decision that signed them"]);
-    const oneOfTwo = coverageCard(auditView({ coverage: { settled: 2, covered: 1, rows: [coverageRow(1), coverageRow(2, false)] } }));
+    const oneOfTwo = coverageCard(auditView({ coverage: { settled: 2, covered: 1, rows: [coverageRow(1), coverageRow(2, false)] } }), CASE_HREF);
     expect(lines(rowOf(oneOfTwo, "settled"))).toEqual(["plain:2 — 1 carries the decision that signed it"]);
-    const none = coverageCard(auditView({ coverage: { settled: 3, covered: 0, rows: [coverageRow(1, false), coverageRow(2, false), coverageRow(3, false)] } }));
+    const none = coverageCard(auditView({ coverage: { settled: 3, covered: 0, rows: [coverageRow(1, false), coverageRow(2, false), coverageRow(3, false)] } }), CASE_HREF);
     expect(none.aside).toEqual({ text: "3 of 3 settled without a recorded decision", tone: "amber" });
     expect(lines(rowOf(none, "settled"))).toEqual(["plain:3 — none carries the decision that signed them"]);
   });
@@ -2173,7 +2174,7 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
       "amber:2 — 1 revert completed, 1 not",
     ],
   ] as const)("coverageCard — the refusals row: %s", (_, refusals, expected) => {
-    expect(lines(rowOf(coverageCard(auditView({ refusals: [...refusals] })), "refusals"))).toEqual([expected]);
+    expect(lines(rowOf(coverageCard(auditView({ refusals: [...refusals] }), CASE_HREF), "refusals"))).toEqual([expected]);
   });
 
   it("coverageCard — the refusals behind their disclosure: each side without its prefix (A5); a refusal that owed none says so in Sender, Receiver empty", () => {
@@ -2188,6 +2189,7 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
           refusal("completed", [{ side: "sender", revert: "completed", job: null }], 3),
         ],
       }),
+      CASE_HREF,
     );
     const refusals = card.disclosures.find((d) => d.summary === "Show the refusals");
     expect(refusals?.columns).toEqual(["Tokens", "Reference", "Sender", "Receiver"]);
@@ -2455,6 +2457,17 @@ describe("desk chore 8c — the words the one tab, the Desk and the Audit pass w
 
   it("NOTHING_OF_OURS — an absent side's words", () => {
     expect(NOTHING_OF_OURS).toBe("nothing of ours");
+  });
+
+  it("the attestation file keeps its own spelling — its cap table's two block sentences unseparated, where the card's have num's (§3.5; ruling 6.6; found by commit 5's M19)", () => {
+    const capOf = (view: Tokenised) => auditFileSections(view, DC8B_NOW).find((section) => section.heading === "Cap table")?.lines ?? [];
+    // AT THE CURSOR: the file's checks line, as W2 wrote it, byte for byte — and the card's, beside it, with separators.
+    expect(capOf(auditView())).toContain("the checks below are at the cursor, block 26419848 — a settlement's state is current, not historical");
+    // ABOVE THE CURSOR: the projection's refusal, as W2 wrote it.
+    expect(capOf(auditView({ capTable: { kind: "refused", reason: "above-cursor", requested: 30_000_000n } }))).toEqual([
+      "block 30000000 is above the projection's cursor, block 26419848 — the projection cannot answer past what it has read",
+      "the checks below are at the cursor, block 26419848 — a settlement's state is current, not historical",
+    ]);
   });
 
   it("the attested banner — the block through num's separators; the file keeps its own spelling (§3.5; ruling 6.6)", () => {

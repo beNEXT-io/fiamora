@@ -1,9 +1,17 @@
 import type { ReactNode } from "react";
 import { Card, RecordList } from "./shared";
 import { Pill } from "./pill";
-import { Table, stackedCell, type TableColumn } from "./table";
+import { Table, stackedCell, type Cell, type TableColumn } from "./table";
 import { Toned } from "./toned";
-import { AUDIT_CARD_WORDS, type AttestationRowView, type AuditCardView, type AuditRow, type ExceptionRowView, type ToneLine } from "./words";
+import {
+  AUDIT_CARD_WORDS,
+  type AttestationRowView,
+  type AuditCardView,
+  type AuditCell,
+  type AuditRow,
+  type ExceptionRowView,
+  type ToneLine,
+} from "./words";
 
 /**
  * THE AUDIT TAB'S CARDS (SPEC-0005 desk chore 8b, §3.4; ruling 6.5): each
@@ -27,6 +35,19 @@ function valueOf(row: AuditRow): ReactNode {
   );
 }
 
+/**
+ * A DISCLOSURE'S CELL, BY ITS KIND (desk chore 8c, §3.5; rulings 6.1, 6.6): a
+ * fact, or a link — the Reference opening its case — as the table draws them;
+ * a toned line in its tone (an uncovered decision amber, an absent side
+ * muted); the stacked Decision cell through `stackedCell`, the one stacked cell
+ * (rule 9).
+ */
+function disclosureCell(cell: AuditCell): Cell {
+  if (typeof cell === "string" || "href" in cell) return cell;
+  if ("tone" in cell) return <Toned line={cell} />;
+  return stackedCell(cell);
+}
+
 /** A DISCLOSURE'S SUMMARY, in a link's style: a word a person clicks, with no script behind it. */
 const SUMMARY = "cursor-pointer text-neutral-900 underline underline-offset-4";
 
@@ -48,7 +69,7 @@ export function AuditCard({ card }: { card: AuditCardView }): ReactNode {
       {card.disclosures.map((d) => (
         <details key={d.summary}>
           <summary className={SUMMARY}>{d.summary}</summary>
-          <Table cols={d.columns.map((label) => ({ label, width: DISCLOSURE_WIDTHS[label] }))} rows={d.rows.map((r) => ({ key: r.key, cells: [...r.cells] }))} />
+          <Table cols={d.columns.map((label) => ({ label, width: DISCLOSURE_WIDTHS[label] }))} rows={d.rows.map((r) => ({ key: r.key, cells: r.cells.map(disclosureCell) }))} />
         </details>
       ))}
     </Card>
@@ -71,7 +92,10 @@ const EXCEPTION_COLUMNS: readonly TableColumn[] = AUDIT_CARD_WORDS.exceptionsCol
   width: [undefined, "157px", "136px", "172px", "107px"][i],
 }));
 
-/** THE EXCEPTIONS CARD (§3.4): the count by status as the aside; the table; the keys no longer raised beneath it, muted; *Record an exception* in the head. */
+/**
+ * THE EXCEPTIONS CARD (§3.4): the count by status as the aside; the table; the keys no longer raised beneath it, muted;
+ * *Record an exception* in the head. A settlement's subject a link to its case (desk chore 8c, §4; ruling 6.1).
+ */
 export function ExceptionsCard({
   aside,
   rows,
@@ -101,7 +125,13 @@ export function ExceptionsCard({
           key: x.key,
           cells: [
             x.finding,
-            stackedCell(x.settlement),
+            x.settlementHref ? (
+              <a key="settlement" href={x.settlementHref} className="underline underline-offset-4">
+                {stackedCell(x.settlement)}
+              </a>
+            ) : (
+              stackedCell(x.settlement)
+            ),
             <span key="state" className="flex flex-col items-start gap-1">
               <Pill word={x.state.pill} />
               {x.state.lines.map((line, i) => (

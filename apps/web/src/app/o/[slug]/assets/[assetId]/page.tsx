@@ -356,6 +356,9 @@ export default async function AssetPage({
   const here = assetPath(operator.slug, asset.assetId);
   const href = (tab: AssetTabId): string => `${here}?tab=${tab}`;
 
+  /** A settlement's case beneath this asset — the page the Audit tab's references open (desk chore 8c, §4). */
+  const caseOf = (settlementId: string): string => casePath(operator.slug, asset.assetId, settlementId);
+
   // THE AUDIT TAB, FINISHED ON THE SERVER (desk chore 8b, §3.4; rule 19): the four cards and the two tables in the
   // reader's words — each exception's acts and the two heads' links to their pages, the attestations newest first.
   const auditTab: AuditTabView | null = !audit
@@ -364,10 +367,14 @@ export default async function AssetPage({
       ? { tokenised: false }
       : {
           tokenised: true,
-          cards: { capTable: capTableCard(audit), supply: supplyCard(audit), coverage: coverageCard(audit), evidence: evidenceCard(audit) },
+          // THE TWO REFERENCES OPEN THE CASE (desk chore 8c, §4; ruling 6.1): the coverage table's and the exceptions'.
+          cards: { capTable: capTableCard(audit), supply: supplyCard(audit), coverage: coverageCard(audit, caseOf), evidence: evidenceCard(audit) },
           exceptions: {
             aside: exceptionsAside(audit),
-            rows: audit.exceptions.map((x) => ({ key: x.key, ...exceptionCells(x, audit, (act) => exceptionActPath(operator.slug, asset.assetId, x.key, act)) })),
+            rows: audit.exceptions.map((x) => ({
+              key: x.key,
+              ...exceptionCells(x, audit, (act) => exceptionActPath(operator.slug, asset.assetId, x.key, act), caseOf),
+            })),
             history: exceptionHistoryLines(audit),
             recordHref: recordExceptionPath(operator.slug, asset.assetId),
           },

@@ -228,7 +228,12 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
       clock(rows[0]!.created_at),
       "Explain Close",
     ]);
-    expect(hrefsOf(row?.html ?? "")).toEqual([exceptionActAt(D, done.key, "explain"), exceptionActAt(D, done.key, "close")]);
+    // DESK CHORE 8c (§4; ruling 6.1): THE SUBJECT OPENS ITS CASE — the settlement's page, read-only for the auditor — before the acts.
+    expect(hrefsOf(row?.html ?? "")).toEqual([
+      `${assetAt(D)}/cases/${W.settlements.sD1.id}`,
+      exceptionActAt(D, done.key, "explain"),
+      exceptionActAt(D, done.key, "close"),
+    ]);
   });
 
   it("the diff, at a chosen block, is not shown — a historical read is not a comparison (ruling 14)", async () => {

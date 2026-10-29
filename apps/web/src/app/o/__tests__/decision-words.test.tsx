@@ -426,10 +426,12 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
         .find((block) => summary.test(block.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? ""));
       return tableOf(opened ?? "")?.rows.map((row) => row.cells) ?? [];
     };
+    // DESK CHORE 8c (§3.5; ruling 6.6; a decoy commit 1 missed, re-aimed at commit 5): THE DECISION STACKED — who and the
+    // verdict, the action and the reason beneath (the cell's two lines read as one by the table's reader).
     expect(disclosed(/^Show the (?:one|[\d,]+) settled$/)).toContainEqual([
       "40",
       truncate(S.sAffirmed.ref),
-      `decided by Priya P. (DECIDE_SETTLEMENT · allowed) — ${D.offerings.required.name} requires a mediator`,
+      `Priya P. · allowed DECIDE_SETTLEMENT — ${D.offerings.required.name} requires a mediator`,
     ]);
     expect(disclosed(/^Show the refusals$/)).toContainEqual(["60", truncate(S.sRefused.ref), "revert completed", "revert completed"]);
   });

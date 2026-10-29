@@ -1321,16 +1321,25 @@ const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 /** A holder as the audit names it: by name, or by key where the platform cannot name it. */
 const holderName = (h: AuditHolder) => (h.party.kind === "unknown" ? `a holder known only by key ${truncate(h.accountKey)}` : h.party.name);
 
+/**
+ * A BLOCK AS EACH READER SPELLS IT (desk chore 8c, §3.5; ruling 6.6): the card
+ * through `num`'s separators, as every aside has them; the attestation file
+ * in its own spelling, a record whose format is its own (`String`). The
+ * sentences below take it, so one function has two callers (rule 9) —
+ * `sinceWords`' formatter the precedent.
+ */
+type BlockSpelling = (block: bigint) => string;
+
 /** WHERE THE CHECKS ARE (C3; addendum 1, A1): at the cursor's block, or the register whole where none is recorded — the tree's two spellings. */
-function checksAtWords(cursor: { block: bigint } | null): string {
+function checksAtWords(cursor: { block: bigint } | null, block: BlockSpelling): string {
   return cursor
-    ? `the checks below are at the cursor, block ${cursor.block.toString()} — a settlement's state is current, not historical`
+    ? `the checks below are at the cursor, block ${block(cursor.block)} — a settlement's state is current, not historical`
     : AUDIT_WORDS.checksWhole;
 }
 
 /** A block asked above the cursor, refused in the projection's words (C3). */
-function capRefusalWords(requested: bigint, cursor: { block: bigint }): string {
-  return `block ${requested.toString()} is above the projection's cursor, block ${cursor.block.toString()} — the projection cannot answer past what it has read`;
+function capRefusalWords(requested: bigint, cursor: { block: bigint }, block: BlockSpelling): string {
+  return `block ${block(requested)} is above the projection's cursor, block ${block(cursor.block)} — the projection cannot answer past what it has read`;
 }
 
 /** THE DECISION A SETTLED SETTLEMENT CARRIES, NAMED FOR WHAT IT WAS (C3; W1) — or which conjunct of coverage it lacks. */
@@ -1355,8 +1364,15 @@ function coverageDecision(row: AuditCoverageRow): string {
  * `coverageDecision`.
  */
 export function coverageDecisionCell(row: AuditCoverageRow): StackedCell | ToneLine {
-  void row;
-  throw new Error("arrives at commit 5");
+  const decision = row.decision;
+  if (row.covered && decision) {
+    if (row.kind === "settlement-time") return { lines: ["at settlement time · allowed"], beneath: [`${decision.action} — the operator's recovery`] };
+    if (row.kind === "level-1") return { lines: ["level 1 · allowed"], beneath: [`${decision.action} — affirmed against the order-time verdict`] };
+    if (row.kind === "person") return { lines: [`${row.decidedBy} · allowed`], beneath: [`${decision.action} — ${row.offering} requires a mediator`] };
+    return { lines: ["allowed"], beneath: [decision.action] };
+  }
+  // UNCOVERED (A3): the file's own sentence, one line, amber — the rows that make the card's aside amber.
+  return { text: coverageDecision(row), tone: "amber" };
 }
 
 /** An absent side of a refusal — no party of ours on it (desk chore 8c, §3.5): muted, never an empty cell. */
@@ -1492,14 +1508,15 @@ function auditLinesFor(view: AuditView, now: Date, withDiff: boolean): AuditLine
   const tokens = (amount: bigint) => `${fmt(amount)} token${plural(amount)}`;
   const ref = auditRef;
   const cursor = view.cursor;
-  const checksAt = checksAtWords(cursor);
+  // THE FILE'S SPELLING (desk chore 8c, §3.5): the attestation keeps its own; the card's separators are the card's.
+  const checksAt = checksAtWords(cursor, String);
 
   // THE CAP TABLE, at its block.
   const cap: string[] = [];
   const table = view.capTable;
   if (table.kind === "refused") {
     cap.push(
-      table.reason === "above-cursor" && cursor ? capRefusalWords(table.requested, cursor) : AUDIT_WORDS.noCursor,
+      table.reason === "above-cursor" && cursor ? capRefusalWords(table.requested, cursor, String) : AUDIT_WORDS.noCursor,
       checksAt,
     );
   } else {
@@ -1632,7 +1649,8 @@ export type AuditMessage = keyof typeof AUDIT_MESSAGES;
 export function auditMessageOf(value: string | undefined, attested: AttestationLine | null): string | null {
   if (value === undefined || !Object.hasOwn(AUDIT_MESSAGES, value)) return null;
   if ((AUDIT_FORM_ANSWERS as readonly string[]).includes(value)) return null;
-  if (value === "attested" && attested) return `attested at block ${attested.block.toString()} — a new attestation never edits an old one`;
+  // THE BLOCK THROUGH `num` (desk chore 8c, §3.5): a sentence on the page, as every aside's block is.
+  if (value === "attested" && attested) return `attested at block ${num(attested.block)} — a new attestation never edits an old one`;
   return AUDIT_MESSAGES[value as AuditMessage];
 }
 
@@ -2786,11 +2804,18 @@ export interface AuditRow {
   lines: readonly ToneLine[];
 }
 
+/**
+ * A disclosure table's cell (desk chore 8c, §3.5): a fact; a toned line (an
+ * uncovered decision amber, an absent side muted); the stacked Decision cell;
+ * or a link — the Reference opening its case (ruling 6.1).
+ */
+export type AuditCell = string | ToneLine | StackedCell | { text: string; href: string };
+
 /** A native disclosure inside a card (§3.4; ruling 6.5; A2): its summary's words and the table it opens. */
 export interface AuditDisclosure {
   summary: string;
   columns: readonly string[];
-  rows: readonly { key: string; cells: readonly string[] }[];
+  rows: readonly { key: string; cells: readonly AuditCell[] }[];
 }
 
 /** One of the four cards (§3.4): its title, its result as the aside, its rows, its disclosures. */
@@ -2830,10 +2855,10 @@ export function capTableCard(view: TokenisedAudit): AuditCardView {
   const fmt = tokenFigure(view.decimals);
   const table = view.capTable;
   const title = AUDIT_CARD_WORDS.cards.capTable;
-  const checks = auditRow(k.checks, checksAtWords(view.cursor));
+  const checks = auditRow(k.checks, checksAtWords(view.cursor, num));
   if (table.kind === "refused") {
     const aside =
-      table.reason === "above-cursor" && view.cursor ? said(capRefusalWords(table.requested, view.cursor), "muted") : said(AUDIT_WORDS.noCursor, "amber");
+      table.reason === "above-cursor" && view.cursor ? said(capRefusalWords(table.requested, view.cursor, num), "muted") : said(AUDIT_WORDS.noCursor, "amber");
     return { title, aside, rows: [checks], disclosures: [] };
   }
   const atCursor = table.basis === "cursor";
@@ -2894,26 +2919,39 @@ function refusalsWords(refusals: readonly AuditRefusalRow[]): string {
 }
 
 /**
+ * VERDICT COVERAGE'S RESULT, ITS ASIDE (§3.4; A2): the count — `8 of 8 carry
+ * their decision` muted, or the uncovered in amber. Lifted out of
+ * `coverageCard` by desk chore 8c (rule 9) so the attest page's record reads
+ * the one maker without the card's case links.
+ */
+function coverageAside(view: TokenisedAudit): ToneLine {
+  const { settled, covered } = view.coverage;
+  const uncovered = settled - covered;
+  return settled === 0
+    ? said(AUDIT_WORDS.noSettled, "muted")
+    : uncovered === 0
+      ? said(`${num(covered)} of ${num(settled)} ${covered === 1 ? "carries its" : "carry their"} decision`, "muted")
+      : said(`${num(uncovered)} of ${num(settled)} settled without a recorded decision`, "amber");
+}
+
+/**
  * VERDICT COVERAGE (§3.4; addendum 1, A2, A5): the aside the count — `8 of 8
  * carry their decision` muted, or the uncovered in amber; the settled and the
  * refusals as rows, the refusals amber where a revert is not completed (not
  * where one is in progress — moving, not stuck); and behind the two
  * disclosures, the settled table and the refusals', each side in its column
- * without its name, a refusal that owed none saying so in Sender with Receiver
- * empty (ruling 36's shape). No disclosure where there is nothing to open.
+ * without its name, a refusal that owed none saying so in Sender (ruling 36's
+ * shape). No disclosure where there is nothing to open. DESK CHORE 8c (§3.5;
+ * rulings 6.1, 6.6): the settled table's Reference a link to its case, its
+ * Decision stacked (`coverageDecisionCell`), the uncovered amber; an absent
+ * side `nothing of ours`, muted — never an empty cell.
  */
-export function coverageCard(view: TokenisedAudit, caseHref?: (settlementId: string) => string): AuditCardView {
-  void caseHref;
+export function coverageCard(view: TokenisedAudit, caseHref: (settlementId: string) => string): AuditCardView {
   const k = AUDIT_CARD_WORDS.keys;
   const fmt = tokenFigure(view.decimals);
   const { settled, covered, rows } = view.coverage;
   const uncovered = settled - covered;
-  const aside =
-    settled === 0
-      ? said(AUDIT_WORDS.noSettled, "muted")
-      : uncovered === 0
-        ? said(`${num(covered)} of ${num(settled)} ${covered === 1 ? "carries its" : "carry their"} decision`, "muted")
-        : said(`${num(uncovered)} of ${num(settled)} settled without a recorded decision`, "amber");
+  const aside = coverageAside(view);
   const settledWords =
     settled === 0
       ? AUDIT_CARD_WORDS.none
@@ -2926,20 +2964,23 @@ export function coverageCard(view: TokenisedAudit, caseHref?: (settlementId: str
     disclosures.push({
       summary: rows.length === 1 ? "Show the one settled" : `Show the ${num(rows.length)} settled`,
       columns: AUDIT_CARD_WORDS.coverageColumns,
-      rows: rows.map((r) => ({ key: r.settlementId, cells: [fmt(r.tokens), auditRef(r.settlementRef), coverageDecision(r)] })),
+      rows: rows.map((r) => ({
+        key: r.settlementId,
+        cells: [fmt(r.tokens), { text: auditRef(r.settlementRef), href: caseHref(r.settlementId) }, coverageDecisionCell(r)],
+      })),
     });
   }
   if (refusals.length > 0) {
-    const side = (r: AuditRefusalRow, which: RevertSide) => {
+    const side = (r: AuditRefusalRow, which: RevertSide): AuditCell => {
       const x = r.sides.find((s) => s.side === which);
-      return x ? revertSideWords(x) : "";
+      return x ? revertSideWords(x) : said(NOTHING_OF_OURS, "muted");
     };
     disclosures.push({
       summary: AUDIT_CARD_WORDS.showRefusals,
       columns: AUDIT_CARD_WORDS.refusalsColumns,
       rows: refusals.map((r) => ({
         key: r.settlementId,
-        // A REFUSAL THAT OWED NONE carries no side (the platform's `sides`: none where nothing of ours was affirmed), so its Receiver is empty by itself.
+        // A REFUSAL THAT OWED NONE carries no side (the platform's `sides`: none where nothing of ours was affirmed): its Sender says so, its Receiver `nothing of ours`.
         cells: [fmt(r.tokens), auditRef(r.settlementRef), r.revert === "not-owed" ? NO_REVERT_OWED : side(r, "sender"), side(r, "receiver")],
       })),
     });
@@ -3006,16 +3047,16 @@ export function exceptionCells(
   x: AuditException,
   view: TokenisedAudit,
   actHref: (act: ExceptionActName) => string,
-  caseHref?: (settlementId: string) => string,
+  caseHref: (settlementId: string) => string,
 ): ExceptionRowView {
-  void caseHref;
   const facts = auditFacts(view);
   const last = latestOf(x.history);
   const act = last ? exceptionActOf(last) : null;
   return {
     finding: x.detail.kind === "finding" ? facts.detail(x) : `${x.kind} · ${facts.detail(x)}`,
     settlement: facts.subjectStacked(x),
-    settlementHref: null,
+    // A SETTLEMENT'S SUBJECT OPENS ITS CASE (desk chore 8c, §4; ruling 6.1); the asset and a holder are no case.
+    settlementHref: x.settlementId ? caseHref(x.settlementId) : null,
     state: {
       pill: x.status,
       lines: x.latest ? [`by ${x.latest.by} (auditor)`] : [],
@@ -3167,7 +3208,7 @@ export function attestRecordRows(view: TokenisedAudit, now: Date): readonly Audi
     auditRow("cursor", cursor ? `at block ${num(cursor.block)} — the projection's cursor, ${ageWords(cursor.at, now)} ago` : said(AUDIT_REFUSALS["no-cursor"], "amber")),
     auditRow("cap table", capTableCard(view).aside),
     auditRow("supply", supplyCard(view).aside),
-    auditRow("coverage", coverageCard(view).aside),
+    auditRow("coverage", coverageAside(view)),
     auditRow("evidence", evidenceCard(view).aside),
   ];
 }
