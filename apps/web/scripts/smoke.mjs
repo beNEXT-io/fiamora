@@ -3060,7 +3060,16 @@ try {
         assert(says(chainEvidence, "No extrinsics recorded yet. Rows appear as each confirms."), `${chainEvidenceUrl} does not say no burst is recorded`);
         log("on chain: the On chain card's four rows and the link to the evidence; the evidence page's heading and cards (desk chore 7)");
 
-        const auditUrl = `/o/${operator.slug}/assets/${assetId}?tab=audit`;
+        // DESK CHORE 8b (§3.4, §3.5; addendum 1): THE TAB IS SIX CARDS AND NO FORM, and every auditor's act is a page of
+        // its own — reached by the link the tab draws, posted from the page's own markup, answered where §0.6 sends it.
+        const assetBase = `/o/${operator.slug}/assets/${assetId}`;
+        const auditUrl = `${assetBase}?tab=audit`;
+        const recordUrl = `${assetBase}/exceptions/new`;
+        const attestUrl = `${assetBase}/attestations/new`;
+        /** An exception's act page: the key encoded once, as the tab's links spell it (§10.2). */
+        const exceptionActUrl = (key, act) => `${assetBase}/exceptions/${encodeURIComponent(key)}/${act}`;
+        /** Where every success and every gate's refusal lands (§0.6): the Audit tab, its key first. */
+        const onTab = (msg) => `${assetBase}?msg=${msg}&tab=audit`;
         /** The page at an address, read as the auditor — and every form on it under the guard. */
         const readAudit = async (url) => {
           const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie } });
@@ -3070,66 +3079,109 @@ try {
           return html;
         };
         let audit = await readAudit(auditUrl);
-        assert(audit.includes('name="act" value="record"'), "the Audit tab offered no form to record a finding");
-        assert(audit.includes('name="act" value="attest"'), "the Audit tab offered no form to attest, with a cursor to attest at");
-        log("✓ the Audit tab offers the auditor's forms, and they carry their action id");
+        for (const title of ["Cap table", "Supply check", "Verdict coverage", "Evidence", "Exceptions", "Attestations"]) {
+          assert(audit.includes(`<section aria-label="${title}"`), `the Audit tab has no ${title} card`);
+        }
+        assert(!audit.includes('name="act"'), "the Audit tab still carries an auditor's form — every act is a page of its own (rule 2)");
+        assert(audit.includes(`href="${recordUrl}"`), "the Exceptions card does not link the record page");
+        assert(audit.includes(`href="${attestUrl}"`), "the Attestations card does not link the attest page, with a cursor to attest at");
+        log("✓ the Audit tab: six cards and no form — Record an exception and Attest are links to their pages (desk chore 8b)");
 
-        // A FINDING ON THE REFERRED CASE, recorded as a person records one: the subject chosen, the detail typed.
-        const recorded = await submitForm(
-          audit,
-          cookie,
-          { subject: `settlement:${planted.id}`, note: "smoke: the counterparty is new to this asset" },
-          auditUrl,
-          { near: 'name="act" value="record"' },
-        );
-        assert(recorded.location === `${auditUrl}&msg=recorded`, `recording a finding redirected to ${recorded.location}`);
+        // A FINDING ON THE REFERRED CASE, recorded through its page as a person records one: the subject chosen, the detail typed.
+        let page = await readAudit(recordUrl);
+        assert(page.includes(`value="settlement:${planted.id}"`), "the record page does not offer the referred case as a subject");
+        const recorded = await submitForm(page, cookie, { subject: `settlement:${planted.id}`, note: "smoke: the counterparty is new to this asset" }, recordUrl, {
+          near: 'name="act" value="record"',
+        });
+        assert(recorded.location === onTab("recorded"), `recording a finding redirected to ${recorded.location}`);
         const [finding] = await sql(`select id, key from exceptions where settlement_id = $1 and kind = 'finding'`, [planted.id]);
         assert(finding && finding.key === `finding:${finding.id}`, `the finding recorded is not keyed by its own row: ${JSON.stringify(finding)}`);
         audit = await readAudit(recorded.location);
-        assert(says(audit, "exception recorded — open until you explain or close it"), "the page did not answer the finding in its own sentence");
+        assert(says(audit, "exception recorded — open until you explain or close it"), "the tab did not answer the finding in its own sentence");
 
-        // EXPLAINED, CLOSED, REOPENED — each through the form its status renders,
-        // chosen by its act AND its key: the tab carries every exception's forms.
+        // EXPLAINED, CLOSED, REOPENED — each through its page, reached by the link the finding's row draws.
         for (const [act, lands, status] of [
           ["explain", "explained", "explained"],
           ["close", "closed", "closed"],
           ["reopen", "reopened", "open"],
         ]) {
-          const done = await submitForm(audit, cookie, { note: `smoke: ${lands}` }, auditUrl, {
-            near: `name="act" value="${act}"/><input type="hidden" name="key" value="${finding.key}"`,
-          });
-          assert(done.location === `${auditUrl}&msg=${lands}`, `${act} on the finding redirected to ${done.location}`);
+          const actUrl = exceptionActUrl(finding.key, act);
+          assert(audit.includes(`href="${actUrl}"`), `the finding's row does not link its ${act} page`);
+          page = await readAudit(actUrl);
+          const done = await submitForm(page, cookie, { note: `smoke: ${lands}` }, actUrl, { near: `name="act" value="${act}"` });
+          assert(done.location === onTab(lands), `${act} on the finding redirected to ${done.location}`);
           const [latest] = await sql(`select status from exceptions where key = $1 order by created_at desc, id desc limit 1`, [finding.key]);
           assert(latest?.status === status, `${act} left the finding ${latest?.status}, not ${status}`);
           audit = await readAudit(done.location);
         }
         const [{ n: findingRows }] = await sql(`select count(*)::int as n from exceptions where key = $1`, [finding.key]);
         assert(findingRows === 4, `the finding carries ${findingRows} rows — four acts are four rows, never an edit`);
-        log("✓ a finding is recorded, explained, closed and reopened through its forms — a row each, never an edit");
+        log("✓ a finding is recorded, explained, closed and reopened, each through its page — a row each, never an edit");
 
-        // THE ATTESTATION, through its form: the page says its block, and its file is the stored bytes.
+        // THE DEEPEST KEY THROUGH THE REAL ROUTE (§0.5): two colons, the most `exceptionKey` spells
+        // (`evidence:⟨settlement⟩:⟨step⟩`). The run's asset raises none — its settlement carries no legs, so its keys are
+        // the supply's and the finding's, one colon each — so one is HELD: an explanation staged as the owner on a gap the
+        // checks do not raise, which the act page admits by its newest row (addendum 1, §B). Its address built as the
+        // tab's links build it (the history beneath the table carries none, A3), opened through Next's own segment
+        // decoding, and posted through the page.
+        const heldKey = `evidence:${planted.id}:receiver_claim`;
+        await sql(
+          `insert into exceptions (tenant_id, asset_id, key, kind, settlement_id, status, note, seat_id, user_id)
+           select s.tenant_id, s.asset_id, $3, 'evidence', $4, 'explained', 'smoke: a held key', s.id, s.user_id
+             from seats s join users u on u.id = s.user_id
+            where s.asset_id = $1 and u.email = $2 and s.role = 'auditor' and s.revoked_at is null`,
+          [assetId, email, heldKey, planted.id],
+        );
+        audit = await readAudit(auditUrl);
+        assert(says(audit, `${heldKey} · explained by `), "the held key is not beneath the Exceptions table as history");
+        const heldUrl = exceptionActUrl(heldKey, "close");
+        assert(heldUrl.split("%3A").length === 3, `${heldUrl} does not carry a two-colon key encoded once`);
+        page = await readAudit(heldUrl);
+        assert(page.includes(`name="key" value="${heldKey}"`), `${heldUrl} does not carry its key, decoded once`);
+        const closedHeld = await submitForm(page, cookie, { note: "smoke: closed through its page" }, heldUrl, { near: 'name="act" value="close"' });
+        assert(closedHeld.location === onTab("closed"), `closing the held key redirected to ${closedHeld.location}`);
+        const [heldLatest] = await sql(`select status from exceptions where key = $1 order by created_at desc, id desc limit 1`, [heldKey]);
+        assert(heldLatest?.status === "closed", `closing the held key left it ${heldLatest?.status}`);
+        audit = await readAudit(closedHeld.location);
+        // AN ACT OFF THE CLOSED LIST, AND ONE THE STATUS DOES NOT ADMIT (§0.5): each the one 404.
+        for (const [url, why] of [
+          [exceptionActUrl(finding.key, "bless"), "an act off the closed list"],
+          [exceptionActUrl(finding.key, "reopen"), "reopen on an open exception"],
+        ]) {
+          const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie }, redirect: "manual" });
+          const html = await response.text();
+          assert(response.status === 404, `${url} answered ${response.status} for ${why}`);
+          // [source: a 404] Its one sentence lives in the payload alone under `next dev`.
+          assert(sourceSays(html, noSeatHere), `${url} did not say its one sentence for ${why}`);
+        }
+        log("✓ a held two-colon key closed through the real route, decoded once; an act off the list and one its status refuses, each the one 404");
+
+        // THE ATTESTATION, through its page: the period's defaults sent as the page drew them — a person keeps them.
+        page = await readAudit(attestUrl);
         const today = new Date().toISOString().slice(0, 10);
-        const attested = await submitForm(audit, cookie, { periodFrom: today, periodTo: today, finding: "smoke: one finding, reopened" }, auditUrl, {
+        const period = { periodFrom: inputValueOf(page, "periodFrom"), periodTo: inputValueOf(page, "periodTo") };
+        assert(period.periodTo === today && /^\d{4}-\d{2}-\d{2}$/.test(period.periodFrom ?? ""), `the attest page's period defaults read ${JSON.stringify(period)}`);
+        const attested = await submitForm(page, cookie, { ...period, finding: "smoke: one finding, reopened" }, attestUrl, {
           near: 'name="act" value="attest"',
         });
         const attestationId = attested.location.match(/&attestation=([0-9a-f-]{36})$/)?.[1];
-        assert(
-          attestationId && attested.location === `${auditUrl}&msg=attested&attestation=${attestationId}`,
-          `attesting redirected to ${attested.location}`,
-        );
+        assert(attestationId && attested.location === `${onTab("attested")}&attestation=${attestationId}`, `attesting redirected to ${attested.location}`);
         const [row] = await sql(`select block::text as block, document, document_sha256 from attestations where id = $1`, [attestationId]);
         assert(row && createHash("sha256").update(row.document, "utf8").digest("hex") === row.document_sha256, "the stored sum is not the sum of the stored document");
         audit = await readAudit(attested.location);
-        assert(says(audit, `attested at block ${row.block} — a new attestation never edits an old one`), "the page did not say the attestation's block");
-        const file = await fetch(`${ORIGIN}/o/${operator.slug}/assets/${assetId}/attestations/${attestationId}`, { headers: { cookie } });
+        assert(says(audit, `attested at block ${row.block} — a new attestation never edits an old one`), "the tab did not say the attestation's block");
+        // THE ATTESTATIONS TABLE (A4): the file linked, the full sum the cell's title.
+        assert(audit.includes(`href="${assetBase}/attestations/${attestationId}"`), "the attestation's row does not link its file");
+        assert(audit.includes(`title="${row.document_sha256}"`), "the attestation's row does not carry its full sum");
+        const file = await fetch(`${ORIGIN}${assetBase}/attestations/${attestationId}`, { headers: { cookie } });
         assert(file.status === 200, `the attestation's file returned ${file.status}`);
         assert((await file.text()) === row.document, "the attestation's file is not its stored document, byte for byte");
         assert(
           (file.headers.get("content-disposition") ?? "").startsWith('attachment; filename="attestation-'),
           `the attestation's file is not an attachment: ${file.headers.get("content-disposition")}`,
         );
-        assertNoServerErrors(w2Cursor, "recording, explaining, closing and reopening a finding, and attesting");
-        log("✓ an attestation is made through its form — the page says its block, and its file is its stored bytes");
+        assertNoServerErrors(w2Cursor, "recording, explaining, closing and reopening a finding, and attesting, each through its page");
+        log("✓ an attestation is made through its page — the tab says its block, its row its sum, and its file is its stored bytes");
       } finally {
         await sql(`update chain_assets set on_chain_asset_id = null where id = $1`, [smokeChainAsset.id]);
         await heldCursor.release();
@@ -3656,6 +3708,19 @@ function publishHrefFrom(html, offeringId) {
  * `value="…"` with a NON-EMPTY value, so it cannot see the placeholder option
  * at all — which is exactly the thing being asserted about.
  */
+/**
+ * A field's value as the page drew it — what a browser sends when the person
+ * keeps the default (desk chore 8b: the attest page's two dates). Read from the
+ * one `<input …name="…">` tag, attributes in any order (React 19 writes `name`
+ * after the rest); null where the page drew no such field.
+ */
+function inputValueOf(html, name) {
+  const at = html.indexOf(`name="${name}"`);
+  if (at === -1) return null;
+  const tag = html.slice(html.lastIndexOf("<input", at), html.indexOf(">", at) + 1);
+  return tag.match(/ value="([^"]*)"/)?.[1] ?? null;
+}
+
 /** The version carried by the first archive/unarchive form on the page. */
 function rulesetVersionFrom(html) {
   const match = html.match(/name="version" value="([^"]+)"/);

@@ -259,7 +259,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-8a", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-8b", ...(CHAIN_RUN ? ["chain"] : []));
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -328,8 +328,6 @@ const CAP_TABLE = "Cap table";
 const NOT_TOKENISED = "Not tokenised — nothing on chain to audit.";
 /** The chain run's interpreter cursor, held on the scratch for the run — above every block the fixture's evidence names. */
 const CURSOR = "2000";
-/** An exception's acts while it is open (W2 §4.13) — its two buttons, in their order. */
-const OPEN_ACTS = ["explain", "close"];
 /** A row's id as an exception's detail names it — the fixture's, matched, never typed. */
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** A settlement's reference as the panels truncate it — the fixture's, matched, never typed. */
@@ -1733,8 +1731,6 @@ const B_TABLE_HELD = [...B_TABLE.slice(0, -1), B_TABLE_ROW.held];
  */
 // W3's FLOOR (R-24) ADDS TWO: the settled 200's claim and counter, the chain has not shown them yet — ten, the Mediate card's aside's count.
 const B_OPEN = 10;
-/** An exception's acts once explained (W2 §4.13). */
-const EXPLAINED_ACTS = ["close", "reopen"];
 /** Priya's explanation of the stranger's revert (W2 §7), as the fixture plants it. */
 const REVERT_NOTE =
   'the revert job failed three times on "no recorded mediator seat"; the stranger\'s settlement carries no seat of ours — left open for the platform\'s answer';
@@ -1746,6 +1742,108 @@ const STRANGERS_ANY = /^settlements raised by others awaiting your verdict: \d+$
 const ORDER_TITLE = "[\\d,]+ tokens? · \\d+ [A-Z][a-z]{2} \\d{4}";
 /** B's head as Priya reads it on the chain layer: the menu, the asset's name and card line, the tabs — the seats on a page of their own since desk chore 6. */
 const PRIYA_ON_B = [...PRIYA_AT_HALFORD(2), B, B_CHAIN_LINE, ...TABS.priyaOnB];
+
+/**
+ * DESK CHORE 8b — B'S AUDIT TAB AS THE CHAIN SET DRAWS IT (§3.4; addendum 1):
+ * the four cards, each its result in its head and its rows; their tables behind
+ * disclosures, shut — or, with `settledOpen`, Verdict coverage's settled table
+ * opened by its summary (dc8-09); the exceptions and the attestations as
+ * tables, a stacked cell read a line a piece. The supply exception's clock is
+ * the cursor's own, which the run holds at its start: matched, never typed —
+ * the one cell of the tab that moves from run to run.
+ */
+const HELD_CLOCK = /^\d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC$/;
+const REF_LINE = new RegExp(`^${REF}$`);
+const GAP = (step, floor = false) => new RegExp(`^${REF} · missing ${step}${floor ? " — the chain has not shown it yet" : ""}$`);
+const OPEN_ROW = (finding, tokens, when) => [finding, `${tokens} tokens`, REF_LINE, "open", when, "Explain", "Close"];
+const B_AUDIT = ({ settledOpen = false } = {}) => [
+  CAP_TABLE,
+  "at block 2,000 — the cursor",
+  "holders",
+  "none yet",
+  "unissued",
+  "1,000 of 1,000 — with Riverside Developments Ltd",
+  "since attested",
+  // W2 §4.9: against what Priya attested at block 2000 — nobody came or went, and the unissued stood (A1: the block dropped).
+  "unissued unchanged · no holder gone, none new",
+  "Supply check",
+  "the four do not agree",
+  "declared",
+  "1,000 — the platform",
+  "chain-reported",
+  "1,000 — read back from the chain",
+  "settled",
+  "300",
+  "in positions",
+  "0",
+  "Verdict coverage",
+  "2 of 2 carry their decision",
+  "settled",
+  "2 — every one carries the decision that signed it",
+  "refusals",
+  "3 — 2 reverts completed, 1 not",
+  "Show the 2 settled",
+  ...(settledOpen
+    ? [
+        ROW("Tokens", "Reference", "Decision"),
+        new RegExp(`^200\t${REF}\tjudged at settlement time \\(SETTLE · allowed, the operator's recovery\\)$`),
+        // W1 — A PERSON'S DECISION, NAMED FOR WHAT IT WAS.
+        new RegExp(`^100\t${REF}\tdecided by Priya S\\. \\(DECIDE_SETTLEMENT · allowed\\) — ${W1_OFFERING} requires a mediator$`),
+      ]
+    : []),
+  "Show the refusals",
+  "Evidence",
+  "7 steps missing",
+  "settlements",
+  "8 · 31 steps expected · 24 present",
+  "the six steps",
+  "create · sender · receiver · mediator · claim · counter",
+  "missing",
+  GAP("sender_affirmation"),
+  GAP("sender_affirmation"),
+  GAP("receiver_affirmation"),
+  // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter.
+  GAP("receiver_claim", true),
+  GAP("sender_update_counter", true),
+  GAP("sender_affirmation"),
+  GAP("sender_affirmation"),
+  "Exceptions",
+  "9 open · 1 explained",
+  "Record an exception",
+  ROW("Finding", "Settlement", "State", "When", ""),
+  "supply · settled 300 · in positions 0 — the register is short of the settlements by 300",
+  "the asset",
+  "open",
+  HELD_CLOCK,
+  "Explain",
+  "Close",
+  // W2 §7 — THE ONE DECISION LEFT WITHOUT ITS EVENT, ON PURPOSE: the affirmed case's (R-22).
+  ...OPEN_ROW(new RegExp(`^event · SettlementDecided not recorded for decision ${UUID}$`), 100, "29 Sep 2026, 10:45 UTC"),
+  ...OPEN_ROW("evidence · evidence missing: sender_affirmation", 30, "29 Sep 2026, 10:30 UTC"),
+  // THE STRANGER'S REVERT EXPLAINED BY PRIYA (§7): the pill, who beneath, why beneath that — close and reopen beside it.
+  `revert · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`,
+  "50 tokens",
+  REF_LINE,
+  "explained",
+  "by Priya S. (auditor)",
+  `"${REVERT_NOTE}"`,
+  "29 Sep 2026, 12:40 UTC",
+  "Close",
+  "Reopen",
+  ...OPEN_ROW("evidence · evidence missing: sender_affirmation", 50, "29 Sep 2026, 10:20 UTC"),
+  ...OPEN_ROW("evidence · evidence missing: sender_affirmation", 200, "29 Sep 2026, 10:11 UTC"),
+  ...OPEN_ROW("evidence · evidence missing: receiver_affirmation", 200, "29 Sep 2026, 10:11 UTC"),
+  ...OPEN_ROW("evidence · evidence missing: receiver_claim", 200, "29 Sep 2026, 10:11 UTC"),
+  ...OPEN_ROW("evidence · evidence missing: sender_update_counter", 200, "29 Sep 2026, 10:11 UTC"),
+  ...OPEN_ROW("evidence · evidence missing: sender_affirmation", 100, "29 Sep 2026, 10:04 UTC"),
+  "Attestations",
+  "1 · the last at block 2,000",
+  "Attest",
+  ROW("By", "Block", "Period", "Attested", "Supply", "File"),
+  // PRIYA'S ONE ATTESTATION (§7): its period in A4's words, the file's short sum — the full one its title, checked below.
+  new RegExp(`^${literal("Priya S.\t2,000\t1 – 29 Sep 2026\t29 Sep 2026, 13:00 UTC\tthe four do not agree\tfile · ")}[0-9a-f]{10}…[0-9a-f]{6}$`),
+];
+
 /** B's head as its owner reads it on the chain layer (desk chore 4): Desk · 2, B's ancestors as its crumb, its name, its card line, the tabs. */
 const MARTIN_ON_B = [...MARTIN_AT_HALFORD(2), CRUMB(RIVERSIDE), B, B_CHAIN_LINE, ...TABS.martinOnB];
 /**
@@ -2537,114 +2635,112 @@ const CHAIN_PEOPLE = [
         never: [...ABC_ASSETS, "Settling"],
       },
       // C3 click 5's picture, on the scratch — B's Audit tab, as its auditor reads it:
-      // the register short of the settlements by 200, the five steps the fixture
-      // never notarised (a reverted side was an affirmed one, addendum 2), the
-      // sender's revert that never landed. W2 (commit 8): with HANDS — ten
-      // exceptions, C3's seven and the three events the fixture never wrote
-      // (R-22), each with the acts its status admits; the form that records a
-      // finding; the attestations, none yet, above the form that attests.
+      // the register short of the settlements by 300, the steps the fixture never
+      // notarised, the sender's revert that never landed, W2's ten exceptions with
+      // Priya's one attestation. DESK CHORE 8b (§3.4; addendum 1): FOUR CARDS THAT
+      // STATE THEIR RESULT — amber where a check fails — their tables behind
+      // disclosures, shut; the exceptions and the attestations as tables, each
+      // act a link. No form: the picture stands still from run to run.
       {
         name: "04-priya-asset-b-audit-exceptions",
         path: () => `${at("halford-demo", "B")()}?tab=audit`,
         status: 200,
-        says: [
-          ...PRIYA_AT_HALFORD(2),
-          B,
-          B_CHAIN_LINE,
-          ...TABS.priyaOnB,
-          CAP_TABLE,
-          new RegExp(`^as at block ${CURSOR} — the projection's cursor, .+ ago$`),
-          `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
-          "no holders yet — 1,000 unissued",
-          // W2 §4.9: against what Priya attested at block 2000 — nobody came or went, and the unissued stood.
-          "since the attestation at block 2000 (29 Sep 2026, 13:00 UTC): unissued unchanged · no holder gone, none new",
-          "Supply check",
-          "declared 1,000 (the platform) · chain-reported 1,000 (read back from the chain) · settled 300 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
-          "Verdict coverage",
-          "2 settled · 2 carry the decision that signed them",
-          new RegExp(`^200 tokens · ${REF} · judged at settlement time \\(SETTLE · allowed, the operator's recovery\\)$`),
-          // W1 — A PERSON'S DECISION, NAMED FOR WHAT IT WAS.
-          new RegExp(`^100 tokens · ${REF} · decided by Priya S\\. \\(DECIDE_SETTLEMENT · allowed\\) — ${W1_OFFERING} requires a mediator$`),
-          "refusals: 3 — 2 reverts completed, 1 not",
-          new RegExp(`^50 tokens · ${REF} · sender: revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"$`),
-          new RegExp(`^30 tokens · ${REF} · sender: revert completed$`),
-          // …and their refusal, held to its reverts as any refusal is.
-          new RegExp(`^60 tokens · ${REF} · sender: revert completed · receiver: revert completed$`),
-          "Evidence completeness",
-          // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter.
-          "8 settlements · 31 steps expected · 24 present with block hashes",
-          "the six steps: create · sender · receiver · mediator · claim · counter",
-          new RegExp(`^${REF} · missing sender_affirmation$`),
-          new RegExp(`^${REF} · missing sender_affirmation$`),
-          new RegExp(`^${REF} · missing receiver_affirmation$`),
-          new RegExp(`^${REF} · missing receiver_claim — the chain has not shown it yet$`),
-          new RegExp(`^${REF} · missing sender_update_counter — the chain has not shown it yet$`),
-          new RegExp(`^${REF} · missing sender_affirmation$`),
-          new RegExp(`^${REF} · missing sender_affirmation$`),
-          "Exceptions",
-          "9 open · 1 explained",
-          `supply · the asset · block ${CURSOR} · settled 300 · in positions 0 — the register is short of the settlements by 300 · open`,
-          ...OPEN_ACTS,
-          // W2 §7 — THE ONE DECISION LEFT WITHOUT ITS EVENT, ON PURPOSE: the affirmed case's (R-22).
-          new RegExp(`^event · 100 tokens · ${REF} · block ${CURSOR} · SettlementDecided not recorded for decision ${UUID} · open$`),
-          ...OPEN_ACTS,
-          // C3'S SEVEN, EACH SETTLEMENT BY ITS TOKENS AND ITS REFERENCE (§4.14)…
-          new RegExp(`^evidence · 30 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
-          ...OPEN_ACTS,
-          // …THE STRANGER'S REVERT EXPLAINED BY PRIYA (§7): who, when and why, and close and reopen beside it.
-          new RegExp(
-            `^revert · 50 tokens · ${REF} · ${literal(
-              `block ${CURSOR} · refusal without a completed revert — sender: the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat" · explained · explained by Priya S. (auditor) · 29 Sep 2026, 12:40 UTC — "${REVERT_NOTE}"`,
-            )}$`,
-          ),
-          ...EXPLAINED_ACTS,
-          new RegExp(`^evidence · 50 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
-          ...OPEN_ACTS,
-          new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
-          ...OPEN_ACTS,
-          new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: receiver_affirmation · open$`),
-          ...OPEN_ACTS,
-          // W3's FLOOR: the two the chain has not shown yet, each an exception until the harvest lands it.
-          new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: receiver_claim · open$`),
-          ...OPEN_ACTS,
-          new RegExp(`^evidence · 200 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_update_counter · open$`),
-          ...OPEN_ACTS,
-          new RegExp(`^evidence · 100 tokens · ${REF} · block ${CURSOR} · evidence missing: sender_affirmation · open$`),
-          ...OPEN_ACTS,
-          // THE RECORD FORM: its button — a select's options are no part of WebKit's page text, so its fields are read from the markup.
-          "record an exception",
-          "Attestations",
-          // PRIYA'S ONE ATTESTATION (§7), in click 5's line, with its file and its sum — the sum checked against the file below.
-          new RegExp(
-            `^${literal(
-              'attested by Priya S. (auditor) · block 2000 · period 1 Sep 2026 – 29 Sep 2026 · 29 Sep 2026, 13:00 UTC · supply: the four do not agree · coverage: 2 settled · 2 carry the decision that signed them · refusals: 3 — 2 reverts completed, 1 not · evidence: 8 settlements · 31 steps expected · 24 present · exceptions in scope: 10 (9 open, 1 explained) · "first attestation of Riverside Loan Notes: one exception, explained" · file · sha256 ',
-            )}[0-9a-f]{64}$`,
-          ),
-          "from",
-          "to",
-          new RegExp(`^at block ${CURSOR} — the projection's cursor, .+ ago$`),
-          "attest",
-        ],
-        htmlIncludes: ['name="act" value="record"', 'name="subject"', 'value="asset"', 'name="act" value="attest"', 'name="periodFrom"', 'name="periodTo"', 'name="finding"'],
-        // CLICK 6: the one attestation's file, fetched in this session — its bytes' sum the one the page prints.
+        says: [...PRIYA_ON_B, ...B_AUDIT()],
         attestationFiles: 1,
         // THE INVESTOR'S "Returned", AS A WORD: the auditor's code `OrderReturned` (R-22) is no investor's word.
-        never: [...ABC_ASSETS, "Chain asset id", /\bReturned\b/, "Settling", ...RETIRED],
+        never: [...ABC_ASSETS, "Chain asset id", /\bReturned\b/, "Settling", ...RETIRED, 'name="act"'],
       },
-      // …at a chosen block below the cursor: the cap table follows it, the checks stay at the cursor.
+      // …at a chosen block below the cursor: the cap table follows it, *the checks* says where they are, and they stay at the cursor.
       {
         name: "05-priya-asset-b-audit-at-a-block",
         path: () => `${at("halford-demo", "B")()}?tab=audit&block=1003`,
         status: 200,
         contains: [
-          "as at block 1003 — chosen",
+          "at block 1,003 — chosen",
           `the checks below are at the cursor, block ${CURSOR} — a settlement's state is current, not historical`,
-          "no holders yet — 1,000 unissued",
           // W2, RULING 14: a historical read is no comparison.
           "diff: shown at the cursor only",
-          "settled 300 (the asset's settled platform settlements) · in positions 0 · the four do not agree",
+          "the four do not agree",
         ],
-        never: [...ABC_ASSETS, "Chain asset id"],
+        never: [...ABC_ASSETS, "Chain asset id", 'name="act"'],
+      },
+      // DESK CHORE 8b — the walk's pictures (§0.11; A6: Priya on B, the chain set's auditor). dc8-08: the tab as 04 has
+      // it, read for the walk sheet — the four results in the cards' heads, the disclosures shut.
+      {
+        name: "dc8-08-priya-asset-b-audit-cards",
+        path: () => `${at("halford-demo", "B")()}?tab=audit`,
+        status: 200,
+        says: [...PRIYA_ON_B, ...B_AUDIT()],
+        never: [...ABC_ASSETS, "<details open", 'name="act"'],
+      },
+      // dc8-09: Verdict coverage's settled table, opened by its summary as a person opens it — the one picture that clicks.
+      {
+        name: "dc8-09-priya-asset-b-audit-settled-open",
+        path: () => `${at("halford-demo", "B")()}?tab=audit`,
+        status: 200,
+        open: "Show the 2 settled",
+        says: [...PRIYA_ON_B, ...B_AUDIT({ settledOpen: true })],
+        never: [...ABC_ASSETS, 'name="act"'],
+      },
+      // dc8-10: an exception's act page — B's open supply exception, explain — read and never posted: the record, the
+      // note, the button and Cancel. The key travels encoded once (§10.2).
+      {
+        name: "dc8-10-priya-asset-b-explain-page",
+        path: () => `${at("halford-demo", "B")()}/exceptions/${encodeURIComponent("supply:positions-vs-settled")}/explain`,
+        status: 200,
+        says: [
+          ...PRIYA_AT_HALFORD(2),
+          "Explain an exception",
+          "Explaining records why this exception stands, in your note; it stays on the list until it is closed, and every change keeps who, when and why.",
+          "The exception",
+          ...["kind", "supply", "subject", "the asset", "block", "2,000"],
+          ...["detail", "settled 300 · in positions 0 — the register is short of the settlements by 300", "status", "open"],
+          ...["last", "nobody yet — raised by the checks"],
+          "Explain",
+          "Cancel",
+        ],
+        htmlIncludes: ['name="key" value="supply:positions-vs-settled"', 'placeholder="a note — required"'],
+        never: [...ABC_ASSETS],
+      },
+      // dc8-11: the record page — the subjects as the tab's form offered them, the detail, Record and Cancel.
+      {
+        name: "dc8-11-priya-asset-b-record-page",
+        path: () => `${at("halford-demo", "B")()}/exceptions/new`,
+        status: 200,
+        says: [
+          ...PRIYA_AT_HALFORD(2),
+          "Record an exception",
+          "A finding of yours, on a settlement, a holder or the asset; it stands until you close it, and every change keeps who, when and why.",
+          "Record",
+          "Cancel",
+        ],
+        // A SELECT'S OPTIONS ARE NO PART OF WEBKIT'S PAGE TEXT: the subjects read from the markup.
+        htmlIncludes: ['name="act" value="record"', 'name="subject"', 'value="asset"', 'placeholder="a detail in your words"'],
+        never: [...ABC_ASSETS],
+      },
+      // dc8-12: the attest page — the cursor and the four checks' results, the two dates with their defaults, the
+      // finding, Attest and Cancel. THE ONE PICTURE THAT MOVES BY THE DAY: its default end date is today's.
+      {
+        name: "dc8-12-priya-asset-b-attest-page",
+        path: () => `${at("halford-demo", "B")()}/attestations/new`,
+        status: 200,
+        says: [
+          ...PRIYA_AT_HALFORD(2),
+          "Attest",
+          "Attesting freezes the cap table and the four checks at the cursor, with the exceptions in scope and your finding, as a document with its sum; it cannot be changed, only followed by another.",
+          "The checks",
+          "cursor",
+          // THE HELD CURSOR'S AGE, the run's own: matched, never typed.
+          /^at block 2,000 — the projection's cursor, (?:under a minute|\d+ min) ago$/,
+          ...["cap table", "at block 2,000 — the cursor", "supply", "the four do not agree"],
+          ...["coverage", "2 of 2 carry their decision", "evidence", "7 steps missing"],
+          "from",
+          "to",
+          "Attest",
+          "Cancel",
+        ],
+        htmlIncludes: ['name="act" value="attest"', 'name="periodFrom"', 'name="periodTo"', 'name="finding"'],
+        never: [...ABC_ASSETS],
       },
     ],
   },
@@ -2925,6 +3021,13 @@ try {
           `${at}: the profile block did not open by its summary`,
         );
       }
+      if (shot.open) {
+        // A DISCLOSURE, OPENED AS A PERSON OPENS IT (desk chore 8b, A2): one click on its summary, no script.
+        const details = page.locator("details", { has: page.locator(`summary:text-is("${shot.open}")`) });
+        assert((await details.count()) === 1, `${at}: no single disclosure whose summary reads ${shot.open}`);
+        await details.locator("summary").click();
+        assert(await details.evaluate((element) => element.open), `${at}: the disclosure "${shot.open}" did not open by its summary`);
+      }
       if (shot.act) {
         assert(status === shot.status, `${at}: status ${status} before the act, expected ${shot.status}`);
         await act(page, shot.act, at);
@@ -2938,15 +3041,14 @@ try {
       const listed = (await page.content()).includes(`class="${RECORD_CLASS}"`);
       // THE FILE IS ITS SUM (W2, the brief's click 6): every attestation's file
       // on the page, fetched in this session, its bytes' SHA-256 the one the
-      // page prints beside it.
+      // page carries for it — since desk chore 8b the File cell's `title`, the
+      // full sum behind its short form (addendum 1, A4).
       if (shot.attestationFiles !== undefined) {
         const files = [
-          ...(await page.content()).matchAll(
-            /<a href="([^"]*\/attestations\/[0-9a-f-]{36})"[^>]*>file<\/a>(?:<!-- -->)? · sha256 (?:<!-- -->)?<span[^>]*>([0-9a-f]{64})<\/span>/g,
-          ),
-        ];
+          ...(await page.content()).matchAll(/<span title="([0-9a-f]{64})"><a href="([^"]*\/attestations\/[0-9a-f-]{36})"[^>]*>file<\/a>/g),
+        ].map(([, printed, href]) => [href, printed]);
         assert(files.length === shot.attestationFiles, `${at}: ${files.length} attestation files on the page, expected ${shot.attestationFiles}`);
-        for (const [, href, printed] of files) {
+        for (const [href, printed] of files) {
           const fetched = await page.request.get(`${ORIGIN}${href}`);
           assert(fetched.status() === 200, `${at}: the file at ${href} answered ${fetched.status()}`);
           const sum = createHash("sha256").update(await fetched.body()).digest("hex");

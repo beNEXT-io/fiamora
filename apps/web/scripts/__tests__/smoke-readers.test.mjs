@@ -79,8 +79,8 @@ const HARNESS = {
  */
 const REASONS = {
   "a 404": {
-    count: 14,
-    why: "a 404 under `next dev` draws nothing in markup — its sentence, and for a person with standing its shell, live in the payload alone (desk chore 4; the `/m` 404's measured in gate chore 3; the evidence page's and the Tokenize page's by state, desk chore 7; the refuse page once our half is done, the complete page once nothing is owed, an act off the closed list, desk chore 8a)",
+    count: 15,
+    why: "a 404 under `next dev` draws nothing in markup — its sentence, and for a person with standing its shell, live in the payload alone (desk chore 4; the `/m` 404's measured in gate chore 3; the evidence page's and the Tokenize page's by state, desk chore 7; the refuse page once our half is done, the complete page once nothing is owed, an act off the closed list, desk chore 8a; an exception's act off its list or refused by its status, one site in a loop, desk chore 8b)",
   },
   P43: { count: 4, why: "a token in the payload is the leak, and the dev cookie-jar carve-out must leave the rest standing (P43)" },
   P44: { count: 1, why: "a session value in the payload is the leak (P44)" },
