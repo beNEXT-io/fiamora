@@ -49,6 +49,7 @@ import type {
   HoldReasonCode,
   InboxInvitation,
   InboxRow,
+  InboxStranger,
   IngestDisposition,
   IngestedForRefusal,
   InvitationRow,
@@ -221,6 +222,8 @@ export const ASSET_WORDS = {
   // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
   issuerOrAdmin: "issuer seat or admin",
   ownerOrAdmin: "owner or admin",
+  // DESK CHORE 8c — THE SETTLEMENTS' THREE READERS (the brief §3.9): the owner or an admin, the mediator seat, the auditor seat.
+  ownerMediatorOrAuditor: "owner, mediator or auditor",
   // DESK CHORE 4 — SIX TABS BY STANDING; Issue retired, its panel the Overview's and its list the Offerings tab's.
   tabs: {
     overview: "Overview",
@@ -487,8 +490,12 @@ export function invitationRecordState(invitation: StripInvitation, now: Date): s
   return invitation.state === "expired" ? SEAT_WORDS.expired : `${SEAT_WORDS.pending} · ${SEAT_WORDS.expiresIn} ${daysLeft(invitation.expiresAt, now)}`;
 }
 
-/** ONE ROW OF THE INBOX (W3 §4.9): the asset's name, then the Mediate tab's own line, word for word — one builder, one set of words. */
-export function inboxRowLine(row: InboxRow, now: Date): string {
+/**
+ * ONE ROW OF THE INBOX (W3 §4.9): the asset's name, then the Mediate tab's own line, word for word — one builder, one set of words.
+ * DESK CHORE 8c (§0.6): a stranger's row awaiting the operator's verdict, `⟨asset⟩ · raised by others · awaiting your verdict · age ⟨age⟩`.
+ */
+export function inboxRowLine(row: InboxRow | InboxStranger, now: Date): string {
+  if (row.kind === "stranger") throw new Error("arrives at commit 4");
   return `${row.assetName} · ${queueRowLine(row, now)}`;
 }
 
@@ -820,6 +827,10 @@ export const ACT_MESSAGES = {
   // A FAULT INSIDE "COMPLETE THE DECISION" (addendum 4, #6): the case IS decided,
   // so `failed`'s "nothing was decided" would be false of it.
   "complete-failed": "the completion could not be attempted — the decision stands; try again",
+  // DESK CHORE 8c (§0.5; addendum 1, §B): THE OPERATOR'S REFUSAL LANDS ON THE CASE PAGE — its success, and a stale
+  // form's answer, in the case page's one map. The brief's §3.9 sentence, new words (8a's banner read otherwise).
+  settlement_refused: "settlement refused — the chain's rejection lands when the runner signs it",
+  settlement_already_refused: "refusal already recorded — nothing was recorded twice; the chain's rejection lands when the runner signs it",
 } as const;
 export type ActMessage = keyof typeof ACT_MESSAGES;
 
@@ -1007,6 +1018,7 @@ export function cardLine(card: DeskCard): string {
 const GHOST_WORDS: Record<GhostReason, string> = {
   "issuer-or-admin": ASSET_WORDS.issuerOrAdmin,
   "owner-or-admin": ASSET_WORDS.ownerOrAdmin,
+  "owner-mediator-or-auditor": ASSET_WORDS.ownerMediatorOrAuditor,
   "no-seat": ASSET_WORDS.noSeat,
 };
 
@@ -1334,6 +1346,21 @@ function coverageDecision(row: AuditCoverageRow): string {
   if (!decision) return "settled without a recorded decision";
   return decision.allowed ? "settled without the mediator's affirmation recorded" : `settled against a refusal (${decision.action} · refused)`;
 }
+
+/**
+ * THE DECISION CELL, STACKED (desk chore 8c, §3.5; ruling 6.6; addendum 1, A3):
+ * `coverageDecision`'s one sentence cut at its own joints — who and the verdict
+ * first, the action and the reason beneath, muted; nothing new said. An
+ * uncovered row keeps its sentence on one line, amber. The file keeps
+ * `coverageDecision`.
+ */
+export function coverageDecisionCell(row: AuditCoverageRow): StackedCell | ToneLine {
+  void row;
+  throw new Error("arrives at commit 5");
+}
+
+/** An absent side of a refusal — no party of ours on it (desk chore 8c, §3.5): muted, never an empty cell. */
+export const NOTHING_OF_OURS = "nothing of ours";
 
 /** A refusal that owed no revert: nothing of ours was affirmed (ruling 36). */
 const NO_REVERT_OWED = "no revert owed — nothing of ours was affirmed";
@@ -2163,6 +2190,27 @@ export const MEDIATE_TABLE_WORDS = {
   columns: ["Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age"],
 } as const;
 
+/**
+ * THE ONE SETTLEMENTS TAB'S WORDS (desk chore 8c, §3.1, §3.9; ruling 6.7): the
+ * card's title, the lead for its three readers, 8a's seven columns.
+ */
+export const SETTLEMENTS_TABLE_WORDS = {
+  title: "Settlements",
+  lead: "A case referred to a person is theirs to affirm, refuse or hold from its page; a settlement raised by others awaits the operator's verdict there; the rest are the engine's.",
+  columns: ["Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age"],
+} as const;
+
+/**
+ * WHO READS THE SETTLEMENTS (desk chore 8c, §0.4): whether the reader holds the
+ * operator — `ownsOrAdministers(desk)` — and whether they hold the mediator
+ * seat on this asset — the resolver's roles. Passed down from the page, so
+ * nothing reads the seats twice.
+ */
+export interface SettlementsReader {
+  holdsOperator: boolean;
+  mediates: boolean;
+}
+
 /** THE CASE PAGE'S AND ITS ACT PAGES' WORDS (§3.2, §3.9; addendum 1, A3, A5; the reading's C5): the cards, the records' keys, the legs' columns, the form's hints. */
 export const CASE_PAGE_WORDS = {
   cards: { theCase: "The case", legs: "Legs", evidence: "Evidence", decision: "The decision" },
@@ -2355,7 +2403,8 @@ const VERDICT_WORDS = {
  * who is no party. The reason in the tree's words, after the separator
  * `holderWords` writes (A1a).
  */
-export function verdictCell(row: MediationRow): ToneLine {
+export function verdictCell(row: MediationRow, reader?: SettlementsReader): ToneLine {
+  void reader;
   const verdict = row.verdict;
   if (row.kind === "external") {
     return { text: verdict ? `${verdict.allowed ? "allowed" : "refused"} · ${verdictCodes(verdict)}` : MEDIATE_WORDS.awaiting, tone: "plain" };
@@ -2386,7 +2435,8 @@ export function verdictCell(row: MediationRow): ToneLine {
 }
 
 /** The Mediate table's seven cells for one row (§3.1). */
-export function queueCells(row: MediationRow, now: Date, caseHref: string): QueueRowView {
+export function queueCells(row: MediationRow, now: Date, caseHref: string, reader?: SettlementsReader): QueueRowView {
+  void reader;
   return {
     raised: day(row.raisedAt),
     settlement: { text: settlementCell(row), href: caseHref },
@@ -2538,7 +2588,8 @@ export function decisionCardRows(file: CaseFile): readonly CaseRow[] {
 }
 
 /** The acts the gates admit, as links (§3.2): *Affirm · Refuse · Hold* — refuse and hold once the second run refused (I-14) — *Complete the decision*, or nothing. */
-export function caseActs(file: CaseFile, actHref: (act: CaseActName) => string): readonly ActLink[] {
+export function caseActs(file: CaseFile, actHref: (act: CaseActName) => string, refuseHref?: string | null): readonly ActLink[] {
+  void refuseHref;
   if (file.act?.kind === "open") return file.act.acts.map((act) => ({ act, text: actButton(act), href: actHref(act) }));
   if (file.act?.kind === "complete") return [{ act: "complete", text: actButton("complete"), href: actHref("complete") }];
   return [];
@@ -2912,7 +2963,8 @@ function refusalsWords(refusals: readonly AuditRefusalRow[]): string {
  * without its name, a refusal that owed none saying so in Sender with Receiver
  * empty (ruling 36's shape). No disclosure where there is nothing to open.
  */
-export function coverageCard(view: TokenisedAudit): AuditCardView {
+export function coverageCard(view: TokenisedAudit, caseHref?: (settlementId: string) => string): AuditCardView {
+  void caseHref;
   const k = AUDIT_CARD_WORDS.keys;
   const fmt = tokenFigure(view.decimals);
   const { settled, covered, rows } = view.coverage;
@@ -2992,6 +3044,8 @@ export function exceptionsAside(view: TokenisedAudit): ToneLine {
 export interface ExceptionRowView {
   finding: string;
   settlement: StackedCell;
+  /** The settlement's case, a page the auditor reads (desk chore 8c, §4; ruling 6.1) — null for the asset or a holder, which are no case. */
+  settlementHref: string | null;
   state: { pill: ExceptionStatus; lines: readonly string[]; beneath: readonly string[] };
   when: StackedCell;
   acts: readonly { text: string; href: string }[];
@@ -3009,13 +3063,20 @@ const AUDIT_ACT_LINKS: Record<ExceptionActName, string> = { explain: "Explain", 
  * beneath where there is more than one; the acts its status admits
  * (`ACTS_BY_STATUS`), each a link to its page.
  */
-export function exceptionCells(x: AuditException, view: TokenisedAudit, actHref: (act: ExceptionActName) => string): ExceptionRowView {
+export function exceptionCells(
+  x: AuditException,
+  view: TokenisedAudit,
+  actHref: (act: ExceptionActName) => string,
+  caseHref?: (settlementId: string) => string,
+): ExceptionRowView {
+  void caseHref;
   const facts = auditFacts(view);
   const last = latestOf(x.history);
   const act = last ? exceptionActOf(last) : null;
   return {
     finding: x.detail.kind === "finding" ? facts.detail(x) : `${x.kind} · ${facts.detail(x)}`,
     settlement: facts.subjectStacked(x),
+    settlementHref: null,
     state: {
       pill: x.status,
       lines: x.latest ? [`by ${x.latest.by} (auditor)`] : [],

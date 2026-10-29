@@ -1252,8 +1252,8 @@ export async function listAssetOfferings(desk: Desk, assetId: string): Promise<A
 export const ASSET_TABS = ["overview", "offerings", "orders", "settlements", "mediate", "audit"] as const;
 export type AssetTabId = (typeof ASSET_TABS)[number];
 
-/** Why a tab is a ghost where it is one: the issuer's tabs, the operator's, a seat's. */
-export type GhostReason = "issuer-or-admin" | "owner-or-admin" | "no-seat";
+/** Why a tab is a ghost where it is one: the issuer's tabs, the operator's, a seat's — and the settlements' three readers (desk chore 8c). */
+export type GhostReason = "issuer-or-admin" | "owner-or-admin" | "owner-mediator-or-auditor" | "no-seat";
 
 export interface AssetTab {
   id: AssetTabId;
@@ -9124,14 +9124,39 @@ export interface InboxInvitation {
   invitedAt: Date;
 }
 
+/**
+ * A SETTLEMENT RAISED BY OTHERS AWAITING THE OPERATOR'S VERDICT, as the Desk
+ * lists it for the owner or an admin (desk chore 8c, §0.6; addendum 1, A2):
+ * the act's own set — external, no verdict linked, no refusal recorded — with
+ * its asset named and its clock as the queue reads it.
+ */
+export interface InboxStranger {
+  kind: "stranger";
+  assetId: string;
+  assetName: string;
+  settlementId: string;
+  raisedAt: Date;
+  clock: RaisedClock;
+}
+
+/**
+ * THE DESK'S ONE LIST (desk chore 8c, §0.6): the mediator's cases and the
+ * strangers awaiting the operator's verdict, in the queue's order across both
+ * kinds — a hold expired at the top, then oldest first.
+ */
+export function awaitingInOrder(inbox: Inbox): (InboxRow | InboxStranger)[] {
+  void inbox;
+  throw new Error("arrives at commit 2");
+}
+
 /** A person's Inbox at one operator (W3 §2, §4.9). */
 export interface Inbox {
   /** The settlements awaiting a decision on the assets the person mediates, oldest first — a hold expired at the top. */
   rows: InboxRow[];
   /** For the owner or an admin: the operator's pending, in-date seat invitations, oldest first; null for anyone else. */
   invitations: InboxInvitation[] | null;
-  /** For the owner or an admin: the settlements raised by others awaiting the operator's verdict; null for anyone else. */
-  strangers: number | null;
+  /** For the owner or an admin: the settlements raised by others awaiting the operator's verdict, as rows (desk chore 8c); null for anyone else. */
+  strangers: InboxStranger[] | null;
 }
 
 /**
@@ -9198,7 +9223,8 @@ export async function inboxFor(desk: Desk, viewerUserId: string): Promise<Inbox>
   );
   const inDate = pending.filter((row) => judgeExpiry(row.expiresAt, now) === "in date");
   const names = await peopleNamed(inDate.map((row) => row.invitedBy));
-  const strangers = (await listIngestedForRefusal(tenantId)).length;
+  // DESK CHORE 8c COMMIT 1 — A STUB OF ITS REAL TYPE: the rows arrive at commit 2.
+  const strangers: InboxStranger[] = [];
   return {
     rows,
     invitations: inDate.map((row) => ({

@@ -20,12 +20,13 @@
  *   each row's evidence one step away; the tab carries the count of all B's
  *   orders, from the database.
  *
- *   THE SETTLEMENTS TAB: the operator's queue for THIS asset — the settlements
- *   others raised in it awaiting a verdict, with the refusal form carrying the
- *   asset beside the settlement, and the judged ones beneath — and none of
- *   another asset's. The expectation is the module's own reads, filtered to
- *   the asset; the decoys (E's, F's and ABC's C's) are shown to be in those
- *   same reads before they are shown to be absent from the tab.
+ *   THE SETTLEMENTS TAB (desk chore 8c, §3.1): THIS asset's every settlement,
+ *   one card, for its three readers — the operator's owner or an admin, the
+ *   mediator seat, the auditor seat — each row a link to its case, a
+ *   stranger's settlement awaiting our verdict amber for the operator; and
+ *   none of another asset's. The expectation is the module's own queue; the
+ *   decoys (E's, F's and ABC's C's) are shown to be in the operator's
+ *   tenant-wide reads before they are shown to be absent from the tab.
  *
  * THREE THINGS ARE STOOD IN FOR, as on every desk page's test: the session,
  * `next/navigation` and the cookie store. The page and the database are real.
@@ -39,7 +40,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { formatMoney, moneyFromMinorUnits, multiplyMoney } from "@/modules/ledger";
-import { listIngestedForRefusal, listJudgedExternal } from "@/modules/platform";
+import { listIngestedForRefusal, listJudgedExternal, listMediationQueue, resolveDesk } from "@/modules/platform";
 import { cardOf, hrefsOf, tableOf } from "@/test/markup";
 import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { ASSET_WORDS, TABLE_WORDS, day, num } from "../_components/words";
@@ -189,44 +190,53 @@ describe("desk chore 4 — the asset's Orders and Settlements tabs, on the media
     expect(html).not.toContain(W.orders.oA1.id);
   });
 
-  it("the Settlements tab is B's queue alone — awaiting a verdict, each Refuse a link to its page beneath B, and the refused beneath — none of E's, F's or ABC's (desk chore 8a, §3.3)", async () => {
+  it("the Settlements tab is B's every settlement, one card — each row a link to its case, the strangers awaiting our verdict amber for the operator — and none of E's, F's or ABC's (desk chore 8c, §3.1, §0.4)", async () => {
+    // THE OPERATOR'S READS NAME OTHER ASSETS' SETTLEMENTS — the decoys a tenant-wide read would show.
     const awaiting = await listIngestedForRefusal(H.id);
     const judged = await listJudgedExternal(H.id);
-    const mine = awaiting.filter((row) => row.settlement.assetId === B.id);
-    const minesJudged = judged.filter((row) => row.settlement.assetId === B.id);
     const others = [...awaiting, ...judged].filter((row) => row.settlement.assetId !== B.id);
-    // THE DECOYS ARE IN THE SAME READS the tab is fed from: a tab that did not filter would show them.
-    expect(mine.length, "B has settlements awaiting a verdict").toBeGreaterThan(0);
-    expect(minesJudged.length, "B has judged settlements").toBeGreaterThan(0);
     expect(others.length, "another asset's settlements are in the operator's reads").toBeGreaterThan(0);
+    // THE QUEUE, as the platform reads it for Martin: B's every settlement, oldest first.
+    const queue = (await listMediationQueue(await resolveDesk(W.people.martin.id, H.slug), B.id, W.people.martin.id)).rows;
+    const strangers = queue.filter((row) => row.kind === "external" && row.verdict === null);
+    expect(strangers.length, "B holds strangers' settlements awaiting our verdict").toBeGreaterThan(0);
+    expect(queue.some((row) => row.kind === "external" && row.verdict !== null), "and strangers' settlements judged").toBe(true);
 
     const html = await open("martin", B.id, { tab: "settlements" });
     const tab = body(html);
-    const short = (ref: string | null) => (ref ? `${ref.slice(0, 10)}…${ref.slice(-6)}` : "reference not yet recorded");
-    const awaitingCard = cardOf(tab, "Awaiting your verdict");
-    const refusedCard = cardOf(tab, "Refused");
-    expect(tableOf(awaitingCard)?.rows.map((row) => row.cells[1]).sort()).toEqual(mine.map((row) => short(row.settlement.settlementRef)).sort());
-    expect(tableOf(refusedCard)?.rows.map((row) => row.cells[1]).sort()).toEqual(minesJudged.map((row) => short(row.settlement.settlementRef)).sort());
+    const card = cardOf(tab, "Settlements");
+    const table = tableOf(card);
+    // ONE ROW EACH, IN THE QUEUE'S ORDER — the case one step away from its Settlement cell.
+    expect(table?.rows.map((row) => hrefsOf(row.html))).toEqual(queue.map((row) => [`/o/${H.slug}/assets/${B.id}/cases/${row.settlementId}`]));
+    // THE STRANGER'S ROW BY ITS READER (§0.4): Martin holds the operator — amber, his to judge.
+    for (const row of strangers) {
+      const at = queue.indexOf(row);
+      const verdict = table!.rows[at]!.html.match(/<td\b[^>]*>([\s\S]*?)<\/td>/g)?.[4] ?? "";
+      expect(table!.rows[at]!.cells[4], row.settlementId).toBe("raised by others — awaiting your verdict");
+      expect(verdict, row.settlementId).toContain("text-amber-800");
+    }
     for (const row of others) {
       expect(tab, row.settlement.id).not.toContain(row.settlement.id);
       if (row.settlement.settlementRef) expect(tab, row.settlement.id).not.toContain(row.settlement.settlementRef.slice(2, 12));
     }
-    // RULE 2: THE TAB MOUNTS NO FORM — Refuse is a link to its page beneath this asset, one per settlement our half is not done on.
+    // RULE 2: THE TAB MOUNTS NO FORM, and the two tables of 8a are gone — the refusal is the case page's link now.
     expect(actionForms(tab)).toEqual([]);
-    const refusePages = hrefsOf(awaitingCard).filter((href) => href.endsWith("/refuse"));
-    expect(refusePages.sort()).toEqual(
-      mine.filter((row) => !row.refusalRecorded).map((row) => `/o/${H.slug}/assets/${B.id}/settlements/${row.settlement.id}/refuse`).sort(),
-    );
-    // AND WHERE IT IS DONE, THE FACT IN ITS PLACE.
-    expect(words(awaitingCard).filter((line) => line === "refusal recorded — awaiting the chain")).toHaveLength(mine.filter((row) => row.refusalRecorded).length);
+    expect(hrefsOf(tab).filter((href) => href.endsWith("/refuse"))).toEqual([]);
+    expect(words(tab)).not.toContain("Awaiting your verdict");
+    expect(words(tab)).not.toContain("Refused");
   });
 
-  it("the two tabs are the operator's and the issuer seat's: a mediator on B finds Orders and Settlements ghosts, and asking opens Overview", async () => {
-    for (const tab of ["orders", "settlements"] as const) {
-      const html = await open("priya", B.id, { tab });
-      expect(html, tab).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
-      expect(words(body(html)), tab).not.toContain("Awaiting your verdict");
-      expect(anchors(body(html)).filter(([href]) => href.includes("/orders/")), tab).toEqual([]);
-    }
+  it("Orders is the issuer's and the operator's; Settlements its three readers' — a mediator on B opens Settlements and not Orders; a plain member opens neither (desk chore 8c, §0.3)", async () => {
+    const orders = await open("priya", B.id, { tab: "orders" });
+    expect(orders).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
+    expect(anchors(body(orders)).filter(([href]) => href.includes("/orders/"))).toEqual([]);
+    const settlements = await open("priya", B.id, { tab: "settlements" });
+    expect(settlements).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.settlements}</a>`));
+    expect(tableOf(cardOf(body(settlements), "Settlements"))?.rows.length).toBeGreaterThan(0);
+    // LEE IS A PLAIN MEMBER: no seat, not the operator's owner or an admin — Overview, and nothing of the queue.
+    const lee = await open("lee", B.id, { tab: "settlements" });
+    expect(lee).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
+    expect(words(lee)).toContain("Settlements · owner, mediator or auditor");
+    expect(hrefsOf(body(lee)).filter((href) => href.includes("/cases/"))).toEqual([]);
   });
 });

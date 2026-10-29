@@ -48,7 +48,7 @@
  * its cards' rows; the act is a link to a page of its own, so "offered" is
  * the decision card's links; and the act's answer lands on the case page —
  * but for the two refusals whose case page is gone for their reader, `no-seat`
- * and `unknown`, which the Mediate tab still answers (W1's rule: a refusal
+ * and `unknown`, which the Settlements tab answers since desk chore 8c (W1's rule: a refusal
  * still reaches a person whose seats open another page). COMMITTED RED at
  * desk chore 8a's commit 1; commits 2–4 turn it green and edit nothing here.
  *
@@ -113,7 +113,7 @@ type Person = keyof typeof W.people;
 const nameOf = (person: Person) => W.people[person].display ?? W.people[person].email;
 const REQUIRED_REASON = "this offering's regime requires a review of every subscription";
 const NO_REVIEW = "this offering's regime asks for no review of a subscription";
-/** The Settlement cell of an issuance to `person`, as the Mediate table prints it. */
+/** The Settlement cell of an issuance to `person`, as the Settlements table prints it. */
 const issuanceTo = (person: Person) => `issuance → ${nameOf(person)}`;
 
 /** Every gate's sentence, keyed as the page's `?msg=` carries it. */
@@ -156,7 +156,7 @@ const words = (html: string) =>
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-/** The Mediate table's rows (desk chore 8a): each row's seven cells, in the page's order. */
+/** The Settlements table's rows (desk chores 8a, 8c): each row's seven cells, in the page's order. */
 const queueRows = (html: string) => tableOf(html)?.rows.map((row) => row.cells) ?? [];
 /** The one row whose Settlement and Tokens cells read so. */
 const rowOf = (html: string, settlement: string, tokens: string) => {
@@ -247,7 +247,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
 
   it("the queue: three ground shapes, the hold's three states and the decided rows, each in its Verdict cell — and the expired hold at the top (desk chore 8a, A1)", async () => {
     await ready();
-    const html = await open("priya", { tab: "mediate" });
+    const html = await open("priya", { tab: "settlements" });
     const tom = issuanceTo("tom");
     const ivy = issuanceTo("ivy");
     const verdict = (settlement: string, tokens: string) => rowOf(html, settlement, tokens)[4];
@@ -369,7 +369,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     ]);
 
     // AND THE QUEUE NAMES EACH DECISION FOR WHAT IT WAS, in its Verdict cell.
-    const html = await open("priya", { tab: "mediate" });
+    const html = await open("priya", { tab: "settlements" });
     for (const [settlement, tokens, cell] of [
       [issuanceTo("tom"), "6", "referred — affirmed by Priya P. · counterparty known"],
       [issuanceTo("tom"), "7", "referred — affirmed by Priya P. · amount justified"],
@@ -396,17 +396,17 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     expect(actLinks(after), "affirm closed").toEqual(["Refuse", "Hold"]);
   });
 
-  it("every refusal is the sentence of the page it lands on — `?msg=` parsed, never indexed: the case page's gates there; the two whose case page is gone for their reader on the Mediate tab (desk chore 8a)", async () => {
+  it("every refusal is the sentence of the page it lands on — `?msg=` parsed, never indexed: the case page's gates there; the two whose case page is gone for their reader on the Settlements tab (desk chores 8a, 8c)", async () => {
     await ready();
     for (const key of ["party", "decided", "cleared", "before-w1", "external", "ratchet"] as const) {
       expect(status(await casePage("priya", S.sReferred.id, { msg: key })), key).toEqual([REFUSALS[key]]);
     }
     // THE ISSUER, WHO HOLDS NO MEDIATOR SEAT, READS HIS REFUSAL ON THE PAGE HIS SEATS OPEN (W1) — the case page is a 404 to him.
-    expect(words(await open("martin", { tab: "mediate", msg: "no-seat" }))).toContain(REFUSALS["no-seat"]);
-    expect(words(await open("priya", { tab: "mediate", msg: "unknown" }))).toContain(REFUSALS.unknown);
+    expect(words(await open("martin", { tab: "settlements", msg: "no-seat" }))).toContain(REFUSALS["no-seat"]);
+    expect(words(await open("priya", { tab: "settlements", msg: "unknown" }))).toContain(REFUSALS.unknown);
     // THE TAB ANSWERS THOSE TWO AND NOTHING ELSE: an act's success, or a gate the case page says, is not the tab's.
     for (const key of ["affirmed", "held", "decided", "party"]) {
-      expect(status(await open("priya", { tab: "mediate", msg: key })), key).toEqual([]);
+      expect(status(await open("priya", { tab: "settlements", msg: key })), key).toEqual([]);
     }
     // NOT A KEY, NOT A SENTENCE — an object's own names included.
     for (const key of ["toString", "__proto__", "constructor", "nonsense"]) {
@@ -514,7 +514,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
         return [key, words(html).join("\n")] as const;
       }),
     );
-    const ownRows = queueRows(await open("tom", { tab: "mediate" })).filter((cells) => cells[1] === issuanceTo("tom"));
+    const ownRows = queueRows(await open("tom", { tab: "settlements" })).filter((cells) => cells[1] === issuanceTo("tom"));
     expect(ownRows.length, "Tom's own rows").toBeGreaterThan(4);
 
     // THE SWEEP READS ITS VOCABULARY FROM ITS HOMES (rule 30): every code compliance
@@ -575,9 +575,9 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
 
     // A PARTY'S PRESS IS REFUSED AS A PARTY'S ACT IS — on the case page, which a party may read.
     expect(await post("tom", S.sAffirmedFailed.id, "complete")).toBe(`${caseUrl(S.sAffirmedFailed.id)}?msg=party`);
-    // AND THE TWO WHOSE CASE PAGE IS GONE FOR THEIR READER, on the Mediate tab (W1's rule): no seat, a settlement not this asset's.
-    expect(await post("martin", S.sAffirmedUnraised.id, "complete")).toBe(`/o/${SLUG}/assets/${B}?msg=no-seat&tab=mediate`);
-    expect(await post("priya", W.settlements.sA1.id, "complete")).toBe(`/o/${SLUG}/assets/${B}?msg=unknown&tab=mediate`);
+    // AND THE TWO WHOSE CASE PAGE IS GONE FOR THEIR READER, on the Settlements tab (W1's rule; desk chore 8c): no seat, a settlement not this asset's.
+    expect(await post("martin", S.sAffirmedUnraised.id, "complete")).toBe(`/o/${SLUG}/assets/${B}?msg=no-seat&tab=settlements`);
+    expect(await post("priya", W.settlements.sA1.id, "complete")).toBe(`/o/${SLUG}/assets/${B}?msg=unknown&tab=settlements`);
   });
 
   it("the raise's line follows what is owed: a settlement that left pending with no job names no control (addendum 4, #7)", async () => {

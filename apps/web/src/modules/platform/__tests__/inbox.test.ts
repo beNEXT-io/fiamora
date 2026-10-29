@@ -41,6 +41,7 @@ import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, s
 import {
   type Desk,
   DeskRefusal,
+  awaitingInOrder,
   countAwaiting,
   inboxFor,
   listAwaiting,
@@ -184,10 +185,26 @@ describe("W3 (b) — the Inbox's reads: what awaits a person across an operator'
     await expect(listAwaiting(desk, [W.assets.a.id, W.assets.c.id], W.people.priya.id)).rejects.toBeInstanceOf(DeskRefusal);
   });
 
-  it("gives the owner and an admin the operator's pending, in-date seat invitations, oldest first, and the strangers' count", async () => {
-    const strangers = (await listIngestedForRefusal(H.id)).length;
-    // A ZERO WOULD PROVE NOTHING (rule 20): the world raises some.
-    expect(strangers).toBeGreaterThan(0);
+  it("gives the owner and an admin the operator's pending, in-date seat invitations, oldest first, and the strangers awaiting their verdict as rows (desk chore 8c)", async () => {
+    // DESK CHORE 8c (§0.6; addendum 1, A2): THE ACT'S OWN SET — external, no verdict linked, no refusal recorded —
+    // read from the operator's own queue, each row its asset, its settlement and its clock, oldest first.
+    const awaiting = await listIngestedForRefusal(H.id);
+    const set = awaiting.filter((row) => !row.refusalRecorded);
+    // A ZERO WOULD PROVE NOTHING (rule 20): the world raises some — and THE DECOY, a refusal recorded and not yet
+    // linked, is in the same read: a set that did not ask for it would list it.
+    expect(set.length).toBeGreaterThan(0);
+    expect(awaiting.some((row) => row.refusalRecorded), "the operator's queue holds a refusal recorded and not yet linked").toBe(true);
+    const nameOf = new Map(Object.values(W.assets).map((asset) => [asset.id, asset.name]));
+    const strangers = set
+      .map((row) => ({
+        kind: "stranger",
+        assetId: row.settlement.assetId,
+        assetName: nameOf.get(row.settlement.assetId),
+        settlementId: row.settlement.id,
+        raisedAt: row.settlement.raisedAt ?? row.settlement.createdAt,
+        clock: row.settlement.raisedAt ? "chain" : "ours",
+      }))
+      .sort((a, b) => a.raisedAt.getTime() - b.raisedAt.getTime() || (a.settlementId < b.settlementId ? -1 : 1));
     const listed = [
       {
         invitationId: INVITATIONS.onB.id, assetId: W.assets.b.id, assetName: W.assets.b.name, email: INVITATIONS.onB.email, role: "auditor",
@@ -201,30 +218,52 @@ describe("W3 (b) — the Inbox's reads: what awaits a person across an operator'
     for (const person of ["martin", "rae"] as const) {
       const inbox = await inboxFor(await deskOf(person), W.people[person].id);
       expect(inbox.invitations, person).toEqual(listed);
-      expect(inbox.strangers, person).toBe(strangers);
+      expect(inbox.strangers, person).toEqual(strangers);
     }
     // Ade owns ABC: ABC's one pending invitation, and nothing of Halford's.
     const ade = await inboxFor(await deskOf("ade", W.tenants.abc.slug), W.people.ade.id);
     expect(ade.invitations?.map((inv) => inv.invitationId)).toEqual([INVITATIONS.elsewhere.id]);
   });
 
-  it("counts exactly the rows the Inbox lists, person by person — the shell's count and the page cannot disagree", async () => {
-    const counted: [Person, string, number][] = [
-      ["priya", H.slug, 8],
-      ["tom", H.slug, 7],
-      ["rae", H.slug, 7],
-      ["martin", H.slug, 2],
-      ["kai", H.slug, 1],
-      ["ivy", H.slug, 0],
-      ["lee", H.slug, 0],
-      ["priya", W.tenants.abc.slug, 0],
-      ["ade", W.tenants.abc.slug, 0],
+  it("counts exactly what the Desk lists, person by person — the mediator's rows and, for the owner or an admin, the strangers awaiting their verdict; the shell's count and the page cannot disagree (desk chore 8c, addendum 1, A2)", async () => {
+    // THE STRANGERS ARE THE OPERATOR'S: Halford's set for its owner and its admin, ABC's for its owner.
+    const strangersAt = async (tenantId: string) => (await listIngestedForRefusal(tenantId)).filter((row) => !row.refusalRecorded).length;
+    const halford = await strangersAt(H.id);
+    const abc = await strangersAt(W.tenants.abc.id);
+    expect([halford, abc].every((n) => n > 0), "both operators hold strangers awaiting a verdict — a zero proves nothing").toBe(true);
+    const counted: [Person, string, number, number][] = [
+      ["priya", H.slug, 8, 0],
+      ["tom", H.slug, 7, 0],
+      ["rae", H.slug, 7, halford],
+      ["martin", H.slug, 2, halford],
+      ["kai", H.slug, 1, 0],
+      ["ivy", H.slug, 0, 0],
+      ["lee", H.slug, 0, 0],
+      ["priya", W.tenants.abc.slug, 0, 0],
+      ["ade", W.tenants.abc.slug, 0, abc],
     ];
-    for (const [person, slug, n] of counted) {
+    for (const [person, slug, rows, strangers] of counted) {
       const desk = await deskOf(person, slug);
-      const rows = (await inboxFor(desk, W.people[person].id)).rows.length;
-      expect([person, slug, rows], "the Inbox's rows").toEqual([person, slug, n]);
-      expect([person, slug, await countAwaiting(desk)], "the shell's count").toEqual([person, slug, n]);
+      const inbox = await inboxFor(desk, W.people[person].id);
+      expect([person, slug, inbox.rows.length], "the mediator's rows").toEqual([person, slug, rows]);
+      expect([person, slug, inbox.strangers?.length ?? 0], "the strangers awaiting the operator's verdict").toEqual([person, slug, strangers]);
+      // ONE MAKER, TWO READERS (A2's condition): the shell's count is the Desk's both kinds.
+      expect([person, slug, await countAwaiting(desk)], "the shell's count").toEqual([person, slug, rows + strangers]);
     }
+  });
+
+  it("the Desk's one list — the mediator's cases and the strangers in the queue's order across both kinds, a hold expired at the top, then oldest first (desk chore 8c, §0.6)", async () => {
+    const desk = await deskOf("rae");
+    const inbox = await inboxFor(desk, W.people.rae.id);
+    expect(inbox.rows.length, "Rae mediates B").toBeGreaterThan(0);
+    expect(inbox.strangers?.length ?? 0, "and holds Halford's strangers as its admin").toBeGreaterThan(0);
+    const both = [...inbox.rows.map((row) => ({ ...row, expired: row.holder.kind === "hold-expired" })), ...(inbox.strangers ?? []).map((row) => ({ ...row, expired: false }))];
+    const expected = [...both]
+      .sort((a, b) => a.raisedAt.getTime() - b.raisedAt.getTime() || (a.settlementId < b.settlementId ? -1 : a.settlementId > b.settlementId ? 1 : 0))
+      .sort((a, b) => (a.expired === b.expired ? 0 : a.expired ? -1 : 1))
+      .map((row) => row.settlementId);
+    // THE DECOY WINS UNLESS THE ORDER IS ACROSS BOTH: the strangers appended after the mediator's rows read otherwise.
+    expect([...inbox.rows, ...(inbox.strangers ?? [])].map((row) => row.settlementId)).not.toEqual(expected);
+    expect(awaitingInOrder(inbox).map((row) => row.settlementId)).toEqual(expected);
   });
 });

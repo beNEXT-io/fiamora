@@ -97,7 +97,8 @@ const hex = (bytes: Buffer) => `0x${bytes.toString("hex")}`;
 
 /** The cards' fixed words, as the brief and addendum 1 word them. */
 const AT_CURSOR = "at block 8,000,400 — the cursor";
-const CHECKS_AT_CURSOR = "the checks below are at the cursor, block 8000400 — a settlement's state is current, not historical";
+// DESK CHORE 8c (§3.5; ruling 6.6): the card's block through num's separators — the file keeps its own spelling.
+const CHECKS_AT_CURSOR = "the checks below are at the cursor, block 8,000,400 — a settlement's state is current, not historical";
 const NO_ATTESTATION = "no attestation yet — the diff begins with the first";
 const DIFF_AT_CURSOR_ONLY = "diff: shown at the cursor only";
 const SIX_STEPS = "create · sender · receiver · mediator · claim · counter";
@@ -205,6 +206,10 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
   const slug = () => W.tenants.halford.slug;
   const assetAt = (assetId: string) => `/o/${slug()}/assets/${assetId}`;
   const actAt = (assetId: string, key: string, act: string) => `${assetAt(assetId)}/exceptions/${encodeURIComponent(key)}/${act}`;
+  /** A settlement's case, the page an Audit tab reference opens (desk chore 8c, §4) — spelled here, the contract. */
+  const caseAt = (assetId: string, settlementId: string) => `${assetAt(assetId)}/cases/${settlementId}`;
+  /** An absent side's words (desk chore 8c, §3.5). */
+  const NOTHING = "nothing of ours";
 
   it("(f) the auditor reads the clean audit — Tom on D: six cards, each its result in its head, nothing amber; the tables closed behind their disclosures", async () => {
     const html = await open("tom", slug(), W.assets.d.id, { tab: "audit" });
@@ -252,11 +257,16 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
     expect(disclosureOf(coverage, "Show the 2 settled")).toEqual({
       open: false,
       heads: ["Tokens", "Reference", "Decision"],
+      // DESK CHORE 8c (§3.5; ruling 6.6): THE DECISION STACKED — who and the verdict, the action and the reason beneath.
       rows: [
-        ["40", truncate(S.sD1.ref), "judged at settlement time (SETTLE · allowed, the operator's recovery)"],
-        ["25", truncate(S.sD2.ref), "level 1 — affirmed against the order-time verdict (INVEST · allowed)"],
+        ["40", truncate(S.sD1.ref), "at settlement time · allowed SETTLE — the operator's recovery"],
+        ["25", truncate(S.sD2.ref), "level 1 · allowed INVEST — affirmed against the order-time verdict"],
       ],
     });
+    // THE REFERENCE OPENS THE CASE (§4; ruling 6.1) — the auditor reads it, read-only; and the second line muted.
+    const settledTable = tableOf(coverage.match(/<details\b[\s\S]*?<\/details>/)?.[0] ?? "");
+    expect(settledTable?.rows.map((row) => hrefsOf(row.html))).toEqual([[caseAt(W.assets.d.id, S.sD1.id)], [caseAt(W.assets.d.id, S.sD2.id)]]);
+    expect(settledTable?.rows[0]?.html).toMatch(/<span class="text-neutral-600">SETTLE — the operator&#x27;s recovery<\/span>/);
 
     const evidence = cardOf(html, "Evidence");
     expect(asideOf(evidence)).toEqual({ text: "nothing missing", amber: false });
@@ -300,7 +310,7 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
     // ABOVE THE CURSOR: the reader's own ask — muted, never amber (A1).
     const above = cardOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "9000000" }), "Cap table");
     expect(asideOf(above)).toEqual({
-      text: "block 9000000 is above the projection's cursor, block 8000400 — the projection cannot answer past what it has read",
+      text: "block 9,000,000 is above the projection's cursor, block 8,000,400 — the projection cannot answer past what it has read",
       amber: false,
     });
     expect(tonedRows(above)).toEqual([["the checks", [CHECKS_AT_CURSOR]]]);
@@ -338,18 +348,22 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
       ["refusals", ["amber:3 — 2 reverts completed, 1 not"]],
     ]);
     expect(disclosureOf(coverage, "Show the 3 settled")?.rows).toEqual([
-      ["20", truncate(S.sE1.ref), "level 1 — affirmed against the order-time verdict (INVEST · allowed)"],
+      ["20", truncate(S.sE1.ref), "level 1 · allowed INVEST — affirmed against the order-time verdict"],
       ["15", truncate(S.sE2.ref), "settled without a recorded decision"],
-      ["12", truncate(S.sE3.ref), "judged at settlement time (SETTLE · allowed, the operator's recovery)"],
+      ["12", truncate(S.sE3.ref), "at settlement time · allowed SETTLE — the operator's recovery"],
     ]);
+    // A3: THE UNCOVERED ROW AMBER, ONE LINE — the row that makes the aside amber; the covered rows plain.
+    const eSettled = tableOf(coverage.match(/<details\b[\s\S]*?<\/details>/)?.[0] ?? "");
+    expect(eSettled?.rows.map((row) => row.html.includes("text-amber-800"))).toEqual([false, true, false]);
     // A5: EACH SIDE IN ITS COLUMN, WITHOUT ITS NAME — the head says the side.
     expect(disclosureOf(coverage, "Show the refusals")).toEqual({
       open: false,
       heads: ["Tokens", "Reference", "Sender", "Receiver"],
       rows: [
-        ["7", truncate(S.sE4.ref), `revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`, ""],
-        ["6", truncate(S.sE5.ref), "revert completed", ""],
-        ["5", truncate(S.sE6.ref), "revert completed", ""],
+        // DESK CHORE 8c (§3.5): AN ABSENT SIDE SAYS SO — never an empty cell.
+        ["7", truncate(S.sE4.ref), `revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`, NOTHING],
+        ["6", truncate(S.sE5.ref), "revert completed", NOTHING],
+        ["5", truncate(S.sE6.ref), "revert completed", NOTHING],
       ],
     });
 
@@ -393,7 +407,11 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
       `evidence:${S.sE1.id}:receiver_claim`,
     ];
     expect(table?.rows.map((row) => row.cells[4])).toEqual(keys.map(() => "Explain Close"));
-    expect(table?.rows.map((row) => hrefsOf(row.html))).toEqual(keys.map((key) => [actAt(E, key, "explain"), actAt(E, key, "close")]));
+    // DESK CHORE 8c (§4; ruling 6.1): A SETTLEMENT'S SUBJECT OPENS ITS CASE — the asset's is no case, so no link.
+    const subjects = [null, S.sE5.id, S.sE4.id, S.sE3.id, S.sE2.id, S.sE1.id];
+    expect(table?.rows.map((row) => hrefsOf(row.html))).toEqual(
+      keys.map((key, i) => [...(subjects[i] ? [caseAt(E, subjects[i]!)] : []), actAt(E, key, "explain"), actAt(E, key, "close")]),
+    );
 
     const attestations = cardOf(html, "Attestations");
     expect(asideOf(attestations)).toEqual({ text: "none yet", amber: false });
@@ -424,15 +442,19 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
       ["12", truncate(S.sF2.ref), "settled without a recorded decision"],
       ["13", truncate(S.sF3.ref), "settled without the mediator's affirmation recorded"],
     ]);
-    // A5: A SIDE NOT OURS IS AN EMPTY CELL; A REFUSAL THAT OWED NONE SAYS SO IN SENDER, RECEIVER EMPTY (ruling 36's shape).
+    // A5: A REFUSAL THAT OWED NONE SAYS SO IN SENDER (ruling 36's shape); DESK CHORE 8c (§3.5): A SIDE NOT OURS SAYS
+    // `nothing of ours`, muted — never an empty cell, the not-owed row's Receiver too.
     expect(disclosureOf(coverage, "Show the refusals")?.rows).toEqual([
       ["14", truncate(S.sF4.ref), `revert not completed — the revert job failed after 2 attempts: the job's last error: "${QUOTE_160}"…`, "revert completed"],
-      ["15", truncate(S.sF5.ref), "", `revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`],
-      ["33", truncate(S.sF6.ref), "revert not completed — no revert job", ""],
-      ["18", truncate(S.sF7.ref), "revert in progress — the revert job is queued", ""],
-      ["19", truncate(S.sF8.ref), "no revert owed — nothing of ours was affirmed", ""],
-      ["21", truncate(S.sF9.ref), "revert completed", ""],
+      ["15", truncate(S.sF5.ref), NOTHING, `revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`],
+      ["33", truncate(S.sF6.ref), "revert not completed — no revert job", NOTHING],
+      ["18", truncate(S.sF7.ref), "revert in progress — the revert job is queued", NOTHING],
+      ["19", truncate(S.sF8.ref), "no revert owed — nothing of ours was affirmed", NOTHING],
+      ["21", truncate(S.sF9.ref), "revert completed", NOTHING],
     ]);
+    // A3: THE THREE UNCOVERED, AMBER — each a line of its own, the card's amber found in its row.
+    const fSettled = tableOf(coverage.match(/<details\b[\s\S]*?<\/details>/)?.[0] ?? "");
+    expect(fSettled?.rows.map((row) => row.html.includes("text-amber-800"))).toEqual([true, true, true]);
 
     const exceptions = tableOf(cardOf(html, "Exceptions"));
     expect(exceptions?.rows.map((row) => row.cells[0])).toContain(

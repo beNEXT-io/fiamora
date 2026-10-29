@@ -243,10 +243,10 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $4)`, [
       W.tenants.halford.id, W.assets.d.id, W.people.tom.id, W.people.martin.id,
     ]);
-    // DESK CHORE 8a: THE COUNT IS THE MEDIATE CARD'S ASIDE, amber where one is open.
+    // DESK CHORE 8a: THE COUNT IS THE SETTLEMENTS CARD'S ASIDE, amber where one is open (the Mediate card's, before desk chore 8c).
     const aside = "oldest first · a case whose hold expired comes back to the top · open exceptions:";
-    expect(words(await open("martin", W.assets.d.id, { tab: "mediate" }))).toContain(`${aside} 1`);
-    expect(words(await open("tom", W.assets.d.id, { tab: "mediate" }))).toContain(`${aside} none`);
+    expect(words(await open("martin", W.assets.d.id, { tab: "settlements" }))).toContain(`${aside} 1`);
+    expect(words(await open("tom", W.assets.d.id, { tab: "settlements" }))).toContain(`${aside} none`);
   });
 
   it("(k) the case file: the exceptions on this settlement, none where none, and a party's sentence", async () => {
@@ -396,11 +396,11 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     }
     // PARSED AGAINST THE MAP OF THE TAB THE ADDRESS NAMES: another tab's key reads nothing, as an unknown one does.
     expect(banner(await open("tom", D, { tab: "audit", msg: "held" }))).toBeNull();
-    expect(banner(await open("priya", W.assets.b.id, { tab: "mediate", msg: "recorded" }))).toBeNull();
+    expect(banner(await open("priya", W.assets.b.id, { tab: "settlements", msg: "recorded" }))).toBeNull();
     expect(banner(await open("tom", D, { tab: "audit", msg: "__proto__" }))).toBeNull();
     // ONE KEY, TWO TABS, EACH ITS OWN SENTENCE.
     expect(banner(await open("priya", W.assets.b.id, { tab: "audit", msg: "no-seat" }))).toBe(AUDIT_MESSAGES["no-seat"]);
-    expect(banner(await open("priya", W.assets.b.id, { tab: "mediate", msg: "no-seat" }))).toBe(ACT_MESSAGES["no-seat"]);
+    expect(banner(await open("priya", W.assets.b.id, { tab: "settlements", msg: "no-seat" }))).toBe(ACT_MESSAGES["no-seat"]);
   });
 
   it("an attestation, posted: the banner says the record's block; its row in the table — by, block, period, when, supply, the file with its short sum and the full one its title; the diff since it — and an attestation the address names that is not this asset's says no block", async () => {
@@ -417,7 +417,7 @@ describe.runIf(UNDER_GATE)("the auditor's writes and the mediator's view, in wor
     const row = rows[0]!;
 
     const html = await open("tom", D, { tab: "audit", msg: "attested", attestation: id! });
-    expect(words(html)).toContain(`attested at block ${CURSOR} — a new attestation never edits an old one`);
+    expect(words(html)).toContain("attested at block 8,000,400 — a new attestation never edits an old one");
     const card = cardOf(html, "Attestations");
     expect(words(card)).toContain("1 · the last at block 8,000,400");
     const table = tableOf(card);

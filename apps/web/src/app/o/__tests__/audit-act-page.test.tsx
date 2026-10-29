@@ -517,6 +517,6 @@ describe.runIf(UNDER_GATE)("desk chore 8b — every auditor's act a page of its 
     });
     const id = to.match(/&attestation=([0-9a-f-]{36})$/)?.[1];
     expect(to).toBe(`${onTab(D, "attested")}&attestation=${id}`);
-    expect(status(await openTab("tom", D, { msg: "attested", attestation: id! }))).toEqual([`attested at block ${CURSOR} — a new attestation never edits an old one`]);
+    expect(status(await openTab("tom", D, { msg: "attested", attestation: id! }))).toEqual(["attested at block 8,000,400 — a new attestation never edits an old one"]);
   });
 });

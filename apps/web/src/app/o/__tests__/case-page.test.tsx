@@ -8,15 +8,17 @@
  * (RENDERED, NOT MAPPED — rule 15):
  *
  *   THE GATE, the asset page's and then the case file's own (§0.1): the
- *   session; the desk; `resolveAsset`; `readCaseFile` — the mediator seat on
- *   THIS asset, and the settlement among this asset's own. Anything else is
- *   the one 404, the desk's sentence: a stranger; a seat elsewhere; a seat of
- *   another role on the asset; a holder of the operator who holds no mediator
- *   seat (the twelfth, addendum 1); an id that is nobody's or not one; and
- *   ANOTHER ASSET'S SETTLEMENT under the same operator, asked for by a
- *   mediator seated on both — the decoy planted to win (rule 16): it is the
- *   very id asked for, so a by-id find returns it unless the asset filters,
- *   and it opens under its own asset's address.
+ *   session; the desk; `resolveAsset`; `readCaseFile` — since desk chore 8c
+ *   the settlements' reader on THIS asset (the operator's owner or an admin,
+ *   the mediator seat, the auditor seat), and the settlement among this
+ *   asset's own. Anything else is the one 404, the desk's sentence: a
+ *   stranger; a seat elsewhere; an id that is nobody's or not one; and
+ *   ANOTHER ASSET'S SETTLEMENT under the same operator, asked for by a reader
+ *   of both — the decoy planted to win (rule 16): it is the very id asked for,
+ *   so a by-id find returns it unless the asset filters, and it opens under
+ *   its own asset's address. 8a's twelfth 404 — a holder of the operator who
+ *   holds no mediator seat — is inverted by desk chore 8c: they read the case,
+ *   and the acts stay the mediator seat's.
  *
  *   THE HEAD: the crumb for a mediator who holds the operator — the asset's
  *   ancestors and the asset — and none for a seat holder; the heading naming
@@ -177,20 +179,26 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the case, a page of its own: the g
     expect(await refused("priya", H, B, DS.sReferred.id)).toBe("rendered");
     // NOBODY: the sign-in page, before anything is read.
     expect(await refused(null, H, B, DS.sReferred.id)).toBe("NEXT_REDIRECT /sign-in");
+    // DESK CHORE 8c (§0.1; ruling 6.1): THE THREE READERS OPEN IT — the auditor seat, and a holder of the operator with no
+    // mediator seat on B (8a's twelfth 404, inverted).
+    expect(await refused("ivy", H, B, DS.sReferred.id), "Ivy audits B").toBe("rendered");
+    expect(await refused("martin", H, B, DS.sReferred.id), "Martin owns Halford, B's issuer and no mediator there").toBe("rendered");
     for (const [person, slug, assetId, settlementId, why] of [
       ["ade", H, B, DS.sReferred.id, "a stranger to Halford — ABC's owner"],
       ["kai", H, B, DS.sReferred.id, "a seat elsewhere — Kai mediates A alone"],
-      ["ivy", H, B, DS.sReferred.id, "a seat of another role on the asset — Ivy audits B"],
-      ["martin", H, B, DS.sReferred.id, "a holder of the operator with no mediator seat on B (addendum 1, the twelfth)"],
       ["priya", H, B, "ca5e0a08-ffff-4000-8000-0000000000ff", "an id that is nobody's"],
       ["priya", H, B, "not-an-id", "an id that is not one"],
       ["priya", H, B, S.sC1.id, "another operator's settlement — Priya mediates ABC's C"],
       ["martin", H, K.assets.a.id, S.sE8.id, "ANOTHER ASSET'S SETTLEMENT under the same operator — Martin mediates A and E"],
+      // RULE 16 (desk chore 8c): A STRANGER'S SETTLEMENT OF ANOTHER ASSET under this asset's address, asked by the
+      // operator's owner — who reads both assets — is nothing here.
+      ["martin", H, B, S.sE7.id, "E's stranger's settlement under B's address — Martin owns Halford and reads both"],
     ] as const) {
       expect(await refused(person, slug, assetId, settlementId), why).toBe("NEXT_NOT_FOUND");
     }
     // THE DECOYS OPEN WHERE THEY BELONG: each is a case its asker may read — under its own asset's address.
     expect(await refused("martin", H, K.assets.e.id, S.sE8.id)).toBe("rendered");
+    expect(await refused("martin", H, K.assets.e.id, S.sE7.id)).toBe("rendered");
     expect(await refused("priya", K.tenants.abc.slug, K.assets.c.id, S.sC1.id)).toBe("rendered");
     // ONE SENTENCE: the asset page's, which is the desk's — re-exported, never copied.
     expect(renderToStaticMarkup(CaseNotFound())).toBe(renderToStaticMarkup(DeskNotFound()));
@@ -417,9 +425,62 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the case, a page of its own: the g
       "held — a note for people: nothing moves on chain, and a second mediator sees who has it",
     ]);
     expect(status(await open("priya", H, B, DS.sAffirmed.id, { msg: "decided" }))).toEqual(["decided already"]);
-    for (const key of ["nonsense", "toString", "__proto__", "constructor", "settlement_refused"]) {
+    // DESK CHORE 8c (§0.5; addendum 1, §B): THE REFUSAL LANDS HERE NOW — its success and a stale form's answer, in the
+    // case page's one map. 8a's assertion that `settlement_refused` said nothing here, inverted, said as such.
+    expect(status(await open("martin", H, B, DS.sExternal.id, { msg: "settlement_refused" }))).toEqual([
+      "settlement refused — the chain's rejection lands when the runner signs it",
+    ]);
+    expect(status(await open("martin", H, B, DS.sExternal.id, { msg: "settlement_already_refused" }))).toEqual([
+      "refusal already recorded — nothing was recorded twice; the chain's rejection lands when the runner signs it",
+    ]);
+    for (const key of ["nonsense", "toString", "__proto__", "constructor", "settlement_not_refusable"]) {
       expect(status(await open("priya", H, B, DS.sReferred.id, { msg: key })), key).toEqual([]);
     }
+  });
+
+  it("the three readers (desk chore 8c, §0.2; ruling 6.1) — the owner without the seat and the auditor read the case, no mediator's link, the last row the gate's no-seat, no provisional reading; the crumb the operator's alone", async () => {
+    const B = K.assets.b.id;
+    for (const person of ["martin", "ivy"] as const) {
+      const html = await open(person, H, B, DS.sReferred.id);
+      expect(words(html), person).toContain("Case · issuance → Tom T.");
+      expect(actsOf(html), `${person}: no mediator's act`).toEqual([]);
+      expect(recordOf(cardOf(html, "The decision")).at(-1), person).toEqual(["act", ["no mediator seat on this asset"]]);
+      // R-21 STAYS THE MEDIATOR'S (addendum 1, §B): no provisional row.
+      expect(recordOf(cardOf(html, "The case")).map(([key]) => key), person).not.toContain("provisional");
+      expect(html, person).not.toMatch(/<form\b/);
+    }
+    // THE CONTROL: the mediator reads the provisional row the others do not.
+    expect(recordOf(cardOf(await open("priya", H, B, DS.sReferred.id), "The case")).map(([key]) => key)).toContain("provisional");
+    // THE CRUMB, 8a's rule: for the reader who holds the operator; none for the auditor, whose way in is the menu's.
+    expect(crumbOf(await open("martin", H, B, DS.sReferred.id))).toEqual([
+      [`/o/${H}/entities`, "Legal entities"],
+      [`/o/${H}/entities/${K.entities.riverside.id}`, K.entities.riverside.name],
+      [`/o/${H}/assets/${B}`, K.assets.b.name],
+    ]);
+    expect(crumbOf(await open("ivy", H, B, DS.sReferred.id))).toEqual([]);
+  });
+
+  it("the operator's Refuse (desk chore 8c, §0.5; addendum 1, A2) — in the decision card's head, a link to the refuse page, for the reader who holds the operator, on a stranger's settlement with no verdict of ours; nothing for the mediator or the auditor; nothing once ours is recorded", async () => {
+    const B = K.assets.b.id;
+    const refuseAt = (id: string) => `/o/${H}/assets/${B}/settlements/${id}/refuse`;
+    // AWAITING OUR VERDICT, read back and not — each a Refuse for Martin, whose last row is the gate's: he holds no mediator seat on B.
+    for (const s of [DS.sExternal, S.sB4]) {
+      const html = await open("martin", H, B, s.id);
+      expect(actsOf(html), s.id).toEqual([[refuseAt(s.id), "Refuse"]]);
+      expect(recordOf(cardOf(html, "The decision")).at(-1), s.id).toEqual(["act", ["no mediator seat on this asset"]]);
+    }
+    // THE MEDIATOR: no act of hers on one raised by others, and the gate says whose it is.
+    const priya = await open("priya", H, B, DS.sExternal.id);
+    expect(actsOf(priya)).toEqual([]);
+    expect(recordOf(cardOf(priya, "The decision")).at(-1)).toEqual(["act", ["raised by others — the operator's to refuse"]]);
+    // THE AUDITOR: read-only by construction.
+    const ivy = await open("ivy", H, B, DS.sExternal.id);
+    expect(actsOf(ivy)).toEqual([]);
+    expect(recordOf(cardOf(ivy, "The decision")).at(-1)).toEqual(["act", ["no mediator seat on this asset"]]);
+    // OURS RECORDED — under its reference, not yet linked (sB3), or linked and rejected on chain (sB2): no Refuse.
+    for (const s of [S.sB3, S.sB2]) expect(actsOf(await open("martin", H, B, s.id)), s.id).toEqual([]);
+    // RULE 2: the link, never a form.
+    expect(await open("martin", H, B, DS.sExternal.id)).not.toMatch(/<form\b/);
   });
 });
 

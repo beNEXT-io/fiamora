@@ -39,11 +39,12 @@
  */
 import { describe, expect, it } from "vitest";
 import type { ChainPanelView, ServiceHealth, ServiceObservation } from "@/modules/chain";
-import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
+import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, InboxRow, InboxStranger, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
 // DESK CHORE 8b: the audit's facts, as the tree's read carries them.
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { DECIDE_REFUSALS, HOLD_HOURS } from "@/modules/platform";
 import {
+  ACT_MESSAGES,
   ACTS_BY_STATUS,
   AUDIT_FORM_ANSWERS,
   AUDIT_MESSAGES,
@@ -53,35 +54,36 @@ import {
   CASE_WORDS,
   EVIDENCE_WORDS,
   ISSUER_WORDS,
-  MEDIATE_TABLE_WORDS,
+  NOTHING_OF_OURS,
   ON_CHAIN_WORDS,
   REFUSE_WORDS,
   SEAT_COLUMNS,
   SEAT_WORDS,
-  SETTLEMENTS_WORDS,
+  SETTLEMENTS_TABLE_WORDS,
+  type SettlementsReader,
   TABLE_WORDS,
   TERMS_WORDS,
   TOKENIZE_WORDS,
   actButton,
   actHeading,
+  actMessageOf,
   actRecordRows,
   actSentence,
-  awaitingCells,
+  auditMessageOf,
   caseActs,
+  coverageDecisionCell,
+  inboxRowLine,
   caseCardRows,
   caseFactsLine,
   caseHeading,
   chainAnswerWords,
   decisionCardRows,
   evidenceBurstOf,
-  judgedPhrase,
   legCells,
   mediateAside,
   owedLines,
   queueCells,
-  readBackCell,
   refuseRecordRows,
-  refusedCells,
   settlementCell,
   verdictCell,
   ageWords,
@@ -302,7 +304,8 @@ describe("the tabs (§3.7)", () => {
   it("a ghost carries no count — ghostLabel unchanged", () => {
     const ghost = (id: AssetTab["id"], reason: AssetTab["reason"]): AssetTab => ({ id, live: false, reason });
     expect(ghostLabel(ghost("offerings", "issuer-or-admin"))).toBe("Offerings · issuer seat or admin");
-    expect(ghostLabel(ghost("settlements", "owner-or-admin"))).toBe("Settlements · owner or admin");
+    // DESK CHORE 8c (§3.1, §3.9): the one tab's three readers — the owner or an admin, the mediator seat, the auditor seat.
+    expect(ghostLabel(ghost("settlements", "owner-mediator-or-auditor"))).toBe("Settlements · owner, mediator or auditor");
     expect(ghostLabel(ghost("audit", "no-seat"))).toBe("Audit · no seat");
   });
 });
@@ -1234,16 +1237,21 @@ const queueRow = (over: Partial<MediationRow> = {}): MediationRow => ({
 const strangers = (over: Partial<MediationRow> = {}): MediationRow =>
   queueRow({ kind: "external", parties: { from: { kind: "investor", name: "Tom T." }, to: { kind: "unknown" } }, consideration: null, tokens: 25n, referral: null, ...over });
 const AT_14 = utc(2026, 10, 24, 14, 0);
+/** THE TAB'S READERS (desk chore 8c, §0.4): a mediator; the operator's owner or an admin, with or without the seat; an auditor. */
+const MEDIATOR: SettlementsReader = { holdsOperator: false, mediates: true };
+const OPERATOR: SettlementsReader = { holdsOperator: true, mediates: false };
+const OPERATOR_WHO_MEDIATES: SettlementsReader = { holdsOperator: true, mediates: true };
+const AUDITOR: SettlementsReader = { holdsOperator: false, mediates: false };
 const REF8 = `0xbb4980be${"1".repeat(48)}a06326`;
 const SUBSCAN8 = "https://polymesh-testnet.subscan.io/block/25833034";
 
 describe("desk chore 8a — the Mediate table (§3.1, §3.9; addendum 1, A1)", () => {
-  it("its title, the lead beneath its head, its seven columns", () => {
-    expect(MEDIATE_TABLE_WORDS.title).toBe("Settlements");
-    expect(MEDIATE_TABLE_WORDS.lead).toBe(
-      "A case referred to a person is yours to affirm, refuse or hold from its case file; the rest are the engine's, or the operator's.",
+  it("its title, the lead beneath its head, its seven columns — the one Settlements tab's since desk chore 8c (§3.9; ruling 6.7)", () => {
+    expect(SETTLEMENTS_TABLE_WORDS.title).toBe("Settlements");
+    expect(SETTLEMENTS_TABLE_WORDS.lead).toBe(
+      "A case referred to a person is theirs to affirm, refuse or hold from its page; a settlement raised by others awaits the operator's verdict there; the rest are the engine's.",
     );
-    expect([...MEDIATE_TABLE_WORDS.columns]).toEqual(["Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age"]);
+    expect([...SETTLEMENTS_TABLE_WORDS.columns]).toEqual(["Raised", "Settlement", "Tokens", "Amount", "Verdict", "Status", "Age"]);
   });
 
   it("mediateAside — silent and muted while nothing is open; amber when an exception is", () => {
@@ -1307,7 +1315,8 @@ describe("desk chore 8a — the Mediate table (§3.1, §3.9; addendum 1, A1)", (
       "plain",
     ],
     ["before W1, never judged at settlement time (A1c)", queueRow({ referral: null, verdict: null }), "not yet judged at settlement time — before W1", "plain"],
-    ["raised by others, not yet judged", strangers({ verdict: null }), "awaiting a verdict", "plain"],
+    // DESK CHORE 8c (§0.4): read by a mediator who does not hold the operator — the operator's to judge, plain.
+    ["raised by others, not yet judged", strangers({ verdict: null }), "raised by others — awaiting the operator's verdict", "plain"],
     [
       "raised by others, refused — its codes",
       strangers({ verdict: verdict8({ action: "REFUSE_SETTLEMENT", allowed: false, reasons: ["UNKNOWN_COUNTERPARTY"], rulesetVersion: null }) }),
@@ -1359,12 +1368,12 @@ describe("desk chore 8a — the Mediate table (§3.1, §3.9; addendum 1, A1)", (
       "refused at settlement time — before W1 · reasons not shown to a party",
       "plain",
     ],
-  ] as const)("verdictCell — %s", (_, row, text, tone) => {
-    expect(verdictCell(row)).toEqual({ text, tone });
+  ] as const)("verdictCell — %s (read by a mediator, as 8a's every reader was)", (_, row, text, tone) => {
+    expect(verdictCell(row, MEDIATOR)).toEqual({ text, tone });
   });
 
   it("queueCells — an issuance: the day, the case one step away, the tokens, the amount through the ledger, the verdict, the pill, the age", () => {
-    expect(queueCells(queueRow({ tokens: 1050n, consideration: { amountMinor: 1312500n, currency: "GBP" } }), DC8_NOW, "/o/h/assets/a/cases/s")).toEqual({
+    expect(queueCells(queueRow({ tokens: 1050n, consideration: { amountMinor: 1312500n, currency: "GBP" } }), DC8_NOW, "/o/h/assets/a/cases/s", MEDIATOR)).toEqual({
       raised: "2 Oct 2026",
       settlement: { text: "issuance → Tom R.", href: "/o/h/assets/a/cases/s" },
       tokens: "1,050",
@@ -1376,16 +1385,17 @@ describe("desk chore 8a — the Mediate table (§3.1, §3.9; addendum 1, A1)", (
   });
 
   it("queueCells — raised by others: no amount; the tokens as the chain left them, or a dash while not read back", () => {
-    expect(queueCells(strangers({ raisedAt: utc(2026, 10, 24, 8, 48), state: "rejected" }), DC8_NOW, "/c")).toEqual({
+    expect(queueCells(strangers({ raisedAt: utc(2026, 10, 24, 8, 48), state: "rejected" }), DC8_NOW, "/c", MEDIATOR)).toEqual({
       raised: "24 Oct 2026",
       settlement: { text: "external · from Tom T. to someone not on your books", href: "/c" },
       tokens: "25",
       amount: "—",
-      verdict: { text: "awaiting a verdict", tone: "plain" },
+      // DESK CHORE 8c (addendum 1, A2): the act's own set — unjudged and no longer pending is still the operator's.
+      verdict: { text: "raised by others — awaiting the operator's verdict", tone: "plain" },
       status: "rejected",
       age: "12 min",
     });
-    expect(queueCells(strangers({ parties: null, tokens: null }), DC8_NOW, "/c")).toMatchObject({
+    expect(queueCells(strangers({ parties: null, tokens: null }), DC8_NOW, "/c", MEDIATOR)).toMatchObject({
       settlement: { text: "external · parties not yet read back", href: "/c" },
       tokens: "—",
       amount: "—",
@@ -1393,7 +1403,65 @@ describe("desk chore 8a — the Mediate table (§3.1, §3.9; addendum 1, A1)", (
   });
 
   it("the amount in the asset's own currency — never GBP's by assumption (iron rule 1)", () => {
-    expect(queueCells(queueRow({ consideration: { amountMinor: 1312500n, currency: "JPY" } }), DC8_NOW, "/c").amount).toBe("¥1,312,500");
+    expect(queueCells(queueRow({ consideration: { amountMinor: 1312500n, currency: "JPY" } }), DC8_NOW, "/c", MEDIATOR).amount).toBe("¥1,312,500");
+  });
+});
+
+/**
+ * DESK CHORE 8c — THE VERDICT CELL BY ITS READER (§0.4; addendum 1, A1, A2):
+ * amber is the one state that needs THIS reader. A stranger's settlement
+ * awaiting the operator's verdict — the act's own set: external, no verdict
+ * linked or recorded, whatever its state — amber for a reader who holds the
+ * operator, plain for anyone else. A referred case nobody has decided, amber
+ * for a reader who mediates and is no party; a reader without the mediator
+ * seat reads the party's words, plain. The party test stays first.
+ */
+describe("desk chore 8c — the Verdict cell by its reader (§0.4; addendum 1, A1, A2)", () => {
+  const awaiting = strangers({ verdict: null });
+  it.each([
+    ["a stranger's, awaiting — the operator, amber", awaiting, OPERATOR, "raised by others — awaiting your verdict", "amber"],
+    ["a stranger's, awaiting — the operator who also mediates, amber", awaiting, OPERATOR_WHO_MEDIATES, "raised by others — awaiting your verdict", "amber"],
+    ["a stranger's, awaiting — a mediator, plain", awaiting, MEDIATOR, "raised by others — awaiting the operator's verdict", "plain"],
+    ["a stranger's, awaiting — an auditor, plain", awaiting, AUDITOR, "raised by others — awaiting the operator's verdict", "plain"],
+    // A2: THE ACT'S OWN SET, NOT THE DOMAIN STATE — unjudged and no longer pending, still the operator's to refuse.
+    ["a stranger's, unjudged and rejected — the operator, still amber (A2)", strangers({ verdict: null, state: "rejected" }), OPERATOR, "raised by others — awaiting your verdict", "amber"],
+    [
+      "a stranger's, refused — 8a's words, for the operator too",
+      strangers({ verdict: verdict8({ action: "REFUSE_SETTLEMENT", allowed: false, reasons: ["UNKNOWN_COUNTERPARTY"], rulesetVersion: null }) }),
+      OPERATOR,
+      "refused · UNKNOWN_COUNTERPARTY",
+      "plain",
+    ],
+    // A1: A REFERRED CASE, BY WHO MAY DECIDE IT.
+    ["referred, nobody has it — a mediator, amber", queueRow(), MEDIATOR, "referred — awaiting your decision", "amber"],
+    ["referred, nobody has it — the operator who mediates, amber", queueRow(), OPERATOR_WHO_MEDIATES, "referred — awaiting your decision", "amber"],
+    ["referred, nobody has it — the operator without the seat, plain", queueRow(), OPERATOR, "referred — awaiting a mediator's decision", "plain"],
+    ["referred, nobody has it — an auditor, plain", queueRow(), AUDITOR, "referred — awaiting a mediator's decision", "plain"],
+    [
+      "a hold that expired — a mediator, amber",
+      queueRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      MEDIATOR,
+      "hold expired 14:00 UTC — Priya S. · awaiting your decision",
+      "amber",
+    ],
+    [
+      "a hold that expired — an auditor, plain",
+      queueRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      AUDITOR,
+      "hold expired 14:00 UTC — Priya S. · awaiting a mediator's decision",
+      "plain",
+    ],
+    [
+      "a hold that expired — the operator without the seat, plain",
+      queueRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      OPERATOR,
+      "hold expired 14:00 UTC — Priya S. · awaiting a mediator's decision",
+      "plain",
+    ],
+    // THE PARTY TEST FIRST: a party who mediates is still a party.
+    ["a party's case, read by a party who mediates — never amber", queueRow({ party: true }), MEDIATOR, "referred — awaiting a mediator's decision", "plain"],
+  ] as const)("verdictCell — %s", (_, row, reader, text, tone) => {
+    expect(verdictCell(row, reader)).toEqual({ text, tone });
   });
 });
 
@@ -1696,6 +1764,36 @@ describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the rea
     expect(caseActs(caseFile({ act: { kind: "closed", refusal: "decided" } }), href)).toEqual([]);
     expect(caseActs(caseFile({ act: null }), href)).toEqual([]);
   });
+
+  /**
+   * DESK CHORE 8c — THE OPERATOR'S *REFUSE* (§0.5; addendum 1, A2): a link to the
+   * refuse page for a reader who holds the operator — the page passes its href,
+   * nobody else's page does — on a settlement raised by others with no verdict of
+   * ours linked or recorded, whatever its state. Never on an issuance, never once
+   * a verdict is ours; never beside the mediator's acts, which are an issuance's.
+   */
+  it("caseActs — the operator's Refuse: on a stranger's settlement awaiting our verdict, for the reader the page names; nothing otherwise (desk chore 8c)", () => {
+    const href = (act: string) => `/o/h/assets/b/cases/c/${act}`;
+    const refuse = "/o/h/assets/b/settlements/c/refuse";
+    const awaiting = strangersFile({ state: "pending", settlementVerdict: null, decision: null, chainAnswer: null, act: { kind: "closed", refusal: "no-seat" } });
+    const said = (file: CaseFile, refuseHref: string | null) => caseActs(file, href, refuseHref).map((link) => [link.text, link.href]);
+    expect(said(awaiting, refuse)).toEqual([["Refuse", refuse]]);
+    // A2: UNJUDGED AND NO LONGER PENDING — the act admits it, so the link stands.
+    expect(said({ ...awaiting, state: "rejected" }, refuse)).toEqual([["Refuse", refuse]]);
+    // THE MEDIATOR'S ACT ROW ON AN EXTERNAL IS `external`, and the operator's link is the same.
+    expect(said({ ...awaiting, act: { kind: "closed", refusal: "external" } }, refuse)).toEqual([["Refuse", refuse]]);
+    // NOT FOR A READER WHO DOES NOT HOLD THE OPERATOR: the page passes no href.
+    expect(said(awaiting, null)).toEqual([]);
+    // NOT ONCE OURS IS RECORDED — the refusal recorded, whether or not yet linked.
+    expect(said(strangersFile(), refuse)).toEqual([]);
+    // NEVER ON AN ISSUANCE: the mediator's acts are the issuance's, and stay as they were.
+    expect(said(caseFile(), refuse)).toEqual([
+      ["Affirm", href("affirm")],
+      ["Refuse", href("refuse")],
+      ["Hold", href("hold")],
+    ]);
+    expect(said(caseFile({ act: { kind: "closed", refusal: "no-seat" } }), refuse)).toEqual([]);
+  });
 });
 
 describe("desk chore 8a — the act pages (§3.2, §3.9; addendum 1, A5, A6)", () => {
@@ -1808,55 +1906,12 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
     grounds,
   });
 
-  it("the two cards' titles, asides, columns and empty sentences; the spec's phrase, verbatim, as the Refused card's lead (A4)", () => {
-    expect([SETTLEMENTS_WORDS.awaiting, SETTLEMENTS_WORDS.awaitingAside]).toEqual([
-      "Awaiting your verdict",
-      "raised by others in this asset · they cannot proceed without your mediator's affirmation",
-    ]);
-    expect([...SETTLEMENTS_WORDS.awaitingColumns]).toEqual(["Raised", "Reference", "Legs", ""]);
-    expect([SETTLEMENTS_WORDS.refused, SETTLEMENTS_WORDS.refusedAside, SETTLEMENTS_WORDS.refusedLead]).toEqual([
-      "Refused",
-      "what the chain did with each refusal",
-      "unauthorized settlement attempted — refused",
-    ]);
-    expect(SETTLEMENTS_WORDS.refusedLead).toBe(judgedPhrase(false));
-    expect([...SETTLEMENTS_WORDS.refusedColumns]).toEqual(["Raised", "Reference", "Tokens", "Grounds", "The chain's answer"]);
-    expect([SETTLEMENTS_WORDS.awaitingEmpty, SETTLEMENTS_WORDS.refusedEmpty]).toEqual(["None awaiting a verdict.", "No refused settlements recorded."]);
-  });
-
-  it.each([
-    ["recorded — every party resolved", "recorded", "every party indexed by the chain"],
-    ["unindexed — a party the chain will never index (ruling 36's pair)", "unindexed", "a party is not indexed — recorded from what the chain published"],
-    ["cleared — closed on chain when read", "cleared", "closed on chain when read — history"],
-    ["no ingest concluded yet — nothing beneath the legs", null, null],
-  ] as const)("readBackCell — %s", (_, disposition, phrase) => {
-    expect(readBackCell(disposition)).toBe(phrase);
-  });
-
-  it("awaitingCells — raised by the chain's clock with its status beneath, the reference, the legs with the read-back beneath, Refuse a link", () => {
-    expect(awaitingCells(awaiting(), "/o/h/assets/b/settlements/s/refuse")).toEqual({
-      raised: { lines: ["8 Sep 2026, 23:59 UTC"], beneath: ["chain: pending"] },
-      reference: "0xea2601eb…cce673",
-      legs: { lines: ["leg 0 · 250 tokens · from 9a5c0000-0001-4000-8000-000000000001 to someone not on your books"], beneath: ["every party indexed by the chain"] },
-      act: { text: "Refuse", href: "/o/h/assets/b/settlements/s/refuse" },
-    });
-  });
-
-  it("awaitingCells — our clock said; the chain's cleared mark; the recorded refusal in place of the link; the legs' two empties told apart (ruling 36)", () => {
-    expect(awaitingCells(awaiting({ raisedAt: null, chainStatus: 3 }), "/r").raised).toEqual({
-      lines: ["9 Sep 2026, 00:05 UTC"],
-      beneath: ["our clock — no block time on this row", "chain: finalized · cleared"],
-    });
-    expect(awaitingCells(awaiting({ chainStatus: null }), "/r").raised.beneath).toEqual([]);
-    expect(awaitingCells(awaiting({}, true), "/r").act).toBe("refusal recorded — awaiting the chain");
-    expect(awaitingCells(awaiting({ settlementRef: null }), "/r").reference).toBe("reference not yet recorded");
-    expect(awaitingCells(awaiting({ legs: [], ingestDisposition: null }), "/r").legs).toEqual({ lines: ["not yet read back"], beneath: [] });
-    expect(awaitingCells(awaiting({ legs: [], ingestDisposition: "recorded" }), "/r").legs).toEqual({
-      lines: ["no leg opens under a seat you hold"],
-      beneath: ["every party indexed by the chain"],
-    });
-    expect(awaitingCells(awaiting({ ingestDisposition: "unindexed" }), "/r").legs.beneath).toEqual(["a party is not indexed — recorded from what the chain published"]);
-  });
+  // DESK CHORE 8c (§0.8): THE TWO TABLES RETIRE — *Awaiting your verdict* and *Refused* fold into the one Settlements
+  // tab, whose rows are the queue's (`queueCells`, above) — and with them their words (`SETTLEMENTS_WORDS`' titles,
+  // asides, columns and empties), `awaitingCells`, `refusedCells` and `readBackCell`, struck here with their last
+  // reader. What a stranger's row said there, the case page says now: the chain's answer (`chainAnswerWords`, below,
+  // on the decision card), the refusal's grounds (the operator's verdict), the read-back (the legs). The refuse
+  // page's words stay, below.
 
   it.each([
     ["rejected on chain, our reject's block by number and the stored hash beside it", {}, { lead: "rejected on chain", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282" }],
@@ -1885,26 +1940,6 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
     ["rejected on chain with no extrinsic of ours recorded — the harvest's fact (C48a)", { reject: null }, { lead: "rejected on chain · extrinsic not recorded", link: null, tail: null }],
   ] as const)("chainAnswerWords — %s", (_, over, answer) => {
     expect(chainAnswerWords(judged(over).settlement)).toEqual(answer);
-  });
-
-  it("refusedCells — raised, the reference, the tokens per leg, the grounds, the chain's answer", () => {
-    expect(refusedCells(judged())).toEqual({
-      raised: { lines: ["12 Sep 2026, 17:31 UTC"], beneath: [] },
-      reference: "0xea2601eb…cce673",
-      tokens: ["leg 0 · 7 tokens"],
-      grounds: "UNKNOWN_COUNTERPARTY",
-      answer: { lead: "rejected on chain", link: { text: "open on subscan", href: SUBSCAN8 }, tail: "block hash 0x82828282…828282" },
-    });
-  });
-
-  it("refusedCells — our clock said; the grounds' four phrasings; an allowed verdict says so in its row (9a ruling 1.3); no legs read back", () => {
-    expect(refusedCells(judged({ raisedAt: null })).raised).toEqual({ lines: ["12 Sep 2026, 17:36 UTC"], beneath: ["our clock — no block time on this row"] });
-    expect(refusedCells(judged({}, ["UNKNOWN_COUNTERPARTY", "LEGS_NOT_YET_INGESTED"])).grounds).toBe("UNKNOWN_COUNTERPARTY, LEGS_NOT_YET_INGESTED");
-    expect(refusedCells(judged({}, [])).grounds).toBe("none recorded");
-    expect(refusedCells(judged({}, null)).grounds).toBe("not readable — the verdict row was not found");
-    expect(refusedCells(judged({ verdictAllowed: true })).grounds).toBe("verdict recorded — allowed, not a refusal · UNKNOWN_COUNTERPARTY");
-    expect(refusedCells(judged({ legs: [] })).tokens).toEqual(["not yet read back"]);
-    expect(refusedCells(judged({ legs: [{ legId: 0, amount: 7n }, { legId: 1, amount: 1n }] })).tokens).toEqual(["leg 0 · 7 tokens", "leg 1 · 1 token"]);
   });
 
   it("the refuse page — its heading, ruling 31's two truths at the act, its record, its button", () => {
@@ -2005,6 +2040,8 @@ const refusal = (revert: AuditRefusalRow["revert"], sides: AuditRefusalRow["side
 });
 const lines = (row: AuditRow | undefined) => row?.lines.map((line) => `${line.tone}:${line.text}`);
 const rowOf = (card: AuditCardView, key: string) => card.rows.find((row) => row.key === key);
+/** A settlement's case page, as the asset page hands the Audit tab its maker (desk chore 8c, §4). */
+const CASE_HREF = (settlementId: string) => `/o/h/assets/a/cases/${settlementId}`;
 
 describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5)", () => {
   it("capTableCard — at the cursor: the block as the aside, muted; one holder, the unissued, no attestation yet; no *the checks* row; the holders behind their disclosure", () => {
@@ -2054,13 +2091,14 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
     );
     expect(chosen.aside).toEqual({ text: "at block 26,400,000 — chosen", tone: "muted" });
     expect(lines(rowOf(chosen, "since attested"))).toEqual(["plain:diff: shown at the cursor only"]);
-    expect(lines(rowOf(chosen, "the checks"))).toEqual(["plain:the checks below are at the cursor, block 26419848 — a settlement's state is current, not historical"]);
+    // DESK CHORE 8c (§3.5; ruling 6.6): the card's block through num's separators — the file keeps its own spelling.
+    expect(lines(rowOf(chosen, "the checks"))).toEqual(["plain:the checks below are at the cursor, block 26,419,848 — a settlement's state is current, not historical"]);
   });
 
   it("capTableCard — refused: above the cursor muted, the reader's own ask; no cursor amber, nothing can be attested (A1)", () => {
     const above = capTableCard(auditView({ capTable: { kind: "refused", reason: "above-cursor", requested: 30_000_000n } }));
     expect(above.aside).toEqual({
-      text: "block 30000000 is above the projection's cursor, block 26419848 — the projection cannot answer past what it has read",
+      text: "block 30,000,000 is above the projection's cursor, block 26,419,848 — the projection cannot answer past what it has read",
       tone: "muted",
     });
     expect(above.rows.map((row) => row.key)).toEqual(["the checks"]);
@@ -2089,15 +2127,21 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
   });
 
   it("coverageCard — all covered, muted, in the count's words; one, its own grammar; none settled, and no disclosure (A2)", () => {
-    const eight = coverageCard(auditView({ coverage: { settled: 8, covered: 8, rows: Array.from({ length: 8 }, (_, n) => coverageRow(n)) } }));
+    const eight = coverageCard(auditView({ coverage: { settled: 8, covered: 8, rows: Array.from({ length: 8 }, (_, n) => coverageRow(n)) } }), CASE_HREF);
     expect(eight.title).toBe("Verdict coverage");
     expect(eight.aside).toEqual({ text: "8 of 8 carry their decision", tone: "muted" });
     expect(lines(rowOf(eight, "settled"))).toEqual(["plain:8 — every one carries the decision that signed it"]);
     expect(lines(rowOf(eight, "refusals"))).toEqual(["plain:none, no revert owed"]);
     expect(eight.disclosures.map((d) => d.summary)).toEqual(["Show the 8 settled"]);
     expect(eight.disclosures[0]?.columns).toEqual(["Tokens", "Reference", "Decision"]);
-    expect(eight.disclosures[0]?.rows[0]?.cells).toEqual(["100", "0xbb4980be…a06326", "judged at settlement time (SETTLE · allowed, the operator's recovery)"]);
-    const one = coverageCard(auditView({ coverage: { settled: 1, covered: 1, rows: [coverageRow(1)] } }));
+    // DESK CHORE 8c (§3.5, §4; rulings 6.1, 6.6): the Reference a link to the case, the Decision stacked — who and the
+    // verdict, the action and the reason beneath, muted.
+    expect(eight.disclosures[0]?.rows[0]?.cells).toEqual([
+      "100",
+      { text: "0xbb4980be…a06326", href: CASE_HREF(coverageRow(0).settlementId) },
+      { lines: ["at settlement time · allowed"], beneath: ["SETTLE — the operator's recovery"] },
+    ]);
+    const one = coverageCard(auditView({ coverage: { settled: 1, covered: 1, rows: [coverageRow(1)] } }), CASE_HREF);
     expect(one.aside).toEqual({ text: "1 of 1 carries its decision", tone: "muted" });
     expect(lines(rowOf(one, "settled"))).toEqual(["plain:1 — it carries the decision that signed it"]);
     expect(one.disclosures.map((d) => d.summary)).toEqual(["Show the one settled"]);
@@ -2147,10 +2191,12 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
     );
     const refusals = card.disclosures.find((d) => d.summary === "Show the refusals");
     expect(refusals?.columns).toEqual(["Tokens", "Reference", "Sender", "Receiver"]);
+    // DESK CHORE 8c (§3.5; ruling 6.6): AN ABSENT SIDE SAYS SO, muted — never an empty cell; the not-owed row's Sender keeps its sentence.
+    const ours = { text: NOTHING_OF_OURS, tone: "muted" };
     expect(refusals?.rows.map((row) => row.cells)).toEqual([
       ["50", "0x6691d441…200703", `revert not completed — the revert job failed after 3 attempts: the job's last error: "no recorded mediator seat"`, "revert completed"],
-      ["50", "0x6691d441…200703", "no revert owed — nothing of ours was affirmed", ""],
-      ["50", "0x6691d441…200703", "revert completed", ""],
+      ["50", "0x6691d441…200703", "no revert owed — nothing of ours was affirmed", ours],
+      ["50", "0x6691d441…200703", "revert completed", ours],
     ]);
   });
 
@@ -2210,9 +2256,11 @@ describe("desk chore 8b — the Exceptions and Attestations tables (§3.4; adden
       kind: "finding", settlementId: "s1", settlementRef: REF_A, detail: { kind: "finding", rowId: "f1" }, key: "finding:f1", status: "closed",
       latest: { by: "Tom R.", at: closed.at, note: "nothing further" }, history: [recorded, closed],
     });
-    expect(exceptionCells(x, view, href)).toEqual({
+    expect(exceptionCells(x, view, href, CASE_HREF)).toEqual({
       finding: `"refused for an unclear source of funds — screen the investor's next subscription"`,
       settlement: { lines: ["100 tokens"], beneath: ["0xbb4980be…a06326"] },
+      // DESK CHORE 8c (§4; ruling 6.1): A SETTLEMENT'S SUBJECT OPENS ITS CASE, read-only for the auditor.
+      settlementHref: CASE_HREF("s1"),
       state: { pill: "closed", lines: ["by Tom R. (auditor)"], beneath: [`"nothing further"`] },
       when: { lines: ["9 Oct 2026, 12:38 UTC"], beneath: ["recorded 9 Oct 2026, 12:30 UTC", "closed 9 Oct 2026, 12:38 UTC"] },
       acts: [{ text: "Reopen", href: "/act/reopen" }],
@@ -2220,9 +2268,11 @@ describe("desk chore 8b — the Exceptions and Attestations tables (§3.4; adden
   });
 
   it("exceptionCells — a derived one: its kind and its detail; the asset; open with nobody's act, no clock of its own; Explain and Close", () => {
-    expect(exceptionCells(exception({}), auditView(), href)).toEqual({
+    expect(exceptionCells(exception({}), auditView(), href, CASE_HREF)).toEqual({
       finding: "supply · declared 5,000 · chain-reported 4,900 — they differ by 100",
       settlement: { lines: ["the asset"], beneath: [] },
+      // THE ASSET IS NO CASE: no link.
+      settlementHref: null,
       state: { pill: "open", lines: [], beneath: [] },
       when: { lines: ["—"], beneath: [] },
       acts: [{ text: "Explain", href: "/act/explain" }, { text: "Close", href: "/act/close" }],
@@ -2234,8 +2284,11 @@ describe("desk chore 8b — the Exceptions and Attestations tables (§3.4; adden
       exception({ kind: "finding", accountKey: KEY_TOM, detail: { kind: "finding", rowId: "f2" }, key: "finding:f2", status: "explained", history: [historyRow("open", utc(2026, 10, 9), "x", { id: "f2", key: "finding:f2" })] }),
       auditView(),
       href,
+      CASE_HREF,
     );
     expect(row.settlement).toEqual({ lines: ["holder"], beneath: ["0x80feb083…68ad26"] });
+    // A HOLDER IS NO CASE: no link.
+    expect(row.settlementHref).toBeNull();
     expect(row.acts.map((act) => act.text)).toEqual(["Close", "Reopen"]);
     expect(ACTS_BY_STATUS).toEqual({ open: ["explain", "close"], explained: ["close", "reopen"], closed: ["reopen"] });
   });
@@ -2366,5 +2419,70 @@ describe("desk chore 8b — the auditor's act pages (§3.5; addendum 1, §0.6, �
     expect(auditFormAnswerOf("period")).toBe(AUDIT_MESSAGES.period);
     expect(auditFormAnswerOf("invalid")).toBe(AUDIT_MESSAGES.invalid);
     for (const key of ["recorded", "already", "no-seat", "__proto__", "toString", undefined]) expect(auditFormAnswerOf(key), String(key)).toBeNull();
+  });
+});
+
+// ─── DESK CHORE 8c — one Settlements tab: the Desk's strangers, the refusal's landing, the Audit tab's pass (the brief §3.9; addendum 1) ───
+
+describe("desk chore 8c — the words the one tab, the Desk and the Audit pass write (§3.9; addendum 1, A2, A3, §B)", () => {
+  /** A person's decision, a covered row on the coverage table: who and the verdict, the action and the reason beneath. */
+  const covered = (over: Partial<AuditCoverageRow>): AuditCoverageRow => ({ ...coverageRow(1), ...over });
+
+  it.each([
+    [
+      "a person's decision",
+      covered({ kind: "person", decidedBy: "Martin H.", offering: "Series A", decision: { ...coverageRow(1).decision!, action: "DECIDE_SETTLEMENT" } }),
+      { lines: ["Martin H. · allowed"], beneath: ["DECIDE_SETTLEMENT — Series A requires a mediator"] },
+    ],
+    [
+      "level 1",
+      covered({ kind: "level-1", decision: { ...coverageRow(1).decision!, action: "INVEST" } }),
+      { lines: ["level 1 · allowed"], beneath: ["INVEST — affirmed against the order-time verdict"] },
+    ],
+    ["at settlement time, the operator's recovery", covered({ kind: "settlement-time" }), { lines: ["at settlement time · allowed"], beneath: ["SETTLE — the operator's recovery"] }],
+    ["decided under its action", covered({ kind: "other" }), { lines: ["allowed"], beneath: ["SETTLE"] }],
+    // A3: THE UNCOVERED — amber, one line, `coverageDecision`'s own sentences: the rows that make the card's aside amber.
+    ["uncovered — no decision recorded", covered({ covered: false, kind: null, decision: null }), { text: "settled without a recorded decision", tone: "amber" }],
+    ["uncovered — the mediator's affirmation not recorded", covered({ covered: false, kind: null }), { text: "settled without the mediator's affirmation recorded", tone: "amber" }],
+    [
+      "uncovered — settled against a refusal",
+      covered({ covered: false, kind: null, decision: { ...coverageRow(1).decision!, action: "DECIDE_SETTLEMENT", allowed: false } }),
+      { text: "settled against a refusal (DECIDE_SETTLEMENT · refused)", tone: "amber" },
+    ],
+  ] as const)("coverageDecisionCell — %s", (_, row, cell) => {
+    expect(coverageDecisionCell(row)).toEqual(cell);
+  });
+
+  it("NOTHING_OF_OURS — an absent side's words", () => {
+    expect(NOTHING_OF_OURS).toBe("nothing of ours");
+  });
+
+  it("the attested banner — the block through num's separators; the file keeps its own spelling (§3.5; ruling 6.6)", () => {
+    // THE BANNER READS THE BLOCK ALONE: the record's other fields as any attestation's, its results not read.
+    const attested: AttestationLine = {
+      id: "a77e5700-0001-4000-8000-000000000001", block: 26_482_940n, periodFrom: "2026-10-01", periodTo: "2026-10-28",
+      at: utc(2026, 10, 28, 9, 0), by: "Priya S.", finding: "", documentSha256: SHA, results: {} as AttestationLine["results"], exceptions: [],
+    };
+    expect(auditMessageOf("attested", attested)).toBe("attested at block 26,482,940 — a new attestation never edits an old one");
+  });
+
+  it("the refusal's two landings on the case page — the case page's one map (§0.5; addendum 1, §B)", () => {
+    expect(ACT_MESSAGES.settlement_refused).toBe("settlement refused — the chain's rejection lands when the runner signs it");
+    expect(ACT_MESSAGES.settlement_already_refused).toBe("refusal already recorded — nothing was recorded twice; the chain's rejection lands when the runner signs it");
+    expect(actMessageOf("settlement_refused")).toBe(ACT_MESSAGES.settlement_refused);
+    expect(actMessageOf("settlement_already_refused")).toBe(ACT_MESSAGES.settlement_already_refused);
+    // THE TAB'S ANSWERS STAY THE BANNER'S: not this map's.
+    for (const key of ["settlement_not_refusable", "settlement_refuse_invalid"]) expect(actMessageOf(key), key).toBeNull();
+  });
+
+  it("inboxRowLine — a stranger's row: the asset, raised by others, awaiting your verdict, its age as the queue spells it (§0.6)", () => {
+    const stranger: InboxStranger = {
+      kind: "stranger", assetId: "a5537000-0002-4000-8000-000000000001", assetName: "Riverside Loan Notes",
+      settlementId: "5e771e00-0047-4000-8000-000000000001", raisedAt: utc(2026, 10, 24, 6, 0), clock: "chain",
+    };
+    expect(inboxRowLine(stranger, DC8_NOW)).toBe("Riverside Loan Notes · raised by others · awaiting your verdict · age 3 h");
+    // THE MEDIATOR'S ROW UNCHANGED: the asset, then the queue's own line.
+    const mine: InboxRow = { ...queueRow(), assetId: "a5537000-0001-4000-8000-000000000001", assetName: "Walkthrough Ordinaries" };
+    expect(inboxRowLine(mine, DC8_NOW)).toMatch(/^Walkthrough Ordinaries · issuance · pending · /);
   });
 });

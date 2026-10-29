@@ -75,6 +75,9 @@ const ENHANCEMENTS: Record<string, { component: string; story: string; mountedBy
       "app/o/[slug]/assets/[assetId]/exceptions/[key]/[act]/page.tsx",
       "app/o/[slug]/assets/[assetId]/exceptions/new/page.tsx",
       "app/o/[slug]/assets/[assetId]/attestations/new/page.tsx",
+      // DESK CHORE 8c (§0.5; addendum 1, §B): the refuse page — a fault, the form's own answer, comes back to it; its
+      // success lands on the case page, which mounts one already. 8a's "the refuse page mounts nothing" no longer holds.
+      "app/o/[slug]/assets/[assetId]/settlements/[settlementId]/refuse/page.tsx",
       "app/o/[slug]/assets/[assetId]/offerings/new/page.tsx",
       "app/o/[slug]/assets/[assetId]/page.tsx",
       "app/o/[slug]/entities/[entityId]/assets/new/page.tsx",
