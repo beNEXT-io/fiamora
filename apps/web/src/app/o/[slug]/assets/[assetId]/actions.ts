@@ -46,6 +46,7 @@ import {
   operatorFrom,
   publishPath,
   recordExceptionPath,
+  refuseSettlementPath,
   revokeSeatPath,
   seatsPath,
   tokenizePath,
@@ -552,14 +553,16 @@ export async function publishDraft(formData: FormData): Promise<void> {
 }
 
 /**
- * THE REFUSAL — ruling 31, and the only act the Settlements tab offers: a
- * settlement someone else raised in this asset, refused — from its own page
- * since desk chore 8a (§3.3), every answer on the tab. The module reads the
+ * THE REFUSAL — ruling 31: a settlement someone else raised in this asset,
+ * refused — from its own page since desk chore 8a (§3.3), reached since desk
+ * chore 8c from the case page's *Refuse*, and answered where the act pages'
+ * rule puts it (§0.5): the success on the case page. The module reads the
  * settlement under the desk AND UNDER THE ASSET THE FORM NAMES (addendum 1,
  * §0.7): another asset's, or one that is not awaiting a verdict, is an ANSWER
  * (`settlement_not_refusable`) on the named asset's tab, not a fault. A STALE
  * FORM — painted in another tab before the first click landed — says the
- * refusal was already recorded rather than reporting a second success.
+ * refusal was already recorded rather than reporting a second success, on
+ * the case page too. A fault goes back to the form.
  */
 export async function refuseSettlement(formData: FormData): Promise<void> {
   const session = await getSession();
@@ -582,8 +585,14 @@ export async function refuseSettlement(formData: FormData): Promise<void> {
     outcome = cause instanceof SettlementNotRefusableError ? "not_refusable" : "failed";
   }
 
-  if (outcome === "refused") redirect(`${settlementsTab}&msg=settlement_refused`);
-  if (outcome === "already") redirect(`${settlementsTab}&msg=settlement_already_refused`);
+  // WHERE EACH ANSWER LANDS (desk chore 8c, §0.5; addendum 1, §B): the refusal recorded — and a stale form's
+  // already — on the case, where its link stands; one that is not refusable here, whose case may be another asset's,
+  // on the tab; a fault, the form's own answer, back on the refuse page. Each a literal: `banner-codes` reads them.
+  const caseAt = casePath(slug, assetId, settlementId);
+  if (outcome === "refused") redirect(`${caseAt}?msg=settlement_refused`);
+  if (outcome === "already") redirect(`${caseAt}?msg=settlement_already_refused`);
   if (outcome === "not_refusable") redirect(`${settlementsTab}&msg=settlement_not_refusable`);
+  // THE FAULT GOES BACK TO THE FORM — whose address the posted id makes, so only an id that is one makes it.
+  if (z.string().uuid().safeParse(settlementId).success) redirect(`${refuseSettlementPath(slug, assetId, settlementId)}?msg=failed`);
   redirect(`${settlementsTab}&msg=failed`);
 }

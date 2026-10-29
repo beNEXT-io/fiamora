@@ -268,7 +268,9 @@ export const PROFILE_TICK = "✓";
 export const INBOX_WORDS = {
   nothing: "nothing is waiting for you",
   invitations: "seat invitations pending",
-  strangers: "settlements raised by others awaiting your verdict",
+  // DESK CHORE 8c (§0.6; §3.9): A STRANGER'S SETTLEMENT AWAITING THE OPERATOR'S VERDICT, a row under *Awaiting you* —
+  // the count line it replaces (`settlements raised by others awaiting your verdict: n`) retired with its link.
+  stranger: "raised by others · awaiting your verdict",
 } as const;
 
 /**
@@ -494,7 +496,7 @@ export function invitationRecordState(invitation: StripInvitation, now: Date): s
  * DESK CHORE 8c (§0.6): a stranger's row awaiting the operator's verdict, `⟨asset⟩ · raised by others · awaiting your verdict · age ⟨age⟩`.
  */
 export function inboxRowLine(row: InboxRow | InboxStranger, now: Date): string {
-  if (row.kind === "stranger") throw new Error("arrives at commit 4");
+  if (row.kind === "stranger") return `${row.assetName} · ${INBOX_WORDS.stranger} · age ${ageWords(row.raisedAt, now)}`;
   return `${row.assetName} · ${queueRowLine(row, now)}`;
 }
 
