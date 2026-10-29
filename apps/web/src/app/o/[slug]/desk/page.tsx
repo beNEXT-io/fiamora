@@ -142,7 +142,7 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
             {/* TO THE ENTITIES (desk chore 4, addendum 1 ruling 1): after the split the queue is per asset,
                 and the way to an asset is through its entity. */}
             <a href={entitiesPath(operator.slug)} className="underline underline-offset-4">
-              {`${INBOX_WORDS.strangers}: ${inbox.strangers ?? 0}`}
+              {`${INBOX_WORDS.strangers}: ${inbox.strangers?.length ?? 0}`}
             </a>
           </p>
         </>

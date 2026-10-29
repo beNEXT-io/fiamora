@@ -1575,10 +1575,52 @@ function seatedOn(desk: Desk, assetId: string, role: SeatRole): { tenantId: stri
   const input = parse(deskSchema, desk);
   const wanted = z.string().uuid().safeParse(assetId);
   if (!wanted.success) throw new DeskRefusal();
-  if (!input.seats.some((seat) => seat.assetId === wanted.data && seat.role === role)) {
+  if (!holdsSeatOn(input.seats, wanted.data, role)) {
     throw new DeskRefusal();
   }
   return { tenantId: input.tenantId, assetId: wanted.data };
+}
+
+/** THIS ROLE'S SEAT ON THIS ASSET, among the resolver's seats — the one test `seatedOn` and the case file's act both ask (desk chore 8c, §0.2). */
+function holdsSeatOn(seats: readonly { assetId: string; role: SeatRole }[], assetId: string, role: SeatRole): boolean {
+  return seats.some((seat) => seat.assetId === assetId && seat.role === role);
+}
+
+/**
+ * WHO READS AN ASSET'S SETTLEMENTS (SPEC-0005 desk chore 8c, §0.1, §0.3;
+ * ruling 6.1): the operator's owner or an admin, the mediator seat on the
+ * asset, the auditor seat on it — and not the issuer seat (ruling 6.2), whose
+ * view of its issuances is the Orders tab. ONE PREDICATE, the Settlements
+ * tab's rule (`TAB_RULES`) and its read's gate (`settlementsReaderOn`), so the
+ * tab and the read cannot disagree. The acts are by seat, elsewhere.
+ */
+export function readsSettlements(standing: AssetStanding): boolean {
+  return standing.holdsOperator || standing.roles.includes("mediator") || standing.roles.includes("auditor");
+}
+
+/**
+ * THE SETTLEMENTS' READER GATE (SPEC-0005 desk chore 8c, §0.1): `readsSettlements`
+ * over the desk's standing on THIS asset — the resolver's seats, never a second
+ * read of them, and the membership. One refusal, the desk's, for every reason;
+ * an id that is not one refused before it is sent anywhere.
+ *
+ * THE OWNER OR AN ADMIN IS ADMITTED BY MEMBERSHIP, as `admitIssuerOrAdmin`
+ * admits them: no seat names the asset, so whether it is this operator's rests
+ * on the read, which runs under the desk's tenant — another operator's asset
+ * reads no settlement, and the pages ask `resolveAsset` first.
+ */
+function settlementsReaderOn(desk: Desk, assetId: string): { tenantId: string; assetId: string } {
+  const input = parse(deskSchema, desk);
+  const wanted = z.string().uuid().safeParse(assetId);
+  if (!wanted.success) throw new DeskRefusal();
+  const roles = input.seats.filter((seat) => seat.assetId === wanted.data).map((seat) => seat.role);
+  if (!readsSettlements({ roles, holdsOperator: ownsOrAdministers(desk) })) throw new DeskRefusal();
+  return { tenantId: input.tenantId, assetId: wanted.data };
+}
+
+/** The desk's person holds the mediator seat on this asset — the act's seat, from the resolver's seats (desk chore 8c, §0.2). */
+function mediatesOn(desk: Desk, assetId: string): boolean {
+  return holdsSeatOn(parse(deskSchema, desk).seats, assetId, "mediator");
 }
 
 /** What `platform`'s own tables say about the people and the orders behind an asset's settlements. */
@@ -1888,16 +1930,18 @@ function onTheirLegs(settlement: { legs: readonly { sender: ChainPartyRef; recei
  * parties as the platform knows them, the amount, the verdict that decides it,
  * the clock, and who holds it (nobody: holds arrive with W1).
  *
- * FOR THE MEDIATOR SEAT ON THIS ASSET ONLY (`mediatedAsset`). Composed at read
- * time, as `listIngestedForRefusal` is, from three doors and no table of
- * another module's: the settlements through `chain`'s seam, BY THE ASSET; the
- * orders, the people and the issuer of record from `platform`'s own tables,
- * under the asset's tenant; the verdicts through `compliance`.
+ * FOR THE SETTLEMENTS' THREE READERS (`settlementsReaderOn`; desk chore 8c,
+ * §0.1): the operator's owner or an admin, the mediator seat on this asset,
+ * the auditor seat on it. Composed at read time, as `listIngestedForRefusal`
+ * is, from three doors and no table of another module's: the settlements
+ * through `chain`'s seam, BY THE ASSET; the orders, the people and the issuer
+ * of record from `platform`'s own tables, under the asset's tenant; the
+ * verdicts through `compliance`.
  *
- * NOT THE OPERATOR'S QUEUE. The issuance page's "Settlements raised by others"
- * is the tenant's strangers awaiting a verdict, for the operator's owner or an
- * admin, with the one act it offers; this is one asset's every settlement,
- * for that asset's mediator, with no act at all.
+ * THE ONE SETTLEMENTS TAB'S READ (desk chore 8c): one asset's every
+ * settlement, with no act at all — the operator's queue of strangers awaiting
+ * a verdict is the rows here with no verdict of ours, and its act a link on
+ * the case page; the mediator's acts and the auditor's are their seats'.
  */
 export async function listMediationQueue(
   desk: Desk,
@@ -1905,7 +1949,7 @@ export async function listMediationQueue(
   /** The person viewing (addendum 3, #8): their own cases' rows carry no grounds. REQUIRED (addendum 4, #8) — null names nobody, said on purpose. */
   viewerUserId: string | null,
 ): Promise<MediationQueue> {
-  const scope = mediatedAsset(desk, assetId);
+  const scope = settlementsReaderOn(desk, assetId);
   const settlements = await new ChainSeam().settlementsOfAsset(scope);
   const { rows, mine } = await queueRowsOf(scope, settlements, viewerUserId);
   // A HELD-AND-EXPIRED CASE RETURNS TO THE TOP (W1): nobody has it any more.
@@ -1931,8 +1975,13 @@ export async function listMediationQueue(
 
 /** The queue's order (W1): a held-and-expired case at the top — nobody has it any more — then oldest first, among the expired too. */
 function queueOrder<T extends MediationRow>(rows: readonly T[]): T[] {
+  return expiredFirst(rows, (row) => row.holder.kind === "hold-expired");
+}
+
+/** THE QUEUE'S RULE, ONCE (desk chore 8c, §0.6; rule 9): oldest first, and the rows whose hold expired ahead of the rest. The tab's and the Desk's one list. */
+function expiredFirst<T extends { raisedAt: Date; settlementId: string }>(rows: readonly T[], expired: (row: T) => boolean): T[] {
   const ordered = oldestFirst(rows);
-  return [...ordered.filter((row) => row.holder.kind === "hold-expired"), ...ordered.filter((row) => row.holder.kind !== "hold-expired")];
+  return [...ordered.filter(expired), ...ordered.filter((row) => !expired(row))];
 }
 
 /**
@@ -2016,7 +2065,11 @@ function reasonsDiffer(a: readonly string[], b: readonly string[]): boolean {
 
 /**
  * ONE SETTLEMENT'S CASE FILE — the charter's M-2 (SPEC-0005 C2), composed at
- * read time from records that exist, for the mediator seat on its asset.
+ * read time from records that exist, for the settlements' three readers on
+ * its asset (`settlementsReaderOn`; desk chore 8c, §0.1) — and its ACT for the
+ * viewer by the mediator seat (§0.2): a reader without it reads the gate's
+ * `no-seat`, on an issuance and on one raised by others alike, which is what
+ * `decide` would throw. R-21's provisional reading stays the mediator's.
  *
  * ONLY ON ITS OWN ASSET: the settlement is found among this asset's own
  * (`settlementsOfAsset`, by the asset), so a case id of another asset, of
@@ -2041,7 +2094,9 @@ export async function readCaseFile(
   /** The person viewing (W1): the act is offered, or its gate said, for them. REQUIRED (addendum 4, #8) — null names nobody, offers nothing, and is said on purpose. */
   viewerUserId: string | null,
 ): Promise<CaseFile | null> {
-  const scope = mediatedAsset(desk, assetId);
+  const scope = settlementsReaderOn(desk, assetId);
+  // THE ACT'S SEAT, the viewer's own on this asset (§0.2): the read is the three readers', the act the mediator's.
+  const mediates = mediatesOn(desk, scope.assetId);
   const wanted = z.string().uuid().safeParse(settlementId);
   if (!wanted.success) return null;
 
@@ -2217,7 +2272,8 @@ export async function readCaseFile(
     const undecidedReferred = referralRow?.outcome === "referred" && decidedRow === undefined;
     const recordedRunBinds = undecidedReferred && secondRun !== undefined;
     let provisional: CaseProvisional | null = null;
-    if (undecidedReferred && !recordedRunBinds && !party && settlement.orderId) {
+    // FOR A SEATED MEDIATOR (desk chore 8c, addendum 1 §B): the reading is the mediator's aid, and the owner and the auditor read none.
+    if (undecidedReferred && !recordedRunBinds && !party && mediates && settlement.orderId) {
       try {
         const reading = await evaluateSettlement(scope.tenantId, settlement.orderId);
         provisional = { allowed: reading.outcome.allowed, reasons: reading.outcome.reasons, rulesetVersion: reading.rulesetVersion };
@@ -2235,7 +2291,8 @@ export async function readCaseFile(
     let act: CaseAct | null = null;
     if (viewerUserId) {
       const refusal = gateOf({
-        seated: true,
+        // THE VIEWER'S MEDIATOR SEAT ON THIS ASSET (desk chore 8c, §0.2) — no longer true by the read's gate.
+        seated: mediates,
         settlement,
         investorUserId: order.userId,
         actorUserId: viewerUserId,
@@ -2280,11 +2337,16 @@ export async function readCaseFile(
   // way it went (the step label is the same for both), which is why the verb
   // comes from the chain's own word beside it, never from this.
   const ours = evidence.find((row) => row.step === "mediator_affirmation");
+  // THE ACT THROUGH `gateOf` (desk chore 8c, §0.2): the one definition — `no-seat` first, then `external` for the
+  // mediator. It never admits one raised by others; were it to, the case file would not invent an act.
+  const externalRefusal = viewerUserId
+    ? gateOf({ seated: mediates, settlement, investorUserId: null, actorUserId: viewerUserId, decided: false, referral: null })
+    : null;
   return {
     ...common,
     kind: "external",
     referral: { kind: "external" },
-    act: viewerUserId ? { kind: "closed", refusal: "external" } : null,
+    act: viewerUserId ? { kind: "closed", refusal: externalRefusal ?? "external" } : null,
     provisional: null,
     recordedRunBinds: false,
     order: null,
@@ -9145,8 +9207,18 @@ export interface InboxStranger {
  * kinds — a hold expired at the top, then oldest first.
  */
 export function awaitingInOrder(inbox: Inbox): (InboxRow | InboxStranger)[] {
-  void inbox;
-  throw new Error("arrives at commit 2");
+  return expiredFirst<InboxRow | InboxStranger>([...inbox.rows, ...(inbox.strangers ?? [])], (row) => row.kind !== "stranger" && row.holder.kind === "hold-expired");
+}
+
+/**
+ * THE STRANGERS AWAITING THE OPERATOR'S VERDICT — the act's own set (desk chore
+ * 8c, §0.6; addendum 1, A2): external, no verdict linked (`verdict_id is null`,
+ * the seam's *awaiting*), no refusal recorded under its reference. ONE MAKER,
+ * which the Desk's rows and the shell's count both call (A2's condition), so
+ * the two cannot drift. The operator's own read, `listIngestedForRefusal`.
+ */
+async function strangersAwaiting(tenantId: string): Promise<IngestedSettlementView[]> {
+  return (await listIngestedForRefusal(tenantId)).filter((row) => !row.refusalRecorded).map((row) => row.settlement);
 }
 
 /** A person's Inbox at one operator (W3 §2, §4.9). */
@@ -9199,10 +9271,11 @@ export async function listAwaiting(desk: Desk, assetIds: readonly string[], view
  * them across the assets they hold a live mediator seat on — the desk's
  * seats, live by construction (ruling 19); and for the owner or an admin, the
  * operator's pending, in-date seat invitations across its assets, oldest
- * first, and the count of settlements raised by others awaiting the
- * operator's verdict — the issuance page's own read, so the act keeps its one
- * home until D-3 gives it a kind. Anyone else: null for both, and the page
- * says nothing of them.
+ * first, and the settlements raised by others awaiting the operator's verdict
+ * AS ROWS (desk chore 8c, §0.6) — each its asset, its settlement and its
+ * clock, oldest first, from the one maker the shell's count calls
+ * (`strangersAwaiting`). Anyone else: null for both, and the page says
+ * nothing of them.
  */
 export async function inboxFor(desk: Desk, viewerUserId: string): Promise<Inbox> {
   const { tenantId, assetIds } = mediatedAssetsOf(desk);
@@ -9223,8 +9296,23 @@ export async function inboxFor(desk: Desk, viewerUserId: string): Promise<Inbox>
   );
   const inDate = pending.filter((row) => judgeExpiry(row.expiresAt, now) === "in date");
   const names = await peopleNamed(inDate.map((row) => row.invitedBy));
-  // DESK CHORE 8c COMMIT 1 — A STUB OF ITS REAL TYPE: the rows arrive at commit 2.
-  const strangers: InboxStranger[] = [];
+  // THE STRANGERS, AS ROWS (desk chore 8c, §0.6): each named by its asset — a same-tenant read of platform's own table.
+  const awaiting = await strangersAwaiting(tenantId);
+  const named = awaiting.length === 0
+    ? []
+    : await withTenant(tenantId, (tx) =>
+        tx.select({ id: assets.id, name: assets.name }).from(assets).where(inArray(assets.id, [...new Set(awaiting.map((s) => s.assetId))])),
+      );
+  const assetName = new Map(named.map((row) => [row.id, row.name]));
+  const strangers = oldestFirst(
+    awaiting.map((s): InboxStranger => {
+      const name = assetName.get(s.assetId);
+      // Unreachable while a chain asset keeps its same-tenant key to its asset: loud, never blank.
+      if (name === undefined) throw new Error("a settlement's asset is not readable under its own tenant");
+      const { at, clock } = raisedClock(s.raisedAt, s.createdAt);
+      return { kind: "stranger", assetId: s.assetId, assetName: name, settlementId: s.id, raisedAt: at, clock };
+    }),
+  );
   return {
     rows,
     invitations: inDate.map((row) => ({
@@ -9280,12 +9368,16 @@ function mediatedAssetsOf(desk: Desk): { tenantId: string; assetIds: string[] } 
  * the slug, so it reads the settlements through `chain`'s seam (`platform`
  * may not read `chain_settlements`) and `openActs`' two tables, and nothing
  * the rows carry: no case names, no verdicts, no people. Invitations do not
- * count — they wait on someone else — and the strangers' settlements have
- * their own line. Pinned equal to `inboxFor`'s rows by test.
+ * count — they wait on someone else. FOR THE OWNER OR AN ADMIN, the strangers
+ * awaiting their verdict count too (desk chore 8c; addendum 1, A2): they are
+ * rows under *Awaiting you*, from the one maker `inboxFor` calls — so the menu
+ * reads *Desk · 3* over *Awaiting you · 3*, never a number apart. Pinned
+ * equal to `inboxFor`'s rows and strangers by test.
  */
 export async function countAwaiting(desk: Desk): Promise<number> {
   const { tenantId, assetIds } = mediatedAssetsOf(desk);
   const seam = new ChainSeam();
   const settlements = (await Promise.all(assetIds.map((assetId) => seam.settlementsOfAsset({ tenantId, assetId })))).flat();
-  return (await openActs(tenantId, settlements)).length;
+  const strangers = ownsOrAdministers(desk) ? (await strangersAwaiting(tenantId)).length : 0;
+  return (await openActs(tenantId, settlements)).length + strangers;
 }

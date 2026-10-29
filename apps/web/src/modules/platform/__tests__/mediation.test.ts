@@ -120,9 +120,12 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     const a = (await listMediationQueue(martin, W.assets.a.id, null)).rows;
     expect(a.map((row) => row.settlementId)).toEqual([S.sA1.id]);
 
-    // Martin is B's issuer, not its mediator; Tom is A's auditor.
+    // Martin is B's issuer, not its mediator — no reader of the settlements (desk chore 8c, ruling 6.2).
     await expect(listMediationQueue(martin, W.assets.b.id, null)).rejects.toBeInstanceOf(DeskRefusal);
-    await expect(listMediationQueue(tom, W.assets.a.id, null)).rejects.toBeInstanceOf(DeskRefusal);
+    // DESK CHORE 8c (§0.1; ruling 6.1): TOM AUDITS A, and the auditor seat reads A's queue — A's own rows, nothing of B's;
+    // his seat on A opens nothing on B.
+    expect((await listMediationQueue(tom, W.assets.a.id, null)).rows.map((row) => row.settlementId)).toEqual([S.sA1.id]);
+    await expect(listMediationQueue(tom, W.assets.b.id, null)).rejects.toBeInstanceOf(DeskRefusal);
 
     // Priya mediates B at Halford and C at ABC: each queue is its own asset's.
     const b = (await listMediationQueue(priya, W.assets.b.id, null)).rows;

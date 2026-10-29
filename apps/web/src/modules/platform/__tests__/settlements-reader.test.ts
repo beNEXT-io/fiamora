@@ -109,12 +109,14 @@ describe("desk chore 8c — the settlements' reader gate: the owner or an admin,
     const atAbc = await deskOf("priya", W.tenants.abc.slug);
     expect(ids((await listMediationQueue(atAbc, C, W.people.priya.id)).rows)).toEqual([S.sC1.id]);
     expect((await readCaseFile(atAbc, C, S.sC1.id, W.people.priya.id))?.settlementId).toBe(S.sC1.id);
-    // MARTIN OWNS HALFORD, and asks for ABC's asset under Halford's slug: nothing.
+    // MARTIN OWNS HALFORD, and asks for ABC's asset under Halford's slug: the queue is the desk's one refusal — the
+    // read finds no such asset under Halford's tenant (`caseNames`, the tree's own answer, stronger than the reading's
+    // "reads nothing": commit 2 found it) — and the case is nothing.
     const martin = await deskOf("martin");
-    expect((await listMediationQueue(martin, C, W.people.martin.id)).rows).toEqual([]);
+    await expect(listMediationQueue(martin, C, W.people.martin.id)).rejects.toBeInstanceOf(DeskRefusal);
     expect(await readCaseFile(martin, C, S.sC1.id, W.people.martin.id)).toBeNull();
-    // AND AN ID THAT IS NOBODY'S: nothing.
-    expect((await listMediationQueue(martin, "8c5e0a01-ffff-4000-8000-0000000000ff", W.people.martin.id)).rows).toEqual([]);
+    // AND AN ID THAT IS NOBODY'S: the same refusal.
+    await expect(listMediationQueue(martin, "8c5e0a01-ffff-4000-8000-0000000000ff", W.people.martin.id)).rejects.toBeInstanceOf(DeskRefusal);
   });
 
   it("the act by the mediator seat — an issuance: the mediator's acts; no-seat for the owner without the seat and for the auditor; a party still a party", async () => {
