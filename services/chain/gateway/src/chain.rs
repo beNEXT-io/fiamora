@@ -7699,14 +7699,20 @@ mod watch_halt_tests {
         // A failed retry is not a new halt: the hour runs from the halt.
         halt.retry_failed(at(8000));
         assert!(!halt.banner_due(at(10_799)));
-        assert!(halt.banner_due(at(10_800)), "the third hour, retries notwithstanding");
+        assert!(
+            halt.banner_due(at(10_800)),
+            "the third hour, retries notwithstanding"
+        );
 
         assert!(halt.resumed(at(11_000)).is_some());
         assert!(!halt.banner_due(at(14_400)), "resumed: no banner");
         assert_eq!(halt.halted_for(at(14_400)), None, "resumed: no age");
 
         assert!(halt.halted(at(20_000)), "a new halt");
-        assert!(!halt.banner_due(at(23_599)), "its own hour, not the old one's");
+        assert!(
+            !halt.banner_due(at(23_599)),
+            "its own hour, not the old one's"
+        );
         assert!(halt.banner_due(at(23_600)));
     }
 

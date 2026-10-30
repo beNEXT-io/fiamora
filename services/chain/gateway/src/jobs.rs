@@ -598,7 +598,10 @@ mod tests {
             .unwrap_or_else(|e| panic!("{} is unreadable: {e}", path.display()));
         let declared: Vec<u64> = text
             .lines()
-            .filter_map(|line| line.trim().strip_prefix("export const LIVE_WITHIN_SECONDS = "))
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("export const LIVE_WITHIN_SECONDS = ")
+            })
             .filter_map(|rest| rest.trim_end_matches(';').trim().parse().ok())
             .collect();
         assert_eq!(

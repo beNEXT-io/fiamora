@@ -338,7 +338,11 @@ mod tests {
                 "Bare",
             ]
         );
-        assert_eq!(event_names_of("[]"), Vec::<String>::new(), "no records, no names");
+        assert_eq!(
+            event_names_of("[]"),
+            Vec::<String>::new(),
+            "no records, no names"
+        );
     }
 
     /// F-S6-1's case: included in one block, finalized in another. The evidence

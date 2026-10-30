@@ -98,8 +98,16 @@ async fn the_halt_is_recorded_kept_through_the_report_and_the_pulse_and_cleared(
         halted.halted && halted.halted_recently,
         "the database's clock, now: {halted:?}"
     );
-    assert_eq!(halted.block, Some(26_495_435), "the block the cursor rests on");
-    assert_eq!(halted.text.as_deref(), Some(text), "the halt's own sentence");
+    assert_eq!(
+        halted.block,
+        Some(26_495_435),
+        "the block the cursor rests on"
+    );
+    assert_eq!(
+        halted.text.as_deref(),
+        Some(text),
+        "the halt's own sentence"
+    );
 
     // THE FULL REPORT AND THE PULSE carry on, and the halt stays said.
     record_status(
@@ -123,7 +131,11 @@ async fn the_halt_is_recorded_kept_through_the_report_and_the_pulse_and_cleared(
         (true, Some(26_495_435), Some(text)),
         "the report and the pulse leave the halt as it was: {kept:?}"
     );
-    assert_eq!(kept.last_synced_block, Some(26_498_901), "while the report lands");
+    assert_eq!(
+        kept.last_synced_block,
+        Some(26_498_901),
+        "while the report lands"
+    );
     assert!(kept.heartbeat >= halted.heartbeat, "and the pulse with it");
 
     // CLEARED — all three, and nothing else.

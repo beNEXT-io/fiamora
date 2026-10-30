@@ -136,7 +136,10 @@ async fn running_jobs_are_reclaimed_under_their_own_tenants_unless_a_one_shot_is
     let Reclaim::Skipped { beat_seconds_ago } = skipped else {
         panic!("a one-shot beat 30 s ago: the reclaim must skip — {skipped:?}");
     };
-    assert!((29..=40).contains(&beat_seconds_ago), "{beat_seconds_ago} s");
+    assert!(
+        (29..=40).contains(&beat_seconds_ago),
+        "{beat_seconds_ago} s"
+    );
     let running = ("running".to_string(), 1);
     assert_eq!(held, (running.clone(), running), "and nothing was touched");
 
