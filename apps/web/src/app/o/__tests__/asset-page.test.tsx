@@ -209,12 +209,13 @@ const at = (hours: number) => new Date(Date.parse(T0) + hours * 3_600_000).toISO
 
 /** The brief's lines, as the brief has them. */
 const REFUSAL = "You hold no seat here.";
-// THE MEDIATE TAB'S CARD (desk chore 8a, §3.1; the drawing) on an asset that holds no settlement: its title, its aside
-// — the order, the expired holds, the open exceptions (W2) — its lead, and its empty sentence.
+// THE SETTLEMENTS TAB'S CARD (desk chore 8a, §3.1; the drawing; desk chore 8c, the one tab, ruling 6.7) on an asset that
+// holds no settlement: its title, its aside — the order, the expired holds, the open exceptions (W2) — its lead for its
+// three readers, and its empty sentence.
 const MEDIATE_TAB = [
   "Settlements",
   "oldest first · a case whose hold expired comes back to the top · open exceptions: 1",
-  "A case referred to a person is yours to affirm, refuse or hold from its case file; the rest are the engine's, or the operator's.",
+  "A case referred to a person is theirs to affirm, refuse or hold from its page; a settlement raised by others awaits the operator's verdict there; the rest are the engine's.",
   "No settlements in this asset yet.",
 ] as const;
 const MEDIATE = MEDIATE_TAB[2];
@@ -237,15 +238,15 @@ async function freshPulse(): Promise<void> {
   await owner.query(`update chain_service_status set heartbeat_at = now() where instance = $1`, [PULSE.instance]);
 }
 
-/** THE TABS' WORDS (desk chore 4): the six names, read from their home. */
-type TabName = keyof typeof ASSET_WORDS.tabs;
+/** THE TABS' WORDS (desk chore 4): the five names since desk chore 8c, read from their home — Mediate folded into Settlements. */
+type TabName = Exclude<keyof typeof ASSET_WORDS.tabs, "mediate">;
 const TAB = ASSET_WORDS.tabs;
 const ghost = (tab: TabName, reason: string) => `${TAB[tab]} · ${reason}`;
 const GHOST = {
   offerings: () => ghost("offerings", ASSET_WORDS.issuerOrAdmin),
   orders: () => ghost("orders", ASSET_WORDS.issuerOrAdmin),
-  settlements: () => ghost("settlements", ASSET_WORDS.ownerOrAdmin),
-  mediate: () => ghost("mediate", ASSET_WORDS.noSeat),
+  // DESK CHORE 8c (§0.3): the owner or an admin, the mediator seat, the auditor seat.
+  settlements: () => ghost("settlements", "owner, mediator or auditor"),
   audit: () => ghost("audit", ASSET_WORDS.noSeat),
 };
 
@@ -602,40 +603,36 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(halford[0]!.n, "the operator's offerings outnumber A's").toBeGreaterThan(a.offerings);
     const offeringsTab = (n: number) => `${TAB.offerings} · ${n}`;
     const ordersTab = (n: number) => `${TAB.orders} · ${n}`;
-    // THE OWNER WITH NO SEAT — Ade on C: Overview, Offerings, Orders and Settlements; the two seats' tabs ghosts.
+    // THE OWNER WITH NO SEAT — Ade on C: Overview, Offerings, Orders and Settlements; Audit, a seat's, a ghost.
     expect(tabs(await open("ade", SLUG.abc, ASSET.c))).toEqual([
       live("overview"),
       offeringsTab(c.offerings),
       ordersTab(c.orders),
       live("settlements"),
-      GHOST.mediate(),
       GHOST.audit(),
     ]);
-    // THE ISSUER SEAT — Martin on C at ABC, where he owns nothing: Overview, Offerings, Orders.
+    // THE ISSUER SEAT — Martin on C at ABC, where he owns nothing: Overview, Offerings, Orders; no reader of the settlements (ruling 6.2).
     expect(tabs(await open("martin", SLUG.abc, ASSET.c))).toEqual([
       live("overview"),
       offeringsTab(c.offerings),
       ordersTab(c.orders),
       GHOST.settlements(),
-      GHOST.mediate(),
       GHOST.audit(),
     ]);
-    // A MEDIATOR — Priya on C: Overview and Mediate.
+    // A MEDIATOR — Priya on C: Overview and Settlements (desk chore 8c).
     expect(tabs(await open("priya", SLUG.abc, ASSET.c))).toEqual([
       live("overview"),
       GHOST.offerings(),
       GHOST.orders(),
-      GHOST.settlements(),
-      live("mediate"),
+      live("settlements"),
       GHOST.audit(),
     ]);
-    // AN AUDITOR — Tom on A: Overview and Audit.
+    // AN AUDITOR — Tom on A: Overview, Settlements (ruling 6.1) and Audit.
     expect(tabs(await open("tom", SLUG.halford, ASSET.a))).toEqual([
       live("overview"),
       GHOST.offerings(),
       GHOST.orders(),
-      GHOST.settlements(),
-      GHOST.mediate(),
+      live("settlements"),
       live("audit"),
     ]);
     // A PLAIN MEMBER — Mel on A: Overview alone.
@@ -644,7 +641,6 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
       GHOST.offerings(),
       GHOST.orders(),
       GHOST.settlements(),
-      GHOST.mediate(),
       GHOST.audit(),
     ]);
     // THE OWNER WHO HOLDS SEATS — Martin on A: all but Audit.
@@ -654,7 +650,6 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
       offeringsTab(a.offerings),
       ordersTab(a.orders),
       live("settlements"),
-      live("mediate"),
       GHOST.audit(),
     ]);
     // OVERVIEW OPENS: it is the page's own link, marked; every other live tab a link by its name; a ghost no link.
@@ -665,14 +660,13 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
       [`${here(SLUG.halford, ASSET.a)}?tab=offerings`, offeringsTab(a.offerings)],
       [`${here(SLUG.halford, ASSET.a)}?tab=orders`, ordersTab(a.orders)],
       [`${here(SLUG.halford, ASSET.a)}?tab=settlements`, live("settlements")],
-      [`${here(SLUG.halford, ASSET.a)}?tab=mediate`, live("mediate")],
     ]);
     // THE ROW AS THE DRAWING (desk chore 5, addendum 3): one rule beneath the whole row; the open tab over its
     // own; every label a block padded to sit on the rule, link and ghost alike; no underline anywhere in the row.
     expect(nav).toMatch(/<ul class="[^"]*\bborder-b border-neutral-300\b[^"]*">/);
     expect(nav).toMatch(new RegExp(`<a [^>]*aria-current="page" class="[^"]*\\bborder-b-2 border-neutral-900\\b[^"]*">${live("overview")}</a>`));
     const labels = [...nav.matchAll(/<(?:a|span)\b[^>]*class="([^"]*)"/g)].map((match) => match[1] ?? "");
-    expect(labels, "five links and the Audit ghost").toHaveLength(6);
+    expect(labels, "four links and the Audit ghost").toHaveLength(5);
     for (const label of labels) expect(label.split(" ")).toEqual(expect.arrayContaining(["block", "pb-2"]));
     expect(nav).not.toContain("underline");
   });
@@ -682,7 +676,7 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     // ?tab=issue&msg=failed: Overview opens and says the page-wide banner — `tab` fails alone, not the whole
     // query. (The ghosts' toggle proved it until desk chore 5's addendum 3 took the toggle; the message proves it now.)
     const old = await open("priya", SLUG.halford, ASSET.b, { tab: "issue", msg: "failed" });
-    expect(tabs(old)).toEqual([TAB.overview, GHOST.offerings(), GHOST.orders(), GHOST.settlements(), TAB.mediate, TAB.audit]);
+    expect(tabs(old)).toEqual([TAB.overview, GHOST.offerings(), GHOST.orders(), TAB.settlements, TAB.audit]);
     expect(old).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
     expect(words(body(old))).toContain(BANNERS.failed.text);
     for (const person of ["martin", "priya", "tom", "mel"] as const) {
@@ -855,30 +849,40 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(tableOf(body(ordersPage)), "no table where there are no orders").toBeNull();
     expect(tabs(ordersPage)).toContain(`${TAB.orders} · 0`);
     const settlements = words(body(await open("martin", SLUG.halford, ASSET.a, { tab: "settlements" })));
-    // DESK CHORE 8a (§3.3): two cards — the explainer above them goes, the Awaiting card's aside says it. Its word
-    // retired with it, so the sweep names the sentence it retired (commit 5).
-    expect(settlements).not.toContain("Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.");
-    expect(settlements).toEqual(
-      expect.arrayContaining([
-        "Awaiting your verdict",
-        "raised by others in this asset · they cannot proceed without your mediator's affirmation",
-        "None awaiting a verdict.",
-        "Refused",
-        "No refused settlements recorded.",
-      ]),
-    );
-    // Settlements is the operator's: asked for by a seat holder, Overview opens instead.
+    // DESK CHORE 8c (§3.1): ONE CARD for its three readers — the two tables of 8a retired, their words with them; the
+    // sweep names the sentences it retired.
+    for (const retired of [
+      "Settlements from this asset's own orders are reached from their orders; this is the queue of settlements others raised in it.",
+      "Awaiting your verdict",
+      "raised by others in this asset · they cannot proceed without your mediator's affirmation",
+      "None awaiting a verdict.",
+      "Refused",
+      "No refused settlements recorded.",
+    ]) {
+      expect(settlements, retired).not.toContain(retired);
+    }
+    expect(settlements).toEqual(expect.arrayContaining([MEDIATE_TAB[0], MEDIATE_TAB[2], MEDIATE_TAB[3]]));
+    // THE AUDITOR READS IT TOO (ruling 6.1): Tom on A, the tab open and the card drawn.
     const tom = await open("tom", SLUG.halford, ASSET.a, { tab: "settlements" });
-    expect(tom).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
-    expect(words(body(tom))).not.toContain("Awaiting your verdict");
+    expect(tom).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.settlements}</a>`));
+    expect(words(body(tom))).toContain(MEDIATE);
+    // A PLAIN MEMBER IS NO READER: asked for by name, Overview opens instead.
+    const mel = await open("mel", SLUG.halford, ASSET.a, { tab: "settlements" });
+    expect(mel).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
+    expect(words(body(mel))).not.toContain(MEDIATE);
   });
 
-  it("9 · Mediate and Audit, untouched — Priya on B: the queue by its link, Audit by its; the open tab marked, the ghost no link", async () => {
-    const mediate = await open("priya", SLUG.halford, ASSET.b, { tab: "mediate" });
+  it("9 · Settlements and Audit — Priya on B: the queue by its link, Audit by its; the open tab marked, the ghost no link; ?tab=mediate retired, Overview opens (desk chore 8c)", async () => {
+    const mediate = await open("priya", SLUG.halford, ASSET.b, { tab: "settlements" });
     expect(words(body(mediate)).slice(0, MEDIATE_TAB.length)).toEqual([...MEDIATE_TAB]);
     // AN OPEN EXCEPTION NEEDS A PERSON (desk chore 8a, A1): the aside amber — its head, before the lead.
     expect(body(mediate).slice(0, body(mediate).indexOf(MEDIATE))).toContain("text-amber-800");
-    expect(mediate).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.mediate}</a>`));
+    expect(mediate).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.settlements}</a>`));
+    // THE RETIRED NAME, as `?tab=issue` is: Overview, and nothing of the queue.
+    const retired = await open("priya", SLUG.halford, ASSET.b, { tab: "mediate" });
+    expect(retired).toMatch(new RegExp(`<a [^>]*aria-current="page"[^>]*>${TAB.overview}</a>`));
+    expect(retired).not.toContain(MEDIATE);
+    expect(tabs(retired)).not.toContain("Mediate");
     const audit = await open("priya", SLUG.halford, ASSET.b, { tab: "audit" });
     expect(words(body(audit))).toContain(AUDIT);
     expect(audit).not.toContain(MEDIATE);
@@ -886,8 +890,8 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
   });
 
   it("10 · the ghosts always stand — ?ghosts=hidden is a query value the page ignores as it ignores any other: nothing hidden, nothing refused, no link carrying it, no toggle (desk chore 5, addendum 3)", async () => {
-    // Priya on B: Overview, Mediate and Audit live; the issuer's and the operator's tabs ghosts, saying why.
-    const row = [TAB.overview, GHOST.offerings(), GHOST.orders(), GHOST.settlements(), TAB.mediate, TAB.audit];
+    // Priya on B: Overview, Settlements and Audit live; the issuer's tabs ghosts, saying why (desk chore 8c).
+    const row = [TAB.overview, GHOST.offerings(), GHOST.orders(), TAB.settlements, TAB.audit];
     // The query an old picture's toggle wrote, beside none and nonsense: the same row each time — and a
     // refusal or a redirect would have thrown here, so reaching the markup is the page answering.
     for (const query of [{}, { ghosts: "hidden" }, { ghosts: "shown" }] as Record<string, string>[]) {
@@ -940,7 +944,7 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     });
 
     // NOTHING OF THE STRIP (§3.2): no seat form on any tab, no live line — and a seat key is answered by nobody here.
-    for (const tab of ["overview", "offerings", "orders", "settlements", "mediate"] as const) {
+    for (const tab of ["overview", "offerings", "orders", "settlements"] as const) {
       const html = await open("martin", SLUG.halford, ASSET.a, { tab });
       expect(html, tab).not.toMatch(/name="act" value="(invite|withdraw|revoke)"/);
       expect(html, tab).not.toMatch(/name="(seatId|invitationId)"/);

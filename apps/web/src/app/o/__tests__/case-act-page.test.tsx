@@ -37,7 +37,7 @@
  * rest is real. UNDER THE GATE ONLY: the acts write, and raise jobs.
  *
  * COMMITTED RED (desk chore 8a commit 1): the route is commit 1's stub and
- * `actOnCase` still lands on `?tab=mediate&case=`; commit 4 builds the pages
+ * `actOnCase` still lands on `?tab=mediate&case=` (`?tab=settlements` since desk chore 8c); commit 4 builds the pages
  * and re-homes the answers, and edits nothing here.
  *
  * This file's own namespace (rule 27): ids and key bytes `ac7a0a08-…`, slugs
@@ -252,6 +252,21 @@ describe.runIf(UNDER_GATE)("desk chore 8a — each act a page of its own: the cl
     expect(await pages("martin", DS.sReferred.id), "B's issuer, no mediator seat").toEqual({ affirm: N, refuse: N, hold: N, complete: N });
     // ANOTHER ASSET'S ADDRESS: Kai mediates A, and B's case is nothing there.
     expect(await pages("kai", DS.sReferred.id, X.assets.a.id), "B's case under A's address").toEqual({ affirm: N, refuse: N, hold: N, complete: N });
+  });
+
+  it("the case's readers are not its actors (desk chore 8c, §0.1; ruling 6.1) — B's auditor and an owner without the mediator seat read the case page, and every act page is the 404 for them", async () => {
+    const N = "NEXT_NOT_FOUND";
+    const none = { affirm: N, refuse: N, hold: N, complete: N };
+    const pages = async (person: Person, settlementId: string) =>
+      Object.fromEntries(await Promise.all(["affirm", "refuse", "hold", "complete"].map(async (act) => [act, await refused(person, settlementId, act)])));
+    // MARTIN OWNS HALFORD from here (swept with the tenant): B's issuer, and no mediator seat on B.
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [X.tenants.halford.id, X.people.martin.id]);
+    for (const person of ["ivy", "martin"] as const) {
+      // THE POSITIVE CONTROL: the case page opens for them — so the 404s below are the act's, never the read's.
+      expect(words(await casePage(person, DS.sReferred.id, "")), person).toContain("Case · issuance → Tom T.");
+      expect(await pages(person, DS.sReferred.id), `${person}: an open case`).toEqual(none);
+      expect(await pages(person, DS.sAffirmedUnraised.id), `${person}: a decided case that owes`).toEqual(none);
+    }
   });
 
   it("the ratchet: once the second run has refused, affirm has no page — refuse and hold do (I-14)", async () => {

@@ -75,6 +75,7 @@ import { ownerPool } from "@/db/__tests__/helpers";
 import { REPO_ROOT, SRC } from "@/test/source-scan";
 import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { middleware } from "@/middleware";
+import { listIngestedForRefusal } from "@/modules/platform";
 import { ISSUER_WORDS, SHELL_WORDS } from "../_components/words";
 
 const CHECK = "✓";
@@ -116,6 +117,9 @@ const W = mediationWorld(
 );
 type Person = keyof typeof W.people;
 const HALFORD = W.tenants.halford;
+
+/** THE STRANGERS AWAITING AN OPERATOR'S VERDICT (desk chore 8c, addendum 1, A2): the act's own set — no verdict linked, no refusal recorded. */
+const strangersAt = async (tenantId: string) => (await listIngestedForRefusal(tenantId)).filter((row) => !row.refusalRecorded).length;
 const ABC = W.tenants.abc;
 const NOBODY = "w3-shell-nobody";
 
@@ -250,8 +254,10 @@ describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page be
 
   it("draws the owner's menu — Desk · n, then the tree under ISSUANCE and Marketplaces and Invitations under MARKETPLACES — and no header and no h1 of its own (desk chore 4)", async () => {
     const html = await shell("martin", HALFORD.slug);
-    // Martin mediates A, D and E: A's referred case and E's — two (`plantInboxWorld`).
-    expect(words(menu(html))).toEqual(ownersMenu(2));
+    // Martin mediates A, D and E: A's referred case and E's — two (`plantInboxWorld`); and he owns Halford, so the
+    // strangers awaiting his verdict count too (desk chore 8c, addendum 1, A2) — the Desk's one list, one number.
+    const n = 2 + (await strangersAt(HALFORD.id));
+    expect(words(menu(html))).toEqual(ownersMenu(n));
     // ON THE DESK, DESK IS TEXT: every word of the tree a link, to its page.
     expect(anchors(menu(html))).toEqual([...TREE, ...MARKETS].map(([page, word]) => [at(HALFORD.slug, page), word]));
     // AN ASSET'S WORD IS INDENTED UNDER ITS ENTITY: a left padding of its own (`pl-…`), which the entity's word does not carry.
@@ -259,7 +265,7 @@ describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page be
       looks(menu(html), new RegExp(`<a[^>]*class="([^"]*)"[^>]*>${word}</a>`)).filter((token) => token.startsWith("pl-"));
     expect(padding(W.assets.b.name), "an asset's word is indented").not.toEqual([]);
     expect(padding(W.entities.riverside.name), "an entity's word is not").toEqual([]);
-    expect(menu(html)).toMatch(new RegExp(`<span[^>]*aria-current="page"[^>]*>${desk(2)}</span>`));
+    expect(menu(html)).toMatch(new RegExp(`<span[^>]*aria-current="page"[^>]*>${desk(n)}</span>`));
     // THE PAGE IN THE WORKING PANE, BESIDE THE MENU: one <main>, the page's; no header and no h1 drawn by the shell.
     expect(words(pane(html))).toEqual(["the page itself"]);
     expect(html.match(/<main\b/g)).toHaveLength(1);
@@ -273,7 +279,7 @@ describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page be
     const riverside = W.entities.riverside.name;
     const walkthrough = W.entities.walkthrough.name;
     // THE PAGES THE MENU LISTS: the word itself, and every ancestor of it.
-    expect(await marks("desk")).toEqual({ page: [desk(2)], back: [] });
+    expect(await marks("desk")).toEqual({ page: [desk(2 + (await strangersAt(HALFORD.id)))], back: [] });
     expect(await marks("entities")).toEqual({ page: [legalEntities], back: [] });
     expect(await marks(`entities/${W.entities.riverside.id}`)).toEqual({ page: [riverside], back: [legalEntities] });
     expect(await marks(`assets/${W.assets.b.id}`)).toEqual({ page: [W.assets.b.name], back: [legalEntities, riverside] });
@@ -345,8 +351,8 @@ describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page be
   });
 
   it("gives an admin the owner's menu; a plain member Desk alone — and the count only where it is above zero", async () => {
-    // Rae administers Halford and mediates B: B's seven referred cases.
-    expect(words(menu(await shell("rae", HALFORD.slug)))).toEqual(ownersMenu(7));
+    // Rae administers Halford and mediates B: B's seven referred cases — and Halford's strangers awaiting her verdict (desk chore 8c).
+    expect(words(menu(await shell("rae", HALFORD.slug)))).toEqual(ownersMenu(7 + (await strangersAt(HALFORD.id))));
     // Kai mediates A alone: one. Ivy audits B: nothing ever waits for an auditor.
     expect(words(menu(await shell("kai", HALFORD.slug)))).toEqual([desk(1), SHELL_WORDS.yourAssets, W.assets.a.name]);
     expect(words(menu(await shell("ivy", HALFORD.slug)))).toEqual([desk(0), SHELL_WORDS.yourAssets, W.assets.b.name]);
@@ -407,10 +413,12 @@ describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page be
     const abc = await shell("priya", ABC.slug);
     expect(words(menu(abc))).toEqual([desk(0), SHELL_WORDS.yourAssets, W.assets.c.name]);
     expect(menu(abc)).not.toContain(W.assets.a.name);
-    // Ade owns ABC: the owner's tree there — ABC's one entity and its one asset — and nothing waiting.
+    // Ade owns ABC: the owner's tree there — ABC's one entity and its one asset — and C's stranger awaiting his verdict (desk chore 8c).
     const ade = await shell("ade", ABC.slug);
+    const abcStrangers = await strangersAt(ABC.id);
+    expect(abcStrangers, "ABC holds a stranger's settlement awaiting a verdict — a zero proves nothing").toBeGreaterThan(0);
     expect(words(menu(ade))).toEqual([
-      desk(0),
+      desk(abcStrangers),
       SHELL_WORDS.issuanceSection,
       ISSUER_WORDS.legalEntities,
       W.entities.cinecity.name,

@@ -203,29 +203,16 @@ export const BANNERS = {
     tone: "refusal",
     text: "That offering's currency does not match the asset's denomination. Price it in the asset's currency.",
   },
-  // SPEC-0004 R2 / ruling 31 — the settlement refusal's answers.
+  // SPEC-0004 R2 / ruling 31 — the settlement refusal's answers that land on the
+  // Settlements tab. Its success and a stale form's answer land on the case page
+  // since desk chore 8c (§0.5), in the case page's one map (`ACT_MESSAGES`).
   //
-  // "Recorded" and not "rejected": the verdict is written and the mediator has
-  // been instructed, but nothing is refused ON CHAIN until the job drains and
-  // the affirmation lands. A banner claiming the chain state would be claiming
-  // something this page cannot see (C49).
-  settlement_refused: {
-    tone: "plain",
-    text: "Refusal recorded. The chain service will sign the rejection — this page shows its progress.",
-  },
   // The settlement is gone from the awaiting list: already judged, not this
   // tenant's, or not external. A refusal rather than a fault — the question was
   // asked and answered.
   settlement_not_refusable: {
     tone: "refusal",
     text: "That settlement is no longer awaiting a verdict. It may already have been judged.",
-  },
-  // A STALE FORM's answer. Not a fault and not a fresh success: the operator
-  // pressed a button that had already done its work, and the honest reply is to
-  // say so rather than repeat the first line.
-  settlement_already_refused: {
-    tone: "plain",
-    text: "That refusal was already recorded. The chain service will sign it — nothing was recorded twice.",
   },
   settlement_refuse_invalid: {
     tone: "refusal",

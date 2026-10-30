@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { Fragment } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import { deskSentence, inboxFor, readDeskOperator } from "@/modules/platform";
+import { awaitingInOrder, deskSentence, inboxFor, readDeskOperator } from "@/modules/platform";
 import { deskAt, deskCardsAt } from "../../_components/offering-desk";
-import { casePath, entitiesPath } from "../../_components/operator-form";
+import { casePath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
 import { Pill } from "../../_components/pill";
 import { cardClass } from "../../_components/shared";
@@ -26,18 +26,22 @@ import {
  * SHELL's (`../layout.tsx`).
  *
  * AWAITING YOU (desk chore 3, §6; the Inbox of W3 §2, §4.9, moved here, not
- * reworded): everything awaiting this person at this operator, oldest first
- * across the assets they hold a live mediator seat on — referred and
- * undecided, held or not, a hold expired at the top — each row the Mediate
- * tab's own line with the asset in front, a plain link to its case file where
- * the act is. For the owner or an admin, beneath: the operator's pending seat
- * invitations, each a link to its asset's strip, and the settlements raised by
- * others awaiting the operator's verdict, a link to the issuance page where
- * that act lives. An auditor and a plain member read that nothing is waiting —
- * nothing ever does (R3 may add an auditor's list). The heading's count is the
- * queue's rows, only above zero; the menu's *Desk · n* is `countAwaiting`, a
- * narrow read pinned equal to these rows by test. `/inbox` is a permanent
- * redirect here.
+ * reworded; desk chore 8c, §0.6): ONE LIST of everything awaiting this person
+ * at this operator — the cases on the assets they hold a live mediator seat
+ * on, referred and undecided, held or not; and, for the owner or an admin, the
+ * settlements raised by others awaiting the operator's verdict — in the
+ * queue's order across both kinds (`awaitingInOrder`: a hold expired at the
+ * top, then oldest first), each row a plain link to its case's page, where
+ * the act is: a mediator's case the Settlements tab's own line with the asset
+ * in front, a stranger's `⟨asset⟩ · raised by others · awaiting your verdict ·
+ * age ⟨age⟩`. For the owner or an admin, beneath: the operator's pending seat
+ * invitations, each a link to its asset. The count line and its link to the
+ * entities list are retired (desk chore 8c). An auditor and a plain member read
+ * that nothing is waiting — nothing ever does (R3 may add an auditor's list).
+ * The heading's count is the list's rows, only above zero; the menu's *Desk ·
+ * n* is `countAwaiting`, a narrow read pinned equal to the mediator's rows and
+ * the strangers by test (addendum 1, A2). `/inbox` is a permanent redirect
+ * here.
  *
  * YOUR SEATS, BY ASSET: one card per asset the person holds a seat on in THIS
  * operator — its name, its issuer of record, its instrument and supply,
@@ -55,8 +59,7 @@ import {
  *
  * NO BODY LINK TO A MENU PAGE: Issuance and Marketplaces are the menu's words
  * (W3 moved them up from after the cards; desk chore 3 down into the side
- * menu). The strangers' line to the issuance page is an act-link, not
- * wayfinding.
+ * menu). A stranger's row links its case, an act-link, not wayfinding.
  *
  * ONE ANSWER FOR EVERY REFUSAL. An operator the person holds nothing in and an
  * operator that does not exist are the same 404 with the same sentence
@@ -98,7 +101,9 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
   const sentence = deskSentence(desk);
   const now = new Date();
   const at = `/o/${encodeURIComponent(operator.slug)}`;
-  const awaiting = inbox.rows.length;
+  // THE ONE LIST (desk chore 8c, §0.6): the mediator's cases and the strangers, in the queue's order across both.
+  const listed = awaitingInOrder(inbox);
+  const awaiting = listed.length;
 
   return (
     <main className="flex flex-col gap-4">
@@ -107,11 +112,12 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
       <h2 className="mt-2 text-lg font-semibold tracking-tight">
         {awaiting > 0 ? `${DESK_WORDS.awaiting} · ${awaiting}` : DESK_WORDS.awaiting}
       </h2>
-      {inbox.rows.length > 0 ? (
+      {listed.length > 0 ? (
         <ul className="flex flex-col gap-2 text-sm">
-          {inbox.rows.map((row) => (
+          {listed.map((row) => (
             <li key={row.settlementId} className="rounded border border-neutral-300 p-3">
-              {/* THE CASE, A PAGE OF ITS OWN (desk chore 8a, §3.2; the reading's C1) — `?case=` is retired from the asset page. */}
+              {/* THE CASE, A PAGE OF ITS OWN (desk chore 8a, §3.2; the reading's C1) — `?case=` is retired from the asset page;
+                  a stranger's row too, where the operator's Refuse stands (desk chore 8c). */}
               <a href={casePath(operator.slug, row.assetId, row.settlementId)} className="underline underline-offset-4">
                 {inboxRowLine(row, now)}
               </a>
@@ -138,13 +144,6 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
           ) : (
             <p className="text-sm text-neutral-600">{ASSET_WORDS.none}</p>
           )}
-          <p className="text-sm">
-            {/* TO THE ENTITIES (desk chore 4, addendum 1 ruling 1): after the split the queue is per asset,
-                and the way to an asset is through its entity. */}
-            <a href={entitiesPath(operator.slug)} className="underline underline-offset-4">
-              {`${INBOX_WORDS.strangers}: ${inbox.strangers ?? 0}`}
-            </a>
-          </p>
         </>
       ) : null}
 

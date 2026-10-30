@@ -110,6 +110,22 @@ installed for its last step (`pnpm exec playwright install webkit`), without
 which the chain fails at `smoke:webkit` for a missing dependency rather than a
 regression.
 
+## Shell commands under an allow-list
+
+Claude Code checks each part of a command chain against the allow-list
+separately, and a variable assignment, or a `>` to a file outside the tree
+(checked against the *Edit* rules), matches no rule — so a chain shaped that
+way waits on a prompt that no rule could cover. A night run waited nine hours
+on one (desk chore 8b, the founder's ruling 6.8 of 29 October). So, for every
+Bash call: **one program per call, starting with an allow-listed name**
+(`pnpm`, `git`, `gh`, `node`, `python3`, `shasum`, `cmp`, `ls`, `cat`, `grep`,
+`sed`, `date`, `sleep`, `lsof`, `stat`, `wc`, `diff`, `head`, `tail`, `mkdir`,
+`cp`, `mv`). A script of more than one line goes in the scratchpad and runs by
+path — `python3 ⟨scratchpad⟩/x.py args` — and writes its own files from
+inside. No leading assignments, no `&&` or `;` chains of separate steps, no
+`$(…)`, no `>` to a file; `> /dev/null` is fine. A command that needs more
+than that is a script.
+
 ## Workflow (how we build)
 
 1. **Spec first**: `/spec <slice>` drafts `docs/specs/SPEC-NNNN-*.md`; the

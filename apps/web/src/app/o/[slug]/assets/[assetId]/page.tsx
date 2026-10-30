@@ -13,8 +13,6 @@ import {
   listAssetOfferings,
   listAssetSeats,
   listAttestations,
-  listIngestedForRefusal,
-  listJudgedExternal,
   listMarketplaces,
   listMediationQueue,
   listOrderIdsForAsset,
@@ -31,7 +29,6 @@ import { deskAt, entitiesAt, refusalToNull } from "../../../_components/offering
 import { OfferingsTab } from "../../../_components/offerings-tab";
 import { OverviewTab } from "../../../_components/overview-tab";
 import { PageHeader } from "../../../_components/page-header";
-import { MediateTab } from "../../../_components/mediate-tab";
 import { SettlementsTab } from "../../../_components/settlements-tab";
 import {
   assetPath,
@@ -48,7 +45,6 @@ import {
   orderPath,
   publishPath,
   recordExceptionPath,
-  refuseSettlementPath,
   rulesetsPath,
   seatsPath,
   tokenizePath,
@@ -63,7 +59,6 @@ import {
   attestationCells,
   attestationsAside,
   auditMessageOf,
-  awaitingCells,
   capTableCard,
   cardLine,
   coverageCard,
@@ -77,7 +72,6 @@ import {
   ordersCutLine,
   mediateAside,
   queueCells,
-  refusedCells,
   onChainCardView,
   type OnChainCardInput,
   type OnChainCardView,
@@ -97,9 +91,10 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * An asset's page (SPEC-0005 C1c; charter I-1; desk chore 4, §3): its name
  * and card line as its heading — beneath *Legal entities › the entity* for
  * the owner or an admin, with no crumb for a seat holder, whose way in is
- * the menu's YOUR ASSETS — and SIX TABS BY STANDING: Overview for anyone the page admits; Offerings and Orders
- * for the owner, an admin or the issuer seat; Settlements for the owner or
- * an admin; Mediate and Audit by their seats — each a ghost saying why where
+ * the menu's YOUR ASSETS — and FIVE TABS BY STANDING (desk chore 8c): Overview for anyone the page admits; Offerings and Orders
+ * for the owner, an admin or the issuer seat; Settlements for its three
+ * readers — the owner or an admin, the mediator seat, the auditor seat; Audit
+ * by its seat — each a ghost saying why where
  * it is not live, and every ghost always in the row: the drawing has no
  * toggle (desk chore 5, addendum 3). The Overview carries, first, a row of
  * two: the Seats card, and the On chain card (desk chore 7) — on chain, the
@@ -108,16 +103,15 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * word; beneath it the Terms card — denominated in, rules, units (desk chore
  * 7, §3.3); the Offerings tab the asset's offerings,
  * the publish form on a draft and *New offering* for a holder; the Orders
- * tab every order across the offerings, newest first; the Settlements tab
- * two cards — the settlements others raised in it awaiting our verdict, each
- * *Refuse* a link to its own page, and those refused with the chain's answer
- * (desk chore 8a, §3.3). The Issue
+ * tab every order across the offerings, newest first. The Issue
  * tab is retired: its panel is the Overview's, its list the Offerings tab's,
- * its link to the issuance page gone with the page. The Mediate tab READS the asset's queue
- * (SPEC-0005 C2, the charter's M-1) for the mediator seat alone — since desk
- * chore 8a one card and a table, every settlement of the asset oldest first,
- * each Settlement cell a link to the case, a page of its own beneath the asset
- * (M-2; `cases/[settlementId]`); `?case=` is retired. The Audit
+ * its link to the issuance page gone with the page. The Settlements tab READS the asset's queue
+ * (SPEC-0005 C2, the charter's M-1) for its three readers (desk chore 8c) —
+ * one card and a table, every settlement of the asset oldest first, each
+ * Settlement cell a link to the case, a page of its own beneath the asset
+ * (M-2; `cases/[settlementId]`), the Verdict cell by its reader; the
+ * operator's *Refuse* a link on a stranger's case. The Mediate tab is folded
+ * into it, and `?tab=mediate` is a retired name, as `?case=` is. The Audit
  * tab READS the asset's audit (SPEC-0005 C3, the charter's A-2–A-6) — the
  * cap table as at the projection's cursor, or `?block=` below it, and the
  * four checks at the cursor, with the exceptions they raise — for the
@@ -233,11 +227,11 @@ export default async function AssetPage({
   // THE SEATS CARD'S PEOPLE (desk chore 6, §3.1), read only when the Overview is open — the card is the Overview's.
   const seats = open === "overview" ? await listAssetSeats(desk, asset.assetId) : [];
 
-  // THE QUEUE, read only when the Mediate tab is open — the mediator seat on
-  // this asset is what opens it, and `listMediationQueue` asks for that seat
-  // again from the resolver's seats; a refusal there is the page's one 404.
+  // THE QUEUE, read only when the Settlements tab is open — its three readers
+  // are what open it (desk chore 8c), and `listMediationQueue` asks the same
+  // predicate again from the resolver's seats; a refusal there is the page's one 404.
   // FOR THIS PERSON (addendum 3, #8): their own cases' rows carry no grounds.
-  const queue = open === "mediate" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : { rows: [], openExceptions: 0 };
+  const queue = open === "settlements" ? await listMediationQueue(desk, asset.assetId, session.userId).catch(refusalToNull) : { rows: [], openExceptions: 0 };
   if (queue === null) notFound();
   const now = new Date();
   // THE AUDIT, read only when the Audit tab is open — the auditor seat on this
@@ -255,16 +249,17 @@ export default async function AssetPage({
   // a refusal still reaches a person whose seats open another tab (W1).
   // A SEAT KEY IS NO LONGER THIS PAGE'S (desk chore 6, §3.2): the seats page and its act pages answer them, and here
   // one is ignored as any unknown key is — nothing refused, nothing said.
-  // THE MEDIATE TAB ANSWERS TWO KEYS (desk chore 8a, the C3 the build amended): the refusals whose case page is gone for
-  // their reader — `no-seat`, a seat revoked between the page and the press, and `unknown`, a settlement not this
-  // asset's — so W1's rule holds: a refusal still reaches a person whose seats open another page. Every other answer of
-  // the act is the case page's or its act page's, and here it is ignored as any unknown key is.
+  // THE SETTLEMENTS TAB ANSWERS TWO OF THE ACT'S KEYS (desk chore 8a, the C3 the build amended; the Mediate tab's until
+  // desk chore 8c): the refusals whose case page is gone for their reader — `no-seat`, a seat revoked between the page
+  // and the press, and `unknown`, a settlement not this asset's — so W1's rule holds: a refusal still reaches a person
+  // whose seats open another page. Every other answer of the act is the case page's or its act page's, and here it is
+  // ignored as any unknown key is. The refusal's own answers that land here are banners (`settlement_`, below).
   const msg = query.success ? query.data.msg : undefined;
   const msgTab = requested ?? open;
   const message =
     msgTab === "audit"
       ? auditMessageOf(msg, attestations.find((a) => query.success && a.id === query.data.attestation) ?? null)
-      : msgTab === "mediate" && (msg === "no-seat" || msg === "unknown")
+      : msgTab === "settlements" && (msg === "no-seat" || msg === "unknown")
         ? actMessageOf(msg)
         : null;
 
@@ -353,15 +348,16 @@ export default async function AssetPage({
   const ordersCount = ordersLive ? await countOrdersForAsset(desk.tenantId, asset.assetId) : null;
   const countOf = (id: AssetTabId): number | null => (id === "offerings" ? offerings.length : id === "orders" ? ordersCount : null);
 
-  // THE SETTLEMENTS TAB: the operator's queue and its history, this asset's alone.
-  const [awaiting, judged] =
-    open === "settlements"
-      ? await Promise.all([listIngestedForRefusal(desk.tenantId), listJudgedExternal(desk.tenantId)])
-      : [[], []];
+  // WHO READS THE SETTLEMENTS (desk chore 8c, §0.4): whether the reader holds the operator, and the mediator seat on
+  // this asset — the resolver's roles, never a second read of the seats. The Verdict cell is by its reader.
+  const reader = { holdsOperator, mediates: asset.roles.includes("mediator") };
 
   // The page's own address, and the links that change its view: a tab by name.
   const here = assetPath(operator.slug, asset.assetId);
   const href = (tab: AssetTabId): string => `${here}?tab=${tab}`;
+
+  /** A settlement's case beneath this asset — the page the Audit tab's references open (desk chore 8c, §4). */
+  const caseOf = (settlementId: string): string => casePath(operator.slug, asset.assetId, settlementId);
 
   // THE AUDIT TAB, FINISHED ON THE SERVER (desk chore 8b, §3.4; rule 19): the four cards and the two tables in the
   // reader's words — each exception's acts and the two heads' links to their pages, the attestations newest first.
@@ -371,10 +367,14 @@ export default async function AssetPage({
       ? { tokenised: false }
       : {
           tokenised: true,
-          cards: { capTable: capTableCard(audit), supply: supplyCard(audit), coverage: coverageCard(audit), evidence: evidenceCard(audit) },
+          // THE TWO REFERENCES OPEN THE CASE (desk chore 8c, §4; ruling 6.1): the coverage table's and the exceptions'.
+          cards: { capTable: capTableCard(audit), supply: supplyCard(audit), coverage: coverageCard(audit, caseOf), evidence: evidenceCard(audit) },
           exceptions: {
             aside: exceptionsAside(audit),
-            rows: audit.exceptions.map((x) => ({ key: x.key, ...exceptionCells(x, audit, (act) => exceptionActPath(operator.slug, asset.assetId, x.key, act)) })),
+            rows: audit.exceptions.map((x) => ({
+              key: x.key,
+              ...exceptionCells(x, audit, (act) => exceptionActPath(operator.slug, asset.assetId, x.key, act), caseOf),
+            })),
             history: exceptionHistoryLines(audit),
             recordHref: recordExceptionPath(operator.slug, asset.assetId),
           },
@@ -480,25 +480,15 @@ export default async function AssetPage({
           {ordersCut ? <p className="text-xs text-neutral-500">{ordersCutLine(ORDER_PAGE_SIZE)}</p> : null}
         </Card>
       ) : open === "settlements" ? (
-        // THE SETTLEMENTS TAB (desk chore 8a, §3.3): two cards, two tables — this asset's alone; Refuse a link to its page.
+        // THE SETTLEMENTS TAB (desk chore 8a, §3.1; desk chore 8c, §3.1): one card, a table — each case one step away, on a
+        // page of its own; the refusal's answers that land here (not refusable, a form naming none, the page-wide two) its banner.
         <>
           <Banner code={bannerFor(banner, "settlement_") ?? pageWide} />
           <SettlementsTab
-            awaiting={awaiting
-              .filter((row) => row.settlement.assetId === asset.assetId)
-              .map((row) => ({
-                key: row.settlement.id,
-                ...awaitingCells(row, refuseSettlementPath(operator.slug, asset.assetId, row.settlement.id)),
-              }))}
-            refused={judged.filter((row) => row.settlement.assetId === asset.assetId).map((row) => ({ key: row.settlement.id, ...refusedCells(row) }))}
+            aside={mediateAside(queue.openExceptions)}
+            rows={queue.rows.map((row) => ({ key: row.settlementId, ...queueCells(row, now, casePath(operator.slug, asset.assetId, row.settlementId), reader) }))}
           />
         </>
-      ) : open === "mediate" ? (
-        // THE MEDIATE TAB (desk chore 8a, §3.1): one card, a table — each case one step away, on a page of its own.
-        <MediateTab
-          aside={mediateAside(queue.openExceptions)}
-          rows={queue.rows.map((row) => ({ key: row.settlementId, ...queueCells(row, now, casePath(operator.slug, asset.assetId, row.settlementId)) }))}
-        />
       ) : auditTab ? (
         // THE AUDIT TAB (desk chore 8b, §3.4): four cards that state their result, the exceptions and attestations as
         // tables; no form — every auditor's act a page of its own.

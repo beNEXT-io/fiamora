@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { listIngestedForRefusal, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
 import { ActPage } from "../../../../../../_components/act-page";
+import { ClearFlash } from "../../../../../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../../../../../_components/offering-desk";
-import { assetPath, entitiesPath, entityPath } from "../../../../../../_components/operator-form";
+import { assetPath, casePath, entitiesPath, entityPath } from "../../../../../../_components/operator-form";
+import { BANNERS, bannerCodeOf } from "../../../../../../_components/shared";
 import { ISSUER_WORDS, REFUSE_WORDS, refuseRecordRows } from "../../../../../../_components/words";
 import { refuseSettlement } from "../../../actions";
 
@@ -27,13 +30,18 @@ import { refuseSettlement } from "../../../actions";
  * THE PAGE, IN THE ACT PAGES' SHAPE (`ActPage`): the crumb, the asset's
  * ancestors and the asset; the heading; ruling 31's two truths said at the
  * act; *The settlement* as a record — reference, raised, the legs, the
- * chain's status; the one button and *Cancel* back to the tab.
+ * chain's status; the one button and *Cancel* back to the case, where its
+ * link stands since desk chore 8c (§0.5).
  *
  * POSTED: `refuseSettlement`, unbound, every value from the page — the
- * field keeps `refuseSettlementId`'s name (the order §0.7). Every answer
- * lands on the tab (§3.3), so no `?msg=` reaches this page and it mounts no
- * `ClearFlash` (the evidence page's reason, desk chore 7). The action proves
- * the settlement is the named asset's (addendum 1, §0.7).
+ * field keeps `refuseSettlementId`'s name (the order §0.7). Its answers land
+ * where the act pages' rule puts them (desk chore 8c, §0.5; addendum 1, §B,
+ * §C2): refused, and a stale form's already refused, on the case page; the
+ * refusals whose case may not be this asset's, and a form naming none, on the
+ * Settlements tab; and the one answer that is the form's own — a fault, try
+ * again — back here, in the page-wide banner's words (`BANNERS.failed`).
+ * `ClearFlash` takes it back out of the URL. The action proves the
+ * settlement is the named asset's (addendum 1, §0.7).
  *
  * Rendered on demand, never prerendered: one person's view of one tenant's data.
  */
@@ -43,6 +51,7 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 export default async function RefusePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string; assetId: string; settlementId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -67,6 +76,11 @@ export default async function RefusePage({
   );
   if (!row) notFound();
 
+  // THE FORM'S OWN ANSWER (§0.5): a fault, in the page-wide banner's words — looked up as an own key, never indexed;
+  // every other key is another page's, and says nothing here.
+  const query = await searchParams;
+  const failed = bannerCodeOf(typeof query.msg === "string" ? query.msg : undefined) === "failed";
+
   return (
     <ActPage
       crumb={[
@@ -77,8 +91,12 @@ export default async function RefusePage({
       heading={REFUSE_WORDS.heading}
       sentence={REFUSE_WORDS.sentence}
       record={{ title: REFUSE_WORDS.record, rows: refuseRecordRows(row) }}
-      banner={null}
-      flash={null}
+      banner={failed ? BANNERS.failed.text : null}
+      flash={
+        <Suspense fallback={null}>
+          <ClearFlash />
+        </Suspense>
+      }
       form={{
         action: refuseSettlement,
         hidden: { slug: operator.slug, assetId: asset.id, refuseSettlementId: row.settlement.id },
@@ -88,7 +106,7 @@ export default async function RefusePage({
         text: null,
         hours: null,
         button: REFUSE_WORDS.button,
-        cancelHref: assetPath(operator.slug, asset.id, "settlements"),
+        cancelHref: casePath(operator.slug, asset.id, row.settlement.id),
       }}
     />
   );

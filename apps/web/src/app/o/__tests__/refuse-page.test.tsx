@@ -90,6 +90,8 @@ type Person = keyof typeof R.people;
 
 /** THE ADDRESSES — spelled here, the contract, never computed by the paths under test. */
 const tabAt = (assetId: string) => `/o/${H}/assets/${assetId}?tab=settlements`;
+/** The settlement's case — where the refusal lands since desk chore 8c (§0.5), and where Cancel goes. */
+const caseAt = (assetId: string, settlementId: string) => `/o/${H}/assets/${assetId}/cases/${settlementId}`;
 
 let owner: Pool;
 
@@ -98,10 +100,10 @@ function as(person: Person | null): void {
   who.email = person === null ? "" : R.people[person].email;
 }
 
-async function open(person: Person | null, slug: string, assetId: string, settlementId: string): Promise<string> {
+async function open(person: Person | null, slug: string, assetId: string, settlementId: string, query: Record<string, string> = {}): Promise<string> {
   as(person);
   return renderToStaticMarkup(
-    (await RefusePage({ params: Promise.resolve({ slug, assetId, settlementId }), searchParams: Promise.resolve({}) })) as unknown as ReactElement,
+    (await RefusePage({ params: Promise.resolve({ slug, assetId, settlementId }), searchParams: Promise.resolve(query) })) as unknown as ReactElement,
   );
 }
 
@@ -213,7 +215,7 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the refuse page: the gate, the rec
     expect(renderToStaticMarkup(RefuseNotFound())).toBe(renderToStaticMarkup(OwnerOrAdminOnly()));
   });
 
-  it("the page — the crumb, the heading, ruling 31's two truths at the act, the record, the one button and Cancel back to the tab", async () => {
+  it("the page — the crumb, the heading, ruling 31's two truths at the act, the record, the one button and Cancel back to the case (desk chore 8c, §0.5)", async () => {
     const html = await open("martin", H, B, S.sB4.id);
     expect(crumbOf(html)).toEqual([
       [`/o/${H}/entities`, "Legal entities"],
@@ -242,7 +244,17 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the refuse page: the gate, the rec
     // THE PAGE'S NAMESPACE (the order §0.7): the field keeps `refuseSettlementId`'s name.
     expect(hidden(form)).toEqual({ slug: H, assetId: B, refuseSettlementId: S.sB4.id });
     expect([...form.matchAll(/<button\b[^>]*type="submit"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1])).toEqual(["Refuse this settlement"]);
-    expect(anchors(form)).toEqual([[tabAt(B), "Cancel"]]);
+    expect(anchors(form)).toEqual([[caseAt(B, S.sB4.id), "Cancel"]]);
+  });
+
+  it("the form's own answer comes back to it (desk chore 8c, §0.5; addendum 1, §B) — a fault, in the page-wide banner's words; every other key is another page's, and says nothing here", async () => {
+    const banner = (html: string) => words(html).filter((line) => line === "Something went wrong on our side. Try again.");
+    expect(banner(await open("martin", H, B, S.sB4.id, { msg: "failed" }))).toEqual(["Something went wrong on our side. Try again."]);
+    for (const key of ["settlement_refused", "settlement_already_refused", "settlement_not_refusable", "no_tenant", "__proto__", "nonsense"]) {
+      const html = await open("martin", H, B, S.sB4.id, { msg: key });
+      expect(html, key).not.toMatch(/role="(status|alert)"/);
+      expect(words(html), key).not.toContain("settlement refused — the chain's rejection lands when the runner signs it");
+    }
   });
 
   it("§0.7 — the thing acted on is this asset's: a post naming B with E's settlement is not refusable there, and nothing is recorded; from E's own page, refused", async () => {
@@ -251,20 +263,20 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the refuse page: the gate, the rec
     expect(own).toEqual({ slug: H, assetId: E, refuseSettlementId: S.sE7.id });
     expect(await post("martin", { ...own, assetId: B })).toBe(`${tabAt(B)}&msg=settlement_not_refusable`);
     expect(await refusalsOf(S.sE7.id), "nothing recorded on E's settlement").toBe(0);
-    // THE CONTROL: the form as drawn refuses it, on its own asset's tab.
-    expect(await post("martin", own)).toBe(`${tabAt(E)}&msg=settlement_refused`);
+    // THE CONTROL: the form as drawn refuses it — landing on its case, beneath its own asset (desk chore 8c, §0.5).
+    expect(await post("martin", own)).toBe(`${caseAt(E, S.sE7.id)}?msg=settlement_refused`);
     expect(await refusalsOf(S.sE7.id)).toBe(1);
   });
 
-  it("posted from the page — refused, on the tab with its banner; the page left open, posted again, already refused; and the page is gone", async () => {
+  it("posted from the page — refused, on the case page with its sentence; the page left open, posted again, already refused, on the case too; and the page is gone (desk chore 8c, §0.5)", async () => {
     const page = await open("martin", H, B, S.sB4.id);
     const fields = hidden(formOf(page));
-    expect(await post("martin", fields)).toBe(`${tabAt(B)}&msg=settlement_refused`);
+    expect(await post("martin", fields)).toBe(`${caseAt(B, S.sB4.id)}?msg=settlement_refused`);
     expect(await refusalsOf(S.sB4.id)).toBe(1);
     // A STALE PAGE — painted before the first press landed — says the refusal was already recorded, and records nothing new.
-    expect(await post("martin", fields)).toBe(`${tabAt(B)}&msg=settlement_already_refused`);
+    expect(await post("martin", fields)).toBe(`${caseAt(B, S.sB4.id)}?msg=settlement_already_refused`);
     expect(await refusalsOf(S.sB4.id)).toBe(1);
-    // OUR HALF DONE: the page is gone, and the tab says so in the row instead.
+    // OUR HALF DONE: the page is gone, and the case says so in its decision card instead.
     expect(await refused("martin", H, B, S.sB4.id)).toBe("NEXT_NOT_FOUND");
   });
 });

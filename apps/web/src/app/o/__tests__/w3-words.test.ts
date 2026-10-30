@@ -60,7 +60,8 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
     expect(INBOX_WORDS).toEqual({
       nothing: "nothing is waiting for you",
       invitations: "seat invitations pending",
-      strangers: "settlements raised by others awaiting your verdict",
+      // DESK CHORE 8c (§0.6): the strangers' count line retired with its link; a stranger's row under *Awaiting you* says this.
+      stranger: "raised by others · awaiting your verdict",
     });
     // DESK CHORE 6 (the brief §3.9): the invite card's title and button take the seats page's words; the strip's
     // *granted by* and *revoked by* retire with its lines — the Granted and Revoked cells say *by ⟨who⟩* under their heads.

@@ -69,7 +69,7 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { listIngestedForRefusal } from "@/modules/platform";
+import { awaitingInOrder, inboxFor, listIngestedForRefusal, resolveDesk } from "@/modules/platform";
 import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import {
   ASSET_WORDS,
@@ -310,26 +310,25 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
   it("opens for a member who holds no seat — the owner's queue lines, no cards, and why; nothing else", async () => {
     const html = await open("member", SLUG.here);
     // The owner ("member" in this file): nothing waits, no invitation is pending, no stranger's settlement — and no seat.
-    const OWNERS = [INBOX_WORDS.invitations, ASSET_WORDS.none, `${INBOX_WORDS.strangers}: 0`];
+    const OWNERS = [INBOX_WORDS.invitations, ASSET_WORDS.none];
     expect(words(html)).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, ...OWNERS, DESK_WORDS.seats, EMPTY_DESK]);
     expect(html).not.toContain("<li");
-    // THE ONE LINK: the strangers' line, to the entities list whose cards lead to each asset's Settlements tab (an act-link, not wayfinding — desk chore 4).
-    expect(anchors(html)).toEqual([[`/o/${SLUG.here}/entities`, `${INBOX_WORDS.strangers}: 0`]]);
+    // DESK CHORE 8c (§0.6): THE STRANGERS' COUNT LINE AND ITS LINK TO THE ENTITIES LIST ARE RETIRED — a stranger's
+    // settlement awaiting the owner's verdict is a row under *Awaiting you*, and here there is none: no link at all.
+    expect(anchors(html)).toEqual([]);
+    expect(html).not.toContain(STRANGERS_LINE);
     expect(html).not.toContain(EMAIL.member);
   });
 
-  it("links to no menu page in its body — the operator's pages are the menu's; the owner and an admin keep only the strangers' act-link (W3; desk chore 3)", async () => {
+  it("links to no menu page in its body — the operator's pages are the menu's; and since desk chore 8c no line to the entities list, for anyone (W3; desk chore 3; desk chore 8c)", async () => {
     for (const person of ["member", "admin", "plainMember", "holder"] as const) {
       const html = await open(person, SLUG.here);
-      const owner = person === "member" || person === "admin";
-      expect(anchors(html).filter(([href]) => !href.includes("/assets/")), person).toEqual(
-        owner ? [[`/o/${SLUG.here}/entities`, `${INBOX_WORDS.strangers}: 0`]] : [],
-      );
+      expect(anchors(html).filter(([href]) => !href.includes("/assets/")), person).toEqual([]);
       expect(words(html), person).not.toContain(ISSUER_WORDS.issuance);
       expect(words(html), person).not.toContain(ISSUER_WORDS.marketplaces);
     }
     // An admin reads the page the owner reads; a plain member, the queue's one line and why there are no cards.
-    const OWNERS = [INBOX_WORDS.invitations, ASSET_WORDS.none, `${INBOX_WORDS.strangers}: 0`];
+    const OWNERS = [INBOX_WORDS.invitations, ASSET_WORDS.none];
     expect(words(await open("admin", SLUG.here))).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, ...OWNERS, DESK_WORDS.seats, EMPTY_DESK]);
     expect(words(await open("plainMember", SLUG.here))).toEqual([...HEAD, DESK_WORDS.awaiting, INBOX_WORDS.nothing, DESK_WORDS.seats, EMPTY_DESK]);
   });
@@ -389,6 +388,8 @@ const caseAt = (assetId: string, settlementId: string) => `/o/${H.slug}/assets/$
 const assetAt = (assetId: string) => `/o/${H.slug}/assets/${assetId}`;
 const REFERRED = "referred: the offering requires a mediator";
 const awaiting = (n: number) => (n > 0 ? `${DESK_WORDS.awaiting} · ${n}` : DESK_WORDS.awaiting);
+/** The strangers' count line desk chore 8c retired (§0.6) — spelled here for the sweeps that it never returns. */
+const STRANGERS_LINE = "settlements raised by others awaiting your verdict";
 
 /** Three of Priya's rows, as the page must write them — the tab's line with the asset in front. */
 const ROW = {
@@ -436,9 +437,10 @@ describe("/o/[slug]/desk — what awaits you, the Inbox absorbed (W3 (b); desk c
     // THE NEGATIVE SWEEP: E's case, A's rejected and INVEST-born ones, ABC's — none of them here.
     for (const decoy of [S.sInboxE, S.sInboxRejected, S.sInboxCarries, S.sC1]) expect(html).not.toContain(decoy.id);
     expect(html).not.toContain(W.assets.e.name);
-    // A seat holder is offered neither of the operator's two lines.
+    // A seat holder is offered none of the operator's: no invitations, and no stranger's settlement (desk chore 8c).
     expect(html).not.toContain(INBOX_WORDS.invitations);
-    expect(html).not.toContain(INBOX_WORDS.strangers);
+    expect(html).not.toContain(STRANGERS_LINE);
+    expect(html).not.toContain("raised by others · awaiting your verdict");
     expect(html).not.toContain(INBOX_WORDS.nothing);
   });
 
@@ -450,25 +452,36 @@ describe("/o/[slug]/desk — what awaits you, the Inbox absorbed (W3 (b); desk c
     expect(said.join("\n")).not.toContain("awaiting documents");
   });
 
-  it("gives the owner the cases he mediates, then the seat invitations pending and the strangers' line — each a link — then his cards", async () => {
+  it("gives the owner ONE LIST under Awaiting you — the cases he mediates and the strangers awaiting his verdict, in the queue's order across both, each a link to its case — then the seat invitations pending, then his cards; no line to the entities list (desk chore 8c, §0.6)", async () => {
     const html = await openAs("martin");
     const said = words(html);
-    const strangers = (await listIngestedForRefusal(H.id)).length;
+    // THE ACT'S OWN SET (addendum 1, A2): no verdict linked, no refusal recorded — the decoy, a refusal recorded and not yet linked, in the same read.
+    const queue = await listIngestedForRefusal(H.id);
+    const strangers = queue.filter((row) => !row.refusalRecorded);
+    expect(strangers.length, "Halford holds strangers' settlements awaiting a verdict").toBeGreaterThan(0);
+    const recorded = queue.filter((row) => row.refusalRecorded);
+    expect(recorded.length, "and one whose refusal is recorded, not yet linked").toBeGreaterThan(0);
+    // THE ORDER IS THE PLATFORM'S ONE MAKER (`awaitingInOrder`), the queue's rule across both kinds.
+    const listed = awaitingInOrder(await inboxFor(await resolveDesk(W.people.martin.id, H.slug), W.people.martin.id));
+    expect(listed).toHaveLength(2 + strangers.length);
     const invitationLine = `${W.assets.b.name} · ${INVITATION.email} · auditor · invited by ${W.people.martin.email} · age 9 h`;
-    const strangersLine = `${INBOX_WORDS.strangers}: ${strangers}`;
-    expect(said.slice(0, 3)).toEqual([...HEAD, awaiting(2)]);
-    expect(said.slice(said.indexOf(INBOX_WORDS.invitations), said.indexOf(DESK_WORDS.seats))).toEqual([
-      INBOX_WORDS.invitations,
-      invitationLine,
-      strangersLine,
-    ]);
+    // THE HEADING COUNTS BOTH.
+    expect(said.slice(0, 3)).toEqual([...HEAD, awaiting(2 + strangers.length)]);
+    expect(said.slice(said.indexOf(INBOX_WORDS.invitations), said.indexOf(DESK_WORDS.seats))).toEqual([INBOX_WORDS.invitations, invitationLine]);
+    const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     expect(anchors(html)).toEqual([
-      [caseAt(W.assets.e.id, S.sInboxE.id), expect.stringMatching(new RegExp(`^${W.assets.e.name} · issuance · pending · `))],
-      [caseAt(W.assets.a.id, S.sA1.id), expect.stringMatching(new RegExp(`^${W.assets.a.name} · issuance · pending · `))],
+      ...listed.map((row): [string, unknown] => [
+        caseAt(row.assetId, row.settlementId),
+        row.kind === "stranger"
+          ? expect.stringMatching(new RegExp(`^${escaped(row.assetName)} · raised by others · awaiting your verdict · age \\d+ (h|min)$`))
+          : expect.stringMatching(new RegExp(`^${escaped(row.assetName)} · issuance · pending · `)),
+      ]),
       [assetAt(W.assets.b.id), invitationLine],
-      [`/o/${H.slug}/entities`, strangersLine],
       ...(["a", "b", "d", "e"] as const).map((asset): [string, string] => [assetAt(W.assets[asset].id), W.assets[asset].name]),
     ]);
+    // THE RECORDED REFUSAL IS NOT AWAITING: nowhere on the page.
+    for (const row of recorded) expect(html, row.settlement.id).not.toContain(row.settlement.id);
+    expect(html).not.toContain(STRANGERS_LINE);
     // The token's hash and the invitation's id are no reader's business.
     expect(html).not.toContain("ab".repeat(32));
     expect(html).not.toContain(INVITATION.id);
