@@ -242,7 +242,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { webkit } from "@playwright/test";
 import pg from "pg";
-import { holdCursor } from "./_gateway-live.mjs";
+import { holdCursor, holdStatus } from "./_gateway-live.mjs";
 
 import { databaseName } from "./_gate-target.mjs";
 import { assert, createHarness } from "./_harness.mjs";
@@ -257,9 +257,23 @@ const ORIGIN = `http://localhost:${PORT}`;
 // checks are mutation-tested without the tree's PNGs being retaken by a run
 // that was meant to fail.
 const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
+/**
+ * CHAIN CHORE 3 — A SET OF ITS OWN (the order §0.11): `SHOTS_SET=chain-chore-3` on the chain run takes the halt's seven
+ * pictures, and only them, into `docs/gates/chain-chore-3/`. The cumulative sets stay as desk chore 8c left them.
+ */
+const CC3_RUN = process.env.SHOTS_SET === "chain-chore-3";
+if (CC3_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-3 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
-  : path.resolve(import.meta.dirname, "..", "..", "..", "docs", "gates", "desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : []));
+  : path.resolve(
+      import.meta.dirname,
+      "..",
+      "..",
+      "..",
+      "docs",
+      "gates",
+      ...(CC3_RUN ? ["chain-chore-3"] : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+    );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
 const SHOWN = path.relative(path.resolve(import.meta.dirname, "..", "..", ".."), OUT);
@@ -2940,6 +2954,158 @@ const CHAIN_PEOPLE = [
   },
 ];
 
+/* ------------------------------------------------------------------ */
+/* CHAIN CHORE 3 — the halt on the desk (the order §0.11; addendum 1)  */
+/* ------------------------------------------------------------------ */
+
+/** 30 October's halt, as the watcher raised it — the text `serve` records. */
+const HALT_TEXT =
+  "HALTED: block 26495436 executed under runtime 8001030 — neither vendored 8001020 nor a proven-compatible prior spec; fix: vendor-metadata against 8001030, prove the roster's layouts, commit both";
+/** The finding the halt makes, two hours old, wherever the findings are said. */
+const HALT_FINDING = "the watcher halted 2 h ago at block 26,495,435 — chain-derived state is stale; the fix is the gateway's README (vendor-metadata)";
+/** The Desk's line's head, and its amber as `Toned` draws it. */
+const GATEWAY = "The chain gateway needs a person";
+const GATEWAY_AMBER = `<span class="text-amber-800">${GATEWAY} — `;
+const PULSE_FINDING = "no pulse for 3 min — is chain-gateway serve running?";
+/** The three states a picture plants on the gateway's row: halted two hours (a fresh pulse), a pulse three minutes old, quiet. */
+const HALTED = { heartbeatSecondsAgo: 0, halt: { secondsAgo: 2 * 3600 + 600, block: 26_495_435n, text: HALT_TEXT } };
+const STALE = { heartbeatSecondsAgo: 180 };
+const QUIET_GATEWAY = { heartbeatSecondsAgo: 0 };
+/** The status row held for the picture in hand — put back by its `after`, and by the run's `finally` whatever failed. */
+let heldStatus = null;
+const plantStatus = (plant) => async () => {
+  heldStatus = await holdStatus(plant);
+  log(`planted the gateway's row for one picture — ${plant.halt ? "halted at block 26,495,435, two hours" : `a pulse ${plant.heartbeatSecondsAgo} s old, no halt`}`);
+};
+const releaseStatus = async () => {
+  const held = heldStatus;
+  heldStatus = null;
+  if (!held) return;
+  await held.release();
+  log("✓ the gateway's row put back as found — and no row carries the planted halt or pulse");
+};
+
+/**
+ * THE SEVEN PICTURES (the order §0.11), the chain run's: Martin's Desk with the line under a halt (cc3-01), B's
+ * Overview with the card's head amber (cc3-02 — B, the fixture's one tokenised asset; A is not on chain), B's evidence
+ * page's `watcher` row (cc3-03), Tom's Audit tab on B with the Cap table head (cc3-04, his auditor's seat staged on B as
+ * desk chore 8c staged it), Martin's Desk under a stale pulse (cc3-05), Priya's Desk under the same halt — no line
+ * (cc3-06) — and Martin's Desk with the gateway quiet (cc3-07). THE FIXTURE'S OWN FAILING JOB SPEAKS TOO: its chain
+ * layer plants B's revert job failed three times (`fixture-desk.mjs`), so Martin's line carries `1 job failing in the
+ * operator's queue` in every one of his pictures, and his Desk is never silent on this fixture — the line's silence is
+ * proven by the suite's tests, not by a picture here.
+ */
+const CC3_PEOPLE = [
+  {
+    who: "martin",
+    email: "martin@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
+    shots: [
+      {
+        name: "cc3-01-martin-desk-the-gateway-halted",
+        path: () => "/o/halford-demo/desk",
+        status: 200,
+        before: plantStatus(HALTED),
+        contains: [GATEWAY, HALT_FINDING],
+        htmlIncludes: [GATEWAY_AMBER],
+        never: ABC_ONLY,
+        learn: (html, where) => {
+          const ids = learnCards(html, "halford-demo", [A, B], where);
+          ID.A = ids[A];
+          ID.B = ids[B];
+        },
+        after: releaseStatus,
+      },
+      {
+        name: "cc3-02-martin-asset-b-overview-on-chain-amber",
+        path: () => at("halford-demo", "B")(),
+        status: 200,
+        before: plantStatus(HALTED),
+        // THE ROW AS PLANTED: a pulse and a halt, no block synced — so the head leads with that; then the fixture's own
+        // failing job, the findings' first; then the halt — all in amber (the markup escapes the apostrophe).
+        // THE ROW AS PLANTED: a pulse and a halt, no block synced — so the head leads with that; then the fixture's own
+        // failing job, the findings' first; then the halt — all in amber, one line.
+        contains: [HALT_FINDING],
+        htmlIncludes: [
+          `<span class="text-amber-800">no block synced yet · 1 job failing in the operator's queue · ${HALT_FINDING}</span>`,
+        ],
+        never: [...ABC_ONLY, GATEWAY],
+        after: releaseStatus,
+      },
+      {
+        name: "cc3-03-martin-asset-b-evidence-watcher-halted",
+        path: () => `${at("halford-demo", "B")()}/evidence`,
+        status: 200,
+        before: plantStatus(HALTED),
+        contains: ["halted at block 26,495,435 since ", HALT_TEXT],
+        htmlIncludes: ['<span class="text-amber-800">halted at block 26,495,435 since '],
+        never: [...ABC_ONLY, GATEWAY],
+        after: releaseStatus,
+      },
+      {
+        name: "cc3-05-martin-desk-the-pulse-stale",
+        path: () => "/o/halford-demo/desk",
+        status: 200,
+        before: plantStatus(STALE),
+        contains: [GATEWAY, PULSE_FINDING],
+        htmlIncludes: [GATEWAY_AMBER],
+        never: [...ABC_ONLY, "the watcher halted"],
+        after: releaseStatus,
+      },
+      {
+        name: "cc3-07-martin-desk-the-gateway-quiet-one-job-failing",
+        path: () => "/o/halford-demo/desk",
+        status: 200,
+        before: plantStatus(QUIET_GATEWAY),
+        // THE FIXTURE'S FAILING JOB, AND NOTHING OF THE GATEWAY'S OWN: no halt, no stale pulse, no worker missing.
+        contains: [`${GATEWAY} — 1 job failing in the operator's queue`],
+        never: [...ABC_ONLY, "the watcher halted", "no pulse for", "no worker has reported yet"],
+        after: releaseStatus,
+      },
+    ],
+  },
+  {
+    who: "tom",
+    email: "tom@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ["Riverside", ...ABC_ONLY] },
+    shots: [
+      {
+        name: "cc3-04-tom-asset-b-audit-cap-table-halted",
+        path: () => `${at("halford-demo", "B")()}?tab=audit`,
+        status: 200,
+        before: async () => {
+          await stageTomOnB();
+          await plantStatus(HALTED)();
+        },
+        contains: [CAP_TABLE, "— the cursor · the watcher halted 2 h ago"],
+        htmlIncludes: ["the cursor · the watcher halted 2 h ago</span>"],
+        never: [...ABC_ONLY, GATEWAY],
+        after: async () => {
+          await releaseStatus();
+          await endTomOnB();
+        },
+      },
+    ],
+  },
+  {
+    who: "priya",
+    email: "priya@halford.demo",
+    // SHE SITS AT TWO OPERATORS, so she lands on the chooser — the chain run's own landing for her.
+    landing: { path: "/o", never: ASSET_NAMES },
+    shots: [
+      {
+        name: "cc3-06-priya-desk-under-the-halt-no-line",
+        path: () => "/o/halford-demo/desk",
+        status: 200,
+        before: plantStatus(HALTED),
+        // HER PROFILE BLOCK NAMES HER OTHER OPERATOR (ABC Fintech), so its words are not swept here; the line is.
+        never: [GATEWAY, "the watcher halted"],
+        after: releaseStatus,
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -3162,7 +3328,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -3296,6 +3462,11 @@ try {
     process.exitCode = 1;
   });
   if (CHAIN_RUN) {
+    // THE GATEWAY'S ROW HELD FOR A PICTURE THAT FAILED BEFORE ITS `after` (chain chore 3): put back, whatever happened.
+    await releaseStatus().catch((cause) => {
+      console.error(`✗ the gateway's row may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+      process.exitCode = 1;
+    });
     await unplantException().catch((cause) => {
       console.error(`✗ the exception planted on ${B} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
       process.exitCode = 1;
