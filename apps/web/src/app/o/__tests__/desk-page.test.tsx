@@ -380,7 +380,8 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
    */
   const LINE = `${DESK_WORDS.gateway} — the watcher halted 2 h ago at block 26,495,435 — chain-derived state is stale; the fix is the gateway's README (vendor-metadata)`;
   /** The line's paragraph, whole, or null — its class read with its words. */
-  const gatewayParagraph = (html: string) => [...html.matchAll(/<p\b[^>]*>([^<]*)<\/p>/g)].find((m) => (m[1] ?? "").startsWith(DESK_WORDS.gateway))?.[0] ?? null;
+  const gatewayParagraph = (html: string) =>
+    [...html.matchAll(/<p\b[^>]*>(?:<span[^>]*>)?([^<]*)(?:<\/span>)?<\/p>/g)].find((m) => (m[1] ?? "").startsWith(DESK_WORDS.gateway))?.[0] ?? null;
 
   it("says the halt to the owner and an admin, in amber, between the head and Awaiting you — chain chore 3 (ruling 9.1)", async () => {
     await pulse(owner, 2.1);
@@ -561,8 +562,13 @@ describe("/o/[slug]/desk — what awaits you, the Inbox absorbed (W3 (b); desk c
     const listed = awaitingInOrder(await inboxFor(await resolveDesk(W.people.martin.id, H.slug), W.people.martin.id));
     expect(listed).toHaveLength(2 + strangers.length);
     const invitationLine = `${W.assets.b.name} · ${INVITATION.email} · auditor · invited by ${W.people.martin.email} · age 9 h`;
+    // THE GATEWAY'S LINE FIRST (chain chore 3): this world plants jobs that failed in Halford's queue, and the owner is
+    // told — the count the world's own, asked of the table rather than typed (rule 17).
+    const failing = (await worldOwner.query<{ n: number }>(`select count(*)::int as n from chain_jobs where tenant_id = $1 and state = 'failed'`, [H.id])).rows[0]?.n ?? 0;
+    expect(failing, "the world plants failed jobs in Halford's queue").toBeGreaterThan(0);
+    const gatewaySaid = `${DESK_WORDS.gateway} — ${failing} job${failing === 1 ? "" : "s"} failing in the operator's queue`;
     // THE HEADING COUNTS BOTH.
-    expect(said.slice(0, 3)).toEqual([...HEAD, awaiting(2 + strangers.length)]);
+    expect(said.slice(0, 4)).toEqual([...HEAD, gatewaySaid, awaiting(2 + strangers.length)]);
     expect(said.slice(said.indexOf(INBOX_WORDS.invitations), said.indexOf(DESK_WORDS.seats))).toEqual([INBOX_WORDS.invitations, invitationLine]);
     const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     expect(anchors(html)).toEqual([

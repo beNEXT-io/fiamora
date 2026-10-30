@@ -2,12 +2,13 @@ import type { Metadata } from "next";
 import { Fragment } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import { awaitingInOrder, deskSentence, inboxFor, readDeskOperator } from "@/modules/platform";
+import { awaitingInOrder, deskSentence, inboxFor, readDeskGateway, readDeskOperator } from "@/modules/platform";
 import { deskAt, deskCardsAt } from "../../_components/offering-desk";
 import { casePath } from "../../_components/operator-form";
 import { PageHeader } from "../../_components/page-header";
 import { Pill } from "../../_components/pill";
 import { cardClass } from "../../_components/shared";
+import { Toned } from "../../_components/toned";
 import {
   ASSET_WORDS,
   DESK_SENTENCE,
@@ -15,6 +16,8 @@ import {
   INBOX_WORDS,
   SHELL_WORDS,
   cardLine,
+  gatewayFindings,
+  gatewayLine,
   inboxInvitationLine,
   inboxRowLine,
 } from "../../_components/words";
@@ -93,13 +96,17 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
 
   // Everything on the page is read under the desk's tenant, by the resolver's
   // seats — the queue, the cards, and the operator's slug for their links.
-  const [operator, cards, inbox] = await Promise.all([
+  const [operator, cards, inbox, gateway] = await Promise.all([
     readDeskOperator(desk),
     deskCardsAt(desk),
     inboxFor(desk, session.userId),
+    readDeskGateway(desk),
   ]);
   const sentence = deskSentence(desk);
   const now = new Date();
+  // THE GATEWAY'S ONE LINE (chain chore 3, ruling 9.1; addendum 1, D): for the owner or an admin where the operator
+  // has something on chain — null for anyone else — and nothing at all in the normal state (§2a rule 7).
+  const needsPerson = gateway === null ? null : gatewayLine(gatewayFindings(gateway, now));
   const at = `/o/${encodeURIComponent(operator.slug)}`;
   // THE ONE LIST (desk chore 8c, §0.6): the mediator's cases and the strangers, in the queue's order across both.
   const listed = awaitingInOrder(inbox);
@@ -108,6 +115,12 @@ export default async function DeskPage({ params }: { params: Promise<{ slug: str
   return (
     <main className="flex flex-col gap-4">
       <PageHeader title={SHELL_WORDS.desk} facts={DESK_SENTENCE} />
+
+      {needsPerson !== null ? (
+        <p className="text-sm">
+          <Toned line={{ text: needsPerson, tone: "amber" }} />
+        </p>
+      ) : null}
 
       <h2 className="mt-2 text-lg font-semibold tracking-tight">
         {awaiting > 0 ? `${DESK_WORDS.awaiting} · ${awaiting}` : DESK_WORDS.awaiting}

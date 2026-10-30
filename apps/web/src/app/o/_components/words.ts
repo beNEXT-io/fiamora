@@ -1780,6 +1780,10 @@ export const EVIDENCE_WORDS = {
     assetRootAge: "asset root age",
     jobs: "jobs",
   },
+  /** *watcher* while the pulse is fresh and no halt is set (chain chore 3; addendum 1, E). */
+  watcherRunning: "running",
+  /** *watcher* with no fresh pulse — the heartbeat row above it says why, in amber. */
+  watcherNotKnown: "not known — the worker is not beating",
   /** The panel's *not recorded — why* reasons, as the panel says them. */
   notRecorded: "not recorded",
   why: {
@@ -1859,6 +1863,12 @@ export function onChainFindings(health: ServiceHealth, now: Date): string[] {
   if (observed === null || neverBeaten(observed.heartbeatAt)) return findings;
   const since = secondsSince(observed.heartbeatAt, now);
   if (since > STALE_AFTER_SECONDS) findings.push(`no pulse for ${ageWords(observed.heartbeatAt, now)} — is chain-gateway serve running?`);
+  // THE WATCHER'S HALT (chain chore 3, the order §0.5): after the pulse, before the roots — its clock and its block, or no halt.
+  if (observed.watchHaltedAt !== null && observed.watchHaltBlock !== null) {
+    findings.push(
+      `the watcher halted ${ageWords(observed.watchHaltedAt, now)} ago at block ${num(observed.watchHaltBlock)} — chain-derived state is stale; the fix is the gateway's README (vendor-metadata)`,
+    );
+  }
   if (observed.rootMatches === false) findings.push("the replica root does not match the chain's — the service refuses to prove");
   for (const [root, seconds, window] of [
     ["account", observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW],
@@ -1900,8 +1910,8 @@ export function inFlightAside(burstState: ChainAssetView["burstState"], health: 
  * read one row and never disagree about it.
  */
 export function gatewayFindings(health: ServiceHealth, now: Date): string[] {
-  // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 2 answers.
-  return onChainFindings(health, now);
+  const observed = health.observed;
+  return [...(observed === null || neverBeaten(observed.heartbeatAt) ? [ON_CHAIN_WORDS.noWorker] : []), ...onChainFindings(health, now)];
 }
 
 /**
@@ -1910,9 +1920,7 @@ export function gatewayFindings(health: ServiceHealth, now: Date): string[] {
  * finding — §2a rule 7: the normal state is silent.
  */
 export function gatewayLine(findings: readonly string[]): string | null {
-  // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 2 answers.
-  void findings;
-  return null;
+  return findings.length === 0 ? null : `${DESK_WORDS.gateway} — ${findings.join(" · ")}`;
 }
 
 /**
@@ -1922,10 +1930,14 @@ export function gatewayLine(findings: readonly string[]): string | null {
  * not known, muted, because the heartbeat row above it already says why.
  */
 export function watcherLine(observed: ServiceObservation | null, now: Date): ToneLine {
-  // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 2 answers.
-  void observed;
-  void now;
-  return { text: "", tone: "muted" };
+  if (observed !== null && observed.watchHaltedAt !== null && observed.watchHaltBlock !== null) {
+    return {
+      text: `halted at block ${num(observed.watchHaltBlock)} since ${isoSecond(observed.watchHaltedAt)} — ${observed.watchHaltText ?? ""}`,
+      tone: "amber",
+    };
+  }
+  const beating = observed !== null && !neverBeaten(observed.heartbeatAt) && secondsSince(observed.heartbeatAt, now) <= STALE_AFTER_SECONDS;
+  return { text: beating ? EVIDENCE_WORDS.watcherRunning : EVIDENCE_WORDS.watcherNotKnown, tone: "muted" };
 }
 
 /** *chain asset*: `#40 · AHP2HVRLZR`, as the Desk's card line names it; `not tokenised` for no row, or a row without its id. */
@@ -2242,6 +2254,7 @@ export function evidenceView(panel: ChainPanelView, now: Date): EvidenceView {
     keys.push({ key: named.freeSeats, text: freeSeatsLine(seats.length, maxSeats), tone: "plain" });
   }
   keys.push({ key: named.workerHeartbeat, ...heartbeatLine(observed?.heartbeatAt ?? null, now) });
+  keys.push({ key: named.watcher, ...watcherLine(observed, now) });
   if (observed === null || observed.rootMatches === null) {
     keys.push({ key: named.replicaRoot, text: notRecorded(why.replica), tone: "muted" });
   } else {
@@ -2922,8 +2935,6 @@ export function holdersRows(holders: readonly AuditHolder[], decimals: number): 
  * disclosure where there is nothing to open (A2).
  */
 export function capTableCard(view: TokenisedAudit, now: Date): AuditCardView {
-  // CHAIN CHORE 3, COMMIT 0 — `now` for the watcher's halt in the head: commit 2 says it.
-  void now;
   const k = AUDIT_CARD_WORDS.keys;
   const fmt = tokenFigure(view.decimals);
   const table = view.capTable;
@@ -2936,9 +2947,13 @@ export function capTableCard(view: TokenisedAudit, now: Date): AuditCardView {
   }
   const atCursor = table.basis === "cursor";
   const holders = table.holders;
+  // WHY THE CURSOR STANDS STILL (chain chore 3, the order §0.7): at the cursor, while the watcher is halted, the halt's
+  // age after the block, in amber — a chosen block is the reader's own read and says nothing of it.
+  const haltedAt = atCursor ? (view.observed?.watchHaltedAt ?? null) : null;
+  const head = `at block ${num(table.block)} — ${atCursor ? "the cursor" : "chosen"}`;
   return {
     title,
-    aside: said(`at block ${num(table.block)} — ${atCursor ? "the cursor" : "chosen"}`, "muted"),
+    aside: haltedAt === null ? said(head, "muted") : said(`${head} · the watcher halted ${ageWords(haltedAt, now)} ago`, "amber"),
     rows: [
       auditRow(
         k.holders,

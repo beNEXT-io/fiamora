@@ -1525,6 +1525,9 @@ export class ChainSeam {
         vendoredSpecVersion: chainServiceStatus.vendoredSpecVersion,
         versionPairAt: chainServiceStatus.versionPairAt,
         versionPairBy: chainServiceStatus.versionPairBy,
+        watchHaltedAt: chainServiceStatus.watchHaltedAt,
+        watchHaltBlock: chainServiceStatus.watchHaltBlock,
+        watchHaltText: chainServiceStatus.watchHaltText,
       })
       .from(chainServiceStatus)
       // THE CONTINUOUS WORKER, NOT WHICHEVER ROW COMES BACK FIRST.
@@ -1564,10 +1567,10 @@ export class ChainSeam {
       vendoredSpecVersion: row.vendoredSpecVersion,
       versionPairAt: row.versionPairAt,
       versionPairBy: row.versionPairBy,
-      // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 2 selects the three.
-      watchHaltedAt: null,
-      watchHaltBlock: null,
-      watchHaltText: null,
+      // THE WATCHER'S HALT (chain chore 3; migration 0062) — the block a bigint, as the cursor's is.
+      watchHaltedAt: row.watchHaltedAt,
+      watchHaltBlock: row.watchHaltBlock,
+      watchHaltText: row.watchHaltText,
     };
   }
 

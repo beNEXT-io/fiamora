@@ -64,6 +64,7 @@ import type {
   IngestedSettlementView,
   JudgedExternalView,
   RejectEvidence,
+  ServiceHealth,
   ServiceObservation,
   SettlementState,
 } from "@/modules/chain";
@@ -881,6 +882,23 @@ export async function readDeskOperator(desk: Desk): Promise<DeskOperator> {
 export function ownsOrAdministers(desk: Desk): boolean {
   const input = parse(deskSchema, desk);
   return input.membership === "owner" || input.membership === "admin";
+}
+
+/**
+ * THE GATEWAY, AS THE DESK'S LINE READS IT (chain chore 3, ruling 9.1;
+ * addendum 1, D): the service's health for the operator's owner or an admin,
+ * where the operator has something on chain — a tokenised asset, or a job
+ * queued or failing in its queue. Null for anyone else, and for an operator
+ * with no stake in the gateway: a stopped `serve` is no news to an operator
+ * that has never tokenised. The findings are the card's own (`words.ts`).
+ */
+export async function readDeskGateway(desk: Desk): Promise<ServiceHealth | null> {
+  if (!ownsOrAdministers(desk)) return null;
+  const tenantId = parse(deskSchema, desk).tenantId;
+  const seam = new ChainSeam();
+  const [health, onChain] = await Promise.all([seam.serviceHealth(tenantId), seam.chainAssetsByAsset(tenantId)]);
+  const stake = [...onChain.values()].some((chain) => isTokenised(chain)) || health.queued > 0 || health.failed > 0;
+  return stake ? health : null;
 }
 
 /**
@@ -3051,7 +3069,7 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
   const scope = seatedOn(desk, assetId, "auditor");
   const seam = new ChainSeam();
 
-  const [asset, chain, cursor] = await Promise.all([
+  const [asset, chain, cursor, observed] = await Promise.all([
     withTenant(scope.tenantId, async (tx) => {
       const [row] = await tx
         .select({ declared: assets.totalSupply, entityId: assets.legalEntityId, issuer: legalEntities.legalName })
@@ -3062,6 +3080,8 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     }),
     seam.chainAssetFor(scope),
     seam.interpreterCursor(),
+    // WHY THE CURSOR MAY STAND STILL (chain chore 3; addendum 1, H): the gateway's own word on itself, one read.
+    seam.serviceObservation(),
   ]);
   if (!asset) throw new DeskRefusal();
   if (!isTokenised(chain)) return { tokenised: false, assetId: scope.assetId };
@@ -3222,8 +3242,7 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     decimals: chain.decimals,
     issuer: asset.issuer,
     cursor,
-    // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 2 reads `serviceObservation()`.
-    observed: null,
+    observed,
     tokenisedAt: chain.completedAt ?? null,
     capTable,
     supply,
