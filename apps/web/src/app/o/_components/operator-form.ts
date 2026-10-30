@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { type AssetTabId, type Desk, DeskRefusal, admitIssuerOrAdmin, ownerOrAdminDesk } from "@/modules/platform";
+import { type AssetTabId, type Desk, DeskRefusal, type ExceptionStatus, admitIssuerOrAdmin, ownerOrAdminDesk } from "@/modules/platform";
 
 /**
  * THE OPERATOR A POSTED FORM NAMES, AND WHERE ITS PAGES LIVE (desk chore 1;
@@ -124,6 +124,21 @@ export const refuseSettlementPath = (slug: string, assetId: string, settlementId
  */
 export const EXCEPTION_ACTS = ["explain", "close", "reopen"] as const;
 export type ExceptionActName = (typeof EXCEPTION_ACTS)[number];
+
+/**
+ * THE STATUS EACH ACT SETS — the one map from the auditor's act to the
+ * platform's status (R-45, chain chore 3): the action posts by it, and
+ * `ACTS_BY_STATUS` reads it backwards over the platform's table of admitted
+ * changes.
+ */
+export const STATUS_OF_ACT = { explain: "explained", close: "closed", reopen: "open" } as const satisfies Record<ExceptionActName, ExceptionStatus>;
+
+/** The act that sets `status` — `STATUS_OF_ACT` read backwards. */
+export function actSetting(status: ExceptionStatus): ExceptionActName {
+  const act = EXCEPTION_ACTS.find((name) => STATUS_OF_ACT[name] === status);
+  if (act === undefined) throw new Error(`no act sets the status ${status}`);
+  return act;
+}
 
 /** An address's act as one of the three, or null — a member of the list by value, never a name the prototype lends. */
 export function auditActOf(value: string): ExceptionActName | null {

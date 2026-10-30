@@ -3271,6 +3271,19 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
 /** An exception's status (A-6): the auditor's latest row on its key rules; with no row, open. */
 export type ExceptionStatus = "open" | "explained" | "closed";
 
+/**
+ * THE CHANGES AN EXCEPTION'S STATUS ADMITS (W2 §4.13; R-45, chain chore 3,
+ * addendum 1, F) — the platform's table and the one definition: open →
+ * explained or closed; explained → closed or open; closed → open.
+ * `setExceptionStatus` refuses anything else, whatever a form posted, and the
+ * desk's `ACTS_BY_STATUS` is derived from this rather than kept beside it.
+ */
+export const ADMITTED_STATUS_CHANGES = {
+  open: ["explained", "closed"],
+  explained: ["closed", "open"],
+  closed: ["open"],
+} as const satisfies Record<ExceptionStatus, readonly ExceptionStatus[]>;
+
 /** The kinds an exception can be: C3's four, the `event` W2 derives (R-22), and a finding recorded by hand (I-5). */
 export type ExceptionKind = "supply" | "coverage" | "revert" | "evidence" | "event" | "finding";
 
@@ -3751,6 +3764,10 @@ export async function setExceptionStatus(
       : null;
   if (subject === null) throw new AuditRefusal("no-such-exception");
   if (subject.status === request.status) throw new AuditRefusal("already");
+  // R-45 (chain chore 3; addendum 1, F): THE PLATFORM'S OWN REFUSAL of an act the status does not admit — the page's
+  // gate 404s it, and a forged post meets this. Nothing is healed or written before it.
+  const admitted: readonly ExceptionStatus[] = ADMITTED_STATUS_CHANGES[subject.status];
+  if (!admitted.includes(request.status)) throw new AuditRefusal("not-admitted");
   const faults = await healAuditEvents(scope.tenantId, scope.assetId);
   const id = randomUUID();
   await writeAuditorRow(
@@ -8099,12 +8116,14 @@ async function completeDecision(
   settlement: AssetSettlementView,
   decision: DecisionRecord,
   order: { id: string },
-): Promise<{ jobId: string | null; raiseOwed: boolean; moneyOwed: boolean; faults: unknown[]; why: string | null }> {
+): Promise<{ jobId: string | null; raiseOwed: boolean; moneyOwed: boolean; faults: unknown[]; why: string | null; wrote: DecisionEventType[] }> {
   const faults: unknown[] = [];
+  // WHAT THIS ATTEMPT WROTE THAT WAS LOST (R-42, chain chore 3): each event `recordEvent` newly appended — never one it found.
+  const wrote: DecisionEventType[] = [];
   let raiseWhy: string | null = null;
   let moneyWhy: string | null = null;
   try {
-    await recordEvent({
+    const decided = await recordEvent({
       tenantId,
       stream: `settlement:${settlement.id}`,
       type: "SettlementDecided",
@@ -8115,6 +8134,7 @@ async function completeDecision(
       ...(decision.userId ? { actorUserId: decision.userId } : {}),
       reference: decidedEventReference(settlement.id),
     });
+    if (!decided.deduplicated) wrote.push("SettlementDecided");
   } catch (cause) {
     faults.push(cause);
   }
@@ -8164,7 +8184,7 @@ async function completeDecision(
     // A fault here leaves the money returned: it is logged, never owed.
     if (!moneyOwed) {
       try {
-        await recordEvent({
+        const returned = await recordEvent({
           tenantId,
           stream: `order:${order.id}`,
           type: "OrderReturned",
@@ -8172,12 +8192,13 @@ async function completeDecision(
           ...(decision.userId ? { actorUserId: decision.userId } : {}),
           reference: returnedEventReference(order.id),
         });
+        if (!returned.deduplicated) wrote.push("OrderReturned");
       } catch (cause) {
         faults.push(cause);
       }
     }
   }
-  return { jobId, raiseOwed, moneyOwed, faults, why: raiseWhy ?? moneyWhy };
+  return { jobId, raiseOwed, moneyOwed, faults, why: raiseWhy ?? moneyWhy, wrote };
 }
 
 /** Why a refusal's money is still owed when no fault is the reason. */
@@ -8358,8 +8379,7 @@ export async function completeDecided(
   } catch (cause) {
     faults.push(cause);
   }
-  // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 3 carries `completeDecision`'s own.
-  return { act: decided.act, completed, owed, why, wrote: [], faults };
+  return { act: decided.act, completed, owed, why, wrote: done.wrote, faults };
 }
 
 /**

@@ -37,6 +37,7 @@ import {
 import { renderAttestation } from "../../../_components/attestation-document";
 import {
   CASE_ACTS,
+  STATUS_OF_ACT,
   assetPath,
   attestPath,
   caseActPath,
@@ -256,7 +257,8 @@ export async function actOnAudit(formData: FormData): Promise<void> {
       message = "attested";
       attestationId = done.attestationId;
     } else {
-      const status = act === "explain" ? "explained" : act === "close" ? "closed" : "open";
+      // THE ACT'S STATUS FROM ITS ONE MAP (R-45, chain chore 3) — the platform refuses what the status does not admit.
+      const status = STATUS_OF_ACT[act];
       const done = await setExceptionStatus(desk, assetId, { actorUserId: session.userId, key, status, note });
       for (const fault of done.faults) logDriverError("platform", "audit: setting a status", fault);
       message = act === "explain" ? "explained" : act === "close" ? "closed" : "reopened";

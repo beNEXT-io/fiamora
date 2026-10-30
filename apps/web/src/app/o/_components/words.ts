@@ -11,10 +11,10 @@ import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { ChainAssetView, ChainPanelView, EvidenceRow, SeatView, ServiceHealth, ServiceObservation, SettlementState } from "@/modules/chain";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
-import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
+import { ACT_REASONS, ADMITTED_STATUS_CHANGES, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type { Shown } from "./pill";
 import type { Cell } from "./table";
-import type { CaseActName, ExceptionActName } from "./operator-form";
+import { type CaseActName, type ExceptionActName, actSetting } from "./operator-form";
 import type {
   CaseException,
   CompleteResult,
@@ -855,18 +855,17 @@ export type ActMessage = keyof typeof ACT_MESSAGES;
  * nothing owed. Moved here from `actions.ts` so its table is a test (rule 4).
  */
 export function completionMessage(done: Pick<CompleteResult, "act" | "completed" | "owed" | "wrote">): ActMessage {
-  // CHAIN CHORE 3, COMMIT 0 — the old mapping, moved here unchanged: commit 3 reads `wrote`.
-  return done.owed.raise || done.owed.money
-    ? "still-owed"
-    : done.completed.raise && done.completed.money
-      ? "completed-refusal-money"
-      : done.completed.raise
-        ? done.act === "affirm"
-          ? "completed-affirmation"
-          : "completed-refusal"
-        : done.completed.money
-          ? "completed-money"
-          : "nothing-owed";
+  if (done.owed.raise || done.owed.money) return "still-owed";
+  if (done.completed.raise && done.completed.money) return "completed-refusal-money";
+  if (done.completed.raise) return done.act === "affirm" ? "completed-affirmation" : "completed-refusal";
+  if (done.completed.money) return "completed-money";
+  // R-42: THE LOST EVENTS IT WROTE, by name in the reader's words — after what it completed, before nothing.
+  const decided = done.wrote.includes("SettlementDecided");
+  const returned = done.wrote.includes("OrderReturned");
+  if (decided && returned) return "completed-decided-returned";
+  if (decided) return "completed-decided";
+  if (returned) return "completed-returned";
+  return "nothing-owed";
 }
 
 /** `?msg=` as one of the act's messages, or nothing — an own key, never one the prototype lends. */
@@ -1313,11 +1312,12 @@ const plural = (n: number | bigint) => (n === 1 || n === 1n ? "" : "s");
  * The acts each status admits (W2 §4.13): open → explain, close; explained → close, reopen; closed → reopen.
  * THE ONE LIST (desk chore 8b, §0.3): the Exceptions table draws its links from it and the act pages' gate reads it.
  */
-export const ACTS_BY_STATUS = {
-  open: ["explain", "close"],
-  explained: ["close", "reopen"],
-  closed: ["reopen"],
-} as const satisfies Record<ExceptionStatus, readonly ExceptionActName[]>;
+export const ACTS_BY_STATUS: { readonly [S in ExceptionStatus]: readonly ExceptionActName[] } = {
+  // DERIVED, NOT KEPT (R-45, chain chore 3): the platform's admitted changes, each as the act that sets it.
+  open: ADMITTED_STATUS_CHANGES.open.map(actSetting),
+  explained: ADMITTED_STATUS_CHANGES.explained.map(actSetting),
+  closed: ADMITTED_STATUS_CHANGES.closed.map(actSetting),
+};
 
 /** A count of tokens at the asset's exponent, signed where it can fall below zero (I-13). */
 const tokenFigure = (decimals: number) => (amount: bigint) =>
