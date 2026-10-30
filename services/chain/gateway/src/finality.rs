@@ -74,15 +74,28 @@ impl Confirmation for polymesh_api_client::TransactionResults<crate::Api> {
         // Event names only. The full records are large and carry chain internals;
         // a name is what says "the thing we asked for happened" (C14).
         match self.events().await {
-            Ok(Some(records)) => format!("{records:?}")
-                .split("event: ")
-                .skip(1)
-                .map(|s| s.split(&[',', ' '][..]).next().unwrap_or("").to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
+            Ok(Some(records)) => event_names_of(&format!("{records:?}")),
             _ => Vec::new(),
         }
     }
+}
+
+/// THE EVENTS' NAMES, FROM THE RECORDS' DEBUG TEXT — pure, so its table is a
+/// test (chain chore 3; addendum 1, K1). Each record's `event: ` is followed by
+/// `Pallet(Variant { … })`, and the name is `Pallet.Variant`.
+///
+/// It took the first token up to a comma or a space — `Balances(Withdraw`, its
+/// bracket never closed, the form every evidence row written before chain
+/// chore 3 carries and keeps: evidence is what was written.
+pub fn event_names_of(debug: &str) -> Vec<String> {
+    // CHAIN CHORE 3, COMMIT 0 — the old cut, moved here unchanged: commit 1
+    // names `Pallet.Variant`.
+    debug
+        .split("event: ")
+        .skip(1)
+        .map(|s| s.split(&[',', ' '][..]).next().unwrap_or("").to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// How long the fallback waits and how far it looks.
@@ -288,6 +301,32 @@ mod tests {
             finalized,
             events: vec!["MediatorRejected".into()],
         }
+    }
+
+    /// CHAIN CHORE 3 (addendum 1, K1) — THE NAMES AS `Pallet.Variant`, from
+    /// the records' debug text in its own shape: a struct variant, a tuple
+    /// variant, a unit variant, and an event whose debug has no pallet bracket
+    /// at all — each named whole, no bracket left open.
+    #[test]
+    fn the_events_are_named_pallet_dot_variant() {
+        let debug = "[EventRecord { phase: ApplyExtrinsic(1), event: Balances(Withdraw { who: \
+                     5Grw, amount: 123 }), topics: [] }, EventRecord { phase: \
+                     ApplyExtrinsic(1), event: ConfidentialAssets(AccountRegistered { \
+                     account: 0x01 }), topics: [] }, EventRecord { phase: ApplyExtrinsic(1), \
+                     event: Balances(Deposit(5Grw, 7)), topics: [] }, EventRecord { phase: \
+                     ApplyExtrinsic(1), event: Session(NewSession), topics: [] }, EventRecord \
+                     { phase: Finalization, event: Bare, topics: [] }]";
+        assert_eq!(
+            event_names_of(debug),
+            vec![
+                "Balances.Withdraw",
+                "ConfidentialAssets.AccountRegistered",
+                "Balances.Deposit",
+                "Session.NewSession",
+                "Bare",
+            ]
+        );
+        assert_eq!(event_names_of("[]"), Vec::<String>::new(), "no records, no names");
     }
 
     /// F-S6-1's case: included in one block, finalized in another. The evidence

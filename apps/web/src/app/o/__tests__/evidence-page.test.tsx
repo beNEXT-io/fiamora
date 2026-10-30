@@ -529,12 +529,15 @@ describe("desk chore 7 — the evidence page: the gate, the head, the burst, the
       "seat 0",
       "free seats",
       "worker heartbeat",
+      // CHAIN CHORE 3 (the order §0.7): the watcher, beside the pulse.
+      "watcher",
       "replica root",
       "account root age",
       "asset root age",
       "jobs",
     ]);
     const value = (key: string) => record.find(([k]) => k === key)?.[1];
+    expect(value("watcher"), "a fresh pulse and no halt").toBe("running");
     expect(value("version pair")).toBe("spec 8001020 · vendored 8001020 · dart 76f766f7 — by serve at 2026-10-13T16:23:58Z");
     expect(value("issuer account")).toBe(short(KEY.account));
     expect(value("issuer encryption")).toBe(short(KEY.encryption));

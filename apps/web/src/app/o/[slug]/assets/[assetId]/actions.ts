@@ -52,7 +52,7 @@ import {
   tokenizePath,
   withdrawInvitationPath,
 } from "../../../_components/operator-form";
-import { ACT_FORM_ANSWERS, AUDIT_FORM_ANSWERS, type ActMessage, type AuditMessage, type SeatMessage } from "../../../_components/words";
+import { ACT_FORM_ANSWERS, AUDIT_FORM_ANSWERS, completionMessage, type ActMessage, type AuditMessage, type SeatMessage } from "../../../_components/words";
 
 /**
  * THE ACT'S FORM, POSTED — SPEC-0005 W1: a person affirms, refuses or holds a
@@ -126,18 +126,8 @@ export async function actOnCase(formData: FormData): Promise<void> {
     if (act === "complete") {
       const done = await completeDecided(desk, assetId, settlementId, { actorUserId: session.userId });
       for (const fault of done.faults) logDriverError("platform", "decide: completing the decision", fault);
-      message =
-        done.owed.raise || done.owed.money
-          ? "still-owed"
-          : done.completed.raise && done.completed.money
-            ? "completed-refusal-money"
-            : done.completed.raise
-              ? done.act === "affirm"
-                ? "completed-affirmation"
-                : "completed-refusal"
-              : done.completed.money
-                ? "completed-money"
-                : "nothing-owed";
+      // THE ANSWER IN ITS ONE HOME (R-42, chain chore 3): `completionMessage`, its table a test.
+      message = completionMessage(done);
     } else {
       const result = await decide(desk, assetId, settlementId, {
         actorUserId: session.userId,

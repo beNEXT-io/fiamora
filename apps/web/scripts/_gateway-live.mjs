@@ -14,6 +14,14 @@
 import pg from "pg";
 import { databaseName } from "./_gate-target.mjs";
 
+/**
+ * A HEARTBEAT YOUNGER THAN THIS IS A LIVE PROCESS — ten minutes. One number for
+ * the fixture's refusal, the cursor harness and the gateway's start-of-`serve`
+ * reclaim (chain chore 3, R-23; `jobs.rs`'s `LIVE_WITHIN`, which a Rust test
+ * reads from this line).
+ */
+export const LIVE_WITHIN_SECONDS = 600;
+
 /** The freshest heartbeat: its age in whole seconds, and the instance that wrote it. */
 export const HEARTBEAT_SQL =
   "select instance, extract(epoch from (now() - heartbeat_at))::int as age from chain_service_status order by heartbeat_at desc limit 1";
@@ -28,7 +36,7 @@ export const HEARTBEAT_SQL =
 export function heartbeatRefusal({ subject, database, heartbeatAgeSeconds, instance }) {
   // NO HEARTBEAT, OR ONE OLDER THAN TEN MINUTES: no gateway is running. The
   // epoch — the "never beaten" a version-pair writer leaves — is very old.
-  const running = heartbeatAgeSeconds !== null && heartbeatAgeSeconds !== undefined && heartbeatAgeSeconds < 600;
+  const running = heartbeatAgeSeconds !== null && heartbeatAgeSeconds !== undefined && heartbeatAgeSeconds < LIVE_WITHIN_SECONDS;
   if (!running) return null;
   const age = heartbeatAgeSeconds < 0 ? -heartbeatAgeSeconds : heartbeatAgeSeconds;
   const told = `${(age - (age % 60)) / 60} min ${age % 60} s ${heartbeatAgeSeconds < 0 ? "ahead of the database's clock" : "old"}`;

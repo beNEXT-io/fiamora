@@ -144,6 +144,30 @@ const PEOPLE = Object.values(PERSON);
 const REFUSAL = "You hold no seat here.";
 const EMPTY_DESK = "You belong to this operator but hold no seat on any of its assets.";
 
+/**
+ * THE GATEWAY'S ROW, THIS FILE'S OWN (chain chore 3; addendum 1, K5; rule 17):
+ * `chain_service_status` is global and the Desk now reads it, so every case
+ * here reads a row this file planted — fresh, the newest heartbeat, which the
+ * read takes (`observation()` orders by it) — never whatever another file left.
+ */
+const PULSE = "desk-page";
+/** 30 October's halt, as the watcher raised it. */
+const HALT_TEXT =
+  "HALTED: block 26495436 executed under runtime 8001030 — neither vendored 8001020 nor a proven-compatible prior spec; fix: vendor-metadata against 8001030, prove the roster's layouts, commit both";
+const AMBER = "text-amber-800";
+
+/** A fresh pulse under this file's instance — and, given hours, a halt that old at block 26,495,435. */
+async function pulse(pool: Pool, haltHoursAgo: number | null = null): Promise<void> {
+  const halt = haltHoursAgo === null ? [null, null, null] : [new Date(Date.now() - haltHoursAgo * 3_600_000), "26495435", HALT_TEXT];
+  await pool.query(
+    `insert into chain_service_status (instance, heartbeat_at, updated_at, watch_halted_at, watch_halt_block, watch_halt_text)
+     values ($1, now(), now(), $2, $3, $4)
+     on conflict (instance) do update set heartbeat_at = now(), updated_at = now(),
+       watch_halted_at = excluded.watch_halted_at, watch_halt_block = excluded.watch_halt_block, watch_halt_text = excluded.watch_halt_text`,
+    [PULSE, ...halt],
+  );
+}
+
 let owner: Pool;
 
 async function sweep(): Promise<void> {
@@ -152,6 +176,7 @@ async function sweep(): Promise<void> {
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
   await owner.query(`delete from users where id = any($1::uuid[])`, [PEOPLE]);
+  await owner.query(`delete from chain_service_status where instance = $1`, [PULSE]);
 }
 
 /** Opens the desk as `person` — null is nobody — and returns its markup. */
@@ -233,6 +258,8 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
         [tenantId, assetId, PERSON.holder, role, PERSON.member],
       );
     }
+    // A LIVE GATEWAY, AND QUIET (chain chore 3): every case below reads the normal state unless it plants otherwise.
+    await pulse(owner);
   });
 
   afterAll(async () => {
@@ -241,10 +268,11 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
       const { rows } = await owner.query(
         `select (select count(*) from tenants where slug like 'desk-page-%')::int as tenants,
                 (select count(*) from users where email like '%@desk-page.invalid')::int as users,
-                (select count(*) from chain_assets where code = $1)::int as chain`,
+                (select count(*) from chain_assets where code = $1)::int as chain,
+                (select count(*) from chain_service_status where instance like 'desk-page%')::int as pulse`,
         [CHAIN.code],
       );
-      expect(rows, "this file leaves nothing behind").toEqual([{ tenants: 0, users: 0, chain: 0 }]);
+      expect(rows, "this file leaves nothing behind").toEqual([{ tenants: 0, users: 0, chain: 0, pulse: 0 }]);
     } finally {
       await owner.end();
     }
@@ -342,6 +370,71 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
     // And what Next renders for it is the one sentence, with nothing beside it.
     expect(words(renderToStaticMarkup(<DeskNotFound />))).toEqual([REFUSAL]);
   });
+
+  /**
+   * CHAIN CHORE 3 — THE DESK'S ONE LINE (ruling 9.1; addendum 1, D). The
+   * operator's owner or an admin, where the operator has something on chain,
+   * reads `The chain gateway needs a person — ⟨the findings⟩` in amber between
+   * the head and *Awaiting you*; nobody else ever does; and the normal state is
+   * silent (§2a rule 7).
+   */
+  const LINE = `${DESK_WORDS.gateway} — the watcher halted 2 h ago at block 26,495,435 — chain-derived state is stale; the fix is the gateway's README (vendor-metadata)`;
+  /** The line's paragraph, whole, or null — its class read with its words. */
+  const gatewayParagraph = (html: string) => [...html.matchAll(/<p\b[^>]*>([^<]*)<\/p>/g)].find((m) => (m[1] ?? "").startsWith(DESK_WORDS.gateway))?.[0] ?? null;
+
+  it("says the halt to the owner and an admin, in amber, between the head and Awaiting you — chain chore 3 (ruling 9.1)", async () => {
+    await pulse(owner, 2.1);
+    try {
+      for (const person of ["member", "admin"] as const) {
+        const html = await open(person, SLUG.here);
+        const said = words(html).map((line) => line.replaceAll("&#x27;", "'"));
+        expect(said.slice(0, 3), `${person}: the head, then the line`).toEqual([...HEAD, LINE]);
+        expect(said[3], "then what awaits").toBe(DESK_WORDS.awaiting);
+        expect(gatewayParagraph(html), `${person}: amber`).toContain(AMBER);
+      }
+    } finally {
+      await pulse(owner);
+    }
+  });
+
+  it("never says it to a seat holder or a plain member, however the gateway stands — chain chore 3 (addendum 1, D)", async () => {
+    await pulse(owner, 2.1);
+    try {
+      for (const person of ["holder", "plainMember"] as const) {
+        const html = await open(person, SLUG.here);
+        expect(gatewayParagraph(html), person).toBeNull();
+        expect(html, person).not.toContain(DESK_WORDS.gateway);
+      }
+    } finally {
+      await pulse(owner);
+    }
+  });
+
+  it("is silent in the normal state — a fresh pulse, no halt, no failing job: no line at all (§2a rule 7)", async () => {
+    await pulse(owner);
+    for (const person of ["member", "admin"] as const) {
+      const html = await open(person, SLUG.here);
+      expect(gatewayParagraph(html), person).toBeNull();
+      expect(html, person).not.toContain(DESK_WORDS.gateway);
+    }
+  });
+
+  it("is silent for an operator with nothing on chain and nothing queued, under the same halt (addendum 1, D(a))", async () => {
+    // AN OWNER ELSEWHERE, where the one asset is not tokenised and no job was ever raised.
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [TENANT.elsewhere, PERSON.admin]);
+    await pulse(owner, 2.1);
+    try {
+      const html = await open("admin", SLUG.elsewhere);
+      expect(words(html).slice(0, 2), "the Desk opens for its owner").toEqual(HEAD);
+      expect(gatewayParagraph(html)).toBeNull();
+      expect(html).not.toContain(DESK_WORDS.gateway);
+      // THE PAIR THAT DIVERGES (rule 20): the same person, the same halt, the operator with something on chain.
+      expect(gatewayParagraph(await open("admin", SLUG.here))).not.toBeNull();
+    } finally {
+      await pulse(owner);
+      await owner.query(`delete from memberships where tenant_id = $1 and user_id = $2`, [TENANT.elsewhere, PERSON.admin]);
+    }
+  });
 });
 
 /* ------------------------------------------------------------------ */
@@ -409,10 +502,13 @@ describe("/o/[slug]/desk — what awaits you, the Inbox absorbed (W3 (b); desk c
        values ($1, $2, $3, 'auditor', $4, $5, now() + interval '7 days', 'pending', $6, $7)`,
       [INVITATION.id, H.id, W.assets.b.id, INVITATION.email, "ab".repeat(32), W.people.martin.id, INVITATION.at],
     );
+    // A LIVE GATEWAY, AND QUIET (chain chore 3): Martin's Desk reads the normal state.
+    await pulse(worldOwner);
   });
 
   afterAll(async () => {
     try {
+      await worldOwner.query(`delete from chain_service_status where instance = $1`, [PULSE]);
       const left = await sweepDeskWorld(worldOwner, W);
       expect(Object.entries(left).filter(([, n]) => n !== 0), "this file leaves nothing behind, counted by its marks").toEqual([]);
     } finally {

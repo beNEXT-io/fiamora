@@ -1033,6 +1033,9 @@ describe("desk chore 7 — the On chain card speaks only when something needs a 
       vendoredSpecVersion: 8001020,
       versionPairAt: null,
       versionPairBy: null,
+      watchHaltedAt: null,
+      watchHaltBlock: null,
+      watchHaltText: null,
       ...overrides,
     };
   }

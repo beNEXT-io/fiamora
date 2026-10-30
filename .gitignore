@@ -40,6 +40,10 @@ services/chain/.local/
 # NOT ignored: this is an application, so the resolved graph is part of what
 # ships, and `build.rs` reads the DART revision out of it (C59).
 services/chain/target/
+# The Builder's own `cargo test` output (chain chore 3, ruling 9.5): a target
+# directory of its own, so the founder's `target/debug/chain-gateway` is never
+# rebuilt by a test run.
+services/chain/target-builder/
 services/chain/**/*.key
 services/chain/**/*.keystore
 services/chain/**/*-backup.json

@@ -56,7 +56,12 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
       signOut: "Sign out",
       profile: "Profile",
     });
-    expect(DESK_WORDS).toEqual({ awaiting: "Awaiting you", seats: "Your seats, by asset" });
+    expect(DESK_WORDS).toEqual({
+      awaiting: "Awaiting you",
+      seats: "Your seats, by asset",
+      // CHAIN CHORE 3 (ruling 9.1): the Desk's one line when the gateway needs a person.
+      gateway: "The chain gateway needs a person",
+    });
     expect(INBOX_WORDS).toEqual({
       nothing: "nothing is waiting for you",
       invitations: "seat invitations pending",

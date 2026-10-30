@@ -205,6 +205,9 @@ describe("the evidence page's root-age clock says when it is true (§6a)", () =>
           vendoredSpecVersion: 7000000,
           versionPairAt: null,
           versionPairBy: null,
+          watchHaltedAt: null,
+          watchHaltBlock: null,
+          watchHaltText: null,
         },
       },
     };

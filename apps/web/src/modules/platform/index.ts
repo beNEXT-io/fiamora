@@ -64,6 +64,7 @@ import type {
   IngestedSettlementView,
   JudgedExternalView,
   RejectEvidence,
+  ServiceObservation,
   SettlementState,
 } from "@/modules/chain";
 import type { AccountRef, Money } from "@/modules/ledger";
@@ -2573,6 +2574,13 @@ export type AuditView =
       issuer: string;
       /** The interpreter's cursor; the four checks are always at it. */
       cursor: { block: bigint; at: Date } | null;
+      /**
+       * WHAT THE GATEWAY LAST SAID OF ITSELF (chain chore 3; addendum 1, H) —
+       * the chain module's own observation, one read of the status row, so the
+       * Cap table head can say why the cursor stands still while the watcher is
+       * halted. Null where no worker has ever reported.
+       */
+      observed: ServiceObservation | null;
       /** When the asset's burst completed — the attest form's default period begins there (W2 §4.13); null where not recorded. */
       tokenisedAt: Date | null;
       /** The register at the block asked for — the only thing that follows `?block=`. */
@@ -3214,6 +3222,8 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     decimals: chain.decimals,
     issuer: asset.issuer,
     cursor,
+    // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 2 reads `serviceObservation()`.
+    observed: null,
     tokenisedAt: chain.completedAt ?? null,
     capTable,
     supply,
@@ -3276,6 +3286,8 @@ export const AUDIT_REFUSALS = {
   "not-a-holder": "not a holder of this asset at the cursor",
   "no-such-exception": "no such exception on this asset",
   already: "already in that status — nothing was recorded",
+  // R-45 (chain chore 3; addendum 1, F): the platform's own refusal of an act the status does not admit — the page's gate is a 404 and has no words.
+  "not-admitted": "not an act this exception's status admits — nothing was recorded",
   "no-cursor": "no cursor is recorded — there is no block to attest at",
   period: "the period must end today or before, and begin before it ends",
   "finding-required": "a finding is required — \"no findings\" is one",
@@ -8234,9 +8246,19 @@ export interface CompleteResult {
   owed: { raise: boolean; money: boolean };
   /** Why something is still owed, in a line — a fault's first line, or the cause in words; null when nothing is. */
   why: string | null;
+  /**
+   * WHAT THIS ATTEMPT WROTE THAT WAS LOST (R-42; chain chore 3, addendum 1, G):
+   * the decision's events newly recorded by it — `recordEvent`'s
+   * `deduplicated: false` — in the order written. Empty when every event was
+   * already there, which is the common case.
+   */
+  wrote: readonly DecisionEventType[];
   /** Each cause caught, returned for the caller to log — no module logs. */
   faults: readonly unknown[];
 }
+
+/** The two events a decision is owed on its streams — `SettlementDecided` on the settlement's, `OrderReturned` on a refused order's. */
+export type DecisionEventType = "SettlementDecided" | "OrderReturned";
 
 /** The gates a person meets before any decided case is completed — the act's first four, in its order. */
 const COMPLETION_GATES: readonly DecideRefusalKey[] = ["no-seat", "unknown", "external", "party"];
@@ -8317,7 +8339,8 @@ export async function completeDecided(
   } catch (cause) {
     faults.push(cause);
   }
-  return { act: decided.act, completed, owed, why, faults };
+  // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 3 carries `completeDecision`'s own.
+  return { act: decided.act, completed, owed, why, wrote: [], faults };
 }
 
 /**

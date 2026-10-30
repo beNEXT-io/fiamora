@@ -1489,6 +1489,17 @@ export class ChainSeam {
   }
 
   /**
+   * WHAT THE SERVICE LAST SAID OF ITSELF, AND NOTHING ELSE — one query of the
+   * status row (chain chore 3; addendum 1, H). The Audit tab's Cap table head
+   * says why the cursor stands still while the watcher is halted, and needs
+   * no queue counts for it; `serviceHealth` keeps the counts for the readers
+   * whose findings use them.
+   */
+  async serviceObservation(): Promise<ServiceObservation | null> {
+    return this.observation();
+  }
+
+  /**
    * What the service last reported about itself — #108, and it now has a home.
    *
    * UNTENANTED, because none of it is a tenant's fact: the runtime version, the
@@ -1553,6 +1564,10 @@ export class ChainSeam {
       vendoredSpecVersion: row.vendoredSpecVersion,
       versionPairAt: row.versionPairAt,
       versionPairBy: row.versionPairBy,
+      // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 2 selects the three.
+      watchHaltedAt: null,
+      watchHaltBlock: null,
+      watchHaltText: null,
     };
   }
 

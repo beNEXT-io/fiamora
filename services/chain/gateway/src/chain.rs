@@ -2693,6 +2693,8 @@ pub struct WatchHalt {
     since: Option<std::time::Instant>,
     next: Option<std::time::Instant>,
     backoff: Duration,
+    /// When the banner was last said — at the halt, then once an hour.
+    banner_at: Option<std::time::Instant>,
 }
 
 impl WatchHalt {
@@ -2700,6 +2702,26 @@ impl WatchHalt {
     pub const FIRST_RETRY: Duration = Duration::from_secs(5 * 60);
     /// The longest wait between retries.
     pub const MAX_RETRY: Duration = Duration::from_secs(20 * 60);
+    /// How often the banner is said again while the watch stays halted
+    /// (chain chore 3, ruling 9.3): often enough that a console left open
+    /// shows it, rarely enough that it is still read.
+    pub const BANNER_EVERY: Duration = Duration::from_secs(60 * 60);
+
+    /// How long the watch has been halted at `now`, or `None` when it is not.
+    pub fn halted_for(&self, now: std::time::Instant) -> Option<Duration> {
+        // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
+        let _ = now;
+        None
+    }
+
+    /// Whether the banner is due again at `now` — true once an hour from the
+    /// halt while it stands, and each true moves the hour on (chain chore 3,
+    /// ruling 9.3). The halt's own banner is `halted`'s, not this.
+    pub fn banner_due(&mut self, now: std::time::Instant) -> bool {
+        // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
+        let _ = (now, self.banner_at);
+        false
+    }
 
     /// Not halted.
     pub fn new() -> Self {
@@ -2749,6 +2771,25 @@ impl WatchHalt {
         self.backoff = Duration::ZERO;
         Some(now.saturating_duration_since(since))
     }
+}
+
+/// A HALT'S AGE, FOR THE CONSOLE (chain chore 3, the order §0.3): `n min`
+/// under an hour, `h h n min` from an hour, `d d h h` from a day — whole
+/// units, never rounded up. One function, its table a test.
+pub fn age_words(age: Duration) -> String {
+    // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
+    let _ = age;
+    String::new()
+}
+
+/// THE LINE IN FRONT OF EVERY MINUTE'S REPORT WHILE THE WATCH IS HALTED
+/// (chain chore 3, ruling 9.3; addendum 1, J): `HALTED ⟨age⟩ · the watcher
+/// stands at block N — ⟨the halt's text after "HALTED: "⟩`, so a glance at
+/// the console says it without scrolling back to the banner.
+pub fn halted_line(halted_for: Duration, block: i64, text: &str) -> String {
+    // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
+    let _ = (halted_for, block, text);
+    String::new()
 }
 
 /// Re-attempts the chain readback for bursts that completed without one.
@@ -7538,6 +7579,81 @@ mod watch_halt_tests {
             HaltTick::Retry {
                 halted_for: Duration::from_secs(300)
             }
+        );
+    }
+
+    /// CHAIN CHORE 3, ruling 9.3 — THE BANNER ONCE AN HOUR WHILE THE HALT
+    /// STANDS, and how long it has stood. Driven with a clock, no node: the
+    /// halt's own banner is `halted`'s; `banner_due` is false until the hour,
+    /// true at it, and each true moves the hour on; a resume ends it, and a
+    /// later halt starts its own hour.
+    #[test]
+    fn the_banner_is_said_again_once_an_hour_while_the_halt_stands() {
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let mut halt = WatchHalt::new();
+        assert!(!halt.banner_due(t0), "not halted: no banner");
+        assert_eq!(halt.halted_for(t0), None, "not halted: no age");
+
+        assert!(halt.halted(t0), "the halt's own banner");
+        assert!(!halt.banner_due(at(1)), "not again a second later");
+        assert!(!halt.banner_due(at(3599)), "nor a second before the hour");
+        assert!(halt.banner_due(at(3600)), "the hour: the banner again");
+        assert!(!halt.banner_due(at(3601)), "and the hour moves on from it");
+        assert!(!halt.banner_due(at(7199)));
+        assert!(halt.banner_due(at(7200)), "the second hour");
+        assert_eq!(halt.halted_for(at(7980)), Some(Duration::from_secs(7980)));
+
+        // A failed retry is not a new halt: the hour runs from the halt.
+        halt.retry_failed(at(8000));
+        assert!(!halt.banner_due(at(10_799)));
+        assert!(halt.banner_due(at(10_800)), "the third hour, retries notwithstanding");
+
+        assert!(halt.resumed(at(11_000)).is_some());
+        assert!(!halt.banner_due(at(14_400)), "resumed: no banner");
+        assert_eq!(halt.halted_for(at(14_400)), None, "resumed: no age");
+
+        assert!(halt.halted(at(20_000)), "a new halt");
+        assert!(!halt.banner_due(at(23_599)), "its own hour, not the old one's");
+        assert!(halt.banner_due(at(23_600)));
+    }
+
+    /// CHAIN CHORE 3, the order §0.3 — THE HALT'S AGE: minutes under an
+    /// hour, hours and minutes from an hour, days and hours from a day, whole
+    /// units, never rounded up.
+    #[test]
+    fn a_halts_age_is_minutes_then_hours_and_minutes_then_days_and_hours() {
+        for (secs, said) in [
+            (0, "0 min"),
+            (59, "0 min"),
+            (60, "1 min"),
+            (59 * 60 + 59, "59 min"),
+            (3_600, "1 h 0 min"),
+            (2 * 3_600 + 13 * 60 + 59, "2 h 13 min"),
+            (23 * 3_600 + 59 * 60 + 59, "23 h 59 min"),
+            (86_400, "1 d 0 h"),
+            (3 * 86_400 + 4 * 3_600 + 59 * 60, "3 d 4 h"),
+        ] {
+            assert_eq!(age_words(Duration::from_secs(secs)), said, "{secs} s");
+        }
+    }
+
+    /// CHAIN CHORE 3, ruling 9.3; addendum 1, J — THE LINE IN FRONT OF EVERY
+    /// MINUTE'S REPORT: the age, the block the cursor rests on, and the halt's
+    /// text after its `HALTED: ` — the runtime halt of 30 October as the case.
+    #[test]
+    fn the_halted_line_says_the_age_the_cursor_and_the_halt() {
+        let text = crate::watcher::halt_line(26_495_436, 8_001_030, 8_001_020);
+        assert_eq!(
+            halted_line(Duration::from_secs(2 * 3_600 + 13 * 60), 26_495_435, &text),
+            "HALTED 2 h 13 min · the watcher stands at block 26495435 — block 26495436 executed \
+             under runtime 8001030 — neither vendored 8001020 nor a proven-compatible prior spec; \
+             fix: vendor-metadata against 8001030, prove the roster's layouts, commit both"
+        );
+        // A text without the prefix is said whole: nothing is cut that is not there.
+        assert_eq!(
+            halted_line(Duration::from_secs(300), 7, "no prefix here"),
+            "HALTED 5 min · the watcher stands at block 7 — no prefix here"
         );
     }
 }
