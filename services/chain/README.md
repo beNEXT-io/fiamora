@@ -85,10 +85,15 @@ reporting itself fresh. The file is refreshed by a person, in a diff:
 `cargo run --bin chain-gateway -- vendor-metadata`, then commit BOTH files —
 or, when the artifact has been moved aside and the crate no longer builds,
 the last built binary: `./target/debug/chain-gateway vendor-metadata` (PR 11's
-re-vendor, 21 Sep 2026). The vendored spec is 8001020 since PR 11 (testnet
-v8.1.2, upgraded 21 Sep 2026; 498,888 bytes, transaction version 8); the specs
-it replaced, 8001000 (PR 9b's prior) and 8001010 (PR 9b's vendored, 498,806
-bytes, moved byte-identical), are kept under `metadata/prior/` as the fixtures
+re-vendor, 21 Sep 2026). The command overwrites the pair in place, so copy it
+under `metadata/prior/` as `polymesh-<spec>.meta` and `.meta.json` first; and
+the `cargo run` that vendors built its binary before the files changed, so
+`cargo build --bin chain-gateway` again before `serve` (chain chore 2, R-46).
+The vendored spec is 8001030 since chain chore 2 (testnet v8.1.3, upgraded
+30 Oct 2026 at block 26,495,436; 500,613 bytes, transaction version 8); the
+specs it replaced — 8001000 (PR 9b's prior), 8001010 (PR 9b's vendored,
+498,806 bytes) and 8001020 (PR 11's vendored, testnet v8.1.2, 498,888 bytes),
+each moved byte-identical — are kept under `metadata/prior/` as the fixtures
 the cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
 
 ## Testing

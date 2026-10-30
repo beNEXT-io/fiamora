@@ -273,7 +273,12 @@ pub fn check(
 /// 2026 (498,806 bytes), the file this tree carried until PR 11 vendored
 /// 8001020 (testnet v8.1.2, upgraded 21 September 2026), moved under `prior/`
 /// byte-identical.
-pub const COMPATIBLE_PRIOR_SPECS: &[u32] = &[8_001_000, 8_001_010];
+///
+/// 8001020 — testnet v8.1.2's metadata as PR 11 vendored it on 21 September
+/// 2026 (498,888 bytes, transaction version 8), the file this tree carried
+/// until chain chore 2 vendored 8001030 on 30 October 2026, moved under
+/// `prior/` byte-identical.
+pub const COMPATIBLE_PRIOR_SPECS: &[u32] = &[8_001_000, 8_001_010, 8_001_020];
 
 /// A prior spec's metadata, read from `metadata/prior/polymesh-<spec>.meta` at
 /// call time — from disk, not baked in, so nothing at boot or codegen reads
