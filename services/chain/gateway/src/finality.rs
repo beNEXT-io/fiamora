@@ -88,13 +88,25 @@ impl Confirmation for polymesh_api_client::TransactionResults<crate::Api> {
 /// bracket never closed, the form every evidence row written before chain
 /// chore 3 carries and keeps: evidence is what was written.
 pub fn event_names_of(debug: &str) -> Vec<String> {
-    // CHAIN CHORE 3, COMMIT 0 — the old cut, moved here unchanged: commit 1
-    // names `Pallet.Variant`.
+    // Where a variant's name ends: its fields, a space or comma after it, or
+    // the pallet's own closing bracket for a unit variant.
+    const VARIANT_ENDS: &[char] = &['(', '{', ' ', ',', ')'];
     debug
         .split("event: ")
         .skip(1)
-        .map(|s| s.split(&[',', ' '][..]).next().unwrap_or("").to_string())
-        .filter(|s| !s.is_empty())
+        .filter_map(|record| {
+            let head = record.split(&[',', ' '][..]).next().unwrap_or("");
+            match head.split_once('(') {
+                // `Pallet(Variant…` — the pallet, then the variant up to its end.
+                Some((pallet, rest)) => {
+                    let variant = rest.split(VARIANT_ENDS).next().unwrap_or("");
+                    (!pallet.is_empty() && !variant.is_empty())
+                        .then(|| format!("{pallet}.{variant}"))
+                }
+                // No bracket: a name with no pallet around it, said whole.
+                None => (!head.is_empty()).then(|| head.to_string()),
+            }
+        })
         .collect()
 }
 

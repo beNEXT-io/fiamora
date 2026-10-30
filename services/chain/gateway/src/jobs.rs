@@ -262,9 +262,15 @@ pub enum Reclaim {
 /// The line `serve` prints for a reclaim, or `None` when there was nothing to
 /// say — none reclaimed (the order §0.4: nothing printed when none).
 pub fn reclaim_report(reclaim: Reclaim) -> Option<String> {
-    // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
-    let _ = reclaim;
-    None
+    match reclaim {
+        Reclaim::Reclaimed(0) => None,
+        Reclaim::Reclaimed(n) => Some(format!(
+            "reclaimed {n} job(s) left running by a dead process"
+        )),
+        Reclaim::Skipped { beat_seconds_ago } => Some(format!(
+            "reclaim skipped: drain-once beat {beat_seconds_ago} s ago — its job may be live"
+        )),
+    }
 }
 
 /// JOBS LEFT `running` BY A DEAD PROCESS, RETURNED TO THE QUEUE AT `serve`'s
@@ -285,9 +291,50 @@ pub fn reclaim_report(reclaim: Reclaim) -> Option<String> {
 /// The two-step shape of `requeue_due`: discovery untenanted, each write under
 /// the tenant its row names.
 pub async fn reclaim_running(db: &ChainDb, once_instance: &str) -> Result<Reclaim> {
-    // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 reclaims.
-    let _ = (db, once_instance);
-    Ok(Reclaim::Reclaimed(0))
+    // THE ONE-SHOT'S PULSE FIRST: its age in whole seconds, or nothing where
+    // it has never beaten.
+    let beat: Option<i64> = sqlx::query_scalar(
+        "select extract(epoch from (now() - heartbeat_at))::bigint
+           from chain_service_status where instance = $1",
+    )
+    .bind(once_instance)
+    .fetch_optional(db.untenanted_pool())
+    .await
+    .context("read the one-shot's heartbeat")?;
+    let live = i64::try_from(LIVE_WITHIN.as_secs()).unwrap_or(i64::MAX);
+    if let Some(age) = beat.filter(|age| *age < live) {
+        return Ok(Reclaim::Skipped {
+            beat_seconds_ago: age,
+        });
+    }
+
+    let running = sqlx::query("select id, tenant_id from chain_jobs where state = 'running'")
+        .fetch_all(db.untenanted_pool())
+        .await
+        .context("discover jobs left running")?;
+
+    let mut reclaimed = 0u64;
+    for row in running {
+        let id: Uuid = row.get("id");
+        let tenant_id: Uuid = row.get("tenant_id");
+        let n = db
+            .with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    let r = sqlx::query(
+                        "update chain_jobs set state = 'queued'
+                          where id = $1 and state = 'running'",
+                    )
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await?;
+                    Ok(r.rows_affected())
+                })
+            })
+            .await
+            .with_context(|| format!("reclaim job {id} under tenant {tenant_id}"))?;
+        reclaimed += n;
+    }
+    Ok(Reclaim::Reclaimed(reclaimed))
 }
 
 /// Returns a claimed job to the queue because a PRECONDITION is not met yet.

@@ -1153,6 +1153,16 @@ impl std::fmt::Display for WatchHalted {
 
 impl std::error::Error for WatchHalted {}
 
+/// A runtime this build must not decode, as a halt: the block, both specs,
+/// and `halt_line`'s words.
+fn runtime_halt(block: i64, executing: u32, vendored: u32) -> WatchHalted {
+    WatchHalted {
+        at: block,
+        specs: Some((executing, vendored)),
+        line: halt_line(block, executing, vendored),
+    }
+}
+
 /// A window's plan, decided before any block is read: every boundary the
 /// window holds that both sides decode (each printed by the driver, first and
 /// once), and the block to halt at — the first executed under a spec this
@@ -1173,11 +1183,16 @@ async fn executing_spec(source: &impl BlockSource, b: i64, report: &mut ScanRepo
     let parent = u32::try_from(b - 1).context("a block's parent number does not fit a u32")?;
     report.node_reads += 1;
     let Some(hash) = source.hash_at(parent).await? else {
-        anyhow::bail!(
-            "HALTED: block {parent} (the parent of {b}) is not available from this node, so the \
-             runtime that executed {b} cannot be read. Point the watcher at an archive node; do \
-             NOT let it skip."
-        );
+        return Err(WatchHalted {
+            at: b,
+            specs: None,
+            line: format!(
+                "HALTED: block {parent} (the parent of {b}) is not available from this node, so \
+                 the runtime that executed {b} cannot be read. Point the watcher at an archive \
+                 node; do NOT let it skip."
+            ),
+        }
+        .into());
     };
     report.node_reads += 1;
     report.runtime_reads += 1;
@@ -1211,7 +1226,7 @@ pub async fn plan_window(
     let mut lo = from;
     let mut current = executing_spec(source, from, report).await?;
     if spec_verdict(current, vendored, proven) == SpecVerdict::Unknown {
-        anyhow::bail!(halt_line(from, current, vendored));
+        return Err(runtime_halt(from, current, vendored).into());
     }
     while lo < to {
         let last = executing_spec(source, to, report).await?;
@@ -1474,7 +1489,7 @@ pub async fn scan_window(
     for block in from..=to {
         if let Some((halt, executing)) = plan.halt_at {
             if block == halt {
-                anyhow::bail!(halt_line(halt, executing, vendored));
+                return Err(runtime_halt(halt, executing, vendored).into());
             }
         }
         let number = u32::try_from(block).context("block number does not fit a u32")?;
@@ -1484,13 +1499,19 @@ pub async fn scan_window(
             // beneath a pruning horizon or a node fault, and both mean the
             // harvest would acquire a GAP — which is exactly the thing ruling 23's
             // halt later blames on the watcher. Skipping would hide it.
-            anyhow::bail!(
-                "HALTED: block {block} is not available from this node (finalized head is \
-                 {head}). The cursor is beneath the node's retention horizon, or the node is \
-                 faulty. Point the watcher at an archive node, or — if that block predates \
-                 our first recorded activity — move the cursor forward deliberately. Do NOT \
-                 let it skip: a gap in the harvest is a gap in the replay history."
-            );
+            return Err(WatchHalted {
+                at: block,
+                specs: None,
+                line: format!(
+                    "HALTED: block {block} is not available from this node (finalized head is \
+                     {head}). The cursor is beneath the node's retention horizon, or the node \
+                     is faulty. Point the watcher at an archive node, or — if that block \
+                     predates our first recorded activity — move the cursor forward \
+                     deliberately. Do NOT let it skip: a gap in the harvest is a gap in the \
+                     replay history."
+                ),
+            }
+            .into());
         };
 
         report.node_reads += 1;

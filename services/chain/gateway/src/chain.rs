@@ -2196,6 +2196,27 @@ pub async fn serve() -> Result<()> {
     // Set by a gap the node cannot fill, and retried on a long backoff until
     // the node fills it (R-8). See the cycle below and `WatchHalt`.
     let mut watch_halt = WatchHalt::new();
+    // The halt as the console says it: the block the cursor rests on, and the
+    // halt's own sentence — set at the halt, gone at the resume.
+    let mut halt_said: Option<(i64, String)> = None;
+
+    // AT START, BEFORE THE FIRST LAP (chain chore 3): the status row's halt
+    // cleared — a `serve` that passed the prologue knows of no halt yet, and a
+    // gap that recurs sets it again within the first cycle — and the jobs a
+    // dead process left `running` returned to the queue, unless a one-shot is
+    // live (R-23). Each failure is a line; neither stops `serve`.
+    match crate::reconcile::clear_watch_halt(&db, INSTANCE).await {
+        Ok(()) => println!("watch halt: none known at start — the status row's halt cleared"),
+        Err(e) => eprintln!("watch halt: the clear at start failed: {e:#}"),
+    }
+    match crate::jobs::reclaim_running(&db, INSTANCE_ONCE).await {
+        Ok(reclaim) => {
+            if let Some(line) = crate::jobs::reclaim_report(reclaim) {
+                println!("{line}");
+            }
+        }
+        Err(e) => eprintln!("reclaim failed: {e:#}"),
+    }
 
     loop {
         // THE PULSE, every cycle — and beside it the pulse task's, which beats
@@ -2211,6 +2232,12 @@ pub async fn serve() -> Result<()> {
         // queries and a replica rebuild, and doing that every five seconds would
         // hammer the node to answer a question about ourselves.
         if last_full_report.elapsed() >= Duration::from_secs(60) {
+            // THE HALT IN FRONT OF EVERY MINUTE'S REPORT while it stands
+            // (chain chore 3, ruling 9.3): a glance at the console says it.
+            let now = std::time::Instant::now();
+            if let (Some(age), Some((block, text))) = (watch_halt.halted_for(now), &halt_said) {
+                println!("{}", halted_line(age, *block, text));
+            }
             match full_status(&config, INSTANCE).await {
                 Ok(status) => {
                     if let Err(e) = crate::reconcile::record_status(&db, &status).await {
@@ -2268,6 +2295,13 @@ pub async fn serve() -> Result<()> {
                 halted_for.as_secs() / 60
             );
         }
+        // THE BANNER AGAIN, ONCE AN HOUR while the halt stands (chain chore 3,
+        // ruling 9.3) — the same banner, with the fix.
+        if watch_halt.banner_due(std::time::Instant::now()) {
+            if let Some((_, text)) = halt_said.as_ref() {
+                print_halt_banner(text);
+            }
+        }
         if tick != HaltTick::Quiet {
             match watch_cycle(&db, &config, &master).await {
                 Ok(r) => {
@@ -2277,6 +2311,11 @@ pub async fn serve() -> Result<()> {
                             r.from,
                             down.as_secs() / 60
                         );
+                        // THE HALT CLEARED ON THE ROW the desk reads (chain chore 3).
+                        halt_said = None;
+                        if let Err(e) = crate::reconcile::clear_watch_halt(&db, INSTANCE).await {
+                            eprintln!("watch halt: the clear at the resume failed: {e:#}");
+                        }
                     }
                     // `undecided` joins the reasons to speak: a cycle that could
                     // not decide something is a cycle worth a line, even if
@@ -2296,12 +2335,12 @@ pub async fn serve() -> Result<()> {
                         // and the wait doubles to its bound.
                         eprintln!("watch retry failed: {text}");
                         watch_halt.retry_failed(std::time::Instant::now());
-                    } else if text.contains("HALTED") {
+                    } else if let Some(halt) = e.downcast_ref::<crate::watcher::WatchHalted>() {
+                        // A HALT IS A TYPE (chain chore 3; addendum 1, B) — asked
+                        // of the error, never found in its text.
                         if watch_halt.halted(std::time::Instant::now()) {
-                            eprintln!("\n════ THE WATCHER HAS HALTED ════");
-                            eprintln!("{text}");
-                            eprintln!("The drain keeps running; chain-derived state is now STALE.");
-                            eprintln!("════════════════════════════════\n");
+                            print_halt_banner(&text);
+                            halt_said = Some(record_halt(&db, halt).await);
                         }
                     } else {
                         // Ordinary faults — a dropped socket, a slow node — are
@@ -2709,18 +2748,22 @@ impl WatchHalt {
 
     /// How long the watch has been halted at `now`, or `None` when it is not.
     pub fn halted_for(&self, now: std::time::Instant) -> Option<Duration> {
-        // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
-        let _ = now;
-        None
+        self.since.map(|since| now.saturating_duration_since(since))
     }
 
     /// Whether the banner is due again at `now` — true once an hour from the
     /// halt while it stands, and each true moves the hour on (chain chore 3,
     /// ruling 9.3). The halt's own banner is `halted`'s, not this.
     pub fn banner_due(&mut self, now: std::time::Instant) -> bool {
-        // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
-        let _ = (now, self.banner_at);
-        false
+        match (self.since, self.banner_at) {
+            // FROM WHEN IT WAS SAID, not from the hour it was due: a lap that
+            // ran long says it once, late, never twice to catch up.
+            (Some(_), Some(said)) if now >= said + Self::BANNER_EVERY => {
+                self.banner_at = Some(now);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Not halted.
@@ -2739,6 +2782,7 @@ impl WatchHalt {
         self.since = Some(now);
         self.backoff = Self::FIRST_RETRY;
         self.next = Some(now + Self::FIRST_RETRY);
+        self.banner_at = Some(now);
         true
     }
 
@@ -2769,17 +2813,63 @@ impl WatchHalt {
         let since = self.since.take()?;
         self.next = None;
         self.backoff = Duration::ZERO;
+        self.banner_at = None;
         Some(now.saturating_duration_since(since))
     }
+}
+
+/// THE BANNER — said at the halt and once an hour while it stands (R-8;
+/// chain chore 3, ruling 9.3). A halt that floods the log is a halt nobody
+/// reads; one said once and never again is one nobody sees.
+fn print_halt_banner(text: &str) {
+    eprintln!("\n════ THE WATCHER HAS HALTED ════");
+    eprintln!("{text}");
+    eprintln!("The drain keeps running; chain-derived state is now STALE.");
+    eprintln!("════════════════════════════════\n");
+}
+
+/// AT THE HALT, ON THE ROW THE DESK READS (chain chore 3, R-46's second
+/// half): the block the watcher stands on and the halt's own sentence,
+/// written beside the heartbeat — and returned for the console's line. A
+/// failed write is a line; the watcher's halt does not wait on it.
+///
+/// THE BLOCK IS THE CURSOR'S OWN ROW (addendum 1, B), never the halt's block
+/// less one: for a parent the node cannot give, the cursor is still at the
+/// window's start. A database with no cursor yet, or one whose cursor cannot
+/// be read, says the block before the one the watcher would not read — and
+/// the second says why.
+async fn record_halt(
+    db: &crate::db::ChainDb,
+    halted: &crate::watcher::WatchHalted,
+) -> (i64, String) {
+    let stands = match crate::watcher::cursor(db).await {
+        Ok(Some(block)) => block,
+        Ok(None) => halted.at - 1,
+        Err(fault) => {
+            eprintln!("watch halt: cursor unreadable ({fault:#}); saying the block before");
+            halted.at - 1
+        }
+    };
+    let recorded = crate::reconcile::record_watch_halt(db, INSTANCE, stands, &halted.line).await;
+    if let Err(fault) = recorded {
+        eprintln!("watch halt: the record failed: {fault:#}");
+    }
+    (stands, halted.line.clone())
 }
 
 /// A HALT'S AGE, FOR THE CONSOLE (chain chore 3, the order §0.3): `n min`
 /// under an hour, `h h n min` from an hour, `d d h h` from a day — whole
 /// units, never rounded up. One function, its table a test.
 pub fn age_words(age: Duration) -> String {
-    // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
-    let _ = age;
-    String::new()
+    let secs = age.as_secs();
+    let (days, hours, minutes) = (secs / 86_400, secs % 86_400 / 3_600, secs % 3_600 / 60);
+    if days > 0 {
+        format!("{days} d {hours} h")
+    } else if hours > 0 {
+        format!("{hours} h {minutes} min")
+    } else {
+        format!("{minutes} min")
+    }
 }
 
 /// THE LINE IN FRONT OF EVERY MINUTE'S REPORT WHILE THE WATCH IS HALTED
@@ -2787,9 +2877,11 @@ pub fn age_words(age: Duration) -> String {
 /// stands at block N — ⟨the halt's text after "HALTED: "⟩`, so a glance at
 /// the console says it without scrolling back to the banner.
 pub fn halted_line(halted_for: Duration, block: i64, text: &str) -> String {
-    // CHAIN CHORE 3, COMMIT 0 — the decoys' stub: commit 1 answers.
-    let _ = (halted_for, block, text);
-    String::new()
+    let said = text.strip_prefix("HALTED: ").unwrap_or(text);
+    format!(
+        "HALTED {} · the watcher stands at block {block} — {said}",
+        age_words(halted_for)
+    )
 }
 
 /// Re-attempts the chain readback for bursts that completed without one.

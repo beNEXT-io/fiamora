@@ -95,6 +95,13 @@ specs it replaced — 8001000 (PR 9b's prior), 8001010 (PR 9b's vendored,
 498,806 bytes) and 8001020 (PR 11's vendored, testnet v8.1.2, 498,888 bytes),
 each moved byte-identical — are kept under `metadata/prior/` as the fixtures
 the cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
+A runtime this build must not decode halts the watcher, and since chain chore 3
+the halt is said where a person looks: `serve` records it beside its heartbeat
+on `chain_service_status` (`watch_halted_at`, `watch_halt_block`,
+`watch_halt_text`; cleared at its start and when the watch resumes), the Desk
+of the operator's owner or an admin carries one amber line, the asset's On
+chain card, evidence page and Audit tab say it, and the console prints it
+before every minute's report and repeats the banner once an hour.
 
 ## Testing
 
