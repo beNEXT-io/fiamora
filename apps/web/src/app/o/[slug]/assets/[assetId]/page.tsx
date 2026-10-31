@@ -402,7 +402,8 @@ export default async function AssetPage({
       : {
           tokenised: true,
           // THE TWO REFERENCES OPEN THE CASE (desk chore 8c, §4; ruling 6.1): the coverage table's and the exceptions'.
-          cards: { capTable: capTableCard(audit, now), supply: supplyCard(audit), coverage: coverageCard(audit, caseOf), evidence: evidenceCard(audit) },
+          // THE CAP TABLE'S FOOT, THE HOLDERS TAB (desk chore 9, addendum 1, G) — live for the auditor, whose tab this is.
+          cards: { capTable: capTableCard(audit, now, href("holders")), supply: supplyCard(audit), coverage: coverageCard(audit, caseOf), evidence: evidenceCard(audit) },
           exceptions: {
             aside: exceptionsAside(audit),
             rows: audit.exceptions.map((x) => ({

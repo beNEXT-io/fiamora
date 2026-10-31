@@ -93,7 +93,6 @@ const W = mediationWorld(
 const S = W.settlements;
 const CURSOR = 8_000_400n;
 type Person = keyof typeof W.people;
-const hex = (bytes: Buffer) => `0x${bytes.toString("hex")}`;
 
 /** The cards' fixed words, as the brief and addendum 1 word them. */
 const AT_CURSOR = "at block 8,000,400 — the cursor";
@@ -225,12 +224,9 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
       ["unissued", [`935 of 1,000 — with ${W.entities.walkthrough.name}`]],
       ["since attested", [NO_ATTESTATION]],
     ]);
-    // A2: NATIVE, CLOSED, THE TABLE IN THE MARKUP WHETHER OPEN OR NOT.
-    expect(disclosureOf(cap, "Show the holders")).toEqual({
-      open: false,
-      heads: ["Holder", "Tokens"],
-      rows: [["Tom T.", "55"], [`a holder known only by key ${truncate(hex(W.keys.stranger))}`, "10"]],
-    });
+    // DESK CHORE 9 (addendum 1, G): the holders' table is the Holders tab's now — the card holds no disclosure, and
+    // its foot links to the tab (the test below reads the link).
+    expect(disclosureOf(cap, "Show the holders")).toBeNull();
 
     const supply = cardOf(html, "Supply check");
     expect(asideOf(supply)).toEqual({ text: "the four agree", amber: false });
@@ -434,7 +430,8 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
       ["unissued", [`970 of 1,000 — with ${W.entities.walkthrough.name}`]],
       ["since attested", [NO_ATTESTATION]],
     ]);
-    expect(disclosureOf(cap, "Show the holders")?.rows).toEqual([["Tom T.", "20"], [W.entities.riverside.name, "10"]]);
+    // DESK CHORE 9: another entity a holder is read on the Holders tab now (holders-read.test.ts's F); the card links there.
+    expect(hrefsOf(cap)).toContain(`/o/${slug()}/assets/${W.assets.f.id}?tab=holders`);
 
     const supply = cardOf(html, "Supply check");
     expect(asideOf(supply)).toEqual({ text: "the four do not agree", amber: true });

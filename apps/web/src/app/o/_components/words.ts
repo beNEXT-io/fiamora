@@ -2874,9 +2874,9 @@ export const AUDIT_CARD_WORDS = {
     sixSteps: "the six steps",
     missing: "missing",
   },
+  // DESK CHORE 9 (addendum 1, G): the Cap table card's link to the Holders tab — a disclosure's summary until then.
   showHolders: "Show the holders",
   showRefusals: "Show the refusals",
-  holdersColumns: ["Holder", "Tokens"],
   coverageColumns: ["Tokens", "Reference", "Decision"],
   refusalsColumns: ["Tokens", "Reference", "Sender", "Receiver"],
   exceptionsColumns: ["Finding", "Settlement", "State", "When", ""],
@@ -2909,12 +2909,13 @@ export interface AuditDisclosure {
   rows: readonly { key: string; cells: readonly AuditCell[] }[];
 }
 
-/** One of the four cards (§3.4): its title, its result as the aside, its rows, its disclosures. */
+/** One of the four cards (§3.4): its title, its result as the aside, its rows, its disclosures — and the link at its foot, where it has one (desk chore 9, addendum 1, G). */
 export interface AuditCardView {
   title: string;
   aside: ToneLine;
   rows: readonly AuditRow[];
   disclosures: readonly AuditDisclosure[];
+  link: { text: string; href: string } | null;
 }
 
 const said = (text: string, tone: LineTone = "plain"): ToneLine => ({ text, tone });
@@ -2922,12 +2923,6 @@ const auditRow = (key: string, ...lines: (string | ToneLine)[]): AuditRow => ({
   key,
   lines: lines.map((line) => (typeof line === "string" ? said(line) : line)),
 });
-
-/** THE CAP TABLE'S DISCLOSURE (§3.4): a row per holder — Holder · Tokens — largest first, as the register reads. */
-export function holdersRows(holders: readonly AuditHolder[], decimals: number): AuditDisclosure["rows"] {
-  const fmt = tokenFigure(decimals);
-  return holders.map((h) => ({ key: h.accountKey, cells: [holderName(h), fmt(h.tokens)] }));
-}
 
 /**
  * THE CAP TABLE CARD (§3.4; addendum 1, A1): its block as the aside — the
@@ -2938,12 +2933,14 @@ export function holdersRows(holders: readonly AuditHolder[], decimals: number): 
  * attestation without its block — the Attestations card's aside names the
  * last, and the diff is always against it; *the checks* in the tree's two
  * spellings where the card is not at the cursor, so a chosen block is never
- * taken for the checks' own; the holders' table behind its disclosure, and no
- * disclosure where there is nothing to open (A2).
+ * taken for the checks' own. DESK CHORE 9 (the order §0.7; addendum 1, G):
+ * THE HOLDERS' DISCLOSURE IS A LINK — *Show the holders*, its words kept and
+ * its use changed — to the Holders tab, at the card's foot, read and refused
+ * alike: the register's own tab, live for the auditor, holds the table.
  */
-export function capTableCard(view: TokenisedAudit, now: Date, holdersHref?: string): AuditCardView {
-  // DESK CHORE 9, COMMIT 0 — the Holders tab's address, taken and not yet drawn: the card's link is commit 4's.
-  void holdersHref;
+export function capTableCard(view: TokenisedAudit, now: Date, holdersHref: string | null): AuditCardView {
+  // NULL ONLY WHERE NO CARD IS DRAWN: the attest page reads the card's aside alone.
+  const link = holdersHref === null ? null : { text: AUDIT_CARD_WORDS.showHolders, href: holdersHref };
   const k = AUDIT_CARD_WORDS.keys;
   const fmt = tokenFigure(view.decimals);
   const table = view.capTable;
@@ -2952,7 +2949,7 @@ export function capTableCard(view: TokenisedAudit, now: Date, holdersHref?: stri
   if (table.kind === "refused") {
     const aside =
       table.reason === "above-cursor" && view.cursor ? said(capRefusalWords(table.requested, view.cursor, num), "muted") : said(AUDIT_WORDS.noCursor, "amber");
-    return { title, aside, rows: [checks], disclosures: [] };
+    return { title, aside, rows: [checks], disclosures: [], link };
   }
   const atCursor = table.basis === "cursor";
   const holders = table.holders;
@@ -2972,8 +2969,8 @@ export function capTableCard(view: TokenisedAudit, now: Date, holdersHref?: stri
       auditRow(k.since, !atCursor ? AUDIT_WORDS.diffAtCursorOnly : table.since ? sinceWords(table.since, fmt) : AUDIT_WORDS.noAttestation),
       ...(atCursor ? [] : [checks]),
     ],
-    disclosures:
-      holders.length === 0 ? [] : [{ summary: AUDIT_CARD_WORDS.showHolders, columns: AUDIT_CARD_WORDS.holdersColumns, rows: holdersRows(holders, view.decimals) }],
+    disclosures: [],
+    link,
   };
 }
 
@@ -3002,6 +2999,7 @@ export function supplyCard(view: TokenisedAudit): AuditCardView {
       auditRow(k.inPositions, fmt(s.inPositions)),
     ],
     disclosures: [],
+    link: null,
   };
 }
 
@@ -3087,6 +3085,7 @@ export function coverageCard(view: TokenisedAudit, caseHref: (settlementId: stri
     aside,
     rows: [auditRow(k.settled, settledWords), auditRow(k.refusals, said(refusalsWords(refusals), refusals.some((r) => r.revert === "not-completed") ? "amber" : "plain"))],
     disclosures,
+    link: null,
   };
 }
 
@@ -3108,6 +3107,7 @@ export function evidenceCard(view: TokenisedAudit): AuditCardView {
       ...(gaps.length === 0 ? [] : [auditRow(k.missing, ...gaps)]),
     ],
     disclosures: [],
+    link: null,
   };
 }
 
@@ -3303,7 +3303,7 @@ export function attestRecordRows(view: TokenisedAudit, now: Date): readonly Audi
   const cursor = view.cursor;
   return [
     auditRow("cursor", cursor ? `at block ${num(cursor.block)} — the projection's cursor, ${ageWords(cursor.at, now)} ago` : said(AUDIT_REFUSALS["no-cursor"], "amber")),
-    auditRow("cap table", capTableCard(view, now).aside),
+    auditRow("cap table", capTableCard(view, now, null).aside),
     auditRow("supply", supplyCard(view).aside),
     auditRow("coverage", coverageAside(view)),
     auditRow("evidence", evidenceCard(view).aside),

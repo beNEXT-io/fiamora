@@ -2157,10 +2157,10 @@ const rowOf = (card: AuditCardView, key: string) => card.rows.find((row) => row.
 const CASE_HREF = (settlementId: string) => `/o/h/assets/a/cases/${settlementId}`;
 
 /** The Cap table card at the drawing's clock — the clock its head's halt clause reads (chain chore 3). */
-const capTable = (view: Tokenised) => capTableCard(view, DC8B_NOW);
+const capTable = (view: Tokenised) => capTableCard(view, DC8B_NOW, "/o/h/assets/a?tab=holders");
 
 describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5)", () => {
-  it("capTableCard — at the cursor: the block as the aside, muted; one holder, the unissued, no attestation yet; no *the checks* row; the holders behind their disclosure", () => {
+  it("capTableCard — at the cursor: the block as the aside, muted; one holder, the unissued, no attestation yet; no *the checks* row; the holders one link away (desk chore 9)", () => {
     const card = capTable(auditView());
     expect(card.title).toBe("Cap table");
     expect(card.aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
@@ -2168,10 +2168,12 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
     expect(lines(rowOf(card, "holders"))).toEqual(["plain:one — Tom R. · 590"]);
     expect(lines(rowOf(card, "unissued"))).toEqual(["plain:4,410 of 5,000 — with Walkthrough Holdings Ltd"]);
     expect(lines(rowOf(card, "since attested"))).toEqual(["plain:no attestation yet — the diff begins with the first"]);
-    expect(card.disclosures).toEqual([{ summary: "Show the holders", columns: ["Holder", "Tokens"], rows: [{ key: KEY_TOM, cells: ["Tom R.", "590"] }] }]);
+    // DESK CHORE 9 (addendum 1, G): the holders' table is the Holders tab's — the card's foot links to it.
+    expect(card.disclosures).toEqual([]);
+    expect(card.link).toEqual({ text: "Show the holders", href: "/o/h/assets/a?tab=holders" });
   });
 
-  it("capTableCard — three holders counted, an unnamed one by its key in the table; none yet, and no disclosure where there is nothing to open", () => {
+  it("capTableCard — three holders counted; none yet; the link at the foot either way (desk chore 9)", () => {
     const three = capTable(
       auditView({
         capTable: {
@@ -2181,15 +2183,11 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
       }),
     );
     expect(lines(rowOf(three, "holders"))).toEqual(["plain:3 holders"]);
-    expect(three.disclosures[0]?.rows.map((row) => row.cells)).toEqual([
-      ["Tom R.", "590"],
-      ["Riverside Developments Ltd", "100"],
-      ["a holder known only by key 0x77aa77aa…0f0f0f", "10"],
-    ]);
+    expect([three.disclosures, three.link?.text]).toEqual([[], "Show the holders"]);
     const none = capTable(auditView({ capTable: { kind: "read", block: 26_419_848n, basis: "cursor", holders: [], inPositions: 0n, unissued: 5000n, since: null } }));
     expect(lines(rowOf(none, "holders"))).toEqual(["plain:none yet"]);
     expect(lines(rowOf(none, "unissued"))).toEqual(["plain:5,000 of 5,000 — with Walkthrough Holdings Ltd"]);
-    expect(none.disclosures).toEqual([]);
+    expect([none.disclosures, none.link?.text]).toEqual([[], "Show the holders"]);
   });
 
   it("capTableCard — since attested drops the block (A1): the diff's words alone; and at a chosen block, the diff not shown and *the checks* in the tree's spelling", () => {
@@ -2702,13 +2700,13 @@ describe("chain chore 3 — the watcher's halt, read where the pulse is read (§
 
   it("the Cap table head — at the cursor the halt's age in amber after the block; at a chosen block the reader's own, muted; no halt, as it was (the order §0.7)", () => {
     const halt = observation(halted(new Date(DC8B_NOW.getTime() - 7_200_000)));
-    expect(capTableCard({ ...auditView(), observed: halt }, DC8B_NOW).aside).toEqual({
+    expect(capTableCard({ ...auditView(), observed: halt }, DC8B_NOW, null).aside).toEqual({
       text: "at block 26,419,848 — the cursor · the watcher halted 2 h ago",
       tone: "amber",
     });
     const chosen = { ...auditView({ observed: halt }), capTable: { kind: "read" as const, block: 26_419_800n, basis: "chosen" as const, holders: [TOM], inPositions: 590n, unissued: 4410n, since: null } };
-    expect(capTableCard(chosen, DC8B_NOW).aside).toEqual({ text: "at block 26,419,800 — chosen", tone: "muted" });
-    expect(capTableCard(auditView({ observed: observation() }), DC8B_NOW).aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
+    expect(capTableCard(chosen, DC8B_NOW, null).aside).toEqual({ text: "at block 26,419,800 — chosen", tone: "muted" });
+    expect(capTableCard(auditView({ observed: observation() }), DC8B_NOW, null).aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
   });
 });
 
