@@ -186,14 +186,29 @@ const isoDay = (d: Date | null): string => (d === null ? "" : d.toISOString().sl
  * spreadsheet sums, and the page shows the totals.
  */
 export function csvOf(rows: readonly RegisterHolder[], issued: bigint, decimals: number): string {
-  // DESK CHORE 9, COMMIT 0 — the CSV is commit 3's.
-  void [rows, issued, decimals, formatTokenAmount, field, isoDay];
-  throw new Error("DESK CHORE 9, COMMIT 0 — csvOf is a stub");
+  const plain = (amount: bigint) => formatTokenAmount(amount, decimals).replaceAll(",", "");
+  return [
+    CSV_HEADER.join(","),
+    ...rows.map((row) =>
+      [
+        row.party.kind === "unknown" ? "" : row.party.name,
+        row.accountKey,
+        plain(row.held),
+        ofIssued(row.held, issued),
+        isoDay(row.since),
+        isoDay(row.lastSettled),
+        String(row.settlements),
+      ]
+        .map(field)
+        .join(","),
+    ),
+  ]
+    .map((line) => `${line}\r\n`)
+    .join("");
 }
 
 /** The file's name (§0.6): the asset's name in lower case, every run of anything else a hyphen, then the block it was read at. */
 export function csvFilename(assetName: string, block: bigint): string {
-  // DESK CHORE 9, COMMIT 0 — the CSV is commit 3's.
-  void [assetName, block];
-  throw new Error("DESK CHORE 9, COMMIT 0 — csvFilename is a stub");
+  const slug = assetName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return `${slug || "asset"}-holders-at-${block}.csv`;
 }

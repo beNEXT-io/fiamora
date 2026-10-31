@@ -18,6 +18,8 @@
  *   the parameters — a sort that is not a column is the default; a page that
  *     is not a number is 1.
  *
+ *   the agreement — the table's rows the file's first hundred, row for row, through the same filter and sort.
+ *
  * COMMITTED RED (desk chore 9, commit 0): the functions are stubs until commit 2 (the CSV's, commit 3).
  */
 import { describe, expect, it } from "vitest";
@@ -28,12 +30,14 @@ import {
   csvOf,
   directionOf,
   filterHolders,
+  holdersListing,
   ofIssued,
   pageNumberOf,
   pageOf,
   sortHolders,
   sortOf,
 } from "../_components/holders";
+import { holdersTabView } from "../_components/words";
 
 const key = (n: number) => `0x${n.toString(16).padStart(64, "0")}`;
 const on = (iso: string) => new Date(`${iso}T12:00:00.000Z`);
@@ -157,6 +161,55 @@ describe("csvOf — the register as a file (ruling 9.4)", () => {
   it("names the file by the asset and the block", () => {
     expect(csvFilename("Walkthrough Ordinaries", 26_513_339n)).toBe("walkthrough-ordinaries-holders-at-26513339.csv");
     expect(csvFilename("Riverside Loan Notes — Series 2!", 2000n)).toBe("riverside-loan-notes-series-2-holders-at-2000.csv");
+  });
+});
+
+/**
+ * THE FILE AND THE TABLE AGREE, ROW FOR ROW (the order §0.6; addendum 1, A): one register, one state — a search
+ * that keeps more than a page, a sort by name — through the table's view (`holdersTabView`) and the file's
+ * (`csvOf` over `holdersListing`). The table's rows are the file's first hundred, in the same order, key for key
+ * and figure for figure; the file carries every row of the view, unpaged.
+ */
+describe("the file and the table agree, row for row (§0.6)", () => {
+  const register: RegisterHolder[] = Array.from({ length: 237 }, (_, i) => ({
+    accountKey: key(1000 + i),
+    party: i % 50 === 7 ? { kind: "unknown" as const } : { kind: "investor" as const, name: `Holder ${i + 1}` },
+    held: BigInt(5000 + ((i * 7919) % 1000)),
+    since: i % 3 === 0 ? null : on("2026-09-29"),
+    lastSettled: on("2026-10-02"),
+    settlements: i % 4,
+  }));
+  const issued = register.reduce((total, h) => total + h.held, 0n);
+  const view = {
+    tokenised: true as const, assetId: "a", assetName: "Walkthrough Ordinaries", decimals: 0, declared: 10_000_000n, issuer: "Walkthrough Holdings Ltd",
+    cursor: { block: 2000n },
+    register: { kind: "read" as const, block: 2000n, basis: "cursor" as const, holders: register, issued, unissued: 10_000_000n - issued },
+  };
+
+  it.each([
+    { q: "1", sort: "holder", dir: "asc" },
+    { q: "", sort: "held", dir: "desc" },
+    { q: "", sort: "since", dir: "asc" },
+  ] as const)("%j", (asked) => {
+    const state = { ...asked, block: null, page: 1 };
+    const tab = holdersTabView(view, state, "/o/h/assets/a");
+    if (tab.kind !== "register" || tab.table === null || !("rows" in tab.table)) throw new Error("a table");
+    const file = csvOf(holdersListing(register, state), issued, 0).split("\r\n").slice(1, -1);
+    // UNPAGED: the file is the view whole; the table its first hundred.
+    expect(file).toHaveLength(filterHolders(register, asked.q).length);
+    expect(file.length).toBeGreaterThan(100);
+    expect(tab.table.rows).toHaveLength(100);
+    // ROW FOR ROW: the key, the name (empty for a key-only holder), the figures — the table's formatted, the file's not.
+    expect(tab.table.rows.map((row) => [row.fullKey, row.held.replaceAll(",", ""), row.ofIssued.replace(/%$/, ""), row.settlements])).toEqual(
+      file.slice(0, 100).map((line) => {
+        const [, accountKey, held, of, , , settlements] = line.split(",");
+        return [accountKey, held, of, settlements];
+      }),
+    );
+    for (const [i, row] of tab.table.rows.entries()) {
+      const name = file[i]!.split(",")[0];
+      expect(name === "" ? row.name.startsWith("a holder known only by key") : row.name === name, `${i}: ${row.name} / ${name}`).toBe(true);
+    }
   });
 });
 
